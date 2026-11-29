@@ -7,6 +7,16 @@ use sysml_ir::{
     SwPort, SwRequirement, SwTask,
 };
 
+/// A lowered builder model specializes `SysmlStdSoftware` and carries `@SafetyGoal` metadata:
+/// audit it together with the sysml-std library and the ISO 26262 metadata package.
+fn with_libs(lowered: &sysml_ir::Model) -> sysml_ir::Model {
+    let mut pkgs = sysml_std::std_packages();
+    pkgs.push(sysml_emit::iso26262_metadata_package());
+    pkgs.extend(lowered.packages.iter().cloned());
+    sysml_ir::Model::new(pkgs)
+}
+
+
 #[path = "../examples/px4_fmuv6x_brownfield.rs"]
 #[allow(dead_code)]
 mod px4_example;
@@ -24,7 +34,7 @@ fn px4_cycle1_shallow_passes_with_w001_only_and_validates_omg_stdlib() {
         .all(|d| d.code == "W001" && d.severity == IrSeverity::Warning));
 
     let model = sys.to_sysml_model();
-    let audit = audit_model_with_stdlib("Px4FmuV6xShallow", &model, None, None, true);
+    let audit = audit_model_with_stdlib("Px4FmuV6xShallow", &with_libs(&model), None, None, true);
     assert_eq!(audit.validation_errors, 0, "{:?}", audit.findings);
 }
 
@@ -43,9 +53,9 @@ fn px4_cycle4_full_brownfield_passes_ir_and_omg_stdlib_zero_errors() {
     let sysml = emit_model(&model);
     assert!(sysml.contains("allocation allocAiOnCompanion allocate obstacleAvoidanceAI to companionSoc;"));
     assert!(sysml.contains("allocation allocMixerOnIo allocate px4IoFailsafeMixer to ioMcu;"));
-    assert!(sysml.contains("latencyMs : Real = 200;"));
+    assert!(sysml.contains(":>> latency = 0.2 [s];"), "{sysml}");
 
-    let audit = audit_model_with_stdlib("Px4FmuV6xBrownfield", &model, None, None, true);
+    let audit = audit_model_with_stdlib("Px4FmuV6xBrownfield", &with_libs(&model), None, None, true);
     assert_eq!(audit.validation_errors, 0, "{:?}", audit.findings);
     assert_eq!(audit.validation_warnings, 0, "{:?}", audit.findings);
 }

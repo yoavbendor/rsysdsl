@@ -9,6 +9,16 @@ use sysml_ir::{
     SwPort, SwRequirement, SwTask,
 };
 
+/// A lowered builder model specializes `SysmlStdSoftware` and carries `@SafetyGoal` metadata:
+/// audit it together with the sysml-std library and the ISO 26262 metadata package.
+fn with_libs(lowered: &sysml_ir::Model) -> sysml_ir::Model {
+    let mut pkgs = sysml_std::std_packages();
+    pkgs.push(sysml_emit::iso26262_metadata_package());
+    pkgs.extend(lowered.packages.iter().cloned());
+    sysml_ir::Model::new(pkgs)
+}
+
+
 fn build_stage1_shallow() -> SwHwSystem {
     SwHwSystem::new("AutomotiveAebShallow", "AebSystem")
         .requirement(SwRequirement::new(
@@ -144,7 +154,7 @@ fn stage1_shallow_passes_ir_with_w001_warnings_and_validates_omg_stdlib() {
     assert!(sysml.contains("part def PerceptionAI"));
     assert!(sysml.contains("requirement def <'REQ-SAFE-01'> AebSafeBrakingGoal"));
 
-    let audit = audit_model_with_stdlib("AutomotiveAebShallow", &model, None, None, true);
+    let audit = audit_model_with_stdlib("AutomotiveAebShallow", &with_libs(&model), None, None, true);
     assert_eq!(
         audit.validation_errors, 0,
         "Stage 1 emitted SysML had errors:\n{sysml}\n{:?}",
@@ -165,7 +175,7 @@ fn stage2_enriched_passes_ir_cleanly_and_validates_omg_stdlib() {
     assert!(sysml.contains("allocation allocMonitor allocate brakeSafetyMonitor to safetyMcu;"));
     assert!(sysml.contains("part def CanFdBus"));
 
-    let audit = audit_model_with_stdlib("AutomotiveAebEnriched", &model, None, None, true);
+    let audit = audit_model_with_stdlib("AutomotiveAebEnriched", &with_libs(&model), None, None, true);
     assert_eq!(
         audit.validation_errors, 0,
         "Stage 2 emitted SysML had errors:\n{sysml}\n{:?}",
@@ -224,7 +234,7 @@ fn negative_e003_timing_sanity_and_node_overutilization() {
     assert!(!report.ok);
     let e003s: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "E003").collect();
     assert!(e003s.len() >= 3, "expected 2 task timing errors + 1 node utilization error, got: {e003s:#?}");
-    assert!(e003s.iter().any(|d| d.message.contains("wcet_ms (9 ms) > deadline_ms (5 ms)")));
+    assert!(e003s.iter().any(|d| d.message.contains("wcet (0.009 s) > deadline (0.005 s)")));
     assert!(e003s.iter().any(|d| d.message.contains("utilization 150.0% exceeds limit 140.0%")));
 }
 

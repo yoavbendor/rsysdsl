@@ -14,6 +14,16 @@ use sysml_ir::{
     SwPort, SwRequirement, SwTask,
 };
 
+/// A lowered builder model specializes `SysmlStdSoftware` and carries `@SafetyGoal` metadata:
+/// audit it together with the sysml-std library and the ISO 26262 metadata package.
+fn with_libs(lowered: &sysml_ir::Model) -> sysml_ir::Model {
+    let mut pkgs = sysml_std::std_packages();
+    pkgs.push(sysml_emit::iso26262_metadata_package());
+    pkgs.extend(lowered.packages.iter().cloned());
+    sysml_ir::Model::new(pkgs)
+}
+
+
 /// Build a synthetic SW/HW system with approximately `target_elements` elements
 /// (partitions + tasks + nodes + buses + connections + allocations + requirements).
 fn generate_synthetic_system(target_elements: usize) -> SwHwSystem {
@@ -138,9 +148,7 @@ fn scale_500_and_2000_elements_ir_validation_is_subsecond() {
         let d_emit = t_emit.elapsed();
 
         let t_mbee = Instant::now();
-        let audit = sysml_emit::audit_model_with_stdlib(
-            &format!("SyntheticScale{target}"),
-            &model,
+        let audit = sysml_emit::audit_model_with_stdlib(&format!("SyntheticScale{target}"), &with_libs(&model),
             None,
             None,
             false,

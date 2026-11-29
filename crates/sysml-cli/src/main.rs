@@ -241,7 +241,8 @@ enum Commands {
         #[arg(long, value_enum, default_value = "json")]
         format: LintFormat,
 
-        /// Fail with exit code 1 if any lint warnings are detected (`!report.clean`).
+        /// Fail with exit code 1 if any lint warnings are detected (`!report.clean`). Rule
+        /// violations (`E003` / `E004`, SW/HW execution rules) always exit 1.
         #[arg(long)]
         strict: bool,
 
@@ -1721,7 +1722,13 @@ fn cmd_lint(
         }
     }
     print!("{rendered}");
-    if strict && !report.clean {
+    if report.summary.error_count > 0 {
+        eprintln!(
+            "error: lint found {} rule violation(s) (E003/E004) and {} warning(s)",
+            report.summary.error_count, report.summary.warning_count
+        );
+        ExitCode::from(1)
+    } else if strict && !report.clean {
         eprintln!(
             "error: lint failed in strict mode with {} warning(s)",
             report.summary.warning_count

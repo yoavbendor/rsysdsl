@@ -11,6 +11,7 @@ pub mod roles;
 pub mod evidence;
 pub mod expr_eval;
 pub mod ir_validate;
+pub mod sw_rules;
 pub mod lint;
 pub mod reconcile;
 pub mod refactor;
@@ -41,6 +42,7 @@ pub use emit::{
 pub use ir_validate::{
     validate_ir, validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport,
 };
+pub use sw_rules::{check_software_rules, SOFTWARE_PACKAGE};
 pub use reconcile::{
     reconcile_model, render_reconcile_markdown, KgConflict, KgEntity, KgExport, ReconcileFinding,
     ReconcileReport, ReconcileSeverity, ReconcileSummary,

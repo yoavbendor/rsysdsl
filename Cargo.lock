@@ -631,6 +631,7 @@ dependencies = [
  "serde_json",
  "sysml-core",
  "sysml-ir",
+ "sysml-std",
  "sysmlv2-model",
  "sysmlv2-syntax",
 ]
