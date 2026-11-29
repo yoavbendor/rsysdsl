@@ -511,3 +511,123 @@ rsysdsl tbd --files target/my_system.sysml --baseline examples/my_system/tbd-bas
 # ratchet: fails if the TBD count rose; raise the baseline (--write-baseline) only in the same
 # commit that adds the TBD, on purpose
 ```
+
+---
+
+## Pattern 9: Requirement <-> Design Binding, Aggregate Roles, Variations & Ranges (`refute` / `trade-study` / `what-if`)
+
+The design-space operators evaluate **your own** `require_constraint`s, so tell them which design value each requirement attribute stands for. Compiled in `crates/sysml-dsl/tests/patterns_c3.rs`.
+
+| Need | Write |
+| --- | --- |
+| Requirement attribute = a design value | `#[sysml::satisfy(req = R, id = "...", bind(actual_x = self.part.attr))]` on the satisfying part. `rustc` checks both fields exist and have the same dimension **and** unit symbol (`g` vs `kg` is an error: values are never converted). Emitted as `satisfy requirement : R { attribute :>> actualX = part.attr; }`. |
+| Requirement attribute = a budget total of the satisfying part | `bind(total_mass_kg = budget(mass))` (`mass`, `power`, `waste_heat`, `cost`), emitted with `@SysmlStdBudget::BudgetTotal`. |
+| A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `incomplete`). |
+| A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
+| A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]` |
+| A measured operand | `#[sysml::attr(unit = "...", evidence)]`, no default: bound -> evaluated from the design; unbound -> `unknown` and listed as `unbound` (never counts as satisfied). |
+
+```rust
+#[sysml::package(name = "KitModel")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod kit_model {
+    use super::*;
+
+    /// KIT-001: a kit runs >= 300 s at rated power and weighs <= 2.7 kg (source: spec §2).
+    #[sysml::requirement(id = "KIT-001")]
+    #[sysml::require_constraint(actual_runtime_s >= min_runtime_s && total_mass_kg <= max_mass_kg)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct KitLimits {
+        #[sysml::attr(default = 300.0, unit = "s")]
+        pub min_runtime_s: Quantity<f64>,
+        #[sysml::attr(default = 2.7, unit = "kg")]
+        pub max_mass_kg: Quantity<f64>,
+        /// Supplied by the design through `bind(...)` (never a copied number).
+        #[sysml::attr(unit = "s", evidence)]
+        pub actual_runtime_s: Quantity<f64>,
+        #[sysml::attr(unit = "kg", evidence)]
+        pub total_mass_kg: Quantity<f64>,
+    }
+
+    #[sysml::part(abstract)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack {
+        #[sysml::attr(unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(budget = "mass", unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::specializes(Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack2Ah {
+        #[sysml::attr(redefines = "energyCapacity", default = 129600.0, unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(redefines = "mass", default = 0.40, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::specializes(Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack5Ah {
+        #[sysml::attr(redefines = "energyCapacity", default = 324000.0, unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(redefines = "mass", default = 0.68, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    /// The product-line choice.
+    #[sysml::variation(of = Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub enum PackOption {
+        Compact(Pack2Ah),
+        Pro(Pack5Ah),
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Motor {
+        #[sysml::attr(budget = "mass", default = 0.42, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    /// Whole-tool figures from the datasheet: they REPLACE the parts' values (D7).
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Tool {
+        #[sysml::attr(budget = "mass", budget_aggregate, default = 1.95, unit = "kg")]
+        pub mass: Quantity<f64>,
+        #[sysml::attr(budget = "power", budget_aggregate, default = 550.0, unit = "W")]
+        pub rated_power: Quantity<f64>,
+        #[sysml::part]
+        pub motor: Motor,
+    }
+
+    /// The design-space context: a tool on a pack chosen from the variation.
+    #[sysml::part]
+    #[sysml::satisfy(req = KitLimits, id = "KIT-001", bind(actual_runtime_s = self.runtime, total_mass_kg = budget(mass)))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Kit {
+        #[sysml::part(variation = PackOption)]
+        pub pack: Pack,
+        #[sysml::part]
+        pub tool: Tool,
+        #[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]
+        pub runtime: Quantity<f64>,
+    }
+}
+```
+
+```bash
+rsysdsl refute --files target/kit.sysml --format markdown                     # feasible: pro
+rsysdsl refute --files target/kit.sysml --max-mass-kg 2.5 --strict           # refuted: KIT-001 runtime vs limit, with relaxations
+rsysdsl refute --files target/kit.sysml --range Tool.ratedPower=400..1200    # boundary: pro kit feasible below 1080 W
+rsysdsl trade-study --files target/kit.sysml --format markdown                # totals + margins, Pareto frontier
+rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # swing of totals and margins
+```
+
+`refute` is three-valued (`feasible | refuted | unknown | not_applicable`); `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a written `[unit]` must match it), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
+
