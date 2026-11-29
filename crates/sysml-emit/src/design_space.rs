@@ -1180,7 +1180,7 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
 
 /// Set `owner.attr` to `v` in a model clone: the definition's own declaration when it has one,
 /// otherwise a new redefinition.
-fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit: Option<&str>) {
+pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit: Option<&str>) {
     fn walk(pkg: &mut Package, owner: &str, attr: &str, v: f64, unit: Option<&str>) -> bool {
         for mem in &mut pkg.members {
             match mem {

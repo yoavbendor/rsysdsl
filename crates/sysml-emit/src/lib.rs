@@ -56,9 +56,9 @@ pub use refute::{
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use trade_study::{
-    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_what_if,
-    SensitivityDriver, TradePoint, TradeStudyReport, TradeStudyStatus, UnevaluatedConstraint,
-    WhatIfReport,
+    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_trade_study_with,
+    run_what_if, run_what_if_with, Margin, SensitivityDriver, TradeOptions, TradePoint,
+    TradeStudyReport, TradeStudyStatus, UnevaluatedConstraint, WhatIfReport,
 };
 pub use tbd::{
     collect_tbd_ledger, count_by_kind, model_has_tbd, overdue_at, render_tbd_markdown, tbd_ledger_report,

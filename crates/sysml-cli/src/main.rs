@@ -20,7 +20,7 @@ use sysml_emit::{
     render_budget_markdown, render_elevate_markdown, render_lint_markdown,
     render_reconcile_markdown, render_refute_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
-    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_what_if,
+    render_trade_study_markdown, render_what_if_markdown,
     validate_sysml_units, validate_sysml_units_with_lib, BudgetLimits, KgExport,
     ModelAspect, ReconcileSeverity, RefuteLimits, ViewerOptions, ViewerTheme, ViewerView,
 };
@@ -376,7 +376,7 @@ enum Commands {
         strict: bool,
     },
 
-    /// Expand all `#[sysml::variation]` combinations and compute a Pareto frontier.
+    /// Expand the design space (variation usages x `--range` grid), evaluate the model's bound requirements and compute a Pareto frontier over totals and margins.
     TradeStudy {
         /// `.sysml` files to lift and evaluate (uses `--model` when empty).
         #[arg(long)]
@@ -398,9 +398,23 @@ enum Commands {
         #[arg(long)]
         max_power_w: Option<f64>,
 
-        /// Optional maximum BOM cost [USD].
+        /// Optional limit on the total cost of the context roots.
         #[arg(long)]
         max_cost_usd: Option<f64>,
+
+        /// Continuous design range `<Def.attr>=<lo>..<hi>` (bounds in the attribute's unit,
+        /// optionally written `1.5[kg]..2.5[kg]`); repeatable.
+        #[arg(long = "range")]
+        ranges: Vec<String>,
+
+        /// Context root(s) whose totals are reported and limited (default: the roots holding a
+        /// variation usage, else a ranged definition, else every root); repeatable.
+        #[arg(long = "context")]
+        contexts: Vec<String>,
+
+        /// Grid points per `--range` (endpoints included).
+        #[arg(long, default_value_t = 9)]
+        grid: usize,
     },
 
     /// Run a ±delta% Tornado sensitivity sweep ranking which parameters move budgets most.
@@ -413,9 +427,23 @@ enum Commands {
         #[arg(long, default_value = "power-tools-family")]
         model: String,
 
-        /// Perturbation percentage (±%, default 10.0).
+        /// Perturbation percentage (±%, default 10.0); ignored for `--range` parameters.
         #[arg(long, default_value_t = 10.0)]
         delta_pct: f64,
+
+        /// Continuous design range `<Def.attr>=<lo>..<hi>` (bounds in the attribute's unit,
+        /// optionally written `1.5[kg]..2.5[kg]`); repeatable.
+        #[arg(long = "range")]
+        ranges: Vec<String>,
+
+        /// Context root(s) whose totals are reported and limited (default: the roots holding a
+        /// variation usage, else a ranged definition, else every root); repeatable.
+        #[arg(long = "context")]
+        contexts: Vec<String>,
+
+        /// Grid points per `--range` (endpoints included).
+        #[arg(long, default_value_t = 9)]
+        grid: usize,
 
         /// Output format (`json` or `markdown`).
         #[arg(long, value_enum, default_value = "json")]
@@ -826,6 +854,9 @@ fn main() -> ExitCode {
             max_mass_kg,
             max_power_w,
             max_cost_usd,
+            ranges,
+            contexts,
+            grid,
         } => cmd_trade_study(
             &files,
             &model,
@@ -836,6 +867,7 @@ fn main() -> ExitCode {
                 max_cost_usd,
                 ..Default::default()
             },
+            (ranges, contexts, grid),
             cli.pretty,
         ),
         Commands::WhatIf {
@@ -843,7 +875,10 @@ fn main() -> ExitCode {
             model,
             delta_pct,
             format,
-        } => cmd_what_if(&files, &model, delta_pct, format, cli.pretty),
+            ranges,
+            contexts,
+            grid,
+        } => cmd_what_if(&files, &model, delta_pct, format, (ranges, contexts, grid), cli.pretty),
         Commands::Refute {
             files,
             model,
@@ -1007,11 +1042,24 @@ fn cmd_refute(
     }
 }
 
+fn trade_options(
+    limits: BudgetLimits,
+    (ranges, contexts, grid): (Vec<String>, Vec<String>, usize),
+) -> Result<sysml_emit::TradeOptions, String> {
+    Ok(sysml_emit::TradeOptions {
+        limits,
+        ranges: parse_ranges(&ranges)?,
+        contexts,
+        grid,
+    })
+}
+
 fn cmd_trade_study(
     files: &[PathBuf],
     model_name: &str,
     format: LintFormat,
     limits: BudgetLimits,
+    space: (Vec<String>, Vec<String>, usize),
     pretty: bool,
 ) -> ExitCode {
     let model = match load_files_or_builtin(files, model_name) {
@@ -1021,7 +1069,15 @@ fn cmd_trade_study(
             return ExitCode::FAILURE;
         }
     };
-    let report = run_trade_study(&model, &limits);
+    let report = match trade_options(limits, space)
+        .and_then(|o| sysml_emit::run_trade_study_with(&model, &o))
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match format {
         LintFormat::Markdown => print!("{}", render_trade_study_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
@@ -1034,6 +1090,7 @@ fn cmd_what_if(
     model_name: &str,
     delta_pct: f64,
     format: LintFormat,
+    space: (Vec<String>, Vec<String>, usize),
     pretty: bool,
 ) -> ExitCode {
     let model = match load_files_or_builtin(files, model_name) {
@@ -1043,7 +1100,15 @@ fn cmd_what_if(
             return ExitCode::FAILURE;
         }
     };
-    let report = run_what_if(&model, delta_pct, &BudgetLimits::default());
+    let report = match trade_options(BudgetLimits::default(), space)
+        .and_then(|o| sysml_emit::run_what_if_with(&model, delta_pct, &o))
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match format {
         LintFormat::Markdown => print!("{}", render_what_if_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
