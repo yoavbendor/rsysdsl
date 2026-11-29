@@ -56,6 +56,7 @@ On the pinned 16-document PX4 + Pixhawk 6X corpus (answer key: 29 inter-document
 - **PDF extraction:** plain pypdf drops table cells; `scripts/fetch-px4-corpus.sh` now uses layout mode. Some table rows and all image-only facts are still lost.
 - **The GitHub API is not available for outside repos here;** the corpus is fetched over `raw.githubusercontent.com` at pinned SHAs. cppognee (docmem) is cloned read-only at `/home/user/yoavbendor/cppognee`; only `docmem.scan` runs offline (no LLM server).
 - **Parallel agents on one branch:** one agent per working tree; others in worktrees, merged by cherry-pick. Two agents both added "PATTERNS Pattern 9" — renumbered to 10 at merge.
+- **Run the CI steps, not only `cargo test --workspace`:** the bare-metal `cargo check -p embedded-flight-controller --no-default-features` step is the only `no_std` build. Macro code that is always emitted (trait impls, consts) must use `::core::` paths; `::std::` only inside `reflect`/`std`-gated code. PR #17 first failed CI on exactly this (`FTTI_MS: ::std::option::Option`).
 - **Trial hygiene:** `AGENTS.md` now advertises `examples/px4_fmuv6x/` (the earlier hand-built PX4 model); future corpus trials on PX4 must keep forbidding it.
 
 ## 5. Open decisions for the project owner

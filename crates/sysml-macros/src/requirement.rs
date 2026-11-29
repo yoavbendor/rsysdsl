@@ -112,17 +112,17 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                     syn::Error::new_spanned(attr, "`ftti_ms` must be a non-negative integer in #[sysml::safety_goal(...)]")
                 })?;
             let ftti_ms = match ftti_val {
-                Some(v) => quote!(::std::option::Option::Some(#v)),
+                Some(v) => quote!(::core::option::Option::Some(#v)),
                 None => {
                     ftti_missing = true;
-                    quote!(::std::option::Option::None)
+                    quote!(::core::option::Option::None)
                 }
             };
             safety_goal_impl = quote! {
                 impl ::sysml_dsl::core_contracts::SafetyGoal for #ident {
                     type Asil = #asil_path;
                     const SAFE_STATE: &'static str = #safe_state;
-                    const FTTI_MS: ::std::option::Option<u32> = #ftti_ms;
+                    const FTTI_MS: ::core::option::Option<u32> = #ftti_ms;
                 }
             };
             safety_goal_meta_tok = quote! {
