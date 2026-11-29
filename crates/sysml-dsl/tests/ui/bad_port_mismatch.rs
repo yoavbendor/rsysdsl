@@ -1,4 +1,5 @@
 use sysml_dsl::prelude::*;
+use sysml_dsl::Conjugated;
 
 #[sysml::item]
 #[derive(Default)]
