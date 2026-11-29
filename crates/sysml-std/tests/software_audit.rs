@@ -186,3 +186,49 @@ fn specializing_model_passes_strict_audit() {
         "{audit:#?}\n{text}"
     );
 }
+
+#[sysml::package(name = "FttiDemo")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("ISO26262Metadata::*")]
+pub mod ftti_demo {
+    use super::*;
+
+    #[sysml::requirement(id = "FT-1")]
+    #[sysml::safety_goal(asil = AsilB, safe_state = "Off")]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct NoFtti {}
+
+    #[sysml::requirement(id = "FT-2")]
+    #[sysml::safety_goal(asil = AsilB, safe_state = "Off", ftti_ms = 75)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct WithFtti {}
+
+    #[sysml::part]
+    #[sysml::satisfy(req = NoFtti, id = "FT-1")]
+    #[sysml::satisfy(req = WithFtti, id = "FT-2")]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Realizer {}
+}
+
+#[test]
+fn safety_goal_without_ftti_emits_no_number_and_is_a_tbd() {
+    use sysml_dsl::core_contracts::SafetyGoal;
+    assert_eq!(<ftti_demo::NoFtti as SafetyGoal>::FTTI_MS, None);
+    assert_eq!(<ftti_demo::WithFtti as SafetyGoal>::FTTI_MS, Some(75));
+
+    let model = Model::new(vec![iso26262_metadata_package(), ftti_demo::sysml_package()]);
+    let text = emit_model(&model);
+    assert!(text.contains("fttiMs = 75;"), "{text}");
+    assert_eq!(text.matches("fttiMs =").count(), 1, "absent FTTI must emit no value:\n{text}");
+    assert!(!text.contains("fttiMs = 0"), "{text}");
+
+    let ledger = sysml_emit::collect_tbd_ledger(&model);
+    assert_eq!(ledger.len(), 1, "{ledger:#?}");
+    assert!(ledger[0].reason.contains("FTTI not given in the source"), "{ledger:#?}");
+
+    let audit = audit_model_with_stdlib("ftti-demo", &model, None, None, true);
+    assert!(
+        audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
+        "{audit:#?}\n{text}"
+    );
+}

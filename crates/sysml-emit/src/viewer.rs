@@ -1062,8 +1062,10 @@ impl SnapshotBuilder {
         }
         if let Some(sg) = &r.safety_goal {
             let sg_str = format!(
-                "SafetyGoal [{}]: safe_state='{}', FTTI={}ms",
-                sg.asil, sg.safe_state, sg.ftti_ms
+                "SafetyGoal [{}]: safe_state='{}', FTTI={}",
+                sg.asil,
+                sg.safe_state,
+                sg.ftti_ms.map_or_else(|| "unknown (TBD)".to_string(), |v| format!("{v}ms"))
             );
             el.attributes.insert(
                 "metadataAnnotations".to_string(),
@@ -1882,7 +1884,7 @@ mod tests {
                     safety_goal: Some(SafetyGoalMeta {
                         asil: "ASIL_B".into(),
                         safe_state: "Alarm".into(),
-                        ftti_ms: 100,
+                        ftti_ms: Some(100),
                     }),
                     require_constraints: vec!["temp <= 85.0".into()],
                     ..Default::default()

@@ -18,7 +18,7 @@ fn fmea_faults_come_from_the_model() {
     assert_eq!(p.fault_name(), "PrimaryDoorInterlock::ContactsWeldedClosed");
     assert_eq!(m.fault_name(), "MonitorDoorInterlock::ContactsWeldedClosed");
     // Safety-goal metadata used by the monitors is the model's.
-    assert_eq!(<DoorInterlockCutoffRequirement as SafetyGoal>::FTTI_MS, 20);
+    assert_eq!(<DoorInterlockCutoffRequirement as SafetyGoal>::FTTI_MS, Some(20));
     assert_eq!(
         <DoorInterlockCutoffRequirement as SafetyGoal>::SAFE_STATE,
         MicrowaveState::DoorOpenCutoff.sysml_state_name()

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::ir::{
     AllocationUsage, AttributeUsage, ConnectionKind, ConnectionUsage, DirectedItem, Direction,
     Import, ItemDef, Model, Package, PackageMember, PartDef, PartUsage, PortDef, PortUsage,
-    RequirementDef, SafetyGoalMeta, SatisfyStmt, StateDef, StateUsage,
+    RequirementDef, SafetyGoalMeta, SatisfyStmt, StateDef, StateUsage, TbdKind, TbdMark,
 };
 
 /// ISO 26262 Automotive Safety Integrity Level.
@@ -433,8 +433,8 @@ impl SwHwSystem {
     ///   tasks `:> SwTask` with `period` / `deadline` / `wcet` in `s` (from `_ms`),
     ///   nodes `:> ComputeNode` (`cores`, `maxUtilization`), buses `:> BusChannel` (`latency`);
     /// - a partition ASIL A..D becomes a requirement def `<Partition>Integrity` carrying
-    ///   `@SafetyGoal { asil; safeState = <fallback>; fttiMs = 0; }` (the builder gives no FTTI,
-    ///   like a `#[sysml::safety_goal]` without `ftti_ms`) that the partition satisfies;
+    ///   `@SafetyGoal { asil; safeState = <fallback>; }` without `fttiMs` (the builder gives no FTTI,
+    ///   like a `#[sysml::safety_goal]` without `ftti_ms`; a TBD value marks the gap) that the partition satisfies;
     /// - a fallback state becomes `state def <Partition>Mode { Nominal; <fallback>; }`
     ///   exhibited by the partition.
     pub fn to_sysml_model(&self) -> Model {
@@ -505,8 +505,9 @@ impl SwHwSystem {
                     safety_goal: Some(SafetyGoalMeta {
                         asil: asil.as_str().to_string(),
                         safe_state: p.fallback_state.clone().unwrap_or_default(),
-                        ftti_ms: 0,
+                        ftti_ms: None,
                     }),
+                    tbd: vec![TbdMark::new(TbdKind::Value, "FTTI not given in the source")],
                     ..Default::default()
                 }));
             }

@@ -1282,7 +1282,9 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}@SafetyGoal {{", indent(level + 1));
         let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), sg.asil);
         let _ = writeln!(out, "{}safeState = \"{ss}\";", indent(level + 2));
-        let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), sg.ftti_ms);
+        if let Some(ftti) = sg.ftti_ms {
+            let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), ftti);
+        }
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     if let Some(subj) = &r.subject {
@@ -1799,7 +1801,10 @@ pub fn iso26262_metadata_package() -> Package {
                 attributes: vec![
                     attr("asil", "String"),
                     attr("safeState", "String"),
-                    attr("fttiMs", "Integer"),
+                    AttributeUsage {
+                        multiplicity: Some(Multiplicity::new(Some("0"), "1")),
+                        ..attr("fttiMs", "Integer")
+                    },
                 ],
             }),
             PackageMember::MetadataDef(MetadataDef {

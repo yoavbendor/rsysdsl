@@ -2397,8 +2397,7 @@ fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
         safe_state: fields.get("safeState").cloned().unwrap_or_default(),
         ftti_ms: fields
             .get("fttiMs")
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(0),
+            .and_then(|s| s.parse::<u32>().ok()),
     })
 }
 

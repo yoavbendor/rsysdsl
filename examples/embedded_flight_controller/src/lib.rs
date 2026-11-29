@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(PreventUncommandedThrust::REQ_ID, "SG-001");
         assert_eq!(<PreventUncommandedThrust as SafetyGoal>::Asil::LABEL, "ASIL_D");
         assert_eq!(PreventUncommandedThrust::SAFE_STATE, "CutOffValvesClosed");
-        assert_eq!(PreventUncommandedThrust::FTTI_MS, 50);
+        assert_eq!(PreventUncommandedThrust::FTTI_MS, Some(50));
 
         let total_latency = assembly.primary.reaction_time_s.value
             + assembly.monitor.trip_latency_s.value;

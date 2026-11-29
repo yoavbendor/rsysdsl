@@ -136,7 +136,6 @@ pub mod aeb_requirements {
     /// AEB shall command emergency braking safely even if PerceptionAI outputs are erroneous.
     #[sysml::requirement(id = "REQ-SAFE-01")]
     #[sysml::safety_goal(asil = AsilD, safe_state = "SafeStop")]
-    #[sysml::tbd(reason = "FTTI not given in the AEB system concept (fttiMs = 0 means unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct AebSafeBrakingGoal {}
 }

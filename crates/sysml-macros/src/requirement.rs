@@ -78,6 +78,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let mut subject: Option<(String, String)> = None;
     let mut subject_check = quote!();
     let mut safety_goal_impl = quote!();
+    let mut ftti_missing = false;
     let mut safety_goal_meta_tok = quote!(::std::option::Option::None);
 
     let ident = item.ident.clone();
@@ -103,19 +104,25 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                     "expected `safe_state = \"...\"` in #[sysml::safety_goal(...)]",
                 )
             })?;
-            let ftti_ms: u32 = sg_kv
+            let ftti_val: Option<u32> = sg_kv
                 .get_str("ftti_ms")
                 .map(|s| s.parse::<u32>())
                 .transpose()
                 .map_err(|_| {
                     syn::Error::new_spanned(attr, "`ftti_ms` must be a non-negative integer in #[sysml::safety_goal(...)]")
-                })?
-                .unwrap_or(0);
+                })?;
+            let ftti_ms = match ftti_val {
+                Some(v) => quote!(::std::option::Option::Some(#v)),
+                None => {
+                    ftti_missing = true;
+                    quote!(::std::option::Option::None)
+                }
+            };
             safety_goal_impl = quote! {
                 impl ::sysml_dsl::core_contracts::SafetyGoal for #ident {
                     type Asil = #asil_path;
                     const SAFE_STATE: &'static str = #safe_state;
-                    const FTTI_MS: u32 = #ftti_ms;
+                    const FTTI_MS: ::std::option::Option<u32> = #ftti_ms;
                 }
             };
             safety_goal_meta_tok = quote! {
@@ -247,7 +254,17 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         quote!()
     };
 
-    let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
+    let mut def_tbd_marks = crate::tbd::extract_tbd_marks(&item.attrs)?;
+    if ftti_missing {
+        def_tbd_marks.push(crate::tbd::mark_tokens(
+            "Value",
+            "FTTI not given in the source",
+            None,
+            None,
+            proc_macro2::Span::call_site(),
+        )?);
+    }
+    let def_tbd_tok = crate::tbd::quote_marks(&def_tbd_marks);
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let short_tok = quote_opt_str(&short_name);
     let doc_tok = quote_opt_str(&doc);

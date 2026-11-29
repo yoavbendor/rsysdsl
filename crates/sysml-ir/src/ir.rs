@@ -297,7 +297,9 @@ pub struct MetadataDef {
 pub struct SafetyGoalMeta {
     pub asil: String,
     pub safe_state: String,
-    pub ftti_ms: u32,
+    /// Fault tolerant time interval; `None` when the source gives none (emitted as a TBD, never 0).
+    #[serde(default)]
+    pub ftti_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
