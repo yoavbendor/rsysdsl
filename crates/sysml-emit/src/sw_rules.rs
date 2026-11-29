@@ -235,19 +235,20 @@ impl<'a> Ctx<'a> {
             .iter()
             .find_map(|d| self.decompositions.get(d.name.as_str()).copied())
             .unwrap_or(goal_asil);
-        let safe_states: BTreeSet<&str> = goals
+        // Compared case-insensitively: `safe_state = "SafeStop"` names the emitted `state safeStop`.
+        let safe_states: BTreeSet<String> = goals
             .iter()
             .filter_map(|g| g.safety_goal.as_ref())
-            .map(|sg| sg.safe_state.as_str())
+            .map(|sg| sg.safe_state.to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
         let fallback = !safe_states.is_empty() && self.has_state_named(&lineage, &safe_states);
         SwFacts { name: def.name.clone(), kinds, asil, fallback }
     }
 
-    fn has_state_named(&self, lineage: &[&'a PartDef], names: &BTreeSet<&str>) -> bool {
-        fn usage_has(u: &StateUsage, names: &BTreeSet<&str>) -> bool {
-            names.contains(u.name.as_str()) || u.states.iter().any(|s| usage_has(s, names))
+    fn has_state_named(&self, lineage: &[&'a PartDef], names: &BTreeSet<String>) -> bool {
+        fn usage_has(u: &StateUsage, names: &BTreeSet<String>) -> bool {
+            names.contains(&u.name.to_ascii_lowercase()) || u.states.iter().any(|s| usage_has(s, names))
         }
         let def_has = |sd: &StateDef| sd.states.iter().any(|s| usage_has(s, names));
         let lineage_names: BTreeSet<&str> = lineage.iter().map(|d| d.name.as_str()).collect();

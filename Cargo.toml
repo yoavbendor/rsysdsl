@@ -23,6 +23,7 @@ members = [
     "examples/microwave_sim",
     "examples/dishwasher_sim",
     "examples/power_tools_family_sim",
+    "examples/automotive_aeb",
 ]
 exclude = [
     "third_party/open-mbee/crates/sysmlv2-syntax",
@@ -57,6 +58,7 @@ bicycle = { path = "examples/bicycle" }
 earth-water-cycle = { path = "examples/earth_water_cycle" }
 solar-system = { path = "examples/solar_system" }
 starter-model = { path = "examples/starter_model" }
+automotive-aeb = { path = "examples/automotive_aeb" }
 
 # Primary SysML v2 parser & validation oracle (vendored from Open-MBEE/sysml-toolkit rev c8d256b
 # so Cargo never downloads the 2.1 GB upstream SysML-v2-Release git submodule)

@@ -1149,6 +1149,20 @@ impl LifterCtx {
                     pd.connections.push(lift_connection_usage(u));
                     LastMemberKind::Connection
                 }
+                ast::UsageKind::Allocation => {
+                    // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).
+                    if let ast::UsageDetail::Connector { ends } = &u.detail {
+                        if ends.len() >= 2 {
+                            pd.allocations.push(AllocationUsage {
+                                name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
+                                from: target_ref_to_string(&ends[0].target),
+                                to: target_ref_to_string(&ends[1].target),
+                                doc: None,
+                            });
+                        }
+                    }
+                    LastMemberKind::Other
+                }
                 ast::UsageKind::Exhibit => {
                     pd.exhibit_states
                         .push(self.lift_state_usage(file, pkg_name, part_name, lines, u, true));

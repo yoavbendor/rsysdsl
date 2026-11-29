@@ -120,8 +120,10 @@ rsysdsl elevate --model dishwasher --format markdown
 rsysdsl slice --model dishwasher --aspect thermal -o target/dw_thermal.sysml
 rsysdsl reconcile --kg target/px4_corpus/kg_export.json --model dishwasher --format markdown
 
-# Shallow-first SW/HW execution examples (validate_ir on builder models + 0-error OMG stdlib)
-cargo run -q -p sysml-emit --example automotive_progressive
+# SW/HW execution model (macros on SysmlStdSoftware; lint rules E003/E004/W001)
+cargo test -p automotive-aeb
+cargo run -q -p automotive-aeb --bin emit -- -o target/aeb.sysml --omit-std && rsysdsl lint --files target/aeb.sysml --strict --format markdown
+# Internal SwHwSystem brownfield-import example (builder lowered onto SysmlStdSoftware + validate_ir)
 cargo run -q -p sysml-emit --example px4_fmuv6x_brownfield
 
 # Validate any .sysml file with the embedded Open-MBEE sysml-toolkit oracle + OMG stdlib
