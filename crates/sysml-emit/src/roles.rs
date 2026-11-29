@@ -88,6 +88,9 @@ pub struct EffectiveAttr {
     /// Feature name (an anonymous `:>> ratedPower` redefinition is keyed `ratedPower`).
     pub key: String,
     pub role: Option<BudgetRole>,
+    /// D7: the role value replaces the subtree's contributions of that role (inherited along
+    /// the redefinition chain like the role).
+    pub aggregate: bool,
     pub value: AttrValue,
     pub unit: Option<String>,
     pub is_evidence: bool,
@@ -204,6 +207,7 @@ impl<'a> RoleIndex<'a> {
             .map(|key| {
                 let chain = &decls[&key];
                 let role = chain.iter().find_map(|(_, a)| a.budget_role);
+                let aggregate = chain.iter().any(|(_, a)| a.budget_aggregate);
                 let is_evidence = chain.iter().any(|(_, a)| a.is_evidence);
                 // The most-derived declaration that says anything about the value decides it.
                 let valued = chain.iter().find(|(_, a)| {
@@ -233,6 +237,7 @@ impl<'a> RoleIndex<'a> {
                 EffectiveAttr {
                     key,
                     role,
+                    aggregate,
                     value,
                     unit,
                     is_evidence,
@@ -327,6 +332,7 @@ impl<'a> RoleIndex<'a> {
                     if a.budget_role.is_some() {
                         e.role = a.budget_role;
                     }
+                    e.aggregate |= a.budget_aggregate;
                     if a.unit.is_some() {
                         e.unit = a.unit.clone();
                     }
@@ -339,6 +345,7 @@ impl<'a> RoleIndex<'a> {
                 None => base.push(EffectiveAttr {
                     key,
                     role: a.budget_role,
+                    aggregate: a.budget_aggregate,
                     value: if has_value { value } else { AttrValue::Absent },
                     unit: a.unit.clone(),
                     is_evidence: a.is_evidence,

@@ -65,6 +65,8 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_bind_dimension.rs");
     t.compile_fail("tests/ui/bad_bind_unit_scale.rs");
     t.compile_fail("tests/ui/bad_bind_budget_role.rs");
+    // C3.2 / D7: an aggregate needs an additive role
+    t.compile_fail("tests/ui/bad_budget_aggregate_role.rs");
     t.compile_fail("tests/ui/bad_unit_not_in_omg.rs");
     t.compile_fail("tests/ui/bad_constraint_dimension.rs");
     t.compile_fail("tests/ui/bad_guard_dimension.rs");

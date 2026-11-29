@@ -1,0 +1,6 @@
+error: `budget_aggregate` on attribute `mass` needs an additive budget role
+       help: add budget = "mass" | "power" | "waste_heat" | "cost" (the value then replaces the subtree's contributions of that role)
+ --> tests/ui/bad_budget_aggregate_role.rs:8:5
+  |
+8 |     #[sysml::attr(budget_aggregate, default = 1.9, unit = "kg")]
+  |     ^

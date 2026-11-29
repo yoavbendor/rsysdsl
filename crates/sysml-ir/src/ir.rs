@@ -417,6 +417,12 @@ pub struct AttributeUsage {
     /// role may still be inherited from the attribute this one redefines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_role: Option<BudgetRole>,
+    /// D7 (`#[sysml::attr(budget = "mass", budget_aggregate)]`): this role value is the total of
+    /// the owning part *including* its subtree, so it REPLACES its descendants' contributions of
+    /// the same role instead of adding to them. Emitted as `aggregate = true;` in the
+    /// `BudgetRole` metadata; inherited by redefinitions like the role itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_aggregate: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

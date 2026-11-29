@@ -416,18 +416,19 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     } else {
         a.doc.clone()
     };
-    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() || a.budget_role.is_some() {
+    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() || a.budget_role.is_some() || a.budget_aggregate {
         let _ = writeln!(out, " {{");
         emit_doc(&doc, level + 1, out);
         emit_tbd(&a.tbd, level + 1, out);
         if let Some(role) = a.budget_role {
             let _ = writeln!(
                 out,
-                "{}@{}::{} {{ role = \"{}\"; }}",
+                "{}@{}::{} {{ role = \"{}\";{} }}",
                 indent(level + 1),
                 BUDGET_METADATA_PACKAGE,
                 BUDGET_ROLE_DEF,
-                role.as_str()
+                role.as_str(),
+                if a.budget_aggregate { " aggregate = true;" } else { "" }
             );
         }
         for sub in &a.nested_attributes {
@@ -1721,13 +1722,20 @@ pub fn budget_metadata_package() -> Package {
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: BUDGET_ROLE_DEF.to_string(),
             doc: Some(
-                "role: mass | power | waste_heat | cost | latency | efficiency | none.".to_string(),
+                "role: mass | power | waste_heat | cost | latency | efficiency | none. aggregate = true: the value is the total of the owning part including its subtree and replaces the subtree's contributions of that role.".to_string(),
             ),
-            attributes: vec![AttributeUsage {
-                name: Some("role".to_string()),
-                type_name: Some("String".to_string()),
-                ..Default::default()
-            }],
+            attributes: vec![
+                AttributeUsage {
+                    name: Some("role".to_string()),
+                    type_name: Some("String".to_string()),
+                    ..Default::default()
+                },
+                AttributeUsage {
+                    name: Some("aggregate".to_string()),
+                    type_name: Some("Boolean".to_string()),
+                    ..Default::default()
+                },
+            ],
         }), PackageMember::MetadataDef(MetadataDef {
             name: sysml_ir::BUDGET_TOTAL_DEF.to_string(),
             doc: Some(

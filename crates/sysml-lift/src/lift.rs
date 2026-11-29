@@ -1933,12 +1933,25 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         is_evidence,
         tbd: body_tbd_marks(u),
         budget_role: body_budget_role(u),
+        budget_aggregate: body_budget_aggregate(u),
     }
 }
 
 /// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
 fn body_budget_role(u: &ast::Usage) -> Option<sysml_ir::BudgetRole> {
     body_budget_meta(u, sysml_ir::BUDGET_ROLE_DEF)
+}
+
+/// `aggregate = true;` in an attribute's `@SysmlStdBudget::BudgetRole` metadata (D7).
+fn body_budget_aggregate(u: &ast::Usage) -> bool {
+    u.body.iter().flatten().any(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
+            let (ty, _) = first_typed_by(&sub.declaration);
+            ty.as_deref().and_then(|t| t.rsplit("::").next()) == Some(sysml_ir::BUDGET_ROLE_DEF)
+                && extract_metadata_fields(sub).get("aggregate").map(|v| v.trim()) == Some("true")
+        }
+        _ => false,
+    })
 }
 
 /// Lift the `role` of a `@SysmlStdBudget::<def_name> { role = "..."; }` from an attribute body.

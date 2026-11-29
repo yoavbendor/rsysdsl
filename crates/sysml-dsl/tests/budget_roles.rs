@@ -17,7 +17,8 @@ pub mod budget_role_demo {
     pub struct Heater {
         #[sysml::attr(budget = "power", default = 2000.0, unit = "W")]
         pub rated_power_w: Quantity<f64>,
-        #[sysml::attr(budget = "mass", default = 1.2, unit = "kg")]
+        /// Whole-heater mass: replaces any part masses (D7).
+        #[sysml::attr(budget = "mass", budget_aggregate, default = 1.2, unit = "kg")]
         pub mass_kg: Quantity<f64>,
         #[sysml::attr(budget = "efficiency", default = 0.97, dimensionless)]
         pub eta: f64,
@@ -76,6 +77,18 @@ fn budget_roles_emit_audit_and_round_trip() {
     assert_eq!(role_of(m, "responseTime"), Some(BudgetRole::Latency));
     assert_eq!(role_of(m, "supplyCapacity"), Some(BudgetRole::None));
     assert_eq!(role_of(m, "voltage"), None);
+    // D7: the aggregate flag survives emit -> lift.
+    let agg = m.packages.iter().find_map(|p| {
+        p.members.iter().find_map(|x| match x {
+            PackageMember::PartDef(d) if d.name == "Heater" => d
+                .attributes
+                .iter()
+                .find(|a| a.name.as_deref() == Some("massKg"))
+                .map(|a| a.budget_aggregate),
+            _ => None,
+        })
+    });
+    assert_eq!(agg, Some(true));
 }
 
 #[test]

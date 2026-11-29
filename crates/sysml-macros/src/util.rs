@@ -539,6 +539,21 @@ pub fn build_attr_usage_tokens(
         None => quote!(::std::option::Option::None),
     };
 
+    let budget_aggregate = kv.has_flag("budget_aggregate");
+    if budget_aggregate
+        && !matches!(
+            kv.get_str("budget").as_deref().map(str::trim),
+            Some("mass" | "power" | "waste_heat" | "cost")
+        )
+    {
+        return Err(syn::Error::new(
+            attr_span,
+            format!(
+                "`budget_aggregate` on attribute `{field_name_rust}` needs an additive budget role\n\
+                 help: add budget = \"mass\" | \"power\" | \"waste_heat\" | \"cost\" (the value then replaces the subtree's contributions of that role)"
+            ),
+        ));
+    }
     let name_tok = quote_opt_str(&attr_name);
     let ty_tok = quote_opt_str(&type_name);
     let subsets_tok = quote_vec_str(&subsets);
@@ -566,6 +581,7 @@ pub fn build_attr_usage_tokens(
             is_evidence: #is_evidence,
             tbd: #tbd_tok,
             budget_role: #budget_tok,
+            budget_aggregate: #budget_aggregate,
         }
     })
 }

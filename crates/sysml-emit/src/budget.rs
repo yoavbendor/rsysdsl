@@ -185,6 +185,15 @@ enum Dom {
 
 const DOMS: [Dom; 4] = [Dom::Mass, Dom::Power, Dom::Heat, Dom::Cost];
 
+fn dom_name(d: Dom) -> &'static str {
+    match d {
+        Dom::Mass => "mass",
+        Dom::Power => "power",
+        Dom::Heat => "waste_heat",
+        Dom::Cost => "cost",
+    }
+}
+
 fn dom_unit(d: Dom) -> &'static str {
     match d {
         Dom::Mass => "kg",
@@ -197,6 +206,8 @@ fn dom_unit(d: Dom) -> &'static str {
 #[derive(Default)]
 struct PartItems {
     items: Vec<(Dom, f64)>,
+    /// D7: per domain, the part's own value is a `budget_aggregate` (replaces its subtree).
+    aggregate: [bool; 4],
     unresolved: Vec<(Dom, UntrackedAttr)>,
     untracked: Vec<(Dom, UntrackedAttr)>,
     /// Latency-role sum in `s` (per definition; the critical path is not multiplied).
@@ -209,6 +220,7 @@ struct PartItems {
 fn part_items(name: &str, attrs: &[EffectiveAttr]) -> PartItems {
     let mut out = PartItems::default();
     let mut part_power = 0.0;
+    let mut power_aggregate = false;
     let mut part_heat: Option<f64> = None;
     let mut part_eff: Option<f64> = None;
     for a in attrs {
@@ -230,11 +242,23 @@ fn part_items(name: &str, attrs: &[EffectiveAttr]) -> PartItems {
                 match (&a.value, scaled) {
                     (AttrValue::Absent, _) => {}
                     (_, Some(v)) => match role {
-                        BudgetRole::Power => part_power += v,
-                        BudgetRole::WasteHeat => *part_heat.get_or_insert(0.0) += v,
+                        BudgetRole::Power => {
+                            part_power += v;
+                            power_aggregate |= a.aggregate;
+                        }
+                        BudgetRole::WasteHeat => {
+                            *part_heat.get_or_insert(0.0) += v;
+                            out.aggregate[Dom::Heat as usize] |= a.aggregate;
+                        }
                         BudgetRole::Latency => *out.latency.get_or_insert(0.0) += v,
-                        BudgetRole::Mass => out.items.push((Dom::Mass, v)),
-                        _ => out.items.push((Dom::Cost, v)),
+                        BudgetRole::Mass => {
+                            out.aggregate[Dom::Mass as usize] |= a.aggregate;
+                            out.items.push((Dom::Mass, v))
+                        }
+                        _ => {
+                            out.aggregate[Dom::Cost as usize] |= a.aggregate;
+                            out.items.push((Dom::Cost, v))
+                        }
                     },
                     _ => match role {
                         BudgetRole::Mass => out.unresolved.push((Dom::Mass, entry(name, a))),
@@ -263,11 +287,14 @@ fn part_items(name: &str, attrs: &[EffectiveAttr]) -> PartItems {
     }
     if part_power > 0.0 {
         out.items.push((Dom::Power, part_power));
+        out.aggregate[Dom::Power as usize] = power_aggregate;
     }
     match (part_heat, part_eff) {
         (Some(h), _) => out.items.push((Dom::Heat, h)),
         (None, Some(eta)) if part_power > 0.0 && (0.0..1.0).contains(&eta) => {
+            // Heat derived from an aggregate power is the subtree's heat as well.
             out.items.push((Dom::Heat, part_power * (1.0 - eta)));
+            out.aggregate[Dom::Heat as usize] = power_aggregate;
         }
         _ => {}
     }
@@ -307,6 +334,9 @@ struct UsageWalker<'i, 'a> {
     reached: BTreeSet<String>,
     /// Structural reasons that make every limited domain `incomplete` (cycles).
     issues: Vec<String>,
+    /// D7: per-domain "overlapping aggregate" reasons (a part and a descendant both carry the
+    /// same role and the parent value is not marked `budget_aggregate`).
+    overlaps: [Vec<String>; 4],
 }
 
 impl<'i, 'a> UsageWalker<'i, 'a> {
@@ -325,7 +355,11 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             &def.name,
         );
         let own = part_items(&def.name, &attrs);
+        let own_aggregate = own.aggregate;
+        let own_domains: [bool; 4] = DOMS.map(|d| own.items.iter().any(|(x, _)| *x == d));
         let mut sub = SubTree::default();
+        // Children are collected apart so an aggregate can replace them (D7).
+        let mut kids = SubTree::default();
         for (d, v) in own.items {
             sub.items[d as usize].push((path.to_string(), v, 1));
         }
@@ -379,7 +413,7 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
                     for d in DOMS {
                         if own.items.iter().any(|(x, _)| *x == d) {
                             DomainAcc::push_unique(
-                                &mut sub.unresolved[d as usize],
+                                &mut kids.unresolved[d as usize],
                                 UntrackedAttr {
                                     element: child_path.clone(),
                                     attribute: format!("multiplicity {mult} (recursive)"),
@@ -394,13 +428,13 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             }
             let child_sub = self.usage(child, &p.attributes, &p.nested_parts, &child_path, stack);
             match instance_count(p.multiplicity.as_ref()) {
-                Ok(n) => sub.absorb(child_sub, n),
+                Ok(n) => kids.absorb(child_sub, n),
                 Err(lower) => {
                     let mult = p.multiplicity.as_ref().map(|m| m.render()).unwrap_or_default();
                     for d in DOMS {
                         if !child_sub.items[d as usize].is_empty() {
                             DomainAcc::push_unique(
-                                &mut sub.unresolved[d as usize],
+                                &mut kids.unresolved[d as usize],
                                 UntrackedAttr {
                                     element: child_path.clone(),
                                     attribute: format!("multiplicity {mult}"),
@@ -411,10 +445,32 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
                         }
                     }
                     // The lower bound keeps `fail` sound; `unresolved` keeps `pass` impossible.
-                    sub.absorb(child_sub, lower);
+                    kids.absorb(child_sub, lower);
                 }
             }
         }
+        for d in DOMS {
+            let i = d as usize;
+            if own_aggregate[i] {
+                // The part's own value already is its subtree's total: it replaces them.
+                kids.items[i].clear();
+                kids.unresolved[i].clear();
+                kids.untracked[i].clear();
+            } else if own_domains[i] && !kids.items[i].is_empty() {
+                let first = kids.items[i][0].0.clone();
+                let msg = format!(
+                    "overlapping aggregate: `{path}` (`{}`) has its own {} value and so do its parts \
+                     (e.g. `{first}`); mark the parent attribute `budget_aggregate` if it is the \
+                     subtree total, otherwise remove the double entry",
+                    def.name,
+                    dom_name(d)
+                );
+                if !self.overlaps[i].contains(&msg) {
+                    self.overlaps[i].push(msg);
+                }
+            }
+        }
+        sub.absorb(kids, 1);
         sub
     }
 
@@ -595,6 +651,7 @@ pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
         idx: &idx,
         reached: BTreeSet::new(),
         issues: Vec::new(),
+        overlaps: Default::default(),
     };
     let mut total = SubTree::default();
     let mut roots: Vec<String> = Vec::new();
@@ -717,6 +774,11 @@ pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
         }
         RollupMode::UsageTree
     };
+    for d in DOMS {
+        for o in &walker.overlaps[d as usize] {
+            accs[d as usize].reasons.push(o.clone());
+        }
+    }
     for issue in &walker.issues {
         for acc in accs.iter_mut() {
             if !acc.reasons.contains(issue) {
@@ -990,6 +1052,10 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
     }
     let status = match limit {
         None => BudgetStatus::Pass,
+        // An overlap double-counts, so an excess proves nothing: incomplete, not fail (D7).
+        Some(_) if reasons.iter().any(|r| r.starts_with("overlapping aggregate")) => {
+            BudgetStatus::Incomplete
+        }
         Some(l) if total > l + 1e-9 => BudgetStatus::Fail,
         Some(_) if !reasons.is_empty() => BudgetStatus::Incomplete,
         Some(_) => BudgetStatus::Pass,
@@ -1109,6 +1175,61 @@ mod tests {
         })
     }
 
+
+    /// D7: a parent role value and a descendant's of the same role overlap (incomplete, never
+    /// a false fail); `budget_aggregate` on the parent replaces the subtree's contributions.
+    #[test]
+    fn aggregate_role_replaces_subtree_and_overlap_is_incomplete() {
+        let build = |aggregate: bool| {
+            let mut tool_mass = attr("mass", "2.0", Some("kg"), Some(BudgetRole::Mass));
+            tool_mass.budget_aggregate = aggregate;
+            Model::new(vec![Package {
+                name: "Agg".into(),
+                members: vec![
+                    part("Motor", vec![attr("mass", "0.5", Some("kg"), Some(BudgetRole::Mass))]),
+                    PackageMember::PartDef(PartDef {
+                        name: "Tool".into(),
+                        attributes: vec![tool_mass],
+                        parts: vec![PartUsage {
+                            name: Some("motor".into()),
+                            type_names: vec!["Motor".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "Bench".into(),
+                        parts: vec![PartUsage {
+                            name: Some("tools".into()),
+                            type_names: vec!["Tool".into()],
+                            multiplicity: Some(sysml_ir::Multiplicity {
+                                lower: None,
+                                upper: "2".into(),
+                            }),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }])
+        };
+        let limits = BudgetLimits {
+            max_mass_kg: Some(4.5),
+            ..Default::default()
+        };
+        // Overlap: 2 x (2.0 + 0.5) = 5.0 > 4.5, but the excess is a double count -> incomplete.
+        let r = analyze_budgets(&build(false), &limits);
+        assert_eq!(r.mass.total, 5.0);
+        assert_eq!(r.mass.status, BudgetStatus::Incomplete, "{:?}", r.mass.reasons);
+        assert!(r.mass.reasons.iter().any(|x| x.starts_with("overlapping aggregate")));
+        assert!(!r.ok);
+        // Aggregate: the tool mass replaces the motor's -> 2 x 2.0 = 4.0, pass.
+        let r = analyze_budgets(&build(true), &limits);
+        assert_eq!(r.mass.total, 4.0);
+        assert_eq!(r.mass.status, BudgetStatus::Pass, "{:?}", r.mass.reasons);
+        assert!(r.ok);
+    }
 
     #[test]
     fn edge_ai_robot_critical_path_fps_and_hot_spots_from_roles() {
