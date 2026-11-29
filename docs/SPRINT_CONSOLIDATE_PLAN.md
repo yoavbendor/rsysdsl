@@ -126,3 +126,18 @@ Order: C1 ∥ C1-T → C2 → C3 → C4 ∥ C5 → T5. C1-T runs in parallel wit
 
 ## T5 corpus (decided)
 The owner chose the **PX4 + Pixhawk 6X corpus**, pinned to commit SHAs. Protocol, contamination controls, prerequisites and grading: [`trials/T5_PROTOCOL.md`](trials/T5_PROTOCOL.md). Note: docmem lives in the separate `yoavbendor/cppognee` repo and the current driver script embeds a hand-written alias table, which T5 forbids.
+
+## T5 — status: done
+3/3 runs clean end to end (audit 0/0, lint, reconcile PASS, view); 0 contamination; conflicts surfaced 2–7 of 29; coverage ≤ ~30% of interfaces; aliases hand-curated from the corpus in every run (no scan→KG producer). Results: [`HAIKU_TRIAL.md`](HAIKU_TRIAL.md) "Trial 5"; grading: [`trials/T5_GRADING.md`](trials/T5_GRADING.md).
+
+## C6 — Fixes from T5 (next)
+Ordered by danger (silent-wrong first):
+1. **Emit integrity:** `rsysdsl new` names the binary `<crate>-emit`; emitted header stamps crate name + source hash; `audit`/`lint` print it. Docs: never share a `CARGO_TARGET_DIR` across model crates with same-named bins.
+2. **`reconcile` honesty:** generate conflict candidates from the scan (same entity, different numbers/names across documents) instead of trusting the model's own ids; require the TBD on the element that carries the value; gate PASS on entity coverage; out-of-scope marker for R001; match state defs; accept TBDs on transitions; per-value provenance (R003).
+3. **Docs leak numbers:** remove literal defaults from PATTERNS Pattern 10 (`cores`, `maxUtilization`) — use `tbd_value` in templates.
+4. **`budget` no-data status** (`incomplete`/`no_data` when zero contributors, even without a limit).
+5. **`audit` summary line** stating open TBDs and verified/unknown requirement counts, so a strict pass is not read as "verified".
+6. **Units:** reconcile `units.rs` with what is accepted (`MHz`, `degC` listed but rejected); accept `ohm` as an alias of `Ω`; decide on a byte/bit unit (custom unit with a std definition).
+7. **Imports:** auto-import or compile error when a Rust-side std type's SysML package is not imported (`DataBusPort` → `SysmlStdFlows`).
+8. **Lint info for bus channels with no rate/latency and no TBD.**
+9. **Missing feature (bigger):** a docmem scan → KG producer with automatic alias grouping and table-aware extraction, so T5's "no hand-written aliases" goal becomes achievable; then re-run T5 (T6) on the same key.

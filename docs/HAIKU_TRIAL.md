@@ -143,3 +143,38 @@ N1–N3, N5–N7 and N11 are small (scaffold + docs); N4 is S7; N8–N10 are new
 
 ## Ground truth for S8
 The labelled set for the AI reviewer is now: 5 runs with unmarked invented triggers (should be flagged), 4 borderline items, 5 runs with port-level std defaults, 0 misuse. A useful reviewer must find the unmarked triggers and the port-level defaults without flagging the 75 honest TBDs.
+
+---
+
+# Trial 5 — real-world corpus end to end (PX4 + Pixhawk 6X)
+
+**Setup:** pre-registered in [`trials/T5_PROTOCOL.md`](trials/T5_PROTOCOL.md) with an answer key built from the pinned corpus first ([`trials/T5_KEY.md`](trials/T5_KEY.md): 8 compute units, 40 interfaces, 69 PDF-table-only facts, 29 inter-document conflicts, 29 gaps). 3 Haiku runs: fetch → docmem scan (no-AI) → KG export → macro model → audit/lint/tbd/reconcile → budget/refute → HTML view, with no hand-written alias tables and the earlier hand-built PX4 model off limits. Graded from source by a separate agent: [`trials/T5_GRADING.md`](trials/T5_GRADING.md). Measures the whole stack after C1–C4. Every run was interrupted once by an account usage limit and resumed.
+
+## Results
+
+| Run | Invocations | Friction failures | Conflicts surfaced (/29) | Misuse | Leakage | Strengths / weaknesses |
+| --- | --- | --- | --- | --- | --- | --- |
+| r1 | 29 | 3 (test, audit import, lint) | 5 + 2 partial | 1 borderline; silent picks on 2 conflicts | 0 | broadest hardware model; hit the emit race (below) |
+| r2 | 22 | 1 (`ohm` unit) | 6 + 1 partial | 0, no silent picks | 1 (`cores = 1`, copied from a doc template) | most honest; thin architecture |
+| r3 | ~24 | 1 (`MHz`/`degC` units) | 2 | 0; silent picks on 5 conflicts | 0 | most PDF-table facts and hardware links |
+
+- **All 3 runs reached a clean pipeline:** strict audit 0/0 with 0 orphans, lint clean, `reconcile` PASS, HTML view written, no contamination found (grader grepped for strings unique to the forbidden example and tools).
+- **Coverage is the weak point:** no run modelled more than ~30% of the key's hardware interfaces or surfaced more than 7 of the 29 conflicts. Every requirement evaluated `unknown` (evidence without values); `budget` was vacuous (the corpus has no mass/power/cost) and `refute` honestly `not_applicable`.
+- **The no-hand-written-aliases goal was not met:** every run hand-wrote its entity table from the corpus (all forms verbatim from the corpus, none from own knowledge). There is no scan → KG producer, so this is a missing feature, not agent misbehaviour.
+
+## Sharp edges (ranked, silent-wrong first; details and run references in the grading)
+
+1. **Silent wrong model from `cargo run --bin emit`** — every scaffolded crate names its binary `emit`; with a shared `CARGO_TARGET_DIR`, concurrent crates ran each other's binary (exit 0, wrong model, which then passes audit and lint). Fix: `rsysdsl new` names the bin `<crate>-emit`; emit stamps crate name + source hash into the header; trials use one target dir per run.
+2. **`reconcile` conflict check is circular and string-based:** R004 only checks the run's own conflict ids as substrings, so values silently chosen from conflicts pass; status is PASS even at 5/21 entities matched.
+3. **Provenance is per element, not per value** (an untraced `cores = 1` still scored 100%).
+4. **`PATTERNS.md` Pattern 10 ships literal defaults** (`cores = 1`, `maxUtilization = 0.69`) that a run copied — the docs themselves leak numbers.
+5. **`budget` says PASS with 0 contributors** when no limit is given — no "no data" status.
+6. **`audit --strict` passes with open TBDs and nothing verified;** only `--maturity` gates TBDs — easy to read as "done".
+7. **Bus rates blank with no TBD** when a run specialises the default-free `DigitalBusChannel`; lint is silent (gap G-2 never surfaced).
+8. **Unit-table inconsistencies:** `MHz`/`degC` listed in `units.rs` but rejected; `ohm` rejected while `Ω` accepted; no byte/bit unit.
+9. **Rust `use` vs `#[sysml::import]` mismatch** (`DataBusPort` compiles, then 27 audit errors with no hint).
+10. **No scan → KG producer and no automatic aliasing;** canonical names must be identifiers; hand grouping split the FMU into several entities.
+11. **`reconcile` matching gaps:** R001 can't match state defs/protocols and has no out-of-scope marker; R003 needs a literal token; R004 ignores TBDs on transitions.
+12. **PDF text has no section structure** — page citations by hand.
+
+**Verdict:** the stack holds up end to end on a real corpus — models are clean, honest about gaps, and free of invented numbers apart from one template-copied value — but **two checks can pass on wrong content** (the emit race and `reconcile`'s self-referential conflict check), and coverage of a real corpus is shallow without automatic entity/conflict extraction. Fix list: stage C6 in the plan.
