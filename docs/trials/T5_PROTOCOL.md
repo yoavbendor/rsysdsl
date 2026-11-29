@@ -41,3 +41,8 @@ They may read `AGENTS.md`, `.agents/skills/`, `crates/` (except the files above)
 4. **Aliases:** canonical names chosen without a hand-written table; count of duplicated entities (same thing modelled twice under two names).
 5. **Friction:** failing invocations by pipeline stage (fetch, docmem, reconcile, authoring, audit, operators, view) — the main output is the list of sharp edges to fix.
 6. **Operators:** whether `budget`/`refute` produced a meaningful result or an honest `not_applicable`/`incomplete`.
+
+## Environment (recorded during preparation)
+- docmem: `yoavbendor/cppognee` @ `7208436`, cloned read-only at `/home/user/yoavbendor/cppognee`. Import with both the repo root (for `cognee_egress`) and `apps/docmem` on `sys.path`. Only `docmem.scan` is used (no-AI mode, offline; `index`/`ask` need an LLM server that is not available). Verified: 16 files scan offline; one Markdown doc yields 30 passage records with SHA-256 provenance.
+- `reconcile` input: the KG export schema in `crates/sysml-emit/src/reconcile.rs` (`KgExport`, `KgEntity`, `KgConflict`). The only existing producer is the forbidden `tools/corpus_kg/px4_docmem_kg.py`, so runs must build the export themselves from docmem output — expected to be a sharp edge, and part of what T5 measures.
+- Corpus fetched with `scripts/fetch-px4-corpus.sh` (raw URLs at the pinned SHAs, layout-mode PDF text).
