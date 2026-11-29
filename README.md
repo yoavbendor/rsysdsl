@@ -2,6 +2,8 @@
 
 `rsysdsl` is a Cargo workspace MVP that lets systems engineers and AI coding agents author systems in **idiomatic, strongly typed Rust** (`struct`, `enum`, traits, and proc-macros) and deterministically compile them into **OMG-valid SysML v2 (`.sysml`)** — with a **SysML v2 -> Rust DSL lifter**, **compile-time MBSE & anti-semantic-leakage safety enforced by `rustc`**, and an **executable verification loop** validated end-to-end against **Airbus Central R&T's Apollo 11 SysML v2 mission model**.
 
+> **Status & handover:** current state, conclusions, next steps and how to run it behind corporate gates are in [`docs/HANDOFF.md`](docs/HANDOFF.md) (start there) and [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md).
+
 ## 3-Tier Anti-Semantic-Leakage Architecture
 
 To prevent AI coding agents from burying hidden safety `if`s in unconstrained Rust that never appear in `.sysml` or the ASPICE traceability matrix, `rsysdsl` enforces three strict tiers at `rustc` compile time:

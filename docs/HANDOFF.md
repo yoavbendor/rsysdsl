@@ -4,6 +4,23 @@ Written at the end of a Claude Code session (late November 2026) for whoever con
 
 Read in this order: this file → [`SPRINT_CONSOLIDATE_PLAN.md`](SPRINT_CONSOLIDATE_PLAN.md) (current sprint: problems, design decisions D1–D7, per-stage status notes, deferred items) → [`HAIKU_TRIAL.md`](HAIKU_TRIAL.md) (trial evidence, incl. "Trial 5") → [`trials/`](trials/) (T3 and T5 protocols, keys, gradings). Older plan: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
 
+## 0. Trying it locally (corporate network / air-gapped)
+Follow [`CORPORATE_OFFLINE_SETUP.md`](CORPORATE_OFFLINE_SETUP.md) §1–2c. Verified on this branch: a fully offline build from `./scripts/vendor-offline.sh` (74 MB vendor set) checks the whole workspace and passes the starter-model tests and the strict OMG audit. Use Rust 1.97.0 (or skip `gate1_compile_time_safety` on another rustc). The PX4 corpus pipeline needs the corpus, `pypdf` and the cppognee clone fetched on a connected machine first (§2c). Quick smoke test:
+```bash
+cargo install --path crates/sysml-cli --locked          # add --offline when vendored
+cargo test -p starter-model
+rsysdsl budget --model dishwasher --format markdown
+rsysdsl refute --model power-tools-family --max-mass-kg 2.20 --format markdown
+cargo test -p automotive-aeb -p px4-fmuv6x            # SW/HW lint rules on macro models
+```
+
+## Conclusions (trials T1–T5 and this sprint)
+1. **The core bet holds.** Haiku-class agents author clean, auditable models from written specs (T1 → T3 friction fell from 8/17/24 calls to ~5–10 with almost no failures) and from a real 16-document corpus (T5: 3/3 clean end to end).
+2. **Honesty tooling works when it is structural.** TBDs, `evidence`, mandatory units and budget roles turned "silent guess" into counted, visible debt: T3 had 0 TBD misuse and 0 numeric leakage across 107 TBDs; T5 had one leaked number — copied from our own doc template.
+3. **The remaining risks are checks that can pass on wrong content**, not authoring friction: the shared `emit` binary name (T5), and `reconcile` trusting the model's own list of conflicts. Silent passes were also the main finding of the operator review that started this sprint (a 2000 W heater passing a 100 W budget). Every new check should be tested against "what if the content is wrong but well-formed?".
+4. **Corpus → model is the frontier.** Coverage of a real corpus is shallow (≤ ~30% of interfaces, ≤ 7 of 29 conflicts) because entity, alias, table and conflict extraction are manual. A scan → KG producer (C6.9) is the highest-leverage next feature.
+5. **Process lessons:** pre-register trial protocols and answer keys, grade from source with a separate agent, keep trial agents away from reports and earlier models, one build folder per crate/run, commit after every item (usage limits interrupted agents repeatedly).
+
 ## 1. Where things stand (this sprint: "Consolidate & Deepen", no new subcommands)
 
 | Stage | What | Status |
