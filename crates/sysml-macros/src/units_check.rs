@@ -393,6 +393,54 @@ pub fn field_unit_fn(ident: &syn::Ident, fields: &syn::Fields) -> syn::Result<To
     })
 }
 
+/// SysML feature key of a named field: `#[sysml::name]` / `name = "..."`, else the simple name
+/// of what it redefines (an anonymous `:>> x` redefinition), else the camelCase Rust name.
+pub fn field_sysml_key(f: &syn::Field) -> syn::Result<String> {
+    let rust = f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+    if let Some(n) = crate::util::extract_sysml_name_override(&f.attrs)? {
+        return Ok(n);
+    }
+    for a in &f.attrs {
+        for kind in ["attr", "part", "port"] {
+            if is_sysml_attr(a, kind) {
+                if let syn::Meta::List(_) = &a.meta {
+                    let kv: KvArgs = a.parse_args()?;
+                    if let Some(n) = kv.get_str("name") {
+                        return Ok(n);
+                    }
+                    if let Some(r) = kv.get_str("redefines") {
+                        let simple = r.rsplit("::").next().unwrap_or(&r);
+                        let simple = simple.rsplit('.').next().unwrap_or(simple);
+                        return Ok(simple.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(crate::util::snake_to_camel(&rust))
+}
+
+/// `impl SysmlFields` (Rust name, SysML key, checked unit of every named field), consumed by the
+/// compile-time checks and the SysML names of `#[sysml::satisfy(..., bind(...))]` (C3 / D6).
+pub fn sysml_fields_impl(ident: &syn::Ident, fields: &syn::Fields) -> syn::Result<TokenStream> {
+    let units: BTreeMap<String, String> = field_units(fields)?.into_iter().collect();
+    let mut rows = Vec::new();
+    if let syn::Fields::Named(named) = fields {
+        for f in &named.named {
+            let rust = f.ident.as_ref().unwrap().to_string();
+            let key = field_sysml_key(f)?;
+            let unit = units.get(&rust).cloned().unwrap_or_default();
+            let unit = if unit.is_empty() || units::is_known_unit(&unit) { unit } else { String::new() };
+            rows.push(quote!((#rust, #key, #unit)));
+        }
+    }
+    Ok(quote! {
+        impl ::sysml_dsl::core_contracts::SysmlFields for #ident {
+            const SYSML_FIELDS: &'static [::sysml_dsl::core_contracts::SysmlField] = &[#(#rows),*];
+        }
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // 2. Dimensional analysis of closed expressions
 // ---------------------------------------------------------------------------------------------

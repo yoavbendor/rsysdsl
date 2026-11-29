@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: dimension mismatch in `bind`: `actual_power_w` [W] has dimension kg*m^2*s^-3, but `self.motor.mass` [kg] has dimension kg (both sides of comparisons, `+` and `-` must have the same dimension)
+  --> tests/ui/bad_bind_dimension.rs:25:1
+   |
+25 | #[sysml::part]
+   | ^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `assert_bind_units`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/units.rs
+   |
+   |         panic!("{}", m.as_str());
+   |         ------------------------ in this macro invocation

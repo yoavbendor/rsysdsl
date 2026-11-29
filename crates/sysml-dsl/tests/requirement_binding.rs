@@ -1,0 +1,112 @@
+//! C3.1 / D6: `#[sysml::satisfy(req = R, bind(req_attr = self.design.path, total = budget(mass)))]`
+//! binds requirement attributes to design values of the satisfying part. `rustc` checks that
+//! both sides exist and share dimension and unit (see the `bad_bind_*` trybuild cases); the
+//! binding is emitted as a typed satisfy usage whose attribute redefinitions bind the
+//! requirement's attributes, passes the strict OMG audit and is lifted back into the IR.
+
+use sysml_dsl::ir::{BudgetRole, PackageMember, RequirementBinding, SatisfyStmt};
+use sysml_dsl::prelude::*;
+
+#[sysml::package(name = "BindingDemo")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod binding_demo {
+    use super::*;
+
+    /// Tool power and mass limits.
+    #[sysml::requirement(id = "BIND-001")]
+    #[sysml::require_constraint(actual_power_w <= max_power_w && total_mass_kg <= max_mass_kg)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ToolLimits {
+        #[sysml::attr(default = 500.0, unit = "W")]
+        pub max_power_w: Quantity<f64>,
+        #[sysml::attr(default = 2.0, unit = "kg")]
+        pub max_mass_kg: Quantity<f64>,
+        #[sysml::attr(unit = "W", evidence)]
+        pub actual_power_w: Quantity<f64>,
+        #[sysml::attr(unit = "kg", evidence)]
+        pub total_mass_kg: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Motor {
+        #[sysml::attr(budget = "power", default = 400.0, unit = "W")]
+        pub rated_power: Quantity<f64>,
+        #[sysml::attr(budget = "mass", default = 0.4, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::satisfy(req = ToolLimits, id = "BIND-001", bind(actual_power_w = self.motor.rated_power, total_mass_kg = budget(mass)))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Tool {
+        #[sysml::attr(budget = "mass", default = 0.9, unit = "kg")]
+        pub housing_mass: Quantity<f64>,
+        #[sysml::part]
+        pub motor: Motor,
+    }
+}
+
+fn tool_satisfy(model: &Model) -> SatisfyStmt {
+    model
+        .packages
+        .iter()
+        .find_map(|p| {
+            p.members.iter().find_map(|m| match m {
+                PackageMember::PartDef(d) if d.name == "Tool" => d.satisfies.first().cloned(),
+                _ => None,
+            })
+        })
+        .expect("Tool satisfies ToolLimits")
+}
+
+#[test]
+fn binding_emits_audits_strict_and_round_trips() {
+    let model = Model::new(vec![binding_demo::sysml_package()]);
+    let sat = tool_satisfy(&model);
+    let expected = vec![
+        RequirementBinding {
+            attribute: "actualPowerW".into(),
+            value: Some("motor.ratedPower".into()),
+            total: None,
+        },
+        RequirementBinding {
+            attribute: "totalMassKg".into(),
+            value: None,
+            total: Some(BudgetRole::Mass),
+        },
+    ];
+    assert_eq!(sat.bindings, expected);
+    assert!(sat.is_typed);
+
+    let sysml = sysml_emit::emit_model(&model);
+    assert!(sysml.contains("satisfy requirement : ToolLimits {"), "{sysml}");
+    assert!(sysml.contains("attribute :>> actualPowerW = motor.ratedPower;"), "{sysml}");
+    assert!(
+        sysml.contains("attribute :>> totalMassKg { @SysmlStdBudget::BudgetTotal { role = \"mass\"; } }"),
+        "{sysml}"
+    );
+
+    let audit = sysml_emit::audit_model_with_stdlib("binding", &model, None, None, true);
+    assert!(
+        audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
+        "{audit:#?}\n{sysml}"
+    );
+    assert!(audit.orphan_requirements.is_empty());
+
+    let lifted = sysml_lift::lift_sysml_units(&[("binding.sysml".to_string(), sysml)]);
+    assert!(lifted.parse_errors.is_empty(), "{:#?}", lifted.parse_errors);
+    let back = tool_satisfy(&lifted.model);
+    assert_eq!(back.bindings, expected);
+    assert!(back.is_typed);
+}
+
+#[test]
+fn field_tables_carry_sysml_names_and_units() {
+    use sysml_dsl::core_contracts::{field_entry, SysmlFields};
+    use binding_demo::*;
+    assert_eq!(field_entry(Motor::SYSML_FIELDS, "rated_power"), ("rated_power", "ratedPower", "W"));
+    assert_eq!(field_entry(Tool::SYSML_FIELDS, "motor").1, "motor");
+    assert_eq!(field_entry(ToolLimits::SYSML_FIELDS, "total_mass_kg").2, "kg");
+}

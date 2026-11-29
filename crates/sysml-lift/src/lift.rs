@@ -1938,12 +1938,17 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
 
 /// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
 fn body_budget_role(u: &ast::Usage) -> Option<sysml_ir::BudgetRole> {
+    body_budget_meta(u, sysml_ir::BUDGET_ROLE_DEF)
+}
+
+/// Lift the `role` of a `@SysmlStdBudget::<def_name> { role = "..."; }` from an attribute body.
+fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRole> {
     let body = u.body.as_ref()?;
     body.iter().find_map(|m| match &m.kind {
         ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
             let (ty, _) = first_typed_by(&sub.declaration);
             let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
-            if simple != sysml_ir::BUDGET_ROLE_DEF {
+            if simple != def_name {
                 return None;
             }
             extract_metadata_fields(sub)
@@ -2208,11 +2213,37 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
         }
         _ => (false, None),
     };
+    // C3 / D6: `attribute :>> reqAttr = design.path;` redefinitions in the satisfy body bind
+    // requirement attributes; `@SysmlStdBudget::BudgetTotal` marks a budget rollup total.
+    let mut bindings = Vec::new();
+    for m in u.body.iter().flatten() {
+        if let ast::MemberKind::Usage(sub) = &m.kind {
+            if sub.kind != ast::UsageKind::Attribute {
+                continue;
+            }
+            let au = lift_attribute_usage(sub);
+            let Some(attribute) = au.name.clone().or_else(|| au.redefines.first().cloned()) else {
+                continue;
+            };
+            let total = body_budget_meta(sub, sysml_ir::BUDGET_TOTAL_DEF);
+            let value = match (&au.value, &au.unit) {
+                (Some(v), Some(u)) => Some(format!("{v} [{u}]")),
+                (Some(v), None) => Some(v.clone()),
+                _ => None,
+            };
+            bindings.push(sysml_ir::RequirementBinding {
+                attribute,
+                value: if total.is_some() { None } else { value },
+                total,
+            });
+        }
+    }
     SatisfyStmt {
         asserted,
         is_typed,
         requirement: req,
         by,
+        bindings,
     }
 }
 

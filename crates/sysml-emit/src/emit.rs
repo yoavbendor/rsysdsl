@@ -1379,7 +1379,38 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
     if let Some(by) = &s.by {
         let _ = write!(out, " by {}", format_ref(by));
     }
-    let _ = writeln!(out, ";");
+    if s.bindings.is_empty() {
+        let _ = writeln!(out, ";");
+        return;
+    }
+    // C3 / D6: the satisfy usage redefines the requirement's attributes, binding each to a
+    // design feature of the satisfying part (or marking it as a budget rollup total).
+    let _ = writeln!(out, " {{");
+    let inner = indent(level + 1);
+    for b in &s.bindings {
+        match (&b.value, b.total) {
+            (_, Some(role)) => {
+                let _ = writeln!(
+                    out,
+                    "{inner}attribute :>> {} {{ @{}::{} {{ role = \"{}\"; }} }}",
+                    format_ref(&b.attribute),
+                    BUDGET_METADATA_PACKAGE,
+                    sysml_ir::BUDGET_TOTAL_DEF,
+                    role.as_str()
+                );
+            }
+            (Some(v), None) => {
+                // A plain feature path is name-escaped; a lifted expression is kept verbatim.
+                let is_path = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                let v = if is_path { format_ref(v) } else { v.trim().to_string() };
+                let _ = writeln!(out, "{inner}attribute :>> {} = {v};", format_ref(&b.attribute));
+            }
+            (None, None) => {
+                let _ = writeln!(out, "{inner}attribute :>> {};", format_ref(&b.attribute));
+            }
+        }
+    }
+    let _ = writeln!(out, "{ind}}}");
 }
 
 fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
@@ -1659,7 +1690,10 @@ pub fn model_has_budget_roles(model: &Model) -> bool {
     fn pkg(p: &Package) -> bool {
         p.members.iter().any(|m| match m {
             PackageMember::Package(sub) => pkg(sub),
-            PackageMember::PartDef(d) => attrs(&d.attributes),
+            PackageMember::PartDef(d) => {
+                attrs(&d.attributes)
+                    || d.satisfies.iter().any(|s| s.bindings.iter().any(|b| b.total.is_some()))
+            }
             PackageMember::ItemDef(d) => attrs(&d.attributes),
             PackageMember::PortDef(d) => attrs(&d.attributes),
             PackageMember::RequirementDef(d) => attrs(&d.attributes),
@@ -1688,6 +1722,16 @@ pub fn budget_metadata_package() -> Package {
             name: BUDGET_ROLE_DEF.to_string(),
             doc: Some(
                 "role: mass | power | waste_heat | cost | latency | efficiency | none.".to_string(),
+            ),
+            attributes: vec![AttributeUsage {
+                name: Some("role".to_string()),
+                type_name: Some("String".to_string()),
+                ..Default::default()
+            }],
+        }), PackageMember::MetadataDef(MetadataDef {
+            name: sysml_ir::BUDGET_TOTAL_DEF.to_string(),
+            doc: Some(
+                "On a requirement attribute redefined in a satisfy usage: the attribute is the budget rollup total (role: mass | power | waste_heat | cost) of the satisfying part's subtree.".to_string(),
             ),
             attributes: vec![AttributeUsage {
                 name: Some("role".to_string()),

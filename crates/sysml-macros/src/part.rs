@@ -50,17 +50,225 @@ impl Parse for PerformArgs {
     }
 }
 
+/// Right-hand side of one `bind(req_attr = ...)` entry of `#[sysml::satisfy]` (C3 / D6).
+pub enum BindTarget {
+    /// `self.motor.rated_power` (or `motor.rated_power`): Rust field path on the satisfying part.
+    Path(Vec<Ident>),
+    /// `budget(mass)`: the budget rollup total of the satisfying part's subtree for that role.
+    Budget(Ident),
+}
+
+/// One `req_attr = target` entry of `bind(...)`.
+pub struct BindArg {
+    pub req_field: Ident,
+    pub target: BindTarget,
+}
+
+impl Parse for BindArg {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let req_field: Ident = input.parse()?;
+        let _eq: Token![=] = input.parse()?;
+        if input.peek(Ident) && input.peek2(syn::token::Paren) {
+            let fork = input.fork();
+            let f: Ident = fork.parse()?;
+            if f == "budget" {
+                let _: Ident = input.parse()?;
+                let inner;
+                syn::parenthesized!(inner in input);
+                let role: Ident = inner.parse()?;
+                if !inner.is_empty() {
+                    return Err(inner.error("expected a single role: `budget(mass)`"));
+                }
+                return Ok(Self { req_field, target: BindTarget::Budget(role) });
+            }
+        }
+        let expr: Expr = input.parse()?;
+        let mut segs = Vec::new();
+        fn walk(e: &Expr, out: &mut Vec<Ident>) -> bool {
+            match e {
+                Expr::Field(f) => {
+                    if !walk(&f.base, out) {
+                        return false;
+                    }
+                    match &f.member {
+                        syn::Member::Named(id) => {
+                            out.push(id.clone());
+                            true
+                        }
+                        syn::Member::Unnamed(_) => false,
+                    }
+                }
+                Expr::Path(p) if p.path.is_ident("self") => true,
+                Expr::Path(p) => match p.path.get_ident() {
+                    Some(id) => {
+                        out.push(id.clone());
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            }
+        }
+        if !walk(&expr, &mut segs) || segs.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &expr,
+                "expected a field path of the satisfying part (`self.motor.rated_power`) or `budget(<role>)` in bind(...)",
+            ));
+        }
+        Ok(Self { req_field, target: BindTarget::Path(segs) })
+    }
+}
+
+/// IR tokens and compile-time checks of a `bind(...)` list (C3 / D6): the requirement field
+/// and every design path segment must exist (field access in a never-called closure), and the
+/// two sides must have the same dimension and unit symbol (`const` assertion over the generated
+/// `SysmlFields` tables).
+fn bind_tokens(
+    ident: &Ident,
+    rpath: &Path,
+    binds: &[BindArg],
+) -> syn::Result<(Vec<TokenStream>, TokenStream)> {
+    let mut tokens = Vec::new();
+    let mut checks = Vec::new();
+    let cc = quote!(::sysml_dsl::core_contracts);
+    for b in binds {
+        let rf = &b.req_field;
+        let rf_str = rf.to_string();
+        let req_entry = quote!(#cc::field_entry(<#rpath as #cc::SysmlFields>::SYSML_FIELDS, #rf_str));
+        checks.push(quote! {
+            const _: fn(&#rpath) = |r: &#rpath| { let _ = &r.#rf; };
+        });
+        match &b.target {
+            BindTarget::Path(segs) => {
+                let src = format!(
+                    "self.{}",
+                    segs.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(".")
+                );
+                checks.push(quote! {
+                    const _: fn(&#ident) = |s: &#ident| { let _ = &s.#(#segs).*; };
+                });
+                // SysML name of each segment, read from the owner's field table.
+                let mut name_parts = Vec::new();
+                let mut leaf_entry = quote!();
+                for k in 0..segs.len() {
+                    let owner = &segs[..k];
+                    let seg = segs[k].to_string();
+                    let proj = if owner.is_empty() {
+                        quote!(|s: &#ident| s)
+                    } else {
+                        quote!(|s: &#ident| &s.#(#owner).*)
+                    };
+                    let entry = quote!(#cc::field_entry(#cc::fields_of(#proj), #seg));
+                    name_parts.push(quote!(#entry.1));
+                    leaf_entry = entry;
+                }
+                let span = rf.span();
+                checks.push(quote::quote_spanned! {span=>
+                    const _: () = #cc::units::assert_bind_units(#rf_str, #req_entry.2, #src, #leaf_entry.2);
+                });
+                tokens.push(quote! {
+                    ::sysml_dsl::ir::RequirementBinding {
+                        attribute: ::std::string::String::from(#req_entry.1),
+                        value: ::std::option::Option::Some([#(#name_parts),*].join(".")),
+                        total: ::std::option::Option::None,
+                    }
+                });
+            }
+            BindTarget::Budget(role) => {
+                let (variant, unit) = match role.to_string().as_str() {
+                    "mass" => ("Mass", "kg"),
+                    "power" => ("Power", "W"),
+                    "waste_heat" => ("WasteHeat", "W"),
+                    "cost" => ("Cost", "*"),
+                    other => {
+                        return Err(syn::Error::new_spanned(
+                            role,
+                            format!(
+                                "unknown budget total `budget({other})` in bind(...)\n\
+                                 help: use budget(mass), budget(power), budget(waste_heat) or budget(cost)"
+                            ),
+                        ))
+                    }
+                };
+                let src = format!("budget({role})");
+                let v = Ident::new(variant, role.span());
+                let span = rf.span();
+                checks.push(quote::quote_spanned! {span=>
+                    const _: () = #cc::units::assert_bind_units(#rf_str, #req_entry.2, #src, #unit);
+                });
+                tokens.push(quote! {
+                    ::sysml_dsl::ir::RequirementBinding {
+                        attribute: ::std::string::String::from(#req_entry.1),
+                        value: ::std::option::Option::None,
+                        total: ::std::option::Option::Some(::sysml_dsl::ir::BudgetRole::#v),
+                    }
+                });
+            }
+        }
+    }
+    Ok((tokens, quote!(#(#checks)*)))
+}
+
 /// Parses `#[sysml::satisfy(req = ReqPath, id = "HLR-R002", by = "path")]`
-/// or shorthand `#[sysml::satisfy(ReqPath)]`.
+/// or shorthand `#[sysml::satisfy(ReqPath)]`, plus an optional
+/// `bind(req_attr = self.design.path, total_mass = budget(mass))` list (C3 / D6).
 pub struct ReqLinkArgs {
     pub req_path: Path,
     pub expected_id: Option<String>,
     pub by: Option<String>,
     pub asserted: bool,
     pub raw_req_name: Option<String>,
+    pub bindings: Vec<BindArg>,
+}
+
+/// Split a `bind(...)` group (and its separating comma) out of an argument token stream.
+fn extract_bind_group(input: TokenStream) -> syn::Result<(TokenStream, Vec<BindArg>)> {
+    use proc_macro2::TokenTree;
+    let toks: Vec<TokenTree> = input.into_iter().collect();
+    let mut rest: Vec<TokenTree> = Vec::new();
+    let mut binds = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if let (TokenTree::Ident(id), Some(TokenTree::Group(g))) = (&toks[i], toks.get(i + 1)) {
+            if id == "bind" && g.delimiter() == proc_macro2::Delimiter::Parenthesis {
+                let list = syn::parse::Parser::parse2(
+                    Punctuated::<BindArg, Token![,]>::parse_terminated,
+                    g.stream(),
+                )?;
+                binds.extend(list);
+                i += 2;
+                // drop the comma that followed the group
+                if let Some(TokenTree::Punct(p)) = toks.get(i) {
+                    if p.as_char() == ',' {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        rest.push(toks[i].clone());
+        i += 1;
+    }
+    // A trailing comma left before a removed group is harmless for the parsers below.
+    while matches!(rest.last(), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
+        rest.pop();
+    }
+    Ok((rest.into_iter().collect(), binds))
 }
 
 impl Parse for ReqLinkArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let all: TokenStream = input.parse()?;
+        let (rest, bindings) = extract_bind_group(all)?;
+        let mut out: ReqLinkArgs = syn::parse2(rest).map(|ReqLinkCore(c)| c)?;
+        out.bindings = bindings;
+        Ok(out)
+    }
+}
+
+struct ReqLinkCore(ReqLinkArgs);
+
+impl Parse for ReqLinkCore {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         // Support shorthand `#[sysml::satisfy(MyReq)]` or key-value `#[sysml::satisfy(req = MyReq, ...)]`
         let lookahead = input.fork();
@@ -79,13 +287,14 @@ impl Parse for ReqLinkArgs {
                 asserted = kv.has_flag("assert");
                 raw_req_name = kv.get_str("requirement");
             }
-            return Ok(Self {
+            return Ok(Self(ReqLinkArgs {
                 req_path,
                 expected_id,
                 by,
                 asserted,
                 raw_req_name,
-            });
+                bindings: Vec::new(),
+            }));
         }
         let kv: KvArgs = input.parse()?;
         let req_path = kv.get_path("req").ok_or_else(|| {
@@ -94,13 +303,14 @@ impl Parse for ReqLinkArgs {
                 "expected `req = RequirementType` in #[sysml::satisfy(...)] / #[sysml::verify(...)]",
             )
         })?;
-        Ok(Self {
+        Ok(Self(ReqLinkArgs {
             req_path,
             expected_id: kv.get_str("id"),
             by: kv.get_str("by"),
             asserted: kv.has_flag("assert"),
             raw_req_name: kv.get_str("requirement"),
-        })
+            bindings: Vec::new(),
+        }))
     }
 }
 
@@ -429,6 +639,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     let auto_default_impl = build_auto_default_impl(&item)?;
     let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
+    let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Parse fields into attributes, nested parts, ports, items, requirement usages
     let mut attr_tokens = Vec::new();
@@ -750,15 +961,19 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         } else {
             quote!(::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
         };
-        let is_typed = s.raw_req_name.is_none();
+        // A binding needs the typed form: its redefinitions resolve against the requirement def.
+        let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty();
+        let (binding_tokens, binding_checks) = bind_tokens(ident, rpath, &s.bindings)?;
         satisfy_tokens.push(quote! {
             ::sysml_dsl::ir::SatisfyStmt {
                 asserted: #asserted,
                 is_typed: #is_typed,
                 requirement: #req_expr,
                 by: #by_tok,
+                bindings: ::std::vec![#(#binding_tokens),*],
             }
         });
+        satisfy_impls.push(binding_checks);
         let id_check = if let Some(exp_id) = &s.expected_id {
             quote! {
                 const _: () = {
@@ -1012,6 +1227,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         #auto_default_impl
 
         #field_unit_fn
+        #sysml_fields_impl
 
         impl #ident {
             #[doc(hidden)]

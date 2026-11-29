@@ -662,6 +662,69 @@ pub const fn assert_same_dim(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: Dim
     }
 }
 
+/// `const` assertion for one `#[sysml::satisfy(..., bind(req_attr = design))]` entry (C3 / D6).
+///
+/// `req_unit` / `design_unit` are the checked units (`""` = not checkable: no unit, `tbd_unit`,
+/// `custom_unit`; `"1"` = dimensionless). `design_unit == "*"` is a dimensionless amount (a
+/// `budget(cost)` total): the requirement side must be dimensionless or not checkable. Rules:
+/// both sides checkable and of the same dimension *and* the same unit symbol (values are never
+/// scale-converted, as in the compiled constraint code), or neither side checkable.
+pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src: &str, design_unit: &'static str) {
+    let r = DimVal::from_unit(req_unit);
+    if bytes_eq(design_unit.as_bytes(), b"*") {
+        if matches!(r.kind, DimKind::Known) && !r.dim.is_dimensionless() {
+            let m = MsgBuf::new()
+                .push("binding `")
+                .push(req_src)
+                .push(" = ")
+                .push(design_src)
+                .push("`: a cost total is a dimensionless amount, but `")
+                .push(req_src)
+                .push("` has dimension ")
+                .push_dim(r.dim);
+            panic!("{}", m.as_str());
+        }
+        return;
+    }
+    let d = DimVal::from_unit(design_unit);
+    let rk = matches!(r.kind, DimKind::Known);
+    let dk = matches!(d.kind, DimKind::Known);
+    if rk != dk {
+        let (side, other) = if rk { (design_src, req_src) } else { (req_src, design_src) };
+        let m = MsgBuf::new()
+            .push("binding `")
+            .push(req_src)
+            .push(" = ")
+            .push(design_src)
+            .push("`: cannot check the dimension: `")
+            .push(side)
+            .push("` declares no checkable unit while `")
+            .push(other)
+            .push("` does (declare the same unit on both)");
+        panic!("{}", m.as_str());
+    }
+    if !rk {
+        return;
+    }
+    if !r.dim.eq(d.dim) {
+        let m = mismatch_message("bind", req_src, DimVal { label: req_unit, ..r }, design_src, DimVal { label: design_unit, ..d });
+        panic!("{}", m.as_str());
+    }
+    if !bytes_eq(req_unit.as_bytes(), design_unit.as_bytes()) {
+        let m = MsgBuf::new()
+            .push("binding `")
+            .push(req_src)
+            .push(" = ")
+            .push(design_src)
+            .push("`: units `")
+            .push(req_unit)
+            .push("` and `")
+            .push(design_unit)
+            .push("` differ; values are never converted, declare the same unit symbol on both");
+        panic!("{}", m.as_str());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

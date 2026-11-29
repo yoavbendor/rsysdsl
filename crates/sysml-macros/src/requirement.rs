@@ -33,6 +33,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let req_id_const = short_name.clone().unwrap_or_else(|| sysml_name.clone());
 
     let auto_default_impl = build_auto_default_impl(&item)?;
+    let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Build map of Rust field name -> SysML attribute name for native expression transpilation
     let mut field_map: BTreeMap<String, String> = BTreeMap::new();
@@ -268,6 +269,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         #item
 
         #auto_default_impl
+        #sysml_fields_impl
 
         impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
             const REQ_ID: &'static str = #req_id_const;
@@ -391,6 +393,12 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
         } else {
             quote!(::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
         };
+        if let Some(b) = s.bindings.first() {
+            return Err(syn::Error::new_spanned(
+                &b.req_field,
+                "bind(...) is only supported in #[sysml::satisfy] on a #[sysml::part] (the satisfying design)",
+            ));
+        }
         let is_typed = s.raw_req_name.is_none();
         sat_tokens.push(quote! {
             ::sysml_dsl::ir::SatisfyStmt {
@@ -398,6 +406,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
                 is_typed: #is_typed,
                 requirement: #req_expr,
                 by: #by_tok,
+                bindings: ::std::vec![],
             }
         });
         let id_check = if let Some(exp_id) = &s.expected_id {

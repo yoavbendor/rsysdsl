@@ -1,0 +1,6 @@
+error: unknown budget total `budget(latency)` in bind(...)
+       help: use budget(mass), budget(power), budget(waste_heat) or budget(cost)
+  --> tests/ui/bad_bind_budget_role.rs:26:88
+   |
+26 | #[sysml::satisfy(req = PowerLimitReq, id = "REQ-PWR-001", bind(actual_power_w = budget(latency)))]
+   |                                                                                        ^^^^^^^

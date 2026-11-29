@@ -58,6 +58,13 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_tbd_on_action.rs");
     // S7.4: a TBD channel still checks its field paths
     t.compile_fail("tests/ui/bad_tbd_channel_path.rs");
+    // C3.1 / D6: requirement <-> design bindings are checked by rustc
+    t.pass("tests/ui/valid_bind.rs");
+    t.compile_fail("tests/ui/bad_bind_req_field.rs");
+    t.compile_fail("tests/ui/bad_bind_design_path.rs");
+    t.compile_fail("tests/ui/bad_bind_dimension.rs");
+    t.compile_fail("tests/ui/bad_bind_unit_scale.rs");
+    t.compile_fail("tests/ui/bad_bind_budget_role.rs");
     t.compile_fail("tests/ui/bad_unit_not_in_omg.rs");
     t.compile_fail("tests/ui/bad_constraint_dimension.rs");
     t.compile_fail("tests/ui/bad_guard_dimension.rs");

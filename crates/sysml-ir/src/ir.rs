@@ -127,6 +127,9 @@ pub const BUDGET_METADATA_PACKAGE: &str = "SysmlStdBudget";
 /// Name of the `metadata def` inside [`BUDGET_METADATA_PACKAGE`]
 /// (`@SysmlStdBudget::BudgetRole { role = "power"; }`).
 pub const BUDGET_ROLE_DEF: &str = "BudgetRole";
+/// `metadata def` inside [`BUDGET_METADATA_PACKAGE`] marking a requirement attribute bound to a
+/// budget rollup total (`@SysmlStdBudget::BudgetTotal { role = "mass"; }`, C3 / D6).
+pub const BUDGET_TOTAL_DEF: &str = "BudgetTotal";
 
 /// What a numeric attribute contributes to `rsysdsl budget` / `trade-study` / `refute`
 /// (`#[sysml::attr(..., budget = "power")]`, or inherited from a sysml-std role attribute
@@ -810,6 +813,26 @@ pub struct SatisfyStmt {
     pub is_typed: bool,
     pub requirement: String,
     pub by: Option<String>,
+    /// C3 / D6: requirement attributes bound to design values of the satisfying part. Emitted as
+    /// a typed `satisfy requirement : Req { attribute :>> reqAttr = design.path; }` usage whose
+    /// redefinitions bind the requirement's attributes (budget totals carry
+    /// `@SysmlStdBudget::BudgetTotal { role = "..."; }` instead of a value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<RequirementBinding>,
+}
+
+/// One requirement-attribute binding of a [`SatisfyStmt`] (`#[sysml::satisfy(..., bind(...))]`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequirementBinding {
+    /// SysML name of the requirement attribute (redefined in the satisfy usage).
+    pub attribute: String,
+    /// Design value expression, a feature path relative to the satisfying part
+    /// (`motor.ratedPower`). `None` when [`Self::total`] is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Budget rollup total of the satisfying part's subtree (`budget(mass)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<BudgetRole>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
