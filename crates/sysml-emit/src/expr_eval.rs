@@ -1076,6 +1076,7 @@ fn kind_of(type_name: Option<&str>) -> Option<AttrKind> {
 #[derive(Debug, Clone)]
 struct AttrSource {
     expr: Option<String>,
+    evidence: bool,
     why: &'static str,
     unit: Option<String>,
     kind: AttrKind,
@@ -1120,7 +1121,8 @@ impl AttrTable {
                 } else {
                     "no value"
                 };
-                (k, AttrSource { expr, why, unit, kind })
+                let evidence = list.iter().any(|a| a.is_evidence);
+                (k, AttrSource { expr, evidence, why, unit, kind })
             })
             .collect();
         AttrTable { attrs }
@@ -1186,6 +1188,23 @@ impl<'m> RequirementScope<'m> {
             None => Value::number(v, None),
         };
         self.overrides.insert(name.to_string(), v);
+    }
+
+    /// Replace an attribute's value with an already evaluated value (C3 bindings: a design value,
+    /// possibly unknown with its reasons).
+    pub fn set_value(&mut self, name: &str, v: Value) {
+        let v = match (self.table.attrs.get(name).map(|a| a.kind), v) {
+            (Some(AttrKind::Bool), Value::Num(n)) => {
+                Value::Bool(n.value.map(|x| x != 0.0), n.why)
+            }
+            (_, v) => v,
+        };
+        self.overrides.insert(name.to_string(), v);
+    }
+
+    /// `true` when the attribute is marked `evidence` (a measured value).
+    pub fn is_evidence(&self, name: &str) -> bool {
+        self.table.attrs.get(name).is_some_and(|a| a.evidence)
     }
 
     /// Attribute names (resolved keys) of the requirement.

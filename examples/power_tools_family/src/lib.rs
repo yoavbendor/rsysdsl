@@ -433,7 +433,8 @@ pub mod power_tools_family_model {
     pub struct BatteryRuntimeRequirement {
         #[sysml::attr(default = 300.0, unit = "s")]
         pub min_runtime_s: Quantity<f64>,
-        #[sysml::attr(default = 589.09, unit = "s")]
+        /// Achieved runtime: bound to the configuration's `runtime` (C3 / D6), measured by sim.
+        #[sysml::attr(unit = "s", evidence)]
         pub actual_runtime_s: Quantity<f64>,
     }
 
@@ -455,7 +456,8 @@ pub mod power_tools_family_model {
     pub struct AcousticEmissionLimitRequirement {
         #[sysml::attr(dimensionless, default = 95.0)]
         pub max_noise_db: f64,
-        #[sysml::attr(dimensionless, default = 92.0)]
+        /// Emitted noise: bound to the tool's declared `maxNoiseDb` (C3 / D6), measured by sim.
+        #[sysml::attr(dimensionless, evidence)]
         pub measured_noise_db: f64,
     }
 
@@ -468,9 +470,8 @@ pub mod power_tools_family_model {
     #[sysml::perform(pwm: RegulateMotorPwm)]
     #[sysml::perform(monitor: MonitorThermalAndCurrent)]
     #[sysml::perform(torque: DeliverSpindleTorque)]
-    #[sysml::satisfy(req = BatteryRuntimeRequirement, id = "TOOL-001")]
     #[sysml::satisfy(req = MotorThermalSafetyRequirement, id = "TOOL-002")]
-    #[sysml::satisfy(req = AcousticEmissionLimitRequirement, id = "TOOL-003")]
+    #[sysml::satisfy(req = AcousticEmissionLimitRequirement, id = "TOOL-003", bind(measured_noise_db = self.max_noise_db))]
     #[sysml::connect(interface = ElectricalLink, name = "batteryToInverter", from = battery.power_out, to = inverter.power_in)]
     #[sysml::connect(interface = ElectricalLink, name = "batteryToMcu", from = battery.power_out, to = mcu.power_in)]
     #[sysml::connect(interface = ElectricalLink, name = "batteryToTrigger", from = battery.power_out, to = trigger.power_in)]
@@ -504,8 +505,10 @@ pub mod power_tools_family_model {
         pub heat_out: ThermalPort,
         #[sysml::port]
         pub noise_out: AcousticPort,
-        #[sysml::part]
-        pub battery: Battery18V5Ah,
+        /// The slide-on pack the tool runs from: a reference, owned by whoever holds the pack
+        /// (a `ToolConfiguration`, the workshop), so the tool's aggregate mass excludes it.
+        #[sysml::part(ref)]
+        pub battery: Battery18VBase,
         #[sysml::part]
         pub inverter: MotorInverterStage,
         #[sysml::part]
@@ -621,7 +624,28 @@ pub mod power_tools_family_model {
     }
 
     // =========================================================================
-    // 7. Top-Level Workshop Context
+    // 7. Product-Line Configuration (the design space of trade-study / refute)
+    // =========================================================================
+
+    /// One configuration of the product line: a tool of the family on a slide-on battery pack.
+    /// Both are product-line choices (variation usages); the configuration's runtime is the
+    /// pack's energy over the tool's rated power, and TOOL-001 is bound to it.
+    #[sysml::part]
+    #[sysml::satisfy(req = BatteryRuntimeRequirement, id = "TOOL-001", bind(actual_runtime_s = self.runtime))]
+    #[sysml::connect(interface = ElectricalLink, name = "packToTool", from = battery.power_out, to = tool.inverter.power_in, to_sysml = "tool.inverter.powerIn")]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ToolConfiguration {
+        #[sysml::part(variation = PowerToolVariant)]
+        pub tool: CordlessToolBase,
+        #[sysml::part(variation = BatteryPackVariant)]
+        pub battery: Battery18VBase,
+        /// Continuous runtime at rated power (derived, not a budget contributor).
+        #[sysml::attr(unit = "s", budget = "none", expr = "battery.energyCapacity / tool.ratedPower")]
+        pub runtime: Quantity<f64>,
+    }
+
+    // =========================================================================
+    // 8. Top-Level Workshop Context
     // =========================================================================
 
     /// Top-level workshop context wiring the operator, all three 18V tools, rapid charger, AC mains, and ambient sink.
@@ -661,6 +685,9 @@ pub mod power_tools_family_model {
         pub charger: RapidBatteryCharger18V,
         #[sysml::part]
         pub spare_battery: Battery18V2Ah,
+        /// The 5 Ah packs the three tools run from (a tool only references its pack).
+        #[sysml::part]
+        pub tool_packs: [Battery18V5Ah; 3],
         #[sysml::part]
         pub ac_mains: WorkshopAcMains,
         #[sysml::part]

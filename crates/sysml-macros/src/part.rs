@@ -688,7 +688,19 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let fname_tok = quote_opt_str(&fname_sysml_opt);
                 let (ty_name, _, rust_mult) = analyze_rust_type(&field.ty);
                 let explicit_ty = fkv.get_str("ty");
-                let ty_vec = if let Some(et) = explicit_ty {
+                // C3: `#[sysml::part(variation = V)] pub f: Base` — a usage typed by the
+                // variation `V` (a product-line choice). The Rust field keeps the variation's
+                // common base so ports / connect paths type-check; rustc checks `V :> Base`.
+                let variation_ty = fkv.get_path("variation");
+                if let Some(vpath) = &variation_ty {
+                    let fty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
+                    field_type_checks.push(quote! {
+                        ::sysml_dsl::core_contracts::assert_specializes::<#vpath, #fty>();
+                    });
+                }
+                let ty_vec = if let Some(vpath) = &variation_ty {
+                    vec![path_to_sysml_string(vpath)]
+                } else if let Some(et) = explicit_ty {
                     if et.is_empty() {
                         vec![]
                     } else {

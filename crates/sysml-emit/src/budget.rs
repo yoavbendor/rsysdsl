@@ -614,6 +614,51 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
     (roots, usages)
 }
 
+/// Rollup totals of one definition's instance subtree (C3: budget totals bound to requirements
+/// and the context totals of design points). `open[d]` lists why domain `d` is not summable
+/// (unresolved / untracked values, overlapping aggregates, cycles); empty = complete.
+pub(crate) struct SubtreeTotals {
+    pub totals: [f64; 4],
+    pub open: [Vec<String>; 4],
+}
+
+pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, def: &PartDef) -> SubtreeTotals {
+    let mut walker = UsageWalker {
+        idx,
+        reached: BTreeSet::new(),
+        issues: Vec::new(),
+        overlaps: Default::default(),
+    };
+    let mut stack = Vec::new();
+    // `def` comes from the same index, so the lifetimes line up through a re-lookup.
+    let Some(def) = idx.get(&def.name) else {
+        return SubtreeTotals {
+            totals: [0.0; 4],
+            open: DOMS.map(|_| vec![format!("`{}` is not a part definition", def.name)]),
+        };
+    };
+    let sub = walker.usage(def, &[], &[], &def.name, &mut stack);
+    let mut out = SubtreeTotals {
+        totals: [0.0; 4],
+        open: Default::default(),
+    };
+    for d in DOMS {
+        let i = d as usize;
+        out.totals[i] = sub.items[i].iter().map(|(_, v, _)| *v).sum();
+        let open = &mut out.open[i];
+        open.extend(sub.unresolved[i].iter().map(|e| format!("unresolved `{}.{}`", e.element, e.attribute)));
+        open.extend(sub.untracked[i].iter().map(|e| format!("untracked `{}.{}` [{}]", e.element, e.attribute, e.unit)));
+        open.extend(walker.overlaps[i].iter().cloned());
+        open.extend(walker.issues.iter().cloned());
+    }
+    out
+}
+
+/// Names of the top-level context part definitions (see [`BudgetReport::roots`]).
+pub(crate) fn root_names(model: &Model) -> Vec<String> {
+    find_roots(model).0.into_iter().map(|d| d.name.clone()).collect()
+}
+
 /// Analyze cross-domain budgets, DAG critical-path latency, pipeline FPS bottleneck, and top-3
 /// hot spots on a [`Model`].
 ///

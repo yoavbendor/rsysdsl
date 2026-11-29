@@ -4,6 +4,7 @@
 #[cfg(feature = "validate")]
 pub mod audit;
 pub mod budget;
+pub mod design_space;
 pub mod emit;
 pub mod emit_cli;
 pub mod roles;
