@@ -2,6 +2,7 @@
 name = "sysml-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Agent-first CLI for bidirectional Rust <-> SysML v2 emission, lifting, round-trip checks, auditing, and executable verification"

@@ -5,7 +5,7 @@ Written at the end of a Claude Code session (late November 2026) for whoever con
 Read in this order: this file → [`SPRINT_CONSOLIDATE_PLAN.md`](SPRINT_CONSOLIDATE_PLAN.md) (current sprint: problems, design decisions D1–D7, per-stage status notes, deferred items) → [`HAIKU_TRIAL.md`](HAIKU_TRIAL.md) (trial evidence, incl. "Trial 5") → [`trials/`](trials/) (T3 and T5 protocols, keys, gradings). Older plan: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
 
 ## 0. Trying it locally (corporate network / air-gapped)
-Follow [`CORPORATE_OFFLINE_SETUP.md`](CORPORATE_OFFLINE_SETUP.md) §1–2c. Verified on this branch: a fully offline build from `./scripts/vendor-offline.sh` (74 MB vendor set) checks the whole workspace and passes the starter-model tests and the strict OMG audit. Use Rust 1.97.0 (or skip `gate1_compile_time_safety` on another rustc). The PX4 corpus pipeline needs the corpus, `pypdf` and the cppognee clone fetched on a connected machine first (§2c). Quick smoke test:
+Follow [`CORPORATE_OFFLINE_SETUP.md`](CORPORATE_OFFLINE_SETUP.md) §1–2c. Verified on this branch: a fully offline build from `./scripts/vendor-offline.sh` (74 MB vendor set) checks the whole workspace and passes the starter-model tests and the strict OMG audit. Use Rust 1.97.0 through 1.99.1 (both tested in CI; older compilers are refused by `rust-version`). The PX4 corpus pipeline needs the corpus, `pypdf` and the cppognee clone fetched on a connected machine first (§2c). Quick smoke test:
 ```bash
 cargo install --path crates/sysml-cli --locked          # add --offline when vendored
 cargo test -p starter-model

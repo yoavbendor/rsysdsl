@@ -2,6 +2,7 @@
 name = "bicycle"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Human-powered Bicycle multi-domain mechanical, HMI, friction heat, and acoustic model"

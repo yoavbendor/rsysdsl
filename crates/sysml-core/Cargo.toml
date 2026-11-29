@@ -2,6 +2,7 @@
 name = "sysml-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Zero-allocation #![no_std] compile-time SysML v2 MBSE contracts, ISO 26262 ASIL decomposition witnesses, and typed quantities for Ferrocene/embedded Rust"

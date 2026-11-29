@@ -2,6 +2,7 @@
 name = "sysml-lift"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "SysML v2 -> Rust DSL lifter, code generator, and semantic round-trip AST comparator"

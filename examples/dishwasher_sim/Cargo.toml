@@ -2,6 +2,7 @@
 name = "dishwasher-sim"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Hybrid thermal/fluidic & door-interlock simulation runner for the dishwasher model on sysml-sim"
