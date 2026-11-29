@@ -13,8 +13,8 @@ This report documents our controlled A/B experiment on a real, pinned **16-docum
 
 ## 1. Experiment A — Doc-Batched Modeling (`px4_fmuv6x_brownfield.rs`)
 
-- **Implementation:** [`crates/sysml-emit/examples/px4_fmuv6x_brownfield.rs`](../crates/sysml-emit/examples/px4_fmuv6x_brownfield.rs)
-- **Tests:** [`crates/sysml-emit/tests/px4_fmuv6x_brownfield_tests.rs`](../crates/sysml-emit/tests/px4_fmuv6x_brownfield_tests.rs) (3/3 passing)
+- **Implementation:** [`examples/px4_fmuv6x/`](../examples/px4_fmuv6x/) (macro-authored on `SysmlStdSoftware`; the builder example it replaced is removed in C4.4)
+- **Tests:** [`examples/px4_fmuv6x/tests/px4_stages.rs`](../examples/px4_fmuv6x/tests/px4_stages.rs) (3/3 passing)
 
 ### Results
 - **Cycle 1 (Batch 1 Hardware Spine — Shallow):**

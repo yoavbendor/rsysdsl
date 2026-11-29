@@ -1,0 +1,118 @@
+{
+  "model": "target/tbd-check/px4_fmuv6x.sysml",
+  "tbd_count": 15,
+  "by_kind": {
+    "channel": 0,
+    "custom_unit": 0,
+    "element": 5,
+    "unit": 0,
+    "value": 10
+  },
+  "entries": [
+    {
+      "element": "Px4Brownfield::FmuMcu::maxUtilization",
+      "kind": "value",
+      "reason": "maxUtilization not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::IoMcu::maxUtilization",
+      "kind": "value",
+      "reason": "maxUtilization not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::CompanionSoc::maxUtilization",
+      "kind": "value",
+      "reason": "maxUtilization not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::SensorSpiBus::latency",
+      "kind": "value",
+      "reason": "bus latency not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::FmuIoUart::latency",
+      "kind": "value",
+      "reason": "bus latency not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::CanFdBus::latency",
+      "kind": "value",
+      "reason": "bus latency not given in the public corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::CommanderSafetyMonitorIntegrity",
+      "kind": "element",
+      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
+      "owner": "safety",
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ImuSensorDriverIntegrity",
+      "kind": "element",
+      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
+      "owner": "safety",
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::Ekf2EstimatorIntegrity",
+      "kind": "element",
+      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
+      "owner": "safety",
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ControlAllocatorIntegrity",
+      "kind": "element",
+      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
+      "owner": "safety",
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::Px4IoFailsafeMixerIntegrity",
+      "kind": "element",
+      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
+      "owner": "safety",
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ImuSampleTask::deadline",
+      "kind": "value",
+      "reason": "deadline not given in the PX4 corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ImuSampleTask::wcet",
+      "kind": "value",
+      "reason": "WCET not in the public PX4 corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ImuPublishTask::deadline",
+      "kind": "value",
+      "reason": "deadline not given in the PX4 corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    },
+    {
+      "element": "Px4Brownfield::ImuPublishTask::wcet",
+      "kind": "value",
+      "reason": "WCET not in the public PX4 corpus",
+      "owner": null,
+      "resolve_by": "detailed"
+    }
+  ]
+}

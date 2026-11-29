@@ -123,8 +123,9 @@ rsysdsl reconcile --kg target/px4_corpus/kg_export.json --model dishwasher --for
 # SW/HW execution model (macros on SysmlStdSoftware; lint rules E003/E004/W001)
 cargo test -p automotive-aeb
 cargo run -q -p automotive-aeb --bin emit -- -o target/aeb.sysml --omit-std && rsysdsl lint --files target/aeb.sysml --strict --format markdown
-# Internal SwHwSystem brownfield-import example (builder lowered onto SysmlStdSoftware + validate_ir)
-cargo run -q -p sysml-emit --example px4_fmuv6x_brownfield
+# PX4 FMUv6X brownfield SW/HW model (macros on SysmlStdSoftware; Cycle 4 lints clean)
+cargo test -p px4-fmuv6x
+cargo run -q -p px4-fmuv6x --bin emit -- -o target/px4.sysml --omit-std && rsysdsl lint --files target/px4.sysml --strict --format markdown
 
 # Validate any .sysml file with the embedded Open-MBEE sysml-toolkit oracle + OMG stdlib
 rsysdsl validate --stdlib --strict --pretty /tmp/apollo11_model.sysml
