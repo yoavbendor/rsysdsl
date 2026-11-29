@@ -2,6 +2,7 @@
 name = "microwave-sim"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "FMEA-driven fault-injection runner for the microwave model on sysml-sim (door-interlock safety V&V evidence)"

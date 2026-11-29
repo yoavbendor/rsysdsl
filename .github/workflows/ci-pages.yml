@@ -17,6 +17,39 @@ permissions:
   contents: read
 
 jobs:
+  # Supported compilers: Rust 1.97.0 (pinned for the Pages build below) through 1.99.1.
+  # `rust-version = "1.97"` in Cargo.toml makes older compilers fail with a clear message;
+  # this job checks that every supported version builds and passes the full test suite,
+  # including the trybuild compile-fail snapshots.
+  toolchain-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.97.0", "1.99.1"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust ${{ matrix.toolchain }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.toolchain }}
+
+      - name: Check workspace and test targets
+        run: cargo check --workspace --tests
+
+      - name: Check #![no_std] Ferrocene embedded flight controller
+        run: cargo check -p embedded-flight-controller --no-default-features
+
+      - name: Run full workspace test suite
+        run: cargo test --workspace
+
   ci-and-build:
     runs-on: ubuntu-latest
     steps:

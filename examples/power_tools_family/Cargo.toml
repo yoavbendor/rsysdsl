@@ -2,6 +2,7 @@
 name = "power-tools-family"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Shared-platform Cordless Power Tool Family (18V Battery, Drill, Impact Driver, Circular Saw)"

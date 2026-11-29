@@ -2,6 +2,7 @@
 name = "sysml-std"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Universal SI-unit engineering standard library for rsysdsl: physical flows, comms, power, mechanics, electronics, HMI, and natural systems"

@@ -2,6 +2,7 @@
 name = "apollo11-sim"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Closed-loop physics, fault-injection, and executable verification runner depending one-way on apollo11-model"

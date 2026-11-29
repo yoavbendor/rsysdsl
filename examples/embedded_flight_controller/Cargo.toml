@@ -2,6 +2,7 @@
 name = "embedded-flight-controller"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Ferrocene-ready #![no_std] ISO 26262 ASIL-D flight controller modeled in rsysdsl"

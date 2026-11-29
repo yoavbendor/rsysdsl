@@ -1,14 +1,14 @@
 error[E0308]: mismatched types
-  --> tests/ui/bad_port_mismatch.rs:36:1
+  --> tests/ui/bad_port_mismatch.rs:37:1
    |
-36 | #[sysml::part]
+37 | #[sysml::part]
    | ^^^^^^^^^^^^^^
    | |
    | expected `&Conjugated<PortA>`, found `&Conjugated<PortB>`
    | arguments to this function are incorrect
    |
-   = note: expected reference `&sysml_dsl::Conjugated<PortA>`
-              found reference `&sysml_dsl::Conjugated<PortB>`
+   = note: expected reference `&Conjugated<PortA>`
+              found reference `&Conjugated<PortB>`
 note: function defined here
   --> $WORKSPACE/crates/sysml-core/src/traits.rs
    |

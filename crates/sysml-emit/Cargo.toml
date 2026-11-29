@@ -2,6 +2,7 @@
 name = "sysml-emit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Deterministic 1:1 SysML v2 textual emitter, Open-MBEE validator with OMG stdlib, traceability audit, and ASPICE matrix generator"

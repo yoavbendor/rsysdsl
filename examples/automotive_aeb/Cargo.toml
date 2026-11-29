@@ -2,6 +2,7 @@
 name = "automotive-aeb"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Two-stage automotive AEB SW/HW execution model (perception AI, safety guardrail, brake actuator, ECUs, CAN-FD) authored with macros on SysmlStdSoftware"

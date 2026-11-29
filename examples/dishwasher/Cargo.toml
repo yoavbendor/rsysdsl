@@ -2,6 +2,7 @@
 name = "dishwasher"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Multi-domain Dishwasher model (power, electronics, fluidics, mechanics, logic, HMI, heat, noise)"

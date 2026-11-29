@@ -2,6 +2,7 @@
 name = "sysml-dsl"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Ergonomic #![no_std]-capable facade re-exporting sysml-core, optional sysml-ir reflection, and sysml-macros"
