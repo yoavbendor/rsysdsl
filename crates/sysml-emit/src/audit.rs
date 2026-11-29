@@ -65,7 +65,9 @@ pub struct AuditReport {
     /// evaluator (`expr_eval`) on the requirement's own attribute values: `pass` / `fail` when
     /// every operand has a value, `unknown` (with reasons) when an operand is a TBD, unmeasured
     /// evidence or has no value, `error` for a dimension mismatch, unresolved reference or
-    /// parse failure. Informational: it does not change `ok` (gating comes later).
+    /// parse failure. Owner decision (C3.0b): an `error` verdict is a `requirement-evaluation-error`
+    /// finding that fails the audit under `--strict` (a warning otherwise); `fail` and `unknown`
+    /// are report-only.
     #[serde(default)]
     pub requirement_evaluations: Vec<RequirementEvaluation>,
 }
@@ -304,9 +306,35 @@ fn build_audit_report(
         });
     }
 
+    // Owner decision (C3.0b): an `error` verdict (unresolved name, dimension mismatch, bad calc
+    // call, parse failure) is a modelling bug: an error finding that fails `--strict`, a warning
+    // otherwise. `fail` / `unknown` stay report-only: evaluating a requirement on its own
+    // defaults is a self-consistency check, not verification evidence.
+    let requirement_evaluations = evaluate_requirements(model);
+    let mut evaluation_errors = 0usize;
+    for e in &requirement_evaluations {
+        for c in e
+            .constraints
+            .iter()
+            .filter(|c| c.verdict == crate::expr_eval::Verdict::Error)
+        {
+            evaluation_errors += 1;
+            findings.push(AuditFinding {
+                rule: "requirement-evaluation-error".to_string(),
+                severity: if strict { "error" } else { "warning" }.to_string(),
+                element: e.requirement.clone(),
+                message: format!(
+                    "constraint `{}` cannot be evaluated: {}",
+                    c.constraint,
+                    c.reasons.join("; ")
+                ),
+            });
+        }
+    }
+
     let total_requirements = req_defs.len();
     let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
-    let strict_ok = !strict || val.warning_count == 0;
+    let strict_ok = !strict || (val.warning_count == 0 && evaluation_errors == 0);
     let ok = val.valid
         && strict_ok
         && orphan_requirements.is_empty()
@@ -330,7 +358,7 @@ fn build_audit_report(
         tbd_ledger,
         maturity: TbdPhase::Concept,
         overdue_tbds: Vec::new(),
-        requirement_evaluations: evaluate_requirements(model),
+        requirement_evaluations,
     };
     apply_maturity(&mut report, TbdPhase::Concept, strict);
     report

@@ -345,3 +345,63 @@ fn audit_reports_three_valued_requirement_evaluations() {
     assert_eq!(evals.len(), 4);
     assert!(evals.iter().all(|e| e["verdict"] == "pass"), "{}", pretty(&val["requirement_evaluations"]));
 }
+
+// C3.0b (owner decision): `audit --strict` fails on an `error` requirement evaluation only.
+fn gating_fixture(name: &str) -> PathBuf {
+    workspace_root().join("tests").join("fixtures").join("audit_gating").join(name)
+}
+
+#[test]
+fn strict_audit_fails_on_requirement_evaluation_error() {
+    let f = gating_fixture("eval_error.sysml");
+    let (code, val, _) = run_json(&["audit", "--files", f.to_str().unwrap(), "--stdlib", "--strict"]);
+    assert_eq!(code, Some(1), "{}", pretty(&val));
+    assert_eq!(val["ok"], false);
+    // The OMG validator alone accepts the file: only the evaluator gate fails it.
+    assert_eq!(val["validation_warnings"], 0, "{}", pretty(&val));
+    let findings = val["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule"] == "requirement-evaluation-error" && f["severity"] == "error"),
+        "{}",
+        pretty(&val)
+    );
+    // Without --strict the same finding is a warning and the audit passes.
+    let (code, val, _) = run_json(&["audit", "--files", f.to_str().unwrap(), "--stdlib"]);
+    assert_eq!(code, Some(0), "{}", pretty(&val));
+    assert!(val["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule"] == "requirement-evaluation-error" && f["severity"] == "warning"));
+}
+
+#[test]
+fn strict_audit_reports_fail_and_unknown_verdicts_without_failing() {
+    let f = gating_fixture("eval_fail_unknown.sysml");
+    let (code, val, _) = run_json(&["audit", "--files", f.to_str().unwrap(), "--stdlib", "--strict"]);
+    assert_eq!(code, Some(0), "{}", pretty(&val));
+    let verdicts: Vec<&str> = val["requirement_evaluations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["verdict"].as_str().unwrap())
+        .collect();
+    assert_eq!(verdicts, ["fail", "unknown"]);
+}
+
+#[test]
+fn trial3_fixtures_have_no_requirement_evaluation_errors() {
+    for name in TRIAL3_FIXTURES {
+        let f = fixture_path(name);
+        let (_, val, _) = run_json(&["audit", "--files", f.to_str().unwrap()]);
+        let errs: Vec<_> = val["requirement_evaluations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["verdict"] == "error")
+            .collect();
+        assert!(errs.is_empty(), "{name}: {errs:?}");
+    }
+}
