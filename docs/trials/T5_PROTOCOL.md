@@ -15,6 +15,7 @@ Fetched over `raw.githubusercontent.com` at those SHAs (the `gh api` route is no
 ## Contamination controls
 This corpus was modelled by hand before (`BROWNFIELD_AB_RESULTS.md`). Trial agents must NOT read:
 - `crates/sysml-emit/examples/px4_*.rs`, `crates/sysml-emit/tests/px4_*`
+- `examples/px4_fmuv6x/` (the same earlier hand-built model, migrated to macros in C4)
 - `tools/corpus_kg/px4_docmem_kg.py` (contains the hand-written `CANONICAL_ALIASES`)
 - `docs/BROWNFIELD_AB_RESULTS.md`, `docs/HAIKU_TRIAL.md`, `docs/DEVELOPMENT_PLAN.md`, `docs/SPRINT_CONSOLIDATE_PLAN.md`, `docs/trials/`
 - other trial directories.
