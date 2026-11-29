@@ -275,17 +275,15 @@ pub mod px4_shallow {
         pub latency: Quantity<f64>,
     }
 
-    /// ASIL C integrity level of `FmuFlightStack` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL C integrity level of `FmuFlightStack` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilC, safe_state = "")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct FmuFlightStackIntegrity {}
 
-    /// ASIL D integrity level of `Px4IoFailsafeMixer` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL D integrity level of `Px4IoFailsafeMixer` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilD, safe_state = "")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Px4IoFailsafeMixerIntegrity {}
 
@@ -420,38 +418,33 @@ pub mod px4_brownfield {
         pub latency: Quantity<f64>,
     }
 
-    /// ASIL D integrity level of `CommanderSafetyMonitor` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL D integrity level of `CommanderSafetyMonitor` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilD, safe_state = "ReturnMode")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct CommanderSafetyMonitorIntegrity {}
 
-    /// ASIL C integrity level of `ImuSensorDriver` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL C integrity level of `ImuSensorDriver` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilC, safe_state = "")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct ImuSensorDriverIntegrity {}
 
-    /// ASIL C integrity level of `Ekf2Estimator` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL C integrity level of `Ekf2Estimator` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilC, safe_state = "")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Ekf2EstimatorIntegrity {}
 
-    /// ASIL C integrity level of `ControlAllocator` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL C integrity level of `ControlAllocator` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilC, safe_state = "")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct ControlAllocatorIntegrity {}
 
-    /// ASIL D integrity level of `Px4IoFailsafeMixer` (the builder gave no FTTI, lowered as fttiMs = 0).
+    /// ASIL D integrity level of `Px4IoFailsafeMixer` (the builder gave no FTTI; it is an automatic TBD).
     #[sysml::requirement]
     #[sysml::safety_goal(asil = AsilD, safe_state = "Disarmed")]
-    #[sysml::tbd(reason = "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)", owner = "safety")]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Px4IoFailsafeMixerIntegrity {}
 

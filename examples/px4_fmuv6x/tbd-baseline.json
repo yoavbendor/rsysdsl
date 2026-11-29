@@ -4,9 +4,9 @@
   "by_kind": {
     "channel": 0,
     "custom_unit": 0,
-    "element": 5,
+    "element": 0,
     "unit": 0,
-    "value": 10
+    "value": 15
   },
   "entries": [
     {
@@ -53,37 +53,37 @@
     },
     {
       "element": "Px4Brownfield::CommanderSafetyMonitorIntegrity",
-      "kind": "element",
-      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
-      "owner": "safety",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
       "resolve_by": "detailed"
     },
     {
       "element": "Px4Brownfield::ImuSensorDriverIntegrity",
-      "kind": "element",
-      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
-      "owner": "safety",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
       "resolve_by": "detailed"
     },
     {
       "element": "Px4Brownfield::Ekf2EstimatorIntegrity",
-      "kind": "element",
-      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
-      "owner": "safety",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
       "resolve_by": "detailed"
     },
     {
       "element": "Px4Brownfield::ControlAllocatorIntegrity",
-      "kind": "element",
-      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
-      "owner": "safety",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
       "resolve_by": "detailed"
     },
     {
       "element": "Px4Brownfield::Px4IoFailsafeMixerIntegrity",
-      "kind": "element",
-      "reason": "FTTI not given in the PX4 corpus (builder lowering used fttiMs = 0 as unspecified)",
-      "owner": "safety",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
       "resolve_by": "detailed"
     },
     {
