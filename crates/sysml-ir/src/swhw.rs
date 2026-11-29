@@ -1,6 +1,14 @@
-//! Minimal, shallow-first SW/HW execution modeling concepts that lower cleanly to
-//! 100% standard OMG SysML v2 (`part def`, `part`, `attribute`, `port`, `connection`,
-//! `allocation`, `requirement def`, `satisfy`, `state`).
+//! **Internal lowering / brownfield-import library — not an authoring surface.** Models are
+//! authored with the `#[sysml::*]` macros on the `SysmlStdSoftware` package of `sysml-std`
+//! (`SwPartition`, `SwTask`, `ComputeNode`, `BusChannel`, ...); this builder remains for
+//! importing existing SW/HW inventories (string names, millisecond timings) and lowers them onto
+//! those same library types, so `rsysdsl lint`'s IR rules (`E003`/`E004`/`W001`) apply to both.
+//!
+//! [`SwHwSystem::to_sysml_model`] lowers to standard OMG SysML v2 (`part def`, `part`,
+//! `attribute`, `port`, `connection`, `allocation`, `requirement def`, `satisfy`, `state`)
+//! specializing `SysmlStdSoftware::*` (timings converted to seconds; ASIL as `@SafetyGoal`
+//! metadata). Audit the lowered package together with `sysml_std::std_packages()` and the
+//! `ISO26262Metadata` package.
 //!
 //! Design principle: plain Rust structs, enums, and builders — NO heavy proc-macros
 //! or cross-file trait-bound gymnastics. All SW/HW timing, ASIL, and allocation fields
@@ -12,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::ir::{
     AllocationUsage, AttributeUsage, ConnectionKind, ConnectionUsage, DirectedItem, Direction,
     Import, ItemDef, Model, Package, PackageMember, PartDef, PartUsage, PortDef, PortUsage,
-    RequirementDef, SatisfyStmt, StateDef, StateUsage,
+    RequirementDef, SafetyGoalMeta, SatisfyStmt, StateDef, StateUsage, TbdKind, TbdMark,
 };
 
 /// ISO 26262 Automotive Safety Integrity Level.
@@ -417,17 +425,29 @@ impl SwHwSystem {
         self
     }
 
-    /// Lower this SW/HW architecture into a standard OMG SysML v2 [`Model`].
+    /// Lower this SW/HW architecture into a standard OMG SysML v2 [`Model`] holding one package
+    /// that specializes `SysmlStdSoftware` (not included: prepend `sysml_std::std_packages()`
+    /// and the `ISO26262Metadata` package to audit it).
     ///
-    /// Uses only standard SysML v2 elements (`item def`, `port def`, `part def`,
-    /// `attribute`, `part`, `connection`, `allocation`, `requirement def`, `satisfy`,
-    /// `state def`).
+    /// - partitions `:> SwPartition` (`AiComponent` / `SafetyGuardrail` for the markers),
+    ///   tasks `:> SwTask` with `period` / `deadline` / `wcet` in `s` (from `_ms`),
+    ///   nodes `:> ComputeNode` (`cores`, `maxUtilization`), buses `:> BusChannel` (`latency`);
+    /// - a partition ASIL A..D becomes a requirement def `<Partition>Integrity` carrying
+    ///   `@SafetyGoal { asil; safeState = <fallback>; }` without `fttiMs` (the builder gives no FTTI,
+    ///   like a `#[sysml::safety_goal]` without `ftti_ms`; a TBD value marks the gap) that the partition satisfies;
+    /// - a fallback state becomes `state def <Partition>Mode { Nominal; <fallback>; }`
+    ///   exhibited by the partition.
     pub fn to_sysml_model(&self) -> Model {
         let mut pkg = Package {
             name: self.package_name.clone(),
             ..Default::default()
         };
         pkg.imports.push(Import::private_star("ScalarValues"));
+        pkg.imports.push(Import::private_star("SI"));
+        pkg.imports.push(Import::private_star(SOFTWARE_PKG));
+        if self.partitions.iter().any(|p| p.asil.is_some_and(Asil::is_safety_critical)) {
+            pkg.imports.push(Import::private_star("ISO26262Metadata"));
+        }
 
         // 1. Collect unique payload item defs + port defs
         let mut payload_types: Vec<String> = Vec::new();
@@ -441,10 +461,12 @@ impl SwHwSystem {
         for pt in &payload_types {
             pkg.members.push(PackageMember::ItemDef(ItemDef {
                 name: pt.clone(),
+                specializes: vec![std_ty("SwData")],
                 ..Default::default()
             }));
             let mut port_def = PortDef {
                 name: format!("{pt}Port"),
+                specializes: vec![std_ty("SwDataPort")],
                 ..Default::default()
             };
             port_def.items.push(DirectedItem {
@@ -467,6 +489,28 @@ impl SwHwSystem {
                     doc: Some(r.text.clone()),
                     ..Default::default()
                 }));
+        }
+
+        // 2b. Partition integrity levels as safety goals (ISO 26262 metadata, no new enum)
+        for p in &self.partitions {
+            if let Some(asil) = p.asil.filter(|a| a.is_safety_critical()) {
+                let name = format!("{}Integrity", p.name);
+                pkg.members.push(PackageMember::RequirementDef(RequirementDef {
+                    name,
+                    doc: Some(format!(
+                        "{} integrity level declared on SwPartition `{}` (lowered from SwHwSystem; no FTTI given).",
+                        asil.as_str(),
+                        p.name
+                    )),
+                    safety_goal: Some(SafetyGoalMeta {
+                        asil: asil.as_str().to_string(),
+                        safe_state: p.fallback_state.clone().unwrap_or_default(),
+                        ftti_ms: None,
+                    }),
+                    tbd: vec![TbdMark::new(TbdKind::Value, "FTTI not given in the source")],
+                    ..Default::default()
+                }));
+            }
         }
 
         // 3. Fallback state defs (only when declared)
@@ -494,38 +538,49 @@ impl SwHwSystem {
             for t in &p.tasks {
                 let mut tdef = PartDef {
                     name: format!("{}_{}", p.name, t.name),
+                    specializes: vec![std_ty("SwTask")],
                     ..Default::default()
                 };
-                if let Some(v) = t.period_ms {
-                    tdef.attributes.push(real_attr("periodMs", v));
-                }
-                if let Some(v) = t.deadline_ms {
-                    tdef.attributes.push(real_attr("deadlineMs", v));
-                }
-                if let Some(v) = t.wcet_ms {
-                    tdef.attributes.push(real_attr("wcetMs", v));
+                for (feature, ms) in [("period", t.period_ms), ("deadline", t.deadline_ms), ("wcet", t.wcet_ms)] {
+                    if let Some(v) = ms {
+                        tdef.attributes.push(redefine_attr(feature, v / 1000.0, Some("s")));
+                    }
                 }
                 pkg.members.push(PackageMember::PartDef(tdef));
             }
 
+            let mut specializes = Vec::new();
+            if p.is_ai_component {
+                specializes.push(std_ty("AiComponent"));
+            }
+            if p.is_safety_guardrail {
+                specializes.push(std_ty("SafetyGuardrail"));
+            }
+            if specializes.is_empty() {
+                specializes.push(std_ty("SwPartition"));
+            }
             let mut pdef = PartDef {
                 name: p.name.clone(),
+                specializes,
                 ..Default::default()
             };
             if !p.provenance.is_empty() {
                 pdef.doc = Some(format!("Provenance: {}", p.provenance.join("; ")));
             }
-            if let Some(asil) = p.asil {
-                pdef.attributes.push(string_attr("asil", asil.as_str()));
+            if p.fallback_state.is_some() {
+                pdef.exhibit_states.push(StateUsage {
+                    name: "mode".to_string(),
+                    type_name: Some(format!("{}Mode", p.name)),
+                    is_exhibit: true,
+                    ..Default::default()
+                });
             }
-            if p.is_ai_component {
-                pdef.attributes.push(bool_attr("isAiComponent", true));
-            }
-            if p.is_safety_guardrail {
-                pdef.attributes.push(bool_attr("isSafetyGuardrail", true));
-            }
-            if let Some(fb) = &p.fallback_state {
-                pdef.attributes.push(string_attr("fallbackState", fb));
+            if p.asil.is_some_and(Asil::is_safety_critical) {
+                pdef.satisfies.push(SatisfyStmt {
+                    is_typed: true,
+                    requirement: format!("{}Integrity", p.name),
+                    ..Default::default()
+                });
             }
             for port in &p.ports {
                 pdef.ports.push(PortUsage {
@@ -558,16 +613,21 @@ impl SwHwSystem {
         for n in &self.compute_nodes {
             let mut ndef = PartDef {
                 name: n.name.clone(),
+                specializes: vec![std_ty("ComputeNode")],
                 ..Default::default()
             };
             if let Some(cores) = n.cores {
-                ndef.attributes.push(int_attr("cores", cores as i64));
+                ndef.attributes.push(AttributeUsage {
+                    redefines: vec!["cores".to_string()],
+                    value: Some(format!("{cores}")),
+                    ..Default::default()
+                });
             }
             if let Some(pol) = &n.scheduling_policy {
                 ndef.attributes.push(string_attr("schedulingPolicy", pol));
             }
             if let Some(u) = n.max_utilization {
-                ndef.attributes.push(real_attr("maxUtilization", u));
+                ndef.attributes.push(redefine_attr("maxUtilization", u, None));
             }
             pkg.members.push(PackageMember::PartDef(ndef));
         }
@@ -576,10 +636,11 @@ impl SwHwSystem {
         for b in &self.buses {
             let mut bdef = PartDef {
                 name: b.name.clone(),
+                specializes: vec![std_ty("BusChannel")],
                 ..Default::default()
             };
             if let Some(lat) = b.latency_ms {
-                bdef.attributes.push(real_attr("latencyMs", lat));
+                bdef.attributes.push(redefine_attr("latency", lat / 1000.0, Some("s")));
             }
             if !b.fault_modes.is_empty() {
                 let modes = b
@@ -684,29 +745,19 @@ fn to_lower_camel(s: &str) -> String {
     }
 }
 
-fn real_attr(name: &str, v: f64) -> AttributeUsage {
-    AttributeUsage {
-        name: Some(name.to_string()),
-        type_name: Some("Real".to_string()),
-        value: Some(format!("{v}")),
-        ..Default::default()
-    }
+/// Package of the `sysml-std` SW/HW bases the lowering specializes.
+const SOFTWARE_PKG: &str = "SysmlStdSoftware";
+
+fn std_ty(name: &str) -> String {
+    format!("{SOFTWARE_PKG}::{name}")
 }
 
-fn int_attr(name: &str, v: i64) -> AttributeUsage {
+/// `attribute :>> feature = v [unit];` redefining a `SysmlStdSoftware` feature.
+fn redefine_attr(feature: &str, v: f64, unit: Option<&str>) -> AttributeUsage {
     AttributeUsage {
-        name: Some(name.to_string()),
-        type_name: Some("Integer".to_string()),
-        value: Some(format!("{v}")),
-        ..Default::default()
-    }
-}
-
-fn bool_attr(name: &str, v: bool) -> AttributeUsage {
-    AttributeUsage {
-        name: Some(name.to_string()),
-        type_name: Some("Boolean".to_string()),
-        value: Some(if v { "true" } else { "false" }.to_string()),
+        redefines: vec![feature.to_string()],
+        value: Some(format!("{v:?}")),
+        unit: unit.map(str::to_string),
         ..Default::default()
     }
 }

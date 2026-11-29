@@ -26,7 +26,8 @@ pub struct SafetyGoalSummary {
     pub package: String,
     pub asil: String,
     pub safe_state: String,
-    pub ftti_ms: u32,
+    /// `None` = FTTI not given in the source (TBD); never treated as 0.
+    pub ftti_ms: Option<u32>,
     pub satisfied_by: Vec<String>,
     pub decompositions: Vec<AsilDecompositionSummary>,
 }
@@ -235,7 +236,8 @@ pub fn render_safety_report_markdown(report: &SafetyReport) -> String {
             let _ = writeln!(
                 out,
                 "| `{}` | `{}` | **{}** | `{}` | {} | {} | {} |",
-                g.req_id, g.req_name, g.asil, g.safe_state, g.ftti_ms, sats, decomp
+                g.req_id, g.req_name, g.asil, g.safe_state,
+                g.ftti_ms.map_or_else(|| "unknown (TBD)".to_string(), |v| v.to_string()), sats, decomp
             );
         }
         out.push('\n');

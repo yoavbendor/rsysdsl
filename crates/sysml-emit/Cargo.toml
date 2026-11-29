@@ -18,3 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sysmlv2-syntax = { workspace = true, optional = true }
 sysmlv2-model = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Tests audit lowered SwHwSystem models together with the SysmlStdSoftware library.
+sysml-std = { workspace = true }

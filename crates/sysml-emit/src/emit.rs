@@ -144,7 +144,20 @@ fn sanitize_doc(doc: &str) -> String {
 /// get `private import ScalarValues::*;` automatically, and undefined `custom_unit` symbols
 /// are declared in an auto-included `library package CustomUnitMetadata`.
 pub fn emit_model(model: &Model) -> String {
+    emit_model_with(model, true)
+}
+
+/// [`emit_model`]; `auto_budget_pkg = false` leaves the `SysmlStdBudget` metadata package out
+/// even when attributes carry budget roles (used for the model half of an `--omit-std` split,
+/// whose std half carries the package).
+pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
     let mut model = crate::resolve::qualify_requirement_refs(model);
+    if auto_budget_pkg
+        && model_has_budget_roles(&model)
+        && !model.packages.iter().any(|p| p.name == BUDGET_METADATA_PACKAGE)
+    {
+        model.packages.push(budget_metadata_package());
+    }
     crate::resolve::ensure_scalar_values_import(&mut model);
     let custom_units = crate::resolve::resolve_custom_units(&mut model);
     if !custom_units.is_empty()
@@ -403,10 +416,21 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     } else {
         a.doc.clone()
     };
-    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() {
+    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() || a.budget_role.is_some() || a.budget_aggregate {
         let _ = writeln!(out, " {{");
         emit_doc(&doc, level + 1, out);
         emit_tbd(&a.tbd, level + 1, out);
+        if let Some(role) = a.budget_role {
+            let _ = writeln!(
+                out,
+                "{}@{}::{} {{ role = \"{}\";{} }}",
+                indent(level + 1),
+                BUDGET_METADATA_PACKAGE,
+                BUDGET_ROLE_DEF,
+                role.as_str(),
+                if a.budget_aggregate { " aggregate = true;" } else { "" }
+            );
+        }
         for sub in &a.nested_attributes {
             emit_attribute_usage(sub, level + 1, out);
         }
@@ -1258,7 +1282,9 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}@SafetyGoal {{", indent(level + 1));
         let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), sg.asil);
         let _ = writeln!(out, "{}safeState = \"{ss}\";", indent(level + 2));
-        let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), sg.ftti_ms);
+        if let Some(ftti) = sg.ftti_ms {
+            let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), ftti);
+        }
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     if let Some(subj) = &r.subject {
@@ -1356,7 +1382,38 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
     if let Some(by) = &s.by {
         let _ = write!(out, " by {}", format_ref(by));
     }
-    let _ = writeln!(out, ";");
+    if s.bindings.is_empty() {
+        let _ = writeln!(out, ";");
+        return;
+    }
+    // C3 / D6: the satisfy usage redefines the requirement's attributes, binding each to a
+    // design feature of the satisfying part (or marking it as a budget rollup total).
+    let _ = writeln!(out, " {{");
+    let inner = indent(level + 1);
+    for b in &s.bindings {
+        match (&b.value, b.total) {
+            (_, Some(role)) => {
+                let _ = writeln!(
+                    out,
+                    "{inner}attribute :>> {} {{ @{}::{} {{ role = \"{}\"; }} }}",
+                    format_ref(&b.attribute),
+                    BUDGET_METADATA_PACKAGE,
+                    sysml_ir::BUDGET_TOTAL_DEF,
+                    role.as_str()
+                );
+            }
+            (Some(v), None) => {
+                // A plain feature path is name-escaped; a lifted expression is kept verbatim.
+                let is_path = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                let v = if is_path { format_ref(v) } else { v.trim().to_string() };
+                let _ = writeln!(out, "{inner}attribute :>> {} = {v};", format_ref(&b.attribute));
+            }
+            (None, None) => {
+                let _ = writeln!(out, "{inner}attribute :>> {};", format_ref(&b.attribute));
+            }
+        }
+    }
+    let _ = writeln!(out, "{ind}}}");
 }
 
 fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
@@ -1627,6 +1684,74 @@ pub fn tbd_metadata_package() -> Package {
     }
 }
 
+/// `true` if any attribute of the model (at any depth) carries a budget role.
+pub fn model_has_budget_roles(model: &Model) -> bool {
+    fn attrs(list: &[AttributeUsage]) -> bool {
+        list.iter()
+            .any(|a| a.budget_role.is_some() || attrs(&a.nested_attributes))
+    }
+    fn pkg(p: &Package) -> bool {
+        p.members.iter().any(|m| match m {
+            PackageMember::Package(sub) => pkg(sub),
+            PackageMember::PartDef(d) => {
+                attrs(&d.attributes)
+                    || d.satisfies.iter().any(|s| s.bindings.iter().any(|b| b.total.is_some()))
+            }
+            PackageMember::ItemDef(d) => attrs(&d.attributes),
+            PackageMember::PortDef(d) => attrs(&d.attributes),
+            PackageMember::RequirementDef(d) => attrs(&d.attributes),
+            PackageMember::AttributeUsage(a) => attrs(std::slice::from_ref(a)),
+            _ => false,
+        })
+    }
+    model.packages.iter().any(pkg)
+}
+
+/// `library package SysmlStdBudget` defining the `BudgetRole` metadata that
+/// `#[sysml::attr(budget = "...")]` and the sysml-std role attributes carry.
+/// [`emit_model`] includes it automatically whenever a model uses a budget role; it is part of
+/// [`sysml_std`]'s package set, so `emit --omit-std` leaves it out of the model file.
+pub fn budget_metadata_package() -> Package {
+    Package {
+        name: BUDGET_METADATA_PACKAGE.to_string(),
+        is_library: true,
+        doc: Some(
+            "Budget roles read by rsysdsl budget, trade-study and refute: an attribute contributes to a budget only through its role (mass, power, waste_heat, cost, latency, efficiency) or opts out with none, never by its name."
+                .to_string(),
+        ),
+        comments: Vec::new(),
+        imports: vec![Import::private_star("ScalarValues")],
+        members: vec![PackageMember::MetadataDef(MetadataDef {
+            name: BUDGET_ROLE_DEF.to_string(),
+            doc: Some(
+                "role: mass | power | waste_heat | cost | latency | efficiency | none. aggregate = true: the value is the total of the owning part including its subtree and replaces the subtree's contributions of that role.".to_string(),
+            ),
+            attributes: vec![
+                AttributeUsage {
+                    name: Some("role".to_string()),
+                    type_name: Some("String".to_string()),
+                    ..Default::default()
+                },
+                AttributeUsage {
+                    name: Some("aggregate".to_string()),
+                    type_name: Some("Boolean".to_string()),
+                    ..Default::default()
+                },
+            ],
+        }), PackageMember::MetadataDef(MetadataDef {
+            name: sysml_ir::BUDGET_TOTAL_DEF.to_string(),
+            doc: Some(
+                "On a requirement attribute redefined in a satisfy usage: the attribute is the budget rollup total (role: mass | power | waste_heat | cost) of the satisfying part's subtree.".to_string(),
+            ),
+            attributes: vec![AttributeUsage {
+                name: Some("role".to_string()),
+                type_name: Some("String".to_string()),
+                ..Default::default()
+            }],
+        })],
+    }
+}
+
 /// `library package CustomUnitMetadata` declaring non-SI custom unit symbols referenced via
 /// `#[sysml::attr(unit = "...", custom_unit = "reason")]` as `MeasurementReferences::MeasurementUnit`
 /// attributes so strict OMG stdlib validation resolves them with 0 errors and 0 warnings.
@@ -1676,7 +1801,10 @@ pub fn iso26262_metadata_package() -> Package {
                 attributes: vec![
                     attr("asil", "String"),
                     attr("safeState", "String"),
-                    attr("fttiMs", "Integer"),
+                    AttributeUsage {
+                        multiplicity: Some(Multiplicity::new(Some("0"), "1")),
+                        ..attr("fttiMs", "Integer")
+                    },
                 ],
             }),
             PackageMember::MetadataDef(MetadataDef {

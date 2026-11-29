@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::swhw::Asil;
 use sysml_ir::{Model, PackageMember, SwHwSystem, SwPartition, SwPortDirection};
 
 /// Severity of an [`IrDiagnostic`].
@@ -115,7 +114,11 @@ impl IrValidationReport {
     }
 }
 
-/// Validate a shallow-first [`SwHwSystem`] in memory and emit crisp diagnostics (`E001`–`E004`, `W001`).
+/// Validate a [`SwHwSystem`] builder model (internal lowering / brownfield import library):
+/// `E001` / `E002` check the builder's string references before lowering (the lowering drops
+/// what it cannot resolve); `E003` / `E004` / `W001` lower the system with
+/// [`SwHwSystem::to_sysml_model`] and run [`crate::sw_rules::check_software_rules`], the same
+/// IR rules `rsysdsl lint` applies to macro-authored and lifted models.
 pub fn validate_ir(system: &SwHwSystem) -> IrValidationReport {
     let mut diags = Vec::new();
 
@@ -271,36 +274,6 @@ pub fn validate_ir(system: &SwHwSystem) -> IrValidationReport {
             }
         }
 
-        // ---------------------------------------------------------------------
-        // E004: ISO 26262 / ISO/PAS 8800 guardrail check
-        // High-ASIL consumer (ASIL_C / ASIL_D) receiving data from QM or AI
-        // partition without an explicit safety guardrail or fallback state.
-        // ---------------------------------------------------------------------
-        let dst_high_asil = dst_p.asil.is_some_and(Asil::is_high_integrity);
-        let src_untrusted = src_p.is_ai_component || matches!(src_p.asil, Some(Asil::QM) | None);
-        if dst_high_asil && src_untrusted && !src_p.is_safety_guardrail {
-            let dst_has_protection = dst_p.is_safety_guardrail || dst_p.fallback_state.is_some();
-            if !dst_has_protection {
-                diags.push(IrDiagnostic {
-                    code: "E004".into(),
-                    severity: IrSeverity::Error,
-                    element: conn.name.clone(),
-                    source_hint: format!("{} -> {}", src_p.name, dst_p.name),
-                    message: format!(
-                        "high-integrity partition `{}` ({}) directly consumes data from `{}` ({}{}) without a safety guardrail or fallback state",
-                        dst_p.name,
-                        dst_p.asil.unwrap().as_str(),
-                        src_p.name,
-                        src_p.asil.map_or("unspecified ASIL", |a| a.as_str()),
-                        if src_p.is_ai_component { ", AI component" } else { "" }
-                    ),
-                    suggested_fix: format!(
-                        "route `{}` through an explicit `.safety_guardrail(true)` monitor partition or declare `.fallback_state(\"SafeStop\")` on `{}`",
-                        conn.name, dst_p.name
-                    ),
-                });
-            }
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -349,161 +322,9 @@ pub fn validate_ir(system: &SwHwSystem) -> IrValidationReport {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // E003: Task timing sanity & ComputeNode utilization check
-    // -------------------------------------------------------------------------
-    for p in &system.partitions {
-        for t in &p.tasks {
-            let elem = format!("{}.{}", p.name, t.name);
-            if let (Some(wcet), Some(deadline)) = (t.wcet_ms, t.deadline_ms) {
-                if wcet > deadline {
-                    diags.push(IrDiagnostic {
-                        code: "E003".into(),
-                        severity: IrSeverity::Error,
-                        element: elem.clone(),
-                        source_hint: format!("{elem} (wcet={wcet} ms, deadline={deadline} ms)"),
-                        message: format!(
-                            "task `{elem}` has wcet_ms ({wcet} ms) > deadline_ms ({deadline} ms)"
-                        ),
-                        suggested_fix: format!(
-                            "reduce `wcet_ms` to <= {deadline} ms or relax `deadline_ms` on `{elem}`"
-                        ),
-                    });
-                }
-            }
-            if let (Some(deadline), Some(period)) = (t.deadline_ms, t.period_ms) {
-                if deadline > period {
-                    diags.push(IrDiagnostic {
-                        code: "E003".into(),
-                        severity: IrSeverity::Error,
-                        element: elem.clone(),
-                        source_hint: format!("{elem} (deadline={deadline} ms, period={period} ms)"),
-                        message: format!(
-                            "task `{elem}` has deadline_ms ({deadline} ms) > period_ms ({period} ms)"
-                        ),
-                        suggested_fix: format!(
-                            "set `deadline_ms` <= {period} ms or increase `period_ms` on `{elem}`"
-                        ),
-                    });
-                }
-            }
-            if let (Some(wcet), Some(period)) = (t.wcet_ms, t.period_ms) {
-                if period <= 0.0 || wcet < 0.0 {
-                    diags.push(IrDiagnostic {
-                        code: "E003".into(),
-                        severity: IrSeverity::Error,
-                        element: elem.clone(),
-                        source_hint: format!("{elem} (wcet={wcet} ms, period={period} ms)"),
-                        message: format!(
-                            "task `{elem}` has non-positive period ({period} ms) or negative wcet ({wcet} ms)"
-                        ),
-                        suggested_fix: format!("set positive `period_ms` and non-negative `wcet_ms` on `{elem}`"),
-                    });
-                } else if t.deadline_ms.is_none() && wcet > period {
-                    diags.push(IrDiagnostic {
-                        code: "E003".into(),
-                        severity: IrSeverity::Error,
-                        element: elem.clone(),
-                        source_hint: format!("{elem} (wcet={wcet} ms, period={period} ms)"),
-                        message: format!(
-                            "task `{elem}` has wcet_ms ({wcet} ms) > period_ms ({period} ms)"
-                        ),
-                        suggested_fix: format!(
-                            "reduce `wcet_ms` to <= {period} ms or increase `period_ms` on `{elem}`"
-                        ),
-                    });
-                }
-            }
-        }
-    }
-
-    // Track allocations from partitions/tasks -> compute nodes
-    let mut allocated_partitions: BTreeSet<&str> = BTreeSet::new();
-    let mut node_utilization: BTreeMap<&str, f64> = BTreeMap::new();
-
-    for alloc in &system.allocations {
-        if let Some(node) = nodes.get(alloc.target.as_str()) {
-            if let Some(part) = partitions.get(alloc.source.as_str()) {
-                allocated_partitions.insert(part.name.as_str());
-                let part_util: f64 = part
-                    .tasks
-                    .iter()
-                    .filter_map(|t| match (t.wcet_ms, t.period_ms) {
-                        (Some(w), Some(p)) if p > 0.0 => Some(w / p),
-                        _ => None,
-                    })
-                    .sum();
-                *node_utilization.entry(node.name.as_str()).or_insert(0.0) += part_util;
-            } else if let Some((p_name, t_name)) = alloc.source.split_once('.') {
-                if let Some(part) = partitions.get(p_name) {
-                    allocated_partitions.insert(part.name.as_str());
-                    if let Some(task) = part.tasks.iter().find(|t| t.name == t_name) {
-                        if let (Some(w), Some(p)) = (task.wcet_ms, task.period_ms) {
-                            if p > 0.0 {
-                                *node_utilization.entry(node.name.as_str()).or_insert(0.0) += w / p;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for (node_name, used_util) in &node_utilization {
-        let node = nodes[node_name];
-        if let Some(max_u) = node.max_utilization {
-            let capacity = max_u * (node.cores.unwrap_or(1) as f64);
-            if *used_util > capacity + 1e-9 {
-                diags.push(IrDiagnostic {
-                    code: "E003".into(),
-                    severity: IrSeverity::Error,
-                    element: (*node_name).to_string(),
-                    source_hint: format!(
-                        "{node_name} (used={:.3}, limit={:.3} across {} core(s))",
-                        used_util,
-                        capacity,
-                        node.cores.unwrap_or(1)
-                    ),
-                    message: format!(
-                        "compute node `{node_name}` utilization {:.1}% exceeds limit {:.1}% ({} core(s) x {:.0}%)",
-                        used_util * 100.0,
-                        capacity * 100.0,
-                        node.cores.unwrap_or(1),
-                        max_u * 100.0
-                    ),
-                    suggested_fix: format!(
-                        "offload a task from `{node_name}`, reduce task `wcet_ms`, or add cores"
-                    ),
-                });
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // W001: Safety-critical SwPartition has no ComputeNode allocation yet
-    // (warning only, so shallow models pass cleanly)
-    // -------------------------------------------------------------------------
-    for p in &system.partitions {
-        if p.asil.is_some_and(Asil::is_safety_critical)
-            && !allocated_partitions.contains(p.name.as_str())
-        {
-            diags.push(IrDiagnostic {
-                code: "W001".into(),
-                severity: IrSeverity::Warning,
-                element: p.name.clone(),
-                source_hint: format!("{} ({})", p.name, p.asil.unwrap().as_str()),
-                message: format!(
-                    "safety-critical partition `{}` ({}) is not allocated to any ComputeNode yet",
-                    p.name,
-                    p.asil.unwrap().as_str()
-                ),
-                suggested_fix: format!(
-                    "add `SwAllocation::new(\"alloc_{}\", \"{}\", \"<ComputeNode>\")` when hardware mapping is decided",
-                    p.name, p.name
-                ),
-            });
-        }
-    }
+    // E003 / E004 / W001: one implementation for every authoring path — lower the builder model
+    // onto `SysmlStdSoftware` and run the IR rules (`crate::sw_rules`).
+    diags.extend(crate::sw_rules::check_software_rules(&system.to_sysml_model()));
 
     IrValidationReport::from_diagnostics(diags)
 }

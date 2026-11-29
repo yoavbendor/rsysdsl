@@ -8,6 +8,7 @@
 //! - [`electronics`]: `ElectronicUnit`, `Microcontroller`, `SensorBase`, `TemperatureSensor`, `FluidSensor`
 //! - [`hmi`]: `HumanOperator`, `HmiPanel`
 //! - [`natural`]: `NaturalBody`, `StarBody`, `PlanetaryBody` (`RockyPlanet`, `GasGiant`, `IceGiant`, `NaturalSatellite`), `FluidReservoir`
+//! - [`software`]: `SwPartition` (`AiComponent`, `SafetyGuardrail` markers), `SwTask`, `ComputeNode`, `BusChannel`, `SwDataPort`, `SwDataLink` (SW/HW execution; timing in `s`, ASIL via ISO 26262 safety goals)
 //!
 //! ## Library defaults policy
 //! Abstract bases (`PowerElement`, `PowerSource`, `BatteryPack`, `PhysicalComponent`,
@@ -30,6 +31,7 @@ pub mod hmi;
 pub mod mechanics;
 pub mod natural;
 pub mod power;
+pub mod software;
 
 /// Convenience re-export of all standard library SysML packages and Rust types.
 #[allow(ambiguous_glob_reexports)]
@@ -41,6 +43,7 @@ pub mod prelude {
     pub use crate::mechanics::sysml_std_mechanics::*;
     pub use crate::natural::sysml_std_natural::*;
     pub use crate::power::sysml_std_power::*;
+    pub use crate::software::sysml_std_software::*;
 }
 
 /// Returns all `sysml-std` library packages in dependency order for `Model::new(...)`.
@@ -53,6 +56,7 @@ pub fn std_packages() -> Vec<sysml_dsl::ir::Package> {
         electronics::sysml_std_electronics::sysml_package(),
         hmi::sysml_std_hmi::sysml_package(),
         natural::sysml_std_natural::sysml_package(),
+        software::sysml_std_software::sysml_package(),
     ]
 }
 

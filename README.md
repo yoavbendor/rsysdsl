@@ -2,6 +2,8 @@
 
 `rsysdsl` is a Cargo workspace MVP that lets systems engineers and AI coding agents author systems in **idiomatic, strongly typed Rust** (`struct`, `enum`, traits, and proc-macros) and deterministically compile them into **OMG-valid SysML v2 (`.sysml`)** — with a **SysML v2 -> Rust DSL lifter**, **compile-time MBSE & anti-semantic-leakage safety enforced by `rustc`**, and an **executable verification loop** validated end-to-end against **Airbus Central R&T's Apollo 11 SysML v2 mission model**.
 
+> **Status & handover:** current state, conclusions, next steps and how to run it behind corporate gates are in [`docs/HANDOFF.md`](docs/HANDOFF.md) (start there) and [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md).
+
 ## 3-Tier Anti-Semantic-Leakage Architecture
 
 To prevent AI coding agents from burying hidden safety `if`s in unconstrained Rust that never appear in `.sysml` or the ASPICE traceability matrix, `rsysdsl` enforces three strict tiers at `rustc` compile time:
@@ -109,7 +111,7 @@ rsysdsl verify --scenario dw-nominal --trace target/dw_trace.json
 rsysdsl view --model dishwasher --trace target/dw_trace.json -o target/dw_sim.html
 rsysdsl view --model dishwasher --aspect safety -o target/dw_safety.html
 
-# Brainstorming Compiler operators (sub-millisecond IR analysis)
+# Brainstorming Compiler operators (IR analysis on emitted .sysml; ~10 ms per command on the example models)
 rsysdsl budget --model dishwasher --max-power-w 2200 --format markdown --strict
 rsysdsl trade-study --model power-tools-family --format markdown
 rsysdsl what-if --model power-tools-family --delta-pct 10 --format markdown
@@ -120,9 +122,12 @@ rsysdsl elevate --model dishwasher --format markdown
 rsysdsl slice --model dishwasher --aspect thermal -o target/dw_thermal.sysml
 rsysdsl reconcile --kg target/px4_corpus/kg_export.json --model dishwasher --format markdown
 
-# Shallow-first SW/HW execution examples (sub-ms validate_ir + 0-error OMG stdlib)
-cargo run -q -p sysml-emit --example automotive_progressive
-cargo run -q -p sysml-emit --example px4_fmuv6x_brownfield
+# SW/HW execution model (macros on SysmlStdSoftware; lint rules E003/E004/W001)
+cargo test -p automotive-aeb
+cargo run -q -p automotive-aeb --bin emit -- -o target/aeb.sysml --omit-std && rsysdsl lint --files target/aeb.sysml --strict --format markdown
+# PX4 FMUv6X brownfield SW/HW model (macros on SysmlStdSoftware; Cycle 4 lints clean)
+cargo test -p px4-fmuv6x
+cargo run -q -p px4-fmuv6x --bin emit -- -o target/px4.sysml --omit-std && rsysdsl lint --files target/px4.sysml --strict --format markdown
 
 # Validate any .sysml file with the embedded Open-MBEE sysml-toolkit oracle + OMG stdlib
 rsysdsl validate --stdlib --strict --pretty /tmp/apollo11_model.sysml

@@ -1149,6 +1149,20 @@ impl LifterCtx {
                     pd.connections.push(lift_connection_usage(u));
                     LastMemberKind::Connection
                 }
+                ast::UsageKind::Allocation => {
+                    // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).
+                    if let ast::UsageDetail::Connector { ends } = &u.detail {
+                        if ends.len() >= 2 {
+                            pd.allocations.push(AllocationUsage {
+                                name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
+                                from: target_ref_to_string(&ends[0].target),
+                                to: target_ref_to_string(&ends[1].target),
+                                doc: None,
+                            });
+                        }
+                    }
+                    LastMemberKind::Other
+                }
                 ast::UsageKind::Exhibit => {
                     pd.exhibit_states
                         .push(self.lift_state_usage(file, pkg_name, part_name, lines, u, true));
@@ -1932,7 +1946,44 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         nested_attributes,
         is_evidence,
         tbd: body_tbd_marks(u),
+        budget_role: body_budget_role(u),
+        budget_aggregate: body_budget_aggregate(u),
     }
+}
+
+/// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
+fn body_budget_role(u: &ast::Usage) -> Option<sysml_ir::BudgetRole> {
+    body_budget_meta(u, sysml_ir::BUDGET_ROLE_DEF)
+}
+
+/// `aggregate = true;` in an attribute's `@SysmlStdBudget::BudgetRole` metadata (D7).
+fn body_budget_aggregate(u: &ast::Usage) -> bool {
+    u.body.iter().flatten().any(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
+            let (ty, _) = first_typed_by(&sub.declaration);
+            ty.as_deref().and_then(|t| t.rsplit("::").next()) == Some(sysml_ir::BUDGET_ROLE_DEF)
+                && extract_metadata_fields(sub).get("aggregate").map(|v| v.trim()) == Some("true")
+        }
+        _ => false,
+    })
+}
+
+/// Lift the `role` of a `@SysmlStdBudget::<def_name> { role = "..."; }` from an attribute body.
+fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRole> {
+    let body = u.body.as_ref()?;
+    body.iter().find_map(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
+            let (ty, _) = first_typed_by(&sub.declaration);
+            let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+            if simple != def_name {
+                return None;
+            }
+            extract_metadata_fields(sub)
+                .get("role")
+                .and_then(|r| sysml_ir::BudgetRole::parse(r))
+        }
+        _ => None,
+    })
 }
 
 fn clean_lifted_unit(raw: &str) -> String {
@@ -2189,11 +2240,37 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
         }
         _ => (false, None),
     };
+    // C3 / D6: `attribute :>> reqAttr = design.path;` redefinitions in the satisfy body bind
+    // requirement attributes; `@SysmlStdBudget::BudgetTotal` marks a budget rollup total.
+    let mut bindings = Vec::new();
+    for m in u.body.iter().flatten() {
+        if let ast::MemberKind::Usage(sub) = &m.kind {
+            if sub.kind != ast::UsageKind::Attribute {
+                continue;
+            }
+            let au = lift_attribute_usage(sub);
+            let Some(attribute) = au.name.clone().or_else(|| au.redefines.first().cloned()) else {
+                continue;
+            };
+            let total = body_budget_meta(sub, sysml_ir::BUDGET_TOTAL_DEF);
+            let value = match (&au.value, &au.unit) {
+                (Some(v), Some(u)) => Some(format!("{v} [{u}]")),
+                (Some(v), None) => Some(v.clone()),
+                _ => None,
+            };
+            bindings.push(sysml_ir::RequirementBinding {
+                attribute,
+                value: if total.is_some() { None } else { value },
+                total,
+            });
+        }
+    }
     SatisfyStmt {
         asserted,
         is_typed,
         requirement: req,
         by,
+        bindings,
     }
 }
 
@@ -2320,8 +2397,7 @@ fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
         safe_state: fields.get("safeState").cloned().unwrap_or_default(),
         ftti_ms: fields
             .get("fttiMs")
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(0),
+            .and_then(|s| s.parse::<u32>().ok()),
     })
 }
 

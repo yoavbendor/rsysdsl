@@ -1,0 +1,12 @@
+[package]
+name = "px4-fmuv6x"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PX4 Autopilot on Pixhawk 6X (FMUv6X + IO MCU + companion AI computer) brownfield SW/HW execution model authored with macros on SysmlStdSoftware"
+
+[dependencies]
+sysml-dsl = { workspace = true }
+sysml-std = { workspace = true }
+sysml-emit = { workspace = true }

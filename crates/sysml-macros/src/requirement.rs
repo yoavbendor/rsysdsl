@@ -33,6 +33,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let req_id_const = short_name.clone().unwrap_or_else(|| sysml_name.clone());
 
     let auto_default_impl = build_auto_default_impl(&item)?;
+    let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Build map of Rust field name -> SysML attribute name for native expression transpilation
     let mut field_map: BTreeMap<String, String> = BTreeMap::new();
@@ -40,6 +41,8 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let mut unit_map: BTreeMap<String, String> = BTreeMap::new();
     // Rust field idents marked `#[sysml::attr(..., evidence)]`
     let mut evidence_field_idents: Vec<syn::Ident> = Vec::new();
+    // (Rust field ident, SysML name) of scalar fields the IR-agreement probe can assign.
+    let mut probe_fields: Vec<(syn::Ident, String)> = Vec::new();
     if let Fields::Named(fields) = &item.fields {
         for field in &fields.named {
             let fname_ident = field.ident.as_ref().unwrap();
@@ -59,6 +62,9 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                 .or_else(|| fkv.get_str("name"))
                 .unwrap_or_else(|| snake_to_camel(&fname_rust));
             unit_map.insert(fname_rust.clone(), crate::units_check::checked_unit(&fkv));
+            if is_settable_scalar(&field.ty) {
+                probe_fields.push((fname_ident.clone(), fname_sysml.clone()));
+            }
             field_map.insert(fname_rust, fname_sysml);
         }
     }
@@ -67,10 +73,12 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let mut rationale: Option<String> = kv.get_str("rationale");
     let mut require_constraints = Vec::new();
     let mut require_eval_exprs: Vec<TokenStream> = Vec::new();
+    let mut compiled_constraints: Vec<String> = Vec::new();
     let mut assume_constraints = Vec::new();
     let mut subject: Option<(String, String)> = None;
     let mut subject_check = quote!();
     let mut safety_goal_impl = quote!();
+    let mut ftti_missing = false;
     let mut safety_goal_meta_tok = quote!(::std::option::Option::None);
 
     let ident = item.ident.clone();
@@ -96,19 +104,25 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                     "expected `safe_state = \"...\"` in #[sysml::safety_goal(...)]",
                 )
             })?;
-            let ftti_ms: u32 = sg_kv
+            let ftti_val: Option<u32> = sg_kv
                 .get_str("ftti_ms")
                 .map(|s| s.parse::<u32>())
                 .transpose()
                 .map_err(|_| {
                     syn::Error::new_spanned(attr, "`ftti_ms` must be a non-negative integer in #[sysml::safety_goal(...)]")
-                })?
-                .unwrap_or(0);
+                })?;
+            let ftti_ms = match ftti_val {
+                Some(v) => quote!(::core::option::Option::Some(#v)),
+                None => {
+                    ftti_missing = true;
+                    quote!(::core::option::Option::None)
+                }
+            };
             safety_goal_impl = quote! {
                 impl ::sysml_dsl::core_contracts::SafetyGoal for #ident {
                     type Asil = #asil_path;
                     const SAFE_STATE: &'static str = #safe_state;
-                    const FTTI_MS: u32 = #ftti_ms;
+                    const FTTI_MS: ::core::option::Option<u32> = #ftti_ms;
                 }
             };
             safety_goal_meta_tok = quote! {
@@ -129,6 +143,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                 let ctx = ExprContext::Requirement { fields: &field_map };
                 let transpiled = transpile_expr(&expr, &ctx)?;
                 check_requirement_dims(&expr, &unit_map)?;
+                compiled_constraints.push(transpiled.sysml.clone());
                 require_constraints.push(transpiled.sysml);
                 require_eval_exprs.push(transpiled.rust);
             }
@@ -196,8 +211,35 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         })
         .collect();
 
+    let probe_sets = probe_fields.iter().map(|(fid, sname)| {
+        quote! {
+            if let ::core::option::Option::Some(v) = lookup(#sname) {
+                ::sysml_dsl::core_contracts::SetScalar::set_scalar(&mut __s.#fid, v);
+            }
+        }
+    });
     let eval_impl = if !require_eval_exprs.is_empty() {
         quote! {
+            #rcfg
+            impl #ident {
+                /// IR-agreement probe (tests only): evaluate the compiled constraints on
+                /// attribute values chosen by SysML name.
+                #[doc(hidden)]
+                pub fn __sysml_requirement_probe() -> ::sysml_dsl::ir::RequirementProbe {
+                    fn __eval(lookup: &dyn Fn(&str) -> ::core::option::Option<f64>) -> bool {
+                        #[allow(unused_mut)]
+                        let mut __s: #ident = ::core::default::Default::default();
+                        #(#probe_sets)*
+                        ::sysml_dsl::core_contracts::EvaluableRequirement::evaluate(&__s)
+                    }
+                    ::sysml_dsl::ir::RequirementProbe {
+                        name: #sysml_name,
+                        constraints: &[#(#compiled_constraints),*],
+                        eval: __eval,
+                    }
+                }
+            }
+
             impl ::sysml_dsl::core_contracts::EvaluableRequirement for #ident {
                 fn evaluate(&self) -> bool {
                     true #(&& (#require_eval_exprs))*
@@ -212,7 +254,17 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         quote!()
     };
 
-    let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
+    let mut def_tbd_marks = crate::tbd::extract_tbd_marks(&item.attrs)?;
+    if ftti_missing {
+        def_tbd_marks.push(crate::tbd::mark_tokens(
+            "Value",
+            "FTTI not given in the source",
+            None,
+            None,
+            proc_macro2::Span::call_site(),
+        )?);
+    }
+    let def_tbd_tok = crate::tbd::quote_marks(&def_tbd_marks);
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let short_tok = quote_opt_str(&short_name);
     let doc_tok = quote_opt_str(&doc);
@@ -234,6 +286,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         #item
 
         #auto_default_impl
+        #sysml_fields_impl
 
         impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
             const REQ_ID: &'static str = #req_id_const;
@@ -357,6 +410,12 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
         } else {
             quote!(::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
         };
+        if let Some(b) = s.bindings.first() {
+            return Err(syn::Error::new_spanned(
+                &b.req_field,
+                "bind(...) is only supported in #[sysml::satisfy] on a #[sysml::part] (the satisfying design)",
+            ));
+        }
         let is_typed = s.raw_req_name.is_none();
         sat_tokens.push(quote! {
             ::sysml_dsl::ir::SatisfyStmt {
@@ -364,6 +423,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
                 is_typed: #is_typed,
                 requirement: #req_expr,
                 by: #by_tok,
+                bindings: ::std::vec![],
             }
         });
         let id_check = if let Some(exp_id) = &s.expected_id {
@@ -542,4 +602,29 @@ fn lower_first(s: &str) -> String {
         None => String::new(),
         Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
     }
+}
+
+/// Field types the IR-agreement probe can assign through `SetScalar`.
+fn is_settable_scalar(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
+            matches!(
+                seg.ident.to_string().as_str(),
+                "f64" | "f32" | "i64" | "i32" | "u64" | "u32" | "usize" | "bool" | "Quantity"
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// `true` when `#[sysml::requirement]` attributes carry at least one compiled (non-string)
+/// `#[sysml::require_constraint]`, i.e. the expansion generates `__sysml_requirement_probe`.
+pub fn has_compiled_constraint(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        is_sysml_attr(a, "require_constraint")
+            && !matches!(
+                a.parse_args::<Expr>(),
+                Ok(Expr::Lit(ExprLit { lit: Lit::Str(_), .. })) | Err(_)
+            )
+    })
 }

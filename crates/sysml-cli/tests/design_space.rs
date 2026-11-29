@@ -1,0 +1,116 @@
+//! C3.3: the design space of `refute` / `trade-study` / `what-if`: discrete variations bound at
+//! usage sites, continuous ranges, and bound requirement constraints evaluated by the C2
+//! evaluator over the usage tree (budget totals from the C1.6 rollup).
+
+use sysml_emit::design_space::{DesignSpace, RangeSpec, SpaceOptions, TotalLimits};
+use sysml_emit::expr_eval::Verdict;
+
+fn space_opts() -> SpaceOptions {
+    SpaceOptions::default()
+}
+
+#[test]
+fn power_tools_space_has_two_variations_bound_at_usage_sites() {
+    let model = power_tools_family::build_model();
+    let space = DesignSpace::new(&model, &space_opts()).unwrap();
+    let vars: Vec<(&str, usize, Vec<&str>)> = space
+        .variations
+        .iter()
+        .map(|v| {
+            (
+                v.variation.as_str(),
+                v.variants.len(),
+                v.usages.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vars,
+        vec![
+            ("BatteryPackVariant", 2, vec!["ToolConfiguration.battery"]),
+            ("PowerToolVariant", 3, vec!["ToolConfiguration.tool"]),
+        ]
+    );
+    assert_eq!(space.contexts, vec!["ToolConfiguration".to_string()]);
+    assert_eq!(space.point_count(), 6);
+    let ids: Vec<&str> = space.constraints.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["TOOL-003@CordlessToolBase", "TOOL-001@ToolConfiguration"]);
+    // TOOL-002 has no binding: not part of the space, listed.
+    assert_eq!(space.unbound_requirements.len(), 1, "{:?}", space.unbound_requirements);
+    assert!(space.unbound_requirements[0].starts_with("TOOL-002"));
+}
+
+#[test]
+fn power_tools_points_evaluate_runtime_and_totals_from_the_model() {
+    let model = power_tools_family::build_model();
+    let space = DesignSpace::new(&model, &space_opts()).unwrap();
+    let mut rows = Vec::new();
+    for p in space.grid_points() {
+        let e = space.evaluate(&p);
+        let rt = space.constraints.iter().position(|c| c.id == "TOOL-001@ToolConfiguration").unwrap();
+        rows.push((
+            space.point_id(&p),
+            e.totals.mass_kg,
+            e.outcomes[rt].verdict,
+            e.outcomes[rt].margin.map(|m| (m * 100.0).round() / 100.0),
+            e.outcomes.iter().all(|o| o.verdict == Verdict::Pass),
+        ));
+    }
+    for r in &rows {
+        eprintln!("{r:?}");
+    }
+    // Runtime = pack energy / tool rated power; TOOL-001 needs >= 300 s.
+    let find = |id: &str| rows.iter().find(|r| r.0 == id).unwrap().clone();
+    let drill5 = find("pro5Ah + drill");
+    assert_eq!(drill5.1, Some(2.63));
+    assert_eq!(drill5.2, Verdict::Pass);
+    assert_eq!(drill5.3, Some(289.09));
+    let saw5 = find("pro5Ah + saw");
+    assert_eq!(saw5.2, Verdict::Fail);
+    let feasible: Vec<&str> = rows.iter().filter(|r| r.4).map(|r| r.0.as_str()).collect();
+    assert_eq!(feasible, ["pro5Ah + drill", "pro5Ah + impact"]);
+}
+
+#[test]
+fn ranges_are_dimension_checked_and_cli_limits_bind_context_totals() {
+    let model = power_tools_family::build_model();
+    let bad_unit: RangeSpec = "Battery18V5Ah.energyCapacity=1[kg]..2[kg]".parse().unwrap();
+    let err = DesignSpace::new(&model, &SpaceOptions { ranges: vec![bad_unit], ..space_opts() })
+        .err()
+        .unwrap();
+    assert!(err.contains("different dimension"), "{err}");
+    let scaled: RangeSpec = "Battery18V5Ah.energyCapacity=100[kJ]..400[kJ]".parse().unwrap();
+    let err = DesignSpace::new(&model, &SpaceOptions { ranges: vec![scaled], ..space_opts() })
+        .err()
+        .unwrap();
+    assert!(err.contains("not converted"), "{err}");
+    let no_value: RangeSpec = "ToolConfiguration.runtime=1..2".parse().unwrap();
+    assert!(DesignSpace::new(&model, &SpaceOptions { ranges: vec![no_value], ..space_opts() }).is_err());
+
+    let r: RangeSpec = "Battery18V5Ah.energyCapacity=150000[J]..350000[J]".parse().unwrap();
+    let opts = SpaceOptions {
+        ranges: vec![r],
+        grid: 5,
+        limits: TotalLimits { max_mass_kg: Some(2.5), ..Default::default() },
+        ..space_opts()
+    };
+    let space = DesignSpace::new(&model, &opts).unwrap();
+    assert_eq!(space.point_count(), 30);
+    let cli = space.constraints.iter().position(|c| c.id == "CLI-MAX-MASS").unwrap();
+    let rt = space.constraints.iter().position(|c| c.id == "TOOL-001@ToolConfiguration").unwrap();
+    let pts = space.grid_points();
+    // Impact on the 5 Ah pack at 150 kJ: 150000 / 650 = 230.8 s < 300 s; at 350 kJ: 538 s.
+    let at = |id: &str| {
+        let p = pts.iter().find(|p| space.point_id(p) == id).unwrap();
+        space.evaluate(p)
+    };
+    let lo = at("pro5Ah + impact | Battery18V5Ah.energyCapacity=150000");
+    assert_eq!(lo.outcomes[rt].verdict, Verdict::Fail);
+    assert_eq!(lo.outcomes[cli].verdict, Verdict::Pass); // 2.43 kg
+    let hi = at("pro5Ah + impact | Battery18V5Ah.energyCapacity=350000");
+    assert_eq!(hi.outcomes[rt].verdict, Verdict::Pass);
+    let drill = at("pro5Ah + drill | Battery18V5Ah.energyCapacity=350000");
+    assert_eq!(drill.outcomes[cli].verdict, Verdict::Fail); // 2.63 kg > 2.5
+    assert!((drill.outcomes[cli].margin.unwrap() + 0.13).abs() < 1e-9);
+}
+

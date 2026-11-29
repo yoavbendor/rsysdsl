@@ -82,7 +82,8 @@ impl AsilLevel for AsilD {
 pub trait SafetyGoal: SysmlRequirementCore {
     type Asil: AsilLevel;
     const SAFE_STATE: &'static str;
-    const FTTI_MS: u32;
+    /// `None` when the source gives no FTTI (a TBD in the model, never 0).
+    const FTTI_MS: Option<u32>;
 }
 
 /// Witness trait that two architectural parts satisfy ISO 26262-9 freedom from interference /

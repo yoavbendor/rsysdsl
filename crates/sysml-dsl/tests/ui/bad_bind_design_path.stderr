@@ -1,0 +1,27 @@
+error[E0609]: no field `rated_pwr` on type `Motor`
+  --> tests/ui/bad_bind_design_path.rs:26:92
+   |
+26 | #[sysml::satisfy(req = PowerLimitReq, id = "REQ-PWR-001", bind(actual_power_w = self.motor.rated_pwr))]
+   |                                                                                            ^^^^^^^^^ unknown field
+   |
+help: a field with a similar name exists
+   |
+26 - #[sysml::satisfy(req = PowerLimitReq, id = "REQ-PWR-001", bind(actual_power_w = self.motor.rated_pwr))]
+26 + #[sysml::satisfy(req = PowerLimitReq, id = "REQ-PWR-001", bind(actual_power_w = self.motor.rated_power))]
+   |
+
+error[E0080]: evaluation panicked: #[sysml::satisfy(bind(...))]: field is not declared on the struct
+  --> tests/ui/bad_bind_design_path.rs:25:1
+   |
+25 | #[sysml::part]
+   | ^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `field_entry`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/traits.rs
+   |
+   |     panic!("#[sysml::satisfy(bind(...))]: field is not declared on the struct");
+   |     --------------------------------------------------------------------------- in this macro invocation

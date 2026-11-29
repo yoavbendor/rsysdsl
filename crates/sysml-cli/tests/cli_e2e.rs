@@ -1082,6 +1082,7 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
     assert_eq!(out.status.code(), Some(1));
     let ref_unsat: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(ref_unsat["feasible"], false);
+    assert_eq!(ref_unsat["status"], "refuted");
     assert_eq!(ref_unsat["minimal_unsat_core"].as_array().unwrap().len(), 2);
     assert!(!ref_unsat["relaxations"].as_array().unwrap().is_empty());
 
@@ -1110,6 +1111,7 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
         .unwrap();
     assert!(out.status.success());
     let ts: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ts["status"], "ok");
     assert_eq!(ts["total_combinations"], 6);
     assert_eq!(ts["feasible_count"], 2);
     assert_eq!(ts["pareto_count"], 2);
@@ -1142,6 +1144,8 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
     let bud: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(bud["ok"], false);
     assert!(bud["power"]["total"].as_f64().unwrap() > 1000.0);
+    assert_eq!(bud["power"]["status"], "fail");
+    assert!(bud["power"]["untracked"].as_array().unwrap().is_empty());
     assert!(bud["waste_heat"]["total"].as_f64().unwrap() > 0.0);
 }
 
@@ -1228,4 +1232,45 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
     assert!(html.contains("rsysdsl-trace-drawer"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C3.4: a continuous `--range` is sampled on a grid and each feasibility boundary bisected:
+/// TOOL-001 (runtime >= 300 s, runtime = pack energy / tool power) flips at 300 s x P.
+#[test]
+fn cli_refute_range_locates_feasibility_boundaries() {
+    let out = Command::new(bin_path())
+        .args([
+            "refute",
+            "--model",
+            "power-tools-family",
+            "--range",
+            "Battery18V5Ah.energyCapacity=150000[J]..350000[J]",
+            "--grid",
+            "5",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "feasible");
+    assert_eq!(v["total_variants_searched"], 30);
+    let b = v["boundaries"].as_array().unwrap();
+    let at = |tool: &str| {
+        b.iter()
+            .find(|x| x["at"].as_str().unwrap().starts_with(&format!("pro5Ah + {tool}")))
+            .unwrap_or_else(|| panic!("no boundary for {tool}: {b:?}"))["value"]
+            .as_f64()
+            .unwrap()
+    };
+    for (tool, watts) in [("drill", 550.0), ("impact", 650.0), ("saw", 1100.0)] {
+        assert!((at(tool) - 300.0 * watts).abs() < 1.0, "{tool}: {}", at(tool));
+    }
+    // A unit of another dimension is rejected (exit 2), never converted.
+    let out = Command::new(bin_path())
+        .args(["refute", "--model", "power-tools-family", "--range", "Battery18V5Ah.energyCapacity=1[kg]..2[kg]"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }

@@ -120,6 +120,70 @@ pub const TBD_METADATA_DEF: &str = "TBD";
 /// Name of the auto-included SysML library package that declares non-SI `custom_unit` symbols.
 pub const CUSTOM_UNIT_METADATA_PACKAGE: &str = "CustomUnitMetadata";
 
+/// Name of the auto-included SysML library package that defines the `BudgetRole` metadata.
+/// It carries the `SysmlStd` prefix so it travels with the sysml-std library
+/// (`emit --omit-std` leaves it out; `rsysdsl` re-attaches it when a file references it).
+pub const BUDGET_METADATA_PACKAGE: &str = "SysmlStdBudget";
+/// Name of the `metadata def` inside [`BUDGET_METADATA_PACKAGE`]
+/// (`@SysmlStdBudget::BudgetRole { role = "power"; }`).
+pub const BUDGET_ROLE_DEF: &str = "BudgetRole";
+/// `metadata def` inside [`BUDGET_METADATA_PACKAGE`] marking a requirement attribute bound to a
+/// budget rollup total (`@SysmlStdBudget::BudgetTotal { role = "mass"; }`, C3 / D6).
+pub const BUDGET_TOTAL_DEF: &str = "BudgetTotal";
+
+/// What a numeric attribute contributes to `rsysdsl budget` / `trade-study` / `refute`
+/// (`#[sysml::attr(..., budget = "power")]`, or inherited from a sysml-std role attribute
+/// such as `PowerElement::ratedPower`). Operators never match attributes by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetRole {
+    /// Mass contribution (dimension M, e.g. `kg`).
+    Mass,
+    /// Electrical / rated power draw (dimension W).
+    Power,
+    /// Dissipated heat (dimension W).
+    WasteHeat,
+    /// Unit / BOM cost: a dimensionless amount in the model's single currency (no currency unit
+    /// exists in the SI table), or `unit = "<currency>", custom_unit = "reason"`.
+    Cost,
+    /// Stage latency on the processing path (dimension T, e.g. `s`).
+    Latency,
+    /// Power-conversion efficiency in `0..1` (dimensionless); waste heat of a part with a power
+    /// role and no explicit waste-heat role is derived as `power * (1 - efficiency)`.
+    Efficiency,
+    /// Explicitly not a budget contributor (e.g. a supply capacity or an external actor's mass):
+    /// silences `untracked` for an attribute whose dimension matches a budget domain.
+    None,
+}
+
+impl BudgetRole {
+    pub const ALL: [BudgetRole; 7] = [
+        BudgetRole::Mass,
+        BudgetRole::Power,
+        BudgetRole::WasteHeat,
+        BudgetRole::Cost,
+        BudgetRole::Latency,
+        BudgetRole::Efficiency,
+        BudgetRole::None,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BudgetRole::Mass => "mass",
+            BudgetRole::Power => "power",
+            BudgetRole::WasteHeat => "waste_heat",
+            BudgetRole::Cost => "cost",
+            BudgetRole::Latency => "latency",
+            BudgetRole::Efficiency => "efficiency",
+            BudgetRole::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<BudgetRole> {
+        BudgetRole::ALL.into_iter().find(|r| r.as_str() == s.trim())
+    }
+}
+
 /// Design phase by which a TBD must be resolved (`resolve_by`). Ordered:
 /// `Concept < Preliminary < Detailed < Release`.
 #[derive(
@@ -233,7 +297,9 @@ pub struct MetadataDef {
 pub struct SafetyGoalMeta {
     pub asil: String,
     pub safe_state: String,
-    pub ftti_ms: u32,
+    /// Fault tolerant time interval; `None` when the source gives none (emitted as a TBD, never 0).
+    #[serde(default)]
+    pub ftti_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +414,17 @@ pub struct AttributeUsage {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    /// Budget role (`#[sysml::attr(budget = "...")]`), emitted as
+    /// `@SysmlStdBudget::BudgetRole { role = "..."; }`. `None` here means "no explicit tag"; the
+    /// role may still be inherited from the attribute this one redefines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_role: Option<BudgetRole>,
+    /// D7 (`#[sysml::attr(budget = "mass", budget_aggregate)]`): this role value is the total of
+    /// the owning part *including* its subtree, so it REPLACES its descendants' contributions of
+    /// the same role instead of adding to them. Emitted as `aggregate = true;` in the
+    /// `BudgetRole` metadata; inherited by redefinitions like the role itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_aggregate: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -744,6 +821,26 @@ pub struct SatisfyStmt {
     pub is_typed: bool,
     pub requirement: String,
     pub by: Option<String>,
+    /// C3 / D6: requirement attributes bound to design values of the satisfying part. Emitted as
+    /// a typed `satisfy requirement : Req { attribute :>> reqAttr = design.path; }` usage whose
+    /// redefinitions bind the requirement's attributes (budget totals carry
+    /// `@SysmlStdBudget::BudgetTotal { role = "..."; }` instead of a value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<RequirementBinding>,
+}
+
+/// One requirement-attribute binding of a [`SatisfyStmt`] (`#[sysml::satisfy(..., bind(...))]`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequirementBinding {
+    /// SysML name of the requirement attribute (redefined in the satisfy usage).
+    pub attribute: String,
+    /// Design value expression, a feature path relative to the satisfying part
+    /// (`motor.ratedPower`). `None` when [`Self::total`] is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Budget rollup total of the satisfying part's subtree (`budget(mass)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<BudgetRole>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

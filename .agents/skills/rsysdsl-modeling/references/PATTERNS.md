@@ -511,3 +511,241 @@ rsysdsl tbd --files target/my_system.sysml --baseline examples/my_system/tbd-bas
 # ratchet: fails if the TBD count rose; raise the baseline (--write-baseline) only in the same
 # commit that adds the TBD, on purpose
 ```
+
+---
+
+## Pattern 9: Requirement <-> Design Binding, Aggregate Roles, Variations & Ranges (`refute` / `trade-study` / `what-if`)
+
+The design-space operators evaluate **your own** `require_constraint`s, so tell them which design value each requirement attribute stands for. Compiled in `crates/sysml-dsl/tests/patterns_c3.rs`.
+
+| Need | Write |
+| --- | --- |
+| Requirement attribute = a design value | `#[sysml::satisfy(req = R, id = "...", bind(actual_x = self.part.attr))]` on the satisfying part. `rustc` checks both fields exist and have the same dimension **and** unit symbol (`g` vs `kg` is an error: values are never converted). Emitted as `satisfy requirement : R { attribute :>> actualX = part.attr; }`. |
+| Requirement attribute = a budget total of the satisfying part | `bind(total_mass_kg = budget(mass))` (`mass`, `power`, `waste_heat`, `cost`), emitted with `@SysmlStdBudget::BudgetTotal`. |
+| A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `incomplete`). |
+| A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
+| A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]` |
+| A measured operand | `#[sysml::attr(unit = "...", evidence)]`, no default: bound -> evaluated from the design; unbound -> `unknown` and listed as `unbound` (never counts as satisfied). |
+
+```rust
+#[sysml::package(name = "KitModel")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod kit_model {
+    use super::*;
+
+    /// KIT-001: a kit runs >= 300 s at rated power and weighs <= 2.7 kg (source: spec §2).
+    #[sysml::requirement(id = "KIT-001")]
+    #[sysml::require_constraint(actual_runtime_s >= min_runtime_s && total_mass_kg <= max_mass_kg)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct KitLimits {
+        #[sysml::attr(default = 300.0, unit = "s")]
+        pub min_runtime_s: Quantity<f64>,
+        #[sysml::attr(default = 2.7, unit = "kg")]
+        pub max_mass_kg: Quantity<f64>,
+        /// Supplied by the design through `bind(...)` (never a copied number).
+        #[sysml::attr(unit = "s", evidence)]
+        pub actual_runtime_s: Quantity<f64>,
+        #[sysml::attr(unit = "kg", evidence)]
+        pub total_mass_kg: Quantity<f64>,
+    }
+
+    #[sysml::part(abstract)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack {
+        #[sysml::attr(unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(budget = "mass", unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::specializes(Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack2Ah {
+        #[sysml::attr(redefines = "energyCapacity", default = 129600.0, unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(redefines = "mass", default = 0.40, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::specializes(Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Pack5Ah {
+        #[sysml::attr(redefines = "energyCapacity", default = 324000.0, unit = "J")]
+        pub energy_capacity: Quantity<f64>,
+        #[sysml::attr(redefines = "mass", default = 0.68, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    /// The product-line choice.
+    #[sysml::variation(of = Pack)]
+    #[derive(Debug, Clone, Copy)]
+    pub enum PackOption {
+        Compact(Pack2Ah),
+        Pro(Pack5Ah),
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Motor {
+        #[sysml::attr(budget = "mass", default = 0.42, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    /// Whole-tool figures from the datasheet: they REPLACE the parts' values (D7).
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Tool {
+        #[sysml::attr(budget = "mass", budget_aggregate, default = 1.95, unit = "kg")]
+        pub mass: Quantity<f64>,
+        #[sysml::attr(budget = "power", budget_aggregate, default = 550.0, unit = "W")]
+        pub rated_power: Quantity<f64>,
+        #[sysml::part]
+        pub motor: Motor,
+    }
+
+    /// The design-space context: a tool on a pack chosen from the variation.
+    #[sysml::part]
+    #[sysml::satisfy(req = KitLimits, id = "KIT-001", bind(actual_runtime_s = self.runtime, total_mass_kg = budget(mass)))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Kit {
+        #[sysml::part(variation = PackOption)]
+        pub pack: Pack,
+        #[sysml::part]
+        pub tool: Tool,
+        #[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]
+        pub runtime: Quantity<f64>,
+    }
+}
+```
+
+```bash
+rsysdsl refute --files target/kit.sysml --format markdown                     # feasible: pro
+rsysdsl refute --files target/kit.sysml --max-mass-kg 2.5 --strict           # refuted: KIT-001 runtime vs limit, with relaxations
+rsysdsl refute --files target/kit.sysml --range Tool.ratedPower=400..1200    # boundary: pro kit feasible below 1080 W
+rsysdsl trade-study --files target/kit.sysml --format markdown                # totals + margins, Pareto frontier
+rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # swing of totals and margins
+```
+
+`refute` is three-valued (`feasible | refuted | unknown | not_applicable`); `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a written `[unit]` must match it), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
+
+---
+
+## Pattern 10: SW Partitions, Tasks & Allocation (`SysmlStdSoftware`)
+
+Software/hardware execution architecture is authored with macros on the `SysmlStdSoftware` package of `sysml-std` (never with the internal `SwHwSystem` builder, which exists only to lower brownfield imports):
+
+| Concept | Write |
+| --- | --- |
+| Partition / process | `#[sysml::part] #[sysml::specializes(SwPartition)]`; markers `AiComponent` (ML/AI) and `SafetyGuardrail` (monitor) |
+| Task / thread | `#[sysml::specializes(SwTask)]` with `period`, `deadline`, `wcet` redefined in `s`; owned by the partition as `#[sysml::part]` |
+| ECU / SoC / MCU | `#[sysml::specializes(ComputeNode)]` with `cores`, `maxUtilization` (dimensionless) |
+| Bus | `#[sysml::specializes(BusChannel)]` with `latency` in `s` (a `latency` budget role) |
+| Data flow | payload `:> SwData`, port `:> SwDataPort`, link `:> SwDataLink` + `#[sysml::connect(interface = ...)]` |
+| Mapping SW -> HW | `#[sysml::allocate(name = "...", from = partition_or_task, to = node)]` on the assembly |
+| ASIL | `#[sysml::satisfy]` of a `#[sysml::safety_goal(asil = ...)]` requirement (an `#[sysml::asil_decompose]` witness overrides it); no ASIL attribute |
+| Fallback | exhibit a state machine with a state named after the goal's `safe_state` |
+
+`rsysdsl lint` then checks (on macro-authored and lifted models alike): `E003` (error) `wcet > deadline`, `deadline > period`, compute-node utilization `sum(wcet/period) > maxUtilization * cores`; `E004` (error) an AI or QM partition feeding an ASIL C/D partition with no `SafetyGuardrail` partition in between and no fallback; `W001` (warning) an ASIL A..D partition not allocated to any compute node. Errors fail `rsysdsl lint` even without `--strict`. Broken connections and dangling `satisfy` (`E001`/`E002` of the old builder) are `rustc` errors here. Complete two-stage example: [`examples/automotive_aeb/`](../../../../examples/automotive_aeb/).
+
+```rust
+#[sysml::package(name = "SwExecution")]
+#[sysml::import("SI::*")]
+#[sysml::import("SysmlStdSoftware::*")]
+#[sysml::import("ISO26262Metadata::*")]
+pub mod sw_execution {
+    use super::*;
+    use sysml_std::prelude::*;
+
+    /// Payload, port and typed link (specialize the SysmlStdSoftware bases per payload).
+    #[sysml::item]
+    #[sysml::specializes(SwData)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TorqueRequest {}
+
+    #[sysml::port]
+    #[sysml::specializes(SwDataPort)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TorqueRequestPort {
+        #[sysml::out_item]
+        pub request: TorqueRequest,
+    }
+
+    #[sysml::interface]
+    #[sysml::specializes(SwDataLink)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct TorqueRequestLink {
+        #[sysml::end]
+        pub tx: TorqueRequestPort,
+        #[sysml::end]
+        pub rx: Conjugated<TorqueRequestPort>,
+    }
+
+    /// SG-01: no unintended torque. ASIL comes from here, not from a partition attribute.
+    #[sysml::requirement(id = "SG-01")]
+    #[sysml::safety_goal(asil = AsilC, safe_state = "ZeroTorque", ftti_ms = 200)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct NoUnintendedTorque {}
+
+    /// Timing in seconds; E003 checks wcet <= deadline <= period and node utilization.
+    #[sysml::part]
+    #[sysml::specializes(SwTask)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PlanTask {
+        #[sysml::attr(redefines = "period", default = 0.02, unit = "s")]
+        pub period: Quantity<f64>,
+        #[sysml::attr(redefines = "deadline", default = 0.02, unit = "s")]
+        pub deadline: Quantity<f64>,
+        #[sysml::attr(redefines = "wcet", default = 0.006, unit = "s")]
+        pub wcet: Quantity<f64>,
+    }
+
+    /// AI partition (QM): may only feed ASIL C/D through a guardrail (E004).
+    #[sysml::part]
+    #[sysml::specializes(AiComponent)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct TorquePlanner {
+        #[sysml::part]
+        pub plan: PlanTask,
+        #[sysml::port]
+        pub request_out: TorqueRequestPort,
+    }
+
+    /// Guardrail partition, ASIL C through the goal it satisfies.
+    #[sysml::part]
+    #[sysml::specializes(SafetyGuardrail)]
+    #[sysml::satisfy(req = NoUnintendedTorque, id = "SG-01")]
+    #[derive(Debug, Clone, Copy)]
+    pub struct TorqueMonitor {
+        #[sysml::port]
+        pub request_in: Conjugated<TorqueRequestPort>,
+    }
+
+    #[sysml::part]
+    #[sysml::specializes(ComputeNode)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct VehicleEcu {
+        #[sysml::attr(redefines = "cores", default = 1, dimensionless)]
+        pub cores: i64,
+        #[sysml::attr(redefines = "maxUtilization", default = 0.69, dimensionless)]
+        pub max_utilization: f64,
+    }
+
+    /// Allocation with the existing `#[sysml::allocate]`; an unallocated ASIL partition is W001.
+    #[sysml::part]
+    #[sysml::connect(interface = TorqueRequestLink, name = "plannerToMonitor", from = planner.request_out, to = monitor.request_in)]
+    #[sysml::allocate(name = "allocPlanner", from = planner, to = ecu)]
+    #[sysml::allocate(name = "allocMonitor", from = monitor, to = ecu)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DriveSoftware {
+        #[sysml::part]
+        pub planner: TorquePlanner,
+        #[sysml::part]
+        pub monitor: TorqueMonitor,
+        #[sysml::part]
+        pub ecu: VehicleEcu,
+    }
+}
+```

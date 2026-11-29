@@ -1,0 +1,23 @@
+error[E0609]: no field `actual_pwr` on type `&PowerLimitReq`
+  --> tests/ui/bad_bind_req_field.rs:26:64
+   |
+26 | #[sysml::satisfy(req = PowerLimitReq, id = "REQ-PWR-001", bind(actual_pwr = self.motor.rated_power))]
+   |                                                                ^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `max_power_w`, `actual_power_w`, `actual_mass_g`
+
+error[E0080]: evaluation panicked: #[sysml::satisfy(bind(...))]: field is not declared on the struct
+  --> tests/ui/bad_bind_req_field.rs:25:1
+   |
+25 | #[sysml::part]
+   | ^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `field_entry`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/traits.rs
+   |
+   |     panic!("#[sysml::satisfy(bind(...))]: field is not declared on the struct");
+   |     --------------------------------------------------------------------------- in this macro invocation

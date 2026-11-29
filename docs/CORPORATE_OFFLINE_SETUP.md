@@ -36,6 +36,34 @@ cargo run --offline -q -p sysml-cli -- audit --files target/starter_model.sysml 
 
 ---
 
+## 2b. Verified status, toolchain and corporate proxies (checked 2026-11-29 on branch `claude/antigravity-rust-review-j6vns0`)
+
+- **Verified offline:** `cargo vendor --locked` produces a 74 MB `vendor/` (74 crates). With only that vendored source (empty `CARGO_HOME`, `--offline`), `cargo check --workspace --all-targets` passes, `cargo test -p starter-model` passes, and `rsysdsl audit --model dishwasher --stdlib --strict` runs with the bundled OMG library (0 errors / 0 warnings). Re-run `./scripts/vendor-offline.sh` after every pull that changes `Cargo.lock`.
+- **Toolchain:** use Rust **1.97.0** (`rustup toolchain install 1.97.0`, or your corporate rustup mirror). Everything builds on newer stable too, but the `trybuild` compile-fail snapshots in `crates/sysml-dsl/tests/ui/*.stderr` pin rustc's exact error wording; on another compiler they can fail with wording-only diffs. Skip just that test with `cargo test --workspace -- --skip gate1_compile_time_safety`, or re-bless with `TRYBUILD=overwrite` and review the diffs.
+- **crates.io through a proxy:** set `HTTPS_PROXY` (and `CARGO_HTTP_CAINFO=/path/to/corporate-ca.pem` if TLS is intercepted). **Internal registry mirror** (Artifactory/Nexus): add to `.cargo/config.toml`
+  ```toml
+  [source.crates-io]
+  replace-with = "corp-mirror"
+  [source.corp-mirror]
+  registry = "sparse+https://<your-mirror>/api/cargo/crates-io/index/"
+  ```
+- **Disk:** a full `cargo test --workspace` build needs ~25–40 GB under `target/`; `cargo clean` between big phases.
+- **Install the CLI once:** `cargo install --path crates/sysml-cli --locked` (add `--offline` on an air-gapped host) gives `rsysdsl` on `PATH`.
+
+## 2c. Running the brownfield corpus pipeline (PX4 trial T5) behind corporate gates
+
+The model-authoring tools are pure Rust and fully offline. The corpus pipeline needs three outside inputs; get them on a connected machine and copy them in:
+
+1. **The corpus** (16 public PX4 / Pixhawk documents, pinned by commit SHA): on a connected machine run `bash scripts/fetch-px4-corpus.sh corpus/` (needs `curl` and `python3` with `pypdf`; uses `raw.githubusercontent.com` — no GitHub API or `gh` needed). Copy the resulting `corpus/` folder (≈ 7.5 MB incl. PDFs; `manifest.json` records SHA-256 and the source SHAs). If `raw.githubusercontent.com` is blocked, download the same files from a mirror and keep the file names; the PDF→text step only needs `pypdf` (`pip download pypdf` on a connected machine, `pip install --no-index pypdf-*.whl` inside).
+2. **docmem** (deterministic, no-LLM scanner): `git clone https://github.com/yoavbendor/cppognee` (or copy the repo). Only `apps/docmem/docmem/scan.py` is used; put both the repo root and `apps/docmem` on `sys.path` and call `docmem.scan.scan_file`. No pip install, no model server.
+3. **Python 3** for the scan and the KG-export script. There is no packaged scan → `reconcile` KG producer yet (stage C6.9); until then a short script builds `KgExport` JSON (schema in `crates/sysml-emit/src/reconcile.rs`) from the scan output — see a T5 run's `build_kg.py` pattern described in `docs/trials/T5_GRADING.md`.
+
+Then: author the model with `rsysdsl new <name> --no-workspace --dir <dir>`, and run `cargo test`, emit with `--omit-std`, `rsysdsl audit --stdlib --strict`, `rsysdsl lint --strict`, `rsysdsl tbd`, `rsysdsl reconcile --kg ... --files ... --corpus-dir corpus/`, `rsysdsl view`.
+
+**Known pitfall (T5 finding, fix planned in C6.1):** every scaffolded crate names its binary `emit`. Never share one `CARGO_TARGET_DIR` between two model crates — `cargo run --bin emit` can execute the other crate's binary and silently emit the wrong model. Give each model crate its own target dir (the default when you don't set `CARGO_TARGET_DIR`).
+
+---
+
 ## 3. Viewing Emitted `.sysml` in VS Code or Standalone Offline HTML
 
 ### Option A — Zero-Install Standalone Offline HTML Viewer (`rsysdsl view`)

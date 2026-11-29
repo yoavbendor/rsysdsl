@@ -1,0 +1,20 @@
+{
+  "model": "target/tbd-check/automotive_aeb.sysml",
+  "tbd_count": 1,
+  "by_kind": {
+    "channel": 0,
+    "custom_unit": 0,
+    "element": 0,
+    "unit": 0,
+    "value": 1
+  },
+  "entries": [
+    {
+      "element": "AebRequirements::AebSafeBrakingGoal",
+      "kind": "value",
+      "reason": "FTTI not given in the source",
+      "owner": null,
+      "resolve_by": "detailed"
+    }
+  ]
+}

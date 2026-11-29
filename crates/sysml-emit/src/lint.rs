@@ -27,6 +27,11 @@
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
 //! - `unused_abstract_base`: an `abstract` part/interface/port with zero specializing
 //!   subtypes in the model (useful during refactoring; skipped for library packages).
+//! - `E003` / `E004` (error) and `W001` (warning): SW/HW execution rules on parts specializing
+//!   `SysmlStdSoftware` (task timing and compute-node utilization, AI/QM data into an
+//!   unprotected ASIL C/D partition, unallocated safety-relevant partition); see
+//!   [`crate::sw_rules`]. Errors make the report unclean and fail `rsysdsl lint` even without
+//!   `--strict`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +41,8 @@ use sysml_ir::{InterfaceDef, Model, Package, PackageMember, PartDef, PortDef, St
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LintSeverity {
+    /// A rule violation (SW/HW rules `E003` / `E004`).
+    Error,
     Warning,
     Info,
 }
@@ -62,6 +69,9 @@ pub struct LintSummary {
     pub total_interfaces: usize,
     pub classified_interfaces: usize,
     pub reuse_ratio_pct: f64,
+    /// Rule violations (`E003` / `E004`); any error makes the report unclean.
+    #[serde(default)]
+    pub error_count: usize,
     pub warning_count: usize,
     /// Info-level smells (excludes `inherited_std_default`, counted separately below).
     pub info_count: usize,
@@ -368,8 +378,24 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
         findings.extend(state_machine_findings(pkg_name, sd));
     }
 
+    // 7. SW/HW execution rules (E003 / E004 / W001) on SysmlStdSoftware specializations.
+    for (package, d) in crate::sw_rules::check_software_rules_by_package(model) {
+        findings.push(LintFinding {
+            code: d.code,
+            severity: match d.severity {
+                crate::ir_validate::IrSeverity::Error => LintSeverity::Error,
+                crate::ir_validate::IrSeverity::Warning => LintSeverity::Warning,
+            },
+            package,
+            element: d.element,
+            message: format!("{} ({})", d.message, d.source_hint),
+            suggestion: d.suggested_fix,
+        });
+    }
+
     for f in &findings {
         match f.severity {
+            LintSeverity::Error => summary.error_count += 1,
             LintSeverity::Warning => summary.warning_count += 1,
             LintSeverity::Info if f.code == "inherited_std_default" => {
                 summary.inherited_std_default_count += 1
@@ -387,7 +413,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
 
     LintReport {
         model: model_name.into(),
-        clean: summary.warning_count == 0,
+        clean: summary.warning_count == 0 && summary.error_count == 0,
         summary,
         findings,
     }
@@ -400,7 +426,13 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     let _ = writeln!(
         out,
         "- **Status:** {}",
-        if report.clean { "CLEAN (0 warnings)" } else { "SMELLS DETECTED" }
+        if report.clean {
+            "CLEAN (0 warnings)"
+        } else if report.summary.error_count > 0 {
+            "RULE VIOLATIONS"
+        } else {
+            "SMELLS DETECTED"
+        }
     );
     let _ = writeln!(
         out,
@@ -415,7 +447,8 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     );
     let _ = writeln!(
         out,
-        "- **Findings:** {} warning(s), {} info(s), {} definition(s) inheriting sysml-std library defaults, {} state-machine review item(s)\n",
+        "- **Findings:** {} error(s), {} warning(s), {} info(s), {} definition(s) inheriting sysml-std library defaults, {} state-machine review item(s)\n",
+        report.summary.error_count,
         report.summary.warning_count,
         report.summary.info_count,
         report.summary.inherited_std_default_count,
@@ -436,6 +469,7 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
         let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
         for f in &report.findings {
             let sev = match f.severity {
+                LintSeverity::Error => "error",
                 LintSeverity::Warning => "warning",
                 LintSeverity::Info => "info",
             };

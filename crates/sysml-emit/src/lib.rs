@@ -4,10 +4,14 @@
 #[cfg(feature = "validate")]
 pub mod audit;
 pub mod budget;
+pub mod design_space;
 pub mod emit;
 pub mod emit_cli;
+pub mod roles;
 pub mod evidence;
+pub mod expr_eval;
 pub mod ir_validate;
+pub mod sw_rules;
 pub mod lint;
 pub mod reconcile;
 pub mod refactor;
@@ -24,34 +28,39 @@ pub mod viewer;
 #[cfg(feature = "validate")]
 pub use audit::{
     apply_maturity, audit_model, audit_model_with_lib, audit_model_with_stdlib,
-    audit_units_with_lib, AuditFinding, AuditReport,
+    audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, RequirementEvaluation,
 };
 pub use budget::{
-    analyze_budgets, render_budget_markdown, BudgetLimits, BudgetReport, DomainRollup, HotSpot,
-    TimingBudget,
+    analyze_budgets, render_budget_markdown, BudgetLimits, BudgetReport, BudgetStatus,
+    DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
 };
 pub use emit_cli::{emit_model_split_std, is_sysml_std_package};
 pub use emit::{
-    emit_model, emit_package, escape_sysml_name, iso26262_metadata_package, tbd_metadata_package,
+    budget_metadata_package, emit_model, emit_package, escape_sysml_name, iso26262_metadata_package,
+    model_has_budget_roles, tbd_metadata_package,
 };
 pub use ir_validate::{
     validate_ir, validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport,
 };
+pub use sw_rules::{check_software_rules, SOFTWARE_PACKAGE};
 pub use reconcile::{
     reconcile_model, render_reconcile_markdown, KgConflict, KgEntity, KgExport, ReconcileFinding,
     ReconcileReport, ReconcileSeverity, ReconcileSummary,
 };
 pub use refactor::{
-    elevate_model, render_elevate_markdown, slice_model, ElevateProposal, ElevateReport,
-    ModelAspect,
+    classify_model, elevate_model, render_elevate_markdown, slice_model, slice_model_report,
+    AspectClassification, ElevateProposal, ElevateReport, ModelAspect,
 };
 pub use refute::{
-    refute_requirements, render_refute_markdown, ActiveConstraint, RefuteLimits, RefuteReport,
+    refute_requirements, refute_with, render_refute_markdown, ActiveConstraint,
+    FeasibilityBoundary, RefuteLimits, RefuteOptions, RefuteReport, RefuteStatus,
     RelaxationSuggestion,
 };
+pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use trade_study::{
-    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_what_if,
-    SensitivityDriver, TradePoint, TradeStudyReport, WhatIfReport,
+    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_trade_study_with,
+    run_what_if, run_what_if_with, Margin, SensitivityDriver, TradeOptions, TradePoint,
+    TradeStudyReport, TradeStudyStatus, UnevaluatedConstraint, WhatIfReport,
 };
 pub use tbd::{
     collect_tbd_ledger, count_by_kind, model_has_tbd, overdue_at, render_tbd_markdown, tbd_ledger_report,

@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: binding `actual_mass_g = self.motor.mass`: units `g` and `kg` differ; values are never converted, declare the same unit symbol on both
+  --> tests/ui/bad_bind_unit_scale.rs:25:1
+   |
+25 | #[sysml::part]
+   | ^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
+   |
+note: inside `assert_bind_units`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/units.rs
+   |
+   |         panic!("{}", m.as_str());
+   |         ------------------------ in this macro invocation

@@ -1,0 +1,15 @@
+[package]
+name = "automotive-aeb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Two-stage automotive AEB SW/HW execution model (perception AI, safety guardrail, brake actuator, ECUs, CAN-FD) authored with macros on SysmlStdSoftware"
+
+[dependencies]
+sysml-dsl = { workspace = true }
+sysml-std = { workspace = true }
+sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-lift = { workspace = true }
