@@ -50,9 +50,11 @@ pub use refactor::{
     AspectClassification, ElevateProposal, ElevateReport, ModelAspect,
 };
 pub use refute::{
-    refute_requirements, render_refute_markdown, ActiveConstraint, RefuteLimits, RefuteReport,
-    RefuteStatus, RelaxationSuggestion,
+    refute_requirements, refute_with, render_refute_markdown, ActiveConstraint,
+    FeasibilityBoundary, RefuteLimits, RefuteOptions, RefuteReport, RefuteStatus,
+    RelaxationSuggestion,
 };
+pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use trade_study::{
     render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_what_if,
     SensitivityDriver, TradePoint, TradeStudyReport, TradeStudyStatus, UnevaluatedConstraint,

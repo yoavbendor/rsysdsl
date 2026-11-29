@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
     build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
-    iso26262_metadata_package, lint_model, reconcile_model, refute_requirements,
+    iso26262_metadata_package, lint_model, reconcile_model,
     render_budget_markdown, render_elevate_markdown, render_lint_markdown,
     render_reconcile_markdown, render_refute_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
@@ -422,7 +422,7 @@ enum Commands {
         format: LintFormat,
     },
 
-    /// Prove whether a requirement set is feasible across `#[sysml::variation]` options; if UNSAT, output Minimal Unsatisfiable Core + minimum relaxations.
+    /// Prove whether the model's bound requirements are feasible over its design space (variation usages + `--range`); if UNSAT, output a minimal unsatisfiable core + minimum relaxations.
     Refute {
         /// `.sysml` files to lift and check (uses `--model` when empty).
         #[arg(long)]
@@ -432,26 +432,41 @@ enum Commands {
         #[arg(long, default_value = "power-tools-family")]
         model: String,
 
-        /// Candidate minimum runtime [s].
+        /// DEPRECATED: there is no model-independent runtime. Listed under `unevaluated`;
+        /// bind the requirement's runtime attribute (`#[sysml::satisfy(..., bind(...))]`) instead.
         #[arg(long)]
         min_runtime_s: Option<f64>,
 
-        /// Candidate maximum mass [kg].
+        /// Candidate limit on the total mass [kg] of the context roots (budget rollup).
         #[arg(long)]
         max_mass_kg: Option<f64>,
 
-        /// Candidate maximum power [W].
+        /// Candidate limit on the total power [W] of the context roots (budget rollup).
         #[arg(long)]
         max_power_w: Option<f64>,
 
-        /// Candidate maximum noise [dB]. Design points carry no structural noise metric yet
-        /// (C3): the bound is listed under `unevaluated` and never decides feasibility.
+        /// DEPRECATED: there is no model-independent noise metric. Listed under `unevaluated`;
+        /// bind the requirement's noise attribute instead.
         #[arg(long)]
         max_noise_db: Option<f64>,
 
-        /// Candidate maximum BOM cost [USD].
+        /// Candidate limit on the total cost of the context roots (budget rollup).
         #[arg(long)]
         max_cost_usd: Option<f64>,
+
+        /// Continuous design range `<Def.attr>=<lo>..<hi>` (bounds in the attribute's unit,
+        /// optionally written `1.5[kg]..2.5[kg]`); repeatable.
+        #[arg(long = "range")]
+        ranges: Vec<String>,
+
+        /// Context root(s) whose totals the limits constrain (default: the roots holding a
+        /// variation usage, else a ranged definition, else every root); repeatable.
+        #[arg(long = "context")]
+        contexts: Vec<String>,
+
+        /// Grid points per `--range` (endpoints included).
+        #[arg(long, default_value_t = 9)]
+        grid: usize,
 
         /// Output format (`json` or `markdown`).
         #[arg(long, value_enum, default_value = "json")]
@@ -837,6 +852,9 @@ fn main() -> ExitCode {
             max_power_w,
             max_noise_db,
             max_cost_usd,
+            ranges,
+            contexts,
+            grid,
             format,
             strict,
         } => cmd_refute(
@@ -849,6 +867,7 @@ fn main() -> ExitCode {
                 max_noise_db,
                 max_cost_usd,
             },
+            (ranges, contexts, grid),
             format,
             strict,
             cli.pretty,
@@ -937,10 +956,15 @@ fn report_unclassified(unclassified: &[String]) {
     }
 }
 
+fn parse_ranges(raw: &[String]) -> Result<Vec<sysml_emit::RangeSpec>, String> {
+    raw.iter().map(|r| r.parse()).collect()
+}
+
 fn cmd_refute(
     files: &[PathBuf],
     model_name: &str,
     limits: RefuteLimits,
+    (ranges, contexts, grid): (Vec<String>, Vec<String>, usize),
     format: LintFormat,
     strict: bool,
     pretty: bool,
@@ -952,7 +976,26 @@ fn cmd_refute(
             return ExitCode::FAILURE;
         }
     };
-    let report = refute_requirements(&model, &limits);
+    let ranges = match parse_ranges(&ranges) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let opts = sysml_emit::RefuteOptions {
+        limits,
+        ranges,
+        contexts,
+        grid,
+    };
+    let report = match sysml_emit::refute_with(&model, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match format {
         LintFormat::Markdown => print!("{}", render_refute_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),

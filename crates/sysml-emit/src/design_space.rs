@@ -196,6 +196,12 @@ pub struct SpaceConstraint {
     /// when there is one: relaxations are expressed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_attribute: Option<String>,
+    /// The limit's value (requirement default or CLI limit), in `unit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_value: Option<f64>,
+    /// +1 when raising the limit relaxes the constraint (`x <= L`, `L >= x`), -1 otherwise.
+    #[serde(skip)]
+    pub limit_sign: f64,
     #[serde(skip)]
     atom: Option<Expr>,
 }
@@ -532,13 +538,14 @@ impl<'m> DesignSpace<'m> {
                     } else {
                         format!("{rid}@{}", d.name)
                     };
-                    let (text, unit, limit_attribute) = match &atom {
+                    let (text, unit, limit_attribute, limit_sign) = match &atom {
                         Some(a) => {
-                            let (unit, lim) = comparison_meta(a, &scope, &bound);
-                            (clean(render(a)), unit, lim)
+                            let (unit, lim, sign) = comparison_meta(a, &scope, &bound);
+                            (clean(render(a)), unit, lim, sign)
                         }
-                        None => (raw, String::new(), None),
+                        None => (raw, String::new(), None, 1.0),
                     };
+                    let limit_value = limit_attribute.as_deref().and_then(|n| scope.literal_of(n));
                     constraints.push(SpaceConstraint {
                         id,
                         constraint: text,
@@ -549,16 +556,18 @@ impl<'m> DesignSpace<'m> {
                         },
                         unit,
                         limit_attribute,
+                        limit_value,
+                        limit_sign,
                         atom,
                     });
                 }
             }
         }
         let lim = &opts.limits;
-        for (id, role, v) in [
-            ("CLI-MAX-MASS", BudgetRole::Mass, lim.max_mass_kg),
-            ("CLI-MAX-POWER", BudgetRole::Power, lim.max_power_w),
-            ("CLI-MAX-COST", BudgetRole::Cost, lim.max_cost_usd),
+        for (id, flag, role, v) in [
+            ("CLI-MAX-MASS", "--max-mass-kg", BudgetRole::Mass, lim.max_mass_kg),
+            ("CLI-MAX-POWER", "--max-power-w", BudgetRole::Power, lim.max_power_w),
+            ("CLI-MAX-COST", "--max-cost-usd", BudgetRole::Cost, lim.max_cost_usd),
         ] {
             if let Some(limit) = v {
                 let unit = role_unit(role);
@@ -572,7 +581,9 @@ impl<'m> DesignSpace<'m> {
                     ),
                     source: ConstraintSource::Total { role, limit },
                     unit: unit.to_string(),
-                    limit_attribute: None,
+                    limit_attribute: Some(flag.to_string()),
+                    limit_value: Some(limit),
+                    limit_sign: 1.0,
                     atom: None,
                 });
             }
@@ -1056,12 +1067,12 @@ fn comparison_meta(
     atom: &Expr,
     scope: &RequirementScope<'_>,
     bound: &BTreeSet<&str>,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, f64) {
     let Expr::Bin(op, l, r) = atom else {
-        return (String::new(), None);
+        return (String::new(), None, 1.0);
     };
     if !matches!(op, BinOp::Le | BinOp::Lt | BinOp::Ge | BinOp::Gt) {
-        return (String::new(), None);
+        return (String::new(), None, 1.0);
     }
     let name = |e: &Expr| match e {
         Expr::Ref(p) if p.len() == 1 => Some(p[0].clone()),
@@ -1071,12 +1082,18 @@ fn comparison_meta(
         .iter()
         .find_map(|e| name(e).and_then(|n| scope.unit_of(&n)))
         .unwrap_or_default();
-    let limit = [r, l].iter().find_map(|e| {
+    let is_limit = |e: &Expr| {
         let n = name(e)?;
         (!bound.contains(n.as_str()) && !scope.is_evidence(&n) && scope.literal_of(&n).is_some())
             .then_some(n)
-    });
-    (unit, limit)
+    };
+    let upper = matches!(op, BinOp::Le | BinOp::Lt);
+    // `x <= L` / `L >= x`: raising L relaxes; `L <= x` / `x >= L`: lowering L relaxes.
+    match (is_limit(r), is_limit(l)) {
+        (Some(n), _) => (unit, Some(n), if upper { 1.0 } else { -1.0 }),
+        (None, Some(n)) => (unit, Some(n), if upper { -1.0 } else { 1.0 }),
+        _ => (unit, None, 1.0),
+    }
 }
 
 fn round6(v: f64) -> f64 {
