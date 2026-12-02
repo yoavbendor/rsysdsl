@@ -68,6 +68,9 @@ pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
     {
         return "fix: remove raw Rust fn/impl/static from #[sysml::package]; use #[sysml::calc] pub fn for pure formulas or move helpers to #[cfg(test)].".into();
     }
+    if combined.contains("SysmlItemCore") {
+        return "fix: port fields (#[sysml::out_item]/#[sysml::in_item]) MUST be a #[sysml::item] struct, never Quantity<f64> or f64.".into();
+    }
     if combined.contains("cannot find type `") || combined.contains("cannot find value `") {
         return "fix: import the missing type/item with `use super::<layer>::*;` (Rust) and `#[sysml::import(\"<Pkg>::*\")]` (SysML).".into();
     }

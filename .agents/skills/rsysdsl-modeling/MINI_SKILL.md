@@ -126,9 +126,10 @@ pub mod context {
 
 | Error | 1-Line Fix |
 | --- | --- |
-| `expected &Conjugated<P>, found &P` | Receiving port field must be `Conjugated<P>`, or swap `from`/`to`. |
+| `Quantity: SysmlItemCore` | Port fields (`out_item`/`in_item`) MUST be a `#[sysml::item]` struct, NEVER `Quantity<f64>`. |
+| `expected &Conjugated<P>, found &P` | Receiving port field must be `Conjugated<P>`, or swap `from`/`to`. Every `#[sysml::interface]` connects `P` ↔ `Conjugated<P>` (same port type!). |
 | `must declare one of: unit = ...` | Add `unit = "W"` (or `dimensionless` / `tbd_unit = "..."`). |
-| `dimension mismatch in <=` | Both sides of `<=` / `+` / `-` must have identical SI dimensions. |
+| `dimension mismatch in <=` | Compare two `Quantity<f64>` fields (`actual_power <= max_power`), NEVER a raw float literal (`actual_power <= 300.0`). |
 | `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...")]` on a realizing `#[sysml::part]`. |
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |

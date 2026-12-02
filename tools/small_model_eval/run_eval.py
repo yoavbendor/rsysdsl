@@ -83,7 +83,8 @@ def call_ollama(model: str, ollama_url: str, messages: list[dict[str, str]]) -> 
         "model": model,
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.0},
+        "think": False,
+        "options": {"temperature": 0.0, "num_ctx": 8192, "num_predict": 2500},
     }
     req = urllib.request.Request(
         url,
