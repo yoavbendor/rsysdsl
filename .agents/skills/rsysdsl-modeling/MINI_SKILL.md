@@ -122,6 +122,32 @@ pub mod context {
 
 ---
 
+## Reuse `sysml-std` & Hierarchies (Before Reinventing Parts)
+
+Add `use sysml_std::prelude::*;` (Rust) + the matching `#[sysml::import("SysmlStd...::*")]` (SysML) and specialize instead of copy-pasting:
+
+| Domain | `sysml-std` Package | Common Base Parts |
+| --- | --- | --- |
+| Power | `SysmlStdPower::*` | `PowerSource`, `BatteryPack`, `PowerConverter` |
+| Mechanics | `SysmlStdMechanics::*` | `ElectricMotor`, `ThermalEnclosure` |
+| Electronics | `SysmlStdElectronics::*` | `Microcontroller`, `SensorBase` |
+| HMI / SW | `SysmlStdHmi::*`, `SysmlStdSoftware::*` | `HmiPanel`, `ComputeNode`, `SwPartition`, `SwTask`, `BusChannel` |
+
+```rust
+// Specializing a sysml-std base (redefine known specs; use tbd_value if omitted):
+#[sysml::part]
+#[sysml::specializes(SensorBase)]
+#[derive(Debug, Clone, Copy)]
+pub struct TempSensor {
+    #[sysml::attr(redefines = "sample_rate", default = 10.0, unit = "Hz")]
+    pub sample_rate: Quantity<f64>,
+}
+```
+
+When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files target/<snake>.sysml --format markdown` to generate an `#[sysml::part(abstract)]` parent skeleton.
+
+---
+
 ## Fast Fixes for Common Errors
 
 | Error | 1-Line Fix |

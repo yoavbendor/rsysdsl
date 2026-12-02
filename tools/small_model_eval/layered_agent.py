@@ -264,6 +264,34 @@ def run_full_check(rsysdsl_bin: str, crate_dir: Path) -> tuple[bool, str]:
     return chk.returncode == 0, (chk.stdout + chk.stderr).strip()
 
 
+def run_elevate(rsysdsl_bin: str, crate_dir: Path, snake: str) -> tuple[int, str]:
+    """Run `rsysdsl elevate` on the emitted .sysml and return (proposal_count, markdown)."""
+    sysml_path = crate_dir / "target" / f"{snake}.sysml"
+    if not sysml_path.is_file():
+        return 0, ""
+    j_out = subprocess.run(
+        [rsysdsl_bin, "elevate", "--files", str(sysml_path), "--format", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if j_out.returncode != 0:
+        return 0, ""
+    try:
+        count = int(json.loads(j_out.stdout).get("proposal_count", 0))
+    except (json.JSONDecodeError, ValueError):
+        return 0, ""
+    if count == 0:
+        return 0, ""
+    m_out = subprocess.run(
+        [rsysdsl_bin, "elevate", "--files", str(sysml_path), "--format", "markdown"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return count, m_out.stdout.strip()
+
+
 def strip_mod_wrapper(code: str) -> str:
     """If a small model accidentally wraps layer code in `pub mod ... { ... }`, keep inner items."""
     lines = [l for l in code.splitlines() if not l.strip().startswith("use sysml_dsl::") and not l.strip().startswith("use super::")]
@@ -330,6 +358,7 @@ def main() -> int:
     ap.add_argument("--max-retries", type=int, default=3, help="Max attempts per layer")
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     ap.add_argument("--think", action="store_true", help="Enable Ollama thinking mode")
+    ap.add_argument("--no-elevate", action="store_true", help="Skip Stage 5 `rsysdsl elevate` hierarchy refactor pass")
     ap.add_argument("--out-dir", type=Path, default=None, help="Save transcript & summary here")
     args = ap.parse_args()
 
@@ -547,11 +576,66 @@ Return ONLY `pub struct {pascal}System` inside one ```rust ... ``` block."""
                 transcript,
             )
 
+        # Layer 5 (optional): `rsysdsl elevate` hierarchy refactor pass with safe rollback
+        elevate_proposals = 0
+        elevate_applied = False
+        if ok and not args.no_elevate:
+            elevate_proposals, elevate_md = run_elevate(rsysdsl_bin, crate_dir, snake)
+            if elevate_proposals > 0:
+                saved_subsystems = layers["subsystems"]
+                p_elev = f"""Refactor `subsystems` to extract shared abstract base parts based on `rsysdsl elevate` below.
+DO NOT change any subsystem struct names or port field names (so `context` connections keep working).
+DO NOT write `pub mod` or `use` lines.
+IMPORTANT: Only specialize a `sysml-std` base if it is semantically accurate (e.g. do NOT make a Heater specialize ElectricMotor); otherwise use a clean `#[sysml::part(abstract)]` parent only.
+
+CURRENT `subsystems`:
+```rust
+{saved_subsystems}
+```
+
+`rsysdsl elevate` PROPOSALS:
+{elevate_md}
+
+Return ONLY the refactored `subsystems` items inside one ```rust ... ``` block."""
+                def check_elevated() -> tuple[bool, str]:
+                    ok_chk, diag_chk = run_full_check(rsysdsl_bin, crate_dir)
+                    if not ok_chk:
+                        return False, diag_chk
+                    new_cnt, _ = run_elevate(rsysdsl_bin, crate_dir, snake)
+                    if "#[sysml::specializes(" not in layers["subsystems"] or new_cnt >= elevate_proposals:
+                        return (
+                            False,
+                            "No refactoring applied: you returned the unchanged structs. "
+                            "You MUST define an `#[sysml::part(abstract)]` parent struct and add "
+                            "`#[sysml::specializes(<Parent>)]` + `#[sysml::port(redefines)]` on the child parts.",
+                        )
+                    return True, diag_chk
+
+                elev_ok = run_layer(
+                    "elevate",
+                    crate_dir,
+                    pascal,
+                    layers,
+                    p_elev,
+                    call_llm,
+                    check_elevated,
+                    max(1, args.max_retries - 1),
+                    transcript,
+                )
+                if elev_ok:
+                    elevate_applied = True
+                else:
+                    # Safe rollback: never regress a passing Stage 4 model.
+                    layers["subsystems"] = saved_subsystems
+                    assemble_lib_rs(crate_dir, pascal, layers)
+
         summary = {
             "provider": args.provider,
             "model": args.model,
             "name": snake,
             "passed": ok,
+            "elevate_proposals": elevate_proposals,
+            "elevate_applied": elevate_applied,
             "total_attempts": len(transcript),
             "elapsed_s": round(time.monotonic() - t0, 2),
             "crate_dir": str(crate_dir),
