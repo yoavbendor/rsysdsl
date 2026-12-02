@@ -63,10 +63,22 @@ pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
     if combined.contains("dimension mismatch") {
         return "fix: align SI units on both sides of the comparison/arithmetic operator so their dimensions match.".into();
     }
+    if combined.contains("unannotated `struct`") || combined.contains("unannotated `enum`") {
+        return "fix: annotate every struct/enum inside #[sysml::package] with #[sysml::item], #[sysml::port], #[sysml::interface], #[sysml::part], #[sysml::requirement], or #[sysml::state].".into();
+    }
     if combined.contains("forbidden inside #[sysml::package]")
         || combined.contains("semantic leakage")
     {
         return "fix: remove raw Rust fn/impl/static from #[sysml::package]; use #[sysml::calc] pub fn for pure formulas or move helpers to #[cfg(test)].".into();
+    }
+    if combined.contains("PortConnectable<") {
+        return "fix: interface endpoints must connect the SAME port type (`pub src: MyPort` and `pub dst: Conjugated<MyPort>`), never two different port types.".into();
+    }
+    if combined.contains("must declare two `end` port fields") {
+        return "fix: every concrete #[sysml::interface] must have EXACTLY two #[sysml::end] fields (`src: MyPort` and `dst: Conjugated<MyPort>`); do not model subsystems as interfaces.".into();
+    }
+    if combined.contains("SysmlItemCore") {
+        return "fix: port fields (#[sysml::out_item]/#[sysml::in_item]) MUST be a #[sysml::item] struct, never Quantity<f64> or f64.".into();
     }
     if combined.contains("cannot find type `") || combined.contains("cannot find value `") {
         return "fix: import the missing type/item with `use super::<layer>::*;` (Rust) and `#[sysml::import(\"<Pkg>::*\")]` (SysML).".into();
@@ -388,6 +400,30 @@ mod tests {
             ""
         )
         .contains("unit ="));
+
+        assert!(suggest_rustc_fix(
+            "unannotated `struct` is forbidden inside `#[sysml::package]`",
+            ""
+        )
+        .contains("#[sysml::item]"));
+
+        assert!(suggest_rustc_fix(
+            "the trait bound `sysml_dsl::Quantity: SysmlItemCore` is not satisfied",
+            ""
+        )
+        .contains("#[sysml::item]"));
+
+        assert!(suggest_rustc_fix(
+            "the trait bound `types::CommandPort: PortConnectable<StatusPort>` is not satisfied",
+            ""
+        )
+        .contains("SAME port type"));
+
+        assert!(suggest_rustc_fix(
+            "#[sysml::interface] struct must declare two `end` port fields",
+            ""
+        )
+        .contains("EXACTLY two #[sysml::end]"));
     }
 
     #[test]
