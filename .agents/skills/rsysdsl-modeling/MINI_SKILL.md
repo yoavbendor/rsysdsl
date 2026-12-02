@@ -159,3 +159,20 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
+
+---
+
+## Small-Model Fast Path (JSON-Spec & Multi-Subsystem Stitcher)
+
+For 2B–14B local/fast models (Gemma 4, Haiku, Qwen), prefer the grammar-constrained 15-template JSON compiler over direct Rust authoring (see [`tools/small_model_eval/README.md`](../../../tools/small_model_eval/README.md)):
+
+```bash
+# Single system (Stage 1 JSON + Stage 2 attrs/hierarchies + Stage 2b @TBD pass + optional Stage 3 Rust):
+python3 tools/small_model_eval/spec_to_rsysdsl.py \
+  --provider ollama --model gemma4:e2b --name drone_gimbal --task "..."
+
+# Multi-subsystem (Apollo-scale): generate per subsystem, stitch into one multi-package crate, and check:
+python3 tools/small_model_eval/stitch_subsystems.py \
+  --manifest mission_manifest.json --provider ollama --model gemma4:e2b \
+  --dir ~/my_sys/apollo_mini --check
+```

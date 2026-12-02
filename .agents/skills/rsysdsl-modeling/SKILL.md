@@ -53,3 +53,10 @@ Use this skill to incrementally build and validate **System as Code** models in 
 - [ ] Failure modes documented via `#[sysml::fmea(...)]` (ratings `1..=10`).
 - [ ] Dual-channel decompositions verified at compile time with `#[sysml::independent(...)]` + `#[sysml::asil_decompose(...)]`.
 - [ ] `iso26262_metadata_package()` included in `Model::new(...)` so `@SafetyGoal`/`@FMEA`/`@AsilDecomposition` validate with 0 warnings.
+
+---
+
+### Small / Local Models (2B–14B, Ollama / Fast Cloud)
+- For smaller models that struggle with raw Rust macro syntax, use the compact [`MINI_SKILL.md`](MINI_SKILL.md) and the grammar-constrained 15-template JSON pipeline documented in [`tools/small_model_eval/README.md`](../../../tools/small_model_eval/README.md):
+  - **Single system:** `tools/small_model_eval/spec_to_rsysdsl.py` (Stage 1 modular 15-template JSON → Stage 2 attr/hierarchy enrichment → Stage 2b `@TBD` gap extraction → optional Stage 3 `--free-rust-goal`, all with `rsysdsl check` rollback).
+  - **Large / Apollo-scale multi-subsystem:** `tools/small_model_eval/stitch_subsystems.py` (one compact JSON spec per subsystem, stitched deterministically into one multi-package `rsysdsl` crate).
