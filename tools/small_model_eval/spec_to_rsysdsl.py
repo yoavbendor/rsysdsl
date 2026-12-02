@@ -42,6 +42,9 @@ STD_BASE_MAP = {
     "ElectricMotor": "SysmlStdMechanics",
     "ThermalEnclosure": "SysmlStdMechanics",
     "HmiPanel": "SysmlStdHmi",
+    "SwPartition": "SysmlStdSoftware",
+    "AiComponent": "SysmlStdSoftware",
+    "SafetyGuardrail": "SysmlStdSoftware",
 }
 ALLOWED_BUDGET_ROLES = ["", "mass", "power", "waste_heat", "cost", "latency"]
 
@@ -150,6 +153,132 @@ SPEC_SCHEMA: dict = {
                 },
             },
         },
+        # Template 6: Product-line variations (for trade-study / refute)
+        "variations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "base_part", "variants"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "base_part": {"type": "string"},
+                    "variants": {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {
+                            "type": "object",
+                            "required": ["label", "part"],
+                            "properties": {
+                                "label": {"type": "string"},
+                                "part": {"type": "string"},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        # Template 7: Operating-mode state machines
+        "state_machines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "subject_part", "initial_state", "states", "transitions"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "subject_part": {"type": "string"},
+                    "initial_state": {"type": "string"},
+                    "states": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+                    "transitions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["from_state", "on_event", "to_state"],
+                            "properties": {
+                                "from_state": {"type": "string"},
+                                "on_event": {"type": "string"},
+                                "to_state": {"type": "string"},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        # Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + allocate)
+        "sw_hw": {
+            "type": "object",
+            "properties": {
+                "compute_nodes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "cores", "max_utilization"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "cores": {"type": "integer", "minimum": 1},
+                            "max_utilization": {"type": "number"},
+                        },
+                    },
+                },
+                "sw_tasks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "period_s", "deadline_s", "wcet_s", "allocated_to"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "period_s": {"type": "number"},
+                            "deadline_s": {"type": "number"},
+                            "wcet_s": {"type": "number"},
+                            "allocated_to": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
+
+# Stage 2 focused schema: enrich parts with typed SI attrs, budget roles, and hierarchies.
+ENRICH_SCHEMA: dict = {
+    "type": "object",
+    "required": ["part_attrs", "elevations"],
+    "properties": {
+        "part_attrs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["part_name", "attrs"],
+                "properties": {
+                    "part_name": {"type": "string"},
+                    "attrs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "unit", "value"],
+                            "properties": {
+                                "name": {"type": "string"},
+                                "unit": {"type": "string", "enum": ALLOWED_SI_UNITS},
+                                "value": {"type": ["number", "null"]},
+                                "tbd_reason": {"type": ["string", "null"]},
+                                "budget_role": {"type": "string", "enum": ALLOWED_BUDGET_ROLES},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        "elevations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["abstract_name", "std_base", "member_parts"],
+                "properties": {
+                    "abstract_name": {"type": "string"},
+                    "std_base": {"type": "string", "enum": [""] + list(STD_BASE_MAP.keys())},
+                    "member_parts": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
     },
 }
 
@@ -186,13 +315,22 @@ def escape_str(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def emit_attr_line(a: dict, indent: str = "        ") -> str:
+STD_INHERITED_ATTRS = {
+    "mass": "mass",
+    "rated_power": "ratedPower",
+    "sample_rate": "sampleRate",
+}
+
+
+def emit_attr_line(a: dict, indent: str = "        ", has_std_ancestor: bool = False) -> str:
     fname = to_snake(a["name"])
     unit = a.get("unit", "dimensionless")
     val = a.get("value")
     tbd = a.get("tbd_reason")
     budget = a.get("budget_role") or ""
     parts = []
+    if has_std_ancestor and fname in STD_INHERITED_ATTRS:
+        parts.append(f'redefines = "{STD_INHERITED_ATTRS[fname]}"')
     if budget:
         parts.append(f'budget = "{budget}"')
     if unit == "dimensionless":
@@ -438,7 +576,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
                 sub_uses_scalar = True
             else:
                 sub_uses_si = True
-            attrs.append(emit_attr_line(a))
+            attrs.append(emit_attr_line(a, has_std_ancestor=bool(ap["std_base"])))
         for sig in ap["out_signals"]:
             attrs.append(f"        #[sysml::port]\n        pub {sig_map[sig]['snake']}_out: {pascal}{sig}Port,")
         for sig in ap["in_signals"]:
@@ -459,13 +597,16 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         if p["specializes"] in abs_map:
             parent_out = set(abs_map[p["specializes"]]["out_signals"])
             parent_in = set(abs_map[p["specializes"]]["in_signals"])
+        has_std = p["specializes"] in STD_BASE_MAP or (
+            p["specializes"] in abs_map and bool(abs_map[p["specializes"]]["std_base"])
+        )
         fields = []
         for a in p["attrs"]:
             if a.get("unit") == "dimensionless":
                 sub_uses_scalar = True
             else:
                 sub_uses_si = True
-            fields.append(emit_attr_line(a))
+            fields.append(emit_attr_line(a, has_std_ancestor=has_std))
         for sig in p["out_signals"]:
             redef = "(redefines)" if sig in parent_out else ""
             fields.append(f"        #[sysml::port{redef}]\n        pub {sig_map[sig]['snake']}_out: {pascal}{sig}Port,")
@@ -481,6 +622,119 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         hdrs.append("    #[derive(Debug, Clone, Copy)]")
         body = "\n".join(fields)
         sub_lines.append("\n".join(hdrs) + f"\n    pub struct {p['name']} {{\n{body}\n    }}")
+
+    # --- Template 6: Product-line variations ---
+    for v in spec.get("variations") or []:
+        vname = to_pascal(v["name"])
+        base = to_pascal(v["base_part"])
+        if base not in abs_map:
+            continue
+        arms = []
+        for arm in v.get("variants") or []:
+            lbl = to_pascal(arm["label"])
+            pt = to_pascal(arm["part"])
+            if pt in part_map and part_map[pt]["specializes"] == base:
+                arms.append(f"        {lbl}({pt}),")
+        if len(arms) >= 2:
+            sub_lines.append(
+                f"    #[sysml::variation(of = {base})]\n"
+                f"    #[derive(Debug, Clone, Copy)]\n"
+                f"    pub enum {vname} {{\n" + "\n".join(arms) + "\n    }"
+            )
+
+    # --- Template 7: Operating-mode state machines ---
+    emitted_events: set[str] = set()
+    for sm in spec.get("state_machines") or []:
+        sm_name = to_pascal(sm["name"])
+        subj = to_pascal(sm["subject_part"])
+        if subj not in part_map:
+            continue
+        states = [to_pascal(s) for s in (sm.get("states") or [])]
+        if len(states) < 2:
+            continue
+        init_st = to_pascal(sm.get("initial_state") or states[0])
+        if init_st not in states:
+            init_st = states[0]
+        trans_by_from: dict[str, list[tuple[str, str]]] = {s: [] for s in states}
+        for tr in sm.get("transitions") or []:
+            fs = to_pascal(tr["from_state"])
+            ts = to_pascal(tr["to_state"])
+            ev = to_pascal(tr["on_event"])
+            if not ev.endswith("Event"):
+                ev += "Event"
+            if fs in trans_by_from and ts in trans_by_from:
+                if ev not in emitted_events:
+                    emitted_events.add(ev)
+                    types_lines.append(
+                        f"    #[sysml::item]\n    #[derive(Debug, Clone, Copy, Default)]\n    pub struct {ev} {{}}"
+                    )
+                trans_by_from[fs].append((ev, ts))
+        st_lines = []
+        for st in states:
+            if st == init_st:
+                st_lines.append("        #[sysml::initial]")
+            for ev, ts in trans_by_from[st]:
+                st_lines.append(f"        #[sysml::transition(on = {ev}, to = {ts})]")
+            st_lines.append(f"        {st},")
+        sub_lines.append(
+            f"    #[sysml::state(subject = {subj})]\n"
+            f"    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+            f"    pub enum {sm_name} {{\n" + "\n".join(st_lines) + "\n    }"
+        )
+
+    # --- Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + allocate) ---
+    sw_hw = spec.get("sw_hw") or {}
+    compute_nodes: dict[str, str] = {}
+    sw_tasks: dict[str, tuple[str, str]] = {}
+    alloc_attrs: list[str] = []
+    for cn in sw_hw.get("compute_nodes") or []:
+        cname = to_pascal(cn["name"])
+        if cname in part_map or cname in reserved_type_names:
+            continue
+        used_std_pkgs.add("SysmlStdSoftware")
+        sub_uses_scalar = True
+        cores = max(1, int(cn.get("cores", 1)))
+        max_util = float(cn.get("max_utilization", 0.8))
+        compute_nodes[cname] = to_snake(cname)
+        sub_lines.append(
+            f"""    #[sysml::part]
+    #[sysml::specializes(ComputeNode)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {cname} {{
+        #[sysml::attr(redefines = "cores", dimensionless, default = {cores})]
+        pub cores: i64,
+        #[sysml::attr(redefines = "maxUtilization", dimensionless, default = {fmt_float(max_util)})]
+        pub max_utilization: f64,
+    }}"""
+        )
+    for tk in sw_hw.get("sw_tasks") or []:
+        tname = to_pascal(tk["name"])
+        target_node = to_pascal(tk["allocated_to"])
+        if tname in part_map or tname in reserved_type_names or target_node not in compute_nodes:
+            continue
+        used_std_pkgs.add("SysmlStdSoftware")
+        sub_uses_si = True
+        period_s = float(tk.get("period_s", 0.05))
+        deadline_s = float(tk.get("deadline_s", period_s))
+        wcet_s = float(tk.get("wcet_s", min(deadline_s * 0.5, period_s * 0.5)))
+        t_snake = to_snake(tname)
+        sw_tasks[tname] = (t_snake, compute_nodes[target_node])
+        sub_lines.append(
+            f"""    #[sysml::part]
+    #[sysml::specializes(SwTask)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {tname} {{
+        #[sysml::attr(redefines = "period", default = {fmt_float(period_s)}, unit = "s")]
+        pub period: Quantity<f64>,
+        #[sysml::attr(redefines = "deadline", default = {fmt_float(deadline_s)}, unit = "s")]
+        pub deadline: Quantity<f64>,
+        #[sysml::attr(redefines = "wcet", default = {fmt_float(wcet_s)}, unit = "s")]
+        pub wcet: Quantity<f64>,
+    }}"""
+        )
+        alloc_attrs.append(
+            f'    #[sysml::allocate(name = "{to_camel(tname)}To{target_node}", from = {t_snake}, to = {compute_nodes[target_node]})]'
+        )
 
     sub_imports = [f'#[sysml::import("{pascal}Types::*")]']
     if sub_uses_si:
@@ -500,10 +754,16 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             f'    #[sysml::connect(interface = {pascal}{c["signal"]}Link, name = "{c["name"]}", '
             f"from = {f_snake}.{s_snake}_out, to = {t_snake}.{s_snake}_in)]"
         )
+    conn_attrs.extend(alloc_attrs)
+
     part_fields = [
         f"        #[sysml::part]\n        pub {p['snake']}: {p['name']},"
         for p in part_map.values()
     ]
+    for cname, c_snake in compute_nodes.items():
+        part_fields.append(f"        #[sysml::part]\n        pub {c_snake}: {cname},")
+    for tname, (t_snake, _) in sw_tasks.items():
+        part_fields.append(f"        #[sysml::part]\n        pub {t_snake}: {tname},")
     std_use = "\nuse sysml_std::prelude::*;" if used_std_pkgs else ""
 
     rust_code = f"""//! `{pascal}` system model (generated by `spec_to_rsysdsl.py` from JSON ontology spec).
@@ -595,14 +855,55 @@ def find_rsysdsl_bin() -> str:
     raise RuntimeError("rsysdsl binary not found; build with `cargo build -p sysml-cli`")
 
 
-def call_ollama_json(model: str, ollama_url: str, messages: list[dict[str, str]]) -> tuple[dict, dict]:
+def apply_enrichment(spec: dict, enrich: dict) -> dict:
+    """Merge Stage 2 `part_attrs` and `elevations` into a copy of `spec`."""
+    merged = json.loads(json.dumps(spec))
+    parts_by_name = {to_pascal(p["name"]): p for p in merged.get("parts") or []}
+    abs_by_name = {to_pascal(a["name"]): a for a in merged.get("abstract_parts") or []}
+
+    for item in enrich.get("part_attrs") or []:
+        pname = to_pascal(item["part_name"])
+        if pname not in parts_by_name:
+            continue
+        part = parts_by_name[pname]
+        existing = {to_snake(a["name"]) for a in (part.get("attrs") or [])}
+        part.setdefault("attrs", [])
+        for a in item.get("attrs") or []:
+            if to_snake(a["name"]) not in existing:
+                part["attrs"].append(a)
+                existing.add(to_snake(a["name"]))
+
+    for el in enrich.get("elevations") or []:
+        aname = to_pascal(el["abstract_name"])
+        members = [to_pascal(m) for m in (el.get("member_parts") or []) if to_pascal(m) in parts_by_name]
+        if not members:
+            continue
+        if aname not in abs_by_name:
+            entry = {
+                "name": aname,
+                "std_base": el.get("std_base") or "",
+                "attrs": [],
+                "out_signals": [],
+                "in_signals": [],
+            }
+            merged.setdefault("abstract_parts", []).append(entry)
+            abs_by_name[aname] = entry
+        for m in members:
+            if not parts_by_name[m].get("specializes"):
+                parts_by_name[m]["specializes"] = aname
+    return merged
+
+
+def call_ollama_json(
+    model: str, ollama_url: str, messages: list[dict[str, str]], schema: dict = SPEC_SCHEMA
+) -> tuple[dict, dict]:
     url = f"{ollama_url.rstrip('/')}/api/chat"
     payload = {
         "model": model,
         "messages": messages,
         "stream": False,
         "think": False,
-        "format": SPEC_SCHEMA,
+        "format": schema,
         "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 1200},
     }
     req = urllib.request.Request(
@@ -625,7 +926,9 @@ def call_ollama_json(model: str, ollama_url: str, messages: list[dict[str, str]]
     }
 
 
-def call_gemini_json(model: str, api_key: str, messages: list[dict[str, str]]) -> tuple[dict, dict]:
+def call_gemini_json(
+    model: str, api_key: str, messages: list[dict[str, str]], schema: dict = SPEC_SCHEMA
+) -> tuple[dict, dict]:
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:generateContent?key={api_key}"
@@ -639,7 +942,7 @@ def call_gemini_json(model: str, api_key: str, messages: list[dict[str, str]]) -
         "generationConfig": {
             "temperature": 0.0,
             "responseMimeType": "application/json",
-            "responseSchema": SPEC_SCHEMA,
+            "responseSchema": schema,
         },
     }
     req = urllib.request.Request(
@@ -656,14 +959,71 @@ def call_gemini_json(model: str, api_key: str, messages: list[dict[str, str]]) -
     return json.loads(text), {"elapsed_s": round(elapsed, 2)}
 
 
+def call_llm_text(
+    provider: str, model: str, api_key: str, ollama_url: str, messages: list[dict[str, str]]
+) -> tuple[str, dict]:
+    if provider == "gemini":
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={api_key}"
+        )
+        contents = [
+            {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+            for m in messages
+        ]
+        payload = {"contents": contents, "generationConfig": {"temperature": 0.0}}
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        t0 = time.monotonic()
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+        return text, {"elapsed_s": round(time.monotonic() - t0, 2)}
+    url = f"{ollama_url.rstrip('/')}/api/chat"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "think": False,
+        "options": {"temperature": 0.0, "num_ctx": 8192, "num_predict": 2000},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.monotonic() - t0
+    ec = data.get("eval_count", 0)
+    ed = max(data.get("eval_duration", 1) / 1e9, 0.01)
+    return data.get("message", {}).get("content", ""), {
+        "elapsed_s": round(elapsed, 2),
+        "gen_tokens": ec,
+        "tok_s": round(ec / ed, 1),
+    }
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Grammar-constrained JSON-spec -> rsysdsl POC")
+    ap = argparse.ArgumentParser(description="Grammar-constrained 8-template JSON-spec -> rsysdsl compiler & agent")
     ap.add_argument("--provider", choices=["ollama", "gemini"], required=True)
     ap.add_argument("--model", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--task", required=True)
     ap.add_argument("--dir", type=Path, default=None)
     ap.add_argument("--max-retries", type=int, default=2)
+    ap.add_argument("--no-enrich", action="store_true", help="Skip Stage 2 attribute & hierarchy enrichment pass")
+    ap.add_argument(
+        "--free-rust-goal",
+        default=None,
+        help="Optional Stage 3 free-Rust refinement goal (e.g. add #[sysml::calc] or compound guards) with rollback",
+    )
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     ap.add_argument("--out-dir", type=Path, default=None)
     args = ap.parse_args()
@@ -672,6 +1032,11 @@ def main() -> int:
     if args.provider == "gemini" and not api_key:
         print("error: set GEMINI_API_KEY", file=sys.stderr)
         return 2
+
+    def call_json(msgs: list[dict[str, str]], schema: dict) -> tuple[dict, dict]:
+        if args.provider == "gemini":
+            return call_gemini_json(args.model, api_key, msgs, schema=schema)
+        return call_ollama_json(args.model, args.ollama_url, msgs, schema=schema)
 
     rsysdsl = find_rsysdsl_bin()
     snake = to_snake(args.name)
@@ -690,30 +1055,31 @@ def main() -> int:
             "- Never invent numbers: if a value is not in the task, set value/limit_value to null and explain in tbd_reason.\n"
             "- Every requirement `id` MUST appear in `satisfies` of the realizing part.\n"
             "- Every connection's `signal`, `from_part`, and `to_part` MUST match names in `signals` and `parts`.\n"
-            "- If 2+ parts share structure, define an `abstract_parts` entry (optionally setting `std_base` if accurate).\n\n"
+            "- If 2+ parts share structure, define an `abstract_parts` entry (optionally setting `std_base` if accurate).\n"
+            "- Use optional `variations`, `state_machines`, or `sw_hw` when the task mentions variants, operating modes, or SW tasks/ECUs.\n\n"
             f"TASK:\n{args.task}"
         )
         messages = [{"role": "user", "content": prompt}]
         t0 = time.monotonic()
         passed = False
+        enriched = False
+        free_rust_applied = False
         transcript = []
         last_spec: dict = {}
         elevate_proposals = 0
 
+        # Stage 1: Core 8-template JSON spec -> rsysdsl check
         for attempt in range(1, args.max_retries + 1):
-            print(f"[{snake} attempt {attempt}/{args.max_retries}] generating JSON spec...", file=sys.stderr, flush=True)
-            if args.provider == "gemini":
-                spec, stats = call_gemini_json(args.model, api_key, messages)
-            else:
-                spec, stats = call_ollama_json(args.model, args.ollama_url, messages)
+            print(f"[{snake} stage1 attempt {attempt}/{args.max_retries}] generating JSON spec...", file=sys.stderr, flush=True)
+            spec, stats = call_json(messages, SPEC_SCHEMA)
             last_spec = spec
             messages.append({"role": "assistant", "content": json.dumps(spec)})
 
             rust_code, errs = compile_spec_to_rust(snake, spec)
             if errs:
                 diag = "JSON spec semantic errors:\n" + "\n".join(f"- {e}" for e in errs)
-                transcript.append({"attempt": attempt, "stage": "spec", "ok": False, "stats": stats, "diag": diag})
-                print(f"[{snake} attempt {attempt}] SPEC ERR ({stats.get('elapsed_s')}s): {errs}", file=sys.stderr, flush=True)
+                transcript.append({"stage": "stage1_spec", "attempt": attempt, "ok": False, "stats": stats, "diag": diag})
+                print(f"[{snake} stage1 attempt {attempt}] SPEC ERR ({stats.get('elapsed_s')}s): {errs}", file=sys.stderr, flush=True)
                 messages.append({"role": "user", "content": f"Fix these JSON errors and output corrected JSON:\n{diag}"})
                 continue
 
@@ -726,32 +1092,96 @@ def main() -> int:
             )
             chk_out = (chk.stdout + chk.stderr).strip()
             ok = chk.returncode == 0
-            transcript.append({"attempt": attempt, "stage": "check", "ok": ok, "stats": stats, "diag": chk_out})
+            transcript.append({"stage": "stage1_check", "attempt": attempt, "ok": ok, "stats": stats, "diag": chk_out})
             print(
-                f"[{snake} attempt {attempt}] {'PASS' if ok else 'FAIL'} "
+                f"[{snake} stage1 attempt {attempt}] {'PASS' if ok else 'FAIL'} "
                 f"({stats.get('elapsed_s')}s, {stats.get('gen_tokens', '-')} tok, {stats.get('tok_s', '-')} tok/s)",
                 file=sys.stderr,
                 flush=True,
             )
             if ok:
                 passed = True
-                sysml_path = crate_dir / "target" / f"{snake}.sysml"
-                el = subprocess.run(
-                    [rsysdsl, "elevate", "--files", str(sysml_path), "--format", "json"],
+                break
+            messages.append({"role": "user", "content": f"`rsysdsl check` failed:\n{chk_out}\nOutput corrected JSON."})
+
+        # Stage 2: Focused Attribute, Budget-Role & Hierarchy Enrichment (with safe rollback)
+        if passed and not args.no_enrich:
+            saved_rust = (crate_dir / "src/lib.rs").read_text(encoding="utf-8")
+            enrich_prompt = (
+                "Enrich the existing parts with physical attributes (`attrs` with SI units and optional `budget_role`: "
+                "mass/power/cost/latency) stated in the TASK, and group any 2+ sibling parts under an `elevations` abstract parent.\n"
+                "NEVER invent numbers: use `value: null` + `tbd_reason` when not stated in the TASK.\n\n"
+                f"TASK:\n{args.task}\n\n"
+                f"EXISTING PARTS:\n{json.dumps([p['name'] for p in last_spec.get('parts') or []])}"
+            )
+            print(f"[{snake} stage2] enriching attrs & hierarchies...", file=sys.stderr, flush=True)
+            enrich_obj, e_stats = call_json([{"role": "user", "content": enrich_prompt}], ENRICH_SCHEMA)
+            merged_spec = apply_enrichment(last_spec, enrich_obj)
+            merged_rust, m_errs = compile_spec_to_rust(snake, merged_spec)
+            if not m_errs:
+                (crate_dir / "src/lib.rs").write_text(merged_rust, encoding="utf-8")
+                chk2 = subprocess.run(
+                    [rsysdsl, "check", str(crate_dir), "--format", "markdown"],
                     capture_output=True,
                     text=True,
                     check=False,
                 )
-                if el.returncode == 0:
-                    elevate_proposals = int(json.loads(el.stdout).get("proposal_count", 0))
-                break
-            messages.append({"role": "user", "content": f"`rsysdsl check` failed:\n{chk_out}\nOutput corrected JSON."})
+                if chk2.returncode == 0:
+                    enriched = True
+                    last_spec = merged_spec
+                    transcript.append({"stage": "stage2_enrich", "ok": True, "stats": e_stats, "diag": chk2.stdout.strip()})
+                    print(f"[{snake} stage2] PASS ({e_stats.get('elapsed_s')}s)", file=sys.stderr, flush=True)
+                else:
+                    (crate_dir / "src/lib.rs").write_text(saved_rust, encoding="utf-8")
+                    transcript.append({"stage": "stage2_enrich", "ok": False, "stats": e_stats, "diag": (chk2.stdout + chk2.stderr).strip()})
+                    print(f"[{snake} stage2] ROLLED BACK ({e_stats.get('elapsed_s')}s)", file=sys.stderr, flush=True)
+            else:
+                transcript.append({"stage": "stage2_enrich", "ok": False, "stats": e_stats, "diag": str(m_errs)})
+
+        # Stage 3 (optional): Free Rust refinement (e.g. #[sysml::calc], compound guards) with safe rollback
+        if passed and args.free_rust_goal:
+            saved_rust = (crate_dir / "src/lib.rs").read_text(encoding="utf-8")
+            s3_prompt = (
+                f"Refine the compiling `rsysdsl` model below to achieve this goal:\n{args.free_rust_goal}\n\n"
+                "Return the COMPLETE updated `src/lib.rs` inside one ```rust ... ``` block.\n\n"
+                f"```rust\n{saved_rust}\n```"
+            )
+            print(f"[{snake} stage3] applying free-Rust goal...", file=sys.stderr, flush=True)
+            reply, s3_stats = call_llm_text(args.provider, args.model, api_key, args.ollama_url, [{"role": "user", "content": s3_prompt}])
+            blocks = re.findall(r"```(?:rust|rs)?\s*\n(.*?)```", reply, flags=re.DOTALL)
+            if blocks:
+                (crate_dir / "src/lib.rs").write_text(max(blocks, key=len).strip() + "\n", encoding="utf-8")
+                chk3 = subprocess.run(
+                    [rsysdsl, "check", str(crate_dir), "--format", "markdown"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if chk3.returncode == 0:
+                    free_rust_applied = True
+                    transcript.append({"stage": "stage3_free_rust", "ok": True, "stats": s3_stats, "diag": chk3.stdout.strip()})
+                else:
+                    (crate_dir / "src/lib.rs").write_text(saved_rust, encoding="utf-8")
+                    transcript.append({"stage": "stage3_free_rust", "ok": False, "stats": s3_stats, "diag": (chk3.stdout + chk3.stderr).strip()})
+
+        if passed:
+            sysml_path = crate_dir / "target" / f"{snake}.sysml"
+            el = subprocess.run(
+                [rsysdsl, "elevate", "--files", str(sysml_path), "--format", "json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if el.returncode == 0:
+                elevate_proposals = int(json.loads(el.stdout).get("proposal_count", 0))
 
         summary = {
             "name": snake,
             "provider": args.provider,
             "model": args.model,
             "passed": passed,
+            "stage2_enriched": enriched,
+            "stage3_free_rust_applied": free_rust_applied,
             "attempts": len(transcript),
             "elapsed_s": round(time.monotonic() - t0, 2),
             "elevate_proposals_remaining": elevate_proposals,
