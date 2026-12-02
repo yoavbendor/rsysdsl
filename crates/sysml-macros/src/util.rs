@@ -303,6 +303,56 @@ impl KvArgs {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     }
+
+    /// Reject any unrecognized flag, string key, or path key with a clear compile error.
+    pub fn reject_unknown_keys(
+        &self,
+        span: proc_macro2::Span,
+        attr_name: &str,
+        allowed_flags: &[&str],
+        allowed_strings: &[&str],
+        allowed_paths: &[&str],
+    ) -> syn::Result<()> {
+        for f in &self.flags {
+            if !allowed_flags.contains(&f.as_str()) {
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "unknown flag `{f}` in {attr_name}\nhelp: allowed flags: {}",
+                        allowed_flags.join(", ")
+                    ),
+                ));
+            }
+        }
+        for (k, _) in &self.strings {
+            if !allowed_strings.contains(&k.as_str()) {
+                let hint = if k == "multiplicity" && allowed_strings.contains(&"mult") {
+                    "\nhelp: use `mult = \"...\"` (not `multiplicity = \"...\"`)"
+                } else {
+                    ""
+                };
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "unknown key `{k}` in {attr_name}{hint}\nhelp: allowed keys: {}",
+                        allowed_strings.join(", ")
+                    ),
+                ));
+            }
+        }
+        for (k, _) in &self.paths {
+            if !allowed_paths.contains(&k.as_str()) {
+                return Err(syn::Error::new(
+                    span,
+                    format!(
+                        "unknown path key `{k}` in {attr_name}\nhelp: allowed path keys: {}",
+                        allowed_paths.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Parse a multiplicity string such as `"*"`, `"1..*"`, `"0..2"`, `"3"`.
