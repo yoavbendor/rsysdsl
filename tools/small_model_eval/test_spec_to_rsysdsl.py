@@ -79,6 +79,93 @@ class TestSpecToRsysdsl(unittest.TestCase):
         self.assertTrue(any("orphan requirement `REQ-999`" in e for e in errs))
         self.assertTrue(any("unknown to_part `MissingPart`" in e for e in errs))
 
+    def test_compiles_all_8_templates_and_stage2_enrichment(self) -> None:
+        base_spec = {
+            "signals": [{"name": "DriveCmd", "unit": "W", "default_value": 250.0}],
+            "requirements": [
+                {
+                    "id": "REQ-001",
+                    "name": "MaxPower",
+                    "source": "Spec §1",
+                    "metric": "power",
+                    "op": "<=",
+                    "limit_value": 500.0,
+                    "unit": "W",
+                }
+            ],
+            "abstract_parts": [
+                {"name": "BatteryBase", "std_base": "PowerSource"},
+            ],
+            "parts": [
+                {"name": "Pack2Ah", "specializes": "BatteryBase", "satisfies": []},
+                {"name": "Pack5Ah", "specializes": "BatteryBase", "satisfies": []},
+                {"name": "DriveController", "satisfies": ["REQ-001"]},
+            ],
+            "connections": [
+                {"name": "packToCtrl", "signal": "DriveCmd", "from_part": "Pack2Ah", "to_part": "DriveController"},
+                {"name": "pack5ToCtrl", "signal": "DriveCmd", "from_part": "Pack5Ah", "to_part": "DriveController"},
+            ],
+            "variations": [
+                {
+                    "name": "BatteryOption",
+                    "base_part": "BatteryBase",
+                    "variants": [
+                        {"label": "Compact", "part": "Pack2Ah"},
+                        {"label": "Extended", "part": "Pack5Ah"},
+                    ],
+                }
+            ],
+            "state_machines": [
+                {
+                    "name": "DriveMode",
+                    "subject_part": "DriveController",
+                    "initial_state": "Idle",
+                    "states": ["Idle", "Running", "Fault"],
+                    "transitions": [
+                        {"from_state": "Idle", "on_event": "Start", "to_state": "Running"},
+                        {"from_state": "Running", "on_event": "OverTemp", "to_state": "Fault"},
+                    ],
+                }
+            ],
+            "sw_hw": {
+                "compute_nodes": [
+                    {"name": "MainMcu", "cores": 2, "max_utilization": 0.8},
+                ],
+                "sw_tasks": [
+                    {
+                        "name": "ControlLoopTask",
+                        "period_s": 0.02,
+                        "deadline_s": 0.015,
+                        "wcet_s": 0.005,
+                        "allocated_to": "MainMcu",
+                    }
+                ],
+            },
+        }
+        enrich = {
+            "part_attrs": [
+                {
+                    "part_name": "Pack2Ah",
+                    "attrs": [{"name": "mass", "unit": "kg", "value": 0.4, "budget_role": "mass"}],
+                }
+            ],
+            "elevations": [],
+        }
+        merged = s2r.apply_enrichment(base_spec, enrich)
+        rust, errs = s2r.compile_spec_to_rust("ebike_drive", merged)
+        self.assertEqual(errs, [])
+        for needle in [
+            "#[sysml::variation(of = BatteryBase)]",
+            "pub enum BatteryOption",
+            "#[sysml::state(subject = DriveController)]",
+            "pub struct StartEvent {}",
+            "#[sysml::specializes(ComputeNode)]",
+            "#[sysml::specializes(SwTask)]",
+            "#[sysml::allocate(",
+            'budget = "mass"',
+        ]:
+            self.assertIn(needle, rust)
+
 
 if __name__ == "__main__":
     unittest.main()
