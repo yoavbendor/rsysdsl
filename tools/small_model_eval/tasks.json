@@ -1,0 +1,14 @@
+[
+  {
+    "name": "solar_pump",
+    "task": "Model a 24V Solar Water Pump system with 3 subsystems: SolarPanel (24 V, 300 W output via PowerPort), PumpController (receives Conjugated<PowerPort>, sends CommandPort to DcPump, receives Conjugated<StatusPort> from DcPump, satisfies REQ-001 max power <= 300 W, Source: SolarPump Spec §1), and DcPump (receives Conjugated<CommandPort>, sends StatusPort back to PumpController). Wire all 3 subsystems in SolarPumpSystem."
+  },
+  {
+    "name": "smart_greenhouse",
+    "task": "Model a Smart Greenhouse with 3 subsystems: TempSensor (outputs TempPort with temperature in K), GreenhouseController (receives Conjugated<TempPort>, outputs FanCmdPort, satisfies REQ-001 max interior temperature <= 308.15 K, Source: Greenhouse Spec §2), and ExhaustFan (receives Conjugated<FanCmdPort>, 45 W rated power). Wire all 3 subsystems in SmartGreenhouseSystem."
+  },
+  {
+    "name": "ev_wallbox",
+    "task": "Model an EV Wallbox Charger with 3 subsystems: GridSupply (230 V AC, outputs MainsPort), ChargeController (receives Conjugated<MainsPort>, outputs ChargePort, satisfies REQ-001 max charge power <= 7400 W and REQ-002 fault cutoff time <= 0.05 s, Source: IEC 61851 Spec §3), and VehicleConnector (receives Conjugated<ChargePort>). Wire all 3 subsystems in EvWallboxSystem."
+  }
+]
