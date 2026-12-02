@@ -1,16 +1,30 @@
 #!/usr/bin/env python3
 """JSON-Spec -> rsysdsl deterministic compiler + grammar-constrained small-model agent.
 
-Implements the 5 Core SysML v2 Ontology Templates as a strict JSON Schema:
-  1. signals        -> #[sysml::item] + #[sysml::port] + #[sysml::interface] (+ abstract channel base if >=3)
-  2. requirements   -> #[sysml::requirement] + #[sysml::rationale] + #[sysml::require_constraint] (limit/TBD + evidence)
-  3. abstract_parts -> #[sysml::part(abstract)] (optional sysml-std specialization)
-  4. parts          -> #[sysml::part] (optional specializes, typed SI attrs / TBDs / budget roles, ports, #[sysml::satisfy])
-  5. connections    -> #[sysml::connect] (auto-wired Port <-> Conjugated<Port>)
+Implements the 15-template SysML v2 ontology sweet spot as a strict JSON Schema
+(with a modular `select_active_schema(task)` router so small models only see the
+core templates plus the domain slices relevant to the task):
+   1. signals             -> #[sysml::item] + #[sysml::port] + #[sysml::interface]
+   2. requirements        -> #[sysml::requirement] + #[sysml::rationale] + #[sysml::require_constraint]
+   3. abstract_parts      -> #[sysml::part(abstract)] (optional sysml-std specialization)
+   4. parts               -> #[sysml::part] (specializes, multiplicity, recursive subparts/sub_connections,
+                             typed SI attrs/TBDs/budget roles, ports, performs, satisfy + bind(...), fmea)
+   5. connections         -> #[sysml::connect] (Port <-> Conjugated<Port>, or tbd = "...")
+   6. variations          -> #[sysml::variation] + variation usage (trade-study / refute)
+   7. state_machines      -> #[sysml::state] + #[sysml::transition] (with optional guards)
+   8. sw_hw               -> SysmlStdSoftware ComputeNode / SwTask / BusChannel + #[sysml::allocate]
+   9. enums               -> #[sysml::enum_def]
+  10. actions             -> #[sysml::action] + #[sysml::perform]
+  11. verifications       -> #[sysml::verification] + #[sysml::verify]
+  12. safety_goals        -> #[sysml::safety_goal] (ISO 26262)
+  13. asil_decompositions -> #[sysml::asil_decompose] + mutual #[sysml::independent]
+  14. fmea & satisfy_bind -> #[sysml::fmea] on parts + #[sysml::satisfy(bind(...))]
+  15. modular router      -> select_active_schema(task) keeps small-model prompts lean
 
 Preserves 100% of the normal rsysdsl workflow: emits a standard out-of-source Rust crate
-that passes `rsysdsl check` (rustc + emit + strict OMG stdlib audit + strict lint), and can
-then be refined directly in Rust for states, calcs, ISO 26262 safety, or simulation.
+that passes `rsysdsl check` (rustc + emit + strict OMG stdlib audit + strict lint), and
+supports optional Stage 2 JSON enrichment and Stage 3 free-Rust refinement with automatic
+rollback on regression.
 
 Zero third-party Python dependencies (stdlib only).
 """
@@ -119,6 +133,7 @@ SPEC_SCHEMA: dict = {
                 "properties": {
                     "name": {"type": "string"},
                     "specializes": {"type": ["string", "null"]},
+                    "multiplicity": {"type": ["string", "null"]},
                     "attrs": {
                         "type": "array",
                         "items": {
@@ -133,9 +148,61 @@ SPEC_SCHEMA: dict = {
                             },
                         },
                     },
+                    "subparts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["field_name", "part_type"],
+                            "properties": {
+                                "field_name": {"type": "string"},
+                                "part_type": {"type": "string"},
+                                "multiplicity": {"type": ["string", "null"]},
+                            },
+                        },
+                    },
+                    "sub_connections": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "signal", "from_subpart", "to_subpart"],
+                            "properties": {
+                                "name": {"type": "string"},
+                                "signal": {"type": "string"},
+                                "from_subpart": {"type": "string"},
+                                "to_subpart": {"type": "string"},
+                                "tbd_reason": {"type": ["string", "null"]},
+                            },
+                        },
+                    },
                     "out_signals": {"type": "array", "items": {"type": "string"}},
                     "in_signals": {"type": "array", "items": {"type": "string"}},
+                    "performs": {"type": "array", "items": {"type": "string"}},
                     "satisfies": {"type": "array", "items": {"type": "string"}},
+                    "satisfy_bindings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["req_id", "bindings"],
+                            "properties": {
+                                "req_id": {"type": "string"},
+                                "bindings": {"type": "object", "additionalProperties": {"type": "string"}},
+                            },
+                        },
+                    },
+                    "fmea": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["failure_mode", "effect", "severity", "occurrence", "detection"],
+                            "properties": {
+                                "failure_mode": {"type": "string"},
+                                "effect": {"type": "string"},
+                                "severity": {"type": "integer", "minimum": 1, "maximum": 10},
+                                "occurrence": {"type": "integer", "minimum": 1, "maximum": 10},
+                                "detection": {"type": "integer", "minimum": 1, "maximum": 10},
+                            },
+                        },
+                    },
                 },
             },
         },
@@ -150,6 +217,7 @@ SPEC_SCHEMA: dict = {
                     "signal": {"type": "string"},
                     "from_part": {"type": "string"},
                     "to_part": {"type": "string"},
+                    "tbd_reason": {"type": ["string", "null"]},
                 },
             },
         },
@@ -197,13 +265,14 @@ SPEC_SCHEMA: dict = {
                                 "from_state": {"type": "string"},
                                 "on_event": {"type": "string"},
                                 "to_state": {"type": "string"},
+                                "guard": {"type": ["string", "null"]},
                             },
                         },
                     },
                 },
             },
         },
-        # Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + allocate)
+        # Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + BusChannel + allocate)
         "sw_hw": {
             "type": "object",
             "properties": {
@@ -233,10 +302,115 @@ SPEC_SCHEMA: dict = {
                         },
                     },
                 },
+                "bus_channels": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "latency_s"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "latency_s": {"type": "number"},
+                        },
+                    },
+                },
+            },
+        },
+        # Template 9: Discrete typed enums
+        "enums": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "variants"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "variants": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+                },
+            },
+        },
+        # Template 10: Functional actions (allocated to parts via `performs`)
+        "actions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "doc": {"type": ["string", "null"]},
+                },
+            },
+        },
+        # Template 11: Verification cases (V&V traceability)
+        "verifications": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "verifies_req_id"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "verifies_req_id": {"type": "string"},
+                    "doc": {"type": ["string", "null"]},
+                },
+            },
+        },
+        # Template 12: ISO 26262 Safety Goals
+        "safety_goals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["id", "name", "source", "asil", "safe_state"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "source": {"type": "string"},
+                    "asil": {"type": "string", "enum": ["Qm", "AsilA", "AsilB", "AsilC", "AsilD"]},
+                    "safe_state": {"type": "string"},
+                    "ftti_ms": {"type": ["integer", "null"]},
+                },
+            },
+        },
+        # Template 13/14: ISO 26262 ASIL Decomposition (+ automatic mutual #[sysml::independent])
+        "asil_decompositions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["goal_id", "left_part", "left_asil", "right_part", "right_asil"],
+                "properties": {
+                    "goal_id": {"type": "string"},
+                    "left_part": {"type": "string"},
+                    "left_asil": {"type": "string", "enum": ["Qm", "AsilA", "AsilB", "AsilC", "AsilD"]},
+                    "right_part": {"type": "string"},
+                    "right_asil": {"type": "string", "enum": ["Qm", "AsilA", "AsilB", "AsilC", "AsilD"]},
+                },
             },
         },
     },
 }
+
+
+def select_active_schema(task: str) -> dict:
+    """Template 15 (Modular Router): keep small-model JSON Schema lean by activating only
+    the optional ontology templates relevant to the user's task prompt."""
+    t = task.lower()
+    active_keys = {"signals", "requirements", "abstract_parts", "parts", "connections"}
+    if any(k in t for k in ("variant", "option", "family", "pack", "trade")):
+        active_keys.add("variations")
+    if any(k in t for k in ("mode", "state", "fault", "transition", "idle", "cutoff")):
+        active_keys.add("state_machines")
+    if any(k in t for k in ("ecu", "mcu", "soc", "task", "wcet", "deadline", "bus", "can", "core", "partition")):
+        active_keys.add("sw_hw")
+    if any(k in t for k in ("enum", "discrete", "level")):
+        active_keys.add("enums")
+    if any(k in t for k in ("action", "function", "perform", "process")):
+        active_keys.add("actions")
+    if any(k in t for k in ("verify", "verification", "test case", "v&v")):
+        active_keys.add("verifications")
+    if any(k in t for k in ("asil", "fmea", "safety", "iso 26262", "ftti", "decompos", "guardrail")):
+        active_keys.update({"safety_goals", "asil_decompositions"})
+    return {
+        "type": "object",
+        "required": SPEC_SCHEMA["required"],
+        "properties": {k: v for k, v in SPEC_SCHEMA["properties"].items() if k in active_keys},
+    }
 
 # Stage 2 focused schema: enrich parts with typed SI attrs, budget roles, and hierarchies.
 ENRICH_SCHEMA: dict = {
@@ -390,21 +564,44 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
                 return p[: -len(suffix)]
         return None
 
-    # Normalize requirements
+    # Normalize requirements + ISO 26262 safety goals
     req_by_id: dict[str, dict] = {}
+    safety_goal_ids: set[str] = set()
     for idx, r in enumerate(requirements):
         rid = r["id"].strip()
-        # Keep requirement struct name a clean identifier (small models sometimes put prose in `name`).
         raw_name = re.sub(r"[^A-Za-z0-9_ ]+", " ", r["name"]).strip()
         words = [w for w in raw_name.split() if w and not w[0].isdigit()][:4]
         rname = to_pascal(" ".join(words)) if words else f"Requirement{idx + 1}"
         if not rname.endswith("Req") and not rname.endswith("Requirement"):
             rname += "Req"
-        req_by_id[rid] = {**r, "id": rid, "struct": rname}
+        req_by_id[rid] = {**r, "id": rid, "struct": rname, "is_safety_goal": False}
+
+    for idx, sg in enumerate(spec.get("safety_goals") or []):
+        gid = sg["id"].strip()
+        raw_name = re.sub(r"[^A-Za-z0-9_ ]+", " ", sg["name"]).strip()
+        words = [w for w in raw_name.split() if w and not w[0].isdigit()][:4]
+        gname = to_pascal(" ".join(words)) if words else f"SafetyGoal{idx + 1}"
+        if not gname.endswith("Goal"):
+            gname += "Goal"
+        req_by_id[gid] = {**sg, "id": gid, "struct": gname, "is_safety_goal": True}
+        safety_goal_ids.add(gid)
+
+    uses_iso26262 = bool(
+        safety_goal_ids
+        or (spec.get("asil_decompositions") or [])
+        or any(p.get("fmea") for p in parts)
+    )
 
     reserved_type_names = {f"{pascal}System", f"{pascal}Channel"}
     for b in sig_map:
         reserved_type_names.update({f"{b}Item", f"{b}Port", f"{b}Link"})
+
+    # Normalize actions & enums
+    action_map: dict[str, dict] = {}
+    for act in spec.get("actions") or []:
+        aname = to_pascal(act["name"])
+        if aname not in reserved_type_names:
+            action_map[aname] = {"name": aname, "snake": to_snake(aname), "doc": act.get("doc")}
 
     # Normalize abstract parts & parts
     abs_map: dict[str, dict] = {}
@@ -426,6 +623,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
 
     part_map: dict[str, dict] = {}
     satisfied_ids: set[str] = set()
+    nested_part_types: set[str] = set()
     for p in parts:
         pname = to_pascal(p["name"])
         if pname in reserved_type_names or pname.endswith("Port") or pname.endswith("Link"):
@@ -438,25 +636,86 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             elif spec_parent not in abs_map:
                 spec_parent = ""
         sat = [rid for rid in (p.get("satisfies") or []) if rid in req_by_id]
+        bind_map: dict[str, dict[str, str]] = {}
+        for sb in p.get("satisfy_bindings") or []:
+            rid = sb["req_id"].strip()
+            if rid in req_by_id:
+                bind_map[rid] = sb.get("bindings") or {}
+                if rid not in sat:
+                    sat.append(rid)
         satisfied_ids.update(sat)
+        subparts = []
+        for sp in p.get("subparts") or []:
+            sp_type = to_pascal(sp["part_type"])
+            nested_part_types.add(sp_type)
+            subparts.append(
+                {
+                    "field_name": to_snake(sp["field_name"]),
+                    "part_type": sp_type,
+                    "multiplicity": sp.get("multiplicity"),
+                }
+            )
         part_map[pname] = {
             "name": pname,
             "snake": to_snake(pname),
             "specializes": spec_parent,
+            "multiplicity": p.get("multiplicity"),
             "attrs": p.get("attrs") or [],
+            "subparts": subparts,
+            "sub_connections": p.get("sub_connections") or [],
             "out_signals": [s for r in (p.get("out_signals") or []) if (s := resolve_signal(r))],
             "in_signals": [s for r in (p.get("in_signals") or []) if (s := resolve_signal(r))],
+            "performs": [to_pascal(a) for a in (p.get("performs") or []) if to_pascal(a) in action_map],
             "satisfies": sat,
+            "satisfy_bindings": bind_map,
+            "fmea": p.get("fmea") or [],
+            "independent_from": [],
         }
 
-    # Ensure every requirement is satisfied (assign orphans to first controller/part if needed? No — report error!)
+    # Auto-register mutual #[sysml::independent(...)] pairs for ISO 26262 decompositions
+    resolved_decomps: list[dict] = []
+    for dec in spec.get("asil_decompositions") or []:
+        gid = dec["goal_id"].strip()
+        lp = to_pascal(dec["left_part"])
+        rp = to_pascal(dec["right_part"])
+        if gid in safety_goal_ids and lp in part_map and rp in part_map and lp != rp:
+            if rp not in part_map[lp]["independent_from"]:
+                part_map[lp]["independent_from"].append(rp)
+            if lp not in part_map[rp]["independent_from"]:
+                part_map[rp]["independent_from"].append(lp)
+            resolved_decomps.append(
+                {
+                    "goal": req_by_id[gid]["struct"],
+                    "left": lp,
+                    "left_asil": dec["left_asil"],
+                    "right": rp,
+                    "right_asil": dec["right_asil"],
+                }
+            )
+
+    # Ensure every requirement / safety goal is satisfied
     for rid in req_by_id:
         if rid not in satisfied_ids:
             errors.append(
                 f"orphan requirement `{rid}`: add \"{rid}\" to `satisfies` on the realizing part."
             )
 
-    # Validate connections & ensure endpoint ports exist on parts
+    # Ensure ports exist for nested sub_connections too
+    for p in part_map.values():
+        sp_by_field = {sp["field_name"]: sp["part_type"] for sp in p["subparts"]}
+        for sc in p["sub_connections"]:
+            f_field = to_snake(sc["from_subpart"])
+            t_field = to_snake(sc["to_subpart"])
+            sig = resolve_signal(sc["signal"])
+            if f_field in sp_by_field and t_field in sp_by_field and sig:
+                ft = sp_by_field[f_field]
+                tt = sp_by_field[t_field]
+                if ft in part_map and sig not in part_map[ft]["out_signals"]:
+                    part_map[ft]["out_signals"].append(sig)
+                if tt in part_map and sig not in part_map[tt]["in_signals"]:
+                    part_map[tt]["in_signals"].append(sig)
+
+    # Validate top-level connections & ensure endpoint ports exist on parts
     resolved_conns: list[dict] = []
     seen_conn_names: set[str] = set()
     for idx, c in enumerate(connections):
@@ -480,7 +739,15 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         while cname in seen_conn_names:
             cname = f"{cname}{idx + 1}"
         seen_conn_names.add(cname)
-        resolved_conns.append({"name": cname, "signal": sig, "from": fp, "to": tp})
+        resolved_conns.append(
+            {
+                "name": cname,
+                "signal": sig,
+                "from": fp,
+                "to": tp,
+                "tbd_reason": c.get("tbd_reason"),
+            }
+        )
 
     if errors:
         return "", errors
@@ -527,9 +794,34 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
     }}"""
         )
 
-    # --- Emit Layer 2: Requirements ---
+    # --- Template 9: Discrete typed enums ---
+    for en in spec.get("enums") or []:
+        ename = to_pascal(en["name"])
+        variants = [to_pascal(v) for v in (en.get("variants") or [])]
+        if len(variants) >= 2 and ename not in reserved_type_names:
+            v_lines = "\n".join(f"        {v}," for v in variants)
+            types_lines.append(
+                f"    #[sysml::enum_def]\n    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+                f"    pub enum {ename} {{\n{v_lines}\n    }}"
+            )
+
+    # --- Emit Layer 2: Requirements + Safety Goals + Verifications ---
     req_lines: list[str] = []
     for r in req_by_id.values():
+        if r.get("is_safety_goal"):
+            src_doc = escape_str(r["source"])
+            asil = r["asil"]
+            safe_state = escape_str(r["safe_state"])
+            ftti = r.get("ftti_ms")
+            ftti_tok = f", ftti_ms = {int(ftti)}" if ftti is not None else ""
+            req_lines.append(
+                f"""    #[sysml::requirement(id = "{escape_str(r['id'])}")]
+    #[sysml::rationale("Source: {src_doc}")]
+    #[sysml::safety_goal(asil = {asil}, safe_state = "{safe_state}"{ftti_tok})]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {r['struct']} {{}}"""
+            )
+            continue
         metric = to_snake(r["metric"])
         op = r["op"]
         unit = r["unit"]
@@ -565,6 +857,20 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
     }}"""
         )
 
+    # --- Template 11: Verification cases ---
+    for ver in spec.get("verifications") or []:
+        vname = to_pascal(ver["name"])
+        rid = ver["verifies_req_id"].strip()
+        if rid in req_by_id:
+            rstruct = req_by_id[rid]["struct"]
+            doc_line = f"    /// {ver['doc']}\n" if ver.get("doc") else ""
+            req_lines.append(
+                f"{doc_line}    #[sysml::verification]\n"
+                f"    #[sysml::verify(req = {rstruct})]\n"
+                f"    #[derive(Debug, Clone, Copy)]\n"
+                f"    pub struct {vname} {{}}"
+            )
+
     # --- Emit Layer 3: Subsystems ---
     sub_lines: list[str] = []
     sub_uses_si = False
@@ -591,6 +897,13 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
     }}"""
         )
 
+    # --- Template 10: Functional actions ---
+    for act in action_map.values():
+        doc_line = f"    /// {act['doc']}\n" if act.get("doc") else ""
+        sub_lines.append(
+            f"{doc_line}    #[sysml::action]\n    #[derive(Debug, Clone, Copy)]\n    pub struct {act['name']} {{}}"
+        )
+
     for p in part_map.values():
         parent_out: set[str] = set()
         parent_in: set[str] = set()
@@ -607,6 +920,13 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             else:
                 sub_uses_si = True
             fields.append(emit_attr_line(a, has_std_ancestor=has_std))
+        # Nested subparts (multi-level hierarchy + multiplicity)
+        sp_by_field: dict[str, str] = {}
+        for sp in p["subparts"]:
+            if sp["part_type"] in part_map:
+                sp_by_field[sp["field_name"]] = sp["part_type"]
+                mult_tok = f'(multiplicity = "{escape_str(str(sp["multiplicity"]))}")' if sp.get("multiplicity") else ""
+                fields.append(f"        #[sysml::part{mult_tok}]\n        pub {sp['field_name']}: {sp['part_type']},")
         for sig in p["out_signals"]:
             redef = "(redefines)" if sig in parent_out else ""
             fields.append(f"        #[sysml::port{redef}]\n        pub {sig_map[sig]['snake']}_out: {pascal}{sig}Port,")
@@ -616,9 +936,42 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         hdrs = ["    #[sysml::part]"]
         if p["specializes"]:
             hdrs.append(f"    #[sysml::specializes({p['specializes']})]")
+        for act_name in p["performs"]:
+            hdrs.append(f"    #[sysml::perform({action_map[act_name]['snake']}: {act_name})]")
+        for ind in p["independent_from"]:
+            hdrs.append(f"    #[sysml::independent({ind})]")
+        for fm in p["fmea"]:
+            hdrs.append(
+                f'    #[sysml::fmea(failure_mode = "{escape_str(fm["failure_mode"])}", '
+                f'effect = "{escape_str(fm["effect"])}", severity = {int(fm["severity"])}, '
+                f'occurrence = {int(fm["occurrence"])}, detection = {int(fm["detection"])})]'
+            )
         for rid in p["satisfies"]:
             rstruct = req_by_id[rid]["struct"]
-            hdrs.append(f'    #[sysml::satisfy(req = {rstruct}, id = "{escape_str(rid)}")]')
+            binds = p["satisfy_bindings"].get(rid)
+            if binds:
+                b_str = ", ".join(f"{k} = {v}" for k, v in binds.items())
+                hdrs.append(f'    #[sysml::satisfy(req = {rstruct}, id = "{escape_str(rid)}", bind({b_str}))]')
+            else:
+                hdrs.append(f'    #[sysml::satisfy(req = {rstruct}, id = "{escape_str(rid)}")]')
+        # Internal sub_connections between nested subparts
+        for idx_sc, sc in enumerate(p["sub_connections"]):
+            f_field = to_snake(sc["from_subpart"])
+            t_field = to_snake(sc["to_subpart"])
+            sig = resolve_signal(sc["signal"])
+            if f_field in sp_by_field and t_field in sp_by_field and sig:
+                sc_name = to_camel(sc["name"] or f"subConn{idx_sc + 1}")
+                s_snake = sig_map[sig]["snake"]
+                if sc.get("tbd_reason"):
+                    hdrs.append(
+                        f'    #[sysml::connect(tbd = "{escape_str(sc["tbd_reason"])}", name = "{sc_name}", '
+                        f"from = {f_field}.{s_snake}_out, to = {t_field}.{s_snake}_in)]"
+                    )
+                else:
+                    hdrs.append(
+                        f'    #[sysml::connect(interface = {pascal}{sig}Link, name = "{sc_name}", '
+                        f"from = {f_field}.{s_snake}_out, to = {t_field}.{s_snake}_in)]"
+                    )
         hdrs.append("    #[derive(Debug, Clone, Copy)]")
         body = "\n".join(fields)
         sub_lines.append("\n".join(hdrs) + f"\n    pub struct {p['name']} {{\n{body}\n    }}")
@@ -642,7 +995,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
                 f"    pub enum {vname} {{\n" + "\n".join(arms) + "\n    }"
             )
 
-    # --- Template 7: Operating-mode state machines ---
+    # --- Template 7: Operating-mode state machines (+ optional guards) ---
     emitted_events: set[str] = set()
     for sm in spec.get("state_machines") or []:
         sm_name = to_pascal(sm["name"])
@@ -655,7 +1008,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         init_st = to_pascal(sm.get("initial_state") or states[0])
         if init_st not in states:
             init_st = states[0]
-        trans_by_from: dict[str, list[tuple[str, str]]] = {s: [] for s in states}
+        trans_by_from: dict[str, list[tuple[str, str, str | None]]] = {s: [] for s in states}
         for tr in sm.get("transitions") or []:
             fs = to_pascal(tr["from_state"])
             ts = to_pascal(tr["to_state"])
@@ -668,13 +1021,14 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
                     types_lines.append(
                         f"    #[sysml::item]\n    #[derive(Debug, Clone, Copy, Default)]\n    pub struct {ev} {{}}"
                     )
-                trans_by_from[fs].append((ev, ts))
+                trans_by_from[fs].append((ev, ts, tr.get("guard")))
         st_lines = []
         for st in states:
             if st == init_st:
                 st_lines.append("        #[sysml::initial]")
-            for ev, ts in trans_by_from[st]:
-                st_lines.append(f"        #[sysml::transition(on = {ev}, to = {ts})]")
+            for ev, ts, guard in trans_by_from[st]:
+                g_tok = f", guard = {guard}" if guard else ""
+                st_lines.append(f"        #[sysml::transition(on = {ev}{g_tok}, to = {ts})]")
             st_lines.append(f"        {st},")
         sub_lines.append(
             f"    #[sysml::state(subject = {subj})]\n"
@@ -682,10 +1036,11 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             f"    pub enum {sm_name} {{\n" + "\n".join(st_lines) + "\n    }"
         )
 
-    # --- Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + allocate) ---
+    # --- Template 8: SW/HW/AI execution architecture (ComputeNode + SwTask + BusChannel + allocate) ---
     sw_hw = spec.get("sw_hw") or {}
     compute_nodes: dict[str, str] = {}
     sw_tasks: dict[str, tuple[str, str]] = {}
+    bus_channels: dict[str, str] = {}
     alloc_attrs: list[str] = []
     for cn in sw_hw.get("compute_nodes") or []:
         cname = to_pascal(cn["name"])
@@ -735,14 +1090,41 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         alloc_attrs.append(
             f'    #[sysml::allocate(name = "{to_camel(tname)}To{target_node}", from = {t_snake}, to = {compute_nodes[target_node]})]'
         )
+    for bc in sw_hw.get("bus_channels") or []:
+        bname = to_pascal(bc["name"])
+        if bname in part_map or bname in reserved_type_names:
+            continue
+        used_std_pkgs.add("SysmlStdSoftware")
+        sub_uses_si = True
+        lat_s = float(bc.get("latency_s", 0.002))
+        bus_channels[bname] = to_snake(bname)
+        sub_lines.append(
+            f"""    #[sysml::part]
+    #[sysml::specializes(BusChannel)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {bname} {{
+        #[sysml::attr(redefines = "latency", default = {fmt_float(lat_s)}, unit = "s")]
+        pub latency: Quantity<f64>,
+    }}"""
+        )
+
+    req_imports = ['#[sysml::import("ModelingMetadata::*")]', '#[sysml::import("ScalarValues::*")]', '#[sysml::import("SI::*")]']
+    if uses_iso26262:
+        req_imports.append('#[sysml::import("ISO26262Metadata::*")]')
 
     sub_imports = [f'#[sysml::import("{pascal}Types::*")]']
     if sub_uses_si:
         sub_imports.append('#[sysml::import("SI::*")]')
     if sub_uses_scalar:
         sub_imports.append('#[sysml::import("ScalarValues::*")]')
+    if uses_iso26262:
+        sub_imports.append('#[sysml::import("ISO26262Metadata::*")]')
     for std_pkg in sorted(used_std_pkgs):
         sub_imports.append(f'#[sysml::import("{std_pkg}::*")]')
+
+    ctx_imports = [f'#[sysml::import("{pascal}Types::*")]', f'#[sysml::import("{pascal}Subsystems::*")]']
+    if uses_iso26262:
+        ctx_imports.append('#[sysml::import("ISO26262Metadata::*")]')
 
     # --- Emit Layer 4: Context ---
     conn_attrs = []
@@ -750,21 +1132,38 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         f_snake = part_map[c["from"]]["snake"]
         t_snake = part_map[c["to"]]["snake"]
         s_snake = sig_map[c["signal"]]["snake"]
-        conn_attrs.append(
-            f'    #[sysml::connect(interface = {pascal}{c["signal"]}Link, name = "{c["name"]}", '
-            f"from = {f_snake}.{s_snake}_out, to = {t_snake}.{s_snake}_in)]"
-        )
+        if c.get("tbd_reason"):
+            conn_attrs.append(
+                f'    #[sysml::connect(tbd = "{escape_str(c["tbd_reason"])}", name = "{c["name"]}", '
+                f"from = {f_snake}.{s_snake}_out, to = {t_snake}.{s_snake}_in)]"
+            )
+        else:
+            conn_attrs.append(
+                f'    #[sysml::connect(interface = {pascal}{c["signal"]}Link, name = "{c["name"]}", '
+                f"from = {f_snake}.{s_snake}_out, to = {t_snake}.{s_snake}_in)]"
+            )
     conn_attrs.extend(alloc_attrs)
+    for dec in resolved_decomps:
+        conn_attrs.append(
+            f"    #[sysml::asil_decompose(goal = {dec['goal']}, left = {dec['left']}, "
+            f"left_asil = {dec['left_asil']}, right = {dec['right']}, right_asil = {dec['right_asil']})]"
+        )
 
-    part_fields = [
-        f"        #[sysml::part]\n        pub {p['snake']}: {p['name']},"
-        for p in part_map.values()
-    ]
+    part_fields = []
+    for p in part_map.values():
+        if p["name"] in nested_part_types:
+            continue
+        mult_tok = f'(multiplicity = "{escape_str(str(p["multiplicity"]))}")' if p.get("multiplicity") else ""
+        part_fields.append(f"        #[sysml::part{mult_tok}]\n        pub {p['snake']}: {p['name']},")
     for cname, c_snake in compute_nodes.items():
         part_fields.append(f"        #[sysml::part]\n        pub {c_snake}: {cname},")
     for tname, (t_snake, _) in sw_tasks.items():
         part_fields.append(f"        #[sysml::part]\n        pub {t_snake}: {tname},")
+    for bname, b_snake in bus_channels.items():
+        part_fields.append(f"        #[sysml::part]\n        pub {b_snake}: {bname},")
     std_use = "\nuse sysml_std::prelude::*;" if used_std_pkgs else ""
+    iso_pkg_line = "\n    packages.push(sysml_emit::iso26262_metadata_package());" if uses_iso26262 else ""
+    ctx_req_use = "\n    use super::requirements::*;" if resolved_decomps else ""
 
     rust_code = f"""//! `{pascal}` system model (generated by `spec_to_rsysdsl.py` from JSON ontology spec).
 #![allow(unused_imports)]
@@ -781,9 +1180,7 @@ pub mod types {{
 }}
 
 #[sysml::package(name = "{pascal}Requirements")]
-#[sysml::import("ModelingMetadata::*")]
-#[sysml::import("ScalarValues::*")]
-#[sysml::import("SI::*")]
+{chr(10).join(req_imports)}
 pub mod requirements {{
     use super::*;
 
@@ -801,9 +1198,8 @@ pub mod subsystems {{
 }}
 
 #[sysml::package(name = "{pascal}Context")]
-#[sysml::import("{pascal}Types::*")]
-#[sysml::import("{pascal}Subsystems::*")]
-pub mod context {{
+{chr(10).join(ctx_imports)}
+pub mod context {{{ctx_req_use}
     use super::subsystems::*;
     use super::types::*;
     use super::*;
@@ -817,7 +1213,7 @@ pub mod context {{
 }}
 
 pub fn build_model() -> Model {{
-    let mut packages = sysml_std::std_packages();
+    let mut packages = sysml_std::std_packages();{iso_pkg_line}
     packages.extend([
         types::sysml_package(),
         requirements::sysml_package(),
@@ -1068,10 +1464,12 @@ def main() -> int:
         last_spec: dict = {}
         elevate_proposals = 0
 
-        # Stage 1: Core 8-template JSON spec -> rsysdsl check
+        active_schema = select_active_schema(args.task)
+
+        # Stage 1: Modular 15-template JSON spec -> rsysdsl check
         for attempt in range(1, args.max_retries + 1):
             print(f"[{snake} stage1 attempt {attempt}/{args.max_retries}] generating JSON spec...", file=sys.stderr, flush=True)
-            spec, stats = call_json(messages, SPEC_SCHEMA)
+            spec, stats = call_json(messages, active_schema)
             last_spec = spec
             messages.append({"role": "assistant", "content": json.dumps(spec)})
 

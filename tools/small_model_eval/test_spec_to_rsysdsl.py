@@ -166,6 +166,135 @@ class TestSpecToRsysdsl(unittest.TestCase):
         ]:
             self.assertIn(needle, rust)
 
+    def test_compiles_all_15_templates_and_modular_router(self) -> None:
+        # Modular router keeps simple tasks lean and activates safety/SW only when mentioned
+        simple_schema = s2r.select_active_schema("Model a solar pump with controller and motor.")
+        self.assertNotIn("safety_goals", simple_schema["properties"])
+        self.assertNotIn("sw_hw", simple_schema["properties"])
+        safety_schema = s2r.select_active_schema("Model an ASIL-D brake ECU with FMEA, tasks, and CAN bus.")
+        self.assertIn("safety_goals", safety_schema["properties"])
+        self.assertIn("asil_decompositions", safety_schema["properties"])
+        self.assertIn("sw_hw", safety_schema["properties"])
+
+        spec = {
+            "signals": [{"name": "BrakeCmd", "unit": "N", "default_value": 100.0}],
+            "enums": [{"name": "BrakeMode", "variants": ["Normal", "Emergency"]}],
+            "actions": [{"name": "ApplyBrake", "doc": "Command caliper clamping force."}],
+            "requirements": [
+                {
+                    "id": "REQ-MASS-01",
+                    "name": "TotalBrakeMass",
+                    "source": "Vehicle Spec §4",
+                    "metric": "mass",
+                    "op": "<=",
+                    "limit_value": 25.0,
+                    "unit": "kg",
+                }
+            ],
+            "safety_goals": [
+                {
+                    "id": "SG-01",
+                    "name": "PreventUnintendedBrakeLoss",
+                    "source": "HARA §2.1",
+                    "asil": "AsilD",
+                    "safe_state": "MechanicalFallback",
+                    "ftti_ms": 20,
+                }
+            ],
+            "verifications": [
+                {"name": "VerifyTotalMass", "verifies_req_id": "REQ-MASS-01", "doc": "Mass rollup check."}
+            ],
+            "abstract_parts": [],
+            "parts": [
+                {
+                    "name": "WheelCaliper",
+                    "attrs": [{"name": "mass", "unit": "kg", "value": 4.0, "budget_role": "mass"}],
+                    "performs": ["ApplyBrake"],
+                    "satisfies": [],
+                },
+                {
+                    "name": "PrimaryBrakeCh",
+                    "fmea": [
+                        {
+                            "failure_mode": "ValveStuckOpen",
+                            "effect": "LossOfBrakePressure",
+                            "severity": 10,
+                            "occurrence": 2,
+                            "detection": 3,
+                        }
+                    ],
+                    "satisfies": ["SG-01"],
+                },
+                {
+                    "name": "MonitorBrakeCh",
+                    "satisfies": [],
+                },
+                {
+                    "name": "BrakeAssembly",
+                    "subparts": [
+                        {"field_name": "calipers", "part_type": "WheelCaliper", "multiplicity": "4"},
+                        {"field_name": "primary_ch", "part_type": "PrimaryBrakeCh"},
+                    ],
+                    "sub_connections": [
+                        {
+                            "name": "chToCaliper",
+                            "signal": "BrakeCmd",
+                            "from_subpart": "primary_ch",
+                            "to_subpart": "calipers",
+                        }
+                    ],
+                    "satisfies": [],
+                    "satisfy_bindings": [
+                        {"req_id": "REQ-MASS-01", "bindings": {"actual_mass": "budget(mass)"}}
+                    ],
+                },
+            ],
+            "connections": [
+                {
+                    "name": "monitorLink",
+                    "signal": "BrakeCmd",
+                    "from_part": "MonitorBrakeCh",
+                    "to_part": "BrakeAssembly",
+                    "tbd_reason": "redundancy bus protocol TBD",
+                }
+            ],
+            "asil_decompositions": [
+                {
+                    "goal_id": "SG-01",
+                    "left_part": "PrimaryBrakeCh",
+                    "left_asil": "AsilB",
+                    "right_part": "MonitorBrakeCh",
+                    "right_asil": "AsilB",
+                }
+            ],
+            "sw_hw": {
+                "compute_nodes": [{"name": "BrakeEcu", "cores": 2, "max_utilization": 0.8}],
+                "sw_tasks": [
+                    {"name": "BrakeCtrlTask", "period_s": 0.01, "deadline_s": 0.008, "wcet_s": 0.002, "allocated_to": "BrakeEcu"}
+                ],
+                "bus_channels": [{"name": "CanFdBus", "latency_s": 0.002}],
+            },
+        }
+        rust, errs = s2r.compile_spec_to_rust("brake_by_wire", spec)
+        self.assertEqual(errs, [])
+        for needle in [
+            "#[sysml::enum_def]",
+            "#[sysml::action]",
+            "#[sysml::perform(apply_brake: ApplyBrake)]",
+            "#[sysml::verification]",
+            "#[sysml::verify(req = TotalBrakeMassReq)]",
+            "#[sysml::safety_goal(asil = AsilD",
+            "#[sysml::fmea(failure_mode = \"ValveStuckOpen\"",
+            "#[sysml::independent(MonitorBrakeCh)]",
+            "#[sysml::asil_decompose(goal = PreventUnintendedBrakeLossGoal",
+            '#[sysml::part(multiplicity = "4")]',
+            "bind(actual_mass = budget(mass))",
+            'tbd = "redundancy bus protocol TBD"',
+            "#[sysml::specializes(BusChannel)]",
+            "iso26262_metadata_package()",
+        ]:
+            self.assertIn(needle, rust)
+
 
 if __name__ == "__main__":
     unittest.main()
