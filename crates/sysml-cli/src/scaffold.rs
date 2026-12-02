@@ -88,27 +88,28 @@ pub fn derive_names(name: &str) -> Result<ScaffoldNames, String> {
 }
 
 /// Verify commands written into the generated `lib.rs` header, relative to the directory the
-/// author runs them from (the workspace root, or the crate itself when standalone).
-fn local_verify_cmds(names: &ScaffoldNames, no_workspace: bool) -> (String, String) {
+/// author runs them from (the crate itself when standalone, or the workspace root for repo examples).
+fn local_verify_cmds(names: &ScaffoldNames, in_repo_example: bool) -> (String, String) {
     let out = format!("target/{}.sysml", names.snake);
-    if no_workspace {
+    let bin_name = format!("emit-{}", names.kebab);
+    if !in_repo_example {
         (
             "cargo test            # run inside this crate's directory".to_string(),
-            format!("cargo run -q --bin emit -- -o {out} --omit-std"),
+            format!("cargo run -q --bin {bin_name} -- -o {out} --omit-std"),
         )
     } else {
         (
             format!("cargo test -p {}", names.kebab),
             format!(
-                "cargo run -q -p {} --bin emit -- -o {out} --omit-std",
+                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
                 names.kebab
             ),
         )
     }
 }
 
-fn render(template: &str, names: &ScaffoldNames, no_workspace: bool) -> String {
-    let (test_cmd, emit_cmd) = local_verify_cmds(names, no_workspace);
+fn render(template: &str, names: &ScaffoldNames, in_repo_example: bool) -> String {
+    let (test_cmd, emit_cmd) = local_verify_cmds(names, in_repo_example);
     template
         .replace("{{TEST_CMD}}", &test_cmd)
         .replace("{{EMIT_CMD}}", &emit_cmd)
@@ -125,7 +126,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "{pascal} system model (scaffolded by `rsysdsl new`)"
+description = "{pascal} system model (scaffolded by `rsysdsl new --in-repo-example`)"
+
+[[bin]]
+name = "emit-{kebab}"
+path = "src/bin/emit.rs"
 
 [dependencies]
 sysml-dsl = {{ workspace = true }}
@@ -151,11 +156,14 @@ fn cargo_toml_standalone(names: &ScaffoldNames, rsysdsl_root: &Path) -> String {
 name = "{kebab}"
 version = "0.1.0"
 edition = "2021"
-description = "{pascal} system model (scaffolded by `rsysdsl new --no-workspace`)"
+description = "{pascal} system model (out-of-source standalone crate scaffolded by `rsysdsl new`)"
 
-# Standalone crate (not a member of the rsysdsl workspace). To join a workspace instead,
-# delete this `[workspace]` table and add the crate path to that workspace's `members`.
+# Out-of-source standalone crate (kept separate from the rsysdsl repository's official examples/).
 [workspace]
+
+[[bin]]
+name = "emit-{kebab}"
+path = "src/bin/emit.rs"
 
 # Absolute path dependencies on the rsysdsl checkout that ran `rsysdsl new`; update them if
 # that checkout moves.
@@ -292,20 +300,39 @@ pub fn add_workspace_member(toml: &str, member: &str) -> Result<Option<String>, 
     Ok(Some(out))
 }
 
-/// Generate the crate. `dir` overrides the default `<root>/examples/<snake_name>`.
+/// Default out-of-source directory for user models: `~/my_sys/<snake_name>`.
+fn default_out_of_source_dir(snake: &str, root: &Path) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.parent().unwrap_or(root).to_path_buf());
+    normalize(&base.join("my_sys").join(snake))
+}
+
+/// Generate the crate. Defaults to an out-of-source standalone crate at `~/my_sys/<snake_name>`.
+/// Pass `in_repo_example = true` only when adding an official example inside `<root>/examples/`.
 pub fn scaffold(
     name: &str,
     dir: Option<PathBuf>,
-    no_workspace: bool,
+    in_repo_example: bool,
 ) -> Result<ScaffoldReport, String> {
     let names = derive_names(name)?;
     let root = find_rsysdsl_root().ok_or(
         "could not locate the rsysdsl workspace (run `rsysdsl new` from inside the rsysdsl checkout)",
     )?;
+    let norm_root = normalize(&root);
     let target = match dir {
         Some(d) => absolute(&d)?,
-        None => root.join("examples").join(&names.snake),
+        None if in_repo_example => norm_root.join("examples").join(&names.snake),
+        None => default_out_of_source_dir(&names.snake, &norm_root),
     };
+    if !in_repo_example && target.starts_with(&norm_root) {
+        return Err(format!(
+            "refusing to scaffold user model inside the rsysdsl repository ('{}'): user models must live out-of-source (default: ~/my_sys/{}, or pass --dir <path-outside-rsysdsl>). Maintainers adding an official example must pass --in-repo-example.",
+            target.display(),
+            names.snake
+        ));
+    }
     if target.exists() {
         return Err(format!(
             "refusing to overwrite existing path '{}'",
@@ -315,12 +342,12 @@ pub fn scaffold(
 
     // Validate workspace registration before writing anything.
     let mut new_root_toml: Option<(PathBuf, String, String)> = None;
-    if !no_workspace {
-        let rel = target.strip_prefix(&root).map_err(|_| {
+    if in_repo_example {
+        let rel = target.strip_prefix(&norm_root).map_err(|_| {
             format!(
-                "'{}' is outside the rsysdsl workspace '{}'; pass `--no-workspace` for a standalone crate",
+                "'{}' is outside the rsysdsl workspace '{}'; omit `--in-repo-example` for a standalone crate",
                 target.display(),
-                root.display()
+                norm_root.display()
             )
         })?;
         let member = rel
@@ -328,7 +355,7 @@ pub fn scaffold(
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        let toml_path = root.join("Cargo.toml");
+        let toml_path = norm_root.join("Cargo.toml");
         let toml = fs::read_to_string(&toml_path)
             .map_err(|e| format!("failed to read '{}': {e}", toml_path.display()))?;
         if let Some(updated) = add_workspace_member(&toml, &member)? {
@@ -336,17 +363,20 @@ pub fn scaffold(
         }
     }
 
-    let cargo_toml = if no_workspace {
-        cargo_toml_standalone(&names, &root)
-    } else {
+    let cargo_toml = if in_repo_example {
         cargo_toml_workspace(&names)
+    } else {
+        cargo_toml_standalone(&names, &norm_root)
     };
     let files: Vec<(PathBuf, String)> = vec![
         (target.join("Cargo.toml"), cargo_toml),
-        (target.join("src/lib.rs"), render(LIB_TEMPLATE, &names, no_workspace)),
+        (
+            target.join("src/lib.rs"),
+            render(LIB_TEMPLATE, &names, in_repo_example),
+        ),
         (
             target.join("src/bin/emit.rs"),
-            render(EMIT_TEMPLATE, &names, no_workspace),
+            render(EMIT_TEMPLATE, &names, in_repo_example),
         ),
     ];
     for (path, content) in &files {
@@ -367,7 +397,8 @@ pub fn scaffold(
         None => None,
     };
 
-    let (test_cmd, emit_cmd, out) = if no_workspace {
+    let bin_name = format!("emit-{}", names.kebab);
+    let (test_cmd, emit_cmd, out) = if !in_repo_example {
         let manifest = target.join("Cargo.toml").display().to_string();
         let out = target
             .join(format!("target/{}.sysml", names.snake))
@@ -375,7 +406,7 @@ pub fn scaffold(
             .to_string();
         (
             format!("cargo test --manifest-path {manifest}"),
-            format!("cargo run -q --manifest-path {manifest} --bin emit -- -o {out} --omit-std"),
+            format!("cargo run -q --manifest-path {manifest} --bin {bin_name} -- -o {out} --omit-std"),
             out,
         )
     } else {
@@ -383,7 +414,7 @@ pub fn scaffold(
         (
             format!("cargo test -p {}", names.kebab),
             format!(
-                "cargo run -q -p {} --bin emit -- -o {out} --omit-std",
+                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
                 names.kebab
             ),
             out,

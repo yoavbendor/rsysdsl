@@ -613,10 +613,46 @@ fn cli_lint_reports_metrics_and_smells() {
 
 fn run_new(dir: &Path, name: &str) -> std::process::Output {
     Command::new(bin_path())
-        .args(["new", name, "--no-workspace", "--dir"])
+        .args(["new", name, "--dir"])
         .arg(dir)
         .output()
         .expect("run rsysdsl new")
+}
+
+#[test]
+fn cli_new_defaults_out_of_source_and_refuses_in_repo_without_flag() {
+    let fake_home = tempfile::tempdir().unwrap();
+    let out = Command::new(bin_path())
+        .args(["new", "SolarPump"])
+        .env("HOME", fake_home.path())
+        .output()
+        .expect("run rsysdsl new with default dir");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let expected_dir = fake_home.path().join("my_sys/solar_pump");
+    assert!(
+        expected_dir.join("Cargo.toml").is_file(),
+        "expected default out-of-source crate at {}",
+        expected_dir.display()
+    );
+    let cargo = std::fs::read_to_string(expected_dir.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("[workspace]"));
+    assert!(cargo.contains("name = \"emit-solar-pump\""));
+
+    // Refuses scaffolding inside the rsysdsl repo without --in-repo-example.
+    let in_repo = workspace_root().join("examples/should_not_exist_user_model");
+    let refused = run_new(&in_repo, "should_not_exist_user_model");
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("out-of-source") && stderr.contains("--in-repo-example"),
+        "expected out-of-source refusal message, got: {stderr}"
+    );
+    assert!(!in_repo.exists());
 }
 
 #[test]
@@ -642,6 +678,7 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
         cargo.contains("[workspace]"),
         "standalone crate must declare its own workspace"
     );
+    assert!(cargo.contains("name = \"emit-pump-station\""));
     assert!(cargo.contains("sysml-dsl = { path = "));
     assert!(
         cargo.contains("sysml-std = { path = "),
@@ -650,6 +687,10 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
 
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     for needle in [
+        "STEP 1 of 4",
+        "STEP 2 of 4",
+        "STEP 3 of 4",
+        "STEP 4 of 4",
         "#[sysml::package(name = \"PumpStationTypes\")]",
         "#[sysml::package(name = \"PumpStationSubsystems\")]",
         "#[sysml::package(name = \"PumpStationRequirements\")]",
@@ -730,7 +771,7 @@ fn cli_new_scaffold_builds_audits_and_lints_clean() {
 
     let sysml = dir.join("gate_demo.sysml");
     let emit = Command::new(env!("CARGO"))
-        .args(["run", "-q", "--offline", "--bin", "emit", "--manifest-path"])
+        .args(["run", "-q", "--offline", "--bin", "emit-gate-demo", "--manifest-path"])
         .arg(&manifest)
         .arg("--")
         .arg("-o")

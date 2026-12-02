@@ -297,17 +297,21 @@ enum Commands {
         port: u16,
     },
 
-    /// Scaffold a new compiling model crate with layered Types -> Requirements -> Subsystems -> Context packages.
+    /// Scaffold a new compiling model crate (defaults to an out-of-source standalone crate in ~/my_sys/<name>).
     New {
         /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
         name: String,
 
-        /// Target directory (default: `<workspace>/examples/<snake_name>`). Must not exist.
+        /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
         #[arg(long)]
         dir: Option<PathBuf>,
 
-        /// Do not add the crate to the root `Cargo.toml` `members`; generate a standalone crate instead.
+        /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
         #[arg(long)]
+        in_repo_example: bool,
+
+        /// Deprecated no-op alias (standalone out-of-source crates are now the default).
+        #[arg(long, hide = true)]
         no_workspace: bool,
     },
 
@@ -806,8 +810,9 @@ fn main() -> ExitCode {
         Commands::New {
             name,
             dir,
-            no_workspace,
-        } => cmd_new(&name, dir, no_workspace, cli.pretty),
+            in_repo_example,
+            no_workspace: _,
+        } => cmd_new(&name, dir, in_repo_example, cli.pretty),
         Commands::Reconcile {
             kg,
             files,
@@ -2225,8 +2230,8 @@ fn cmd_validate(
     }
 }
 
-fn cmd_new(name: &str, dir: Option<PathBuf>, no_workspace: bool, pretty: bool) -> ExitCode {
-    match scaffold::scaffold(name, dir, no_workspace) {
+fn cmd_new(name: &str, dir: Option<PathBuf>, in_repo_example: bool, pretty: bool) -> ExitCode {
+    match scaffold::scaffold(name, dir, in_repo_example) {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);
