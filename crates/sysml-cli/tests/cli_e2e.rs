@@ -1315,3 +1315,33 @@ fn cli_refute_range_locates_feasibility_boundaries() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn cli_check_passes_starter_model_and_rejects_missing_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bad = Command::new(bin_path())
+        .args(["check"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("no Cargo.toml"));
+
+    let out = Command::new(bin_path())
+        .args(["check"])
+        .arg(workspace_root().join("examples/starter_model"))
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["stage_reached"], "lint");
+}
+

@@ -14,6 +14,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{Expr, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token};
 
 use crate::util::{
@@ -486,7 +487,7 @@ fn expr_chain_to_sysml(expr: &Expr) -> String {
 
 /// Prefix a field-access expression `a.b.c` with `s.` -> `s.a.b.c` for compile-time checking.
 fn prefix_with_self_param(expr: &Expr) -> TokenStream {
-    quote!(s.#expr)
+    quote::quote_spanned!(expr.span()=> s.#expr)
 }
 
 pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -1073,9 +1074,14 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     tbd: #conn_tbd_tok,
                 }
             });
+            let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
+            let to_spanned = quote::quote_spanned!(c.to_expr.span()=> &#to_access);
+            let call = quote::quote_spanned!(c.to_expr.span()=>
+                ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface>(#from_spanned, #to_spanned)
+            );
             conn_checks.push(quote! {
                 const _: fn(&#ident) = |s: &#ident| {
-                    ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface>(&#from_access, &#to_access);
+                    #call;
                 };
             });
         } else {
@@ -1094,17 +1100,22 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     tbd: #conn_tbd_tok,
                 }
             });
+            let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
+            let to_spanned = quote::quote_spanned!(c.to_expr.span()=> &#to_access);
             if c.tbd.is_some() {
                 // TBD channel: field paths are still checked, port compatibility is not.
                 conn_checks.push(quote! {
                     const _: fn(&#ident) = |s: &#ident| {
-                        let _ = (&#from_access, &#to_access);
+                        let _ = (#from_spanned, #to_spanned);
                     };
                 });
             } else {
+                let call = quote::quote_spanned!(c.to_expr.span()=>
+                    ::sysml_dsl::core_contracts::assert_ports_connect_core(#from_spanned, #to_spanned)
+                );
                 conn_checks.push(quote! {
                     const _: fn(&#ident) = |s: &#ident| {
-                        ::sysml_dsl::core_contracts::assert_ports_connect_core(&#from_access, &#to_access);
+                        #call;
                     };
                 });
             }
