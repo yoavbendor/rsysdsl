@@ -457,6 +457,7 @@ index_html = f"""<!doctype html>
         <span class="badge">built {esc(build_utc)}</span>
         <a class="badge" href="trace-matrix.html">ASPICE Traceability Matrix</a>
         <a class="badge" href="safety-report.html">ISO 26262 Safety Report</a>
+        <a class="badge ok" href="verification-dial.html">Interactive Verification Dial →</a>
       </div>
     </header>
     <main class="grid">
@@ -648,4 +649,5 @@ safety_html = f"""<!doctype html>
 (out_dir / "safety-report.html").write_text(safety_html, encoding="utf-8")
 PYEOF
 
+cp "$ROOT_DIR/scripts/pages/verification-dial.html" "$OUT_DIR/verification-dial.html"
 echo "Pages showcase generated cleanly under $OUT_DIR" >&2

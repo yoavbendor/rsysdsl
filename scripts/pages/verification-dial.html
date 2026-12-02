@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rsysdsl Verification Dial — From rustc to Closed-Loop Physics</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121a2f;
+      --surface-2: #18233f;
+      --border: #253459;
+      --text: #e6edf7;
+      --muted: #93a4c7;
+      --accent: #60a5fa;
+      --accent-2: #a78bfa;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --bad: #f87171;
+      --code-bg: #090e1c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, #162347 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1140px; margin: 0 auto; padding: 24px 20px 56px; display: flex; flex-direction: column; gap: 18px; }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); }
+    .back-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-family: var(--mono); font-size: 12px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .back-link:hover { border-color: var(--accent); text-decoration: none; }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(24,35,63,0.92), rgba(14,21,40,0.95));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .hero-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .eyebrow {
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--accent); margin-bottom: 4px;
+    }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    h1 code { font-family: var(--mono); color: var(--accent); font-size: 20px; }
+    .sub { margin: 0; font-size: 13px; color: var(--muted); max-width: 82ch; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 5px 12px; border-radius: 999px;
+      font-family: var(--mono); font-size: 12px; font-weight: 600;
+      background: rgba(96, 165, 250, 0.14); border: 1px solid rgba(96, 165, 250, 0.4); color: var(--accent);
+      white-space: nowrap;
+    }
+
+    .dial-controls { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+    .slider-row { display: flex; align-items: center; gap: 12px; }
+    .slider-label { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+    #level-slider {
+      flex: 1; accent-color: var(--accent); cursor: pointer; height: 6px;
+    }
+    .step-grid {
+      display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
+    }
+    @media (max-width: 640px) {
+      .step-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .step-btn {
+      padding: 6px 8px; border-radius: 8px; font-family: var(--mono); font-size: 12px;
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--muted);
+      cursor: pointer; transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .step-btn:hover { color: var(--text); border-color: var(--accent); }
+    .step-btn.active {
+      font-weight: 700; border-color: var(--accent);
+      background: var(--accent); color: #071022;
+    }
+
+    .pipeline-bar {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    }
+    @media (max-width: 780px) {
+      .pipeline-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .stage-card {
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+      padding: 10px 12px; color: var(--muted); opacity: 0.72; transition: all 0.15s;
+    }
+    .stage-card.active {
+      border-color: var(--accent); background: var(--surface-2); color: var(--text);
+      opacity: 1; box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.25);
+    }
+    .stage-title { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+    .stage-sub { font-size: 11px; margin-top: 2px; opacity: 0.85; }
+
+    .split {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+    }
+    @media (max-width: 920px) {
+      .split { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+    }
+    .stack { display: flex; flex-direction: column; gap: 11px; }
+    .meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .lvl-badge { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--accent); }
+    .eye-badge {
+      font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--muted);
+    }
+    h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+    h3 { margin: 0; font-size: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .repo-line { font-size: 12px; color: var(--muted); }
+    .repo-line strong { color: var(--text); }
+    .repo-line code { font-family: var(--mono); color: var(--accent); font-size: 12px; }
+    .prose { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
+
+    .code-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+    .code-label {
+      font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .code-label.err { color: var(--bad); font-weight: 600; }
+    .speed-badge { font-family: var(--mono); font-size: 11px; color: var(--ok); }
+    pre {
+      margin: 0; padding: 12px 14px; border-radius: 10px;
+      background: var(--code-bg); border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; line-height: 1.55;
+      color: #dbe7ff; overflow-x: auto; white-space: pre;
+    }
+    pre.diag { border-color: rgba(248, 113, 113, 0.55); color: #ffe4e6; }
+
+    .lens-title { font-family: var(--mono); font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+    .lens-rust { color: var(--accent); }
+    .lens-cpp { color: var(--accent-2); }
+    .lens-py { color: var(--ok); }
+
+    .why-box {
+      padding-top: 10px; border-top: 1px solid var(--border);
+      font-size: 12px; color: var(--muted); line-height: 1.5;
+    }
+    .why-box strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <a class="back-link" href="index.html">← Back to rsysdsl Showcase</a>
+      <span>Tip: use keyboard <strong>← / →</strong> arrows or click any level below</span>
+    </div>
+
+    <header class="hero">
+      <div class="hero-head">
+        <div>
+          <div class="eyebrow">Interactive Architecture Walkthrough · C++ / Python / Rust Lens</div>
+          <h1>The <code>rsysdsl</code> Verification Dial: What Catches Which Bug (and How)</h1>
+        </div>
+        <span id="stage-pill" class="pill">Stage 1 · Proc-Macro AST</span>
+      </div>
+      <p class="sub">
+        Slide the dial from <strong>Level 1 (Obvious to the bare eye)</strong> to <strong>Level 8 (Invisible without coupled physics simulation)</strong>.
+        Every level uses a real example from this repository and translates the Rust verification mechanism into familiar <strong>C++20 / Python</strong> concepts.
+      </p>
+
+      <div class="dial-controls">
+        <div class="slider-row">
+          <span class="slider-label">Bare-Eye Easy</span>
+          <input id="level-slider" type="range" min="0" max="7" step="1" value="0" aria-label="Verification complexity level" />
+          <span class="slider-label">Bare-Eye Impossible</span>
+        </div>
+        <div id="step-buttons" class="step-grid"></div>
+      </div>
+    </header>
+
+    <div id="pipeline-bar" class="pipeline-bar"></div>
+
+    <main class="split">
+      <section class="card">
+        <div class="stack">
+          <div class="meta-row">
+            <span id="lvl-badge" class="lvl-badge">LEVEL 1 / 8</span>
+            <span id="eye-badge" class="eye-badge">Bare-Eye Difficulty: ★☆☆☆☆</span>
+          </div>
+          <h2 id="bug-title"></h2>
+          <div class="repo-line"><strong>Repo Example:</strong> <code id="repo-source"></code></div>
+          <p id="bug-story" class="prose"></p>
+
+          <div>
+            <div class="code-label-row">
+              <span class="code-label">Broken System Model Snippet</span>
+            </div>
+            <pre id="bad-code"></pre>
+          </div>
+        </div>
+
+        <div>
+          <div class="code-label-row">
+            <span class="code-label err">Exact Diagnostic Emitted</span>
+            <span id="speed-badge" class="speed-badge"></span>
+          </div>
+          <pre id="diag-box" class="diag"></pre>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="stack">
+          <h3>How the Check Actually Works Under the Hood</h3>
+
+          <div>
+            <div class="lens-title lens-rust">1. What Rust / rsysdsl Does</div>
+            <p id="rust-how" class="prose"></p>
+          </div>
+
+          <div>
+            <div class="lens-title lens-cpp">2. C++ Mental Model (for C++ Engineers)</div>
+            <p id="cpp-how" class="prose"></p>
+          </div>
+
+          <div>
+            <div class="lens-title lens-py">3. Python Mental Model (for Python Engineers)</div>
+            <p id="py-how" class="prose"></p>
+          </div>
+
+          <div>
+            <div class="code-label-row">
+              <span class="code-label">Generated / Internal Mechanism</span>
+            </div>
+            <pre id="mech-code"></pre>
+          </div>
+        </div>
+
+        <div class="why-box">
+          <strong>Why Not Catch It Earlier?</strong>
+          <span id="why-stage"></span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const STAGES = [
+      { id: 0, title: "Stage 1 · Proc-Macro AST", sub: "During cargo check (syntax & SI units)" },
+      { id: 1, title: "Stage 2 · rustc Type/Trait Solver", sub: "Zero-cost C++20-like concepts" },
+      { id: 2, title: "Stage 3 · Fast CLI IR & OMG Gates", sub: "lint, budget, refute, audit, reconcile" },
+      { id: 3, title: "Stage 4 · Closed-Loop sysml-sim", sub: "RK4 ODEs + state machines + FMEA faults" }
+    ];
+
+    const LEVELS = [
+      {
+        lvl: 1,
+        stage: 0,
+        eye: "★☆☆☆☆ (Easy)",
+        speed: "Compile-time (~0.1 s)",
+        title: "Missing Unit, Invented Number, or Code Smuggled into a Model",
+        repo: "examples/microwave & crates/sysml-macros/src/units_check.rs",
+        story: "An author writes a numeric attribute without a unit (or uses a non-SI unit like 'ms' or 'rpm' without custom_unit), or tries to sneak a raw helper fn inside #[sysml::package].",
+        badCode:
+`#[sysml::package(name = "MicrowavePkg")]
+pub mod microwave {
+    #[sysml::part]
+    pub struct Magnetron {
+        #[sysml::attr(default = 900.0)] // <- NO UNIT!
+        pub rf_power: f64,
+    }
+    fn secret_hack() {} // <- Raw Rust fn inside SysML package!
+}`,
+        diag:
+`error: numeric #[sysml::attr] \`rf_power\` must declare one of:
+  unit = "<SI>", dimensionless, tbd_unit = "reason", or custom_unit = "reason"
+error: raw \`fn\` is forbidden inside #[sysml::package] (zero semantic leakage);
+  use #[sysml::calc] pub fn ... for pure formulas`,
+        rustHow: "Before rustc even type-checks, a Rust procedural macro (#[sysml::package] / #[sysml::attr]) parses your source tokens into an AST (via syn) and rejects missing units or raw Rust items immediately.",
+        cppHow: "Imagine a Clang AST plugin / LibTooling clang-tidy rule compiled directly into the build that runs BEFORE template instantiation and rejects un-annotated struct fields.",
+        pyHow: "Exactly like a Python @dataclass_transform decorator that calls ast.parse(inspect.getsource(cls)) at import time and raises SyntaxError if a float field has no unit metadata.",
+        mechCode:
+`// Inside crates/sysml-macros (runs inside compiler):
+if is_numeric_type(&field.ty) && !has_unit_or_dimensionless(&attr) {
+    return Err(syn::Error::new_spanned(field, "must declare unit = ..."));
+}`,
+        whyStage: "This IS the earliest possible stage — caught the instant the macro reads your tokens."
+      },
+      {
+        lvl: 2,
+        stage: 0,
+        eye: "★★☆☆☆ (Subtle in big formulas)",
+        speed: "Compile-time (~0.2 s)",
+        title: "Comparing Seconds to Watts (SI Dimensional Algebra Bug)",
+        repo: "crates/sysml-core/src/units.rs & examples/power_tools_family",
+        story: "In a 30-requirement spec, someone writes a constraint comparing cutoff time [s] against power [W], or adds Energy [J] + Power [W] instead of Power * Time.",
+        badCode:
+`#[sysml::requirement(id = "MW-004")]
+#[sysml::require_constraint(cutoff_s <= max_power_w)]
+pub struct InterlockReq {
+    #[sysml::attr(default = 0.008, unit = "s", evidence)]
+    pub cutoff_s: Quantity<f64>,
+    #[sysml::attr(default = 900.0, unit = "W")]
+    pub max_power_w: Quantity<f64>,
+}`,
+        diag:
+`error: dimension mismatch in \`<=\`:
+  \`cutoff_s\` [s] has dimension s,
+  but \`max_power_w\` [W] has dimension kg*m^2*s^-3`,
+        rustHow: "The #[sysml::requirement] macro parses compound ASCII units ('N*m', 'J/(kg*K)', 'W') into a 7-exponent SI vector (kg, m, s, A, K, mol, cd) and propagates dimensions up the expression AST (+, -, *, /, <=).",
+        cppHow: "Like mp-units or Boost.Units dimensional exponents std::ratio<...>, except checked directly on the expression AST by the macro so the error message reads 'kg*m^2*s^-3' instead of 40 lines of template noise.",
+        pyHow: "Like running Pint's Quantity dimensional checker statically over the Python AST of your lambda constraint before the program ever executes.",
+        mechCode:
+`// Dimension vector: [m, kg, s, A, K, mol, cd]
+// "W" -> [ 2,  1, -3, 0, 0, 0, 0]
+// "s" -> [ 0,  0,  1, 0, 0, 0, 0]
+check_requirement_dims(&expr_ast, &field_unit_map)?;`,
+        whyStage: "Still caught at compile time inside the macro, because all field units are local to the requirement struct."
+      },
+      {
+        lvl: 3,
+        stage: 1,
+        eye: "★★☆☆☆ (Easy in 1 file, hard across 10 modules)",
+        speed: "Compile-time (~0.5–1.5 s)",
+        title: "Plugged Output-to-Output Port or Wrong Variant Base Type",
+        repo: "examples/dishwasher & examples/power_tools_family",
+        story: "Across two packages, WashHeater.heat_out (an Output ThermalPort) is wired to WashTub.ambient_out (also an Output ThermalPort!) instead of a Conjugated (~input) port.",
+        badCode:
+`#[sysml::part]
+#[sysml::connect(
+    interface = ThermalLink,
+    name = "heaterToTub",
+    from = heater.heat_out,     // ThermalPort (OUT)
+    to   = wash_tub.ambient_out // ThermalPort (OUT) <- WRONG POLARITY!
+)]
+pub struct Dishwasher {
+    #[sysml::part] pub heater: WashHeater,
+    #[sysml::part] pub wash_tub: WashTub,
+}`,
+        diag:
+`error[E0308]: mismatched types
+  expected \`&Conjugated<ThermalPort>\`, found \`&ThermalPort\`
+  note: required by \`assert_interface_connect_core::<ThermalLink>\``,
+        rustHow: "#[sysml::part] emits a hidden zero-byte 'const _: fn()' function that borrows &self.heater.heat_out and &self.wash_tub.ambient_out and passes them to a generic function requiring PortConnectable<Conjugated<P>>. Zero runtime code is emitted!",
+        cppHow: "100% identical to C++20 Concepts + static_assert: generating a dummy function template with `requires PortConnectable<decltype(a.port), decltype(b.port)>` — if field names or port polarities don't match, g++/clang++ refuses to compile.",
+        pyHow: "Python decorators CANNOT see types inside other classes reliably at import time; this is like running `mypy --strict` across your whole repo where `ThermalLink` is Generic[P, Conjugated[P]].",
+        mechCode:
+`// Auto-generated by #[sysml::part] (compiled away to 0 bytes):
+const _: fn(&Dishwasher) = |s| {
+    assert_interface_connect_core::<ThermalLink>(
+        &s.heater.heat_out,
+        &s.wash_tub.ambient_out, // <- rustc checks field & type!
+    );
+};`,
+        whyStage: "Macros only see one struct at a time! Only rustc's type resolver knows the types of fields inside `WashHeater` and `WashTub` defined in other modules."
+      },
+      {
+        lvl: 4,
+        stage: 1,
+        eye: "★★★☆☆ (Subtle safety standard math)",
+        speed: "Compile-time (~0.5 s)",
+        title: "Illegal ISO 26262 ASIL Decomposition or Missing Independence",
+        repo: "examples/embedded_flight_controller (Ferrocene #![no_std])",
+        story: "An ASIL-D flight-control goal (rank 4) is decomposed across PrimaryChannel (ASIL-B, rank 2) and MonitorChannel (ASIL-A, rank 1 -> 2+1 = 3 < 4!), OR the two channels forgot to declare mutual freedom-from-interference.",
+        badCode:
+`#[sysml::part]
+#[sysml::asil_decompose(
+    goal  = PitchHoldSafetyGoal, // AsilD (rank 4)
+    left  = (primary_ch, AsilB), // rank 2
+    right = (monitor_ch, AsilA), // rank 1 -> sum 3 < 4!
+)]
+pub struct FlightControlComputer { ... }`,
+        diag:
+`error[E0277]: the trait bound \`AsilD: AsilDecomposable<AsilB, AsilA>\`
+              is not satisfied
+  = help: AsilD decomposes into (AsilB, AsilB), (AsilC, AsilA), or (AsilD, Qm)
+error[E0277]: \`PrimaryChannel: IndependentFrom<MonitorChannel>\` is not satisfied`,
+        rustHow: "`crates/sysml-core/src/safety.rs` defines marker structs `Qm, AsilA..AsilD` and ONLY implements the trait `AsilDecomposable<L, R>` for valid ISO 26262-9 Clause 5 pairs, plus requires `LPart: IndependentFrom<RPart>`.",
+        cppHow: "Pure C++ template specialization whitelist: `template<class Goal, class L, class R> struct ValidAsilSplit;` — only valid triples have a definition; invalid ones fail instantiation at compile time.",
+        pyHow: "No native Python equivalent at compile time — you would normally write a custom pytest rule inspecting class metadata.",
+        mechCode:
+`// crates/sysml-core/src/safety.rs (#![no_std]):
+impl AsilDecomposable<AsilB, AsilB> for AsilD {} // OK (2+2 >= 4)
+impl AsilDecomposable<AsilC, AsilA> for AsilD {} // OK (3+1 >= 4)
+// AsilDecomposable<AsilB, AsilA> for AsilD is NOT implemented -> compile error!`,
+        whyStage: "Caught by rustc trait resolution across the safety goal type and both child channel part types."
+      },
+      {
+        lvl: 5,
+        stage: 2,
+        eye: "★★★★☆ (Hidden across 3 compute units & 16 docs)",
+        speed: "< 10 ms IR lint (sw_rules)",
+        title: "AI Component Feeds High-ASIL Actuator Without a Safety Guardrail",
+        repo: "examples/px4_fmuv6x & crates/sysml-emit/src/sw_rules.rs",
+        story: "On a 3-MCU drone (Companion Linux AI SoC + STM32H7 FMU + STM32F1 IO MCU), an offboard vision planner (QM, AI) wires trajectory commands straight to an ASIL-D actuator, OR tasks allocated to SafetyMcu sum to 150% CPU utilization.",
+        badCode:
+`// Companion AI (QM, specializes AiComponent) wired straight to ASIL-D IO mixer:
+#[sysml::connect(
+    interface = SwDataLink,
+    name = "unsafeAiToIo",
+    from = companion_ai.trajectory_out,   // Asil::QM, AI component
+    to   = io_actuator.motor_cmd_in,      // Asil::D, no guardrail / fallback!
+)]`,
+        diag:
+`error[E004]: high-integrity partition \`IoActuator\` (ASIL_D)
+  directly consumes data from \`CompanionAiPlanner\` (QM, AI component)
+  without a safety guardrail or fallback state
+  fix: route \`unsafeAiToIo\` through a SafetyGuardrail monitor
+       (e.g. CommanderSafetyMonitor) or declare a fallback state`,
+        rustHow: "Encoding whole-system graph walks or summed CPU utilization (`sum(wcet/period) <= cores * max_util`) in Rust traits makes compile times explode with noisy errors. Instead, `rsysdsl lint` runs `sw_rules` (E003/E004/W001) directly over the emitted SysML IR in milliseconds!",
+        cppHow: "Instead of abusing C++ template metaprogramming for graph algorithms, you lower typed declarations to lightweight IR structs and run a sub-millisecond graph pass in `ctest`.",
+        pyHow: "Like a super-fast NetworkX / Pydantic validator over your architecture graph — except written in Rust and driven directly by `SysmlStdSoftware` specialization metadata.",
+        mechCode:
+`// crates/sysml-emit/src/sw_rules.rs (E003 timing/CPU, E004 AI->ASIL, W001 alloc):
+if dst.asil.is_high_integrity() && (src.is_ai_component || src.asil == QM) {
+    if !src.is_safety_guardrail && !dst.has_guardrail_or_fallback() {
+        emit_diag("E004", ...);
+    }
+}`,
+        whyStage: "Whole-graph dataflow & summed CPU utilization across N tasks -> M cores is a graph property, not a single-edge type check."
+      },
+      {
+        lvl: 6,
+        stage: 2,
+        eye: "★★★★☆ (Semantic & cross-doc drift)",
+        speed: "0.55 s KG + ~1.0 s OMG Stdlib (--release)",
+        title: "Orphan Requirements, Copy-Paste 'Hollow' Specs, & Cross-Doc Conflicts",
+        repo: "audit --stdlib --strict, lint --strict, reconcile (PX4 16-doc corpus)",
+        story: "Every file compiles! Yet: (1) REQ-007 isn't satisfied by ANY part (orphan), (2) an author lazily copied the 20 ms limit into the measured default (`0.020 <= 0.020` — hollow requirement!), and (3) PX4's uXRCE-DDS doc warns v2.x firmware is incompatible with v3.x agent.",
+        badCode:
+`#[sysml::requirement(id = "MW-004")]
+#[sysml::require_constraint(actual_s <= max_s)]
+pub struct CutoffReq {
+    #[sysml::attr(default = 0.020, unit = "s")] pub max_s: Quantity<f64>,
+    #[sysml::attr(default = 0.020, unit = "s")] pub actual_s: Quantity<f64>, // COPIED!
+} // ...and nobody wrote #[sysml::satisfy(req = CutoffReq)] anywhere!`,
+        diag:
+`[audit --strict] error[orphan-requirement]: MW-004 is satisfied by 0 parts
+[audit]          warning[hollow-requirement]: actual_s == max_s (0.020)
+[lint --strict]  warning[duplicate_part_shape]: WaterTempSensor & TurbiditySensor
+[reconcile]      warning[R004]: CONFLICT-01 uXRCE-DDS v2.x != v3.x unrecorded`,
+        rustHow: "`rsysdsl` lowers your Rust types to IR, emits standard `.sysml`, validates against the 90-file official OMG SysML v2 Standard Library (via vendored Open-MBEE), checks ASPICE traceability, lints architecture smells, and reconciles against `cppognee/docmem` byte-offset KGs.",
+        cppHow: "Like combining Doxygen completeness gates + MISRA static analysis + an official ISO standard conformance compiler over generated IDL.",
+        pyHow: "Like Sphinx doc-coverage + pylint architecture checkers + an automated cross-doc SHA-256 citation checker.",
+        mechCode:
+`rsysdsl audit --files model.sysml --stdlib --strict --maturity release
+rsysdsl lint  --files model.sysml --strict
+rsysdsl reconcile --kg kg_export.json --files model.sysml --corpus-dir docs/`,
+        whyStage: "'Is any part in the universe satisfying REQ-004?' is a closed-world query over the assembled model + external document corpus."
+      },
+      {
+        lvl: 7,
+        stage: 2,
+        eye: "★★★★★ (Combinatorial — human brain can't eyeball N×M×K)",
+        speed: "~10 ms (budget + trade-study + refute)",
+        title: "Physically Impossible Stakeholder Spec Across Product-Line Variants",
+        repo: "examples/power_tools_family (rsysdsl budget / trade-study / refute)",
+        story: "Product Marketing asks for a cordless tool family with `runtime >= 300 s` (TOOL-001) AND `total mass <= 2.20 kg`. Each part looks completely reasonable on its own — can ANY combination of batteries (2Ah, 5Ah) × tools (Drill, Impact, Saw) actually meet both?",
+        badCode:
+`// Stakeholder asks: TOOL-001 (runtime >= 300 s) + Mass <= 2.20 kg
+// Compact2Ah (0.40 kg, 129.6 kJ) | Pro5Ah (0.68 kg, 324.0 kJ)
+// Drill (1.95 kg, 550 W) | Impact (1.75 kg, 650 W) | Saw (3.10 kg, 1100 W)
+// Quick: does ANY variant pass? If not, what is the smallest change?`,
+        diag:
+`Status: REFUTED (UNSAT — 0 of 6 variants feasible)
+Minimal Unsatisfiable Core:
+  - TOOL-001: runtime_s >= 300.00 s
+  - CLI-MAX-MASS: mass_kg <= 2.20 kg
+Minimum Relaxations to Restore Feasibility:
+  - Relax CLI-MAX-MASS from 2.20 kg -> 2.43 kg (+0.23 kg) via [pro5Ah + impact]
+  - OR relax TOOL-001 from 300.00 s -> 199.38 s (-100.62 s) via [compact2Ah + impact]`,
+        rustHow: "`rsysdsl budget` rolls up typed `#[sysml::attr(budget = ...)]` roles with multiplicity, `trade-study` expands the Cartesian product of all `#[sysml::variation]` enums onto a Pareto frontier, and `refute` evaluates real bound constraints to extract the Minimal Unsatisfiable Core + exact minimum relaxation.",
+        cppHow: "Like running a mini constraint / Pareto solver over every `std::variant` product-line configuration before hardware prototyping.",
+        pyHow: "Like `itertools.product` + SciPy Pareto / MILP feasibility analysis built natively into the modeling CLI.",
+        mechCode:
+`rsysdsl budget      --model dishwasher --max-power-w 2200 --strict
+rsysdsl trade-study --model power-tools-family --format markdown
+rsysdsl refute      --model power-tools-family --max-mass-kg 2.20 --strict`,
+        whyStage: "Every individual struct is 100% valid SysML and valid Rust — the contradiction only exists in the intersection of physics budgets + variant choices + bound requirements."
+      },
+      {
+        lvl: 8,
+        stage: 3,
+        eye: "★★★★★ (Impossible without time-stepping ODEs + faults)",
+        speed: "~1–20 ms deterministic RK4 run (sysml-sim)",
+        title: "Emergent Coupled Physics + State-Machine + FMEA Fault Timing Failure",
+        repo: "examples/microwave_sim, dishwasher_sim, power_tools_family_sim, apollo11_sim",
+        story: "Static math says OK! Now inject FMEA faults mid-run: (a) Microwave door opens at t=45 s while PrimaryDoorInterlock contacts are welded closed — does MonitorDoorInterlock + MCU state machine + HV relay cut RF power within the 20 ms ISO 26262 FTTI? (b) Power-tool vents clog at t=40 s — does dT/dt cross cutoffTemp before TOOL-002 (+45 K limit) is violated?",
+        badCode:
+`// Scenario 1 (microwave_sim): BOTH interlocks ContactsWeldedClosed + door opens @ 45s
+// Scenario 2 (power_tools_family_sim): cooling vents blocked @ 40s (G_th: 2.6 -> 0.8 W/K)
+//   dT/dt = (P_loss - G_th * (T - T_amb)) / C_motor   [integrated via RK4]
+//   MCU cutoffTemp = 343.15 K (+48 K above 295.15 K ambient!) -> VIOLATES +45 K req!`,
+        diag:
+`[tool-overheat] FAIL TOOL-002 (MotorThermalSafetyRequirement):
+  Motor temperature rise exceeded 45 K safety limit before MCU cutoffTemp (+48 K)!
+  first_violation_s: 168.0 s | min_margin: -3.02 K | mode event: thermalCutoff @ 179.4 s
+[mw-broken-interlock] FAIL MW-004: HV/RF not cut off within 20 ms FTTI`,
+        rustHow: "Companion `*_sim` crates step RK4 differential equations (`rk4_step`) coupled to the model's OWN compiled `step_with()` state machine and `EvaluableRequirement::evaluate()` predicates, checking `evidence_populated()`, sub-step `ZeroCrossing` times, and exporting interactive HTML traces.",
+        cppHow: "Like coupling a deterministic C++ RK4 plant model directly to the compiled flight software state machine in a Software-in-the-Loop (SIL) harness.",
+        pyHow: "Like `scipy.integrate.solve_ivp` with zero-crossing event detection driving your state machine, with automatic pass/fail monitors and browser SVG sparklines.",
+        mechCode:
+`// Notice what Scenario 2 caught that NO static eye noticed:
+// Ambient = 295.15 K, MCU cutoffTemp = 343.15 K -> difference is 48 K!
+// Requirement TOOL-002 demands rise <= 45 K!
+// Under normal cooling (2.6 W/K) steady-state rise is ~35 K (PASS),
+// ONLY under clogged-vent ODE integration does T rise through 45 K BEFORE hitting 48 K cutoff!`,
+        whyStage: "Only time-domain integration reveals that under degraded cooling, temperature crosses the +45 K requirement limit 11.4 seconds BEFORE the +48 K firmware thermal cutoff fires!"
+      }
+    ];
+
+    const slider = document.getElementById('level-slider');
+    const stepBtns = document.getElementById('step-buttons');
+    const pipeBar = document.getElementById('pipeline-bar');
+
+    LEVELS.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'step-btn';
+      btn.textContent = 'Lv.' + item.lvl;
+      btn.addEventListener('click', () => { slider.value = String(idx); render(idx); });
+      stepBtns.appendChild(btn);
+    });
+
+    function render(idx) {
+      const d = LEVELS[idx];
+      Array.from(stepBtns.children).forEach((btn, i) => {
+        btn.classList.toggle('active', i === idx);
+      });
+
+      pipeBar.innerHTML = STAGES.map(s => {
+        const active = s.id === d.stage ? ' active' : '';
+        return `<div class="stage-card${active}">
+          <div class="stage-title">${s.title}</div>
+          <div class="stage-sub">${s.sub}</div>
+        </div>`;
+      }).join('');
+
+      document.getElementById('stage-pill').textContent = STAGES[d.stage].title;
+      document.getElementById('lvl-badge').textContent = `LEVEL ${d.lvl} / 8`;
+      document.getElementById('eye-badge').textContent = `Bare-Eye Difficulty: ${d.eye}`;
+      document.getElementById('bug-title').textContent = d.title;
+      document.getElementById('repo-source').textContent = d.repo;
+      document.getElementById('bug-story').textContent = d.story;
+      document.getElementById('bad-code').textContent = d.badCode;
+      document.getElementById('speed-badge').textContent = d.speed;
+      document.getElementById('diag-box').textContent = d.diag;
+      document.getElementById('rust-how').textContent = d.rustHow;
+      document.getElementById('cpp-how').textContent = d.cppHow;
+      document.getElementById('py-how').textContent = d.pyHow;
+      document.getElementById('mech-code').textContent = d.mechCode;
+      document.getElementById('why-stage').textContent = ' ' + d.whyStage;
+    }
+
+    slider.addEventListener('input', () => render(Number(slider.value)));
+    document.addEventListener('keydown', (e) => {
+      const cur = Number(slider.value);
+      if (e.key === 'ArrowRight' && cur < LEVELS.length - 1) {
+        slider.value = String(cur + 1);
+        render(cur + 1);
+      } else if (e.key === 'ArrowLeft' && cur > 0) {
+        slider.value = String(cur - 1);
+        render(cur - 1);
+      }
+    });
+    render(0);
+  </script>
+</body>
+</html>
