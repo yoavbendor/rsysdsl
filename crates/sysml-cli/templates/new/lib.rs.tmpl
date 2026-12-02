@@ -29,14 +29,15 @@
 
 use sysml_dsl::prelude::*;
 
-/// Layer 1: payloads, ports and interfaces shared by every subsystem.
+/// STEP 1 of 4 — Layer 1 (`{{PASCAL}}Types`): payloads, ports and interfaces shared by every subsystem.
+/// Edit THIS module first, then run `cargo test` before moving to STEP 2.
 #[sysml::package(name = "{{PASCAL}}Types")]
 #[sysml::import("ScalarValues::*")]
 #[sysml::import("SI::*")]
 pub mod types {
     use super::*;
 
-    // TODO(types): add every payload (`#[sysml::item]`), port (`#[sysml::port]`) and
+    // STEP 1 TODO(types): add every payload (`#[sysml::item]`), port (`#[sysml::port]`) and
     // interface (`#[sysml::interface]`) HERE, never in the subsystem or context layers.
     // With 3+ interfaces, give them an abstract parent to keep `rsysdsl lint --strict` clean:
     // `#[sysml::interface(abstract)] pub struct {{PASCAL}}Channel {}` (no ends needed) plus
@@ -94,7 +95,8 @@ pub mod types {
     }
 }
 
-/// Layer 2: requirements with explicit document provenance.
+/// STEP 2 of 4 — Layer 2 (`{{PASCAL}}Requirements`): requirements with explicit document provenance.
+/// Edit THIS module second, then run `cargo test` before moving to STEP 3.
 #[sysml::package(name = "{{PASCAL}}Requirements")]
 #[sysml::import("ModelingMetadata::*")]
 #[sysml::import("ScalarValues::*")]
@@ -102,7 +104,7 @@ pub mod types {
 pub mod requirements {
     use super::*;
 
-    // TODO(requirements): add one `#[sysml::requirement(id = "...")]` per requirement in
+    // STEP 2 TODO(requirements): add one `#[sysml::requirement(id = "...")]` per requirement in
     // your source document HERE, each with `#[sysml::rationale("Source: <doc>, <section>")]`.
     // Never invent thresholds. A limit the document gives is `default = <value>`; a limit it
     // does not give (yet) is `tbd_value = "reason"` (no number, counted TBD). The measured
@@ -128,8 +130,8 @@ pub mod requirements {
     }
 }
 
-/// Layer 3: reusable subsystem blueprints (`part def`), typed by layer-1 ports and satisfying
-/// layer-2 requirements.
+/// STEP 3 of 4 — Layer 3 (`{{PASCAL}}Subsystems`): reusable subsystem blueprints (`part def`),
+/// typed by layer-1 ports and satisfying layer-2 requirements. Run `cargo test` before STEP 4.
 #[sysml::package(name = "{{PASCAL}}Subsystems")]
 #[sysml::import("{{PASCAL}}Types::*")]
 pub mod subsystems {
@@ -137,7 +139,7 @@ pub mod subsystems {
     use super::types::*;
     use super::*;
 
-    // TODO(subsystems): add one `#[sysml::part]` per diagram box HERE. Parts that share
+    // STEP 3 TODO(subsystems): add one `#[sysml::part]` per diagram box HERE. Parts that share
     // features get an `#[sysml::part(abstract)]` parent + `#[sysml::specializes(...)]`.
     // Add `#[sysml::import("SI::*")]` to this package when you add `unit = "..."` attributes.
     // Put `#[sysml::satisfy(req = ..., id = "...")]` on the part that realizes each requirement
@@ -165,7 +167,8 @@ pub mod subsystems {
     }
 }
 
-/// Layer 4: the single top-level context that composes and wires the subsystems.
+/// STEP 4 of 4 — Layer 4 (`{{PASCAL}}Context`): the single top-level context composing and wiring
+/// the subsystems. Finish here, then run `cargo test` + emit + `rsysdsl audit` + `rsysdsl lint`.
 #[sysml::package(name = "{{PASCAL}}Context")]
 #[sysml::import("{{PASCAL}}Types::*")]
 #[sysml::import("{{PASCAL}}Subsystems::*")]
@@ -174,9 +177,9 @@ pub mod context {
     use super::types::*;
     use super::*;
 
-    // TODO(context): add each subsystem as a `#[sysml::part]` field and each diagram arrow
+    // STEP 4 TODO(context): add each subsystem as a `#[sysml::part]` field and each diagram arrow
     // as a `#[sysml::connect(...)]` HERE. Keep exactly one top-level context part; with
-    // more than 10 children, group them into intermediate subsystem parts in layer 2.
+    // more than 10 children, group them into intermediate subsystem parts in layer 3.
 
     /// Top-level system context: composes all subsystems and their connections.
     #[sysml::part]

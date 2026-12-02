@@ -8,6 +8,7 @@ You are authoring a **System as Code** model in **`rsysdsl`** — a strongly typ
 
 ## 1. Golden Rules (Non-Negotiable)
 
+0. **User Models Live Out-of-Source — NEVER put user models in `rsysdsl/examples/`.** `examples/` holds official repository showcases only. `rsysdsl new <name>` now defaults to an out-of-source standalone crate at `~/my_sys/<snake_name>` (or pass `--dir <path-outside-rsysdsl>`) and refuses to write inside the `rsysdsl` repo unless a maintainer explicitly passes `--in-repo-example`.
 1. **Author ONLY Rust in `src/` — NEVER hand-edit `.sysml`.** `.sysml` is a compiled build artifact.
 2. **No semantic leakage inside `#[sysml::package]`:** Raw `fn`, `impl`, `static`, `trait`, or unannotated `struct`/`enum` inside a `#[sysml::package]` module are **compile errors**.
    - Use `#[sysml::attr(default = ..., unit = "...")]` for parameter values (`impl Default` is auto-generated).
@@ -22,31 +23,28 @@ You are authoring a **System as Code** model in **`rsysdsl`** — a strongly typ
 
 ## 2. Quickstart: Creating & Verifying a New System Model
 
-Scaffold every new system with `rsysdsl new`. It generates a compiling crate with the layered package structure (`<Name>Types` -> `<Name>Requirements` -> `<Name>Subsystems` -> `<Name>Context`; `#[sysml::satisfy]` goes on the realizing subsystem part), an emit binary and audit/lint tests, and registers it in the root `Cargo.toml`:
+Scaffold every new user model with `rsysdsl new <name>`. It generates a compiling, **out-of-source standalone crate** at `~/my_sys/<snake_name>` (or `--dir <path-outside-rsysdsl>`) with the guided 4-step layered structure (`<Name>Types` -> `<Name>Requirements` -> `<Name>Subsystems` -> `<Name>Context`), a unique `emit-<kebab>` binary, and audit/lint tests — keeping user models completely separate from `rsysdsl/examples/`:
 
 ```bash
 # 0. Install the CLI once as `rsysdsl` (from the repo root; re-run after pulling changes).
 #    Without installing, `cargo run -q -p sysml-cli -- <cmd>` from the repo root is equivalent.
 cargo install --path crates/sysml-cli
 
-# 1. Scaffold examples/my_system (package `my-system`); refuses to overwrite an existing directory.
-#    WARNING: without --dir this writes INTO THIS REPO's examples/ and edits the root Cargo.toml.
-#    Options: --dir <path>, --no-workspace (standalone crate, not added to root Cargo.toml members)
+# 1. Scaffold an out-of-source standalone crate at ~/my_sys/my_system (package `my-system`).
+#    Refuses to overwrite an existing directory, and refuses paths inside the rsysdsl repo
+#    unless a maintainer explicitly passes `--in-repo-example`.
 rsysdsl new my_system
-# Standalone model outside the repo: `rsysdsl new my_system --no-workspace --dir ../my_system`.
+# Custom out-of-source location: `rsysdsl new my_system --dir /path/to/my_system`.
 #   Its Cargo.toml has its own [workspace] and ABSOLUTE path deps (sysml-dsl, sysml-std, sysml-emit)
-#   on this checkout (update them if the checkout moves). It is not a workspace member, so `-p`
-#   does not work: run steps 2-3 inside the crate (`cd ../my_system && cargo test`) or with
-#   `--manifest-path ../my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists the exact commands.
-# Alternative: copy the single-package starter template (examples/starter_model/), add
-# "examples/my_system" to root Cargo.toml members, and rename the package in Cargo.toml + src/bin/emit.rs
+#   on this checkout. Run steps 2-3 inside the crate (`cd ~/my_sys/my_system && cargo test`) or with
+#   `--manifest-path ~/my_sys/my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists exact commands.
 
-# 2. Fast compile + unit tests (catches port, connection, specialization, and constraint bugs)
-cargo test -p my-system
+# 2. Fast compile + unit tests (run inside ~/my_sys/my_system)
+cargo test
 
 # 3. Emit OMG-valid .sysml for VS Code SysML v2 / sysml-reactflow
 #    (--omit-std keeps the sysml-std library packages out of the file; audit/lint/view load them)
-cargo run -q -p my-system --bin emit -- -o target/my_system.sysml --omit-std
+cargo run -q --bin emit-my-system -- -o target/my_system.sysml --omit-std
 
 # 4. Strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check
 rsysdsl audit --files target/my_system.sysml --stdlib --strict --pretty

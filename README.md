@@ -32,6 +32,7 @@ To prevent AI coding agents from burying hidden safety `if`s in unconstrained Ru
 
 `rsysdsl` ships with a lean, cost-aware LLM authoring workflow so engineers and coding agents can draft a system from a Visio diagram and incrementally crystallize it from a document corpus into a fully traceable SysML v2 model:
 
+- **Out-of-source user models by default:** Run `rsysdsl new <name>` to scaffold a standalone crate at `~/my_sys/<name>` (or `--dir <path-outside-rsysdsl>`). User models are never mixed into `examples/` (`--in-repo-example` is reserved for repository maintainers).
 - **Agent instructions:** [`AGENTS.md`](AGENTS.md) — rules, 1-page Visio/MBSE -> `rsysdsl` concept map, and 4-phase incremental crystallization workflow.
 - **On-demand modeling skill:** [`.agents/skills/rsysdsl-modeling/`](.agents/skills/rsysdsl-modeling/SKILL.md) (`PATTERNS.md` copy-pasteable Rust templates + `ERRORS.md` `rustc`/Open-MBEE fix table).
 - **Corporate offline & VS Code viewer guide:** [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md) + [`scripts/vendor-offline.sh`](scripts/vendor-offline.sh).

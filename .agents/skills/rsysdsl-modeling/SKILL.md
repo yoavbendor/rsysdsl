@@ -25,12 +25,12 @@ Use this skill to incrementally build and validate **System as Code** models in 
 ## Phase Checklists (Crystallizing a System Model)
 
 ### Phase 1: Visio Diagram -> Compiling Architecture Draft
-- [ ] Copy [`examples/starter_model/`](../../../examples/starter_model/) (or create a new crate in workspace `Cargo.toml`).
+- [ ] **Out-of-source only:** Scaffold a standalone user crate with `rsysdsl new <name>` (defaults to `~/my_sys/<name>`, or pass `--dir <path-outside-rsysdsl>`). **NEVER** create user models inside `rsysdsl/examples/`.
 - [ ] Every Visio box is a `#[sysml::part] struct`.
 - [ ] Every Visio arrow has a `#[sysml::item]` payload, `#[sysml::port]` (`out_item`/`in_item` or `symmetric`), and `#[sysml::interface]`.
 - [ ] One top-level assembly `#[sysml::part]` composes all boxes as `#[sysml::part]` fields and wires every arrow with `#[sysml::connect(...)]`.
 - [ ] Only import `ScalarValues::*` / `SI::*` / `ISQ::*` / `ModelingMetadata::*` in packages that use them.
-- [ ] Passes `cargo test -p <crate>` + `emit` + `rsysdsl audit --files <out.sysml> --stdlib --strict`.
+- [ ] Passes `cargo test` + `cargo run -q --bin emit-<kebab> -- -o target/<snake>.sysml --omit-std` + `rsysdsl audit --files target/<snake>.sysml --stdlib --strict`.
 
 ### Phase 2: Spec Corpus -> Requirements & Provenance
 - [ ] Each requirement has a stable `id = "REQ-..."`, concise `///` doc, and `#[sysml::rationale("Source: <doc> §<sec>")]`.
