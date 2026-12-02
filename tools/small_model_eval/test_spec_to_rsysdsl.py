@@ -287,11 +287,130 @@ class TestSpecToRsysdsl(unittest.TestCase):
             "#[sysml::fmea(failure_mode = \"ValveStuckOpen\"",
             "#[sysml::independent(MonitorBrakeCh)]",
             "#[sysml::asil_decompose(goal = PreventUnintendedBrakeLossGoal",
-            '#[sysml::part(multiplicity = "4")]',
+            '#[sysml::part(mult = "4")]',
             "bind(actual_mass = budget(mass))",
             'tbd = "redundancy bus protocol TBD"',
             "#[sysml::specializes(BusChannel)]",
             "iso26262_metadata_package()",
+        ]:
+            self.assertIn(needle, rust)
+
+    def test_deduplicates_abstract_vs_concrete_part_and_applies_tbd_extraction(self):
+        spec = {
+            "signals": [{"name": "TorqueCmd", "unit": "N"}],
+            "requirements": [
+                {"id": "REQ-MASS-01", "name": "TotalMass", "source": "Airframe Spec §2.1", "metric": "mass", "op": "<=", "limit_value": 1.2, "unit": "kg"}
+            ],
+            "abstract_parts": [
+                {"name": "GimbalController", "std_base": "Microcontroller"}
+            ],
+            "parts": [
+                {"name": "GimbalController", "satisfies": ["REQ-MASS-01"]},
+                {"name": "PitchMotor", "satisfies": []},
+            ],
+            "connections": [
+                {"name": "torqueLink", "signal": "TorqueCmd", "from_part": "GimbalController", "to_part": "PitchMotor"}
+            ],
+        }
+        tbd_obj = {
+            "tbd_attrs": [
+                {"part_name": "PitchMotor", "name": "rated_power", "unit": "W", "tbd_reason": "motor power rating not decided", "budget_role": "power"},
+                {"part_name": "GimbalController", "name": "bus_voltage", "unit": "V", "tbd_reason": "operating voltage TBD"},
+            ],
+            "tbd_connections": [
+                {"name": "telemetryBus", "from_part": "GimbalController", "to_part": "PitchMotor", "tbd_reason": "bus protocol TBD"}
+            ],
+        }
+        merged = s2r.apply_tbd_extraction(spec, tbd_obj)
+        rust, errs = s2r.compile_spec_to_rust("drone_gimbal", merged)
+        self.assertEqual(errs, [])
+        # GimbalController must appear only ONCE as a concrete part specializing Microcontroller
+        self.assertEqual(rust.count("pub struct GimbalController"), 1)
+        self.assertIn("#[sysml::specializes(Microcontroller)]", rust)
+        self.assertIn('tbd_value = "motor power rating not decided"', rust)
+        self.assertIn('tbd_value = "operating voltage TBD"', rust)
+        self.assertIn('tbd = "bus protocol TBD"', rust)
+
+    def test_stitches_apollo_mini_multi_subsystem_manifest(self):
+        import stitch_subsystems as st
+
+        manifest = {
+            "system_name": "apollo_mini",
+            "shared_signals": [
+                {"name": "StagingCmd", "unit": "dimensionless", "default_value": 1.0},
+                {"name": "TelemetryLink", "unit": "Hz", "default_value": 2287.5},
+            ],
+            "top_requirements": [
+                {
+                    "id": "REQ-MISSION-01",
+                    "name": "TotalLaunchMass",
+                    "source": "Apollo Mission Spec §1",
+                    "metric": "mass",
+                    "op": "<=",
+                    "limit_value": 3000000.0,
+                    "unit": "kg",
+                    "satisfied_by_subsystem": "saturn_v",
+                }
+            ],
+            "subsystems": [
+                {
+                    "name": "saturn_v",
+                    "spec": {
+                        "signals": [{"name": "ThrustCmd", "unit": "N", "default_value": 34000000.0}],
+                        "requirements": [{"id": "REQ-SV-01", "name": "FirstStageThrust", "source": "SV §2", "metric": "thrust", "op": ">=", "limit_value": 30000000.0, "unit": "N"}],
+                        "abstract_parts": [],
+                        "parts": [
+                            {"name": "InstrumentUnit", "satisfies": []},
+                            {"name": "F1Engine", "multiplicity": "5", "attrs": [{"name": "mass", "unit": "kg", "value": 8400.0, "budget_role": "mass"}], "satisfies": ["REQ-SV-01"]},
+                        ],
+                        "connections": [{"name": "thrustLink", "signal": "ThrustCmd", "from_part": "InstrumentUnit", "to_part": "F1Engine"}],
+                    },
+                },
+                {
+                    "name": "csm",
+                    "spec": {
+                        "signals": [{"name": "PowerBus", "unit": "W", "default_value": 2000.0}],
+                        "requirements": [{"id": "REQ-CSM-01", "name": "CsmPower", "source": "CSM §3", "metric": "power", "op": ">=", "limit_value": 1500.0, "unit": "W"}],
+                        "abstract_parts": [],
+                        "parts": [
+                            {"name": "ServiceModule", "satisfies": ["REQ-CSM-01"]},
+                            {"name": "CommandModule", "satisfies": []},
+                        ],
+                        "connections": [{"name": "csmPwr", "signal": "PowerBus", "from_part": "ServiceModule", "to_part": "CommandModule"}],
+                    },
+                },
+                {
+                    "name": "lunar_module",
+                    "spec": {
+                        "signals": [{"name": "DescentCmd", "unit": "N", "default_value": 45000.0}],
+                        "requirements": [{"id": "REQ-LM-01", "name": "LmMass", "source": "LM §1", "metric": "mass", "op": "<=", "limit_value": 15200.0, "unit": "kg"}],
+                        "abstract_parts": [],
+                        "parts": [
+                            {"name": "AscentStage", "satisfies": []},
+                            {"name": "DescentStage", "attrs": [{"name": "mass", "unit": "kg", "value": 10300.0, "budget_role": "mass"}], "satisfies": ["REQ-LM-01"]},
+                        ],
+                        "connections": [{"name": "descentLink", "signal": "DescentCmd", "from_part": "AscentStage", "to_part": "DescentStage"}],
+                    },
+                },
+            ],
+            "inter_connections": [
+                {"name": "stageSeparation", "signal": "StagingCmd", "from_subsystem": "csm", "to_subsystem": "saturn_v"},
+                {"name": "dockingTelemetry", "signal": "TelemetryLink", "from_subsystem": "csm", "to_subsystem": "lunar_module", "tbd_reason": "S-band modulation TBD"},
+            ],
+        }
+        rust, errs = st.stitch_manifest_to_rust(manifest)
+        self.assertEqual(errs, [])
+        for needle in [
+            '#[sysml::package(name = "ApolloMiniSharedTypes")]',
+            '#[sysml::package(name = "ApolloMiniMissionRequirements")]',
+            '#[sysml::package(name = "ApolloMiniMissionContext")]',
+            "pub mod saturn_v {",
+            "pub mod csm {",
+            "pub mod lunar_module {",
+            '#[sysml::part(mult = "5")]',
+            "interface = ApolloMiniStagingCmdLink",
+            'tbd = "S-band modulation TBD"',
+            "pub struct ApolloMiniMissionSystem {",
         ]:
             self.assertIn(needle, rust)
 

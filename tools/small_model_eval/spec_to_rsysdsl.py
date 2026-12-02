@@ -456,6 +456,42 @@ ENRICH_SCHEMA: dict = {
     },
 }
 
+# Stage 2b focused schema: extract undecided parameters, protocols, and open limits as explicit @TBD.
+TBD_SCHEMA: dict = {
+    "type": "object",
+    "required": ["tbd_attrs", "tbd_connections"],
+    "properties": {
+        "tbd_attrs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["part_name", "name", "unit", "tbd_reason"],
+                "properties": {
+                    "part_name": {"type": "string"},
+                    "name": {"type": "string"},
+                    "unit": {"type": "string", "enum": ALLOWED_SI_UNITS},
+                    "tbd_reason": {"type": "string"},
+                    "budget_role": {"type": "string", "enum": ALLOWED_BUDGET_ROLES},
+                },
+            },
+        },
+        "tbd_connections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "from_part", "to_part", "tbd_reason"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "from_part": {"type": "string"},
+                    "to_part": {"type": "string"},
+                    "signal": {"type": ["string", "null"]},
+                    "tbd_reason": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
 
 def to_pascal(name: str) -> str:
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
@@ -525,7 +561,9 @@ def emit_attr_line(a: dict, indent: str = "        ", has_std_ancestor: bool = F
         return f"{indent}#[sysml::attr({', '.join(parts)})]\n{indent}pub {fname}: Quantity<f64>,"
 
 
-def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
+def compile_spec_to_rust(
+    system_name: str, spec: dict, stitch_opts: dict | None = None
+) -> tuple[str, list[str]]:
     """Deterministically compile a validated 5-template JSON spec into idiomatic rsysdsl Rust.
 
     Returns (rust_source, validation_errors). When validation_errors is non-empty, callers
@@ -672,6 +710,29 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             "independent_from": [],
         }
 
+    # Deduplicate collisions where a small model lists the same name in both `abstract_parts`
+    # and `parts` (e.g. `GimbalController` with `std_base: Microcontroller`): keep the concrete
+    # part and carry over `std_base`, attrs, and signals from the duplicate abstract entry.
+    for pname, pinfo in part_map.items():
+        if pname in abs_map:
+            dup = abs_map.pop(pname)
+            if not pinfo["specializes"] and dup.get("std_base"):
+                pinfo["specializes"] = dup["std_base"]
+            existing_attrs = {to_snake(a["name"]) for a in pinfo["attrs"]}
+            for a in dup.get("attrs") or []:
+                if to_snake(a["name"]) not in existing_attrs:
+                    pinfo["attrs"].append(a)
+                    existing_attrs.add(to_snake(a["name"]))
+            for s in dup.get("out_signals") or []:
+                if s not in pinfo["out_signals"]:
+                    pinfo["out_signals"].append(s)
+            for s in dup.get("in_signals") or []:
+                if s not in pinfo["in_signals"]:
+                    pinfo["in_signals"].append(s)
+            # Clear any self-specialization caused by the duplicate abstract name
+            if pinfo["specializes"] == pname:
+                pinfo["specializes"] = dup.get("std_base") or ""
+
     # Auto-register mutual #[sysml::independent(...)] pairs for ISO 26262 decompositions
     resolved_decomps: list[dict] = []
     for dec in spec.get("asil_decompositions") or []:
@@ -753,7 +814,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         return "", errors
 
     # --- Emit Layer 1: Types ---
-    use_abstract_channel = len(sig_map) >= 3
+    use_abstract_channel = len(sig_map) >= 3 or (stitch_opts is not None and len(sig_map) >= 1)
     types_lines: list[str] = []
     if use_abstract_channel:
         types_lines.append(
@@ -925,7 +986,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         for sp in p["subparts"]:
             if sp["part_type"] in part_map:
                 sp_by_field[sp["field_name"]] = sp["part_type"]
-                mult_tok = f'(multiplicity = "{escape_str(str(sp["multiplicity"]))}")' if sp.get("multiplicity") else ""
+                mult_tok = f'(mult = "{escape_str(str(sp["multiplicity"]))}")' if sp.get("multiplicity") else ""
                 fields.append(f"        #[sysml::part{mult_tok}]\n        pub {sp['field_name']}: {sp['part_type']},")
         for sig in p["out_signals"]:
             redef = "(redefines)" if sig in parent_out else ""
@@ -1125,6 +1186,8 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
     ctx_imports = [f'#[sysml::import("{pascal}Types::*")]', f'#[sysml::import("{pascal}Subsystems::*")]']
     if uses_iso26262:
         ctx_imports.append('#[sysml::import("ISO26262Metadata::*")]')
+    if stitch_opts and (stitch_opts.get("out_ports") or stitch_opts.get("in_ports")):
+        ctx_imports.append(f'#[sysml::import("{stitch_opts["shared_pkg"]}::*")]')
 
     # --- Emit Layer 4: Context ---
     conn_attrs = []
@@ -1148,12 +1211,15 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
             f"    #[sysml::asil_decompose(goal = {dec['goal']}, left = {dec['left']}, "
             f"left_asil = {dec['left_asil']}, right = {dec['right']}, right_asil = {dec['right_asil']})]"
         )
+    if stitch_opts:
+        for req_pascal, req_id in stitch_opts.get("extra_satisfies") or []:
+            conn_attrs.append(f'    #[sysml::satisfy(req = {req_pascal}, id = "{escape_str(req_id)}")]')
 
     part_fields = []
     for p in part_map.values():
         if p["name"] in nested_part_types:
             continue
-        mult_tok = f'(multiplicity = "{escape_str(str(p["multiplicity"]))}")' if p.get("multiplicity") else ""
+        mult_tok = f'(mult = "{escape_str(str(p["multiplicity"]))}")' if p.get("multiplicity") else ""
         part_fields.append(f"        #[sysml::part{mult_tok}]\n        pub {p['snake']}: {p['name']},")
     for cname, c_snake in compute_nodes.items():
         part_fields.append(f"        #[sysml::part]\n        pub {c_snake}: {cname},")
@@ -1161,16 +1227,25 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         part_fields.append(f"        #[sysml::part]\n        pub {t_snake}: {tname},")
     for bname, b_snake in bus_channels.items():
         part_fields.append(f"        #[sysml::part]\n        pub {b_snake}: {bname},")
+    if stitch_opts:
+        sys_prefix = stitch_opts["shared_prefix"]
+        for sig_base, sig_snake in stitch_opts.get("out_ports") or []:
+            part_fields.append(f"        #[sysml::port]\n        pub {sig_snake}_out: {sys_prefix}{sig_base}Port,")
+        for sig_base, sig_snake in stitch_opts.get("in_ports") or []:
+            part_fields.append(
+                f"        #[sysml::port]\n        pub {sig_snake}_in: Conjugated<{sys_prefix}{sig_base}Port>,"
+            )
     std_use = "\nuse sysml_std::prelude::*;" if used_std_pkgs else ""
     iso_pkg_line = "\n    packages.push(sysml_emit::iso26262_metadata_package());" if uses_iso26262 else ""
     ctx_req_use = "\n    use super::requirements::*;" if resolved_decomps else ""
+    ctx_extra_uses = ""
+    if stitch_opts:
+        if stitch_opts.get("out_ports") or stitch_opts.get("in_ports"):
+            ctx_extra_uses += "\n    use crate::shared_types::*;"
+        if stitch_opts.get("extra_satisfies"):
+            ctx_extra_uses += "\n    use crate::mission_requirements::*;"
 
-    rust_code = f"""//! `{pascal}` system model (generated by `spec_to_rsysdsl.py` from JSON ontology spec).
-#![allow(unused_imports)]
-
-use sysml_dsl::prelude::*;{std_use}
-
-#[sysml::package(name = "{pascal}Types")]
+    packages_body = f"""#[sysml::package(name = "{pascal}Types")]
 #[sysml::import("ScalarValues::*")]
 #[sysml::import("SI::*")]
 pub mod types {{
@@ -1199,7 +1274,7 @@ pub mod subsystems {{
 
 #[sysml::package(name = "{pascal}Context")]
 {chr(10).join(ctx_imports)}
-pub mod context {{{ctx_req_use}
+pub mod context {{{ctx_req_use}{ctx_extra_uses}
     use super::subsystems::*;
     use super::types::*;
     use super::*;
@@ -1210,7 +1285,27 @@ pub mod context {{{ctx_req_use}
     pub struct {pascal}System {{
 {chr(10).join(part_fields)}
     }}
-}}
+}}"""
+
+    if stitch_opts is not None:
+        stitch_opts["uses_iso26262"] = uses_iso26262
+        stitch_opts["used_std_pkgs"] = sorted(used_std_pkgs)
+        stitch_opts["pascal"] = pascal
+        stitch_opts["snake"] = snake
+        indented = "\n".join(f"    {line}" if line else "" for line in packages_body.splitlines())
+        sub_mod = f"""pub mod {snake} {{
+    use super::*;
+
+{indented}
+}}"""
+        return sub_mod, []
+
+    rust_code = f"""//! `{pascal}` system model (generated by `spec_to_rsysdsl.py` from JSON ontology spec).
+#![allow(unused_imports)]
+
+use sysml_dsl::prelude::*;{std_use}
+
+{packages_body}
 
 pub fn build_model() -> Model {{
     let mut packages = sysml_std::std_packages();{iso_pkg_line}
@@ -1287,6 +1382,59 @@ def apply_enrichment(spec: dict, enrich: dict) -> dict:
         for m in members:
             if not parts_by_name[m].get("specializes"):
                 parts_by_name[m]["specializes"] = aname
+    return merged
+
+
+def apply_tbd_extraction(spec: dict, tbd_obj: dict) -> dict:
+    """Merge Stage 2b undecided attributes (`value: None, tbd_reason`) and TBD connections."""
+    merged = json.loads(json.dumps(spec))
+    parts_by_name = {to_pascal(p["name"]): p for p in merged.get("parts") or []}
+    default_sig = (merged.get("signals") or [{}])[0].get("name", "Signal")
+
+    for item in tbd_obj.get("tbd_attrs") or []:
+        pname = to_pascal(item["part_name"])
+        reason = (item.get("tbd_reason") or "").strip()
+        if pname not in parts_by_name or not reason:
+            continue
+        part = parts_by_name[pname]
+        existing = {to_snake(a["name"]) for a in (part.get("attrs") or [])}
+        aname_snake = to_snake(item["name"])
+        if aname_snake in existing:
+            continue
+        part.setdefault("attrs", []).append(
+            {
+                "name": item["name"],
+                "unit": item.get("unit") or "dimensionless",
+                "value": None,
+                "tbd_reason": reason,
+                "budget_role": item.get("budget_role") or "",
+            }
+        )
+
+    existing_conns = merged.setdefault("connections", [])
+    existing_conn_names = {to_camel(c["name"]) for c in existing_conns}
+    for tc in tbd_obj.get("tbd_connections") or []:
+        fp = to_pascal(tc["from_part"])
+        tp = to_pascal(tc["to_part"])
+        reason = (tc.get("tbd_reason") or "").strip()
+        if fp not in parts_by_name or tp not in parts_by_name or fp == tp or not reason:
+            continue
+        cname = to_camel(tc["name"])
+        if cname in existing_conn_names:
+            cname = f"{cname}Tbd"
+        if cname in existing_conn_names:
+            continue
+        existing_conns.append(
+            {
+                "name": cname,
+                "signal": tc.get("signal") or default_sig,
+                "from_part": fp,
+                "to_part": tp,
+                "tbd_reason": reason,
+            }
+        )
+        existing_conn_names.add(cname)
+
     return merged
 
 
@@ -1407,7 +1555,7 @@ def call_llm_text(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Grammar-constrained 8-template JSON-spec -> rsysdsl compiler & agent")
+    ap = argparse.ArgumentParser(description="Grammar-constrained 15-template JSON-spec -> rsysdsl compiler & agent")
     ap.add_argument("--provider", choices=["ollama", "gemini"], required=True)
     ap.add_argument("--model", required=True)
     ap.add_argument("--name", required=True)
@@ -1415,6 +1563,7 @@ def main() -> int:
     ap.add_argument("--dir", type=Path, default=None)
     ap.add_argument("--max-retries", type=int, default=2)
     ap.add_argument("--no-enrich", action="store_true", help="Skip Stage 2 attribute & hierarchy enrichment pass")
+    ap.add_argument("--no-tbd", action="store_true", help="Skip Stage 2b @TBD gap-extraction pass")
     ap.add_argument(
         "--free-rust-goal",
         default=None,
@@ -1459,6 +1608,7 @@ def main() -> int:
         t0 = time.monotonic()
         passed = False
         enriched = False
+        tbd_extracted = False
         free_rust_applied = False
         transcript = []
         last_spec: dict = {}
@@ -1536,6 +1686,44 @@ def main() -> int:
             else:
                 transcript.append({"stage": "stage2_enrich", "ok": False, "stats": e_stats, "diag": str(m_errs)})
 
+        # Stage 2b: Focused @TBD Gap-Extraction pass (prevents small models from silently omitting undecided specs)
+        tbd_keywords = ("tbd", "undecided", "not decided", "not yet", "unknown", "unspecified", "pending", "to be determined")
+        if passed and not args.no_tbd and any(k in args.task.lower() for k in tbd_keywords):
+            saved_rust = (crate_dir / "src/lib.rs").read_text(encoding="utf-8")
+            tbd_prompt = (
+                "Audit the TASK for any parameters, ratings, or bus/link protocols that are explicitly undecided, "
+                "unspecified, or marked TBD.\n"
+                "Emit ONLY those undecided items in `tbd_attrs` (with SI `unit` and concise `tbd_reason`) and "
+                "`tbd_connections` (with `from_part`, `to_part`, and `tbd_reason`).\n"
+                "Do NOT invent numbers and do NOT repeat already-known parameters.\n\n"
+                f"TASK:\n{args.task}\n\n"
+                f"EXISTING PARTS:\n{json.dumps([p['name'] for p in last_spec.get('parts') or []])}"
+            )
+            print(f"[{snake} stage2b] extracting explicit @TBD gaps...", file=sys.stderr, flush=True)
+            tbd_obj, t_stats = call_json([{"role": "user", "content": tbd_prompt}], TBD_SCHEMA)
+            if (tbd_obj.get("tbd_attrs") or []) or (tbd_obj.get("tbd_connections") or []):
+                tbd_spec = apply_tbd_extraction(last_spec, tbd_obj)
+                tbd_rust, t_errs = compile_spec_to_rust(snake, tbd_spec)
+                if not t_errs:
+                    (crate_dir / "src/lib.rs").write_text(tbd_rust, encoding="utf-8")
+                    chk_tbd = subprocess.run(
+                        [rsysdsl, "check", str(crate_dir), "--format", "markdown"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if chk_tbd.returncode == 0:
+                        tbd_extracted = True
+                        last_spec = tbd_spec
+                        transcript.append({"stage": "stage2b_tbd", "ok": True, "stats": t_stats, "diag": chk_tbd.stdout.strip()})
+                        print(f"[{snake} stage2b] PASS ({t_stats.get('elapsed_s')}s)", file=sys.stderr, flush=True)
+                    else:
+                        (crate_dir / "src/lib.rs").write_text(saved_rust, encoding="utf-8")
+                        transcript.append({"stage": "stage2b_tbd", "ok": False, "stats": t_stats, "diag": (chk_tbd.stdout + chk_tbd.stderr).strip()})
+                        print(f"[{snake} stage2b] ROLLED BACK ({t_stats.get('elapsed_s')}s)", file=sys.stderr, flush=True)
+                else:
+                    transcript.append({"stage": "stage2b_tbd", "ok": False, "stats": t_stats, "diag": str(t_errs)})
+
         # Stage 3 (optional): Free Rust refinement (e.g. #[sysml::calc], compound guards) with safe rollback
         if passed and args.free_rust_goal:
             saved_rust = (crate_dir / "src/lib.rs").read_text(encoding="utf-8")
@@ -1579,6 +1767,7 @@ def main() -> int:
             "model": args.model,
             "passed": passed,
             "stage2_enriched": enriched,
+            "stage2b_tbd_extracted": tbd_extracted,
             "stage3_free_rust_applied": free_rust_applied,
             "attempts": len(transcript),
             "elapsed_s": round(time.monotonic() - t0, 2),

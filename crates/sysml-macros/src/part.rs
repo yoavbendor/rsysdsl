@@ -673,6 +673,13 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     if is_sysml_attr(a, "part") {
                         if let Meta::List(_) = &a.meta {
                             fkv = a.parse_args()?;
+                            fkv.reject_unknown_keys(
+                                syn::spanned::Spanned::span(a),
+                                "#[sysml::part(...)]",
+                                &["anonymous", "ordered", "individual", "ref", "redefines", "untyped"],
+                                &["name", "ty", "mult", "subsets", "redefines", "default"],
+                                &["variation"],
+                            )?;
                         }
                     }
                 }
