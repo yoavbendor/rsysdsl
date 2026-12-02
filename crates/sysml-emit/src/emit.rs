@@ -1442,8 +1442,21 @@ fn emit_verification_def(v: &VerificationDef, level: usize, out: &mut String) {
             format_qualified(&subj.type_name)
         );
     }
-    for ver in &v.verifies {
-        emit_verify(ver, level + 1, out);
+    if !v.verifies.is_empty() {
+        let _ = writeln!(out, "{}objective {{", indent(level + 1));
+        for ver in &v.verifies {
+            let _ = write!(
+                out,
+                "{}verify requirement : {}",
+                indent(level + 2),
+                format_qualified(&ver.requirement)
+            );
+            if let Some(by) = &ver.by {
+                let _ = write!(out, " by {}", format_ref(by));
+            }
+            let _ = writeln!(out, ";");
+        }
+        let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     let _ = writeln!(out, "{ind}}}");
 }
