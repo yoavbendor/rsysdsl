@@ -139,6 +139,7 @@ Always build the system in **compiling, auditable increments** — never try to 
 
 Keep your context small — only read these files when you need copy-pasteable templates or hit a compiler/validator error:
 
+- **Compact small-model guide (< 1,500 tokens) + 1-command check (`rsysdsl check <dir> --format markdown`):** [`.agents/skills/rsysdsl-modeling/MINI_SKILL.md`](.agents/skills/rsysdsl-modeling/MINI_SKILL.md)
 - **Skill overview & phase checklists:** [`.agents/skills/rsysdsl-modeling/SKILL.md`](.agents/skills/rsysdsl-modeling/SKILL.md)
 - **Copy-pasteable Rust DSL patterns (IBD, Provenance, States, Calcs, ISO 26262, `no_std`):** [`.agents/skills/rsysdsl-modeling/references/PATTERNS.md`](.agents/skills/rsysdsl-modeling/references/PATTERNS.md)
 - **Compiler & Open-MBEE error -> 1-line fix + SI unit table:** [`.agents/skills/rsysdsl-modeling/references/ERRORS.md`](.agents/skills/rsysdsl-modeling/references/ERRORS.md)

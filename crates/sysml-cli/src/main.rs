@@ -24,6 +24,7 @@ use sysml_emit::{
     validate_sysml_units, validate_sysml_units_with_lib, BudgetLimits, KgExport,
     ModelAspect, ReconcileSeverity, RefuteLimits, ViewerOptions, ViewerTheme, ViewerView,
 };
+mod check;
 mod scaffold;
 
 use sysml_lift::{
@@ -313,6 +314,21 @@ enum Commands {
         /// Deprecated no-op alias (standalone out-of-source crates are now the default).
         #[arg(long, hide = true)]
         no_workspace: bool,
+    },
+
+    /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
+    Check {
+        /// Path to the model crate directory (defaults to current directory `.`).
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+
+        /// Skip the architecture `lint` stage (run `rustc` + emit + OMG stdlib audit only).
+        #[arg(long)]
+        no_lint: bool,
+
+        /// Output format (`json` or `markdown`).
+        #[arg(long, value_enum, default_value = "json")]
+        format: LintFormat,
     },
 
     /// Reconcile a SysML v2 model against a cppognee/docmem Knowledge Graph export (`kg_export.json`).
@@ -682,7 +698,7 @@ const SYSML_STD_UNIT: &str = "<sysml-std>";
 /// Like [`read_units`], but when the files reference `SysmlStd*` packages without defining
 /// them (emitted with `emit --omit-std`), append the bundled sysml-std library as an extra
 /// unit so validation, lint and trace resolve it.
-fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = read_units(files)?;
     let references_std = units.iter().any(|(_, t)| t.contains("SysmlStd"));
     let defines_std = units
@@ -813,6 +829,11 @@ fn main() -> ExitCode {
             in_repo_example,
             no_workspace: _,
         } => cmd_new(&name, dir, in_repo_example, cli.pretty),
+        Commands::Check {
+            dir,
+            no_lint,
+            format,
+        } => cmd_check(&dir, no_lint, format, cli.pretty),
         Commands::Reconcile {
             kg,
             files,
@@ -2236,6 +2257,26 @@ fn cmd_new(name: &str, dir: Option<PathBuf>, in_repo_example: bool, pretty: bool
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);
             ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> ExitCode {
+    match check::run_check(dir, no_lint) {
+        Ok(report) => {
+            match format {
+                LintFormat::Markdown => print!("{}", check::render_check_markdown(&report)),
+                LintFormat::Json => print_json(&report, pretty),
+            }
+            if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         Err(e) => {
             eprintln!("error: {e}");

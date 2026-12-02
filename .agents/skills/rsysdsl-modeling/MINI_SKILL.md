@@ -1,0 +1,135 @@
+# `rsysdsl` Compact Authoring Guide (Small-Model Fast Path)
+
+Use this compact guide instead of the full manual when authoring a new model with a fast/small LLM. Follow **one canonical style** (`#[sysml::*]` macros + `sysml-std`), **one step at a time**, and run `rsysdsl check` after every edit.
+
+---
+
+## 5 Non-Negotiable Rules
+
+1. **Out-of-source only:** Run `rsysdsl new <name>` (scaffolds `~/my_sys/<name>`). Never write user models inside `rsysdsl/examples/`.
+2. **Rust only:** Edit `src/lib.rs`. Never hand-edit `.sysml`.
+3. **No raw Rust in `#[sysml::package]`:** No raw `fn`, `impl`, `static`, `trait`, or unannotated `struct`/`enum`. Pure formulas use `#[sysml::calc] pub fn`.
+4. **Never invent numbers or units:**
+   - Every numeric `#[sysml::attr]` MUST declare one of: `unit = "<SI>"`, `dimensionless`, `tbd_unit = "reason"`, or `custom_unit = "reason"` (with `unit = "..."`).
+   - Missing spec value? Use `tbd_value = "reason"` (NO `default = ...`).
+   - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Never use `ms`, `kN`, `%`, `rpm` without `custom_unit = "reason"`.
+5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
+
+---
+
+## Single Canonical Template (4 Layers)
+
+Edit `src/lib.rs` in order **STEP 1 → STEP 2 → STEP 3 → STEP 4**, running `rsysdsl check` after each step:
+
+```rust
+use sysml_dsl::prelude::*;
+
+// STEP 1: Payloads, Ports, Interfaces
+#[sysml::package(name = "DemoTypes")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod types {
+    use super::*;
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PowerFlow {
+        #[sysml::attr(default = 100.0, unit = "W")]
+        pub power: Quantity<f64>,
+    }
+
+    #[sysml::port]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PowerPort {
+        #[sysml::out_item]
+        pub flow: PowerFlow,
+    }
+
+    // With 3+ interfaces, add: #[sysml::interface(abstract)] pub struct DemoChannel {}
+    // and #[sysml::specializes(DemoChannel)] on each concrete interface.
+    #[sysml::interface]
+    pub struct PowerLink {
+        #[sysml::end] pub src: PowerPort,
+        #[sysml::end] pub dst: Conjugated<PowerPort>,
+    }
+}
+
+// STEP 2: Requirements (limit = default or tbd_value; measured = evidence, NO default)
+#[sysml::package(name = "DemoRequirements")]
+#[sysml::import("ModelingMetadata::*")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod requirements {
+    use super::*;
+
+    #[sysml::requirement(id = "REQ-001")]
+    #[sysml::rationale("Source: Spec §2.1")]
+    #[sysml::require_constraint(actual_power <= max_power)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PowerBudgetReq {
+        #[sysml::attr(default = 500.0, unit = "W")]
+        pub max_power: Quantity<f64>,
+        #[sysml::attr(unit = "W", evidence)]
+        pub actual_power: Quantity<f64>,
+    }
+}
+
+// STEP 3: Subsystems (realizing part carries #[sysml::satisfy])
+#[sysml::package(name = "DemoSubsystems")]
+#[sysml::import("DemoTypes::*")]
+#[sysml::import("SI::*")]
+pub mod subsystems {
+    use super::requirements::*;
+    use super::types::*;
+    use super::*;
+
+    #[sysml::part]
+    #[sysml::satisfy(req = PowerBudgetReq, id = "REQ-001")]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Supply {
+        #[sysml::attr(default = 24.0, unit = "V")]
+        pub voltage: Quantity<f64>,
+        #[sysml::port]
+        pub out: PowerPort,
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Load {
+        #[sysml::port]
+        pub input: Conjugated<PowerPort>,
+    }
+}
+
+// STEP 4: Single Top-Level Context (wires subsystems with #[sysml::connect])
+#[sysml::package(name = "DemoContext")]
+#[sysml::import("DemoTypes::*")]
+#[sysml::import("DemoSubsystems::*")]
+pub mod context {
+    use super::subsystems::*;
+    use super::types::*;
+    use super::*;
+
+    #[sysml::part]
+    #[sysml::connect(interface = PowerLink, name = "pwr", from = supply.out, to = load.input)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DemoSystem {
+        #[sysml::part] pub supply: Supply,
+        #[sysml::part] pub load: Load,
+    }
+}
+```
+
+---
+
+## Fast Fixes for Common Errors
+
+| Error | 1-Line Fix |
+| --- | --- |
+| `expected &Conjugated<P>, found &P` | Receiving port field must be `Conjugated<P>`, or swap `from`/`to`. |
+| `must declare one of: unit = ...` | Add `unit = "W"` (or `dimensionless` / `tbd_unit = "..."`). |
+| `dimension mismatch in <=` | Both sides of `<=` / `+` / `-` must have identical SI dimensions. |
+| `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...")]` on a realizing `#[sysml::part]`. |
+| `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
+| `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
+| SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
