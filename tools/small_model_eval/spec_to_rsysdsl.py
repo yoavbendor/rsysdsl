@@ -925,7 +925,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
         for sp in p["subparts"]:
             if sp["part_type"] in part_map:
                 sp_by_field[sp["field_name"]] = sp["part_type"]
-                mult_tok = f'(multiplicity = "{escape_str(str(sp["multiplicity"]))}")' if sp.get("multiplicity") else ""
+                mult_tok = f'(mult = "{escape_str(str(sp["multiplicity"]))}")' if sp.get("multiplicity") else ""
                 fields.append(f"        #[sysml::part{mult_tok}]\n        pub {sp['field_name']}: {sp['part_type']},")
         for sig in p["out_signals"]:
             redef = "(redefines)" if sig in parent_out else ""
@@ -1153,7 +1153,7 @@ def compile_spec_to_rust(system_name: str, spec: dict) -> tuple[str, list[str]]:
     for p in part_map.values():
         if p["name"] in nested_part_types:
             continue
-        mult_tok = f'(multiplicity = "{escape_str(str(p["multiplicity"]))}")' if p.get("multiplicity") else ""
+        mult_tok = f'(mult = "{escape_str(str(p["multiplicity"]))}")' if p.get("multiplicity") else ""
         part_fields.append(f"        #[sysml::part{mult_tok}]\n        pub {p['snake']}: {p['name']},")
     for cname, c_snake in compute_nodes.items():
         part_fields.append(f"        #[sysml::part]\n        pub {c_snake}: {cname},")

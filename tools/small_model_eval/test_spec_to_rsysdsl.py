@@ -287,7 +287,7 @@ class TestSpecToRsysdsl(unittest.TestCase):
             "#[sysml::fmea(failure_mode = \"ValveStuckOpen\"",
             "#[sysml::independent(MonitorBrakeCh)]",
             "#[sysml::asil_decompose(goal = PreventUnintendedBrakeLossGoal",
-            '#[sysml::part(multiplicity = "4")]',
+            '#[sysml::part(mult = "4")]',
             "bind(actual_mass = budget(mass))",
             'tbd = "redundancy bus protocol TBD"',
             "#[sysml::specializes(BusChannel)]",
