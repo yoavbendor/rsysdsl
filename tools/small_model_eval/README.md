@@ -101,7 +101,8 @@ python3 tools/small_model_eval/stitch_subsystems.py \
   ```
 - **Downstream `rsysdsl` reports on any generated crate:**
   ```bash
-  rsysdsl check ~/my_sys/<name> --format markdown
+  rsysdsl check ~/my_sys/<name> --format markdown          # rustc -> emit -> audit -> lint -> FSM BFS reachability
+  rsysdsl model-check --files ~/my_sys/<name>/target/<name>.sysml --pretty
   rsysdsl budget --files ~/my_sys/<name>/target/<name>.sysml --format markdown
   rsysdsl tbd --files ~/my_sys/<name>/target/<name>.sysml --format markdown
   rsysdsl safety-report --files ~/my_sys/<name>/target/<name>.sysml --format markdown

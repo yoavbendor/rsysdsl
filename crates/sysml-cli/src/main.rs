@@ -102,6 +102,31 @@ enum Commands {
         trace: Option<PathBuf>,
     },
 
+    /// Exhaustive explicit-state BFS/DFID discrete model checking (`sysml-sim::bfs`).
+    ModelCheck {
+        /// Registered discrete check name or alias (see `--list`); `all` runs every check.
+        #[arg(long, default_value = "all")]
+        check: String,
+        /// List registered executable discrete checks as JSON and exit.
+        #[arg(long)]
+        list: bool,
+        /// Optional `.sysml` files to run IR-level BFS state-machine reachability & deadlock checks on.
+        #[arg(long, num_args = 1..)]
+        files: Vec<PathBuf>,
+        /// Continue exploring past the first violation (`warpspec --continue`) to catalog all violation classes.
+        #[arg(long = "continue")]
+        continue_past_violations: bool,
+        /// Use bounded-depth iterative deepening (DFID) up to N transitions instead of BFS.
+        #[arg(long)]
+        dfid: Option<usize>,
+        /// Worker threads for multi-core BFS (default: available CPU cores).
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Fingerprint table slots (rounded up to a power of two; default 65536).
+        #[arg(long)]
+        slots: Option<usize>,
+    },
+
     /// Audit semantic validity, orphan requirements, and verification traceability completeness.
     Audit {
         /// Built-in model name to audit (ignored when `--files` is provided).
@@ -747,6 +772,24 @@ fn main() -> ExitCode {
             list,
             trace,
         } => cmd_verify(&scenario, list, trace, cli.pretty),
+        Commands::ModelCheck {
+            check,
+            list,
+            files,
+            continue_past_violations,
+            dfid,
+            threads,
+            slots,
+        } => cmd_model_check(
+            &check,
+            list,
+            &files,
+            continue_past_violations,
+            dfid,
+            threads,
+            slots,
+            cli.pretty,
+        ),
         Commands::Audit {
             model,
             files,
@@ -2206,6 +2249,127 @@ fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) 
         ExitCode::from(1)
     } else {
         eprintln!("error: {} requirement(s) failed verification", report.failed);
+        ExitCode::from(1)
+    }
+}
+
+/// Every discrete BFS/DFID check `rsysdsl model-check` can run. Runner crates register here.
+fn bfs_registry() -> sysml_sim::bfs::BfsRegistry {
+    let mut reg = sysml_sim::bfs::BfsRegistry::new();
+    reg.extend(microwave_sim::bfs_checks());
+    reg
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_model_check(
+    check_name: &str,
+    list: bool,
+    files: &[PathBuf],
+    continue_past_violations: bool,
+    dfid: Option<usize>,
+    threads: Option<usize>,
+    slots: Option<usize>,
+    pretty: bool,
+) -> ExitCode {
+    if !files.is_empty() {
+        let units = match read_units_with_std(files) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let lifted = lift_sysml_units(&units);
+        let reports = sysml_sim::bfs::check_ir_state_machines(&lifted.model);
+        let ok = reports.iter().all(|r| r.unreachable_states.is_empty());
+        let out = serde_json::json!({
+            "ok": ok,
+            "mode": "ir_state_machines",
+            "state_machines": reports,
+        });
+        print_json(&out, pretty);
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("error: one or more state machines have unreachable states");
+            ExitCode::from(1)
+        };
+    }
+
+    let registry = bfs_registry();
+    if list {
+        print_json(&registry.iter().collect::<Vec<_>>(), pretty);
+        return ExitCode::SUCCESS;
+    }
+
+    let mut cfg = sysml_sim::bfs::BfsConfig::default();
+    cfg.continue_past_violations = continue_past_violations;
+    if let Some(t) = threads {
+        cfg.threads = t.max(1);
+    }
+    if let Some(s) = slots {
+        cfg.slots = s;
+    } else {
+        cfg.slots = 1 << 16;
+    }
+
+    let selected: Vec<&sysml_sim::bfs::RegisteredBfsCheck> = if check_name == "all" {
+        registry.iter().collect()
+    } else {
+        match registry.find(check_name) {
+            Some(c) => vec![c],
+            None => {
+                let names: Vec<_> = registry.iter().map(|c| c.name).collect();
+                eprintln!(
+                    "error: unknown model-check '{check_name}' (available: all, {}; see `rsysdsl model-check --list`)",
+                    names.join(", ")
+                );
+                return ExitCode::from(2);
+            }
+        }
+    };
+
+    let outcomes: Vec<_> = selected
+        .iter()
+        .map(|c| (c, (c.run)(cfg.clone(), dfid)))
+        .collect();
+
+    if check_name == "all" {
+        let ok = outcomes.iter().all(|(c, r)| c.meets_expectation(r));
+        let mut map = serde_json::Map::new();
+        map.insert("ok".into(), serde_json::json!(ok));
+        for (c, r) in outcomes {
+            map.insert(
+                c.name.into(),
+                serde_json::to_value(r).expect("BfsReport serializes"),
+            );
+        }
+        print_json(&serde_json::Value::Object(map), pretty);
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("error: model-check suite expectation mismatch");
+            ExitCode::from(1)
+        };
+    }
+
+    let (entry, report) = &outcomes[0];
+    print_json(report, pretty);
+    if report.status == sysml_sim::bfs::BfsStatus::Ok {
+        ExitCode::SUCCESS
+    } else if entry.expect_status == sysml_sim::bfs::BfsStatus::Violations
+        && report.status == sysml_sim::bfs::BfsStatus::Violations
+    {
+        eprintln!(
+            "info: fault-injection model-check found {} expected violation class(es)",
+            report.violations.len()
+        );
+        ExitCode::from(1)
+    } else {
+        eprintln!(
+            "error: model-check '{}' finished with status {:?}",
+            entry.name, report.status
+        );
         ExitCode::from(1)
     }
 }

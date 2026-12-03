@@ -335,10 +335,49 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
         }
     }
 
+    // Stage 5: discrete BFS state-machine reachability check (zero extra tokens for small models)
+    let fsm_reports = sysml_sim::bfs::check_ir_state_machines(&lifted.model);
+    let mut fsm_failed = false;
+    for fsm in &fsm_reports {
+        let init_label = fsm.initial_state.as_deref().unwrap_or("<initial>");
+        for u in &fsm.unreachable_states {
+            fsm_failed = true;
+            diagnostics.push(CheckDiagnostic {
+                stage: "model-check".into(),
+                severity: "error".into(),
+                file: None,
+                line: None,
+                message: format!(
+                    "[FSM-UNREACHABLE] {}::{}: state `{}` is unreachable from `{}`",
+                    fsm.package, fsm.state_machine, u, init_label
+                ),
+                fix: format!(
+                    "fix: add a `#[sysml::transition(..., to = {})]` reaching `{}` from `{}` in `{}`, or remove the unused state variant.",
+                    u, u, init_label, fsm.state_machine
+                ),
+            });
+        }
+    }
+    if fsm_failed {
+        return Ok(CheckReport {
+            ok: false,
+            crate_dir: dir.display().to_string(),
+            stage_reached: "model-check".into(),
+            emitted_sysml: Some(sysml_path.display().to_string()),
+            diagnostics,
+        });
+    }
+
     Ok(CheckReport {
         ok: true,
         crate_dir: dir.display().to_string(),
-        stage_reached: if skip_lint { "audit".into() } else { "lint".into() },
+        stage_reached: if !fsm_reports.is_empty() {
+            "model-check".into()
+        } else if skip_lint {
+            "audit".into()
+        } else {
+            "lint".into()
+        },
         emitted_sysml: Some(sysml_path.display().to_string()),
         diagnostics,
     })

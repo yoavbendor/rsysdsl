@@ -11,6 +11,7 @@
 //! - [`run`]: executes a scenario and returns a [`RunResult`] (JSON [`Trace`] + verdicts).
 //! - [`Registry`]: named scenarios for `rsysdsl verify --scenario <name>`.
 
+pub mod bfs;
 mod integrate;
 mod monitor;
 mod registry;
