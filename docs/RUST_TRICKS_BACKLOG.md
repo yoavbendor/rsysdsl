@@ -94,5 +94,21 @@ Patterns drawn from sibling projects that use `rustc` as a deterministic verific
 - [ ] **Global choreography → local role projection & exclusive physical resource ownership**
   - *Origin:* `zakcutner/rumpsteak` / `rumpsteak-aura` (`choreography!` session types) & `svd2rust`/`embedded-hal` (pin ownership via move semantics).
   - *Trigger:* Verifying multi-subsystem message/handshake sequences (SysML v2 interactions) or enforcing 1-to-1 physical hardware pin / bus-slot allocation at `rustc` compile time.
-  - *Idea:* Use Rust's affine move semantics so claiming a physical pin/slot or advancing a protocol step consumes the prior state and makes double-allocation or out-of-order handshakes compile errors.
+  - *Idea:* Use Rust's affine move semantics so claiming a physical pin/slot or advancing a protocol step consumes the prior state and makes double-allocation or out-of-order handshakes compile errors. *(Note: enforces exclusivity only, not mandatory completion — see Guardrails below.)*
+
+- [ ] **Compile-time static budget & FTTI checks via inline `const { assert!(...) }`**
+  - *Origin:* Rust 1.79+ inline `const` blocks (CTFE).
+  - *Trigger:* Catching violated static FTTI (`primary_latency + relay_latency <= ftti_ms`) or mass/power limits during `cargo check` without waiting for `rsysdsl budget` or `cargo test`.
+  - *Idea:* Emit value-level `const { assert!(...); }` blocks from `#[sysml::require_constraint]` over `#[sysml::attr(default = ...)]` constants. Never use type-level `generic_const_exprs`.
+
+---
+
+## Guardrails — Where `rustc` Stops (Design Boundaries)
+
+When adding new `rustc`-as-a-verification-oracle tricks to `rsysdsl`, respect three structural boundaries of Rust:
+
+1. **Affine ≠ Linear (exclusivity yes, mandatory completion no):** Rust's move semantics enforce *at-most-once* (preventing double-allocation of a pin or double-send on a channel), **not** *exactly-once* — safe Rust can always drop or `mem::forget` a value. Never rely on `Drop` for safety obligations; use `rsysdsl audit`, `lint`, and `model-check` (BFS/DFID) for completeness, reachability, and "must reach safe state" proofs.
+2. **Never use type-level `generic_const_exprs` for arithmetic:** Rust's type unifier cannot decide `N + M == M + N`. Keep compile-time numeric checks in value-level inline `const { assert!(...) }` blocks (CTFE) or `rsysdsl budget`/`refute`.
+3. **Stay in the flat, terminating trait subset:** Rust's general trait solver is Turing-complete (`E0275` recursion limit). Keep generated contracts strictly non-recursive (flat marker traits, phantom domain tags, simple `const` asserts) so `cargo check` stays fast, predictable, and legible to small LLMs.
+
 
