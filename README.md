@@ -4,6 +4,17 @@
 
 > **Status & handover:** current state, conclusions, next steps and how to run it behind corporate gates are in [`docs/HANDOFF.md`](docs/HANDOFF.md) (start there) and [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md).
 
+## Why `rustc` as a Verification Oracle?
+
+Using `rustc`'s type system, trait solver, and affine ownership rules to verify **non-Rust engineering domains** before emitting domain artifacts is a proven pattern across hardware and systems engineering — and it pairs uniquely well with LLM agents because compiler errors give them a fast, deterministic, hallucination-proof feedback loop:
+
+- **Digital Hardware (Verilog / VHDL):** [RHDL](https://github.com/samitbasu/rhdl) / RustHDL map clock-domain crossings, bit widths, and unassigned outputs to `rustc` type errors before lowering to Verilog.
+- **Distributed Protocols (Session Types):** [Rumpsteak](https://github.com/zakcutner/rumpsteak) / Rumpsteak Aura use move semantics so consuming a channel state enforces deadlock-free multiparty protocols at compile time.
+- **Physical Silicon & Pins:** `svd2rust` and `embedded-hal` model hardware peripherals and GPIO pins with typestates and ownership so two peripherals cannot claim the same physical pin.
+- **State Machines & Workflows:** [`state-machines-rs`](https://github.com/state-machines/state-machines-rs) turns invalid state transitions into compile errors while exporting verified graphs to JSON/Mermaid.
+
+`rsysdsl` applies the same principle to **Systems Engineering & OMG SysML v2**: ports, polarity (`Port <-> Conjugated<Port>`), SI unit dimensions, requirement traceability, guarded state machines, and ISO 26262 ASIL decomposition are checked by `rustc` before `.sysml` is emitted.
+
 ## 3-Tier Anti-Semantic-Leakage Architecture
 
 To prevent AI coding agents from burying hidden safety `if`s in unconstrained Rust that never appear in `.sysml` or the ASPICE traceability matrix, `rsysdsl` enforces three strict tiers at `rustc` compile time:
