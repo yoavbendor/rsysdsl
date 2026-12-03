@@ -69,3 +69,30 @@ A living backlog of concrete, low-dependency Rust and systems-programming techni
 - [ ] **Arena / interned strings for `sysml-ir` & `sysml-lift` hot paths**
   - *Trigger:* Lifting or auditing large (>50-file) SysML v2 corpora where `String` cloning dominates wall time.
   - *Idea:* Intern package/type/port identifiers into `u32` handles during `audit` and `lint`, keeping `String` only at the JSON/SysML boundary.
+
+---
+
+## Backlog — Compile-Time Verification Oracle Patterns (Non-Rust Domains)
+
+Patterns drawn from sibling projects that use `rustc` as a deterministic verification oracle for hardware, protocols, and workflows:
+
+- [ ] **Phantom domain-tagged signals (`Signal<T, Domain>`) for safety & isolation crossings**
+  - *Origin:* `samitbasu/rhdl` (`rhdl-core/src/types/signal.rs`, `domain.rs` — clock-domain crossing safety).
+  - *Trigger:* Promoting `rsysdsl lint` rule `E004` (AI/QM data flowing into ASIL-C/D without a `SafetyGuardrail`) or galvanic power-domain isolation (`Hv230V` vs `Logic5V`) from CLI lint to `rustc` compile time.
+  - *Idea:* Parameterize ports/items with a zero-sized domain marker so crossing domains without an explicit guardrail/isolator adapter is a `rustc` type error.
+
+- [ ] **Automatic `#[derive(PackedState)]` bit-width & bit-packing for `BfsModel`**
+  - *Origin:* `samitbasu/rhdl` (`#[derive(Digital)]` in `rhdl-core/src/types/digital.rs`).
+  - *Trigger:* Adding 3+ executable `BfsModel` runners where hand-written `BitPacker`/`BitUnpacker` boilerplate becomes repetitive.
+  - *Idea:* Derive exact `BITS: usize` and zero-allocation `pack(&self) -> [u64; N]` / `unpack` for structs and payload-bearing enums (including `#[sysml::state]` + `@FMEA` fault flags).
+
+- [ ] **Hierarchical superstates (`SubstateOf` trait) + dual typestate/dynamic dispatch for `#[sysml::state]`**
+  - *Origin:* `state-machines/state-machines-rs` (`SubstateOf` + `DynamicMachine` + non-consuming `can_<event>()`).
+  - *Trigger:* Modeling SysML v2 composite/nested state machines (e.g., `Active::{Fill, Wash, Rinse}` sharing a single polymorphic `from: Active -> Fault` transition).
+  - *Idea:* Emit `SubstateOf<Super>` trait bounds for compile-time polymorphic transitions alongside the existing `#![no_std]` runtime `dispatch_with()` / `step_with()` API.
+
+- [ ] **Global choreography → local role projection & exclusive physical resource ownership**
+  - *Origin:* `zakcutner/rumpsteak` / `rumpsteak-aura` (`choreography!` session types) & `svd2rust`/`embedded-hal` (pin ownership via move semantics).
+  - *Trigger:* Verifying multi-subsystem message/handshake sequences (SysML v2 interactions) or enforcing 1-to-1 physical hardware pin / bus-slot allocation at `rustc` compile time.
+  - *Idea:* Use Rust's affine move semantics so claiming a physical pin/slot or advancing a protocol step consumes the prior state and makes double-allocation or out-of-order handshakes compile errors.
+
