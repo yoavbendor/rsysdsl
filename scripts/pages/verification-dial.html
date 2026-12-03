@@ -71,10 +71,10 @@
       flex: 1; accent-color: var(--accent); cursor: pointer; height: 6px;
     }
     .step-grid {
-      display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
+      display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 6px;
     }
     @media (max-width: 640px) {
-      .step-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .step-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
     }
     .step-btn {
       padding: 6px 8px; border-radius: 8px; font-family: var(--mono); font-size: 12px;
@@ -209,14 +209,14 @@
         <span id="stage-pill" class="pill">Stage 1 · Proc-Macro AST</span>
       </div>
       <p class="sub">
-        Slide the dial from <strong>Level 1 (Obvious to the bare eye)</strong> to <strong>Level 8 (Invisible without coupled physics simulation)</strong>.
+        Slide the dial from <strong>Level 1 (Obvious to the bare eye)</strong> to <strong>Level 10 (Nanosecond packet DES &amp; exhaustive multi-core BFS proofs)</strong>.
         Every level uses a real example from this repository and translates the Rust verification mechanism into familiar <strong>C++20 / Python</strong> concepts.
       </p>
 
       <div class="dial-controls">
         <div class="slider-row">
           <span class="slider-label">Bare-Eye Easy</span>
-          <input id="level-slider" type="range" min="0" max="7" step="1" value="0" aria-label="Verification complexity level" />
+          <input id="level-slider" type="range" min="0" max="9" step="1" value="0" aria-label="Verification complexity level" />
           <span class="slider-label">Bare-Eye Impossible</span>
         </div>
         <div id="step-buttons" class="step-grid"></div>
@@ -229,7 +229,7 @@
       <section class="card">
         <div class="stack">
           <div class="meta-row">
-            <span id="lvl-badge" class="lvl-badge">LEVEL 1 / 8</span>
+            <span id="lvl-badge" class="lvl-badge">LEVEL 1 / 10</span>
             <span id="eye-badge" class="eye-badge">Bare-Eye Difficulty: ★☆☆☆☆</span>
           </div>
           <h2 id="bug-title"></h2>
@@ -293,7 +293,7 @@
       { id: 0, title: "Stage 1 · Proc-Macro AST", sub: "During cargo check (syntax & SI units)" },
       { id: 1, title: "Stage 2 · rustc Type/Trait Solver", sub: "Zero-cost C++20-like concepts" },
       { id: 2, title: "Stage 3 · Fast CLI IR & OMG Gates", sub: "lint, budget, refute, audit, reconcile" },
-      { id: 3, title: "Stage 4 · Closed-Loop sysml-sim", sub: "RK4 ODEs + state machines + FMEA faults" }
+      { id: 3, title: "Stage 4 · sysml-sim (ODE / DES / BFS)", sub: "RK4 physics + ns packet DES + exhaustive BFS" }
     ];
 
     const LEVELS = [
@@ -550,6 +550,70 @@ rsysdsl refute      --model power-tools-family --max-mass-kg 2.20 --strict`,
 // Under normal cooling (2.6 W/K) steady-state rise is ~35 K (PASS),
 // ONLY under clogged-vent ODE integration does T rise through 45 K BEFORE hitting 48 K cutoff!`,
         whyStage: "Only time-domain integration reveals that under degraded cooling, temperature crosses the +45 K requirement limit 11.4 seconds BEFORE the +48 K firmware thermal cutoff fires!"
+      },
+      {
+        lvl: 9,
+        stage: 3,
+        eye: "★★★★★ (Multi-scale ns queuing × 20 s PI servo)",
+        speed: "~0.5 s pure-Rust ns DES (sysml-sim::des)",
+        title: "Strict-Priority QoS Misconfiguration Starves gPTP Clock Sync Under Contention",
+        repo: "examples/ptp_switch & examples/ptp_switch_sim/src/des_ptp.rs",
+        story: "A 100 Mbps switch egress carries 142 Mbps of mixed traffic (high-priority sensor + 2 best-effort streams) alongside 0x88F7 gPTP Sync frames. Leaving untagged_priority_class = 1 (best-effort) looks harmless in static budgets — until nanosecond packet queuing drops 90 gPTP frames and blows sink clock offset from 115.9 us to 1109.9 us!",
+        badCode:
+`// PtpQueuePolicyOption variation in examples/ptp_switch:
+#[sysml::part]
+#[sysml::specializes(CoreTimeAwareSwitch)]
+pub struct PtpBestEffortSwitch {
+    // 0 = high priority (protected), 1 = best effort (starved under congestion!)
+    #[sysml::attr(dimensionless, redefines = "untaggedPriorityClass", default = 1.0)]
+    pub untagged_priority_class: f64,
+}`,
+        diag:
+`[ptp_qos_unprotected] FAIL PTP-002 (CongestedPeakOffsetRequirement):
+  sink_peak_offset_us: 1109.94 us > 150.00 us limit (untagged_class = 1)
+[ptp_qos_unprotected] FAIL PTP-003 (ZeroPtpFrameDropsRequirement):
+  ptp_dropped: 90 > 0 limit
+[ptp_qos_protected]   PASS PTP-002 & PTP-003 (untagged_class = 0: 115.90 us, 0 drops)`,
+        rustHow: "`sysml-sim::des` runs a zero-dep integer-nanosecond (`SimTimeNs(u64)`) min-heap `EventQueue` with FIFO tie-breaking, stepping 356k+ Ethernet frames, strict-priority egress queues, and a hardened PI clock servo — cross-validated against `yoavbendor/syncsim` (ns-3.45) baselines without Docker or ns-3!",
+        cppHow: "Like a lightweight, deterministic ns-3 / OMNeT++ discrete-event kernel compiled directly into your C++ unit test binary — except driven by the exact same SysML v2 model parameters and requirement monitors.",
+        pyHow: "Like `simpy` with exact integer-nanosecond timestamps and a `heapq` event loop, running 100× faster in compiled Rust with automatic `VerificationReport` JSON output.",
+        mechCode:
+`// Cross-checked against syncsim (ns-3.45) baselines:
+// gptp_spike: sw=13.00 us, c1=32.50 us, c2=56.88 us (exact match!)
+// qos_test:   untagged_class=0 -> 115.90 us, 0 drops (PASS)
+//             untagged_class=1 -> 1109.94 us, 90 drops (FAIL)
+rsysdsl verify --scenario ptp_qos_protected`,
+        whyStage: "Fixed-step ODEs (`dt = 1 ms`) wash out microsecond packet serialization and egress queue bursts, while stepping at `dt = 10 ns` for 20 s would take 2 billion steps. Only an event-driven nanosecond DES resolves both scales in < 1 second."
+      },
+      {
+        lvl: 10,
+        stage: 3,
+        eye: "★★★★★ (All reachable interleavings — simulation only checks 1 timeline)",
+        speed: "~0.5 ms multi-core BFS (sysml-sim::bfs)",
+        title: "Rare Fault Interleaving Causes Dual-Master BMCA Split-Brain or Missed Cutoff",
+        repo: "crates/sysml-sim/src/bfs.rs, ptp_switch_sim/src/bfs_bmca.rs & microwave_sim",
+        story: "A single simulation run tests ONE fault timestamp. What if GM1 drops, recovers while GM2 is promoting, and a link flaps in an unexpected order? Or both microwave door interlocks weld closed before the door opens? Exhaustive BFS proves safety across EVERY reachable state or emits the shortest counterexample trace.",
+        badCode:
+`// Deliberately broken BMCA without priority tie-break (ptp-bmca-split-brain):
+let gm2_can_promote = if self.enforce_tiebreak {
+    gm2_reachable && !gm1_reachable && !gm1_act
+} else {
+    gm2_reachable && !gm2_act // <- BUG: promotes while GM1 is still Master!
+};`,
+        diag:
+`[ptp-bmca-split-brain] VIOLATION PTP-004:BmcaFailoverSafetyRequirement
+  distinct_states: 85 | elapsed_ms: 0.48 ms | shortest trace (depth 1):
+    [d=0] role=Listening gm1=(act:true)  gm2=(act:false)
+    [d=1] FailoverToGm2 -> gm1=(act:true) gm2=(act:true)  // 2 ACTIVE MASTERS!
+[ptp-bmca-nominal]     OK (49 distinct states, 0 violations, 0 deadlocks)`,
+        rustHow: "`sysml-sim::bfs` packs `#[sysml::state]` enums + `@FMEA` fault flags into a single `u64` via `BitPacker`, explores all reachable states in parallel using a lock-free `AtomicU64` fingerprint table (`std::thread::scope`, zero external deps), and reconstructs shortest counterexample traces on failure.",
+        cppHow: "Like embedding a warpspec / SPIN / TLA+ explicit-state model checker directly into your C++ test suite using lock-free atomic hash tables and bit-packed `uint64_t` state words.",
+        pyHow: "Like a parallelized `collections.deque` BFS over immutable `namedtuple` states that checks every invariant and deadlock across every possible event ordering — at ~100k+ states/sec.",
+        mechCode:
+`rsysdsl model-check --check ptp-bmca-nominal       # proves PTP-004 across all states
+rsysdsl model-check --check ptp-bmca-split-brain   # shortest split-brain trace
+rsysdsl model-check --check all                    # runs microwave + ptp-switch BFS`,
+        whyStage: "Even 100 simulation scenarios only sample 100 timelines. Only exhaustive state-space exploration proves that NO sequence of faults and recoveries can ever violate a safety invariant or deadlock."
       }
     ];
 
@@ -581,7 +645,7 @@ rsysdsl refute      --model power-tools-family --max-mass-kg 2.20 --strict`,
       }).join('');
 
       document.getElementById('stage-pill').textContent = STAGES[d.stage].title;
-      document.getElementById('lvl-badge').textContent = `LEVEL ${d.lvl} / 8`;
+      document.getElementById('lvl-badge').textContent = `LEVEL ${d.lvl} / ${LEVELS.length}`;
       document.getElementById('eye-badge').textContent = `Bare-Eye Difficulty: ${d.eye}`;
       document.getElementById('bug-title').textContent = d.title;
       document.getElementById('repo-source').textContent = d.repo;
