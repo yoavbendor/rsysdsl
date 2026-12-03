@@ -1,0 +1,13 @@
+[package]
+name = "ptp-switch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "IEEE 802.1AS (gPTP) & TSN strict-priority switched LAN architecture model"
+
+[dependencies]
+sysml-dsl = { workspace = true }
+sysml-std = { workspace = true }
+sysml-emit = { workspace = true }

@@ -1491,8 +1491,9 @@ fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model, String> {
         "microwave" => Ok(microwave::build_model()),
         "dishwasher" => Ok(dishwasher::build_model()),
         "power-tools-family" => Ok(power_tools_family::build_model()),
+        "ptp-switch" => Ok(ptp_switch::build_model()),
         other => Err(format!(
-            "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family)"
+            "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family, ptp-switch)"
         )),
     }
 }
@@ -1504,8 +1505,9 @@ fn builtin_verification(model_name: &str) -> Result<sysml_ir::VerificationReport
         "microwave" => Ok(microwave_sim::verification_report()),
         "dishwasher" => Ok(dishwasher_sim::verification_report()),
         "power-tools-family" => Ok(power_tools_family_sim::verification_report()),
+        "ptp-switch" => Ok(ptp_switch_sim::verification_report()),
         other => Err(format!(
-            "`--verify` has no simulation runner for model '{other}' (available: apollo11-model, microwave, dishwasher, power-tools-family)"
+            "`--verify` has no simulation runner for model '{other}' (available: apollo11-model, microwave, dishwasher, power-tools-family, ptp-switch)"
         )),
     }
 }
@@ -2161,6 +2163,7 @@ fn verify_registry() -> sysml_sim::Registry {
     registry.extend(microwave_sim::scenarios());
     registry.extend(dishwasher_sim::scenarios());
     registry.extend(power_tools_family_sim::scenarios());
+    registry.extend(ptp_switch_sim::scenarios());
     registry
 }
 
@@ -2257,6 +2260,7 @@ fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) 
 fn bfs_registry() -> sysml_sim::bfs::BfsRegistry {
     let mut reg = sysml_sim::bfs::BfsRegistry::new();
     reg.extend(microwave_sim::bfs_checks());
+    reg.extend(ptp_switch_sim::bfs_checks());
     reg
 }
 

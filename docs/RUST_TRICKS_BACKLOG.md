@@ -38,6 +38,9 @@ A living backlog of concrete, low-dependency Rust and systems-programming techni
 - [x] **Ergonomic bit-packing into `u64` (`BitPacker` / `BitUnpacker`)**
   - *Why:* Eliminates error-prone manual bit shifts/masks when packing `#[sysml::state]` enums + `@FMEA` fault booleans + bounded counters into fixed `Copy` state words.
   - *Where:* `crates/sysml-sim/src/bfs.rs` (`BitPacker`, `BitUnpacker`).
+- [x] **Zero-dep integer-nanosecond Discrete-Event Simulation kernel (`sysml-sim::des`)**
+  - *Why:* Enables multi-scale timed packet/gPTP/switch-queue simulation (`SimTimeNs(u64)`, deterministic `(time_ns, seq)` min-heap `EventQueue`, periodic compact trace sampling) reusing `Monitor`, `RunResult`, and `Registry` without Docker or ns-3 runtime dependencies.
+  - *Where:* `crates/sysml-sim/src/des.rs`, `examples/ptp_switch_sim/src/des_ptp.rs`.
 
 ---
 
