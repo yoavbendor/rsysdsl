@@ -7,7 +7,9 @@
 //!   verifying `PTP-001`..`PTP-003` and cross-checked against `syncsim/baselines/*.json`.
 
 pub mod bfs_bmca;
+pub mod des_ptp;
 pub use bfs_bmca::bfs_checks;
+pub use des_ptp::{scenarios, verification_report};
 
 /// Model name used in verification reports (the `#[sysml::package]` name).
 pub const MODEL_NAME: &str = "PtpSwitchModel";
