@@ -45,6 +45,7 @@ use sysml_sim::{rk4_step, Fault, Monitor, RegisteredScenario, Scenario, Scenario
 use sysml_std::prelude::useful_power_watts;
 
 pub mod bfs_proto;
+pub use bfs_proto::bfs_checks;
 
 use microwave::microwave_model::*;
 

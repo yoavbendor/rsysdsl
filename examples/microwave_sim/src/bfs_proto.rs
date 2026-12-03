@@ -9,20 +9,23 @@
 use microwave::microwave_model::*;
 use sysml_dsl::prelude::{EvaluableRequirement, SafetyGoal, StepOutcome};
 use sysml_ir::Quantity;
-use sysml_sim::bfs::{check_bfs, mix64, BfsConfig, BfsModel, BfsReport};
+use sysml_sim::bfs::{
+    check_bfs, check_dfid, mix64, BfsConfig, BfsModel, BfsReport, BfsStatus, BitPacker,
+    BitUnpacker, RegisteredBfsCheck,
+};
 
-use crate::{model_fmea, WELDED_CLOSED};
+use crate::{model_fmea, MODEL_NAME, WELDED_CLOSED};
 
 /// Bit-packed discrete state of the microwave oven + FMEA fault flags + FTTI exposure timer.
 ///
-/// Layout in one `u64` word (zero heap allocation, `Copy`):
-/// - bits 0..2:  `MicrowaveState` (0=Standby, 1=Cooking, 2=DoorOpenCutoff, 3=OvertempFault)
-/// - bit  2:     `door_open` (physical door position)
-/// - bit  3:     `hv_relay_energized` (magnetron RF active)
-/// - bit  4:     `overtemp` (cavity temperature > `max_safe_cavity_temp_k`)
-/// - bit  5:     `primary_welded` (`PrimaryDoorInterlock::ContactsWeldedClosed`)
-/// - bit  6:     `monitor_welded` (`MonitorDoorInterlock::ContactsWeldedClosed`)
-/// - bits 7..13: `exposure_ms` (0..=30 ms spent with `door_open && hv_relay_energized`)
+/// Layout in one `u64` word via [`BitPacker`] (zero heap allocation, `Copy`):
+/// - 2 bits: `MicrowaveState` (0=Standby, 1=Cooking, 2=DoorOpenCutoff, 3=OvertempFault)
+/// - 1 bit:  `door_open` (physical door position)
+/// - 1 bit:  `hv_relay_energized` (magnetron RF active)
+/// - 1 bit:  `overtemp` (cavity temperature > `max_safe_cavity_temp_k`)
+/// - 1 bit:  `primary_welded` (`PrimaryDoorInterlock::ContactsWeldedClosed`)
+/// - 1 bit:  `monitor_welded` (`MonitorDoorInterlock::ContactsWeldedClosed`)
+/// - 6 bits: `exposure_ms` (0..=63 ms spent with `door_open && hv_relay_energized`)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PackedMicrowaveState(pub u64);
 
@@ -42,57 +45,60 @@ impl PackedMicrowaveState {
             MicrowaveState::DoorOpenCutoff => 2,
             MicrowaveState::OvertempFault => 3,
         };
-        let mut w = m;
-        if door_open {
-            w |= 1 << 2;
-        }
-        if hv_relay_energized {
-            w |= 1 << 3;
-        }
-        if overtemp {
-            w |= 1 << 4;
-        }
-        if primary_welded {
-            w |= 1 << 5;
-        }
-        if monitor_welded {
-            w |= 1 << 6;
-        }
-        w |= ((exposure_ms.min(63)) as u64) << 7;
-        Self(w)
+        let mut p = BitPacker::new();
+        p.push_bits(m, 2)
+            .push_bool(door_open)
+            .push_bool(hv_relay_energized)
+            .push_bool(overtemp)
+            .push_bool(primary_welded)
+            .push_bool(monitor_welded)
+            .push_bits(exposure_ms.min(63) as u64, 6);
+        Self(p.finish())
     }
 
-    pub fn mode(self) -> MicrowaveState {
-        match self.0 & 0b11 {
+    pub fn unpack(self) -> (MicrowaveState, bool, bool, bool, bool, bool, u8) {
+        let mut u = BitUnpacker::new(self.0);
+        let mode = match u.next_bits(2) {
             0 => MicrowaveState::Standby,
             1 => MicrowaveState::Cooking,
             2 => MicrowaveState::DoorOpenCutoff,
             _ => MicrowaveState::OvertempFault,
-        }
+        };
+        let door_open = u.next_bool();
+        let hv = u.next_bool();
+        let overtemp = u.next_bool();
+        let primary_welded = u.next_bool();
+        let monitor_welded = u.next_bool();
+        let exp = u.next_bits(6) as u8;
+        (mode, door_open, hv, overtemp, primary_welded, monitor_welded, exp)
+    }
+
+    pub fn mode(self) -> MicrowaveState {
+        self.unpack().0
     }
 
     pub fn door_open(self) -> bool {
-        (self.0 & (1 << 2)) != 0
+        self.unpack().1
     }
 
     pub fn hv_relay_energized(self) -> bool {
-        (self.0 & (1 << 3)) != 0
+        self.unpack().2
     }
 
     pub fn overtemp(self) -> bool {
-        (self.0 & (1 << 4)) != 0
+        self.unpack().3
     }
 
     pub fn primary_welded(self) -> bool {
-        (self.0 & (1 << 5)) != 0
+        self.unpack().4
     }
 
     pub fn monitor_welded(self) -> bool {
-        (self.0 & (1 << 6)) != 0
+        self.unpack().5
     }
 
     pub fn exposure_ms(self) -> u8 {
-        ((self.0 >> 7) & 0x3f) as u8
+        self.unpack().6
     }
 
     pub fn fault_count(self) -> u8 {
@@ -400,6 +406,40 @@ pub fn check_microwave_safety(max_faults: u8, continue_past_violations: bool) ->
         ..BfsConfig::default()
     };
     check_bfs(&model, &cfg)
+}
+
+/// Registered discrete BFS/DFID checks exposed to `rsysdsl model-check`.
+pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
+    vec![
+        RegisteredBfsCheck {
+            name: "microwave-single-fault",
+            aliases: &["mw-1f", "mw-single"],
+            model: MODEL_NAME,
+            description: "Exhaustive BFS proving MW-004 holds across all event/interlock interleavings with <= 1 welded interlock",
+            expect_status: BfsStatus::Ok,
+            run: |cfg, dfid| {
+                let m = MicrowaveBfsModel::from_model(1);
+                match dfid {
+                    Some(d) => check_dfid(&m, d, cfg.check_deadlocks),
+                    None => check_bfs(&m, &cfg),
+                }
+            },
+        },
+        RegisteredBfsCheck {
+            name: "microwave-dual-fault",
+            aliases: &["mw-2f", "mw-dual"],
+            model: MODEL_NAME,
+            description: "Exhaustive BFS finding shortest MW-004 RF-exposure counterexample when both door interlocks weld closed",
+            expect_status: BfsStatus::Violations,
+            run: |cfg, dfid| {
+                let m = MicrowaveBfsModel::from_model(2);
+                match dfid {
+                    Some(d) => check_dfid(&m, d, cfg.check_deadlocks),
+                    None => check_bfs(&m, &cfg),
+                }
+            },
+        },
+    ]
 }
 
 #[cfg(test)]
