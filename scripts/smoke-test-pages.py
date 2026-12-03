@@ -96,12 +96,12 @@ def main() -> int:
                     )
                 elif rel == "verification-dial.html":
                     lvl1 = page.locator("#lvl-badge").inner_text()
-                    page.locator("#step-buttons button").nth(7).click()
-                    lvl8 = page.locator("#lvl-badge").inner_text()
+                    page.locator("#step-buttons button").nth(9).click()
+                    lvl10 = page.locator("#lvl-badge").inner_text()
                     stage4 = page.locator("#stage-pill").inner_text()
-                    if lvl1 != "LEVEL 1 / 8" or lvl8 != "LEVEL 8 / 8" or "Stage 4" not in stage4:
+                    if lvl1 != "LEVEL 1 / 10" or lvl10 != "LEVEL 10 / 10" or "Stage 4" not in stage4:
                         page_errors.append(
-                            f"dial interaction mismatch: lvl1={lvl1!r}, lvl8={lvl8!r}, stage4={stage4!r}"
+                            f"dial interaction mismatch: lvl1={lvl1!r}, lvl10={lvl10!r}, stage4={stage4!r}"
                         )
                     metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
                 else:

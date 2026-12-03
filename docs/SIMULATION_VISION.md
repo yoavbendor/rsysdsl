@@ -127,3 +127,21 @@ Apollo 11 (`examples/apollo11_sim::PoweredDescentScenario`) is the first port; i
 byte-identical to the pre-port output. Limitations: one fixed `dt` per scenario (no adaptive
 stepping), event times inside a step are interpolated by `ZeroCrossing` but the trace records the
 step-end time, and evidence is captured at the end of the run.
+
+---
+
+## 5. Multi-Engine `sysml-sim`: Discrete-Event (`des`) & Exhaustive BFS (`bfs`)
+
+`crates/sysml-sim` now hosts **three pure-Rust, zero-external-dep verification engines** that all emit the same `VerificationReport` / `RunResult` contract:
+
+1. **Fixed-step continuous ODE (`sysml_sim::Scenario` + `rk4_step`):** Thermal, power, mechanics, and flight dynamics (`apollo11_sim`, `microwave_sim`, `dishwasher_sim`, `power_tools_family_sim`).
+2. **Nanosecond Discrete-Event Simulation (`sysml_sim::des`):** `SimTimeNs(u64)`, FIFO-deterministic `EventQueue<E>`, `DesFault`, `DesScenario`, and `run_des` with periodic compact trace sampling. Demonstrated by **`examples/ptp_switch_sim/src/des_ptp.rs`** (IEEE 802.1AS gPTP PI servo + 2-class strict-priority egress queues, cross-validated against `yoavbendor/syncsim` baselines without Docker/ns-3).
+3. **Multi-core Explicit-State BFS / DFID (`sysml_sim::bfs`):** Lock-free `FingerprintTable`, `BitPacker`/`BitUnpacker`, zero-overhead shortest counterexample reconstruction (`rsysdsl model-check`). Demonstrated by **`microwave_sim`** (door-interlock FMEA) and **`ptp_switch_sim`** (exhaustive BMCA single-master & holdover safety proof).
+
+```bash
+rsysdsl verify --scenario ptp_gptp_spike               # 20 s gPTP convergence (PTP-001)
+rsysdsl verify --scenario ptp_qos_protected            # 142-into-100 Mbps QoS isolation (PTP-002, PTP-003)
+rsysdsl model-check --check ptp-bmca-nominal           # exhaustive BMCA split-brain proof (PTP-004)
+rsysdsl trace-matrix --model ptp-switch --verify       # unified 4/4 PASS ASPICE matrix
+```
+
