@@ -12,6 +12,7 @@
 //! - [`Registry`]: named scenarios for `rsysdsl verify --scenario <name>`.
 
 pub mod bfs;
+pub mod des;
 mod integrate;
 mod monitor;
 mod registry;
