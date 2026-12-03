@@ -32,6 +32,7 @@ pub mod mechanics;
 pub mod natural;
 pub mod power;
 pub mod software;
+pub mod timing;
 
 /// Convenience re-export of all standard library SysML packages and Rust types.
 #[allow(ambiguous_glob_reexports)]
@@ -44,6 +45,7 @@ pub mod prelude {
     pub use crate::natural::sysml_std_natural::*;
     pub use crate::power::sysml_std_power::*;
     pub use crate::software::sysml_std_software::*;
+    pub use crate::timing::sysml_std_timing::*;
 }
 
 /// Returns all `sysml-std` library packages in dependency order for `Model::new(...)`.
@@ -57,6 +59,7 @@ pub fn std_packages() -> Vec<sysml_dsl::ir::Package> {
         hmi::sysml_std_hmi::sysml_package(),
         natural::sysml_std_natural::sysml_package(),
         software::sysml_std_software::sysml_package(),
+        timing::sysml_std_timing::sysml_package(),
     ]
 }
 
