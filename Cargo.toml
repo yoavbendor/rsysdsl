@@ -26,6 +26,7 @@ members = [
     "examples/automotive_aeb",
     "examples/px4_fmuv6x",
     "examples/ptp_switch",
+    "examples/ptp_switch_sim",
 ]
 exclude = [
     "third_party/open-mbee/crates/sysmlv2-syntax",
@@ -64,6 +65,7 @@ starter-model = { path = "examples/starter_model" }
 automotive-aeb = { path = "examples/automotive_aeb" }
 px4-fmuv6x = { path = "examples/px4_fmuv6x" }
 ptp-switch = { path = "examples/ptp_switch" }
+ptp-switch-sim = { path = "examples/ptp_switch_sim" }
 
 # Primary SysML v2 parser & validation oracle (vendored from Open-MBEE/sysml-toolkit rev c8d256b
 # so Cargo never downloads the 2.1 GB upstream SysML-v2-Release git submodule)

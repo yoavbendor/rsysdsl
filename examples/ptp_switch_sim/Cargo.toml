@@ -1,0 +1,16 @@
+[package]
+name = "ptp-switch-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dual-engine verification runner for ptp-switch: exhaustive BFS BMCA checks + pure-Rust DES gPTP/QoS scenarios"
+
+[dependencies]
+ptp-switch = { workspace = true }
+sysml-dsl = { workspace = true }
+sysml-ir = { workspace = true }
+sysml-sim = { workspace = true }
+sysml-std = { workspace = true }
+serde_json = { workspace = true }
