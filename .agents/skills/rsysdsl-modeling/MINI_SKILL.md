@@ -132,6 +132,7 @@ Add `use sysml_std::prelude::*;` (Rust) + the matching `#[sysml::import("SysmlSt
 | Mechanics | `SysmlStdMechanics::*` | `ElectricMotor`, `ThermalEnclosure` |
 | Electronics | `SysmlStdElectronics::*` | `Microcontroller`, `SensorBase` |
 | HMI / SW | `SysmlStdHmi::*`, `SysmlStdSoftware::*` | `HmiPanel`, `ComputeNode`, `SwPartition`, `SwTask`, `BusChannel` |
+| Timing / TSN | `SysmlStdTiming::*` | `PtpGrandmaster`, `TimeAwareBridge`, `PtpEndStation`, `PtpSyncLink` |
 
 ```rust
 // Specializing a sysml-std base (redefine known specs; use tbd_value if omitted):
@@ -159,6 +160,7 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
+| PTP / TSN / packet sim? | Model declaratively with `SysmlStdTiming` (`examples/ptp_switch`); put `sysml_sim::des` (gPTP/QoS) & `sysml_sim::bfs` (BMCA) runners in a separate `<name>_sim` crate (`examples/ptp_switch_sim`). |
 
 ---
 
