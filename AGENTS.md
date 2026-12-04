@@ -176,4 +176,17 @@ Use these IR operators (they run on emitted/lifted `.sysml` in milliseconds — 
    - `sysml_ir::SwHwSystem` + `sysml_emit::validate_ir` are an **internal lowering / brownfield-import library, not for authoring**: the builder lowers onto `SysmlStdSoftware` and `validate_ir` runs the same lint rules on the lowered IR (debug build: ~26 ms on a synthetic 2,040-element builder model). No builder example remains: the PX4 FMUv6X brownfield example was migrated to macros in `examples/px4_fmuv6x/`.
 7. **Deterministic Simulation & Live Trace Playback (`verify --trace` + `view --trace`) — PR #8:**
    - `rsysdsl verify --list` / `rsysdsl verify --scenario dw-nominal --trace target/dw_trace.json` → `rsysdsl view --model dishwasher --trace target/dw_trace.json -o target/dw_sim.html` embeds an interactive Play/Pause timeline scrubber, mode pill, verdict badges, and SVG sparklines.
+8. **Unified Session Trace (`RSYSDSL_TRACE` + `DOCMEM_TRACE` + `tools/trace_watch.py` + `rsysdsl note`):**
+   - Point `DOCMEM_TRACE_LOG`, `RSYSDSL_TRACE_LOG`, and the zero-dependency folder watcher (`tools/trace_watch.py`) at **one shared JSONL file** to capture every `docmem` search/read-back, every real-time `.rs`/`.sysml`/`Cargo.toml` edit across both the model crate and common-parts directories, and every `rsysdsl` command/diagnostic (`RSYSDSL_TRACE=0..3`, zero overhead when off):
+     ```bash
+     export SESSION_TRACE=/tmp/session_trace.jsonl
+     export DOCMEM_TRACE=3  DOCMEM_TRACE_LOG="$SESSION_TRACE"
+     export RSYSDSL_TRACE=3 RSYSDSL_TRACE_LOG="$SESSION_TRACE"
+     python3 tools/trace_watch.py --level 3 --log "$SESSION_TRACE" ~/my_sys/my_model crates/sysml-std &
+     ```
+   - **Agent intent notes:** Before starting a crystallization phase or tricky refactor, agents may record a 1-line intent entry into the same trace log (writes even when `RSYSDSL_TRACE=0` as long as `RSYSDSL_TRACE_LOG` or `--trace-log` is set):
+     ```bash
+     rsysdsl note "Wiring CAN bus ports between PDU and ECU" --phase phase-2 --model my_model
+     ```
 - **Architecture & Benchmark Docs:** [`docs/BRAINSTORMING_COMPILER_PLAN.md`](docs/BRAINSTORMING_COMPILER_PLAN.md), [`docs/CORPUS_TO_MODEL_PLAN.md`](docs/CORPUS_TO_MODEL_PLAN.md), [`docs/FAILURE_SPEED_AND_ERRORS.md`](docs/FAILURE_SPEED_AND_ERRORS.md), [`docs/BROWNFIELD_AB_RESULTS.md`](docs/BROWNFIELD_AB_RESULTS.md).
+

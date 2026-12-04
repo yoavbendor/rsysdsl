@@ -26,6 +26,7 @@ use sysml_emit::{
 };
 mod check;
 mod scaffold;
+mod trace_log;
 
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions,
@@ -41,6 +42,18 @@ struct Cli {
     /// Pretty-print JSON output instead of compact single-line JSON.
     #[arg(long, global = true)]
     pretty: bool,
+
+    /// Debug trace verbosity (0=off, 1=commands+notes, 2=+diagnostics, 3=+full output; overrides RSYSDSL_TRACE).
+    #[arg(long, global = true)]
+    trace_level: Option<u8>,
+
+    /// Path to shared JSONL trace file (overrides RSYSDSL_TRACE_LOG).
+    #[arg(long, global = true)]
+    trace_log: Option<PathBuf>,
+
+    /// Mirror compact trace events to stderr (overrides RSYSDSL_TRACE_STDERR).
+    #[arg(long, global = true)]
+    trace_stderr: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -584,6 +597,20 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+
+    /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
+    Note {
+        /// Short description of current modeling intent, decision, or obstacle.
+        intent: String,
+
+        /// Optional crystallization phase label (e.g. `phase-1`, `phase-2`, `debug`).
+        #[arg(long)]
+        phase: Option<String>,
+
+        /// Optional model or crate name this note applies to.
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -702,7 +729,10 @@ fn print_json<T: Serialize>(val: &T, pretty: bool) {
         serde_json::to_string(val)
     };
     match text {
-        Ok(s) => println!("{s}"),
+        Ok(s) => {
+            trace_log::emit_output("json", &s);
+            println!("{s}");
+        }
         Err(e) => eprintln!("error: failed to serialize JSON output: {e}"),
     }
 }
@@ -754,24 +784,70 @@ fn resolve_lib_dir(stdlib: bool, lib: Option<PathBuf>) -> Result<Option<PathBuf>
     Ok(None)
 }
 
+fn command_name(cmd: &Commands) -> &'static str {
+    match cmd {
+        Commands::Emit { .. } => "emit",
+        Commands::Lift { .. } => "lift",
+        Commands::RoundtripCheck { .. } => "roundtrip-check",
+        Commands::Verify { .. } => "verify",
+        Commands::ModelCheck { .. } => "model-check",
+        Commands::Audit { .. } => "audit",
+        Commands::Tbd { .. } => "tbd",
+        Commands::TraceMatrix { .. } => "trace-matrix",
+        Commands::Validate { .. } => "validate",
+        Commands::SafetyReport { .. } => "safety-report",
+        Commands::Lint { .. } => "lint",
+        Commands::View { .. } => "view",
+        Commands::New { .. } => "new",
+        Commands::Check { .. } => "check",
+        Commands::Reconcile { .. } => "reconcile",
+        Commands::Budget { .. } => "budget",
+        Commands::TradeStudy { .. } => "trade-study",
+        Commands::WhatIf { .. } => "what-if",
+        Commands::Refute { .. } => "refute",
+        Commands::Elevate { .. } => "elevate",
+        Commands::Slice { .. } => "slice",
+        Commands::Note { .. } => "note",
+    }
+}
+
+fn exit_code_u8(code: ExitCode) -> u8 {
+    if code == ExitCode::SUCCESS {
+        0
+    } else if code == ExitCode::from(1) {
+        1
+    } else {
+        2
+    }
+}
+
 fn main() -> ExitCode {
+    let raw_argv: Vec<String> = std::env::args().skip(1).collect();
     let cli = Cli::parse();
-    match cli.command {
-        Commands::Emit { model, output, raw } => cmd_emit(&model, output, raw, cli.pretty),
+    trace_log::init(cli.trace_level, cli.trace_log, cli.trace_stderr);
+    let guard = trace_log::CmdGuard::start(command_name(&cli.command), raw_argv);
+    let code = run_command(cli.command, cli.pretty);
+    guard.finish(exit_code_u8(code));
+    code
+}
+
+fn run_command(command: Commands, pretty: bool) -> ExitCode {
+    match command {
+        Commands::Emit { model, output, raw } => cmd_emit(&model, output, raw, pretty),
         Commands::Lift {
             files,
             output,
             emit_main,
-        } => cmd_lift(&files, output, emit_main, cli.pretty),
+        } => cmd_lift(&files, output, emit_main, pretty),
         Commands::RoundtripCheck {
             files,
             reemitted_out,
-        } => cmd_roundtrip_check(&files, reemitted_out, cli.pretty),
+        } => cmd_roundtrip_check(&files, reemitted_out, pretty),
         Commands::Verify {
             scenario,
             list,
             trace,
-        } => cmd_verify(&scenario, list, trace, cli.pretty),
+        } => cmd_verify(&scenario, list, trace, pretty),
         Commands::ModelCheck {
             check,
             list,
@@ -788,7 +864,7 @@ fn main() -> ExitCode {
             dfid,
             threads,
             slots,
-            cli.pretty,
+            pretty,
         ),
         Commands::Audit {
             model,
@@ -798,7 +874,7 @@ fn main() -> ExitCode {
             lib,
             strict,
             maturity,
-        } => cmd_audit(&model, &files, verify, stdlib, lib, strict, maturity.into(), cli.pretty),
+        } => cmd_audit(&model, &files, verify, stdlib, lib, strict, maturity.into(), pretty),
         Commands::Tbd {
             model,
             files,
@@ -809,9 +885,9 @@ fn main() -> ExitCode {
             write_baseline,
         } => {
             if let Some(path) = baseline.filter(|_| check || write_baseline) {
-                cmd_tbd_baseline(&model, &files, &path, write_baseline, cli.pretty)
+                cmd_tbd_baseline(&model, &files, &path, write_baseline, pretty)
             } else {
-                cmd_tbd(&model, &files, format, output, cli.pretty)
+                cmd_tbd(&model, &files, format, output, pretty)
             }
         }
         Commands::TraceMatrix {
@@ -820,26 +896,26 @@ fn main() -> ExitCode {
             format,
             verify,
             output,
-        } => cmd_trace_matrix(&model, &files, format, verify, output, cli.pretty),
+        } => cmd_trace_matrix(&model, &files, format, verify, output, pretty),
         Commands::Validate {
             files,
             stdlib,
             lib,
             strict,
-        } => cmd_validate(&files, stdlib, lib, strict, cli.pretty),
+        } => cmd_validate(&files, stdlib, lib, strict, pretty),
         Commands::SafetyReport {
             model,
             files,
             format,
             output,
-        } => cmd_safety_report(&model, &files, format, output, cli.pretty),
+        } => cmd_safety_report(&model, &files, format, output, pretty),
         Commands::Lint {
             model,
             files,
             format,
             strict,
             output,
-        } => cmd_lint(&model, &files, format, strict, output, cli.pretty),
+        } => cmd_lint(&model, &files, format, strict, output, pretty),
         Commands::View {
             files,
             model,
@@ -864,19 +940,19 @@ fn main() -> ExitCode {
             trace,
             aspect.map(Into::into),
             port,
-            cli.pretty,
+            pretty,
         ),
         Commands::New {
             name,
             dir,
             in_repo_example,
             no_workspace: _,
-        } => cmd_new(&name, dir, in_repo_example, cli.pretty),
+        } => cmd_new(&name, dir, in_repo_example, pretty),
         Commands::Check {
             dir,
             no_lint,
             format,
-        } => cmd_check(&dir, no_lint, format, cli.pretty),
+        } => cmd_check(&dir, no_lint, format, pretty),
         Commands::Reconcile {
             kg,
             files,
@@ -891,7 +967,7 @@ fn main() -> ExitCode {
             corpus_dir.as_deref(),
             format,
             strict,
-            cli.pretty,
+            pretty,
         ),
         Commands::Budget {
             files,
@@ -915,7 +991,7 @@ fn main() -> ExitCode {
                 max_cost_usd,
             },
             strict,
-            cli.pretty,
+            pretty,
         ),
         Commands::TradeStudy {
             files,
@@ -938,7 +1014,7 @@ fn main() -> ExitCode {
                 ..Default::default()
             },
             (ranges, contexts, grid),
-            cli.pretty,
+            pretty,
         ),
         Commands::WhatIf {
             files,
@@ -948,7 +1024,7 @@ fn main() -> ExitCode {
             ranges,
             contexts,
             grid,
-        } => cmd_what_if(&files, &model, delta_pct, format, (ranges, contexts, grid), cli.pretty),
+        } => cmd_what_if(&files, &model, delta_pct, format, (ranges, contexts, grid), pretty),
         Commands::Refute {
             files,
             model,
@@ -975,19 +1051,24 @@ fn main() -> ExitCode {
             (ranges, contexts, grid),
             format,
             strict,
-            cli.pretty,
+            pretty,
         ),
         Commands::Elevate {
             files,
             model,
             format,
-        } => cmd_elevate(&files, &model, format, cli.pretty),
+        } => cmd_elevate(&files, &model, format, pretty),
         Commands::Slice {
             aspect,
             files,
             model,
             output,
         } => cmd_slice(aspect.into(), &files, &model, output),
+        Commands::Note {
+            intent,
+            phase,
+            model,
+        } => cmd_note(&intent, phase.as_deref(), model.as_deref(), pretty),
     }
 }
 
@@ -2436,8 +2517,26 @@ fn cmd_new(name: &str, dir: Option<PathBuf>, in_repo_example: bool, pretty: bool
 fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> ExitCode {
     match check::run_check(dir, no_lint) {
         Ok(report) => {
+            if trace_log::enabled(2) {
+                let mut fields = serde_json::Map::new();
+                fields.insert("crate_dir".into(), serde_json::json!(report.crate_dir));
+                fields.insert("ok".into(), serde_json::json!(report.ok));
+                fields.insert("stage_reached".into(), serde_json::json!(report.stage_reached));
+                fields.insert(
+                    "diagnostic_count".into(),
+                    serde_json::json!(report.diagnostics.len()),
+                );
+                if let Ok(diags) = serde_json::to_value(&report.diagnostics) {
+                    fields.insert("diagnostics".into(), diags);
+                }
+                trace_log::emit("check.result", 2, fields);
+            }
             match format {
-                LintFormat::Markdown => print!("{}", check::render_check_markdown(&report)),
+                LintFormat::Markdown => {
+                    let md = check::render_check_markdown(&report);
+                    trace_log::emit_output("markdown", &md);
+                    print!("{md}");
+                }
                 LintFormat::Json => print_json(&report, pretty),
             }
             if report.ok {
@@ -2447,8 +2546,39 @@ fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> Exi
             }
         }
         Err(e) => {
+            if trace_log::enabled(1) {
+                let mut fields = serde_json::Map::new();
+                fields.insert("crate_dir".into(), serde_json::json!(dir.display().to_string()));
+                fields.insert("error".into(), serde_json::json!(e));
+                trace_log::emit("check.error", 1, fields);
+            }
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
     }
+}
+
+fn cmd_note(intent: &str, phase: Option<&str>, model: Option<&str>, pretty: bool) -> ExitCode {
+    let path = trace_log::emit_agent_note(intent, phase, model);
+    #[derive(Serialize)]
+    struct NoteOut<'a> {
+        ok: bool,
+        intent: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<&'a str>,
+        log_path: String,
+    }
+    print_json(
+        &NoteOut {
+            ok: true,
+            intent,
+            phase,
+            model,
+            log_path: path.display().to_string(),
+        },
+        pretty,
+    );
+    ExitCode::SUCCESS
 }
