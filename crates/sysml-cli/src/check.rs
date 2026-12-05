@@ -279,6 +279,8 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 "fix: add `#[sysml::satisfy(req = <ReqStruct>, id = \"{}\")]` on the realizing #[sysml::part].",
                 f.element
             )
+        } else if let Some(camel) = snake_redefines_hint(&f.message) {
+            camel
         } else if is_err {
             "fix: check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into()
         } else {
@@ -478,5 +480,44 @@ path = "src/bin/emit.rs"
         let (pkg, bin) = parse_cargo_emit_info(toml);
         assert_eq!(pkg, "solar-pump");
         assert_eq!(bin.as_deref(), Some("emit-solar-pump"));
+    }
+}
+
+/// `redefines = "hull_thickness"` passes the compile-time ancestor check (which accepts both the
+/// Rust and the SysML field name) but is emitted verbatim, so the strict audit reports an
+/// unresolved reference. Point at the emitted camelCase name instead of imports.
+fn snake_redefines_hint(message: &str) -> Option<String> {
+    let rest = message.split("unresolved reference `").nth(1)?;
+    let name = rest.split('`').next()?;
+    if !name.contains('_') || name.contains("::") || name.contains('.') {
+        return None;
+    }
+    let mut camel = String::new();
+    let mut up = false;
+    for ch in name.chars() {
+        if ch == '_' {
+            up = !camel.is_empty();
+        } else if up {
+            camel.extend(ch.to_uppercase());
+            up = false;
+        } else {
+            camel.push(ch);
+        }
+    }
+    Some(format!(
+        "fix: `{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
+    ))
+}
+
+#[cfg(test)]
+mod snake_redefines_hint_tests {
+    use super::snake_redefines_hint;
+
+    #[test]
+    fn suggests_camel_case_for_snake_reference() {
+        let hint = snake_redefines_hint("[openmbee:strict-warning:model_ref] x.sysml:211:23: unresolved reference `hull_thickness`").unwrap();
+        assert!(hint.contains("redefines = \"hullThickness\""), "{hint}");
+        assert!(snake_redefines_hint("unresolved reference `Mass`").is_none());
+        assert!(snake_redefines_hint("unresolved reference `SI::kg`").is_none());
     }
 }
