@@ -244,6 +244,10 @@ def _resolve_api_token(api_key: str | None) -> str:
     return api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY") or "none"
 
 
+def _http_timeout() -> float:
+    return float(os.environ.get("MODELING_HTTP_TIMEOUT", "600"))
+
+
 def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
     """POST a chat/completions request using stdlib urllib (zero external deps, DOCMEM_CA_BUNDLE aware)."""
     import urllib.request
@@ -251,11 +255,12 @@ def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
     url = api_base.rstrip("/") + "/chat/completions"
     token = _resolve_api_token(api_key)
     ctx = _ssl_context()
+    timeout = _http_timeout()
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
     for attempt in range(4):
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=300, context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
                 return json.load(r)
         except Exception as exc:
             if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
@@ -274,13 +279,14 @@ def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str
         api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
         base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
         ctx = _ssl_context()
+        timeout = _http_timeout()
         body = {"model": args.review_model or args.model, "max_tokens": max_tokens, "system": system,
                 "messages": [{"role": "user", "content": user}]}
         for attempt in range(4):
             req = urllib.request.Request(f"{base}/v1/messages", data=json.dumps(body).encode("utf-8"), headers={
                 "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=300, context=ctx) as r:
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
                     data = json.load(r)
                 text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
                 return text.strip(), data.get("usage") or {}
@@ -1046,6 +1052,11 @@ def main(argv: list[str] | None = None) -> None:
             env["DOCMEM_TRACE"] = "3"
             env["DOCMEM_TRACE_LOG"] = str(docmem_trace)
             dargs = [str(x) for x in (fn_args.get("args") or [])]
+            if len(dargs) == 1 and " " in dargs[0]:
+                import shlex
+                dargs = shlex.split(dargs[0])
+            if dargs and dargs[0] == "docmem":
+                dargs = dargs[1:]
             if dargs and dargs[0] in ("find", "read", "trace", "outline") and "--session" not in dargs:
                 # fresh handle/read-tracking session per run: no "(already read)" carry-over from earlier runs
                 dargs = [dargs[0], "--session", session_name] + dargs[1:]
