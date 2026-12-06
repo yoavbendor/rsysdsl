@@ -25,6 +25,9 @@
 //!   latched faults / final states, so it never fails `--strict`.
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
+//! - `count_attribute_instead_of_multiplicity` (warning): an attribute counting parts
+//!   (`f1EngineCount`, `numberOfTubes`) beside a single-valued part usage of that part; the
+//!   count belongs on the usage as `mult = "<n>"`.
 //! - `renamed_inherited_attribute` (warning): a part declares a new attribute whose name is an
 //!   inherited (model, non-library) attribute's name plus words from the part's own or its
 //!   ancestors' names, with the same unit (`torpedoLength` beside inherited `length` on
@@ -376,6 +379,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
 
     // 4b. Attribute reuse smells along specialization chains (model parts only).
     findings.extend(attribute_reuse_findings(&parts, &part_parents));
+    findings.extend(count_attribute_findings(&parts));
 
     // 5. Numeric sysml-std defaults inherited without a redefinition.
     findings.extend(inherited_std_defaults(model));
@@ -760,6 +764,68 @@ fn name_tokens(name: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// `count_attribute_instead_of_multiplicity` (see module docs): an attribute such as
+/// `f1EngineCount` / `numberOfF1Engines` next to a single-valued part usage `f1Engine: F1Engine`.
+fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFinding> {
+    const COUNT_WORDS: [&str; 4] = ["count", "number", "num", "qty"];
+    let singular = |t: &str| -> String {
+        t.strip_suffix("es")
+            .filter(|b| b.ends_with('s') || b.ends_with('x') || b.ends_with("ch") || b.ends_with("sh"))
+            .or_else(|| t.strip_suffix('s').filter(|b| !b.ends_with('s')))
+            .unwrap_or(t)
+            .to_string()
+    };
+    let mut findings = Vec::new();
+    for (pkg, is_lib, p) in parts {
+        if *is_lib {
+            continue;
+        }
+        for a in &p.attributes {
+            let Some(aname) = &a.name else { continue };
+            let toks = name_tokens(aname);
+            if !toks.iter().any(|t| COUNT_WORDS.contains(&t.as_str())) {
+                continue;
+            }
+            let subject: Vec<String> = toks
+                .iter()
+                .filter(|t| !COUNT_WORDS.contains(&t.as_str()) && !matches!(t.as_str(), "of" | "per"))
+                .map(|t| singular(t))
+                .collect();
+            if subject.is_empty() {
+                continue;
+            }
+            let usage = p.parts.iter().find(|u| {
+                u.multiplicity.is_none()
+                    && std::iter::once(u.name.clone().unwrap_or_default())
+                        .chain(u.type_names.iter().map(|t| simple_name(t).to_string()))
+                        .any(|n| {
+                            let ut: Vec<String> = name_tokens(&n).iter().map(|t| singular(t)).collect();
+                            !ut.is_empty() && ut == subject
+                        })
+            });
+            let Some(u) = usage else { continue };
+            let uname = u.name.clone().unwrap_or_default();
+            findings.push(LintFinding {
+                code: "count_attribute_instead_of_multiplicity".to_string(),
+                severity: LintSeverity::Warning,
+                package: pkg.clone(),
+                element: format!("{}.{}", p.name, aname),
+                message: format!(
+                    "`{}` stores `{aname}` as a number beside the single part usage `{uname}`: the model shows one `{}` where the system has several.",
+                    p.name,
+                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("part")
+                ),
+                suggestion: format!(
+                    "Put the count on the usage as a multiplicity and drop the attribute: `#[sysml::part(mult = \"<n>\")] pub {}: [{}; <n>]` (or `mult = \"<n>\"` on the existing field), with the `/// Source:` line of the count above it.",
+                    to_snake(&uname),
+                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("Part")
+                ),
+            });
+        }
+    }
+    findings
 }
 
 /// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
@@ -1189,6 +1255,51 @@ mod tests {
             .find(|f| f.code == "inherited_std_default")
             .expect("finding");
         assert!(!f.message.contains("frequency"), "{}", f.message);
+    }
+
+    #[test]
+    fn lint_flags_count_attribute_until_multiplicity() {
+        let model = |fixed: bool| {
+            let engine = sysml_ir::PartUsage {
+                name: Some("f1Engine".into()),
+                type_names: vec!["F1Engine".into()],
+                multiplicity: fixed.then(|| sysml_ir::Multiplicity::new(None::<String>, "5")),
+                ..Default::default()
+            };
+            let attrs = if fixed {
+                vec![]
+            } else {
+                vec![AttributeUsage {
+                    name: Some("f1EngineCount".into()),
+                    type_name: Some("Integer".into()),
+                    value: Some("5".into()),
+                    ..Default::default()
+                }]
+            };
+            Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![
+                    PackageMember::PartDef(PartDef { name: "F1Engine".into(), ..Default::default() }),
+                    PackageMember::PartDef(PartDef {
+                        name: "SIcStage".into(),
+                        attributes: attrs,
+                        parts: vec![engine],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }])
+        };
+        let rep = lint_model("m", &model(false));
+        let f = rep
+            .findings
+            .iter()
+            .find(|f| f.code == "count_attribute_instead_of_multiplicity")
+            .expect("finding");
+        assert_eq!(f.element, "SIcStage.f1EngineCount");
+        assert!(f.suggestion.contains("mult = \"<n>\""), "{}", f.suggestion);
+        let rep = lint_model("m", &model(true));
+        assert!(!rep.findings.iter().any(|f| f.code == "count_attribute_instead_of_multiplicity"));
     }
 
     #[test]

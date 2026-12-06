@@ -352,6 +352,12 @@ enum Commands {
         /// Deprecated no-op alias (standalone out-of-source crates are now the default).
         #[arg(long, hide = true)]
         no_workspace: bool,
+
+        /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
+        /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
+        /// file and line). Package files demand a `/// Source:` line on every valued attribute.
+        #[arg(long)]
+        split: bool,
     },
 
     /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
@@ -947,7 +953,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             dir,
             in_repo_example,
             no_workspace: _,
-        } => cmd_new(&name, dir, in_repo_example, pretty),
+            split,
+        } => cmd_new(&name, dir, in_repo_example, split, pretty),
         Commands::Check {
             dir,
             no_lint,
@@ -2500,8 +2507,14 @@ fn cmd_validate(
     }
 }
 
-fn cmd_new(name: &str, dir: Option<PathBuf>, in_repo_example: bool, pretty: bool) -> ExitCode {
-    match scaffold::scaffold(name, dir, in_repo_example) {
+fn cmd_new(
+    name: &str,
+    dir: Option<PathBuf>,
+    in_repo_example: bool,
+    split: bool,
+    pretty: bool,
+) -> ExitCode {
+    match scaffold::scaffold_with(name, dir, in_repo_example, split) {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);

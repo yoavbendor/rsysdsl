@@ -7,12 +7,14 @@ Use this compact guide instead of the full manual when authoring a new model wit
 ## 5 Non-Negotiable Rules
 
 1. **Out-of-source only:** Run `rsysdsl new <name>` (scaffolds `~/my_sys/<name>`). Never write user models inside `rsysdsl/examples/`.
-2. **Rust only:** Edit `src/lib.rs`. Never hand-edit `.sysml`.
+2. **Rust only:** Edit `src/lib.rs`, or the package files of a `rsysdsl new --split` crate (`src/types.rs`, `src/requirements.rs`, `src/subsystems.rs`, `src/context.rs`). Never hand-edit `.sysml`.
 3. **No raw Rust in `#[sysml::package]`:** No raw `fn`, `impl`, `static`, `trait`, or unannotated `struct`/`enum`. Pure formulas use `#[sysml::calc] pub fn`.
 4. **Never invent numbers or units:**
    - Every numeric `#[sysml::attr]` MUST declare one of: `unit = "<SI>"`, `dimensionless`, `tbd_unit = "reason"`, or `custom_unit = "reason"` (with `unit = "..."`).
    - Missing spec value? Use `tbd_value = "reason"` (NO `default = ...`).
    - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Never use `ms`, `kN`, `%`, `rpm` without `custom_unit = "reason"`.
+   - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part(mult = "5")] pub f1_engine: [F1Engine; 5]`.
+   - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (a compile error in `--split` crates when missing).
 5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
 
 ---
@@ -168,6 +170,12 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 
 ---
 
+## More Per Topic
+
+[`references/REFERENCE.md`](references/REFERENCE.md) has one short section per topic: `skeleton` (compile the architecture with TBD values first), `override`, `multiplicity`, `tbd`, `source`, `units`, `requirement`, `connect`, `instances`.
+
+---
+
 ## Fast Fixes for Common Errors
 
 | Error | 1-Line Fix |
@@ -179,6 +187,9 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
 | `renamed_inherited_attribute` / `repeated_sibling_attribute` (lint) | Declare the attribute once on the parent; on each child use `#[sysml::attr(redefines = "camelName", default = ..., unit = "...")]` (example above). |
+| `count_attribute_instead_of_multiplicity` (lint) | Delete the count attribute; put `mult = "<n>"` on the part usage and make the field `[Part; n]`. |
+| `attribute ... states a value but has no source` | Add the `/// Source: ...` line above it, or turn the value into `tbd_value = "reason"`. |
+| `requirement ... has no source` | Add `#[sysml::rationale("Source: <Doc> › <Section> (line N): <shall sentence>")]`. |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
 | PTP / TSN / packet sim? | Model declaratively with `SysmlStdTiming` (`examples/ptp_switch`); put `sysml_sim::des` (gPTP/QoS) & `sysml_sim::bfs` (BMCA) runners in a separate `<name>_sim` crate (`examples/ptp_switch_sim`). |
 
