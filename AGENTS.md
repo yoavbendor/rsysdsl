@@ -190,5 +190,6 @@ Use these IR operators (they run on emitted/lifted `.sysml` in milliseconds — 
      ```bash
      rsysdsl note "Wiring CAN bus ports between PDU and ECU" --phase phase-2 --model my_model
      ```
+- **Documents -> model agent loop:** [`tools/modeling_loop/`](tools/modeling_loop/) drives a model (Haiku, any OpenAI-compatible model) over a docmem knowledge base to write and check an rsysdsl model; the pipeline is in [`docs/PIPELINE.md`](docs/PIPELINE.md).
 - **Architecture & Benchmark Docs:** [`docs/BRAINSTORMING_COMPILER_PLAN.md`](docs/BRAINSTORMING_COMPILER_PLAN.md), [`docs/CORPUS_TO_MODEL_PLAN.md`](docs/CORPUS_TO_MODEL_PLAN.md), [`docs/FAILURE_SPEED_AND_ERRORS.md`](docs/FAILURE_SPEED_AND_ERRORS.md), [`docs/BROWNFIELD_AB_RESULTS.md`](docs/BROWNFIELD_AB_RESULTS.md).
 

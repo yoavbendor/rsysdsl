@@ -1,0 +1,31 @@
+# Modeling agent loop: documents -> checked rsysdsl model
+
+A model (Claude Haiku, or any OpenAI-compatible model) researches a docmem knowledge base and writes an
+rsysdsl model crate; every write is checked with `rsysdsl check` (rustc + strict OMG audit + lint).
+Phases, tools and guarantees: [`docs/PIPELINE.md`](../../docs/PIPELINE.md).
+
+| File | What |
+|---|---|
+| `modeling_agent_loop.py` | The loop: skeleton -> fill (loop v3), `plan_variants`, coverage rounds, structural review, LLM code review, rubric, prompt cache, `--cargo-cache`, `--variation` |
+| `modeling_agent_loop.sh` | Wrapper that picks docmem's venv Python |
+| `model_from_docs.py` | One command: build the KB with docmem (`scan`, `index`, `scope save`), run the loop, write check/lint/tbd reports |
+| `test_modeling_agent_loop.py` | Unit tests (no LLM, no cargo): `python3 -m pytest tools/modeling_loop` |
+
+docmem is the knowledge-base library the loop calls. Run the loop with a Python that has docmem installed
+(docmem's `.venv`); the loop finds docmem's `MINI_SKILL.md` through the installed package, `$DOCMEM_REPO`, or a
+sibling `docmem` checkout, and the `docmem` CLI next to that Python (or `$DOCMEM_BIN`).
+
+```bash
+# from the rsysdsl repo root; DM = the docmem checkout
+cargo build --release -p sysml-cli            # the loop uses target/release/rsysdsl when present
+$DM/.venv/bin/python tools/modeling_loop/modeling_agent_loop.py --provider anthropic --api-base https://api.anthropic.com \
+  --model claude-haiku-5-5 --max-steps 40 --kb <kb> --scope <scope> \
+  --crate-dir ~/my_sys/pumps --crate-name pumps --log-dir /tmp/pumps_logs --product "the P-series pumps"
+
+# or from a folder of documents
+$DM/.venv/bin/python tools/modeling_loop/model_from_docs.py --docs ~/specs/pumps --product "the P-series pumps" \
+  --work ~/work/pumps --model claude-haiku-5-5
+```
+
+Keep examples in these files on invented products: `crates/sysml-cli/tests/no_eval_domain_terms.rs` fails on
+eval-corpus names in this folder (test files excepted).

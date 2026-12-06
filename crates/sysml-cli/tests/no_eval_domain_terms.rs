@@ -5,7 +5,8 @@
 //! (skill, reference, loop prompt) or in library code, the evals measure recall of our own
 //! examples instead. Examples in these paths use an invented product line instead.
 //!
-//! Scanned: the modeling skill, the modeling loop, the small-model tools and the library crates.
+//! Scanned: the modeling skill, the modeling loop (`tools/modeling_loop`, its `test_*` files excepted),
+//! the small-model tools and the library crates.
 //! Not scanned: `docs/`, `examples/`, `tests/fixtures/` (demos, eval material and ground truth)
 //! and the CLI's built-in demo model registry in `crates/sysml-cli/src/main.rs`.
 
@@ -20,6 +21,7 @@ const TERMS: &[&str] = &[
 const ROOTS: &[&str] = &[
     ".agents/skills/rsysdsl-modeling",
     "tools/small_model_eval",
+    "tools/modeling_loop",
     "crates/sysml-core/src",
     "crates/sysml-dsl/src",
     "crates/sysml-emit/src",

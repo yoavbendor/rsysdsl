@@ -1,0 +1,1274 @@
+#!/usr/bin/env python3
+"""Closed-loop Big-Brain (`Haiku` / `GPT-6-Luna` / `Gemini`) <-> `docmem` <-> `rsysdsl` modeling agent.
+
+Encodes the exact prompt, scaffold-preservation, scoping, and full-tracing workflow proven
+in the product-line modeling experiments:
+  1. Preserves the full `rsysdsl new` scaffolded `src/lib.rs` (imports, 4-layer macros,
+     `build_model()`, `audit_model_with_stdlib`, `lint_model`).
+  2. Equips the modeling agent with `run_docmem` (scoped `find --scope`, `outline`,
+     multi-handle `read`, `trace`, `note`, `next-fact`) guided by `MINI_SKILL.md`.
+  3. Runs `cargo test` (`rustc` + Open-MBEE OMG stdlib audit + strict lint) after every edit
+     until `rc=0`, then emits `.sysml` and runs `rsysdsl reconcile` when a KG export is present.
+  4. Captures unified full-verbosity traces (`DOCMEM_TRACE=3`, `RSYSDSL_TRACE=3`,
+     `rsysdsl/tools/trace_watch.py`, and `agent_trace.jsonl`) in `--log-dir`.
+
+The pipeline on one page (phases, tools, what each check guarantees): rsysdsl docs/PIPELINE.md.
+docmem is the knowledge-base library the loop calls: its `docmem` CLI and Python package (LLM client,
+variant tagging) must be installed, e.g. run this script with docmem's venv Python.
+
+Supports any OpenAI-compatible gateway (corporate `DOCMEM_API_BASE` + `DOCMEM_AUTH=token-cmd`
++ `DOCMEM_CA_BUNDLE`, Google AI Studio `GEMINI_API_KEY`, local Ollama) as well as native
+Anthropic API (`--provider anthropic` with `ANTHROPIC_API_KEY`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+# This file lives in rsysdsl (tools/modeling_loop/); the rsysdsl checkout is two levels up.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _docmem_repo() -> Path | None:
+    """The docmem checkout: $DOCMEM_REPO, else the source tree of the installed `docmem` package (an editable
+    install), else a sibling `docmem` folder next to this rsysdsl checkout."""
+    cands = []
+    if os.environ.get("DOCMEM_REPO"):
+        cands.append(Path(os.environ["DOCMEM_REPO"]))
+    try:
+        import docmem  # the loop needs the docmem package anyway (llm client, variant_tag)
+        cands.append(Path(docmem.__file__).resolve().parent.parent)
+    except ImportError:
+        pass
+    cands.append(REPO_ROOT.parent / "docmem")
+    for c in cands:
+        if (c / "MINI_SKILL.md").exists():
+            return c
+    return None
+
+
+def _docmem_mini_skill() -> str:
+    """docmem's guide for the agent (find / read / trace / note / next-fact), read from the docmem checkout."""
+    repo = _docmem_repo()
+    if repo is None:
+        raise SystemExit("modeling_agent_loop: docmem's MINI_SKILL.md not found; install docmem from a checkout "
+                         "(`pip install -e <docmem>`) or set DOCMEM_REPO")
+    return (repo / "MINI_SKILL.md").read_text(encoding="utf-8")
+
+
+def _docmem_bin() -> Path:
+    """$DOCMEM_BIN, else the venv running the loop, else the docmem checkout's .venv, else PATH."""
+    if os.environ.get("DOCMEM_BIN"):
+        return Path(os.environ["DOCMEM_BIN"])
+    repo = _docmem_repo()
+    for cand in (Path(sys.executable).parent / "docmem", *([repo / ".venv" / "bin" / "docmem"] if repo else [])):
+        if cand.exists():
+            return cand
+    return Path(shutil.which("docmem") or "docmem")
+
+
+V2_RULES = (
+    "\n\n### Research protocol (loop v2)\n"
+    "- `read` at most 3 handles per call; long outputs are cut and the cut handles are listed for you to re-read.\n"
+    "- `next-fact` is a *targeted* extractor: after `find` shows a spec-dense section, run "
+    "`['next-fact', '--db', '<KB>', '--scope', '<SCOPE>', '--section', '<exact section path from the Source: line>', '--batch', '8']` "
+    "to get verified facts (claim, fields, verbatim quote, line). Prefer it for numeric specs; it is cheap.\n"
+    "\n### Quality bar (loop v2, checked before `finish`)\n"
+    "- **Per-attribute provenance:** every `#[sysml::attr(default = ...)]` has a `///` line directly above it: "
+    "`/// Source: <section path exactly as docmem prints it> (line N): \"<short verbatim quote>\"`. Requirement "
+    "`rationale` cites the same way and quotes the sentence that states the requirement.\n"
+    "- **Hierarchy & reuse:** define each kind of equipment ONCE and reuse it. Put what several variants/instances "
+    "share in an `#[sysml::part(abstract)]` parent (with the shared part usages and attributes), then "
+    "`#[sysml::specializes(Parent)]` per variant/instance and `#[sysml::attr(redefines = \"camelCaseName\", ...)]` "
+    "only for values that differ. Instances named in the goal or the sources (e.g. specific units, builds or releases) are parts that "
+    "specialize their class and compose the shared hardware defs; never copy a def per instance.\n"
+    "- **No orphans:** every concrete part def is either used as a part usage, specialized, or is the single "
+    "top-level context. Variants must specialize their base, not float beside it.\n"
+)
+
+
+PACKAGE_FILES = ("types.rs", "requirements.rs", "subsystems.rs", "context.rs")
+
+V3_RULES = (
+    "\n\n### Workflow (loop v3): skeleton first, then fill\n"
+    "The crate is split: one file per package, `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs`, "
+    "`src/context.rs`. `src/lib.rs` (`build_model` + tests) is fixed; never write it. Each package file holds "
+    "the whole `#[sysml::package(..., require_source)] pub mod ... { ... }` block, doc comment included.\n"
+    "1. **Research** with `run_docmem` until you know the parts, the instances named in the goal, and the stated limits.\n"
+    "2. **Skeleton phase.** Write all four files with the real architecture: abstract bases, `specializes`, part "
+    "usages (`mult` for counts), ports, interfaces, connections, requirement shells, and every attribute where it "
+    "belongs, but with `tbd_value = \"skeleton: ...\"` and no numbers. `default =` / `value =` are refused in this "
+    "phase. The check (rustc + strict audit + lint) runs after each write; fix it while the files are small. When it "
+    "passes, the loop accepts the skeleton and switches to the fill phase.\n"
+    "3. **Fill phase.** Replace TBDs with values, one package at a time, using `edit_file` for small changes. Each "
+    "value gets `/// Source: <path exactly as docmem printed it> (line N): \"<verbatim quote>\"` (a missing source is "
+    "a compile error). Keep a TBD with its reason where the sources give no value. After each passing check the loop "
+    "lists Source lines whose path or quote does not match what you read; fix them.\n"
+    "4. **Finish.** `finish` runs a structural review, the source check and a rubric; fix what it reports, then call "
+    "`finish` again.\n"
+    "- Use `rsysdsl_reference` with a topic (skeleton, override, multiplicity, tbd, source, units, requirement, "
+    "connect, instances) when unsure of the syntax, instead of guessing.\n"
+)
+
+VARIANT_PLAN_RULES = (
+    "\n\n### Shared parts first (`plan_variants`)\n"
+    "Before the first `write_files`, call `plan_variants` once: name the abstract base and its variants, and for every "
+    "component say per variant whether the sources say it `has` it, say it `lacks` it, or leave it `unstated`, and "
+    "whether the sources describe it as part of the shared platform (the common design all variants are built on). "
+    "Unstated is not absent: a page about one variant usually lists only what is special about it. The loop answers "
+    "with where each component goes; follow it in the skeleton. Shared components are part usages on the abstract "
+    "base, inherited by every variant; a variant redefines the usage only where its count or type differs.\n"
+)
+
+CODE_REVIEW_SYSTEM = (
+    "You are a senior systems-modeling reviewer. You review an `rsysdsl` model (Rust structs with `#[sysml::...]` "
+    "attributes that compile to SysML v2) the way an experienced object-oriented designer reviews code: for reuse "
+    "and for a clear class hierarchy. You do not check facts or values; the sources were checked elsewhere."
+)
+
+CODE_REVIEW_PROMPT = (
+    "Goal of the model: {goal}\n\n"
+    "Review the model below for reuse and hierarchy only:\n"
+    "1. Parts, ports or attributes declared again in several sibling definitions that belong once on their common "
+    "base (`#[sysml::part(abstract)]`), with a redefinition where a variant differs.\n"
+    "2. Variants or instances that should specialize a base but stand beside it, or a base that is missing.\n"
+    "3. Values or parts placed on the wrong level (an instance-specific value on the class, a class-wide value "
+    "repeated on each instance, an assembly property on a component).\n"
+    "4. Copy-pasted structures (the same group of parts in several places) that should be one reusable part "
+    "definition used several times.\n"
+    "5. Hierarchy that is hard to read: one definition owning many unrelated parts with no grouping into "
+    "subsystems, or long chains of single-child wrappers.\n"
+    "6. Names that do not say what an element is.\n\n"
+    "Rules: do not ask for new facts, values or sources; never suggest deleting a sourced value; keep every "
+    "`/// Source:` line with the value it belongs to. Give at most 8 findings, most important first, each one line: "
+    "the file, the element, and the concrete change (what moves where, what specializes what). If the model has "
+    "no such issue, answer exactly `NO ISSUES`.\n\n"
+    "{code}"
+)
+
+
+VARIATION_RULES = (
+    "\n\n### Product line as a SysML variation\n"
+    "Besides the variants that specialize the abstract base, declare the product line as a variation: an enum "
+    "`#[sysml::variation(of = <Base>)]` with one entry per variant, and in the top-level context a usage "
+    "`#[sysml::part(variation = <Enum>)] pub selected: <Base>` beside the instances. See `rsysdsl_reference` "
+    "topic `variation`.\n"
+)
+
+
+def _plan_variants(fn_args: dict) -> tuple[str, dict]:
+    """Classify each component of a product line as base / variant-specific from a has/lacks/unstated table."""
+    base = str(fn_args.get("base") or "the abstract base").strip()
+    variants = [str(v).strip() for v in (fn_args.get("variants") or []) if str(v).strip()]
+    rows = fn_args.get("rows") or []
+    if len(variants) < 2:
+        return ("No product line (fewer than 2 variants): nothing to place. Write the skeleton.",
+                {"base": base, "variants": variants, "placement": {}})
+    on_base, specific, review = [], [], []
+    placement: dict[str, str] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        part = str(r.get("part") or "").strip()
+        if not part:
+            continue
+        per = {str(k).strip(): str(v).strip().lower() for k, v in (r.get("variants") or {}).items()}
+        st = [per.get(v, "unstated") for v in variants]
+        has = [v for v, x in zip(variants, st) if x == "has"]
+        lacks = [v for v, x in zip(variants, st) if x == "lacks"]
+        platform = bool(r.get("platform"))
+        if not lacks and (len(has) == len(variants) or (platform and has) or (platform and not has)):
+            on_base.append(part); placement[part] = "base"
+        elif lacks and len(has) >= 2:
+            specific.append(f"{part}: in {', '.join(has)} (not in {', '.join(lacks)}); if those variants share a "
+                            "parent between the base and them, put it there, else on each of them")
+            placement[part] = "intermediate"
+        elif not lacks and not platform and len(has) < len(variants):
+            review.append(f"{part}: stated for {', '.join(has) or 'no variant'}, unstated for the others. If the sources "
+                          "describe it as common design, put it on the base; if they tie it to these variants only, "
+                          "keep it there")
+            placement[part] = "review"
+        else:
+            specific.append(f"{part}: only in {', '.join(has) or '(none)'}")
+            placement[part] = "variant"
+    out = [f"Placement for `{base}` with variants {', '.join(variants)}:"]
+    if on_base:
+        out.append(f"- On `{base}` (inherited by every variant, declared once): " + ", ".join(on_base))
+    if specific:
+        out.append("- Variant-specific:\n  - " + "\n  - ".join(specific))
+    if review:
+        out.append("- Decide from the sources:\n  - " + "\n  - ".join(review))
+    out.append("Now write the skeleton with this placement. A variant whose count of a shared part differs "
+               "redefines the inherited usage instead of declaring a second one, and the base states the range of "
+               "counts across the variants (`mult = \"2..4\"`), because a redefinition may only narrow it. "
+               "See `rsysdsl_reference` topic `instances`.")
+    return "\n".join(out), {"base": base, "variants": variants, "placement": placement}
+
+
+def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str, dict]:
+    """A single tool-free model call (code review). Returns (text, usage)."""
+    if args.provider == "anthropic":
+        import urllib.request
+        api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
+        base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+        body = {"model": args.review_model or args.model, "max_tokens": max_tokens, "system": system,
+                "messages": [{"role": "user", "content": user}]}
+        for attempt in range(4):
+            req = urllib.request.Request(f"{base}/v1/messages", data=json.dumps(body).encode("utf-8"), headers={
+                "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    data = json.load(r)
+                text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
+                return text.strip(), data.get("usage") or {}
+            except Exception as exc:  # transient overload: back off and retry
+                if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
+                    raise
+                time.sleep(5 * (attempt + 1))
+    from docmem import llm as docmem_llm
+    api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
+    api_key = args.api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    client = docmem_llm.openai_client(api_base, api_key, role="llm", auth=os.environ.get("DOCMEM_AUTH"))
+    resp = client.chat.completions.create(model=args.review_model or args.model, max_tokens=max_tokens,
+                                          messages=[{"role": "system", "content": system},
+                                                    {"role": "user", "content": user}])
+    usage = getattr(resp, "usage", None)
+    return (resp.choices[0].message.content or "").strip(), (usage.model_dump() if usage is not None else {})
+
+
+RUBRIC = (
+    "Before finishing, check the model against this rubric and fix what fails (use `edit_file`):\n"
+    "1. Every variant and instance named in the goal or the sources is a part that specializes its class; values that differ per "
+    "instance are TBD on the class and redefined on the instance, not redeclared.\n"
+    "2. Every limit stated in the passages you read (a maximum, minimum, range or capacity) is a requirement "
+    "quoting its sentence, satisfied by the part that realizes it.\n"
+    "3. Each value sits on the element the source sentence is about (class vs variant vs instance; assembly vs "
+    "component).\n"
+    "4. Counts of identical parts are multiplicities (`mult`), not attributes.\n"
+    "5. A TBD is used only where the passages you read give no value, and its reason says so.\n"
+    "Then call `finish` again, saying in the summary which items you checked and what you changed."
+)
+
+
+def _cargo_cache_dir(rsysdsl_repo: Path, base: str) -> Path | None:
+    """Where a pre-built target directory for model crates of this rsysdsl checkout and compiler is kept.
+    Dependencies (rsysdsl's crates and their crates.io deps) are the same for every model crate, so a new
+    crate that starts from a copy compiles only itself (measured: 47 s cold vs 6 s from the copy)."""
+    if base == "off":
+        return None
+    def out(cmd, cwd=None):
+        try:
+            return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=30).stdout.strip()
+        except Exception:
+            return ""
+    key = hashlib.sha256("|".join([str(rsysdsl_repo.resolve()), out(["git", "rev-parse", "HEAD"], cwd=rsysdsl_repo),
+                                   out(["rustc", "-V"])]).encode()).hexdigest()[:16]
+    root = Path(base) if base != "auto" else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "rsysdsl" / "model-target"
+    return root / key
+
+
+def _cargo_cache_restore(cache: Path | None, crate_dir: Path) -> bool:
+    """Copy the cached target dir into a crate that has none. Modification times are kept (copy2):
+    cargo's fingerprints compare them, and a copy with new times rebuilds everything."""
+    target = crate_dir / "target"
+    if cache is None or not (cache / "target").is_dir() or target.exists():
+        return False
+    shutil.copytree(cache / "target", target, symlinks=True, copy_function=shutil.copy2)
+    return True
+
+
+def _cargo_cache_store(cache: Path | None, crate_dir: Path) -> bool:
+    """Keep this crate's built target dir for the next crate (once per key; atomic rename)."""
+    if cache is None or (cache / "target").is_dir() or not (crate_dir / "target" / "debug").is_dir():
+        return False
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f"target.tmp-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(crate_dir / "target", tmp, symlinks=True, copy_function=shutil.copy2)
+    try:
+        tmp.rename(cache / "target")
+    except OSError:  # another run stored it first
+        shutil.rmtree(tmp, ignore_errors=True)
+    return True
+
+
+def _rsysdsl_skill(repo: Path) -> str:
+    p = repo / ".agents" / "skills" / "rsysdsl-modeling" / "MINI_SKILL.md"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _rsysdsl_reference(repo: Path, topic: str) -> str:
+    p = repo / ".agents" / "skills" / "rsysdsl-modeling" / "references" / "REFERENCE.md"
+    if not p.exists():
+        return f"ERROR: {p} not found"
+    text = p.read_text(encoding="utf-8")
+    sections = {m.group(1).strip().lower(): m for m in re.finditer(r"^## (.+)$", text, re.M)}
+    keys = list(sections)
+    want = (topic or "").strip().lower()
+    if want not in sections:
+        return f"Unknown topic `{topic}`. Topics: {', '.join(keys)}"
+    m = sections[want]
+    nxt = [o.start() for o in sections.values() if o.start() > m.start()]
+    return text[m.start(): min(nxt) if nxt else len(text)].strip()
+
+
+_NORM = lambda t: re.sub(r"\s+", " ", t.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')).strip().lower()
+
+
+def _grounding_issues(code: str, seen_paths: set[str], read_text: str) -> list[str]:
+    """Source lines whose section path was never printed by docmem in this run, or whose quote is
+    not in the passages read in this run."""
+    import difflib
+
+    issues: list[str] = []
+    norm_read = _NORM(read_text)
+    norm_read_nc = re.sub(r"(?<=\d),(?=\d)", "", norm_read)
+    for m in re.finditer(r'Source:\s*(.+?)\s*\(line\s*(\d+)\)(?::\s*\\?"(.+?)\\?")?', code):
+        path, quote = m.group(1).strip(), m.group(3)
+        if path not in seen_paths:
+            close = difflib.get_close_matches(path, list(seen_paths), n=1, cutoff=0.6)
+            hint = f" Did you mean `{close[0]}`?" if close else " Use the path exactly as `find`/`read` printed it."
+            issues.append(f"Source path `{path}` was not printed by docmem in this run.{hint}")
+        if quote and len(quote) >= 8:
+            frags = [f for f in re.split(r"\s*(?:\.\.\.|\u2026)\s*", _NORM(quote)) if len(f) >= 6]
+            if frags and not all(f in norm_read or re.sub(r"(?<=\d),(?=\d)", "", f) in norm_read_nc for f in frags):
+                issues.append(f"Quote not found in the passages you read: \"{quote[:90]}\" (cite the exact words, or re-read the passage).")
+    return list(dict.fromkeys(issues))
+
+
+def _exclude_terms(exclude_note: str) -> list[str]:
+    """Distinctive terms of an exclusion note ("Exclude Type II, Type IX, Walter.") for path filtering."""
+    body = re.sub(r"(?i)^\s*exclude\s*", "", exclude_note or "")
+    return [t for t in (x.strip(" .;").lower() for x in re.split(r"[,;/]| and ", body)) if len(t) >= 4]
+
+
+def _relevant_sections(sections: list[dict], exclude_note: str) -> list[dict]:
+    """Sections worth a modeller's look: they state a number, and their path names no excluded topic."""
+    terms = _exclude_terms(exclude_note)
+    keep = []
+    for sec in sections:
+        path = str(sec.get("path") or "").lower()
+        if not re.search(r"\d", sec.get("text") or ""):
+            continue
+        if any(re.search(r"(?<![\w])" + re.escape(t) + r"(?![\w])", path) for t in terms):
+            continue
+        keep.append(sec)
+    return keep
+
+
+# One goal wording for every corpus: only the product name changes (`--product`). Its own words are not
+# search terms; neither are common English function words.
+GOAL_TEMPLATE = (
+    "Model {product} as a product line from the sources in the scope: the shared component definitions, the "
+    "variants and the individual units or builds the sources name, each specializing what it is built from; "
+    "counts of identical parts as multiplicities; the quantitative attributes the sources state, each with its "
+    "source; the main interfaces; and the requirements or limits the sources state. Use a TBD with a reason "
+    "where the sources give no value."
+)
+_STOP_WORDS = set(
+    "a an the and or of to in on at by for from with as is are be was were it its this that these those which what "
+    "when where who how than then into onto each every any all some only also just very more most such same other "
+    "their them they there here not no yes can could should would will shall may might must do does did have has had "
+    "include including incl e.g. etc via per about over under between".split())
+_GOAL_STOP = _STOP_WORDS | {w.lower() for w in re.findall(r"[A-Za-z]+", GOAL_TEMPLATE)}
+
+# A number followed by a unit token (SI symbols with prefixes, common derived and non-SI units, unit words):
+# measures sections by how many stated measurements they hold, whatever the domain.
+_UNIT_TOKENS = (
+    r"(?:[pnuµmckgt]|da|h)?(?:m|g|s|a|k|mol|cd|hz|n|pa|j|w|c|v|f|ohm|Ω|wb|h|lm|lx|wh|ah|ev|b|bit|bps|b/s|db|dbm|dbi|l)"
+    r"|t|rpm|°c|°f|°|%|min|bar|psi|atm|mph|kn|knots|nmi|mi|ft|feet|inch|inches|lb|lbs|lbf|oz|gal|hp|bhp|ps"
+    r"|tons|tonnes|metres|meters|kilometres|kilometers|seconds|minutes|hours|days|degrees|volts|watts|amps|hertz"
+    r"|u|kg/s|m/s|km/s|km/h|m/s2|m/s\^2|n·m|n\*m|nm|w/kg|wh/kg"
+)
+_UNIT_NUM = re.compile(r"\d+(?:[.,]\d+)?\s*(?:" + _UNIT_TOKENS + r")(?![\w])")
+
+
+def _goal_terms(goal: str) -> list[str]:
+    toks = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-/.]*[A-Za-z0-9]", goal or "")
+    return sorted({t.lower() for t in toks if t.lower() not in _GOAL_STOP and (len(t) >= 4 or re.search(r"\d", t))})
+
+
+def _rank_sections(sections: list[dict], goal: str) -> list[dict]:
+    """Most goal-relevant first: goal terms in the path and text (rarer terms weigh more), plus stated measurements."""
+    import math
+
+    terms = _goal_terms(goal)
+    texts = [(str(s.get("path") or "").lower(), (s.get("text") or "").lower()) for s in sections]
+    n = max(len(texts), 1)
+    idf = {t: math.log(1 + n / (1 + sum(1 for p, x in texts if t in x or t in p))) for t in terms}
+    scored = []
+    for sec, (p, x) in zip(sections, texts):
+        score = sum(idf[t] for t in terms if t in x) + 2 * sum(idf[t] for t in terms if t in p)
+        score += 0.5 * min(len(_UNIT_NUM.findall(x)), 10)
+        scored.append((score, sec))
+    return [sec for _, sec in sorted(scored, key=lambda st: -st[0])]
+
+
+def _unseen_sections(sections: list[dict], seen_paths: set[str], read_text: str) -> list[dict]:
+    """Sections whose path docmem never printed in this run and whose opening text was never read."""
+    norm_read = _NORM(read_text)
+    out = []
+    for sec in sections:
+        if sec["path"] in seen_paths:
+            continue
+        head = _NORM(sec["passages"][0]["text"])[:160]
+        if head and head in norm_read:
+            continue
+        out.append(sec)
+    return out
+
+
+def _variant_label(sec: dict, variants) -> str:
+    """`  [variant: X]` when the section's path, document or folder names exactly one variant."""
+    if not variants:
+        return ""
+    from docmem.facts import variant_tag
+    tag = variant_tag(variants, section_path=str(sec.get("path") or ""), doc_title=str(sec.get("doc_title") or sec.get("title") or ""),
+                      uri=str(sec.get("uri") or ""))
+    return f"  [variant: {tag}]" if tag else "  [variant: not named; may be shared]"
+
+
+def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[list[dict], str]:
+    """The next sections to show (at least one), as text with the exact Source path and line numbers. With
+    ``variants`` (from `plan_variants`), each header says which variant the structure ties the section to."""
+    shown, parts, used = [], [], 0
+    for sec in unseen:
+        block = f"### {sec['path']}{_variant_label(sec, variants)}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
+        if shown and used + len(block) > max_chars:
+            break
+        shown.append(sec)
+        parts.append(block[: max_chars] if not parts else block)
+        used += len(block)
+    return shown, "\n\n".join(parts)
+
+
+def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1,
+                         rsysdsl_repo: Path | None = None, variant_plan: bool = False,
+                         variation: bool = False) -> str:
+    mini_skill = _docmem_mini_skill()
+    if loop_version >= 3 and rsysdsl_repo is not None:
+        # v1/v2 only showed docmem's MINI_SKILL; v3 adds rsysdsl's authoring guide (syntax, lint fixes)
+        mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
+    excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
+    return (
+        "You are an expert Rust + SysML v2 systems engineer authoring an `rsysdsl` model crate.\n"
+        f"You have `run_docmem` to query the knowledge base at `{kb}` (scope: `{scope}`).\n"
+        "Follow `MINI_SKILL.md` strictly:\n\n"
+        f"{mini_skill}\n\n"
+        "### Modeling Rules (MUST follow)\n"
+        f"- **Always pass `--db {kb}`** to `run_docmem`, and **`--scope {scope}`** on every `find` call.\n"
+        "- **Verify before modeling:** never cite or model a fact you have not read with `[status: ok]` "
+        "(via `read H1 H2 ...` or `next-fact --scope`).\n"
+        + ("- **Preserve the scaffold contract:** keep the exact 4 package names and module names; `src/lib.rs` is fixed.\n"
+           if loop_version >= 3 else
+           "- **Preserve the scaffold contract:** keep `use sysml_dsl::prelude::*;`, the exact 4 package names, "
+           "`pub fn build_model() -> Model`, and `#[cfg(test)] mod tests` (`audit_model_with_stdlib` + `lint_model`) "
+           "from the scaffolded `src/lib.rs`.\n") +
+        "- **Units & counts:** SI units only (`m`, `m/s`, `W`, `s`, `kg`, `Pa`, `N`, `V`, `A`, `Hz`) on `Quantity<f64>` "
+        "(convert any non-SI unit the source uses to SI and note the original in `///` doc comments). "
+        "Dimensionless numbers (crew size, ratios) use `#[sysml::attr(default = ..., dimensionless)]` on `f64`; a count of "
+        "identical parts is a multiplicity on the part usage (`#[sysml::part(mult = \"5\")] pub impeller: [Impeller; 5]`), not an attribute.\n"
+        "- **No invented numbers:** if a requirement has no numeric threshold in the source, use `tbd_value = \"...\"`.\n"
+        "- **Interfaces & reuse:** with 3+ interfaces, declare an `#[sysml::interface(abstract)]` parent and "
+        "`#[sysml::specializes(...)]`. Share common subsystems across variants; do NOT duplicate identical port sets "
+        "across sibling concrete parts.\n"
+        "- **Provenance:** add `/// Provenance: <doc> › <section>` on every part and `#[sysml::rationale(\"Source: ...\")]` "
+        "on every requirement."
+        f"{excl}"
+        f"{V2_RULES if loop_version >= 2 else ''}"
+        f"{V3_RULES if loop_version >= 3 else ''}"
+        f"{VARIANT_PLAN_RULES if loop_version >= 3 and variant_plan else ''}"
+        f"{VARIATION_RULES if loop_version >= 3 and variation else ''}\n\n"
+        f"### Goal\n{goal}\n\n"
+        + ("Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
+           "`edit_file` / `write_files` -> call `finish`."
+           if loop_version >= 3 else
+           "Loop: research with `run_docmem` -> write & verify with `write_and_test_model` until `cargo test` returns `rc=0` "
+           "(0 compiler errors, 0 Open-MBEE audit warnings, 0 lint findings) -> call `finish`.")
+    )
+
+
+TOOLS_OPENAI = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_docmem",
+            "description": (
+                "Run a `docmem` CLI subcommand (e.g. ['find', '--db', '<KB>', '--scope', '<SCOPE>', 'query'], "
+                "['outline', '--db', '<KB>', 'H1'], ['read', '--db', '<KB>', 'H1', 'H2'], "
+                "['trace', '--db', '<KB>', 'H1'], ['next-fact', '--db', '<KB>', '--scope', '<SCOPE>', '--batch', '3'])."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments after `docmem`."}
+                },
+                "required": ["args"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_and_test_model",
+            "description": "Write the complete updated `src/lib.rs` and run `cargo test` (rustc + OMG stdlib audit + strict lint).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rust_code": {"type": "string", "description": "Complete Rust source code for `src/lib.rs`."}
+                },
+                "required": ["rust_code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "Call once `cargo test` passes (`rc=0`) to finalize the modeling session.",
+            "parameters": {
+                "type": "object",
+                "properties": {"summary": {"type": "string"}},
+                "required": ["summary"],
+            },
+        },
+    },
+]
+
+_PKG_ENUM = list(PACKAGE_FILES)
+TOOLS_OPENAI_V3 = [
+    TOOLS_OPENAI[0],
+    {
+        "type": "function",
+        "function": {
+            "name": "rsysdsl_reference",
+            "description": "Return one topic of the rsysdsl reference (skeleton, override, multiplicity, tbd, source, "
+                           "units, requirement, connect, instances, variation) with a compiling example.",
+            "parameters": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_files",
+            "description": "Write one or more whole package files (types.rs, requirements.rs, subsystems.rs, context.rs), "
+                           "then run the check (cargo test + rsysdsl check). Files not given are left as they are.",
+            "parameters": {
+                "type": "object",
+                "properties": {"files": {"type": "object", "description": "file name -> complete file content",
+                                         "additionalProperties": {"type": "string"}}},
+                "required": ["files"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "Replace `old` with `new` in one package file (`old` must occur exactly once), then run the check.",
+            "parameters": {
+                "type": "object",
+                "properties": {"file": {"type": "string", "enum": _PKG_ENUM}, "old": {"type": "string"},
+                               "new": {"type": "string"}},
+                "required": ["file", "old", "new"],
+            },
+        },
+    },
+    TOOLS_OPENAI[2],
+]
+
+PLAN_VARIANTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "plan_variants",
+        "description": "Before the skeleton: list the product line's components and which variants have each "
+                       "(has / lacks / unstated in the sources), so shared components go on the abstract base.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "base": {"type": "string", "description": "name of the abstract base all variants specialize"},
+                "variants": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "object", "properties": {
+                    "part": {"type": "string"},
+                    "platform": {"type": "boolean",
+                                 "description": "the sources describe it as part of the shared platform / common design"},
+                    "variants": {"type": "object", "description": "variant -> has | lacks | unstated",
+                                 "additionalProperties": {"type": "string", "enum": ["has", "lacks", "unstated"]}},
+                    "source": {"type": "string", "description": "the section(s) this comes from"}},
+                    "required": ["part", "variants"]}},
+            },
+            "required": ["base", "variants", "rows"],
+        },
+    },
+}
+TOOLS_OPENAI_V3_PLAN = TOOLS_OPENAI_V3[:1] + [PLAN_VARIANTS_TOOL] + TOOLS_OPENAI_V3[1:]
+
+
+def _anthropic_tools(tools: list[dict]) -> list[dict]:
+    return [{"name": t["function"]["name"], "description": t["function"]["description"],
+             "input_schema": t["function"]["parameters"]} for t in tools]
+
+
+TOOLS_ANTHROPIC = _anthropic_tools(TOOLS_OPENAI)
+TOOLS_ANTHROPIC_V3 = _anthropic_tools(TOOLS_OPENAI_V3)
+TOOLS_ANTHROPIC_V3_PLAN = _anthropic_tools(TOOLS_OPENAI_V3_PLAN)
+
+
+def _tools(args, anthropic: bool) -> list[dict]:
+    if args.loop_version < 3:
+        return TOOLS_ANTHROPIC if anthropic else TOOLS_OPENAI
+    plan = getattr(args, "variant_plan", "off") == "on"
+    if anthropic:
+        return TOOLS_ANTHROPIC_V3_PLAN if plan else TOOLS_ANTHROPIC_V3
+    return TOOLS_OPENAI_V3_PLAN if plan else TOOLS_OPENAI_V3
+
+
+def _structural_review(lib: str) -> list[str]:
+    """Cheap static review of lib.rs: orphan part defs, attributes without a source comment,
+    requirements without a quoted rationale. Returns human-readable issues (empty = pass)."""
+    lines = lib.splitlines()
+    issues: list[str] = []
+    parts: dict[str, str] = {}
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*pub struct (\w+)", line)
+        if not m:
+            continue
+        j, head = i - 1, []
+        while j >= 0 and lines[j].strip() and not lines[j].strip().endswith(("{", "}", ";")):
+            head.append(lines[j].strip()); j -= 1
+        h = " ".join(head)
+        if "sysml::part" in h:
+            parts[m.group(1)] = h
+    used = set(re.findall(r"pub \w+: \[?(\w+)", lib)) | set(re.findall(r"specializes\((\w+)\)", lib))
+    orphans = [n for n, h in parts.items() if n not in used and "part(abstract)" not in h]
+    if len(orphans) > 1:
+        issues.append(f"part defs neither used as a part usage nor specialized (only one top-level context allowed): {', '.join(orphans)}")
+    missing = 0
+    for i, line in enumerate(lines):
+        if re.search(r"sysml::attr\(.*default\s*=", line):
+            j = i - 1
+            while j >= 0 and lines[j].strip().startswith("#["):
+                j -= 1
+            if not (j >= 0 and lines[j].strip().startswith("///") and ("Source" in lines[j] or "\"" in lines[j])):
+                missing += 1
+    if missing:
+        issues.append(f"{missing} attribute(s) with a default value lack a `/// Source: <path> (line N): \"quote\"` line directly above")
+    for m in re.finditer(r'rationale\("([^"]*)"\)', lib):
+        if "›" not in m.group(1):
+            issues.append(f"requirement rationale without a section path: {m.group(1)[:80]}")
+    return issues
+
+
+def _extract_rust(raw: str) -> str:
+    m = re.search(r"```rust\s*\n(.*?)```", raw, re.S) or re.search(r"```\s*\n(.*?)```", raw, re.S)
+    if m:
+        return m.group(1).strip() + "\n"
+    txt = re.sub(r"^```(?:rust)?\s*\n", "", raw.strip())
+    txt = re.sub(r"\n```\s*$", "", txt)
+    return txt.strip() + "\n"
+
+
+def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
+    from docmem import llm as docmem_llm
+
+    api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
+    if not api_base and os.environ.get("GEMINI_API_KEY"):
+        api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    api_key = args.api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    if not api_base:
+        raise SystemExit("modeling_agent_loop: set --api-base or DOCMEM_API_BASE (or use --provider anthropic)")
+    client = docmem_llm.openai_client(api_base, api_key, role="llm", auth=os.environ.get("DOCMEM_AUTH"))
+
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    for step in range(1, args.max_steps + 1):
+        print(f"[agent] Step {step}/{args.max_steps}: calling {args.model}...", flush=True)
+        t0 = time.perf_counter()
+        kwargs: dict = {
+            "model": args.model,
+            "temperature": 0,
+            "max_tokens": args.max_tokens,
+            "tools": _tools(args, anthropic=False),
+            "messages": messages,
+        }
+        if args.reasoning_effort:
+            kwargs["reasoning_effort"] = args.reasoning_effort
+
+        resp = None
+        for attempt in range(4):
+            try:
+                resp = client.chat.completions.create(**kwargs)
+                break
+            except Exception as exc:
+                if "503" in str(exc) or "429" in str(exc):
+                    wait = 5 * (attempt + 1)
+                    print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
+                    time.sleep(wait)
+                else:
+                    raise
+        if resp is None:
+            raise SystemExit("modeling_agent_loop: exhausted retries on 429/503")
+
+        dt = round(time.perf_counter() - t0, 2)
+        msg = resp.choices[0].message
+        tool_calls = msg.tool_calls or []
+        usage = {
+            "prompt_tokens": resp.usage.prompt_tokens if resp.usage else None,
+            "completion_tokens": resp.usage.completion_tokens if resp.usage else None,
+        }
+        print(f"[agent] Step {step}: {dt}s | tok={usage} | tools={[tc.function.name for tc in tool_calls]}", flush=True)
+        log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [tc.function.name for tc in tool_calls]})
+
+        # Preserve full model_dump (including Gemini thought_signature on tool_calls)
+        messages.append(msg.model_dump(exclude_none=True))
+        if not tool_calls:
+            print("[agent] Model returned text without tool calls; stopping.", flush=True)
+            break
+
+        for tc in tool_calls:
+            fn = tc.function.name
+            fn_args = json.loads(tc.function.arguments or "{}")
+            done, result = exec_tool(fn, fn_args)
+            if done:
+                return
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+
+
+def _transcript(args, record: dict) -> None:
+    """Full-fidelity trace (prompts, every model response block, every tool result) for offline review."""
+    path = getattr(args, "transcript_path", None)
+    if path is None:
+        return
+    with Path(path).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
+    import urllib.request
+
+    api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise SystemExit("modeling_agent_loop: --provider anthropic requires ANTHROPIC_API_KEY or --api-key")
+    base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+    url = f"{base}/v1/messages"
+    messages: list[dict] = [{"role": "user", "content": user_prompt}]
+    send_temperature = True
+
+    for step in range(1, args.max_steps + 1):
+        print(f"[agent] Step {step}/{args.max_steps}: calling Anthropic {args.model}...", flush=True)
+        t0 = time.perf_counter()
+        body = {
+            "model": args.model,
+            "max_tokens": args.max_tokens,
+            "temperature": 0,
+            "system": ([{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+                       if getattr(args, "cache", "on") == "on" else system_prompt),
+            "tools": _tools(args, anthropic=True),
+            "messages": messages,
+        }
+        if not send_temperature:
+            body.pop("temperature")
+        if getattr(args, "cache", "on") == "on":
+            # automatic caching moves the breakpoint to the end of the growing conversation each step,
+            # so earlier turns are read from cache (~0.1x input price) instead of resent at full price
+            body["cache_control"] = {"type": "ephemeral"}
+        if getattr(args, "trace_thinking", False):
+            # ask adaptive-thinking models to return summarized reasoning so transcript.jsonl shows *why* each call was made
+            body.pop("temperature", None)
+            body["thinking"] = {"type": "adaptive", "display": "summarized"}
+        data = None
+        for attempt in range(4):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    data = json.load(r)
+                break
+            except Exception as exc:
+                err_body = ""
+                if hasattr(exc, "read"):
+                    try:
+                        err_body = exc.read().decode("utf-8", "replace")
+                    except Exception:
+                        err_body = ""
+                # Newer models (e.g. claude-haiku-5-5) reject `temperature`; drop it and retry once.
+                if "temperature" in err_body and "temperature" in body:
+                    print("  [retry] model rejects temperature; retrying without it", flush=True)
+                    body.pop("temperature")
+                    send_temperature = False
+                    continue
+                if "529" in str(exc) or "503" in str(exc) or "429" in str(exc):
+                    wait = 5 * (attempt + 1)
+                    print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
+                    time.sleep(wait)
+                else:
+                    if err_body:
+                        print(f"  [error] {exc}: {err_body[:500]}", flush=True)
+                    raise
+        if data is None:
+            raise SystemExit("modeling_agent_loop: exhausted retries")
+
+        dt = round(time.perf_counter() - t0, 2)
+        blocks = data.get("content") or []
+        tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+        usage = data.get("usage") or {}
+        print(f"[agent] Step {step}: {dt}s | usage={usage} | tools={[b['name'] for b in tool_uses]}", flush=True)
+        log_ev({"step": step, "provider": "anthropic", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [b["name"] for b in tool_uses]})
+        _transcript(args, {"step": step, "kind": "response", "stop_reason": data.get("stop_reason"), "content": blocks, "usage": usage})
+
+        messages.append({"role": "assistant", "content": blocks})
+        cut = data.get("stop_reason") == "max_tokens"
+        if cut:
+            log_ev({"step": step, "event": "max_tokens", "tool_uses": [b["name"] for b in tool_uses]})
+            print(f"[agent] Step {step}: hit max_tokens ({args.max_tokens}); asking the model to retry concisely.", flush=True)
+            note = (f"Your previous response hit the {args.max_tokens}-token output limit"
+                    + (" before any tool call" if not tool_uses else " and the tool call was cut off")
+                    + ". Do not draft the code in your reasoning: think briefly, then put the code "
+                      + ("directly into `write_files` (or a small `edit_file`)." if args.loop_version >= 3
+                         else "directly into `write_and_test_model`."))
+            if not tool_uses:
+                messages.append({"role": "user", "content": note})
+                continue
+        if not tool_uses:
+            nudges = getattr(args, "_nudges", 0)
+            if args.loop_version >= 3 and nudges < 2:
+                args._nudges = nudges + 1
+                print("[agent] Model returned text without tool calls; nudging it to call a tool.", flush=True)
+                log_ev({"step": step, "event": "nudge"})
+                messages.append({"role": "user", "content": (
+                    "You replied without a tool call, so nothing happened. Only tool calls act. If the model is done, "
+                    "call `finish` (for a coverage list with nothing in scope, `finish` again is the right answer); "
+                    "otherwise continue with `edit_file` / `write_files`.")})
+                continue
+            print("[agent] Model returned text without tool calls; stopping.", flush=True)
+            break
+
+        tool_results = []
+        for b in tool_uses:
+            if cut:
+                # a tool call cut at max_tokens has a partial input: never execute it
+                tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "is_error": True, "content": note})
+                continue
+            done, result = exec_tool(b["name"], b.get("input") or {})
+            if done:
+                return
+            tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "content": result})
+        messages.append({"role": "user", "content": tool_results})
+        _transcript(args, {"step": step, "kind": "tool_results", "content": tool_results})
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Closed-loop docmem <-> rsysdsl modeling agent with full tracing.")
+    ap.add_argument("--kb", type=Path, required=True, help="path to docmem KB directory")
+    ap.add_argument("--scope", required=True, help="named docmem scope (`docmem scope save`)")
+    ap.add_argument("--crate-dir", type=Path, required=True, help="target rsysdsl crate directory (scaffolded if absent)")
+    ap.add_argument("--crate-name", required=True, help="snake_case crate name for `rsysdsl new`")
+    ap.add_argument("--rsysdsl-repo", type=Path, default=None,
+                    help="path to the rsysdsl repository (default: $RSYSDSL_REPO, else the checkout this file is in)")
+    ap.add_argument("--goal", default=None, help="modeling goal statement (default: GOAL_TEMPLATE with --product)")
+    ap.add_argument("--product", default=None, help="product (line) name for the standard goal template, e.g. \"the P-series pumps\"")
+    ap.add_argument("--exclude-note", default="", help="optional hard exclusion instruction (e.g. 'Exclude the legacy product family')")
+    ap.add_argument("--seed-facts", type=Path, default=None, help="optional JSON file of pre-mined verified facts (`mined_state.json` or `kg.json`)")
+    ap.add_argument("--log-dir", type=Path, required=True, help="directory for docmem_trace.jsonl, rsysdsl_trace.jsonl, agent_trace.jsonl")
+    ap.add_argument("--provider", choices=("openai", "anthropic"), default="openai", help="openai (corporate gateway / Gemini / Ollama) or anthropic (native Claude API)")
+    ap.add_argument("--api-base", default=None, help="API base URL (defaults to DOCMEM_API_BASE or GEMINI/Anthropic default)")
+    ap.add_argument("--api-key", default=None, help="API key (defaults to DOCMEM_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY)")
+    ap.add_argument("--model", required=True, help="model ID (e.g. claude-haiku-4-5, gpt-6-luna, gemini-flash-latest)")
+    ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
+    ap.add_argument("--max-tokens", type=int, default=32768)
+    ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--loop-version", type=int, choices=(1, 2, 3), default=3,
+                    help="1 = original loop; 2 = larger tool output + cut-handle notice, per-run docmem session, "
+                         "targeted next-fact guidance, quality bar in the prompt, rsysdsl check after cargo test, "
+                         "and one structural review before finish; 3 (default) = v2 + one file per package "
+                         "(`rsysdsl new --split`), skeleton phase (compiled architecture with TBD values) before the "
+                         "fill phase, `edit_file` patches, `rsysdsl_reference` topics, source/quote check against the "
+                         "passages read, and a rubric self-review before finish")
+    ap.add_argument("--cache", choices=("on", "off"), default="on",
+                    help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
+    ap.add_argument("--coverage", choices=("on", "off"), default="on",
+                    help="loop v3: before finishing, show the model every relevant scope section it has not read (default on)")
+    ap.add_argument("--coverage-chars", type=int, default=14000, help="max section text per coverage round")
+    ap.add_argument("--coverage-rounds", type=int, default=6, help="max coverage rounds before finish is allowed")
+    ap.add_argument("--variant-plan", choices=("on", "off"), default="on",
+                    help="loop v3: before the first skeleton write, the model fills a has/lacks/unstated table per "
+                         "variant (`plan_variants`) and gets told which components go on the abstract base (default on)")
+    ap.add_argument("--variation", choices=("on", "off"), default="off",
+                    help="loop v3 (experiment): also state the product line as a SysML variation enum with a "
+                         "variation usage in the context (default off)")
+    ap.add_argument("--code-review", choices=("on", "off"), default="on",
+                    help="loop v3: at finish, one tool-free model call reviews the package files for reuse and class "
+                         "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
+                         "(default on)")
+    ap.add_argument("--review-model", default=None, help="model for --code-review (default: --model)")
+    ap.add_argument("--cargo-cache", default="auto",
+                    help="pre-built target dir for new model crates: auto (~/.cache/rsysdsl/model-target/<rsysdsl "
+                         "commit + rustc>), a directory, or off. The first run stores it, later runs start from a "
+                         "copy and compile only the model crate")
+    ap.add_argument("--trace-thinking", action="store_true",
+                    help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
+    ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
+    a = ap.parse_args(argv)
+    if a.rsysdsl_repo is None:
+        env_repo = os.environ.get("RSYSDSL_REPO")
+        a.rsysdsl_repo = Path(env_repo) if env_repo else REPO_ROOT
+    if not (a.rsysdsl_repo / "Cargo.toml").exists():
+        ap.error(f"--rsysdsl-repo {a.rsysdsl_repo} is not an rsysdsl checkout (set --rsysdsl-repo or RSYSDSL_REPO)")
+    if not a.goal:
+        if not a.product:
+            ap.error("pass --goal or --product")
+        a.goal = GOAL_TEMPLATE.format(product=a.product)
+
+    a.log_dir.mkdir(parents=True, exist_ok=True)
+    docmem_trace = a.log_dir / "docmem_trace.jsonl"
+    rsysdsl_trace = a.log_dir / "rsysdsl_trace.jsonl"
+    agent_trace = a.log_dir / "agent_trace.jsonl"
+
+    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version, a.rsysdsl_repo,
+                                         variant_plan=a.variant_plan == "on", variation=a.variation == "on")
+    if a.dry_run:
+        print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
+        print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
+        return
+
+    # 1. Scaffold crate via `rsysdsl new` if it does not exist yet
+    rsys_env = dict(os.environ)
+    rsys_env["RSYSDSL_TRACE"] = "3"
+    rsys_env["RSYSDSL_TRACE_LOG"] = str(rsysdsl_trace)
+    if not (a.crate_dir / "Cargo.toml").exists():
+        print(f"[setup] Scaffolding {a.crate_name} at {a.crate_dir}...", flush=True)
+        subprocess.run(
+            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name]
+            + (["--split"] if a.loop_version >= 3 else []),
+            cwd=str(a.rsysdsl_repo), env=rsys_env, check=True,
+        )
+
+    cargo_cache = _cargo_cache_dir(a.rsysdsl_repo, a.cargo_cache)
+    if _cargo_cache_restore(cargo_cache, a.crate_dir):
+        print(f"[setup] started from the cached dependency build {cargo_cache}", flush=True)
+
+    # 2. Start `rsysdsl/tools/trace_watch.py` on <crate_dir>/src
+    watcher = None
+    watch_script = a.rsysdsl_repo / "tools" / "trace_watch.py"
+    if watch_script.exists():
+        watcher = subprocess.Popen(
+            [sys.executable, str(watch_script), "--log", str(rsysdsl_trace), "--level", "3", str(a.crate_dir / "src")],
+            cwd=str(a.rsysdsl_repo), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    lib_rs = a.crate_dir / "src" / "lib.rs"
+    docmem_bin = _docmem_bin()
+
+    def log_ev(ev: dict) -> None:
+        with agent_trace.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    review_state = {"done": False}
+    state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False,
+             "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
+    src_dir = a.crate_dir / "src"
+
+    def run_checks() -> tuple[bool, str]:
+        t0 = time.perf_counter()
+        proc = subprocess.run(
+            ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
+            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
+        )
+        dt = round(time.perf_counter() - t0, 2)
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
+        rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
+                "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
+        chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
+        log_ev({"tool": "check", "phase": state["phase"], "cargo_rc": proc.returncode, "check_rc": chk.returncode,
+                "seconds": dt, "tail": (chk.stdout + chk.stderr)[-2000:]})
+        print(f"  [check] phase={state['phase']} cargo test rc={proc.returncode} rsysdsl check rc={chk.returncode} ({dt}s)", flush=True)
+        # rsysdsl check carries the compiler errors with fix hints; cargo test output only when check passed but tests failed
+        text = f"rsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-5000:]
+        if chk.returncode == 0 and proc.returncode != 0:
+            text += f"\n\ncargo test rc={proc.returncode}\n" + out[-3000:]
+        return proc.returncode == 0 and chk.returncode == 0, text
+
+    def load_scope_sections() -> list[dict]:
+        proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
+                              text=True, capture_output=True, timeout=600)
+        if proc.returncode != 0:
+            log_ev({"tool": "coverage", "error": (proc.stderr or "")[-500:]})
+            return []
+        return json.loads(proc.stdout).get("sections") or []
+
+    def package_code() -> str:
+        return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
+
+    def after_write(changed: dict[str, str]) -> str:
+        if state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
+            return ("REFUSED: call `plan_variants` first (base, variants, and for each component has / lacks / unstated "
+                    "per variant), then write the skeleton with the placement it returns. Nothing was written.")
+        if state["phase"] == "skeleton":
+            valued = [f for f, c in changed.items() if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", c)]
+            if valued:
+                return ("REFUSED (skeleton phase): " + ", ".join(valued) + " state values (`default =` / `value =`). "
+                        "Write the architecture with `tbd_value = \"skeleton: ...\"` first; values come in the fill phase. "
+                        "Nothing was written.")
+        for f, c in changed.items():
+            (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
+        ok, text = run_checks()
+        if ok and state["phase"] == "skeleton":
+            if _cargo_cache_store(cargo_cache, a.crate_dir):
+                log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
+            state["phase"] = "fill"
+            log_ev({"event": "skeleton_accepted"})
+            text += ("\n\nSKELETON ACCEPTED: the architecture compiles and passes the strict audit and lint. "
+                     "Fill phase now: replace the `tbd_value = \"skeleton: ...\"` attributes with values and their "
+                     "`/// Source:` lines, one package at a time (`edit_file` for small changes). Keep a TBD with a real "
+                     "reason where the sources give no value.")
+        elif ok and state["phase"] == "fill":
+            issues = _grounding_issues(package_code(), state["seen_paths"], "\n".join(state["read_text"]))
+            log_ev({"tool": "grounding", "issues": issues})
+            if issues:
+                text += "\n\nSOURCE CHECK (fix these):\n- " + "\n- ".join(issues[:20])
+        return text
+    # unique per invocation: a rerun into the same log dir must not inherit "(already read)" marks
+    session_name = f"{a.log_dir.name}-{int(time.time())}"
+
+    def exec_tool(name: str, fn_args: dict) -> tuple[bool, str]:
+        if name == "run_docmem":
+            env = dict(os.environ)
+            env["DOCMEM_TRACE"] = "3"
+            env["DOCMEM_TRACE_LOG"] = str(docmem_trace)
+            dargs = [str(x) for x in (fn_args.get("args") or [])]
+            if a.loop_version >= 2 and dargs and dargs[0] in ("find", "read", "trace", "outline") and "--session" not in dargs:
+                # fresh handle/read-tracking session per run: no "(already read)" carry-over from earlier runs
+                dargs = [dargs[0], "--session", session_name] + dargs[1:]
+            cmd = [str(docmem_bin)] + dargs
+            t0 = time.perf_counter()
+            limit = float(os.environ.get("DOCMEM_TOOL_TIMEOUT", "120"))
+            try:
+                proc = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=limit)
+            except subprocess.TimeoutExpired:
+                dt = round(time.perf_counter() - t0, 2)
+                log_ev({"tool": "run_docmem", "args": fn_args.get("args"), "rc": "timeout", "seconds": dt, "out_chars": 0})
+                print(f"  [docmem] {' '.join(cmd[1:])} -> TIMEOUT after {limit:.0f}s", flush=True)
+                return False, f"ERROR: docmem command timed out after {limit:.0f}s (no output). Use find/read instead."
+            dt = round(time.perf_counter() - t0, 2)
+            out = (proc.stdout or "") + ("\nSTDERR:\n" + proc.stderr if proc.stderr else "")
+            log_ev({"tool": "run_docmem", "args": fn_args.get("args"), "rc": proc.returncode, "seconds": dt, "out_chars": len(out)})
+            for m in re.finditer(r"^(?:Source:|\s*H\d+\s+\[[^\]]*\])\s+(.+?) \(line \d+\)", out, re.M):
+                state["seen_paths"].add(m.group(1).strip())
+            if dargs and dargs[0] in ("read", "next-fact", "trace"):
+                state["read_text"].append(proc.stdout or "")
+            print(f"  [docmem] {' '.join(cmd[1:])} -> rc={proc.returncode} ({dt}s)", flush=True)
+            cap = 8000 if a.loop_version < 2 else int(os.environ.get("DOCMEM_TOOL_OUTPUT_CHARS", "24000"))
+            if len(out) <= cap:
+                return False, out
+            shown = out[:cap]
+            if a.loop_version >= 2:
+                wanted = [x for x in dargs if re.fullmatch(r"H\d+", x)]
+                full = set(re.findall(r"=== (H\d+) \[", shown[: shown.rfind("=== H")] if "=== H" in shown else ""))
+                cut = [h for h in wanted if h not in full]
+                shown += (f"\n\n[TRUNCATED at {cap} chars of {len(out)}. Not shown in full: {' '.join(cut) or 'tail of output'}. "
+                          "Re-read those handles in a separate call.]")
+            return False, shown
+
+        if name == "plan_variants" and a.loop_version >= 3:
+            text, plan = _plan_variants(fn_args)
+            state["plan"] = plan
+            log_ev({"tool": "plan_variants", "input": fn_args, "placement": plan.get("placement")})
+            print(f"  [plan] {sum(1 for v in plan['placement'].values() if v == 'base')} on base, "
+                  f"{len(plan['placement'])} rows", flush=True)
+            return False, text
+
+        if name == "rsysdsl_reference":
+            out = _rsysdsl_reference(a.rsysdsl_repo, str(fn_args.get("topic", "")))
+            log_ev({"tool": "rsysdsl_reference", "topic": fn_args.get("topic"), "out_chars": len(out)})
+            return False, out
+
+        if name == "write_files" and a.loop_version >= 3:
+            files = fn_args.get("files") or {}
+            bad = [f for f in files if f not in PACKAGE_FILES]
+            if bad or not files:
+                return False, f"ERROR: write_files takes only {', '.join(PACKAGE_FILES)} (got {', '.join(bad) or 'nothing'})."
+            changed = {f: _extract_rust(str(c)) for f, c in files.items()}
+            log_ev({"tool": "write_files", "files": {f: len(c) for f, c in changed.items()}})
+            return False, after_write(changed)
+
+        if name == "edit_file" and a.loop_version >= 3:
+            f = str(fn_args.get("file", ""))
+            if f not in PACKAGE_FILES:
+                return False, f"ERROR: edit_file takes one of {', '.join(PACKAGE_FILES)}."
+            cur = (src_dir / f).read_text(encoding="utf-8")
+            old, new = str(fn_args.get("old", "")), str(fn_args.get("new", ""))
+            n = cur.count(old) if old else 0
+            log_ev({"tool": "edit_file", "file": f, "old_chars": len(old), "new_chars": len(new), "matches": n})
+            if n != 1:
+                return False, (f"ERROR: `old` occurs {n} times in {f}; it must occur exactly once. Copy it exactly "
+                               "(whitespace included) and add surrounding lines to make it unique. Nothing was changed.")
+            return False, after_write({f: cur.replace(old, new, 1)})
+
+        if name == "write_and_test_model":
+            code = _extract_rust(fn_args.get("rust_code", ""))
+            lib_rs.write_text(code, encoding="utf-8")
+            t0 = time.perf_counter()
+            proc = subprocess.run(
+                ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
+                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
+            )
+            dt = round(time.perf_counter() - t0, 2)
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            log_ev({"tool": "write_and_test_model", "code_chars": len(code), "rc": proc.returncode, "seconds": dt, "tail": out[-2000:]})
+            print(f"  [cargo test] rc={proc.returncode} ({dt}s, {len(code)}c)", flush=True)
+            result = f"cargo test rc={proc.returncode}\n" + out[-4000:]
+            if a.loop_version >= 2:
+                rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
+                rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
+                        "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
+                t1 = time.perf_counter()
+                chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
+                log_ev({"tool": "rsysdsl_check", "rc": chk.returncode, "seconds": round(time.perf_counter() - t1, 2),
+                        "tail": (chk.stdout + chk.stderr)[-2000:]})
+                print(f"  [rsysdsl check] rc={chk.returncode}", flush=True)
+                result += f"\n\nrsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-3000:]
+            return False, result
+
+        if name == "finish" and a.loop_version >= 3:
+            if state["phase"] == "skeleton":
+                return False, "Not finished: the skeleton has not passed the check yet. Fix it with write_files / edit_file."
+            ok, check_text = run_checks()
+            if not ok:
+                return False, "Not finished: the check fails.\n" + check_text
+            code = package_code()
+            issues = _structural_review(code) + _grounding_issues(code, state["seen_paths"], "\n".join(state["read_text"]))
+            log_ev({"tool": "finish_review", "issues": issues, "try": state["finish_tries"]})
+            if issues and state["finish_tries"] < 2:
+                state["finish_tries"] += 1
+                print(f"  [review] {len(issues)} issue(s); asking for a revision", flush=True)
+                return False, ("Not finished yet. Review found:\n- " + "\n- ".join(issues[:20]) +
+                               "\nFix these (keep the check passing), then call `finish` again.")
+            if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
+                if state["relevant"] is None:
+                    state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
+                unseen = _unseen_sections(state["relevant"], state["seen_paths"], "\n".join(state["read_text"]))
+                if unseen:
+                    shown, text = _coverage_batch(unseen, a.coverage_chars,
+                                                  (state["plan"] or {}).get("variants") or None)
+                    state["coverage_rounds"] += 1
+                    for sec in shown:
+                        state["seen_paths"].add(sec["path"])
+                    state["read_text"].append(text)
+                    log_ev({"tool": "coverage", "round": state["coverage_rounds"], "relevant": len(state["relevant"]),
+                            "unseen_before": len(unseen), "shown": [sec["path"] for sec in shown], "chars": len(text)})
+                    print(f"  [coverage] round {state['coverage_rounds']}: {len(unseen)}/{len(state['relevant'])} "
+                          f"relevant sections unread; showing {len(shown)}", flush=True)
+                    left = len(unseen) - len(shown)
+                    return False, (
+                        f"Not finished: coverage. {len(unseen)} of {len(state['relevant'])} relevant sections in the scope "
+                        f"were never read. Here are {len(shown)} of them" + (f" ({left} more after these)" if left else "") +
+                        " (most relevant to the goal first). For each, add every in-scope fact the model lacks: a value on the "
+                        "right part with its `/// Source: <path> (line N): \"<exact quote>\"` line (copy the path and line "
+                        "shown), a new part or requirement if the goal needs it, or a TBD that now has a number. Skip what "
+                        "is off-goal or already modelled. If nothing here belongs in the model, just call `finish` again: "
+                        f"that is fine. The coverage check ends after {a.coverage_rounds} rounds.\n\n"
+                        + text)
+            if a.code_review == "on" and not state["review_done"]:
+                state["review_done"] = True
+                files = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```"
+                                     for f in PACKAGE_FILES if (src_dir / f).exists())
+                t0 = time.perf_counter()
+                try:
+                    review, usage = _one_shot(a, CODE_REVIEW_SYSTEM, CODE_REVIEW_PROMPT.format(goal=a.goal, code=files))
+                except Exception as exc:  # a failed review must not end the run
+                    review, usage = f"ERROR: {exc}", {}
+                log_ev({"tool": "code_review", "seconds": round(time.perf_counter() - t0, 2), "usage": usage,
+                        "review": review})
+                _transcript(a, {"kind": "code_review", "review": review, "usage": usage})
+                print(f"  [review] code review: {'no issues' if review.strip() == 'NO ISSUES' else 'findings'}", flush=True)
+                if review.strip() and review.strip() != "NO ISSUES" and not review.startswith("ERROR:"):
+                    return False, ("Not finished: a reviewer read the package files for reuse and class hierarchy. "
+                                   "Apply the findings you agree with (`edit_file` / `write_files`, keep the check "
+                                   "passing and keep every `/// Source:` line with its value); skip one only if it "
+                                   "would contradict the sources. Then call `finish` again.\n\n" + review)
+            if not state["rubric_done"]:
+                state["rubric_done"] = True
+                log_ev({"tool": "rubric"})
+                print("  [review] rubric self-review requested", flush=True)
+                return False, RUBRIC
+            summary = fn_args.get("summary", "")
+            log_ev({"event": "finish", "summary": summary, "open_issues": issues})
+            print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
+            return True, "ok"
+
+        if name == "finish":
+            if a.loop_version >= 2 and not review_state["done"]:
+                review_state["done"] = True
+                issues = _structural_review(lib_rs.read_text(encoding="utf-8"))
+                log_ev({"tool": "structural_review", "issues": issues})
+                if issues:
+                    print(f"  [review] {len(issues)} issue(s); asking for one revision", flush=True)
+                    return False, ("Not finished yet. Structural review found:\n- " + "\n- ".join(issues) +
+                                   "\nFix these (keep cargo test and rsysdsl check passing), then call `finish` again.")
+            summary = fn_args.get("summary", "")
+            log_ev({"event": "finish", "summary": summary})
+            print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
+            return True, "ok"
+
+        return False, f"Unknown tool: {name}"
+
+    seed_block = ""
+    if a.seed_facts and a.seed_facts.exists():
+        seed_block = f"\n\nPre-mined verified facts (`{a.seed_facts.name}`):\n```json\n{a.seed_facts.read_text(encoding='utf-8')[:12000]}\n```"
+
+    if a.loop_version >= 3:
+        shown = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in PACKAGE_FILES)
+        user_prompt = (
+            f"The crate at `{a.crate_dir}` is scaffolded with one file per package (placeholders to replace):\n\n{shown}"
+            f"{seed_block}\n\n"
+            "Research with `run_docmem`, write the skeleton of all four files with `write_files` (TBD values only) "
+            "until the check passes, fill in the values with sources, then call `finish`."
+        )
+    else:
+        user_prompt = (
+            f"Current `src/lib.rs` in `{a.crate_dir}`:\n```rust\n{lib_rs.read_text(encoding='utf-8')}\n```"
+            f"{seed_block}\n\n"
+            "Use `run_docmem` to find & verify any needed facts, update `src/lib.rs` via `write_and_test_model` "
+            "until `cargo test` exits with `rc=0`, and then call `finish`."
+        )
+
+    try:
+        a.transcript_path = a.log_dir / "transcript.jsonl"
+        _transcript(a, {"step": 0, "kind": "prompts", "system": system_prompt, "user": user_prompt,
+                        "model": a.model, "max_steps": a.max_steps})
+        if a.provider == "anthropic":
+            _run_anthropic_loop(a, system_prompt, user_prompt, exec_tool, log_ev)
+        else:
+            _run_openai_loop(a, system_prompt, user_prompt, exec_tool, log_ev)
+    finally:
+        if watcher is not None:
+            watcher.terminate()
+            try:
+                watcher.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                watcher.kill()
+        print(f"[logs] docmem={docmem_trace} | rsysdsl={rsysdsl_trace} | agent={agent_trace}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
