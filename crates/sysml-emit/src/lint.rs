@@ -1094,6 +1094,11 @@ fn part_reuse_findings(
         let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else { continue };
         // Types the ancestor (or its own ancestors) already owns a usage of.
         let mut on_anc: BTreeSet<String> = own_usage_types(anc_def).into_keys().collect();
+        // A usage typed by the base itself, one of its ancestors or one of its own specializations is
+        // composition along the hierarchy (a tool holding its base unit), not a shared component.
+        on_anc.insert(anc_name.clone());
+        on_anc.extend(ancestors(anc_name, part_parents));
+        on_anc.extend(subtree(anc_name));
         for a in ancestors(anc_name, part_parents) {
             if let Some((_, _, ap)) = by_name.get(a.as_str()) {
                 on_anc.extend(own_usage_types(ap).into_keys());
@@ -1125,8 +1130,8 @@ fn part_reuse_findings(
             }
         }
         for (list, severity, scope) in [
-            (&in_all, LintSeverity::Warning, "every"),
-            (&in_some, LintSeverity::Info, "several"),
+            (&in_all, LintSeverity::Warning, "every specialization"),
+            (&in_some, LintSeverity::Info, "several specializations"),
         ] {
             if list.is_empty() {
                 continue;
@@ -1152,7 +1157,7 @@ fn part_reuse_findings(
                 package: pkg.to_string(),
                 element: anc_name.clone(),
                 message: format!(
-                    "{} part usage(s) are declared separately in {scope} specialization of `{anc_name}` ({}) but not on `{anc_name}`: {}{more}.",
+                    "{} part usage(s) are declared separately in {scope} of `{anc_name}` ({}) but not on `{anc_name}`: {}{more}.",
                     list.len(),
                     where_.into_iter().collect::<Vec<_>>().join(", "),
                     shown.join(", ")
