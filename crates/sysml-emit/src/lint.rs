@@ -862,7 +862,7 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
                     u.type_names.first().map(|t| simple_name(t)).unwrap_or("part")
                 ),
                 suggestion: format!(
-                    "Put the count on the usage as a multiplicity and drop the attribute: `#[sysml::part(mult = \"<n>\")] pub {}: [{}; <n>]` (or `mult = \"<n>\"` on the existing field), with the `/// Source:` line of the count above it.",
+                    "Put the count on the usage as a multiplicity and drop the attribute: `#[sysml::part] pub {}: [{}; <n>]` (array length sets `[<n>]` automatically; add `mult = \"<min>..<max>\"` only for a range), with the `/// Source:` line of the count above it.",
                     to_snake(&uname),
                     u.type_names.first().map(|t| simple_name(t)).unwrap_or("Part")
                 ),
@@ -1553,7 +1553,7 @@ mod tests {
             .find(|f| f.code == "count_attribute_instead_of_multiplicity")
             .expect("finding");
         assert_eq!(f.element, "PumpHead.impellerCount");
-        assert!(f.suggestion.contains("mult = \"<n>\""), "{}", f.suggestion);
+        assert!(f.suggestion.contains("[Impeller; <n>]"), "{}", f.suggestion);
         let rep = lint_model("m", &model(true));
         assert!(!rep.findings.iter().any(|f| f.code == "count_attribute_instead_of_multiplicity"));
     }

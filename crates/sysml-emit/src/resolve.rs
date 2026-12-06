@@ -47,7 +47,7 @@ pub fn qualify_requirement_refs(model: &Model) -> Model {
 /// `Positive`) without already importing `ScalarValues` (directly or from an enclosing package).
 pub fn ensure_scalar_values_import(model: &mut Model) {
     for pkg in &mut model.packages {
-        ensure_scalar_in_package(pkg, false);
+        ensure_scalar_in_package(pkg, false, false, false);
     }
 }
 
@@ -133,15 +133,83 @@ fn package_uses_scalar_direct(pkg: &Package) -> bool {
     })
 }
 
-fn ensure_scalar_in_package(pkg: &mut Package, parent_has_scalar: bool) {
+fn imports_pkg(pkg: &Package, name: &str) -> bool {
+    let prefix = format!("{name}::");
+    pkg.imports.iter().any(|i| {
+        let t = i.target.trim_start_matches("$::");
+        t == name || t.starts_with(&prefix)
+    })
+}
+
+fn attrs_use_si(attrs: &[AttributeUsage]) -> bool {
+    attrs.iter().any(|a| a.unit.is_some() || attrs_use_si(&a.nested_attributes))
+}
+
+fn portions_use_si(portions: &[PortionUsage]) -> bool {
+    portions.iter().any(|p| {
+        attrs_use_si(&p.attributes)
+            || part_usages_use_si(&p.parts)
+            || portions_use_si(&p.portions)
+    })
+}
+
+fn part_usages_use_si(parts: &[PartUsage]) -> bool {
+    parts.iter().any(|p| {
+        attrs_use_si(&p.attributes)
+            || part_usages_use_si(&p.nested_parts)
+            || portions_use_si(&p.portions)
+    })
+}
+
+fn package_uses_si_direct(pkg: &Package) -> bool {
+    pkg.members.iter().any(|m| match m {
+        PackageMember::Package(_) => false,
+        PackageMember::PartDef(p) => attrs_use_si(&p.attributes) || part_usages_use_si(&p.parts),
+        PackageMember::PartUsage(p) => part_usages_use_si(std::slice::from_ref(p)),
+        PackageMember::PortDef(p) => attrs_use_si(&p.attributes),
+        PackageMember::InterfaceDef(i) => attrs_use_si(&i.attributes),
+        PackageMember::ItemDef(i) => attrs_use_si(&i.attributes),
+        PackageMember::AttributeDef(a) => attrs_use_si(&a.attributes),
+        PackageMember::AttributeUsage(a) => attrs_use_si(std::slice::from_ref(a)),
+        PackageMember::RequirementDef(r) => attrs_use_si(&r.attributes),
+        PackageMember::MetadataDef(m) => attrs_use_si(&m.attributes),
+        _ => false,
+    })
+}
+
+fn package_uses_modeling_metadata_direct(pkg: &Package) -> bool {
+    pkg.members.iter().any(|m| match m {
+        PackageMember::RequirementDef(r) => r.rationale.is_some(),
+        _ => false,
+    })
+}
+
+fn ensure_scalar_in_package(
+    pkg: &mut Package,
+    parent_has_scalar: bool,
+    parent_has_si: bool,
+    parent_has_mm: bool,
+) {
     let mut has_scalar = parent_has_scalar || imports_scalar_values(pkg);
-    if !has_scalar && !pkg.is_library && package_uses_scalar_direct(pkg) {
-        pkg.imports.insert(0, Import::private_star("ScalarValues"));
-        has_scalar = true;
+    let mut has_si = parent_has_si || imports_pkg(pkg, "SI");
+    let mut has_mm = parent_has_mm || imports_pkg(pkg, "ModelingMetadata");
+    if !pkg.is_library {
+        if !has_si && package_uses_si_direct(pkg) {
+            pkg.imports.insert(0, Import::private_star("SI"));
+            has_si = true;
+        }
+        if !has_scalar && package_uses_scalar_direct(pkg) {
+            pkg.imports.insert(0, Import::private_star("ScalarValues"));
+            has_scalar = true;
+        }
+        if !has_mm && package_uses_modeling_metadata_direct(pkg) {
+            pkg.imports.insert(0, Import::private_star("ModelingMetadata"));
+            has_mm = true;
+        }
     }
     for m in &mut pkg.members {
         if let PackageMember::Package(sub) = m {
-            ensure_scalar_in_package(sub, has_scalar);
+            ensure_scalar_in_package(sub, has_scalar, has_si, has_mm);
         }
     }
 }
