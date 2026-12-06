@@ -214,19 +214,73 @@ def _plan_variants(fn_args: dict) -> tuple[str, dict]:
     return "\n".join(out), {"base": base, "variants": variants, "placement": placement}
 
 
+def _ssl_context():
+    """Return an SSLContext honoring DOCMEM_CA_BUNDLE when set (corporate TLS proxy)."""
+    ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
+    if not ca_bundle:
+        return None
+    import ssl
+
+    if not os.path.isfile(ca_bundle):
+        raise SystemExit(f"modeling_agent_loop: DOCMEM_CA_BUNDLE={ca_bundle} is not a file")
+    return ssl.create_default_context(cafile=ca_bundle)
+
+
+def _resolve_api_token(api_key: str | None) -> str:
+    """Resolve OpenAI-compatible bearer token (supporting DOCMEM_AUTH=token-cmd / local)."""
+    mode = os.environ.get("DOCMEM_AUTH")
+    if mode == "token-cmd":
+        import shlex
+
+        cmd = os.environ.get("DOCMEM_TOKEN_CMD")
+        if not cmd:
+            raise SystemExit("modeling_agent_loop: DOCMEM_AUTH=token-cmd requires DOCMEM_TOKEN_CMD")
+        tok = subprocess.check_output(shlex.split(cmd), text=True).strip()
+        if not tok:
+            raise SystemExit("modeling_agent_loop: DOCMEM_TOKEN_CMD returned an empty token")
+        return tok
+    if mode == "local":
+        return "none"
+    return api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY") or "none"
+
+
+def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
+    """POST a chat/completions request using stdlib urllib (zero external deps, DOCMEM_CA_BUNDLE aware)."""
+    import urllib.request
+
+    url = api_base.rstrip("/") + "/chat/completions"
+    token = _resolve_api_token(api_key)
+    ctx = _ssl_context()
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    for attempt in range(4):
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=300, context=ctx) as r:
+                return json.load(r)
+        except Exception as exc:
+            if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
+                raise
+            wait = 5 * (attempt + 1)
+            print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
+            time.sleep(wait)
+    raise SystemExit("modeling_agent_loop: exhausted retries on 429/503")
+
+
 def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str, dict]:
     """A single tool-free model call (code review). Returns (text, usage)."""
     if args.provider == "anthropic":
         import urllib.request
+
         api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
         base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
+        ctx = _ssl_context()
         body = {"model": args.review_model or args.model, "max_tokens": max_tokens, "system": system,
                 "messages": [{"role": "user", "content": user}]}
         for attempt in range(4):
             req = urllib.request.Request(f"{base}/v1/messages", data=json.dumps(body).encode("utf-8"), headers={
                 "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=300, context=ctx) as r:
                     data = json.load(r)
                 text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
                 return text.strip(), data.get("usage") or {}
@@ -234,15 +288,22 @@ def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str
                 if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
                     raise
                 time.sleep(5 * (attempt + 1))
-    from docmem import llm as docmem_llm
     api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
-    api_key = args.api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY")
-    client = docmem_llm.openai_client(api_base, api_key, role="llm", auth=os.environ.get("DOCMEM_AUTH"))
-    resp = client.chat.completions.create(model=args.review_model or args.model, max_tokens=max_tokens,
-                                          messages=[{"role": "system", "content": system},
-                                                    {"role": "user", "content": user}])
-    usage = getattr(resp, "usage", None)
-    return (resp.choices[0].message.content or "").strip(), (usage.model_dump() if usage is not None else {})
+    if not api_base and os.environ.get("GEMINI_API_KEY"):
+        api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    if not api_base:
+        raise SystemExit("modeling_agent_loop: set --api-base or DOCMEM_API_BASE (or use --provider anthropic)")
+    data = _openai_chat_post(
+        api_base,
+        args.api_key,
+        {
+            "model": args.review_model or args.model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        },
+    )
+    msg = (data.get("choices") or [{}])[0].get("message") or {}
+    return (msg.get("content") or "").strip(), data.get("usage") or {}
 
 
 RUBRIC = (
@@ -451,12 +512,11 @@ def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[
     return shown, "\n\n".join(parts)
 
 
-def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loop_version: int = 1,
+def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
                          rsysdsl_repo: Path | None = None, variant_plan: bool = False,
                          variation: bool = False) -> str:
     mini_skill = _docmem_mini_skill()
-    if loop_version >= 3 and rsysdsl_repo is not None:
-        # v1/v2 only showed docmem's MINI_SKILL; v3 adds rsysdsl's authoring guide (syntax, lint fixes)
+    if rsysdsl_repo is not None:
         mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
     excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
     return (
@@ -468,15 +528,11 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
         f"- **Always pass `--db {kb}`** to `run_docmem`, and **`--scope {scope}`** on every `find` call.\n"
         "- **Verify before modeling:** never cite or model a fact you have not read with `[status: ok]` "
         "(via `read H1 H2 ...` or `next-fact --scope`).\n"
-        + ("- **Preserve the scaffold contract:** keep the exact 4 package names and module names; `src/lib.rs` is fixed.\n"
-           if loop_version >= 3 else
-           "- **Preserve the scaffold contract:** keep `use sysml_dsl::prelude::*;`, the exact 4 package names, "
-           "`pub fn build_model() -> Model`, and `#[cfg(test)] mod tests` (`audit_model_with_stdlib` + `lint_model`) "
-           "from the scaffolded `src/lib.rs`.\n") +
+        "- **Preserve the scaffold contract:** keep the exact 4 package names and module names; `src/lib.rs` is fixed.\n"
         "- **Units & counts:** SI units only (`m`, `m/s`, `W`, `s`, `kg`, `Pa`, `N`, `V`, `A`, `Hz`) on `Quantity<f64>` "
         "(convert any non-SI unit the source uses to SI and note the original in `///` doc comments). "
         "Dimensionless numbers (crew size, ratios) use `#[sysml::attr(default = ..., dimensionless)]` on `f64`; a count of "
-        "identical parts is a multiplicity on the part usage (`#[sysml::part(mult = \"5\")] pub impeller: [Impeller; 5]`), not an attribute.\n"
+        "identical parts is a multiplicity on the part usage (`#[sysml::part] pub impeller: [Impeller; 5]`), not an attribute.\n"
         "- **No invented numbers:** if a requirement has no numeric threshold in the source, use `tbd_value = \"...\"`.\n"
         "- **Interfaces & reuse:** with 3+ interfaces, declare an `#[sysml::interface(abstract)]` parent and "
         "`#[sysml::specializes(...)]`. Share common subsystems across variants; do NOT duplicate identical port sets "
@@ -484,69 +540,51 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str, loo
         "- **Provenance:** add `/// Provenance: <doc> › <section>` on every part and `#[sysml::rationale(\"Source: ...\")]` "
         "on every requirement."
         f"{excl}"
-        f"{V2_RULES if loop_version >= 2 else ''}"
-        f"{V3_RULES if loop_version >= 3 else ''}"
-        f"{VARIANT_PLAN_RULES if loop_version >= 3 and variant_plan else ''}"
-        f"{VARIATION_RULES if loop_version >= 3 and variation else ''}\n\n"
+        f"{V2_RULES}"
+        f"{V3_RULES}"
+        f"{VARIANT_PLAN_RULES if variant_plan else ''}"
+        f"{VARIATION_RULES if variation else ''}\n\n"
         f"### Goal\n{goal}\n\n"
-        + ("Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
-           "`edit_file` / `write_files` -> call `finish`."
-           if loop_version >= 3 else
-           "Loop: research with `run_docmem` -> write & verify with `write_and_test_model` until `cargo test` returns `rc=0` "
-           "(0 compiler errors, 0 Open-MBEE audit warnings, 0 lint findings) -> call `finish`.")
+        "Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
+        "`edit_file` / `write_files` -> call `finish`."
     )
 
 
-TOOLS_OPENAI = [
-    {
-        "type": "function",
-        "function": {
-            "name": "run_docmem",
-            "description": (
-                "Run a `docmem` CLI subcommand (e.g. ['find', '--db', '<KB>', '--scope', '<SCOPE>', 'query'], "
-                "['outline', '--db', '<KB>', 'H1'], ['read', '--db', '<KB>', 'H1', 'H2'], "
-                "['trace', '--db', '<KB>', 'H1'], ['next-fact', '--db', '<KB>', '--scope', '<SCOPE>', '--batch', '3'])."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments after `docmem`."}
-                },
-                "required": ["args"],
+_RUN_DOCMEM_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "run_docmem",
+        "description": (
+            "Run a `docmem` CLI subcommand (e.g. ['find', '--db', '<KB>', '--scope', '<SCOPE>', 'query'], "
+            "['outline', '--db', '<KB>', 'H1'], ['read', '--db', '<KB>', 'H1', 'H2'], "
+            "['trace', '--db', '<KB>', 'H1'], ['next-fact', '--db', '<KB>', '--scope', '<SCOPE>', '--batch', '3'])."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments after `docmem`."}
             },
+            "required": ["args"],
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "write_and_test_model",
-            "description": "Write the complete updated `src/lib.rs` and run `cargo test` (rustc + OMG stdlib audit + strict lint).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "rust_code": {"type": "string", "description": "Complete Rust source code for `src/lib.rs`."}
-                },
-                "required": ["rust_code"],
-            },
+}
+
+_FINISH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "finish",
+        "description": "Call once `rsysdsl check` and `cargo test` pass (`rc=0`) to finalize the modeling session.",
+        "parameters": {
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "finish",
-            "description": "Call once `cargo test` passes (`rc=0`) to finalize the modeling session.",
-            "parameters": {
-                "type": "object",
-                "properties": {"summary": {"type": "string"}},
-                "required": ["summary"],
-            },
-        },
-    },
-]
+}
 
 _PKG_ENUM = list(PACKAGE_FILES)
 TOOLS_OPENAI_V3 = [
-    TOOLS_OPENAI[0],
+    _RUN_DOCMEM_TOOL,
     {
         "type": "function",
         "function": {
@@ -561,7 +599,7 @@ TOOLS_OPENAI_V3 = [
         "function": {
             "name": "write_files",
             "description": "Write one or more whole package files (types.rs, requirements.rs, subsystems.rs, context.rs), "
-                           "then run the check (cargo test + rsysdsl check). Files not given are left as they are.",
+                           "then run `rsysdsl check`. Files not given are left as they are.",
             "parameters": {
                 "type": "object",
                 "properties": {"files": {"type": "object", "description": "file name -> complete file content",
@@ -574,7 +612,7 @@ TOOLS_OPENAI_V3 = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Replace `old` with `new` in one package file (`old` must occur exactly once), then run the check.",
+            "description": "Replace `old` with `new` in one package file (`old` must occur exactly once), then run `rsysdsl check`.",
             "parameters": {
                 "type": "object",
                 "properties": {"file": {"type": "string", "enum": _PKG_ENUM}, "old": {"type": "string"},
@@ -583,7 +621,7 @@ TOOLS_OPENAI_V3 = [
             },
         },
     },
-    TOOLS_OPENAI[2],
+    _FINISH_TOOL,
 ]
 
 PLAN_VARIANTS_TOOL = {
@@ -618,14 +656,11 @@ def _anthropic_tools(tools: list[dict]) -> list[dict]:
              "input_schema": t["function"]["parameters"]} for t in tools]
 
 
-TOOLS_ANTHROPIC = _anthropic_tools(TOOLS_OPENAI)
 TOOLS_ANTHROPIC_V3 = _anthropic_tools(TOOLS_OPENAI_V3)
 TOOLS_ANTHROPIC_V3_PLAN = _anthropic_tools(TOOLS_OPENAI_V3_PLAN)
 
 
 def _tools(args, anthropic: bool) -> list[dict]:
-    if args.loop_version < 3:
-        return TOOLS_ANTHROPIC if anthropic else TOOLS_OPENAI
     plan = getattr(args, "variant_plan", "off") == "on"
     if anthropic:
         return TOOLS_ANTHROPIC_V3_PLAN if plan else TOOLS_ANTHROPIC_V3
@@ -633,35 +668,9 @@ def _tools(args, anthropic: bool) -> list[dict]:
 
 
 def _structural_review(lib: str) -> list[str]:
-    """Cheap static review of lib.rs: orphan part defs, attributes without a source comment,
-    requirements without a quoted rationale. Returns human-readable issues (empty = pass)."""
-    lines = lib.splitlines()
+    """Static check for requirement rationales missing a section path (missing sources and orphan
+    part defs are checked by `rustc` `require_source` and `rsysdsl lint`)."""
     issues: list[str] = []
-    parts: dict[str, str] = {}
-    for i, line in enumerate(lines):
-        m = re.match(r"\s*pub struct (\w+)", line)
-        if not m:
-            continue
-        j, head = i - 1, []
-        while j >= 0 and lines[j].strip() and not lines[j].strip().endswith(("{", "}", ";")):
-            head.append(lines[j].strip()); j -= 1
-        h = " ".join(head)
-        if "sysml::part" in h:
-            parts[m.group(1)] = h
-    used = set(re.findall(r"pub \w+: \[?(\w+)", lib)) | set(re.findall(r"specializes\((\w+)\)", lib))
-    orphans = [n for n, h in parts.items() if n not in used and "part(abstract)" not in h]
-    if len(orphans) > 1:
-        issues.append(f"part defs neither used as a part usage nor specialized (only one top-level context allowed): {', '.join(orphans)}")
-    missing = 0
-    for i, line in enumerate(lines):
-        if re.search(r"sysml::attr\(.*default\s*=", line):
-            j = i - 1
-            while j >= 0 and lines[j].strip().startswith("#["):
-                j -= 1
-            if not (j >= 0 and lines[j].strip().startswith("///") and ("Source" in lines[j] or "\"" in lines[j])):
-                missing += 1
-    if missing:
-        issues.append(f"{missing} attribute(s) with a default value lack a `/// Source: <path> (line N): \"quote\"` line directly above")
     for m in re.finditer(r'rationale\("([^"]*)"\)', lib):
         if "›" not in m.group(1):
             issues.append(f"requirement rationale without a section path: {m.group(1)[:80]}")
@@ -678,15 +687,11 @@ def _extract_rust(raw: str) -> str:
 
 
 def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
-    from docmem import llm as docmem_llm
-
     api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
     if not api_base and os.environ.get("GEMINI_API_KEY"):
         api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    api_key = args.api_key or os.environ.get("DOCMEM_API_KEY") or os.environ.get("GEMINI_API_KEY")
     if not api_base:
         raise SystemExit("modeling_agent_loop: set --api-base or DOCMEM_API_BASE (or use --provider anthropic)")
-    client = docmem_llm.openai_client(api_base, api_key, role="llm", auth=os.environ.get("DOCMEM_AUTH"))
 
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
@@ -696,7 +701,7 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
     for step in range(1, args.max_steps + 1):
         print(f"[agent] Step {step}/{args.max_steps}: calling {args.model}...", flush=True)
         t0 = time.perf_counter()
-        kwargs: dict = {
+        body: dict = {
             "model": args.model,
             "temperature": 0,
             "max_tokens": args.max_tokens,
@@ -704,46 +709,34 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
             "messages": messages,
         }
         if args.reasoning_effort:
-            kwargs["reasoning_effort"] = args.reasoning_effort
+            body["reasoning_effort"] = args.reasoning_effort
 
-        resp = None
-        for attempt in range(4):
-            try:
-                resp = client.chat.completions.create(**kwargs)
-                break
-            except Exception as exc:
-                if "503" in str(exc) or "429" in str(exc):
-                    wait = 5 * (attempt + 1)
-                    print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
-                    time.sleep(wait)
-                else:
-                    raise
-        if resp is None:
-            raise SystemExit("modeling_agent_loop: exhausted retries on 429/503")
-
+        data = _openai_chat_post(api_base, args.api_key, body)
         dt = round(time.perf_counter() - t0, 2)
-        msg = resp.choices[0].message
-        tool_calls = msg.tool_calls or []
+        msg = (data.get("choices") or [{}])[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") or []
+        raw_usage = data.get("usage") or {}
         usage = {
-            "prompt_tokens": resp.usage.prompt_tokens if resp.usage else None,
-            "completion_tokens": resp.usage.completion_tokens if resp.usage else None,
+            "prompt_tokens": raw_usage.get("prompt_tokens"),
+            "completion_tokens": raw_usage.get("completion_tokens"),
         }
-        print(f"[agent] Step {step}: {dt}s | tok={usage} | tools={[tc.function.name for tc in tool_calls]}", flush=True)
-        log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [tc.function.name for tc in tool_calls]})
+        tool_names = [(tc.get("function") or {}).get("name", "") for tc in tool_calls]
+        print(f"[agent] Step {step}: {dt}s | tok={usage} | tools={tool_names}", flush=True)
+        log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": tool_names})
 
-        # Preserve full model_dump (including Gemini thought_signature on tool_calls)
-        messages.append(msg.model_dump(exclude_none=True))
+        # Preserve full assistant message dict (including Gemini thought_signature on tool_calls)
+        messages.append(msg)
         if not tool_calls:
             print("[agent] Model returned text without tool calls; stopping.", flush=True)
             break
 
         for tc in tool_calls:
-            fn = tc.function.name
-            fn_args = json.loads(tc.function.arguments or "{}")
+            fn = (tc.get("function") or {}).get("name", "")
+            fn_args = json.loads((tc.get("function") or {}).get("arguments") or "{}")
             done, result = exec_tool(fn, fn_args)
             if done:
                 return
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
 
 
 def _transcript(args, record: dict) -> None:
@@ -763,6 +756,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         raise SystemExit("modeling_agent_loop: --provider anthropic requires ANTHROPIC_API_KEY or --api-key")
     base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
     url = f"{base}/v1/messages"
+    ctx = _ssl_context()
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
     send_temperature = True
 
@@ -800,7 +794,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                 },
             )
             try:
-                with urllib.request.urlopen(req, timeout=300) as r:
+                with urllib.request.urlopen(req, timeout=300, context=ctx) as r:
                     data = json.load(r)
                 break
             except Exception as exc:
@@ -843,14 +837,13 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             note = (f"Your previous response hit the {args.max_tokens}-token output limit"
                     + (" before any tool call" if not tool_uses else " and the tool call was cut off")
                     + ". Do not draft the code in your reasoning: think briefly, then put the code "
-                      + ("directly into `write_files` (or a small `edit_file`)." if args.loop_version >= 3
-                         else "directly into `write_and_test_model`."))
+                      "directly into `write_files` (or a small `edit_file`).")
             if not tool_uses:
                 messages.append({"role": "user", "content": note})
                 continue
         if not tool_uses:
             nudges = getattr(args, "_nudges", 0)
-            if args.loop_version >= 3 and nudges < 2:
+            if nudges < 2:
                 args._nudges = nudges + 1
                 print("[agent] Model returned text without tool calls; nudging it to call a tool.", flush=True)
                 log_ev({"step": step, "event": "nudge"})
@@ -896,27 +889,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--max-steps", type=int, default=12)
-    ap.add_argument("--loop-version", type=int, choices=(1, 2, 3), default=3,
-                    help="1 = original loop; 2 = larger tool output + cut-handle notice, per-run docmem session, "
-                         "targeted next-fact guidance, quality bar in the prompt, rsysdsl check after cargo test, "
-                         "and one structural review before finish; 3 (default) = v2 + one file per package "
-                         "(`rsysdsl new --split`), skeleton phase (compiled architecture with TBD values) before the "
-                         "fill phase, `edit_file` patches, `rsysdsl_reference` topics, source/quote check against the "
-                         "passages read, and a rubric self-review before finish")
     ap.add_argument("--cache", choices=("on", "off"), default="on",
                     help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
     ap.add_argument("--coverage", choices=("on", "off"), default="on",
-                    help="loop v3: before finishing, show the model every relevant scope section it has not read (default on)")
+                    help="before finishing, show the model every relevant scope section it has not read (default on)")
     ap.add_argument("--coverage-chars", type=int, default=14000, help="max section text per coverage round")
     ap.add_argument("--coverage-rounds", type=int, default=6, help="max coverage rounds before finish is allowed")
     ap.add_argument("--variant-plan", choices=("on", "off"), default="on",
-                    help="loop v3: before the first skeleton write, the model fills a has/lacks/unstated table per "
+                    help="before the first skeleton write, the model fills a has/lacks/unstated table per "
                          "variant (`plan_variants`) and gets told which components go on the abstract base (default on)")
     ap.add_argument("--variation", choices=("on", "off"), default="off",
-                    help="loop v3 (experiment): also state the product line as a SysML variation enum with a "
+                    help="experiment: also state the product line as a SysML variation enum with a "
                          "variation usage in the context (default off)")
     ap.add_argument("--code-review", choices=("on", "off"), default="on",
-                    help="loop v3: at finish, one tool-free model call reviews the package files for reuse and class "
+                    help="at finish, one tool-free model call reviews the package files for reuse and class "
                          "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
                          "(default on)")
     ap.add_argument("--review-model", default=None, help="model for --code-review (default: --model)")
@@ -943,22 +929,21 @@ def main(argv: list[str] | None = None) -> None:
     rsysdsl_trace = a.log_dir / "rsysdsl_trace.jsonl"
     agent_trace = a.log_dir / "agent_trace.jsonl"
 
-    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.loop_version, a.rsysdsl_repo,
+    system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.rsysdsl_repo,
                                          variant_plan=a.variant_plan == "on", variation=a.variation == "on")
     if a.dry_run:
         print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
         print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
         return
 
-    # 1. Scaffold crate via `rsysdsl new` if it does not exist yet
+    # 1. Scaffold crate via `rsysdsl new --split` if it does not exist yet
     rsys_env = dict(os.environ)
     rsys_env["RSYSDSL_TRACE"] = "3"
     rsys_env["RSYSDSL_TRACE_LOG"] = str(rsysdsl_trace)
     if not (a.crate_dir / "Cargo.toml").exists():
         print(f"[setup] Scaffolding {a.crate_name} at {a.crate_dir}...", flush=True)
         subprocess.run(
-            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name]
-            + (["--split"] if a.loop_version >= 3 else []),
+            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name, "--split"],
             cwd=str(a.rsysdsl_repo), env=rsys_env, check=True,
         )
 
@@ -975,38 +960,43 @@ def main(argv: list[str] | None = None) -> None:
             cwd=str(a.rsysdsl_repo), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
-    lib_rs = a.crate_dir / "src" / "lib.rs"
     docmem_bin = _docmem_bin()
 
     def log_ev(ev: dict) -> None:
         with agent_trace.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
-    review_state = {"done": False}
     state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False,
              "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
     src_dir = a.crate_dir / "src"
 
-    def run_checks() -> tuple[bool, str]:
+    def run_checks(run_tests: bool = False) -> tuple[bool, str]:
+        """Run `rsysdsl check` first (fast compile + emit + audit + lint with fix hints).
+        Only invoke `cargo test` when `run_tests=True` and `rsysdsl check` already passed."""
         t0 = time.perf_counter()
-        proc = subprocess.run(
-            ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
-            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
-        )
-        dt = round(time.perf_counter() - t0, 2)
-        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
         rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
                 "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
         chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
-        log_ev({"tool": "check", "phase": state["phase"], "cargo_rc": proc.returncode, "check_rc": chk.returncode,
+        cargo_rc = None
+        cargo_out = ""
+        if run_tests and chk.returncode == 0:
+            proc = subprocess.run(
+                ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
+                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
+            )
+            cargo_rc = proc.returncode
+            cargo_out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        dt = round(time.perf_counter() - t0, 2)
+        log_ev({"tool": "check", "phase": state["phase"], "check_rc": chk.returncode, "cargo_rc": cargo_rc,
                 "seconds": dt, "tail": (chk.stdout + chk.stderr)[-2000:]})
-        print(f"  [check] phase={state['phase']} cargo test rc={proc.returncode} rsysdsl check rc={chk.returncode} ({dt}s)", flush=True)
-        # rsysdsl check carries the compiler errors with fix hints; cargo test output only when check passed but tests failed
+        suffix = f" cargo test rc={cargo_rc}" if cargo_rc is not None else ""
+        print(f"  [check] phase={state['phase']} rsysdsl check rc={chk.returncode}{suffix} ({dt}s)", flush=True)
         text = f"rsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-5000:]
-        if chk.returncode == 0 and proc.returncode != 0:
-            text += f"\n\ncargo test rc={proc.returncode}\n" + out[-3000:]
-        return proc.returncode == 0 and chk.returncode == 0, text
+        if cargo_rc is not None and cargo_rc != 0:
+            text += f"\n\ncargo test rc={cargo_rc}\n" + cargo_out[-3000:]
+        ok = chk.returncode == 0 and (cargo_rc is None or cargo_rc == 0)
+        return ok, text
 
     def load_scope_sections() -> list[dict]:
         proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
@@ -1031,7 +1021,7 @@ def main(argv: list[str] | None = None) -> None:
                         "Nothing was written.")
         for f, c in changed.items():
             (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
-        ok, text = run_checks()
+        ok, text = run_checks(run_tests=False)
         if ok and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
                 log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
@@ -1056,7 +1046,7 @@ def main(argv: list[str] | None = None) -> None:
             env["DOCMEM_TRACE"] = "3"
             env["DOCMEM_TRACE_LOG"] = str(docmem_trace)
             dargs = [str(x) for x in (fn_args.get("args") or [])]
-            if a.loop_version >= 2 and dargs and dargs[0] in ("find", "read", "trace", "outline") and "--session" not in dargs:
+            if dargs and dargs[0] in ("find", "read", "trace", "outline") and "--session" not in dargs:
                 # fresh handle/read-tracking session per run: no "(already read)" carry-over from earlier runs
                 dargs = [dargs[0], "--session", session_name] + dargs[1:]
             cmd = [str(docmem_bin)] + dargs
@@ -1077,19 +1067,18 @@ def main(argv: list[str] | None = None) -> None:
             if dargs and dargs[0] in ("read", "next-fact", "trace"):
                 state["read_text"].append(proc.stdout or "")
             print(f"  [docmem] {' '.join(cmd[1:])} -> rc={proc.returncode} ({dt}s)", flush=True)
-            cap = 8000 if a.loop_version < 2 else int(os.environ.get("DOCMEM_TOOL_OUTPUT_CHARS", "24000"))
+            cap = int(os.environ.get("DOCMEM_TOOL_OUTPUT_CHARS", "24000"))
             if len(out) <= cap:
                 return False, out
             shown = out[:cap]
-            if a.loop_version >= 2:
-                wanted = [x for x in dargs if re.fullmatch(r"H\d+", x)]
-                full = set(re.findall(r"=== (H\d+) \[", shown[: shown.rfind("=== H")] if "=== H" in shown else ""))
-                cut = [h for h in wanted if h not in full]
-                shown += (f"\n\n[TRUNCATED at {cap} chars of {len(out)}. Not shown in full: {' '.join(cut) or 'tail of output'}. "
-                          "Re-read those handles in a separate call.]")
+            wanted = [x for x in dargs if re.fullmatch(r"H\d+", x)]
+            full = set(re.findall(r"=== (H\d+) \[", shown[: shown.rfind("=== H")] if "=== H" in shown else ""))
+            cut = [h for h in wanted if h not in full]
+            shown += (f"\n\n[TRUNCATED at {cap} chars of {len(out)}. Not shown in full: {' '.join(cut) or 'tail of output'}. "
+                      "Re-read those handles in a separate call.]")
             return False, shown
 
-        if name == "plan_variants" and a.loop_version >= 3:
+        if name == "plan_variants":
             text, plan = _plan_variants(fn_args)
             state["plan"] = plan
             log_ev({"tool": "plan_variants", "input": fn_args, "placement": plan.get("placement")})
@@ -1102,7 +1091,7 @@ def main(argv: list[str] | None = None) -> None:
             log_ev({"tool": "rsysdsl_reference", "topic": fn_args.get("topic"), "out_chars": len(out)})
             return False, out
 
-        if name == "write_files" and a.loop_version >= 3:
+        if name == "write_files":
             files = fn_args.get("files") or {}
             bad = [f for f in files if f not in PACKAGE_FILES]
             if bad or not files:
@@ -1111,7 +1100,7 @@ def main(argv: list[str] | None = None) -> None:
             log_ev({"tool": "write_files", "files": {f: len(c) for f, c in changed.items()}})
             return False, after_write(changed)
 
-        if name == "edit_file" and a.loop_version >= 3:
+        if name == "edit_file":
             f = str(fn_args.get("file", ""))
             if f not in PACKAGE_FILES:
                 return False, f"ERROR: edit_file takes one of {', '.join(PACKAGE_FILES)}."
@@ -1124,35 +1113,10 @@ def main(argv: list[str] | None = None) -> None:
                                "(whitespace included) and add surrounding lines to make it unique. Nothing was changed.")
             return False, after_write({f: cur.replace(old, new, 1)})
 
-        if name == "write_and_test_model":
-            code = _extract_rust(fn_args.get("rust_code", ""))
-            lib_rs.write_text(code, encoding="utf-8")
-            t0 = time.perf_counter()
-            proc = subprocess.run(
-                ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
-                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
-            )
-            dt = round(time.perf_counter() - t0, 2)
-            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-            log_ev({"tool": "write_and_test_model", "code_chars": len(code), "rc": proc.returncode, "seconds": dt, "tail": out[-2000:]})
-            print(f"  [cargo test] rc={proc.returncode} ({dt}s, {len(code)}c)", flush=True)
-            result = f"cargo test rc={proc.returncode}\n" + out[-4000:]
-            if a.loop_version >= 2:
-                rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
-                rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
-                        "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
-                t1 = time.perf_counter()
-                chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
-                log_ev({"tool": "rsysdsl_check", "rc": chk.returncode, "seconds": round(time.perf_counter() - t1, 2),
-                        "tail": (chk.stdout + chk.stderr)[-2000:]})
-                print(f"  [rsysdsl check] rc={chk.returncode}", flush=True)
-                result += f"\n\nrsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-3000:]
-            return False, result
-
-        if name == "finish" and a.loop_version >= 3:
+        if name == "finish":
             if state["phase"] == "skeleton":
                 return False, "Not finished: the skeleton has not passed the check yet. Fix it with write_files / edit_file."
-            ok, check_text = run_checks()
+            ok, check_text = run_checks(run_tests=True)
             if not ok:
                 return False, "Not finished: the check fails.\n" + check_text
             code = package_code()
@@ -1216,41 +1180,19 @@ def main(argv: list[str] | None = None) -> None:
             print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
             return True, "ok"
 
-        if name == "finish":
-            if a.loop_version >= 2 and not review_state["done"]:
-                review_state["done"] = True
-                issues = _structural_review(lib_rs.read_text(encoding="utf-8"))
-                log_ev({"tool": "structural_review", "issues": issues})
-                if issues:
-                    print(f"  [review] {len(issues)} issue(s); asking for one revision", flush=True)
-                    return False, ("Not finished yet. Structural review found:\n- " + "\n- ".join(issues) +
-                                   "\nFix these (keep cargo test and rsysdsl check passing), then call `finish` again.")
-            summary = fn_args.get("summary", "")
-            log_ev({"event": "finish", "summary": summary})
-            print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
-            return True, "ok"
-
         return False, f"Unknown tool: {name}"
 
     seed_block = ""
     if a.seed_facts and a.seed_facts.exists():
         seed_block = f"\n\nPre-mined verified facts (`{a.seed_facts.name}`):\n```json\n{a.seed_facts.read_text(encoding='utf-8')[:12000]}\n```"
 
-    if a.loop_version >= 3:
-        shown = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in PACKAGE_FILES)
-        user_prompt = (
-            f"The crate at `{a.crate_dir}` is scaffolded with one file per package (placeholders to replace):\n\n{shown}"
-            f"{seed_block}\n\n"
-            "Research with `run_docmem`, write the skeleton of all four files with `write_files` (TBD values only) "
-            "until the check passes, fill in the values with sources, then call `finish`."
-        )
-    else:
-        user_prompt = (
-            f"Current `src/lib.rs` in `{a.crate_dir}`:\n```rust\n{lib_rs.read_text(encoding='utf-8')}\n```"
-            f"{seed_block}\n\n"
-            "Use `run_docmem` to find & verify any needed facts, update `src/lib.rs` via `write_and_test_model` "
-            "until `cargo test` exits with `rc=0`, and then call `finish`."
-        )
+    shown = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in PACKAGE_FILES)
+    user_prompt = (
+        f"The crate at `{a.crate_dir}` is scaffolded with one file per package (placeholders to replace):\n\n{shown}"
+        f"{seed_block}\n\n"
+        "Research with `run_docmem`, write the skeleton of all four files with `write_files` (TBD values only) "
+        "until the check passes, fill in the values with sources, then call `finish`."
+    )
 
     try:
         a.transcript_path = a.log_dir / "transcript.jsonl"
