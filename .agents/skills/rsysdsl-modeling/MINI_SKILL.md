@@ -140,8 +140,27 @@ Add `use sysml_std::prelude::*;` (Rust) + the matching `#[sysml::import("SysmlSt
 #[sysml::specializes(SensorBase)]
 #[derive(Debug, Clone, Copy)]
 pub struct TempSensor {
-    #[sysml::attr(redefines = "sample_rate", default = 10.0, unit = "Hz")]
+    #[sysml::attr(redefines = "sampleRate", default = 10.0, unit = "Hz")] // camelCase SysML name
     pub sample_rate: Quantity<f64>,
+}
+```
+
+**Override, never copy:** declare a property ONCE on the class; each variant/instance redefines it with its own value. A renamed copy (`torpedo_length` beside inherited `length`) or the same attribute repeated on siblings (`beam` on both `U47` and `U96`) is a lint warning (`renamed_inherited_attribute`, `repeated_sibling_attribute`).
+
+```rust
+#[sysml::part(abstract)]
+#[derive(Debug, Clone, Copy)]
+pub struct TypeViiBoat {                    // the class: declare once
+    #[sysml::attr(unit = "kg", tbd_value = "varies by boat")]
+    pub surface_displacement: Quantity<f64>,
+}
+#[sysml::part]
+#[sysml::specializes(TypeViiBoat)]
+#[derive(Debug, Clone, Copy)]
+pub struct U96 {                            // an instance: override the value
+    /// Source: German submarine U-96 (1940) › Design (line 9): "displacement of 769 t"
+    #[sysml::attr(redefines = "surfaceDisplacement", default = 769000.0, unit = "kg")]
+    pub surface_displacement: Quantity<f64>,
 }
 ```
 
@@ -159,6 +178,7 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...")]` on a realizing `#[sysml::part]`. |
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
+| `renamed_inherited_attribute` / `repeated_sibling_attribute` (lint) | Declare the attribute once on the parent; on each child use `#[sysml::attr(redefines = "camelName", default = ..., unit = "...")]` (example above). |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
 | PTP / TSN / packet sim? | Model declaratively with `SysmlStdTiming` (`examples/ptp_switch`); put `sysml_sim::des` (gPTP/QoS) & `sysml_sim::bfs` (BMCA) runners in a separate `<name>_sim` crate (`examples/ptp_switch_sim`). |
 
