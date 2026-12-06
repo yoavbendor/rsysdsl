@@ -7,11 +7,11 @@
 #   export DOCMEM_AUTH=token-cmd DOCMEM_TOKEN_CMD="corp-auth get-token"
 #   export DOCMEM_API_BASE="https://llm.corp.example/v1"
 #   ./tools/modeling_agent_loop.sh \
-#     --kb "$HOME/.local/share/docmem/kb" --scope apollo_11_13 \
-#     --crate-dir /tmp/apollo_model --crate-name apollo_11_13 \
-#     --log-dir /tmp/apollo_logs --model gpt-6-luna \
-#     --goal "Model ONLY Apollo 11 & Apollo 13 with shared Saturn V/CSM/LM parts." \
-#     --exclude-note "Exclude Apollo 1, 8, 10, 12, 14, 15, 17."
+#     --kb "$HOME/.local/share/docmem/kb" --scope product_line \
+#     --crate-dir /tmp/product_model --crate-name product_line \
+#     --log-dir /tmp/product_logs --model gpt-6-luna \
+#     --goal "Model the product line in scope product_line: shared definitions, variants and units." \
+#     --exclude-note "Exclude the legacy product family."
 #
 #   # 2. Native Anthropic API (Claude Haiku):
 #   export ANTHROPIC_API_KEY="..."

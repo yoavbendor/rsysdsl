@@ -1,6 +1,6 @@
 //! `sysml-sim` — a small, deterministic, fixed-step scenario runner.
 //!
-//! Runner tier only: execution crates (e.g. `apollo11-sim`) depend on this crate and on a
+//! Runner tier only: execution crates (e.g. `microwave-sim`) depend on this crate and on a
 //! model crate; model crates must never depend on `sysml-sim`.
 //!
 //! - [`Scenario`]: the system under test plus its environment, stepped at a fixed `dt`.

@@ -124,7 +124,7 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str) -> 
         "`pub fn build_model() -> Model`, and `#[cfg(test)] mod tests` (`audit_model_with_stdlib` + `lint_model`) "
         "from the scaffolded `src/lib.rs`.\n"
         "- **Units & counts:** SI units only (`m`, `m/s`, `W`, `s`, `kg`, `Pa`, `N`, `V`, `A`, `Hz`) on `Quantity<f64>` "
-        "(convert non-SI units like `kn`, `lb`, `ft`, `PS`, `nmi` to SI and note the original in `///` doc comments). "
+        "(convert any non-SI unit the source uses to SI and note the original in `///` doc comments). "
         "Dimensionless counts use `#[sysml::attr(default = ..., dimensionless)]` on `f64` with names ending in `_count`.\n"
         "- **No invented numbers:** if a requirement has no numeric threshold in the source, use `tbd_value = \"...\"`.\n"
         "- **Interfaces & reuse:** with 3+ interfaces, declare an `#[sysml::interface(abstract)]` parent and "

@@ -604,8 +604,8 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
         .into_iter()
         .filter(|p| !used.contains(&p.name) && !specialized.contains(&p.name))
         .collect();
-    // An `individual part def` names one specific instance (e.g. the flight article `'LM-5'`
-    // of `ApolloLunarModule`); it is a root only when there is no other context part.
+    // An `individual part def` names one specific instance (e.g. the serial unit `'SN-1042'`
+    // of `PumpP40`); it is a root only when there is no other context part.
     let roots = if candidates.iter().any(|p| !p.is_individual) {
         candidates.into_iter().filter(|p| !p.is_individual).collect()
     } else {
