@@ -220,3 +220,38 @@ pub struct P60 {
     pub inlet_valve: [InletValve; 4],
 }
 ```
+
+## variation
+
+A product line can also be stated as a SysML variation: one enum that lists every variant of the
+abstract platform. The variants stay parts that specialize the platform; the variation adds the
+choice between them, which `rsysdsl trade-study` and `rsysdsl refute` explore.
+
+- `#[sysml::variation(of = Platform)]` on an enum, one entry per variant (`Small(P20)`); rustc checks
+  that each entry specializes the platform.
+- A usage typed by the platform with `#[sysml::part(variation = TheEnum)]` is one configuration's
+  choice, for example in the top-level context beside the instances.
+
+```rust
+// layer: Subsystems
+/// The pump product line as a SysML variation: every model is one choice of the platform.
+#[sysml::variation(of = PumpPlatform)]
+#[derive(Debug, Clone, Copy)]
+pub enum PumpModel {
+    Small(P20),
+    Large(P60),
+}
+
+// layer: Context
+#[sysml::part]
+#[derive(Debug, Clone, Copy)]
+pub struct PumpLineContext {
+    #[sysml::part]
+    pub p20: P20,
+    #[sysml::part]
+    pub p60: P60,
+    /// The model chosen for one configuration (a variation usage).
+    #[sysml::part(variation = PumpModel)]
+    pub selected: PumpPlatform,
+}
+```
