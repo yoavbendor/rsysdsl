@@ -13,7 +13,7 @@ Use this compact guide instead of the full manual when authoring a new model wit
    - Every numeric `#[sysml::attr]` MUST declare one of: `unit = "<SI>"`, `dimensionless`, `tbd_unit = "reason"`, or `custom_unit = "reason"` (with `unit = "..."`).
    - Missing spec value? Use `tbd_value = "reason"` (NO `default = ...`).
    - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Never use `ms`, `kN`, `%`, `rpm` without `custom_unit = "reason"`.
-   - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part(mult = "5")] pub f1_engine: [F1Engine; 5]`.
+   - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part(mult = "5")] pub impeller: [Impeller; 5]`.
    - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (a compile error in `--split` crates when missing).
 5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
 
@@ -147,22 +147,22 @@ pub struct TempSensor {
 }
 ```
 
-**Override, never copy:** declare a property ONCE on the class; each variant/instance redefines it with its own value. A renamed copy (`torpedo_length` beside inherited `length`) or the same attribute repeated on siblings (`beam` on both `U47` and `U96`) is a lint warning (`renamed_inherited_attribute`, `repeated_sibling_attribute`).
+**Override, never copy:** declare a property ONCE on the class; each variant/instance redefines it with its own value. A renamed copy (`housing_length` beside inherited `length`) or the same attribute repeated on siblings (`width` on both `P20` and `P40`) is a lint warning (`renamed_inherited_attribute`, `repeated_sibling_attribute`).
 
 ```rust
 #[sysml::part(abstract)]
 #[derive(Debug, Clone, Copy)]
-pub struct TypeViiBoat {                    // the class: declare once
-    #[sysml::attr(unit = "kg", tbd_value = "varies by boat")]
-    pub surface_displacement: Quantity<f64>,
+pub struct PumpPlatform {                  // the class: declare once
+    #[sysml::attr(unit = "kg", tbd_value = "varies by model")]
+    pub dry_mass: Quantity<f64>,
 }
 #[sysml::part]
-#[sysml::specializes(TypeViiBoat)]
+#[sysml::specializes(PumpPlatform)]
 #[derive(Debug, Clone, Copy)]
-pub struct U96 {                            // an instance: override the value
-    /// Source: German submarine U-96 (1940) › Design (line 9): "displacement of 769 t"
-    #[sysml::attr(redefines = "surfaceDisplacement", default = 769000.0, unit = "kg")]
-    pub surface_displacement: Quantity<f64>,
+pub struct P40 {                            // a variant: override the value
+    /// Source: P-series datasheet (rev C) › Model P40 (line 9): "dry mass of 19.3 kg"
+    #[sysml::attr(redefines = "dryMass", default = 19.3, unit = "kg")]
+    pub dry_mass: Quantity<f64>,
 }
 ```
 
@@ -204,8 +204,8 @@ For 2B–14B local/fast models (Gemma 4, Haiku, Qwen), prefer the grammar-constr
 python3 tools/small_model_eval/spec_to_rsysdsl.py \
   --provider ollama --model gemma4:e2b --name drone_gimbal --task "..."
 
-# Multi-subsystem (Apollo-scale): generate per subsystem, stitch into one multi-package crate, and check:
+# Multi-subsystem (large system): generate per subsystem, stitch into one multi-package crate, and check:
 python3 tools/small_model_eval/stitch_subsystems.py \
   --manifest mission_manifest.json --provider ollama --model gemma4:e2b \
-  --dir ~/my_sys/apollo_mini --check
+  --dir ~/my_sys/big_system --check
 ```

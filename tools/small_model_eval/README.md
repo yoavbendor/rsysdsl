@@ -37,9 +37,9 @@ python3 tools/small_model_eval/spec_to_rsysdsl.py \
 
 ---
 
-## 2. Apollo-Scale Multi-Subsystem Stitcher (`stitch_subsystems.py`)
+## 2. Large Multi-Subsystem Stitcher (`stitch_subsystems.py`)
 
-For large multi-package systems (like `examples/apollo11_model`), decompose the mission into 2+ subsystems so each subsystem stays inside the ~250–400 token sweet spot where small models achieve Turn-1 PASS. `stitch_subsystems.py` compiles each subsystem into its own 4-layer packages and stitches them with `SharedTypes`, `MissionRequirements`, and `MissionContext`.
+For large multi-package systems (dozens of parts), decompose the system into 2+ subsystems so each subsystem stays inside the ~250–400 token sweet spot where small models achieve Turn-1 PASS. `stitch_subsystems.py` compiles each subsystem into its own 4-layer packages and stitches them with `SharedTypes`, `MissionRequirements`, and `MissionContext`.
 
 ### Quick Commands
 
@@ -48,43 +48,43 @@ For large multi-package systems (like `examples/apollo11_model`), decompose the 
 python3 tools/small_model_eval/stitch_subsystems.py \
   --manifest mission_manifest.json \
   --provider ollama --model gemma4:e2b \
-  --dir ~/my_sys/apollo_mini --check
+  --dir ~/my_sys/water_plant --check
 
 # Deterministic stitch from pre-written or previously generated subsystem specs (no LLM call):
 python3 tools/small_model_eval/stitch_subsystems.py \
   --manifest mission_manifest.json \
-  --dir ~/my_sys/apollo_mini --check
+  --dir ~/my_sys/water_plant --check
 ```
 
 ### Example `mission_manifest.json`
 
 ```json
 {
-  "system_name": "apollo_mini",
+  "system_name": "water_plant",
   "shared_signals": [
-    {"name": "StagingCmd", "unit": "dimensionless", "default_value": 1.0},
-    {"name": "TelemetryLink", "unit": "Hz", "default_value": 2287.5}
+    {"name": "StartCmd", "unit": "dimensionless", "default_value": 1.0},
+    {"name": "TelemetryLink", "unit": "Hz", "default_value": 10.0}
   ],
   "top_requirements": [
     {
-      "id": "REQ-MISSION-01",
-      "name": "TotalLaunchMass",
-      "source": "Apollo Mission Spec §1",
+      "id": "REQ-PLANT-01",
+      "name": "TotalPlantMass",
+      "source": "Plant Spec §1",
       "metric": "mass",
       "op": "<=",
-      "limit_value": 3000000.0,
+      "limit_value": 12000.0,
       "unit": "kg",
-      "satisfied_by_subsystem": "saturn_v"
+      "satisfied_by_subsystem": "pumping"
     }
   ],
   "subsystems": [
-    {"name": "saturn_v", "task": "Model Saturn V: InstrumentUnit drives 5x F1Engine (8400 kg each, mult=5) with ThrustCmd (N)..."},
-    {"name": "csm", "task": "Model CSM: ServiceModule supplies PowerBus (W) to CommandModule..."},
-    {"name": "lunar_module", "task": "Model Lunar Module: AscentStage commands DescentStage (10300 kg) with DescentCmd (N)..."}
+    {"name": "pumping", "task": "Model pumping: PumpController drives 3x CentrifugalPump (180 kg each, mult=3) with SpeedCmd (Hz)..."},
+    {"name": "power", "task": "Model power: Switchboard supplies PowerBus (W) to MotorDrive..."},
+    {"name": "treatment", "task": "Model treatment: DosingUnit commands FilterBank (2400 kg) with FlowCmd (dimensionless)..."}
   ],
   "inter_connections": [
-    {"name": "stageSeparation", "signal": "StagingCmd", "from_subsystem": "csm", "to_subsystem": "saturn_v"},
-    {"name": "dockingTelemetry", "signal": "TelemetryLink", "from_subsystem": "csm", "to_subsystem": "lunar_module", "tbd_reason": "S-band modulation TBD"}
+    {"name": "pumpStart", "signal": "StartCmd", "from_subsystem": "power", "to_subsystem": "pumping"},
+    {"name": "plantTelemetry", "signal": "TelemetryLink", "from_subsystem": "power", "to_subsystem": "treatment", "tbd_reason": "fieldbus protocol TBD"}
   ]
 }
 ```

@@ -26,15 +26,15 @@
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
 //! - `count_attribute_instead_of_multiplicity` (warning): an attribute counting parts
-//!   (`f1EngineCount`, `numberOfTubes`) beside a single-valued part usage of that part; the
+//!   (`impellerCount`, `numberOfValves`) beside a single-valued part usage of that part; the
 //!   count belongs on the usage as `mult = "<n>"`.
 //! - `renamed_inherited_attribute` (warning): a part declares a new attribute whose name is an
 //!   inherited (model, non-library) attribute's name plus words from the part's own or its
-//!   ancestors' names, with the same unit (`torpedoLength` beside inherited `length` on
-//!   `TorpedoG7a`) -> the part now carries two values for one property; redefine the inherited one.
+//!   ancestors' names, with the same unit (`housingLength` beside inherited `length` on
+//!   `HousingP7`) -> the part now carries two values for one property; redefine the inherited one.
 //! - `repeated_sibling_attribute` (warning): the same new attribute (name + unit) is declared in 2+
-//!   specialization branches of a common model ancestor that does not declare it (`U47` and `U96`
-//!   each declaring `surfaceDisplacement`) -> declare it once on that ancestor (value or
+//!   specialization branches of a common model ancestor that does not declare it (`UnitA` and `UnitB`
+//!   each declaring `dryMass`) -> declare it once on that ancestor (value or
 //!   `tbd_value`) and `redefines` it per branch.
 //! - `unused_abstract_base`: an `abstract` part/interface/port with zero specializing
 //!   subtypes in the model (useful during refactoring; skipped for library packages).
@@ -741,7 +741,7 @@ fn new_attributes(p: &PartDef) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
-/// Lower-case camelCase / snake_case word tokens (`runRangeG7a` -> `run`, `range`, `g7a`).
+/// Lower-case camelCase / snake_case word tokens (`flowRateP7` -> `flow`, `rate`, `p7`).
 fn name_tokens(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -767,7 +767,7 @@ fn name_tokens(name: &str) -> Vec<String> {
 }
 
 /// `count_attribute_instead_of_multiplicity` (see module docs): an attribute such as
-/// `f1EngineCount` / `numberOfF1Engines` next to a single-valued part usage `f1Engine: F1Engine`.
+/// `impellerCount` / `numberOfImpellers` next to a single-valued part usage `impeller: Impeller`.
 fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFinding> {
     const COUNT_WORDS: [&str; 4] = ["count", "number", "num", "qty"];
     let singular = |t: &str| -> String {
@@ -1261,8 +1261,8 @@ mod tests {
     fn lint_flags_count_attribute_until_multiplicity() {
         let model = |fixed: bool| {
             let engine = sysml_ir::PartUsage {
-                name: Some("f1Engine".into()),
-                type_names: vec!["F1Engine".into()],
+                name: Some("impeller".into()),
+                type_names: vec!["Impeller".into()],
                 multiplicity: fixed.then(|| sysml_ir::Multiplicity::new(None::<String>, "5")),
                 ..Default::default()
             };
@@ -1270,7 +1270,7 @@ mod tests {
                 vec![]
             } else {
                 vec![AttributeUsage {
-                    name: Some("f1EngineCount".into()),
+                    name: Some("impellerCount".into()),
                     type_name: Some("Integer".into()),
                     value: Some("5".into()),
                     ..Default::default()
@@ -1279,9 +1279,9 @@ mod tests {
             Model::new(vec![Package {
                 name: "M".into(),
                 members: vec![
-                    PackageMember::PartDef(PartDef { name: "F1Engine".into(), ..Default::default() }),
+                    PackageMember::PartDef(PartDef { name: "Impeller".into(), ..Default::default() }),
                     PackageMember::PartDef(PartDef {
-                        name: "SIcStage".into(),
+                        name: "PumpHead".into(),
                         attributes: attrs,
                         parts: vec![engine],
                         ..Default::default()
@@ -1296,7 +1296,7 @@ mod tests {
             .iter()
             .find(|f| f.code == "count_attribute_instead_of_multiplicity")
             .expect("finding");
-        assert_eq!(f.element, "SIcStage.f1EngineCount");
+        assert_eq!(f.element, "PumpHead.impellerCount");
         assert!(f.suggestion.contains("mult = \"<n>\""), "{}", f.suggestion);
         let rep = lint_model("m", &model(true));
         assert!(!rep.findings.iter().any(|f| f.code == "count_attribute_instead_of_multiplicity"));
@@ -1322,7 +1322,7 @@ mod tests {
             })
         };
         let model = |fixed: bool| {
-            let (g7a, u47, u96, base) = if fixed {
+            let (p7, unit_a, unit_b, base) = if fixed {
                 (
                     vec![attr(None, Some("length"), "7.163", "m")],
                     vec![attr(None, Some("beam"), "6.2", "m")],
@@ -1331,7 +1331,7 @@ mod tests {
                 )
             } else {
                 (
-                    vec![attr(Some("torpedoLength"), None, "7.163", "m")],
+                    vec![attr(Some("housingLength"), None, "7.163", "m")],
                     vec![attr(Some("beam"), None, "6.2", "m")],
                     vec![attr(Some("beam"), None, "6.2", "m")],
                     vec![],
@@ -1340,16 +1340,16 @@ mod tests {
             Model::new(vec![Package {
                 name: "M".into(),
                 members: vec![
-                    part("TorpedoBase", None, vec![attr(Some("length"), None, "7.2", "m")], true),
-                    part("TorpedoG7a", Some("TorpedoBase"), g7a, false),
-                    part("TypeViiClass", None, base, true),
-                    part("TypeViiB", Some("TypeViiClass"), vec![], true),
-                    part("TypeViiC", Some("TypeViiClass"), vec![], true),
-                    part("U47", Some("TypeViiB"), u47, false),
-                    part("U96", Some("TypeViiC"), u96, false),
+                    part("HousingBase", None, vec![attr(Some("length"), None, "7.2", "m")], true),
+                    part("HousingP7", Some("HousingBase"), p7, false),
+                    part("PumpPlatform", None, base, true),
+                    part("PumpSmall", Some("PumpPlatform"), vec![], true),
+                    part("PumpLarge", Some("PumpPlatform"), vec![], true),
+                    part("UnitA", Some("PumpSmall"), unit_a, false),
+                    part("UnitB", Some("PumpLarge"), unit_b, false),
                     // a differently-named attribute with extra words NOT from the part names is fine
-                    part("Stage", None, vec![attr(Some("mass"), None, "1.0", "kg")], true),
-                    part("SIc", Some("Stage"), vec![attr(Some("dryMass"), None, "2.0", "kg")], false),
+                    part("Frame", None, vec![attr(Some("mass"), None, "1.0", "kg")], true),
+                    part("FrameA", Some("Frame"), vec![attr(Some("dryMass"), None, "2.0", "kg")], false),
                 ],
                 ..Default::default()
             }])
@@ -1357,12 +1357,12 @@ mod tests {
         let rep = lint_model("m", &model(false));
         let renamed: Vec<_> = rep.findings.iter().filter(|f| f.code == "renamed_inherited_attribute").collect();
         assert_eq!(renamed.len(), 1, "{:#?}", rep.findings);
-        assert!(renamed[0].element == "TorpedoG7a.torpedoLength", "{}", renamed[0].element);
+        assert!(renamed[0].element == "HousingP7.housingLength", "{}", renamed[0].element);
         assert!(renamed[0].suggestion.contains("redefines = \"length\""));
         let repeated: Vec<_> = rep.findings.iter().filter(|f| f.code == "repeated_sibling_attribute").collect();
         assert_eq!(repeated.len(), 1, "{:#?}", rep.findings);
-        assert_eq!(repeated[0].element, "TypeViiClass");
-        assert!(repeated[0].message.contains("`beam`") && repeated[0].message.contains("U47"));
+        assert_eq!(repeated[0].element, "PumpPlatform");
+        assert!(repeated[0].message.contains("`beam`") && repeated[0].message.contains("UnitA"));
         assert!(!rep.clean);
         let rep = lint_model("m", &model(true));
         assert!(
@@ -1374,9 +1374,9 @@ mod tests {
 
     #[test]
     fn name_tokens_split_camel_and_snake() {
-        assert_eq!(name_tokens("runRangeG7a"), vec!["run", "range", "g7a"]);
-        assert_eq!(name_tokens("torpedo_length"), vec!["torpedo", "length"]);
-        assert_eq!(name_tokens("U47Boat"), vec!["u47", "boat"]);
+        assert_eq!(name_tokens("flowRateP7"), vec!["flow", "rate", "p7"]);
+        assert_eq!(name_tokens("housing_length"), vec!["housing", "length"]);
+        assert_eq!(name_tokens("P40Pump"), vec!["p40", "pump"]);
     }
 
     #[test]

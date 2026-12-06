@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-subsystem JSON-Spec stitcher for Apollo-scale rsysdsl models.
+"""Multi-subsystem JSON-Spec stitcher for large multi-subsystem rsysdsl models.
 
 Allows a small model (2B-14B) to generate one compact 15-template JSON spec per
 subsystem (staying inside the ~250-400 token sweet spot where small models get
@@ -10,12 +10,12 @@ mission requirements, and a unified `MissionContext` IBD.
 Usage:
   # 1. Deterministic stitch from a manifest containing subsystem specs:
   python3 tools/small_model_eval/stitch_subsystems.py \
-      --manifest mission_manifest.json --dir ~/my_sys/apollo_mini --check
+      --manifest mission_manifest.json --dir ~/my_sys/big_system --check
 
   # 2. End-to-end LLM generation per subsystem + stitch + rsysdsl check:
   python3 tools/small_model_eval/stitch_subsystems.py \
       --manifest mission_prompts.json --provider ollama --model gemma4:e2b \
-      --dir ~/my_sys/apollo_mini --check
+      --dir ~/my_sys/big_system --check
 
 Zero third-party Python dependencies (stdlib only).
 """
@@ -344,7 +344,7 @@ mod tests {{
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Multi-subsystem JSON-Spec stitcher for Apollo-scale rsysdsl models")
+    ap = argparse.ArgumentParser(description="Multi-subsystem JSON-Spec stitcher for large multi-subsystem rsysdsl models")
     ap.add_argument("--manifest", type=Path, required=True, help="Path to multi-subsystem manifest JSON")
     ap.add_argument("--dir", type=Path, default=None, help="Output out-of-source crate directory")
     ap.add_argument("--check", action="store_true", help="Run `rsysdsl check` on the stitched crate")

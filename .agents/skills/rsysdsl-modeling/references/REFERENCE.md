@@ -21,23 +21,23 @@ Build the architecture first, as Rust that compiles, before any number goes in.
 
 ```rust
 // layer: Subsystems (skeleton)
-/// Shared Type VII hull. Each boat holds its own displacement.
+/// Shared pump platform. Each model holds its own dry mass.
 #[sysml::part(abstract)]
 #[derive(Debug, Clone, Copy)]
-pub struct TypeViiBoat {
-    #[sysml::attr(unit = "kg", tbd_value = "skeleton: surfaced displacement, varies by boat")]
-    pub surface_displacement: Quantity<f64>,
-    #[sysml::part(mult = "4")]
-    pub bow_tube: [TorpedoTube; 4],
+pub struct PumpPlatform {
+    #[sysml::attr(unit = "kg", tbd_value = "skeleton: dry mass, varies by model")]
+    pub dry_mass: Quantity<f64>,
+    #[sysml::part(mult = "2")]
+    pub inlet_valve: [InletValve; 2],
 }
 
-/// U-96, a Type VIIC boat.
+/// P40, a model of the pump platform.
 #[sysml::part]
-#[sysml::specializes(TypeViiBoat)]
+#[sysml::specializes(PumpPlatform)]
 #[derive(Debug, Clone, Copy)]
-pub struct U96 {
-    #[sysml::attr(redefines = "surfaceDisplacement", unit = "kg", tbd_value = "skeleton: U-96 value")]
-    pub surface_displacement: Quantity<f64>,
+pub struct P40 {
+    #[sysml::attr(redefines = "dryMass", unit = "kg", tbd_value = "skeleton: P40 value")]
+    pub dry_mass: Quantity<f64>,
 }
 ```
 
@@ -49,20 +49,20 @@ declare the same attribute separately on siblings (`repeated_sibling_attribute`)
 
 - `#[sysml::part(abstract)]` on the base, `#[sysml::specializes(Base)]` on each child.
 - `redefines` takes the SysML (camelCase) name of the inherited attribute:
-  `redefines = "surfaceDisplacement"`, not `"surface_displacement"`.
+  `redefines = "dryMass"`, not `"dry_mass"`.
 - The Rust field keeps its snake_case name. Give it the unit (and a value or a TBD) again.
-- A base value that differs per child is a TBD on the base ("varies by boat") and a value on
+- A base value that differs per child is a TBD on the base ("varies by model") and a value on
   each child.
 
 ```rust
 // layer: Subsystems (filled)
 #[sysml::part]
-#[sysml::specializes(TypeViiBoat)]
+#[sysml::specializes(PumpPlatform)]
 #[derive(Debug, Clone, Copy)]
-pub struct U96 {
-    /// Source: German submarine U-96 (1940) › Design (line 9): "displacement of 769 t when at the surface" (769 t = 769000 kg)
-    #[sysml::attr(redefines = "surfaceDisplacement", default = 769000.0, unit = "kg")]
-    pub surface_displacement: Quantity<f64>,
+pub struct P40 {
+    /// Source: P-series datasheet (rev C) › Model P40 (line 9): "dry mass of 42.5 lb" (42.5 lb = 19.278 kg)
+    #[sysml::attr(redefines = "dryMass", default = 19.278, unit = "kg")]
+    pub dry_mass: Quantity<f64>,
 }
 ```
 
@@ -73,17 +73,17 @@ beside one usage (`count_attribute_instead_of_multiplicity`).
 
 ```rust
 // layer: Subsystems
-/// S-IC first stage.
+/// Multistage pump head.
 #[sysml::part]
 #[derive(Debug, Clone, Copy)]
-pub struct SIcStage {
-    /// Source: Saturn V › S-IC first stage (line 4): "powered by five F-1 engines"
+pub struct PumpHead {
+    /// Source: P-series datasheet (rev C) › Hydraulics (line 4): "each head stacks five impeller stages"
     #[sysml::part(mult = "5")]
-    pub f1_engine: [F1Engine; 5],
+    pub impeller: [Impeller; 5],
 }
 ```
 
-- Fixed count: `mult = "5"` with a Rust array `[T; 5]`. Emitted as `part f1Engine[5] : F1Engine`.
+- Fixed count: `mult = "5"` with a Rust array `[T; 5]`. Emitted as `part impeller[5] : Impeller`.
 - Put the `/// Source:` line of the count on the usage.
 
 ## tbd
@@ -106,8 +106,8 @@ a missing `Source:` into a compile error on that line.
 - Attribute: `/// Source: <Doc title> › <Section> › <Subsection> (line N): "<verbatim quote containing the number>"`
 - Requirement: `#[sysml::rationale("Source: <Doc title> › <Section> (line N): <the shall sentence>")]`
 - Copy the path exactly as `docmem read` prints it after `Source:`, including any
-  parenthesised part of the title, such as "German submarine U-96 (1940)".
-- A converted value keeps the original in the doc line: `(769 t = 769000 kg)`.
+  parenthesised part of the title, such as "P-series datasheet (rev C)".
+- A converted value keeps the original in the doc line: `(42.5 lb = 19.278 kg)`.
 
 ## units
 
@@ -125,23 +125,23 @@ a package that uses units.
 
 ```rust
 // layer: Requirements
-/// Snorkel use is limited to 6 kn to avoid breaking the tube.
-#[sysml::requirement(id = "UBOAT-REQ-001")]
-#[sysml::rationale("Source: Submarine snorkel › Operational limitations (line 25): U-boats with their snorkels raised were limited to six knots to avoid damaging or breaking the tube.")]
-#[sysml::require_constraint(snorkel_speed <= max_snorkel_speed)]
+/// Inlet pressure is limited to 6 bar to protect the seals.
+#[sysml::requirement(id = "PUMP-REQ-001")]
+#[sysml::rationale("Source: P-series datasheet (rev C) › Operating limits (line 25): The inlet pressure shall not exceed 6 bar, to protect the shaft seals.")]
+#[sysml::require_constraint(inlet_pressure <= max_inlet_pressure)]
 #[derive(Debug, Clone, Copy)]
-pub struct SnorkelSpeedLimit {
-    /// Source: Submarine snorkel › Operational limitations (line 25): "limited to six knots" (6 kn = 3.0867 m/s)
-    #[sysml::attr(default = 3.0867, unit = "m/s")]
-    pub max_snorkel_speed: Quantity<f64>,
+pub struct InletPressureLimit {
+    /// Source: P-series datasheet (rev C) › Operating limits (line 25): "shall not exceed 6 bar" (6 bar = 600000 Pa)
+    #[sysml::attr(default = 600000.0, unit = "Pa")]
+    pub max_inlet_pressure: Quantity<f64>,
     /// EVIDENCE: measured by a test; no default.
-    #[sysml::attr(unit = "m/s", evidence)]
-    pub snorkel_speed: Quantity<f64>,
+    #[sysml::attr(unit = "Pa", evidence)]
+    pub inlet_pressure: Quantity<f64>,
 }
 ```
 
 - One requirement per stated limit, each with its source sentence.
-- The part that realizes it carries `#[sysml::satisfy(req = SnorkelSpeedLimit, id = "UBOAT-REQ-001")]`.
+- The part that realizes it carries `#[sysml::satisfy(req = InletPressureLimit, id = "PUMP-REQ-001")]`.
 - A limit the source does not give is `tbd_value = "reason"`; the measured side is `evidence`.
 
 ## connect
@@ -169,7 +169,7 @@ pub struct PowerLink {
 #[sysml::part]
 #[sysml::connect(interface = PowerLink, name = "batteryToMotor", from = battery.power_out, to = motor.power_in)]
 #[derive(Debug, Clone, Copy)]
-pub struct BoatSystem {
+pub struct PumpStation {
     #[sysml::part]
     pub battery: BatteryBank,
     #[sysml::part]
@@ -178,18 +178,19 @@ pub struct BoatSystem {
 ```
 
 - The receiving port is `Conjugated<PowerPort>`.
-- To wire one element of a multiplicity usage (`pub diesel: [DieselEngine; 2]`), index it:
-  `from = diesel[0].power_out`. SysML connects the usage `diesel`; the index only satisfies rustc.
+- To wire one element of a multiplicity usage (`pub motor: [ElectricMotor; 2]`), index it:
+  `from = motor[0].power_out`. SysML connects the usage `motor`; the index only satisfies rustc.
 - Packages that use types need both `#[sysml::import("<Pkg>Types::*")]` and `use super::types::*;`.
 - With 3 or more interfaces, give them an abstract parent interface to keep lint clean.
 
 ## instances
 
-Concrete products (one boat, one mission) are parts that specialize the class and reuse the
-shared definitions; their own facts go on them.
+Concrete products (one serial unit, one delivered build) are parts that specialize their class
+and reuse the shared definitions; their own facts go on them.
 
-- `U47` specializes `TypeViiB`; `U96` specializes `TypeViiC`; both inherit the hull, engines and
-  torpedo tubes from `TypeViiBoat` instead of declaring their own.
-- `Apollo11` and `Apollo13` specialize an abstract `ApolloMission` that holds the shared Saturn V,
-  CSM, LM and AGC usages; Apollo 13's oxygen-tank failure goes on `Apollo13`, not on the tank.
+- Variants (`P20`, `P40`) specialize the abstract platform (`PumpPlatform`); a serial unit
+  (`UnitSn1042`) specializes the variant it is built as and inherits its head, motor and valves
+  instead of declaring its own.
+- A fact about one unit only (its field failure, its commissioning date) goes on that unit's part,
+  not on the shared component definition.
 - One top-level context part composes the instances.
