@@ -187,6 +187,7 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
 | `renamed_inherited_attribute` / `repeated_sibling_attribute` (lint) | Declare the attribute once on the parent; on each child use `#[sysml::attr(redefines = "camelName", default = ..., unit = "...")]` (example above). |
+| `repeated_sibling_part` (lint) | A part every variant has goes once on the abstract base (`#[sysml::part] pub controller: Controller`); delete the copies. A variant with a different count uses `#[sysml::part(redefines = "inletValve", mult = "4")] pub inlet_valve: [InletValve; 4]`, and the base states the range (`mult = "2..4"`). |
 | `count_attribute_instead_of_multiplicity` (lint) | Delete the count attribute; put `mult = "<n>"` on the part usage and make the field `[Part; n]`. |
 | `attribute ... states a value but has no source` | Add the `/// Source: ...` line above it, or turn the value into `tbd_value = "reason"`. |
 | `requirement ... has no source` | Add `#[sysml::rationale("Source: <Doc> › <Section> (line N): <shall sentence>")]`. |

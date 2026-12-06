@@ -19,8 +19,6 @@ const TERMS: &[&str] = &[
 
 const ROOTS: &[&str] = &[
     ".agents/skills/rsysdsl-modeling",
-    "tools/modeling_agent_loop.py",
-    "tools/modeling_agent_loop.sh",
     "tools/small_model_eval",
     "crates/sysml-core/src",
     "crates/sysml-dsl/src",

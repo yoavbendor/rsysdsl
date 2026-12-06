@@ -194,3 +194,64 @@ and reuse the shared definitions; their own facts go on them.
 - A fact about one unit only (its field failure, its commissioning date) goes on that unit's part,
   not on the shared component definition.
 - One top-level context part composes the instances.
+- Components every variant has go on the abstract platform as part usages, declared once, even
+  when the page about one variant does not repeat them (unstated is not absent). A variant whose
+  count differs redefines the inherited usage. Declaring the same part usage separately in every
+  variant is the lint warning `repeated_sibling_part`.
+
+```rust
+// layer: Subsystems (skeleton)
+/// Shared pump platform: every model has a controller and two to four inlet valves.
+#[sysml::part(abstract)]
+#[derive(Debug, Clone, Copy)]
+pub struct PumpPlatform {
+    #[sysml::part]
+    pub controller: Controller,
+    #[sysml::part(mult = "2..4")]
+    pub inlet_valve: [InletValve; 2],
+}
+
+/// P60, the large model: four inlet valves instead of two.
+#[sysml::part]
+#[sysml::specializes(PumpPlatform)]
+#[derive(Debug, Clone, Copy)]
+pub struct P60 {
+    #[sysml::part(redefines = "inletValve", mult = "4")]
+    pub inlet_valve: [InletValve; 4],
+}
+```
+
+## variation
+
+A product line can also be stated as a SysML variation: one enum that lists every variant of the
+abstract platform. The variants stay parts that specialize the platform; the variation adds the
+choice between them, which `rsysdsl trade-study` and `rsysdsl refute` explore.
+
+- `#[sysml::variation(of = Platform)]` on an enum, one entry per variant (`Small(P20)`); rustc checks
+  that each entry specializes the platform.
+- A usage typed by the platform with `#[sysml::part(variation = TheEnum)]` is one configuration's
+  choice, for example in the top-level context beside the instances.
+
+```rust
+// layer: Subsystems
+/// The pump product line as a SysML variation: every model is one choice of the platform.
+#[sysml::variation(of = PumpPlatform)]
+#[derive(Debug, Clone, Copy)]
+pub enum PumpModel {
+    Small(P20),
+    Large(P60),
+}
+
+// layer: Context
+#[sysml::part]
+#[derive(Debug, Clone, Copy)]
+pub struct PumpLineContext {
+    #[sysml::part]
+    pub p20: P20,
+    #[sysml::part]
+    pub p60: P60,
+    /// The model chosen for one configuration (a variation usage).
+    #[sysml::part(variation = PumpModel)]
+    pub selected: PumpPlatform,
+}
+```
