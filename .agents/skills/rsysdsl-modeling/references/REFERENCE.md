@@ -194,3 +194,29 @@ and reuse the shared definitions; their own facts go on them.
 - A fact about one unit only (its field failure, its commissioning date) goes on that unit's part,
   not on the shared component definition.
 - One top-level context part composes the instances.
+- Components every variant has go on the abstract platform as part usages, declared once, even
+  when the page about one variant does not repeat them (unstated is not absent). A variant whose
+  count differs redefines the inherited usage. Declaring the same part usage separately in every
+  variant is the lint warning `repeated_sibling_part`.
+
+```rust
+// layer: Subsystems (skeleton)
+/// Shared pump platform: every model has a controller and two to four inlet valves.
+#[sysml::part(abstract)]
+#[derive(Debug, Clone, Copy)]
+pub struct PumpPlatform {
+    #[sysml::part]
+    pub controller: Controller,
+    #[sysml::part(mult = "2..4")]
+    pub inlet_valve: [InletValve; 2],
+}
+
+/// P60, the large model: four inlet valves instead of two.
+#[sysml::part]
+#[sysml::specializes(PumpPlatform)]
+#[derive(Debug, Clone, Copy)]
+pub struct P60 {
+    #[sysml::part(redefines = "inletValve", mult = "4")]
+    pub inlet_valve: [InletValve; 4],
+}
+```
