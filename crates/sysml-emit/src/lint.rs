@@ -25,6 +25,14 @@
 //!   latched faults / final states, so it never fails `--strict`.
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
+//! - `renamed_inherited_attribute` (warning): a part declares a new attribute whose name is an
+//!   inherited (model, non-library) attribute's name plus words from the part's own or its
+//!   ancestors' names, with the same unit (`torpedoLength` beside inherited `length` on
+//!   `TorpedoG7a`) -> the part now carries two values for one property; redefine the inherited one.
+//! - `repeated_sibling_attribute` (warning): the same new attribute (name + unit) is declared in 2+
+//!   specialization branches of a common model ancestor that does not declare it (`U47` and `U96`
+//!   each declaring `surfaceDisplacement`) -> declare it once on that ancestor (value or
+//!   `tbd_value`) and `redefines` it per branch.
 //! - `unused_abstract_base`: an `abstract` part/interface/port with zero specializing
 //!   subtypes in the model (useful during refactoring; skipped for library packages).
 //! - `E003` / `E004` (error) and `W001` (warning): SW/HW execution rules on parts specializing
@@ -365,6 +373,9 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
             }
         }
     }
+
+    // 4b. Attribute reuse smells along specialization chains (model parts only).
+    findings.extend(attribute_reuse_findings(&parts, &part_parents));
 
     // 5. Numeric sysml-std defaults inherited without a redefinition.
     findings.extend(inherited_std_defaults(model));
@@ -717,6 +728,209 @@ fn inherited_std_defaults(model: &Model) -> Vec<LintFinding> {
     findings
 }
 
+/// New (non-redefining) named attributes of a part: name -> unit.
+fn new_attributes(p: &PartDef) -> BTreeMap<String, Option<String>> {
+    p.attributes
+        .iter()
+        .filter(|a| a.redefines.is_empty())
+        .filter_map(|a| a.name.clone().map(|n| (n, a.unit.clone())))
+        .collect()
+}
+
+/// Lower-case camelCase / snake_case word tokens (`runRangeG7a` -> `run`, `range`, `g7a`).
+fn name_tokens(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' || ch == ' ' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        cur.push(ch.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
+fn attribute_reuse_findings(
+    parts: &[(String, bool, &PartDef)],
+    part_parents: &BTreeMap<String, Vec<String>>,
+) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    let by_name: BTreeMap<&str, (&str, bool, &PartDef)> = parts
+        .iter()
+        .map(|(pkg, is_lib, p)| (p.name.as_str(), (pkg.as_str(), *is_lib, *p)))
+        .collect();
+    let is_model = |n: &str| by_name.get(n).is_some_and(|(_, lib, _)| !*lib);
+
+    // Every attribute name a part sees from its ancestors (owned or redefined there).
+    let inherited_names = |name: &str| -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for anc in ancestors(name, part_parents) {
+            if let Some((_, _, p)) = by_name.get(anc.as_str()) {
+                for a in &p.attributes {
+                    if let Some(n) = &a.name {
+                        names.insert(n.clone());
+                    }
+                    names.extend(a.redefines.iter().map(|r| simple_name(r).to_string()));
+                }
+            }
+        }
+        names
+    };
+
+    // renamed_inherited_attribute
+    for (pkg, is_lib, p) in parts {
+        if *is_lib || p.specializes.is_empty() {
+            continue;
+        }
+        let anc: BTreeSet<String> = ancestors(&p.name, part_parents);
+        let mut context_tokens: BTreeSet<String> = name_tokens(&p.name).into_iter().collect();
+        for a in &anc {
+            context_tokens.extend(name_tokens(a));
+        }
+        let redefined_here: BTreeSet<String> = p
+            .attributes
+            .iter()
+            .flat_map(|a| a.redefines.iter().map(|r| simple_name(r).to_string()))
+            .collect();
+        let mut inherited: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+        for a in anc.iter().filter(|a| is_model(a)) {
+            if let Some((_, _, ap)) = by_name.get(a.as_str()) {
+                for (n, u) in new_attributes(ap) {
+                    inherited.entry(n).or_insert((a.clone(), u));
+                }
+            }
+        }
+        for (new_name, unit) in new_attributes(p) {
+            let toks = name_tokens(&new_name);
+            for (inh_name, (owner, inh_unit)) in &inherited {
+                if *inh_name == new_name || redefined_here.contains(inh_name) || *inh_unit != unit {
+                    continue;
+                }
+                let itoks = name_tokens(inh_name);
+                if itoks.is_empty() || itoks.len() >= toks.len() {
+                    continue;
+                }
+                let hit = (0..=toks.len() - itoks.len()).find(|&i| toks[i..i + itoks.len()] == itoks[..]);
+                let Some(i) = hit else { continue };
+                let extra: Vec<&String> = toks[..i].iter().chain(toks[i + itoks.len()..].iter()).collect();
+                if extra.iter().all(|t| context_tokens.contains(*t)) {
+                    findings.push(LintFinding {
+                        code: "renamed_inherited_attribute".to_string(),
+                        severity: LintSeverity::Warning,
+                        package: pkg.clone(),
+                        element: format!("{}.{}", p.name, new_name),
+                        message: format!(
+                            "`{}` declares `{new_name}` beside the inherited `{owner}::{inh_name}` (same unit{}): the part now carries two values for one property.",
+                            p.name,
+                            unit.as_deref().map(|u| format!(" [{u}]")).unwrap_or_default()
+                        ),
+                        suggestion: format!(
+                            "Redefine the inherited attribute instead of adding a renamed copy: `#[sysml::attr(redefines = \"{inh_name}\", default = ..., unit = \"{}\")] pub {}: ...` (or `tbd_value = \"reason\"` when the source gives no value for `{}`).",
+                            unit.as_deref().unwrap_or("..."),
+                            to_snake(&new_name),
+                            p.name
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // repeated_sibling_attribute
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (child, ps) in part_parents {
+        if !is_model(child) {
+            continue;
+        }
+        for par in ps {
+            children.entry(par.clone()).or_default().push(child.clone());
+        }
+    }
+    let subtree = |root: &str| -> Vec<String> {
+        let mut out = vec![root.to_string()];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(cs) = children.get(&out[i]) {
+                for c in cs {
+                    if !out.contains(c) {
+                        out.push(c.clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    };
+    for (anc_name, kids) in &children {
+        if !is_model(anc_name) || kids.len() < 2 {
+            continue;
+        }
+        let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else { continue };
+        let mut seen_on_anc = inherited_names(anc_name);
+        seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
+        // (name, unit) -> (branch child, declaring part)
+        let mut decl: BTreeMap<(String, Option<String>), Vec<(String, String)>> = BTreeMap::new();
+        for kid in kids {
+            for member in subtree(kid) {
+                if let Some((_, false, mp)) = by_name.get(member.as_str()) {
+                    for (n, u) in new_attributes(mp) {
+                        decl.entry((n, u)).or_default().push((kid.clone(), member.clone()));
+                    }
+                }
+            }
+        }
+        let mut repeated: Vec<String> = Vec::new();
+        let mut where_: BTreeSet<String> = BTreeSet::new();
+        for ((n, _), sites) in &decl {
+            let branches: BTreeSet<&String> = sites.iter().map(|(b, _)| b).collect();
+            if branches.len() >= 2 && !seen_on_anc.contains(n) {
+                repeated.push(n.clone());
+                where_.extend(sites.iter().map(|(_, m)| m.clone()));
+            }
+        }
+        if repeated.is_empty() {
+            continue;
+        }
+        let shown: Vec<&String> = repeated.iter().take(8).collect();
+        let more = if repeated.len() > 8 { format!(" (+{} more)", repeated.len() - 8) } else { String::new() };
+        findings.push(LintFinding {
+            code: "repeated_sibling_attribute".to_string(),
+            severity: LintSeverity::Warning,
+            package: pkg.to_string(),
+            element: anc_name.clone(),
+            message: format!(
+                "{} attribute(s) are declared separately in {} specializations of `{anc_name}` but not on `{anc_name}`: {}{more}.",
+                repeated.len(),
+                where_.iter().cloned().collect::<Vec<_>>().join(", "),
+                shown.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
+            ),
+            suggestion: format!(
+                "Declare each once on `{anc_name}` (`#[sysml::attr(default = ..., unit = \"...\")]`, or `tbd_value = \"varies by variant\"`) and give each specialization `#[sysml::attr(redefines = \"{}\", default = ..., unit = \"...\")]` with its own value.",
+                repeated[0]
+            ),
+        });
+    }
+    findings
+}
+
+fn to_snake(name: &str) -> String {
+    name_tokens(name).join("_")
+}
+
 fn part_feature_signature(p: &PartDef) -> BTreeSet<String> {
     let mut sig = BTreeSet::new();
     for a in &p.attributes {
@@ -978,6 +1192,83 @@ mod tests {
     }
 
     #[test]
+    fn lint_flags_renamed_and_repeated_attributes_until_redefined() {
+        let attr = |name: Option<&str>, redef: Option<&str>, v: &str, u: &str| AttributeUsage {
+            name: name.map(Into::into),
+            redefines: redef.map(|r| vec![r.to_string()]).unwrap_or_default(),
+            type_name: Some("Real".into()),
+            value: Some(v.into()),
+            unit: Some(u.into()),
+            ..Default::default()
+        };
+        let part = |name: &str, parent: Option<&str>, attrs: Vec<AttributeUsage>, is_abstract: bool| {
+            PackageMember::PartDef(PartDef {
+                name: name.into(),
+                is_abstract,
+                specializes: parent.map(|p| vec![p.into()]).unwrap_or_default(),
+                attributes: attrs,
+                ..Default::default()
+            })
+        };
+        let model = |fixed: bool| {
+            let (g7a, u47, u96, base) = if fixed {
+                (
+                    vec![attr(None, Some("length"), "7.163", "m")],
+                    vec![attr(None, Some("beam"), "6.2", "m")],
+                    vec![attr(None, Some("beam"), "6.2", "m")],
+                    vec![attr(Some("beam"), None, "6.2", "m")],
+                )
+            } else {
+                (
+                    vec![attr(Some("torpedoLength"), None, "7.163", "m")],
+                    vec![attr(Some("beam"), None, "6.2", "m")],
+                    vec![attr(Some("beam"), None, "6.2", "m")],
+                    vec![],
+                )
+            };
+            Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![
+                    part("TorpedoBase", None, vec![attr(Some("length"), None, "7.2", "m")], true),
+                    part("TorpedoG7a", Some("TorpedoBase"), g7a, false),
+                    part("TypeViiClass", None, base, true),
+                    part("TypeViiB", Some("TypeViiClass"), vec![], true),
+                    part("TypeViiC", Some("TypeViiClass"), vec![], true),
+                    part("U47", Some("TypeViiB"), u47, false),
+                    part("U96", Some("TypeViiC"), u96, false),
+                    // a differently-named attribute with extra words NOT from the part names is fine
+                    part("Stage", None, vec![attr(Some("mass"), None, "1.0", "kg")], true),
+                    part("SIc", Some("Stage"), vec![attr(Some("dryMass"), None, "2.0", "kg")], false),
+                ],
+                ..Default::default()
+            }])
+        };
+        let rep = lint_model("m", &model(false));
+        let renamed: Vec<_> = rep.findings.iter().filter(|f| f.code == "renamed_inherited_attribute").collect();
+        assert_eq!(renamed.len(), 1, "{:#?}", rep.findings);
+        assert!(renamed[0].element == "TorpedoG7a.torpedoLength", "{}", renamed[0].element);
+        assert!(renamed[0].suggestion.contains("redefines = \"length\""));
+        let repeated: Vec<_> = rep.findings.iter().filter(|f| f.code == "repeated_sibling_attribute").collect();
+        assert_eq!(repeated.len(), 1, "{:#?}", rep.findings);
+        assert_eq!(repeated[0].element, "TypeViiClass");
+        assert!(repeated[0].message.contains("`beam`") && repeated[0].message.contains("U47"));
+        assert!(!rep.clean);
+        let rep = lint_model("m", &model(true));
+        assert!(
+            !rep.findings.iter().any(|f| matches!(f.code.as_str(), "renamed_inherited_attribute" | "repeated_sibling_attribute")),
+            "{:#?}",
+            rep.findings
+        );
+    }
+
+    #[test]
+    fn name_tokens_split_camel_and_snake() {
+        assert_eq!(name_tokens("runRangeG7a"), vec!["run", "range", "g7a"]);
+        assert_eq!(name_tokens("torpedo_length"), vec!["torpedo", "length"]);
+        assert_eq!(name_tokens("U47Boat"), vec!["u47", "boat"]);
+    }
+
+    #[test]
     fn lint_flags_duplicate_part_shape_and_passes_after_extracting_base() {
         let make_sensor = |name: &str, parent: Option<&str>| PartDef {
             name: name.into(),
@@ -1024,13 +1315,22 @@ mod tests {
         let refactored = Model::new(vec![Package {
             name: "Refactored".into(),
             members: vec![
+                // The shared attributes move to the base (left on both sensors they would be a
+                // `repeated_sibling_attribute`); the sensors keep their ports.
                 PackageMember::PartDef(PartDef {
                     name: "SensorBase".into(),
                     is_abstract: true,
+                    attributes: make_sensor("SensorBase", None).attributes,
                     ..Default::default()
                 }),
-                PackageMember::PartDef(make_sensor("TempSensor", Some("SensorBase"))),
-                PackageMember::PartDef(make_sensor("PressSensor", Some("SensorBase"))),
+                PackageMember::PartDef(PartDef {
+                    attributes: vec![],
+                    ..make_sensor("TempSensor", Some("SensorBase"))
+                }),
+                PackageMember::PartDef(PartDef {
+                    attributes: vec![],
+                    ..make_sensor("PressSensor", Some("SensorBase"))
+                }),
             ],
             ..Default::default()
         }]);
