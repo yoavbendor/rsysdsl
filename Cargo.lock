@@ -443,27 +443,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ptp-switch"
-version = "0.1.0"
-dependencies = [
- "sysml-dsl",
- "sysml-emit",
- "sysml-std",
-]
-
-[[package]]
-name = "ptp-switch-sim"
-version = "0.1.0"
-dependencies = [
- "ptp-switch",
- "serde_json",
- "sysml-dsl",
- "sysml-ir",
- "sysml-sim",
- "sysml-std",
-]
-
-[[package]]
 name = "px4-fmuv6x"
 version = "0.1.0"
 dependencies = [
@@ -631,8 +610,6 @@ dependencies = [
  "microwave-sim",
  "power-tools-family",
  "power-tools-family-sim",
- "ptp-switch",
- "ptp-switch-sim",
  "serde",
  "serde_json",
  "solar-system",
