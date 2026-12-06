@@ -38,6 +38,8 @@ rsysdsl new my_system
 #   Its Cargo.toml has its own [workspace] and ABSOLUTE path deps (sysml-dsl, sysml-std, sysml-emit)
 #   on this checkout. Run steps 2-3 inside the crate (`cd ~/my_sys/my_system && cargo test`) or with
 #   `--manifest-path ~/my_sys/my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists exact commands.
+# One file per package (types.rs, requirements.rs, subsystems.rs, context.rs) with source-required
+#   values and a TBD-reason test: `rsysdsl new my_system --split`.
 
 # 2. Fast compile + unit tests (run inside ~/my_sys/my_system)
 cargo test

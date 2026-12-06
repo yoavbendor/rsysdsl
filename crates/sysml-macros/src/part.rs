@@ -481,6 +481,9 @@ fn expr_chain_to_sysml(expr: &Expr) -> String {
                 path_to_sysml_string(&ep.path)
             }
         }
+        // `engines[0].air_in`: an element of a multiplicity usage (`[T; n]`).
+        // SysML addresses the usage itself, so the index is dropped.
+        Expr::Index(ei) => expr_chain_to_sysml(&ei.expr),
         other => quote!(#other).to_string(),
     }
 }
