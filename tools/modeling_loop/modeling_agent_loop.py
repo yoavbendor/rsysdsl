@@ -1003,19 +1003,35 @@ def main(argv: list[str] | None = None) -> None:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
     state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "dossier_tries": 0,
-             "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
+             "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False,
+             "clean_code_hash": None, "reviewed_code_hash": None}
     src_dir = a.crate_dir / "src"
+
+    def package_code() -> str:
+        return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
+
+    def code_hash() -> str:
+        return hashlib.sha256(package_code().encode("utf-8")).hexdigest()
 
     def run_checks(run_tests: bool = False) -> tuple[bool, str]:
         """Run `rsysdsl check` first (fast compile + emit + audit + lint with fix hints).
         Only invoke `cargo test` when `run_tests=True` and `rsysdsl check` already passed."""
         t0 = time.perf_counter()
-        rcmd = [_rsysdsl_bin(a.rsysdsl_repo), "check", str(a.crate_dir), "--format", "markdown",
-                "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
-        chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
+        cur_hash = code_hash()
+        if state["clean_code_hash"] == cur_hash:
+            chk_rc = 0
+            chk_out = "PASS `rsysdsl check` (cached for unchanged files)\n"
+        else:
+            rcmd = [_rsysdsl_bin(a.rsysdsl_repo), "check", str(a.crate_dir), "--format", "markdown",
+                    "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
+            chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
+            chk_rc = chk.returncode
+            chk_out = chk.stdout + chk.stderr
+            if chk_rc == 0:
+                state["clean_code_hash"] = cur_hash
         cargo_rc = None
         cargo_out = ""
-        if run_tests and chk.returncode == 0:
+        if run_tests and chk_rc == 0:
             proc = subprocess.run(
                 ["cargo", "test", "--manifest-path", str(a.crate_dir / "Cargo.toml")],
                 cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=240,
@@ -1023,38 +1039,35 @@ def main(argv: list[str] | None = None) -> None:
             cargo_rc = proc.returncode
             cargo_out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         dt = round(time.perf_counter() - t0, 2)
-        log_ev({"tool": "check", "phase": state["phase"], "check_rc": chk.returncode, "cargo_rc": cargo_rc,
-                "seconds": dt, "tail": (chk.stdout + chk.stderr)[-2000:]})
+        log_ev({"tool": "check", "phase": state["phase"], "check_rc": chk_rc, "cargo_rc": cargo_rc,
+                "seconds": dt, "tail": chk_out[-2000:]})
         suffix = f" cargo test rc={cargo_rc}" if cargo_rc is not None else ""
-        print(f"  [check] phase={state['phase']} rsysdsl check rc={chk.returncode}{suffix} ({dt}s)", flush=True)
-        text = f"rsysdsl check rc={chk.returncode}\n" + (chk.stdout + chk.stderr)[-5000:]
+        print(f"  [check] phase={state['phase']} rsysdsl check rc={chk_rc}{suffix} ({dt}s)", flush=True)
+        text = f"rsysdsl check rc={chk_rc}\n" + chk_out[-5000:]
         if cargo_rc is not None and cargo_rc != 0:
             text += f"\n\ncargo test rc={cargo_rc}\n" + cargo_out[-3000:]
-        ok = chk.returncode == 0 and (cargo_rc is None or cargo_rc == 0)
+        ok = chk_rc == 0 and (cargo_rc is None or cargo_rc == 0)
         return ok, text
 
     def run_review_dossier() -> tuple[dict | None, str]:
-        """Emit the crate's .sysml and run `rsysdsl review --stdlib` (JSON + Markdown dossier)."""
+        """Run `rsysdsl review --stdlib` on the emitted .sysml (JSON first; Markdown only if actionable)."""
         t0 = time.perf_counter()
         sysml_out = a.crate_dir / "target" / f"{a.crate_name}.sysml"
-        sysml_out.parent.mkdir(parents=True, exist_ok=True)
-        emit_bin = "emit-" + a.crate_name.replace("_", "-")
-        em = subprocess.run(
-            ["cargo", "run", "-q", "--manifest-path", str(a.crate_dir / "Cargo.toml"),
-             "--bin", emit_bin, "--", "-o", str(sysml_out), "--omit-std"],
-            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=180,
-        )
-        if em.returncode != 0 or not sysml_out.exists():
-            err = (em.stderr or em.stdout or "emit failed")[-1000:]
-            log_ev({"tool": "rsysdsl_review", "error": f"emit rc={em.returncode}: {err}"})
-            return None, ""
+        if not sysml_out.exists():
+            sysml_out.parent.mkdir(parents=True, exist_ok=True)
+            emit_bin = "emit-" + a.crate_name.replace("_", "-")
+            em = subprocess.run(
+                ["cargo", "run", "-q", "--manifest-path", str(a.crate_dir / "Cargo.toml"),
+                 "--bin", emit_bin, "--", "-o", str(sysml_out), "--omit-std"],
+                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=180,
+            )
+            if em.returncode != 0 or not sysml_out.exists():
+                err = (em.stderr or em.stdout or "emit failed")[-1000:]
+                log_ev({"tool": "rsysdsl_review", "error": f"emit rc={em.returncode}: {err}"})
+                raise RuntimeError(f"emit failed before review (rc={em.returncode}): {err}")
         rbin = _rsysdsl_bin(a.rsysdsl_repo)
         pj = subprocess.run(
             [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "json"],
-            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
-        )
-        pm = subprocess.run(
-            [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
             cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
         )
         try:
@@ -1063,9 +1076,16 @@ def main(argv: list[str] | None = None) -> None:
             err = (pj.stderr or pj.stdout or str(exc))[-1000:]
             log_ev({"tool": "rsysdsl_review", "error": f"review rc={pj.returncode}: {err}"})
             raise RuntimeError(f"rsysdsl review failed (bin={rbin}, rc={pj.returncode}): {err}") from exc
+        actionable = _actionable_review_findings(report)
+        rev_md = ""
+        if actionable:
+            pm = subprocess.run(
+                [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
+                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
+            )
+            rev_md = (pm.stdout or "").strip()
         dt = round(time.perf_counter() - t0, 2)
         summary = (report or {}).get("summary") or {}
-        actionable = _actionable_review_findings(report) if report else []
         log_ev({
             "tool": "rsysdsl_review",
             "verdict": summary.get("verdict"),
@@ -1080,7 +1100,7 @@ def main(argv: list[str] | None = None) -> None:
             f"actionable={len(actionable)} ({dt}s)",
             flush=True,
         )
-        return report, (pm.stdout or "").strip()
+        return report, rev_md
 
     def load_scope_sections() -> list[dict]:
         proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
@@ -1089,9 +1109,6 @@ def main(argv: list[str] | None = None) -> None:
             log_ev({"tool": "coverage", "error": (proc.stderr or "")[-500:]})
             return []
         return json.loads(proc.stdout).get("sections") or []
-
-    def package_code() -> str:
-        return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
 
     def after_write(changed: dict[str, str]) -> str:
         if state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
@@ -1105,6 +1122,8 @@ def main(argv: list[str] | None = None) -> None:
                         "Nothing was written.")
         for f, c in changed.items():
             (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
+        state["clean_code_hash"] = None
+        state["reviewed_code_hash"] = None
         ok, text = run_checks(run_tests=False)
         if ok and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
@@ -1205,10 +1224,22 @@ def main(argv: list[str] | None = None) -> None:
         if name == "finish":
             if state["phase"] == "skeleton":
                 return False, "Not finished: the skeleton has not passed the check yet. Fix it with write_files / edit_file."
-            ok, check_text = run_checks(run_tests=True)
+            # 1. Instant 0ms in-memory structural + grounding check first (no subprocesses if fixes are needed)
+            code = package_code()
+            issues = _structural_review(code) + _grounding_issues(code, state["seen_paths"], "\n".join(state["read_text"]))
+            log_ev({"tool": "finish_review", "issues": issues, "try": state["finish_tries"]})
+            if issues and state["finish_tries"] < 2:
+                state["finish_tries"] += 1
+                print(f"  [review] {len(issues)} issue(s); asking for a revision", flush=True)
+                return False, ("Not finished yet. Review found:\n- " + "\n- ".join(issues[:20]) +
+                               "\nFix these (keep the check passing), then call `finish` again.")
+            # 2. Compile + emit + audit + lint (skipped automatically if code is unchanged since last pass)
+            ok, check_text = run_checks(run_tests=False)
             if not ok:
                 return False, "Not finished: the check fails.\n" + check_text
-            if a.dossier_review == "on" and state["dossier_tries"] < 2:
+            # 3. Unified `rsysdsl review` cross-view gate (skipped if already clean for this exact code hash)
+            cur_hash = code_hash()
+            if a.dossier_review == "on" and state["dossier_tries"] < 2 and state["reviewed_code_hash"] != cur_hash:
                 rev_report, rev_md = run_review_dossier()
                 actionable = _actionable_review_findings(rev_report) if rev_report else []
                 if actionable and rev_md:
@@ -1224,14 +1255,8 @@ def main(argv: list[str] | None = None) -> None:
                         "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n"
                         + rev_md
                     )
-            code = package_code()
-            issues = _structural_review(code) + _grounding_issues(code, state["seen_paths"], "\n".join(state["read_text"]))
-            log_ev({"tool": "finish_review", "issues": issues, "try": state["finish_tries"]})
-            if issues and state["finish_tries"] < 2:
-                state["finish_tries"] += 1
-                print(f"  [review] {len(issues)} issue(s); asking for a revision", flush=True)
-                return False, ("Not finished yet. Review found:\n- " + "\n- ".join(issues[:20]) +
-                               "\nFix these (keep the check passing), then call `finish` again.")
+                state["reviewed_code_hash"] = cur_hash
+            # 4. Coverage, LLM code review, and rubric (each fails fast before running the next)
             if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
                 if state["relevant"] is None:
                     state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
@@ -1280,6 +1305,10 @@ def main(argv: list[str] | None = None) -> None:
                 log_ev({"tool": "rubric"})
                 print("  [review] rubric self-review requested", flush=True)
                 return False, RUBRIC
+            # 5. Final `cargo test` only once every review/coverage/rubric gate has passed
+            ok, test_text = run_checks(run_tests=True)
+            if not ok:
+                return False, "Not finished: `cargo test` fails.\n" + test_text
             summary = fn_args.get("summary", "")
             log_ev({"event": "finish", "summary": summary, "open_issues": issues})
             print("\n=== MODELING AGENT FINISHED ===\n" + summary, flush=True)
