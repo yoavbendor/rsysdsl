@@ -190,3 +190,18 @@ def test_actionable_review_findings_filters_correctly():
     assert [f["id"] for f in act] == ["F1", "F2", "F3"]
     assert loop._actionable_review_findings({"findings": [{"id": "F1", "severity": "info", "code": "missing_doc"}]}) == []
 
+
+def test_finish_review_gate_always_blocks_on_errors():
+    err = [{"id": "F1", "severity": "error", "code": "requirement-evaluation-error"}]
+    warn = [{"id": "F2", "severity": "warning", "code": "orphan-requirement"}]
+    assert loop._should_block_finish_on_review([], 0) == (False, "")
+    # Error findings block even past the 2-retry cap
+    assert loop._should_block_finish_on_review(err, 0) == (True, "blocking errors")
+    assert loop._should_block_finish_on_review(err, 2) == (True, "blocking errors")
+    assert loop._should_block_finish_on_review(err, 5) == (True, "blocking errors")
+    # Non-error findings block up to 2 rounds, then allow finish
+    assert loop._should_block_finish_on_review(warn, 0) == (True, "round 1/2")
+    assert loop._should_block_finish_on_review(warn, 1) == (True, "round 2/2")
+    assert loop._should_block_finish_on_review(warn, 2) == (False, "")
+
+

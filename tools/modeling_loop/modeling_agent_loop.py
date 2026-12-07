@@ -700,6 +700,17 @@ def _actionable_review_findings(report: dict) -> list[dict]:
     return out
 
 
+def _should_block_finish_on_review(actionable: list[dict], dossier_tries: int, max_non_error_tries: int = 2) -> tuple[bool, str]:
+    """Block `finish` whenever Error-severity review findings remain; cap retries only for non-Error findings."""
+    if not actionable:
+        return False, ""
+    if any(str(f.get("severity", "")).lower() == "error" for f in actionable):
+        return True, "blocking errors"
+    if dossier_tries < max_non_error_tries:
+        return True, f"round {dossier_tries + 1}/{max_non_error_tries}"
+    return False, ""
+
+
 def _structural_review(lib: str) -> list[str]:
     """Static check for requirement rationales missing a section path (missing sources and orphan
     part defs are checked by `rustc` `require_source` and `rsysdsl lint`)."""
@@ -1239,14 +1250,14 @@ def main(argv: list[str] | None = None) -> None:
                 return False, "Not finished: the check fails.\n" + check_text
             # 3. Unified `rsysdsl review` cross-view gate (skipped if already clean for this exact code hash)
             cur_hash = code_hash()
-            if a.dossier_review == "on" and state["dossier_tries"] < 2 and state["reviewed_code_hash"] != cur_hash:
+            if a.dossier_review == "on" and state["reviewed_code_hash"] != cur_hash:
                 rev_report, rev_md = run_review_dossier()
                 actionable = _actionable_review_findings(rev_report) if rev_report else []
-                if actionable and rev_md:
+                block, reason = _should_block_finish_on_review(actionable, state["dossier_tries"])
+                if block and rev_md:
                     state["dossier_tries"] += 1
                     print(
-                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s); "
-                        f"requesting fix round {state['dossier_tries']}/2",
+                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s) ({reason})",
                         flush=True,
                     )
                     return False, (
@@ -1255,7 +1266,8 @@ def main(argv: list[str] | None = None) -> None:
                         "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n"
                         + rev_md
                     )
-                state["reviewed_code_hash"] = cur_hash
+                if not actionable:
+                    state["reviewed_code_hash"] = cur_hash
             # 4. Coverage, LLM code review, and rubric (each fails fast before running the next)
             if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
                 if state["relevant"] is None:

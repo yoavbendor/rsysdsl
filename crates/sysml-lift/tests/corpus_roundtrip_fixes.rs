@@ -296,3 +296,92 @@ package FlowBindPkg {
         lint.findings
     );
 }
+
+#[test]
+fn untyped_port_emits_valid_sysml_and_review_units_keeps_source_filename() {
+    use sysml_emit::{review_units, ReviewOptions, ReviewVerdict};
+
+    let src = r#"
+package UntypedPortPkg {
+    part def Rig {
+        port rawPort;
+    }
+}
+"#;
+    let units = vec![("rig.sysml".to_string(), src.to_string())];
+    let lifted = lift_sysml_units(&units);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let reemitted = emit_model(&lifted.model);
+    assert!(
+        reemitted.contains("port rawPort;") && !reemitted.contains("port rawPort : ;"),
+        "untyped port must emit without empty colon:\n{reemitted}"
+    );
+    let val = validate_sysml_units(&[("reemitted.sysml".to_string(), reemitted)]);
+    assert!(val.valid, "validation failed: {val:#?}");
+
+    let opts = ReviewOptions {
+        load_stdlib: false,
+        ..Default::default()
+    };
+    let rep = review_units("rig.sysml", &units, &lifted.model, &opts);
+    assert_eq!(rep.summary.verdict, ReviewVerdict::Pass, "{:#?}", rep.findings);
+    assert!(
+        !rep.findings.iter().any(|f| f.element.contains(".sysml.sysml")),
+        "review_units must never double .sysml extension: {:#?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn compare_tracks_flows_bindings_and_ignores_auto_modeling_metadata_and_codegen_hoists_nested_defs() {
+    let with_flow_bind = r#"
+package LiftComparePkg {
+    item def Fuel;
+    part def Tank {
+        attribute def Temp {
+            attribute celsius : Real;
+        }
+        enum def Mode {
+            enum idle;
+            enum run;
+        }
+        attribute t : Temp;
+        enum m : Mode;
+        attribute level : Real;
+        port outp;
+    }
+    part def Engine {
+        attribute feed : Real;
+        port inp;
+    }
+    part def System {
+        part tank : Tank;
+        part engine : Engine;
+        flow of Fuel from tank.outp to engine.inp;
+        bind tank.level = engine.feed;
+    }
+}
+"#;
+    let without_bind = with_flow_bind.replace("bind tank.level = engine.feed;", "");
+    let diff = compare_sysml_roundtrip(
+        &[("orig.sysml".to_string(), with_flow_bind.to_string())],
+        &[("reemit.sysml".to_string(), without_bind)],
+    );
+    assert!(
+        !diff.fidelity_ok && diff.missing_count > 0,
+        "dropping bind must be detected by compare_sysml_roundtrip: {diff:#?}"
+    );
+
+    let lifted = lift_sysml_units(&[("orig.sysml".to_string(), with_flow_bind.to_string())]);
+    let rust = generate_rust_dsl(&lifted.model, &CodegenOptions::default());
+    assert!(
+        rust.contains("pub struct Temp") && rust.contains("pub enum Mode"),
+        "nested attribute def / enum def must be hoisted into Rust output:\n{rust}"
+    );
+    assert!(
+        rust.contains("[sysml-lift] unsupported in Rust DSL (System): flow of Fuel")
+            && rust.contains("[sysml-lift] unsupported in Rust DSL (System): bind tank.level = engine.feed;"),
+        "unsupported flow/bind must be explicitly annotated in Rust output:\n{rust}"
+    );
+}
+

@@ -20,7 +20,8 @@ use sysml_emit::{
     render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
     render_refute_markdown, render_review_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
-    render_trade_study_markdown, render_what_if_markdown, review_model, validate_sysml_units,
+    render_trade_study_markdown, render_what_if_markdown, review_model, review_units,
+    validate_sysml_units,
     validate_sysml_units_with_lib, BudgetLimits, KgExport, ModelAspect, ReconcileSeverity,
     RefuteLimits, ReviewOptions, ViewerOptions, ViewerTheme, ViewerView,
 };
@@ -1993,7 +1994,7 @@ fn cmd_review(
     output: Option<PathBuf>,
     pretty: bool,
 ) -> ExitCode {
-    let (label, model) = if !files.is_empty() {
+    let (label, model, raw_units) = if !files.is_empty() {
         let units = match read_units_with_std(files) {
             Ok(u) => u,
             Err(e) => {
@@ -2013,7 +2014,7 @@ fn cmd_review(
         } else {
             format!("{} files", files.len())
         };
-        (label, lifted.model)
+        (label, lifted.model, Some(units))
     } else {
         let model = match resolve_builtin_model(model_name) {
             Ok(m) => m,
@@ -2022,7 +2023,7 @@ fn cmd_review(
                 return ExitCode::from(2);
             }
         };
-        (model_name.to_string(), model)
+        (model_name.to_string(), model, None)
     };
 
     let opts = ReviewOptions {
@@ -2032,7 +2033,10 @@ fn cmd_review(
         maturity,
         ignore_codes: ignore.iter().cloned().collect(),
     };
-    let report = review_model(label, &model, &opts);
+    let report = match &raw_units {
+        Some(units) => review_units(label, units, &model, &opts),
+        None => review_model(label, &model, &opts),
+    };
     let rendered = match format {
         LintFormat::Json => {
             let text = if pretty {
