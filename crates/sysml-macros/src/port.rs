@@ -10,9 +10,10 @@ use quote::quote;
 use syn::{Fields, ItemEnum, ItemStruct};
 
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, extract_doc, extract_sysml_name_override,
-    has_no_std_mode, is_sysml_attr, parse_multiplicity_str, path_to_sysml_string, quote_opt_mult,
-    quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, build_attr_usage_tokens, ensure_default_derives, extract_doc,
+    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, normalize_redefines_name,
+    parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
+    reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
 };
 
 pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -50,6 +51,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+    ensure_default_derives(&mut item, true);
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
@@ -206,7 +208,11 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         }
                     }
                 }
-                let mut redefs = ikv.get_all_str("redefines");
+                let mut redefs: Vec<String> = ikv
+                    .get_all_str("redefines")
+                    .into_iter()
+                    .map(normalize_redefines_name)
+                    .collect();
                 if redefs.is_empty() && ikv.has_flag("redefines") {
                     redefs.push(fname_sysml.clone());
                 }
@@ -275,6 +281,7 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+    ensure_default_derives(&mut item, true);
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
@@ -363,6 +370,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
     let auto_default_impl = crate::util::build_auto_default_impl(&item)?;
+    ensure_default_derives(&mut item, false);
 
     let mut end_tokens = Vec::new();
     let mut end_types = Vec::new();

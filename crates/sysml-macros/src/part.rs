@@ -18,10 +18,11 @@ use syn::spanned::Spanned;
 use syn::{Expr, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token};
 
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, extract_comments,
-    extract_doc, extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
+    extract_comments, extract_doc, extract_refinements, extract_sysml_name_override,
+    has_no_std_mode, is_sysml_attr, normalize_redefines_name, parse_multiplicity_str,
+    path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg,
+    snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
 };
 
 /// Parses `#[sysml::perform(execute_descent_burn: ExecuteDescentBurn)]`
@@ -642,6 +643,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
     let auto_default_impl = build_auto_default_impl(&item)?;
+    ensure_default_derives(&mut item, false);
     let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
@@ -728,7 +730,11 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let is_ind = fkv.has_flag("individual");
                 let is_ref = fkv.has_flag("ref");
                 let subsets = fkv.get_all_str("subsets");
-                let mut redefines = fkv.get_all_str("redefines");
+                let mut redefines: Vec<String> = fkv
+                    .get_all_str("redefines")
+                    .into_iter()
+                    .map(normalize_redefines_name)
+                    .collect();
                 if redefines.is_empty() && fkv.has_flag("redefines") {
                     redefines.push(snake_to_camel(&fname_rust));
                 }
@@ -808,7 +814,11 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     .map(|m| parse_multiplicity_str(&m))
                     .or(rust_mult);
                 let mult_tok = quote_opt_mult(&mult);
-                let mut port_redefs = fkv.get_all_str("redefines");
+                let mut port_redefs: Vec<String> = fkv
+                    .get_all_str("redefines")
+                    .into_iter()
+                    .map(normalize_redefines_name)
+                    .collect();
                 if port_redefs.is_empty() && fkv.has_flag("redefines") {
                     port_redefs.push(fname_sysml.clone());
                 }
@@ -921,7 +931,11 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                             }
                         }
                     }
-                    let mut redefs = akv.get_all_str("redefines");
+                    let mut redefs: Vec<String> = akv
+                        .get_all_str("redefines")
+                        .into_iter()
+                        .map(normalize_redefines_name)
+                        .collect();
                     if redefs.is_empty() && akv.has_flag("redefines") {
                         redefs.push(fname_sysml_default.clone());
                     }

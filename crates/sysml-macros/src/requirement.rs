@@ -10,8 +10,8 @@ use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::part::ReqLinkArgs;
 use crate::units_check::check_requirement_dims;
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, extract_doc,
-    extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
+    extract_doc, extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel,
     strip_sysml_attrs, KvArgs, PathList,
 };
@@ -33,6 +33,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let req_id_const = short_name.clone().unwrap_or_else(|| sysml_name.clone());
 
     let auto_default_impl = build_auto_default_impl(&item)?;
+    ensure_default_derives(&mut item, false);
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Build map of Rust field name -> SysML attribute name for native expression transpilation
