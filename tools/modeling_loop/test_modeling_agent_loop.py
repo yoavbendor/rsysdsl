@@ -54,9 +54,8 @@ def test_reference_topics(tmp_path):
 def test_v3_tools_and_prompt():
     names = [t["name"] for t in loop.TOOLS_ANTHROPIC_V3]
     assert names == ["run_docmem", "rsysdsl_reference", "write_files", "edit_file", "finish"]
-    prompt = loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None)
+    prompt = loop._build_system_prompt(Path("/kb"), "s", "goal", "", None)
     assert "Skeleton phase" in prompt and "write_and_test_model" not in prompt
-    assert "write_and_test_model" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 2, None)
 
 
 def test_relevant_sections_drop_excluded_and_numberless():
@@ -93,12 +92,12 @@ def test_rank_sections_puts_goal_matches_first():
 
 def test_plan_variants_tool_and_prompt_only_when_on():
     class A:
-        loop_version, variant_plan = 3, "on"
+        variant_plan = "on"
     assert [t["name"] for t in loop._tools(A, anthropic=True)][:2] == ["run_docmem", "plan_variants"]
     A.variant_plan = "off"
     assert "plan_variants" not in [t["name"] for t in loop._tools(A, anthropic=True)]
-    assert "plan_variants" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None, variant_plan=True)
-    assert "plan_variants" not in loop._build_system_prompt(Path("/kb"), "s", "goal", "", 3, None)
+    assert "plan_variants" in loop._build_system_prompt(Path("/kb"), "s", "goal", "", None, variant_plan=True)
+    assert "plan_variants" not in loop._build_system_prompt(Path("/kb"), "s", "goal", "", None)
 
 
 def test_plan_variants_puts_platform_and_everywhere_parts_on_base():
@@ -160,3 +159,18 @@ def test_unit_pattern_is_domain_neutral():
 def test_default_rsysdsl_repo_is_this_checkout():
     assert (loop.REPO_ROOT / "Cargo.toml").exists()
     assert (loop.REPO_ROOT / ".agents" / "skills" / "rsysdsl-modeling" / "MINI_SKILL.md").exists()
+
+
+def test_resolve_api_token_and_ssl_context(monkeypatch, tmp_path):
+    monkeypatch.delenv("DOCMEM_AUTH", raising=False)
+    monkeypatch.delenv("DOCMEM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert loop._resolve_api_token("explicit-key") == "explicit-key"
+    monkeypatch.setenv("DOCMEM_AUTH", "local")
+    assert loop._resolve_api_token("explicit-key") == "none"
+
+    monkeypatch.delenv("DOCMEM_CA_BUNDLE", raising=False)
+    assert loop._ssl_context() is None
+    monkeypatch.setenv("DOCMEM_CA_BUNDLE", str(tmp_path / "missing.pem"))
+    with pytest.raises(SystemExit, match="DOCMEM_CA_BUNDLE"):
+        loop._ssl_context()
