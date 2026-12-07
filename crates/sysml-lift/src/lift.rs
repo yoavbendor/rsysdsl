@@ -159,6 +159,28 @@ impl LifterCtx {
         });
     }
 
+    /// Log every body member of `u` that the IR does not carry (so nothing is dropped silently).
+    fn log_unconsumed(
+        &mut self,
+        file: &str,
+        pkg_name: &str,
+        context: &str,
+        what: &str,
+        u: &ast::Usage,
+        lines: &LineIndex,
+    ) {
+        for (kind, line) in unconsumed_body_members(u, lines) {
+            self.record_unsupported(
+                file,
+                pkg_name,
+                context,
+                format!("{what}_member:{kind}"),
+                format!("unsupported {what} body member"),
+                line,
+            );
+        }
+    }
+
     fn lift_package(&mut self, file: &str, lines: &LineIndex, pkg: &ast::Package) -> Package {
         self.stats.packages += 1;
         let pkg_name = pkg
@@ -742,6 +764,79 @@ impl LifterCtx {
                     def.body.as_deref(),
                 )))
             }
+            ast::DefKind::Flow => {
+                let mut fd = FlowDef {
+                    name: name.clone(),
+                    is_abstract: def.prefix.is_abstract,
+                    specializes: specs,
+                    ..Default::default()
+                };
+                for m in def.body.iter().flatten() {
+                    let mline = lines.line_col(m.span.start).line as usize;
+                    match &m.kind {
+                        ast::MemberKind::Doc(d) => append_doc(&mut fd.doc, &d.body),
+                        ast::MemberKind::Usage(u)
+                            if u.kind == ast::UsageKind::Attribute
+                                || u.kind == ast::UsageKind::Default =>
+                        {
+                            self.stats.attributes += 1;
+                            let mut au = lift_attribute_usage(u);
+                            au.is_keywordless = u.kind == ast::UsageKind::Default;
+                            fd.attributes.push(au);
+                        }
+                        other => self.record_unsupported(
+                            file,
+                            pkg_name,
+                            &name,
+                            member_kind_label(other),
+                            "unsupported flow def member",
+                            mline,
+                        ),
+                    }
+                }
+                Some(PackageMember::FlowDef(fd))
+            }
+            ast::DefKind::Metadata => {
+                let mut md = MetadataDef {
+                    name: name.clone(),
+                    short_name: def.id.short_name.as_ref().map(|n| n.value.clone()),
+                    specializes: specs,
+                    ..Default::default()
+                };
+                for m in def.body.iter().flatten() {
+                    let mline = lines.line_col(m.span.start).line as usize;
+                    match &m.kind {
+                        ast::MemberKind::Doc(d) => append_doc(&mut md.doc, &d.body),
+                        ast::MemberKind::Usage(u)
+                            if u.kind == ast::UsageKind::Attribute
+                                || u.kind == ast::UsageKind::Default =>
+                        {
+                            let mut au = lift_attribute_usage(u);
+                            au.is_keywordless = u.kind == ast::UsageKind::Default;
+                            md.attributes.push(au);
+                        }
+                        ast::MemberKind::Usage(u)
+                            if u.kind == ast::UsageKind::Ref
+                                && all_redefines(&u.declaration).iter().any(|r| r == "baseType")
+                                && u.value.is_some() =>
+                        {
+                            md.base_type = u
+                                .value
+                                .as_ref()
+                                .map(|v| print_expr_source(&v.expr, Dialect::Sysml));
+                        }
+                        other => self.record_unsupported(
+                            file,
+                            pkg_name,
+                            &name,
+                            member_kind_label(other),
+                            "unsupported metadata def member",
+                            mline,
+                        ),
+                    }
+                }
+                Some(PackageMember::MetadataDef(md))
+            }
             ast::DefKind::Analysis => {
                 self.stats.analysis_defs += 1;
                 Some(PackageMember::AnalysisDef(
@@ -1056,6 +1151,11 @@ impl LifterCtx {
                 self.stats.satisfy_links += 1;
                 Some(PackageMember::Satisfy(lift_satisfy(u)))
             }
+            ast::UsageKind::Flow => {
+                self.log_unconsumed(file, pkg_name, &name, "flow", u, lines);
+                Some(PackageMember::FlowUsage(lift_flow_usage(u)))
+            }
+            ast::UsageKind::Allocation => lift_allocation(u).map(PackageMember::Allocation),
             other => {
                 self.record_unsupported(
                     file,
@@ -1208,15 +1308,8 @@ impl LifterCtx {
                 }
                 ast::UsageKind::Allocation => {
                     // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).
-                    if let ast::UsageDetail::Connector { ends } = &u.detail {
-                        if ends.len() >= 2 {
-                            pd.allocations.push(AllocationUsage {
-                                name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
-                                from: target_ref_to_string(&ends[0].target),
-                                to: target_ref_to_string(&ends[1].target),
-                                doc: None,
-                            });
-                        }
+                    if let Some(a) = lift_allocation(u) {
+                        pd.allocations.push(a);
                     }
                     LastMemberKind::Other
                 }
@@ -1303,8 +1396,14 @@ impl LifterCtx {
                     LastMemberKind::Other
                 }
                 ast::UsageKind::Flow => {
+                    self.log_unconsumed(file, pkg_name, part_name, "flow", u, lines);
                     pd.flows.push(lift_flow_usage(u));
                     LastMemberKind::Other
+                }
+                ast::UsageKind::Ref => {
+                    self.stats.part_usages += 1;
+                    pd.parts.push(lift_ref_usage(u));
+                    LastMemberKind::Part
                 }
                 ast::UsageKind::Binding => {
                     if let Some(b) = lift_binding_usage(u) {
@@ -1526,6 +1625,13 @@ impl LifterCtx {
                 .value
                 .as_ref()
                 .map(|v| print_expr_source(&v.expr, Dialect::Sysml)),
+            value_is_bound: u
+                .value
+                .as_ref()
+                .is_some_and(|v| matches!(v.kind, ast::ValueKind::Bound)),
+            allocations: Vec::new(),
+            satisfies: Vec::new(),
+            is_bare_ref: false,
             doc: None,
             attributes: Vec::new(),
             nested_parts: Vec::new(),
@@ -1665,8 +1771,34 @@ impl LifterCtx {
                                 last_kind = LastMemberKind::Other;
                             }
                             ast::UsageKind::Flow => {
+                                self.log_unconsumed(file, pkg_name, &label, "flow", sub, lines);
                                 pu.flows.push(lift_flow_usage(sub));
                                 last_kind = LastMemberKind::Other;
+                            }
+                            ast::UsageKind::Allocation => {
+                                if let Some(a) = lift_allocation(sub) {
+                                    pu.allocations.push(a);
+                                } else {
+                                    self.record_unsupported(
+                                        file,
+                                        pkg_name,
+                                        &label,
+                                        "part_usage_member:Allocation",
+                                        "allocation without `allocate X to Y`",
+                                        line,
+                                    );
+                                }
+                                last_kind = LastMemberKind::Other;
+                            }
+                            ast::UsageKind::Satisfy => {
+                                self.stats.satisfy_links += 1;
+                                pu.satisfies.push(lift_satisfy(sub));
+                                last_kind = LastMemberKind::Other;
+                            }
+                            ast::UsageKind::Ref => {
+                                self.stats.part_usages += 1;
+                                pu.nested_parts.push(lift_ref_usage(sub));
+                                last_kind = LastMemberKind::Part;
                             }
                             ast::UsageKind::Binding => {
                                 if let Some(b) = lift_binding_usage(sub) {
@@ -1851,6 +1983,7 @@ impl LifterCtx {
             nested_requirements: Vec::new(),
             satisfies: Vec::new(),
             verifies: Vec::new(),
+            attributes: Vec::new(),
         };
         if let Some(body) = &u.body {
             for m in body {
@@ -1870,6 +2003,15 @@ impl LifterCtx {
                     ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Satisfy => {
                         self.stats.satisfy_links += 1;
                         ru.satisfies.push(lift_satisfy(sub));
+                    }
+                    ast::MemberKind::Usage(sub)
+                        if sub.kind == ast::UsageKind::Attribute
+                            || sub.kind == ast::UsageKind::Default =>
+                    {
+                        self.stats.attributes += 1;
+                        let mut au = lift_attribute_usage(sub);
+                        au.is_keywordless = sub.kind == ast::UsageKind::Default;
+                        ru.attributes.push(au);
                     }
                     other => {
                         self.record_unsupported(
@@ -2180,16 +2322,10 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
         .map(|n| n.value.clone())
         .unwrap_or_default();
     let (ty, conj) = first_typed_by(&u.declaration);
-    let mut doc = None;
-    if let Some(body) = &u.body {
-        for m in body {
-            if let ast::MemberKind::Doc(d) = &m.kind {
-                append_doc(&mut doc, &d.body);
-            }
-        }
-    }
+    let (doc, attributes) = lift_body_attributes(u);
     let redefines = all_redefines(&u.declaration);
     PortUsage {
+        attributes,
         name: if name.is_empty() {
             redefines.first().cloned().unwrap_or_default()
         } else {
@@ -2228,6 +2364,7 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         ),
         _ => (None, None),
     };
+    let (doc, attributes) = lift_body_attributes(u);
     ConnectionUsage {
         kind,
         is_abstract: u.prefix.is_abstract,
@@ -2237,8 +2374,9 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         subsets: all_subsets(&u.declaration),
         from,
         to,
-        doc: None,
+        doc,
         tbd: body_tbd_marks(u),
+        attributes,
     }
 }
 
@@ -2273,12 +2411,108 @@ fn lift_flow_usage(u: &ast::Usage) -> FlowUsage {
             to = Some(target_ref_to_string(&t.target));
         }
     }
+    let (doc, attributes) = lift_body_attributes(u);
+    let (type_name, _) = first_typed_by(&u.declaration);
     FlowUsage {
         name,
         item_type,
         from,
         to,
+        type_name,
+        is_abstract: u.prefix.is_abstract,
+        multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
+        is_nonunique: u.declaration.is_nonunique,
+        metadata: u
+            .prefix
+            .metadata
+            .iter()
+            .map(|q| q.to_display_string())
+            .collect(),
+        attributes,
+        doc,
     }
+}
+
+/// Doc text and attribute usages / keyword-less redefinitions (`:>> x = v;`) in a usage body.
+fn lift_body_attributes(u: &ast::Usage) -> (Option<String>, Vec<AttributeUsage>) {
+    let mut doc = None;
+    let mut attrs = Vec::new();
+    for m in u.body.iter().flatten() {
+        match &m.kind {
+            ast::MemberKind::Doc(d) => append_doc(&mut doc, &d.body),
+            ast::MemberKind::Usage(sub)
+                if sub.kind == ast::UsageKind::Attribute || sub.kind == ast::UsageKind::Default =>
+            {
+                let mut au = lift_attribute_usage(sub);
+                au.is_private = matches!(m.visibility, Some(ast::Visibility::Private));
+                au.is_keywordless = sub.kind == ast::UsageKind::Default;
+                attrs.push(au);
+            }
+            _ => {}
+        }
+    }
+    (doc, attrs)
+}
+
+/// Body members of a usage that [`lift_body_attributes`] does not consume (doc, attribute,
+/// keyword-less redefinition, TBD metadata), as `(kind label, line)` for unsupported logging.
+fn unconsumed_body_members(u: &ast::Usage, lines: &LineIndex) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for m in u.body.iter().flatten() {
+        let consumed = match &m.kind {
+            ast::MemberKind::Doc(_) => true,
+            ast::MemberKind::Usage(sub) => {
+                matches!(sub.kind, ast::UsageKind::Attribute | ast::UsageKind::Default)
+                    || is_tbd_metadata(sub)
+            }
+            _ => false,
+        };
+        if !consumed {
+            out.push((member_kind_label(&m.kind), lines.line_col(m.span.start).line as usize));
+        }
+    }
+    out
+}
+
+/// `ref <name> : T;`, `ref :>> f = expr;`, `ref f : T default expr;` -> a bare-ref [`PartUsage`].
+fn lift_ref_usage(u: &ast::Usage) -> PartUsage {
+    let (doc, attributes) = lift_body_attributes(u);
+    PartUsage {
+        name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
+        is_ref: true,
+        is_bare_ref: true,
+        type_names: all_typed_by(&u.declaration),
+        subsets: all_subsets(&u.declaration),
+        redefines: all_redefines(&u.declaration),
+        multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
+        is_ordered: u.declaration.is_ordered,
+        default_value: u
+            .value
+            .as_ref()
+            .map(|v| print_expr_source(&v.expr, Dialect::Sysml)),
+        value_is_bound: u
+            .value
+            .as_ref()
+            .is_some_and(|v| matches!(v.kind, ast::ValueKind::Bound)),
+        doc,
+        attributes,
+        ..Default::default()
+    }
+}
+
+/// `allocate X to Y;` / `allocation a allocate X to Y;`.
+fn lift_allocation(u: &ast::Usage) -> Option<AllocationUsage> {
+    if let ast::UsageDetail::Connector { ends } = &u.detail {
+        if ends.len() >= 2 {
+            return Some(AllocationUsage {
+                name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
+                from: target_ref_to_string(&ends[0].target),
+                to: target_ref_to_string(&ends[1].target),
+                doc: None,
+            });
+        }
+    }
+    None
 }
 
 fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {

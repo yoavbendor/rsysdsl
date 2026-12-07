@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use sysml_ir::{
+use sysml_ir::{PartUsage, 
     Model, Package, PackageMember, RequirementDef, RequirementUsage, TbdPhase, VerificationReport,
     VerificationStatus,
 };
@@ -381,62 +381,104 @@ fn collect_pkg<'a>(
     satisfied_req_names: &mut BTreeSet<String>,
     total_calcs: &mut usize,
 ) {
-    let mut pkg_usage_to_def: BTreeMap<String, String> = BTreeMap::new();
-    for member in &pkg.members {
-        if let PackageMember::RequirementUsage(ru) = member {
-            if let Some(ty) = &ru.type_name {
-                pkg_usage_to_def.insert(ru.name.clone(), simple_name(ty));
-            }
+    // Requirement usage name -> definition name, model-wide, so a `satisfy <usage>` anywhere
+    // (package level, part def, nested part usage) also satisfies the usage's definition.
+    let mut usage_to_def: BTreeMap<String, String> = BTreeMap::new();
+    let mut satisfied: BTreeSet<String> = BTreeSet::new();
+    collect_pkg_inner(
+        pkg,
+        false,
+        req_defs,
+        &mut usage_to_def,
+        &mut satisfied,
+        total_calcs,
+    );
+    for key in satisfied {
+        if let Some(def_name) = usage_to_def.get(&key) {
+            satisfied_req_names.insert(def_name.clone());
         }
+        satisfied_req_names.insert(key);
     }
+}
+
+fn collect_pkg_inner<'a>(
+    pkg: &'a Package,
+    in_library: bool,
+    req_defs: &mut BTreeMap<String, &'a RequirementDef>,
+    usage_to_def: &mut BTreeMap<String, String>,
+    satisfied: &mut BTreeSet<String>,
+    total_calcs: &mut usize,
+) {
+    // Requirement *definitions* in a `library package` are reusable templates, not model
+    // requirements: they are never orphans themselves (their usages are checked instead).
+    let in_library = in_library || pkg.is_library;
     for member in &pkg.members {
         match member {
             PackageMember::Package(sub) => {
-                collect_pkg(sub, req_defs, satisfied_req_names, total_calcs);
+                collect_pkg_inner(sub, in_library, req_defs, usage_to_def, satisfied, total_calcs);
             }
             PackageMember::RequirementDef(r) => {
-                req_defs.insert(r.name.clone(), r);
+                if !in_library {
+                    req_defs.insert(r.name.clone(), r);
+                }
             }
             PackageMember::CalcDef(_) => {
                 *total_calcs += 1;
             }
             PackageMember::PartDef(p) => {
                 for s in &p.satisfies {
-                    satisfied_req_names.insert(simple_name(&s.requirement));
+                    satisfied.insert(simple_name(&s.requirement));
                 }
                 for ru in &p.requirements {
-                    collect_req_usage(ru, satisfied_req_names);
+                    collect_req_usage_into(ru, usage_to_def, satisfied);
                 }
+                for pu in &p.parts {
+                    collect_part_usage_satisfies(pu, usage_to_def, satisfied);
+                }
+            }
+            PackageMember::PartUsage(pu) => {
+                collect_part_usage_satisfies(pu, usage_to_def, satisfied);
             }
             PackageMember::RequirementUsage(ru) => {
-                collect_req_usage(ru, satisfied_req_names);
+                collect_req_usage_into(ru, usage_to_def, satisfied);
             }
             PackageMember::Satisfy(s) => {
-                let key = simple_name(&s.requirement);
-                if let Some(def_name) = pkg_usage_to_def.get(&key) {
-                    satisfied_req_names.insert(def_name.clone());
-                }
-                satisfied_req_names.insert(key);
+                satisfied.insert(simple_name(&s.requirement));
             }
             _ => {}
         }
     }
 }
 
-fn collect_req_usage(ru: &RequirementUsage, satisfied_req_names: &mut BTreeSet<String>) {
-    let mut usage_to_def: BTreeMap<String, String> = BTreeMap::new();
+fn collect_part_usage_satisfies(
+    pu: &PartUsage,
+    usage_to_def: &mut BTreeMap<String, String>,
+    satisfied: &mut BTreeSet<String>,
+) {
+    for s in &pu.satisfies {
+        satisfied.insert(simple_name(&s.requirement));
+    }
+    for ru in &pu.requirements {
+        collect_req_usage_into(ru, usage_to_def, satisfied);
+    }
+    for sub in &pu.nested_parts {
+        collect_part_usage_satisfies(sub, usage_to_def, satisfied);
+    }
+}
+
+fn collect_req_usage_into(
+    ru: &RequirementUsage,
+    usage_to_def: &mut BTreeMap<String, String>,
+    satisfied: &mut BTreeSet<String>,
+) {
+    if let Some(ty) = &ru.type_name {
+        usage_to_def.insert(ru.name.clone(), simple_name(ty));
+    }
     for nested in &ru.nested_requirements {
-        if let Some(ty) = &nested.type_name {
-            usage_to_def.insert(nested.name.clone(), simple_name(ty));
-        }
-        collect_req_usage(nested, satisfied_req_names);
+        collect_req_usage_into(nested, usage_to_def, satisfied);
     }
     for s in &ru.satisfies {
-        let key = simple_name(&s.requirement);
-        if let Some(def_name) = usage_to_def.get(&key) {
-            satisfied_req_names.insert(def_name.clone());
-        }
-        satisfied_req_names.insert(key);
+        satisfied.insert(simple_name(&s.requirement));
     }
 }
 

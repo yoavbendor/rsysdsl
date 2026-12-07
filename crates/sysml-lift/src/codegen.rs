@@ -1344,6 +1344,9 @@ fn emit_rust_part_def(
         }
         if sub.is_ref {
             opts.push("ref".to_string());
+            if sub.is_bare_ref {
+                opts.push("bare_ref".to_string());
+            }
         }
         for s in &sub.subsets {
             opts.push(format!("subsets = \"{}\"", escape_rust_str(s)));
@@ -1353,6 +1356,9 @@ fn emit_rust_part_def(
         }
         if let Some(def) = &sub.default_value {
             opts.push(format!("default = \"{}\"", escape_rust_str(def)));
+            if sub.value_is_bound {
+                opts.push("bound".to_string());
+            }
         }
         let is_many = sub
             .multiplicity

@@ -206,12 +206,22 @@ fn format_unit(unit: &str) -> String {
     if u.contains("::") {
         return format!("[{}]", format_qualified(u));
     }
-    if sysml_core::units::parse_unit(u).is_none() {
+    let is_delim = |c: char| matches!(c, '/' | '*' | '^' | '(' | ')');
+    let is_operator_expr = u.chars().any(is_delim)
+        && u
+            .split(is_delim)
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .all(|a| {
+                a.chars().all(|c| c.is_ascii_digit() || c == '-')
+                    || a.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
+            });
+    if sysml_core::units::parse_unit(u).is_none() && !is_operator_expr {
         // Model-defined / foreign unit name (e.g. `pound-force per square inch (psi)`):
-        // emit it as one (quoted if needed) name reference.
+        // emit it as one (quoted if needed) name reference. Operator expressions over unit
+        // atoms the core table does not know (e.g. `bit/s`, `B/s`) are emitted atom-wise below.
         return format!("[{}]", escape_sysml_name(u));
     }
-    let is_delim = |c: char| matches!(c, '/' | '*' | '^' | '(' | ')');
     let mut out = String::with_capacity(u.len() + 4);
     out.push('[');
     let mut atom = String::new();
@@ -432,6 +442,9 @@ fn emit_member(
         PackageMember::ViewUsage(v) => emit_view_usage(v, level, out),
         PackageMember::MetadataDef(m) => emit_metadata_def(m, level, out),
         PackageMember::Satisfy(s) => emit_satisfy(s, level, out),
+        PackageMember::FlowDef(f) => emit_flow_def(f, level, out),
+        PackageMember::FlowUsage(f) => emit_flow_usage(f, level, out),
+        PackageMember::Allocation(a) => emit_allocation(a, level, out),
     }
 }
 
@@ -735,14 +748,7 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             format_qualified(&p.type_name)
         );
     }
-    if p.doc.is_some() || !p.tbd.is_empty() {
-        let _ = writeln!(out, " {{");
-        emit_doc(&p.doc, level + 1, out);
-        emit_tbd(&p.tbd, level + 1, out);
-        let _ = writeln!(out, "{ind}}}");
-    } else {
-        let _ = writeln!(out, ";");
-    }
+    emit_attr_body(&p.doc, &p.tbd, &p.attributes, level, out);
 }
 
 fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
@@ -847,14 +853,7 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
     if let (Some(from), Some(to)) = (&c.from, &c.to) {
         let _ = write!(out, " connect {} to {}", format_ref(from), format_ref(to));
     }
-    if c.doc.is_some() || !c.tbd.is_empty() {
-        let _ = writeln!(out, " {{");
-        emit_doc(&c.doc, level + 1, out);
-        emit_tbd(&c.tbd, level + 1, out);
-        let _ = writeln!(out, "{ind}}}");
-    } else {
-        let _ = writeln!(out, ";");
-    }
+    emit_attr_body(&c.doc, &c.tbd, &c.attributes, level, out);
 }
 
 fn emit_perform_action(p: &PerformAction, level: usize, out: &mut String) {
@@ -886,8 +885,12 @@ fn emit_perform_action(p: &PerformAction, level: usize, out: &mut String) {
 fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let ind_kw = if p.is_individual { "individual " } else { "" };
-    let ref_kw = if p.is_ref { "ref " } else { "" };
-    let _ = write!(out, "{ind}{ind_kw}{ref_kw}part");
+    if p.is_ref && p.is_bare_ref {
+        let _ = write!(out, "{ind}{ind_kw}ref");
+    } else {
+        let ref_kw = if p.is_ref { "ref " } else { "" };
+        let _ = write!(out, "{ind}{ind_kw}{ref_kw}part");
+    }
     if let Some(name) = &p.name {
         let _ = write!(out, " {}", escape_sysml_name(name));
     }
@@ -925,9 +928,15 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         let _ = write!(out, " :>> {joined}");
     }
     if let Some(def) = &p.default_value {
-        let _ = write!(out, " default {def}");
+        if p.value_is_bound {
+            let _ = write!(out, " = {def}");
+        } else {
+            let _ = write!(out, " default {def}");
+        }
     }
     let has_body = p.doc.is_some()
+        || !p.allocations.is_empty()
+        || !p.satisfies.is_empty()
         || !p.attributes.is_empty()
         || !p.nested_parts.is_empty()
         || !p.ports.is_empty()
@@ -979,15 +988,37 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         for portion in &p.portions {
             emit_portion_usage(portion, level + 1, out);
         }
+        for alloc in &p.allocations {
+            emit_allocation(alloc, level + 1, out);
+        }
+        for sat in &p.satisfies {
+            emit_satisfy(sat, level + 1, out);
+        }
         let _ = writeln!(out, "{ind}}}");
     }
 }
 
 fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
     let ind = indent(level);
-    let _ = write!(out, "{ind}flow");
+    let _ = write!(out, "{ind}");
+    if f.is_abstract {
+        let _ = write!(out, "abstract ");
+    }
+    for m in &f.metadata {
+        let _ = write!(out, "#{} ", format_qualified(m));
+    }
+    let _ = write!(out, "flow");
     if let Some(name) = &f.name {
         let _ = write!(out, " {}", escape_sysml_name(name));
+    }
+    if let Some(ty) = &f.type_name {
+        let _ = write!(out, " : {}", format_qualified(ty));
+    }
+    if let Some(mult) = &f.multiplicity {
+        let _ = write!(out, "{}", mult.render());
+    }
+    if f.is_nonunique {
+        let _ = write!(out, " nonunique");
     }
     if let Some(ty) = &f.item_type {
         let _ = write!(out, " of {}", format_qualified(ty));
@@ -995,7 +1026,60 @@ fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
     if let (Some(from), Some(to)) = (&f.from, &f.to) {
         let _ = write!(out, " from {} to {}", format_ref(from), format_ref(to));
     }
-    let _ = writeln!(out, ";");
+    emit_attr_body(&f.doc, &[], &f.attributes, level, out);
+}
+
+fn emit_allocation(alloc: &AllocationUsage, level: usize, out: &mut String) {
+    let from_s = format_ref(&alloc.from);
+    let to_s = format_ref(&alloc.to);
+    if let Some(name) = &alloc.name {
+        let _ = writeln!(
+            out,
+            "{}allocation {} allocate {from_s} to {to_s};",
+            indent(level),
+            escape_sysml_name(name)
+        );
+    } else {
+        let _ = writeln!(out, "{}allocate {from_s} to {to_s};", indent(level));
+    }
+}
+
+fn emit_flow_def(f: &FlowDef, level: usize, out: &mut String) {
+    let ind = indent(level);
+    let abs = if f.is_abstract { "abstract " } else { "" };
+    let _ = write!(out, "{ind}{abs}flow def {}", escape_sysml_name(&f.name));
+    emit_specializes(&f.specializes, out);
+    if f.doc.is_none() && f.attributes.is_empty() {
+        let _ = writeln!(out, ";");
+        return;
+    }
+    let _ = writeln!(out, " {{");
+    emit_doc(&f.doc, level + 1, out);
+    for a in &f.attributes {
+        emit_attribute_usage(a, level + 1, out);
+    }
+    let _ = writeln!(out, "{ind}}}");
+}
+
+/// Close a usage declaration either with `;` or with a `{ doc; attributes }` body.
+fn emit_attr_body(
+    doc: &Option<String>,
+    tbd: &[TbdMark],
+    attrs: &[AttributeUsage],
+    level: usize,
+    out: &mut String,
+) {
+    if doc.is_none() && tbd.is_empty() && attrs.is_empty() {
+        let _ = writeln!(out, ";");
+        return;
+    }
+    let _ = writeln!(out, " {{");
+    emit_doc(doc, level + 1, out);
+    emit_tbd(tbd, level + 1, out);
+    for a in attrs {
+        emit_attribute_usage(a, level + 1, out);
+    }
+    let _ = writeln!(out, "{}}}", indent(level));
 }
 
 fn emit_binding_usage(b: &BindingUsage, level: usize, out: &mut String) {
@@ -1198,18 +1282,7 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         emit_binding_usage(b, level + 1, out);
     }
     for alloc in &p.allocations {
-        let from_s = format_ref(&alloc.from);
-        let to_s = format_ref(&alloc.to);
-        if let Some(name) = &alloc.name {
-            let _ = writeln!(
-                out,
-                "{}allocation {} allocate {from_s} to {to_s};",
-                indent(level + 1),
-                escape_sysml_name(name)
-            );
-        } else {
-            let _ = writeln!(out, "{}allocate {from_s} to {to_s};", indent(level + 1));
-        }
+        emit_allocation(alloc, level + 1, out);
     }
     for st in &p.exhibit_states {
         emit_state_usage(st, level + 1, out);
@@ -1572,13 +1645,17 @@ fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) 
         || r.subject.is_some()
         || !r.nested_requirements.is_empty()
         || !r.satisfies.is_empty()
-        || !r.verifies.is_empty();
+        || !r.verifies.is_empty()
+        || !r.attributes.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
         return;
     }
     let _ = writeln!(out, " {{");
     emit_doc(&r.doc, level + 1, out);
+    for a in &r.attributes {
+        emit_attribute_usage(a, level + 1, out);
+    }
     if let Some(subj) = &r.subject {
         let _ = writeln!(
             out,
@@ -1926,14 +2003,22 @@ fn emit_tbd(marks: &[TbdMark], level: usize, out: &mut String) {
 
 fn emit_metadata_def(m: &MetadataDef, level: usize, out: &mut String) {
     let ind = indent(level);
-    let _ = write!(out, "{ind}metadata def {}", escape_sysml_name(&m.name));
-    if m.doc.is_none() && m.attributes.is_empty() {
+    let _ = write!(out, "{ind}metadata def ");
+    if let Some(short) = &m.short_name {
+        let _ = write!(out, "<{}> ", escape_sysml_name(short));
+    }
+    let _ = write!(out, "{}", escape_sysml_name(&m.name));
+    emit_specializes(&m.specializes, out);
+    if m.doc.is_none() && m.attributes.is_empty() && m.base_type.is_none() {
         let _ = writeln!(out, ";");
     } else {
         let _ = writeln!(out, " {{");
         emit_doc(&m.doc, level + 1, out);
         for a in &m.attributes {
             emit_attribute_usage(a, level + 1, out);
+        }
+        if let Some(bt) = &m.base_type {
+            let _ = writeln!(out, "{}ref :>> baseType = {bt};", indent(level + 1));
         }
         let _ = writeln!(out, "{ind}}}");
     }
@@ -1963,7 +2048,7 @@ pub fn tbd_metadata_package() -> Package {
                 "category: unit | value | element | channel | custom_unit; resolveBy: concept | preliminary | detailed | release."
                     .to_string(),
             ),
-            attributes: vec![attr("category"), attr("reason"), attr("owner"), attr("resolveBy")],
+            attributes: vec![attr("category"), attr("reason"), attr("owner"), attr("resolveBy")], ..Default::default()
         })],
     }
 }
@@ -2024,6 +2109,7 @@ pub fn budget_metadata_package() -> Package {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }), PackageMember::MetadataDef(MetadataDef {
             name: sysml_ir::BUDGET_TOTAL_DEF.to_string(),
             doc: Some(
@@ -2034,6 +2120,7 @@ pub fn budget_metadata_package() -> Package {
                 type_name: Some("String".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         })],
     }
 }
@@ -2091,7 +2178,7 @@ pub fn iso26262_metadata_package() -> Package {
                         multiplicity: Some(Multiplicity::new(Some("0"), "1")),
                         ..attr("fttiMs", "Integer")
                     },
-                ],
+                ], ..Default::default()
             }),
             PackageMember::MetadataDef(MetadataDef {
                 name: "FMEA".to_string(),
@@ -2104,7 +2191,7 @@ pub fn iso26262_metadata_package() -> Package {
                     attr("detection", "Integer"),
                     attr("rpn", "Integer"),
                     attr("asil", "String"),
-                ],
+                ], ..Default::default()
             }),
             PackageMember::MetadataDef(MetadataDef {
                 name: "AsilDecomposition".to_string(),
@@ -2115,7 +2202,7 @@ pub fn iso26262_metadata_package() -> Package {
                     attr("leftAsil", "String"),
                     attr("rightPart", "String"),
                     attr("rightAsil", "String"),
-                ],
+                ], ..Default::default()
             }),
         ],
     }

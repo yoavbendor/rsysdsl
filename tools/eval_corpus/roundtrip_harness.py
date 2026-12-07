@@ -166,6 +166,7 @@ def main() -> int:
 
     results = []
     t1_fidelity_pass = 0
+    t1_lossless = 0
     t1_valid_pass = 0
     t2_pass = 0
     for m in models:
@@ -175,6 +176,9 @@ def main() -> int:
         rep = t1.get("report") or {}
         rt = rep.get("roundtrip") or {}
         fid_ok = bool(rt.get("fidelity_ok", False))
+        lossless = bool(rt.get("lossless", False))
+        if lossless:
+            t1_lossless += 1
         val_ok = bool(rep.get("validation_ok", False))
         orig_facts = int(rt.get("total_original_facts") or 0)
         if fid_ok:
@@ -188,6 +192,9 @@ def main() -> int:
                 t2_pass += 1
 
         t1_s = "PASS" if t1["ok"] else ("FID_OK(upst_val)" if fid_ok and not val_ok else f"FAIL(rc={t1['exit_code']})")
+        if fid_ok and not lossless:
+            # Facts match, but the lifter logged constructs it could not carry (lost on both sides).
+            t1_s += f"/LOSSY({rt.get('original_unsupported_count', '?')})"
         t2_s = "SKIP" if t2 is None else ("PASS" if t2["ok"] else f"FAIL({t2['stage']})")
         ret_s = ""
         if t2 and t2.get("t2_facts") is not None and orig_facts > 0:
@@ -204,6 +211,7 @@ def main() -> int:
 
     print(
         f"\nSummary: Tier 1 fidelity = {t1_fidelity_pass}/{len(results)}, "
+        f"Tier 1 lossless = {t1_lossless}/{len(results)}, "
         f"Tier 1 valid = {t1_valid_pass}/{len(results)}, "
         f"Tier 2 = {t2_pass}/{len(results)}"
     )

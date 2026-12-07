@@ -24,6 +24,35 @@ Every gap below was reproduced on these two files.
 
 Things that already work: nested attribute redefinition values (`release { period = … }`), enums and enum literals, `default` vs bound values, calc defs with return expressions, requirement defs/usages, `Time::Clock` specialization, and interface usages with `connect a to b`.
 
+## Status after P0 (dev branch, 2026-12-07)
+
+All **B** gaps and the model-coverage/honesty **M** gaps are closed in IR, lift, emit and compare. They are pinned by `crates/sysml-lift/tests/network_constructs_roundtrip.rs`.
+
+| Measure on the two plan files | Before (main 674e9f2) | After P0 |
+|---|---|---|
+| `lift` constructs logged as unsupported | 31 | **0** |
+| compare facts | 246 | **378** |
+| roundtrip-check | fidelity_ok (blind) | fidelity_ok **and lossless**; 9 single-construct mutation drops are each detected |
+| re-emitted SysML with the OMG stdlib | 4 warnings (`'bit / s'`) | **0 errors, 0 warnings** |
+| `review` | FAIL (3 false orphans) | **PASS** (info only: missing docs) |
+
+| Gap | Status | Notes |
+|---|---|---|
+| G1 | done | Semantic metadata usages are kept on flows as `FlowUsage.metadata` (`#stream`). `MetadataDef` carries short name, `:>` and `baseType`. A general `MetadataUsage` on any element (`@Meta {…}`, `#Probe` on parts) is still P1 work. |
+| G2 | done | `FlowDef` was added; `FlowUsage` has type, abstract, multiplicity, nonunique, body attributes and doc. Flows are allowed at package level. Non-attribute flow body members are **logged**, not dropped. |
+| G3 | done | `allocate` in part defs, part usages and at top level. Allocations are compare facts. |
+| G4 | done | Bare `ref` features and `ref :>> x = y` bindings, including sequences `(c1, c2)`, are modelled as `PartUsage{is_bare_ref}` with ref kind; no separate `RefUsage` type. |
+| G5 | done | `PortUsage.attributes` and `ConnectionUsage.attributes` are lifted, emitted and compared. |
+| G6 | done | Unit operator expressions over unknown atoms are emitted atom-wise (`[bit/s]`). |
+| G7 | done | `satisfy` in part usages (recursive) is lifted, emitted and credited by `review`, including definitions satisfied through a typed usage. |
+| G9 | partial | `ref :>> inputs = (c1, c2)` round-trips. `ordered` multi-valued attributes are still untested. |
+| G10 | done, as a **separate verdict** | `RoundTripDiff.lossless = fidelity_ok && no unsupported constructs`. `fidelity_ok` keeps its meaning (facts match), so existing consumers don't break. The corpus harness prints `/LOSSY(n)`: Tier 1 is fidelity 10/10 but **lossless 2/10**, which is the honest number. The canonical OMG tests ratchet `original_unsupported_count` (camera ≤ 2, vehicle ≤ 9). |
+| G11 | partial | Flow, port, interface and requirement-usage bodies now log unconsumed members (`log_unconsumed`). A universal default arm over every visitor is not done yet. |
+| G12 | done | `audit` skips orphan checks for requirement defs inside `library package`s. |
+| G13 | open, and now **visible** | The Rust path keeps only 182 of 378 facts on the plan model (Tier 2 still PASS). Codegen's `// unsupported in Rust DSL` comments are not counted as unsupported. There is a spurious `ref[*] :>> localClock = clock;` for an untyped bare ref. `bound` and `bare_ref` part-field flags were added, and they fixed a real bug: bound `=` values were re-emitted as `default` (found in apollo11). |
+
+Regression check: corpus Tier 2 stays at 7/10, the same as main. Workspace tests: 270 pass, 0 fail.
+
 ## Gaps, ordered by what the networking simulator needs first
 
 Severity: **B** = blocks the plan, **M** = must fix during it, **L** = later.

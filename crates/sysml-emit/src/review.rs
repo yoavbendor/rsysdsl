@@ -1277,6 +1277,7 @@ mod tests {
                         item_type: Some("Fuel".into()),
                         from: Some("a.p".into()),
                         to: Some("b.p".into()),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),

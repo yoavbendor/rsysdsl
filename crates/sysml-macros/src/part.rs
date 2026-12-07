@@ -739,6 +739,8 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                                     "ref",
                                     "redefines",
                                     "untyped",
+                                    "bound",
+                                    "bare_ref",
                                 ],
                                 &["name", "ty", "mult", "subsets", "redefines", "default"],
                                 &["variation"],
@@ -787,6 +789,8 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let is_ordered = fkv.has_flag("ordered");
                 let is_ind = fkv.has_flag("individual");
                 let is_ref = fkv.has_flag("ref");
+                // `bare_ref`: emitted as `ref <name>` rather than `ref part <name>`.
+                let is_bare_ref = is_ref && fkv.has_flag("bare_ref");
                 let subsets = fkv.get_all_str("subsets");
                 let mut redefines: Vec<String> = fkv
                     .get_all_str("redefines")
@@ -829,6 +833,8 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let redefines_tok = quote_vec_str(&redefines);
                 let mult_tok = quote_opt_mult(&mult);
                 let def_tok = quote_opt_str(&default_val);
+                // `#[sysml::part(default = "...", bound)]`: the value was written with `=`.
+                let value_bound_tok = fkv.has_flag("bound") && default_val.is_some();
                 let field_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
 
                 part_tokens.push(quote! {
@@ -855,6 +861,10 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         flows: ::std::vec![],
                         bindings: ::std::vec![],
                         comments: ::std::vec![],
+                        allocations: ::std::vec![],
+                        satisfies: ::std::vec![],
+                        is_bare_ref: #is_bare_ref,
+                        value_is_bound: #value_bound_tok,
                     }
                 });
             } else if is_port {
@@ -917,6 +927,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         redefines: #port_redefs_tok,
                         doc: #fdoc_tok,
                         tbd: #port_tbd_tok,
+                        attributes: ::std::vec![],
                     }
                 });
             } else if is_item {
@@ -988,6 +999,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         nested_requirements: ::std::vec![],
                         satisfies: ::std::vec![],
                         verifies: ::std::vec![],
+                        attributes: ::std::vec![],
                     }
                 });
             } else {
@@ -1176,6 +1188,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     to: ::std::option::Option::Some(::std::string::String::from(#to_str)),
                     doc: ::std::option::Option::None,
                     tbd: #conn_tbd_tok,
+                    attributes: ::std::vec![],
                 }
             });
             let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
@@ -1202,6 +1215,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     to: ::std::option::Option::Some(::std::string::String::from(#to_str)),
                     doc: ::std::option::Option::None,
                     tbd: #conn_tbd_tok,
+                    attributes: ::std::vec![],
                 }
             });
             let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
