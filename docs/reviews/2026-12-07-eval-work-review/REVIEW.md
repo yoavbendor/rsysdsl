@@ -60,3 +60,33 @@ There are two blockers:
 8. Fix the `expected_codes` names and actually score them. Add a regression test that every built-in example, apollo11 included, gets PASS with 0 warnings.
 9. Extend `compare` to cover interface abstract/specializes and port items. Make Tier 2 compare fidelity too.
 10. Put formatting-only changes in their own commits.
+
+---
+
+## Addendum: re-check against main 9ecbb49 (PRs #48, #49), 2026-12-07
+
+Workspace tests: 258 passed, 0 failed. `review.rs`, `modeling_agent_loop.py` and `small_model_review_bench.py` are unchanged since ae284e4, so the review/benchmark findings above still stand. Each repro was re-run with old and new binaries:
+
+| # | Status on 9ecbb49 |
+|---|---|
+| 1 `--ignore` hides errors | **Still open.** defect_orphan_req is FAIL, and with `--ignore orphan-requirement` it becomes PASS, rc 0 |
+| 2 `unperformed_action` FPs | **Still open.** fp_subaction flagged; apollo11-model still NEEDS_FIXES with 4 FP `unperformed_action` |
+| 3 `unused_definition` FPs | **Still open.** fp_nested_port and fp_flow_item still flagged |
+| 4 `unconnected_port` ignores flows | **Fixed.** lint now counts owned `flows` as connections |
+| 5 untyped port, unresolved `` | **Still open.** untyped_port still NEEDS_FIXES |
+| 6 `--files` locations | **Still open.** `…sysml.sysml:10:18`, and package = file path |
+| 7, 8 loop gate / loop bugs | **Still open** (file unchanged) |
+| 9 seeded defects / circular benchmark | **Still open.** defect_unconnected_ports and defect_unperformed_action still PASS |
+| 10 fidelity blind spots | **Partly addressed.** Tier 2 now prints a re-lifted fact *count* ratio (`facts=n/m`). Compare also now records top-level `satisfy`. It is a count, not a diff, so gains can mask losses. |
+| 11 rustfmt noise | **Recurs.** audit.rs/lint.rs diffs are mostly reformatting again |
+
+### New issues found in PRs #48/#49
+
+- **N1 (Med): constructs that PR #49 lifts are silently dropped in the Rust DSL codegen.** PR #49 lifts `flow`, `bind`, nested `attribute def` and `enum def` into the IR. But the Rust DSL can't express them: the macros hard-code `flows`, `bindings`, `attribute_defs` and `enum_defs` to `vec![]`, and codegen never emits them. `rsysdsl lift` reports `unsupported_count: 0` anyway.
+  - In the generated Rust, `flow of Fuel from tank.outp to engine.inp` (repros/fp_flow_item.sysml) and `bind x = y` (repros/bind_attr.sysml) disappear.
+  - `attribute def Temp` and `enum def Mode` disappear as well (repros/nested_defs_comment.sysml). The attribute `t : Temp` is kept, so its type now points at a definition that is no longer there.
+  - Tier 1 (`roundtrip-check`) works at IR level and keeps these constructs, so the loss only shows in the Rust path and Tier 2.
+  - **Fix:** either report these constructs as `unsupported`/lossy in `lift` stats until the DSL can express them, or add DSL support.
+- **N2 (Med): `compare` doesn't count flows, bindings, nested attribute/enum defs or comments as facts.** bind_attr.sysml gives 6 facts with or without `bind x = y`, and nested_defs_comment.sysml gives only 3 facts. Even Tier 1 can't detect losing them.
+  - **Fix:** add them to `SemanticGraph`.
+- **N3 (Low): satisfaction is matched by simple name in audit.** The new top-level `satisfy` handling marks requirements satisfied by *simple name* (`satisfied_req_names.insert(key)`). A same-named requirement in another package can hide a real `orphan-requirement`.
