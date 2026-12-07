@@ -133,10 +133,7 @@ pub fn build_trace_matrix(
     let ledger = crate::tbd::collect_tbd_ledger(model);
 
     for (pkg_name, rdef) in &req_defs {
-        let req_id = rdef
-            .short_name
-            .clone()
-            .unwrap_or_else(|| rdef.name.clone());
+        let req_id = rdef.short_name.clone().unwrap_or_else(|| rdef.name.clone());
         if !rdef.require_constraints.is_empty() {
             constrained_count += 1;
         }
@@ -316,7 +313,11 @@ pub fn build_trace_matrix(
 /// Render a `TraceMatrix` as a GitHub-Flavored Markdown table suitable for PRs and ASPICE artifacts.
 pub fn render_trace_matrix_markdown(matrix: &TraceMatrix) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# ASPICE Bidirectional Traceability Matrix — `{}`\n", matrix.model);
+    let _ = writeln!(
+        out,
+        "# ASPICE Bidirectional Traceability Matrix — `{}`\n",
+        matrix.model
+    );
     let s = &matrix.summary;
     let _ = writeln!(
         out,
@@ -353,10 +354,7 @@ pub fn render_trace_matrix_markdown(matrix: &TraceMatrix) -> String {
         out,
         "| Req ID | Requirement | Package | Satisfied By | Allocated Functions | Constraints | Verification | TBDs |"
     );
-    let _ = writeln!(
-        out,
-        "| --- | --- | --- | --- | --- | --- | --- | --- |"
-    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
     for row in &matrix.rows {
         let sat = if row.satisfied_by.is_empty() {
             "—".to_string()
@@ -387,7 +385,9 @@ pub fn render_trace_matrix_markdown(matrix: &TraceMatrix) -> String {
             _ => String::new(),
         };
         match row.evidence_source.as_str() {
-            "model default (placeholder)" => scenario.push_str(" — evidence is a model default (placeholder)"),
+            "model default (placeholder)" => {
+                scenario.push_str(" — evidence is a model default (placeholder)")
+            }
             "no evidence supplied" => scenario.push_str(" — no evidence supplied yet"),
             "unmarked" => scenario.push_str(" — no `evidence` attribute"),
             _ => {}
@@ -462,6 +462,14 @@ fn index_pkg<'a>(
     total_performs: &mut usize,
     total_states: &mut usize,
 ) {
+    let mut pkg_usage_to_def: BTreeMap<String, String> = BTreeMap::new();
+    for member in &pkg.members {
+        if let PackageMember::RequirementUsage(ru) = member {
+            if let Some(ty) = &ru.type_name {
+                pkg_usage_to_def.insert(ru.name.clone(), simple_name(ty));
+            }
+        }
+    }
     for member in &pkg.members {
         match member {
             PackageMember::Package(sub) => index_pkg(
@@ -494,6 +502,12 @@ fn index_pkg<'a>(
             PackageMember::RequirementUsage(ru) => {
                 index_req_usage(ru, req_satisfiers);
             }
+            PackageMember::Satisfy(s) => {
+                let target = s.by.clone().unwrap_or_else(|| pkg.name.clone());
+                let key = simple_name(&s.requirement);
+                let def_key = pkg_usage_to_def.get(&key).cloned().unwrap_or(key);
+                req_satisfiers.entry(def_key).or_default().insert(target);
+            }
             PackageMember::ActionDef(_) => {
                 *total_actions += 1;
             }
@@ -519,15 +533,14 @@ fn index_req_usage(ru: &RequirementUsage, req_satisfiers: &mut BTreeMap<String, 
     for s in &ru.satisfies {
         let key = simple_name(&s.requirement);
         let def_key = usage_to_def.get(&key).cloned().unwrap_or(key);
-        let target = s
-            .by
-            .clone()
-            .unwrap_or_else(|| ru.name.clone());
+        let target = s.by.clone().unwrap_or_else(|| ru.name.clone());
         req_satisfiers.entry(def_key).or_default().insert(target);
     }
 }
 
-fn build_part_performs(part_defs: &BTreeMap<String, &PartDef>) -> BTreeMap<String, BTreeSet<String>> {
+fn build_part_performs(
+    part_defs: &BTreeMap<String, &PartDef>,
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut out = BTreeMap::new();
     for name in part_defs.keys() {
         let mut visited = BTreeSet::new();

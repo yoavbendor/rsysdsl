@@ -358,6 +358,7 @@ impl SnapshotBuilder {
             PackageMember::AttributeUsage(a) => Some(self.convert_attribute_usage(a)),
             PackageMember::ViewUsage(v) => Some(self.convert_view_usage(v)),
             PackageMember::MetadataDef(m) => Some(self.convert_metadata_def(m)),
+            PackageMember::Satisfy(_) => None,
         }
     }
 
@@ -464,7 +465,8 @@ impl SnapshotBuilder {
             );
         }
         for st in &p.exhibit_states {
-            el.children.push(self.convert_state_usage(st, Some(&p.name)));
+            el.children
+                .push(self.convert_state_usage(st, Some(&p.name)));
         }
         for req in &p.requirements {
             el.children
@@ -691,11 +693,7 @@ impl SnapshotBuilder {
             end_el.typings.push(ty.clone());
             end_el.attributes.insert(
                 "portType".to_string(),
-                serde_json::Value::String(if end.conjugated {
-                    format!("~{ty}")
-                } else {
-                    ty
-                }),
+                serde_json::Value::String(if end.conjugated { format!("~{ty}") } else { ty }),
             );
             el.children.push(end_el);
         }
@@ -879,7 +877,10 @@ impl SnapshotBuilder {
                 seen_actions.insert(sub.name.clone(), actions.len());
                 actions.push(ViewerActivityAction {
                     name: sub.name.clone(),
-                    kind: sub.type_name.clone().unwrap_or_else(|| "action".to_string()),
+                    kind: sub
+                        .type_name
+                        .clone()
+                        .unwrap_or_else(|| "action".to_string()),
                     id: Some(sub.name.clone()),
                     inputs: Vec::new(),
                     outputs: Vec::new(),
@@ -1049,8 +1050,10 @@ impl SnapshotBuilder {
         let mut el = make_element(&r.name, "requirement def");
         el.short_name = r.short_name.clone();
         if let Some(id) = &r.short_name {
-            el.attributes
-                .insert("shortName".to_string(), serde_json::Value::String(id.clone()));
+            el.attributes.insert(
+                "shortName".to_string(),
+                serde_json::Value::String(id.clone()),
+            );
         }
 
         let mut doc_lines = Vec::new();
@@ -1065,7 +1068,8 @@ impl SnapshotBuilder {
                 "SafetyGoal [{}]: safe_state='{}', FTTI={}",
                 sg.asil,
                 sg.safe_state,
-                sg.ftti_ms.map_or_else(|| "unknown (TBD)".to_string(), |v| format!("{v}ms"))
+                sg.ftti_ms
+                    .map_or_else(|| "unknown (TBD)".to_string(), |v| format!("{v}ms"))
             );
             el.attributes.insert(
                 "metadataAnnotations".to_string(),
@@ -1108,12 +1112,18 @@ impl SnapshotBuilder {
         el
     }
 
-    fn convert_requirement_usage(&mut self, r: &RequirementUsage, owner: Option<&str>) -> ViewerElement {
+    fn convert_requirement_usage(
+        &mut self,
+        r: &RequirementUsage,
+        owner: Option<&str>,
+    ) -> ViewerElement {
         let mut el = make_element(&r.name, "requirement");
         el.short_name = r.short_name.clone();
         if let Some(id) = &r.short_name {
-            el.attributes
-                .insert("shortName".to_string(), serde_json::Value::String(id.clone()));
+            el.attributes.insert(
+                "shortName".to_string(),
+                serde_json::Value::String(id.clone()),
+            );
         }
         set_doc(&mut el, r.doc.as_deref());
         if let Some(ty) = &r.type_name {
@@ -1338,8 +1348,7 @@ const ASSET_SHELL_JS: &str = include_str!("../../../third_party/vscode-sysml-vie
 #[cfg(feature = "viewer")]
 const ASSET_RUNTIME_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/runtime.js");
 #[cfg(feature = "viewer")]
-const ASSET_D3_JS: &str =
-    include_str!("../../../third_party/vscode-sysml-viewer/vendor/d3.min.js");
+const ASSET_D3_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/vendor/d3.min.js");
 #[cfg(feature = "viewer")]
 const ASSET_ELK_JS: &str =
     include_str!("../../../third_party/vscode-sysml-viewer/vendor/elk.bundled.js");
@@ -1907,28 +1916,36 @@ mod tests {
         // Verify port direction resolution (normal Out vs conjugated In)
         let sensor = pkg.children.iter().find(|c| c.name == "Sensor").unwrap();
         assert_eq!(
-            sensor.children[0].attributes.get("direction").and_then(|v| v.as_str()),
+            sensor.children[0]
+                .attributes
+                .get("direction")
+                .and_then(|v| v.as_str()),
             Some("out")
         );
-        let ctrl = pkg.children.iter().find(|c| c.name == "Controller").unwrap();
+        let ctrl = pkg
+            .children
+            .iter()
+            .find(|c| c.name == "Controller")
+            .unwrap();
         assert_eq!(
-            ctrl.children[0].attributes.get("direction").and_then(|v| v.as_str()),
+            ctrl.children[0]
+                .attributes
+                .get("direction")
+                .and_then(|v| v.as_str()),
             Some("in")
         );
 
         // Verify connection, satisfy, and transition relationships
-        assert!(snap
-            .relationships
-            .iter()
-            .any(|r| r.kind == "interface" && r.source == "sensor.temp_out" && r.target == "ctrl.temp_in"));
+        assert!(snap.relationships.iter().any(|r| r.kind == "interface"
+            && r.source == "sensor.temp_out"
+            && r.target == "ctrl.temp_in"));
         assert!(snap
             .relationships
             .iter()
             .any(|r| r.kind == "satisfy" && r.source == "Controller" && r.target == "MaxTempReq"));
-        assert!(snap
-            .relationships
-            .iter()
-            .any(|r| r.kind == "transition" && r.source == "__sysml_initial__" && r.target == "Normal"));
+        assert!(snap.relationships.iter().any(|r| r.kind == "transition"
+            && r.source == "__sysml_initial__"
+            && r.target == "Normal"));
         assert!(snap.relationships.iter().any(|r| {
             r.kind == "transition"
                 && r.source == "Normal"

@@ -431,6 +431,7 @@ fn emit_member(
         PackageMember::AnalysisUsage(a) => emit_analysis_usage(a, level, out),
         PackageMember::ViewUsage(v) => emit_view_usage(v, level, out),
         PackageMember::MetadataDef(m) => emit_metadata_def(m, level, out),
+        PackageMember::Satisfy(s) => emit_satisfy(s, level, out),
     }
 }
 
@@ -927,12 +928,18 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         || !p.connections.is_empty()
         || !p.requirements.is_empty()
         || !p.portions.is_empty()
-        || !p.tbd.is_empty();
+        || !p.tbd.is_empty()
+        || !p.flows.is_empty()
+        || !p.bindings.is_empty()
+        || !p.comments.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
     } else {
         let _ = writeln!(out, " {{");
         emit_doc(&p.doc, level + 1, out);
+        for c in &p.comments {
+            emit_comment(c, level + 1, out);
+        }
         emit_tbd(&p.tbd, level + 1, out);
         for a in &p.attributes {
             emit_attribute_usage(a, level + 1, out);
@@ -952,6 +959,12 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         for conn in &p.connections {
             emit_connection_usage(conn, level + 1, out);
         }
+        for fl in &p.flows {
+            emit_flow_usage(fl, level + 1, out);
+        }
+        for b in &p.bindings {
+            emit_binding_usage(b, level + 1, out);
+        }
         for req in &p.requirements {
             emit_requirement_usage(req, level + 1, out);
         }
@@ -960,6 +973,30 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         }
         let _ = writeln!(out, "{ind}}}");
     }
+}
+
+fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
+    let ind = indent(level);
+    let _ = write!(out, "{ind}flow");
+    if let Some(name) = &f.name {
+        let _ = write!(out, " {}", escape_sysml_name(name));
+    }
+    if let Some(ty) = &f.item_type {
+        let _ = write!(out, " of {}", format_qualified(ty));
+    }
+    if let (Some(from), Some(to)) = (&f.from, &f.to) {
+        let _ = write!(out, " from {} to {}", format_ref(from), format_ref(to));
+    }
+    let _ = writeln!(out, ";");
+}
+
+fn emit_binding_usage(b: &BindingUsage, level: usize, out: &mut String) {
+    let ind = indent(level);
+    let _ = write!(out, "{ind}bind");
+    if let Some(name) = &b.name {
+        let _ = write!(out, " {}", escape_sysml_name(name));
+    }
+    let _ = writeln!(out, " {} = {};", format_ref(&b.lhs), format_ref(&b.rhs));
 }
 
 fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
@@ -1055,7 +1092,11 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         || !p.refinements.is_empty()
         || !p.fmea.is_empty()
         || !p.asil_decompositions.is_empty()
-        || !p.tbd.is_empty();
+        || !p.tbd.is_empty()
+        || !p.attribute_defs.is_empty()
+        || !p.enum_defs.is_empty()
+        || !p.flows.is_empty()
+        || !p.bindings.is_empty();
 
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1102,6 +1143,12 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         );
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
+    for ad in &p.attribute_defs {
+        emit_attribute_def(ad, level + 1, out);
+    }
+    for ed in &p.enum_defs {
+        emit_enum_def(ed, level + 1, out);
+    }
     for a in &p.attributes {
         emit_attribute_usage(a, level + 1, out);
     }
@@ -1135,6 +1182,12 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
     }
     for conn in &p.connections {
         emit_connection_usage(conn, level + 1, out);
+    }
+    for fl in &p.flows {
+        emit_flow_usage(fl, level + 1, out);
+    }
+    for b in &p.bindings {
+        emit_binding_usage(b, level + 1, out);
     }
     for alloc in &p.allocations {
         let from_s = format_ref(&alloc.from);
@@ -1435,6 +1488,7 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
         || !r.require_constraints.is_empty()
         || !r.assume_constraints.is_empty()
         || !r.refinements.is_empty()
+        || !r.nested_requirements.is_empty()
         || !r.tbd.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1476,6 +1530,9 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
     }
     for c in &r.require_constraints {
         let _ = writeln!(out, "{}require constraint {{ {c} }}", indent(level + 1));
+    }
+    for nested in &r.nested_requirements {
+        emit_requirement_usage(nested, level + 1, out);
     }
     for rf in &r.refinements {
         let _ = writeln!(

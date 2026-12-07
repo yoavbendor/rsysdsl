@@ -47,3 +47,16 @@
 ## 9. Native SysML v2 LSP & Structural Query/Patch CLI
 - **Inspired by:** [`zbigniewsobiecki/sysml2`](https://github.com/zbigniewsobiecki/sysml2) (`MIT`, C: `--select 'Pkg::*'`, `--set`, `--delete`), `daltskin/sysml-v2-lsp`, `ola-coding/ortho` (`ortho lsp`), [`vpathai-git/sysmlv2-language-server`](https://github.com/vpathai-git/sysmlv2-language-server) (`LGPL-3.0`/`MIT`)
 - **Idea:** Add structural `--select 'Pkg::**'` JSON-AST querying on lifted `.sysml` files and explore LSP integration for emitted `.sysml` artifacts.
+
+---
+
+## 10. High-Risk / High-Work SysML v2 Lifting Constructs (Deferred)
+> **Source:** 10-model `mycr0ft/awesome-sysml` round-trip inventory (`tools/eval_corpus/`). Low-risk/high-impact constructs (part-nested `attribute def`/`enum def`, top-level `satisfy` & nested `requirement` usages, inline `comment`, `flow`/`bind`) are implemented directly in `sysml-ir`/`sysml-lift`/`sysml-emit`. The three higher-risk items below are intentionally deferred until needed:
+
+1. **Inline ports on untyped part usages (`part crankshaft { port crankshaftPort; }`)**
+   - **Why high-risk:** `rsysdsl`'s Rust type system requires every `#[sysml::part]` usage to have a concrete Rust `struct` type whose ports are compile-time checked fields. Supporting anonymous/untyped inline part usages with inline ports requires synthesizing per-usage anonymous `PartDef` structs in `sysml-lift` codegen and reconciling them in `sysml-emit`/`lint` without polluting user namespaces or creating duplicate-part smells.
+2. **Full `analysis` / `objective` / `return` / `calc` blocks inside part usages (~15× across corpus)**
+   - **Why high-risk:** SysML v2 allows arbitrary `analysis` cases, `objective` blocks, `return` parameters, and nested `calc` usages directly inside `part` usages (e.g., `turbojet_analysis`, `ams_gra`). Lifting these cleanly into strongly typed Rust requires extending `PartUsage` + `#[sysml::calc]` / analysis macros with expression-level type inference and scoping across nested part paths.
+3. **Behavioral control-flow & SysML governance constructs (`decide`, `merge`, `first ... then ...` successions, `use case`, `stakeholder`, `concern`, `viewpoint` — ~10× across corpus)**
+   - **Why high-risk:** Full activity control-flow graphs (`decide`/`merge`/branching successions) and OMG governance views (`use case`, `stakeholder`, `concern`, `viewpoint`) introduce new IR node families, macro surfaces, viewer layouts, and validation rules that are orthogonal to structural/requirements/state modeling and need dedicated design passes.
+

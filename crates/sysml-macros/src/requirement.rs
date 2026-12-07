@@ -317,6 +317,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                     require_constraints: #req_c_tok,
                     assume_constraints: #ass_c_tok,
                     refinements: ::std::vec![#(#ref_tokens),*],
+                    nested_requirements: ::std::vec![],
                     tbd: #def_tbd_tok,
                 }
             }

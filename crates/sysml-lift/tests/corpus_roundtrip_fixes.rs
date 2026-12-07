@@ -1,4 +1,4 @@
-use sysml_emit::{emit_model, validate_sysml_units};
+use sysml_emit::{audit_model, build_trace_matrix, emit_model, lint_model, validate_sysml_units};
 use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
 
 #[test]
@@ -139,5 +139,160 @@ package Outer {
     assert!(
         rust.contains("from = nodes[0].bus"),
         "expected Vec<Node> multiplicity endpoint to index [0]:\n{rust}"
+    );
+}
+
+#[test]
+fn lifts_and_reemits_part_nested_attribute_and_enum_defs() {
+    let src = r#"
+package NestedDefs {
+    part def Engine {
+        attribute def TorqueSpec {
+            attribute peak : Real;
+        }
+        enum def FuelKind {
+            enum gasoline;
+            enum diesel;
+        }
+        enum fuel : FuelKind;
+        attribute rating : TorqueSpec;
+    }
+}
+"#;
+    let units = vec![("nested_defs.sysml".to_string(), src.to_string())];
+    let lifted = lift_sysml_units(&units);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    assert!(
+        lifted.unsupported.is_empty(),
+        "expected 0 unsupported constructs, got: {:?}",
+        lifted.unsupported
+    );
+    let reemitted = emit_model(&lifted.model);
+    assert!(
+        reemitted.contains("attribute def TorqueSpec"),
+        "{reemitted}"
+    );
+    assert!(reemitted.contains("enum def FuelKind"), "{reemitted}");
+    let val = validate_sysml_units(&[("reemitted.sysml".to_string(), reemitted.clone())]);
+    assert!(val.valid, "validation failed: {val:#?}\n{reemitted}");
+    let diff = compare_sysml_roundtrip(&units, &[("reemitted.sysml".to_string(), reemitted)]);
+    assert!(diff.fidelity_ok, "roundtrip diff failed: {diff:#?}");
+}
+
+#[test]
+fn lifts_top_level_satisfy_and_nested_requirement_usages_for_audit_and_trace() {
+    let src = r#"
+package ReqPkg {
+    part def Controller;
+    part ctrl : Controller;
+    requirement def <'REQ-1'> SubReq;
+    requirement def <'REQ-0'> SystemReq {
+        requirement sub : SubReq;
+    }
+    requirement subReq : SubReq;
+    satisfy requirement : SystemReq by ctrl;
+    satisfy subReq by ctrl;
+}
+"#;
+    let units = vec![("reqs.sysml".to_string(), src.to_string())];
+    let lifted = lift_sysml_units(&units);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    assert!(
+        lifted.unsupported.is_empty(),
+        "expected 0 unsupported constructs, got: {:?}",
+        lifted.unsupported
+    );
+    let reemitted = emit_model(&lifted.model);
+    assert!(
+        reemitted.contains("satisfy requirement : SystemReq by ctrl;"),
+        "{reemitted}"
+    );
+    assert!(reemitted.contains("satisfy subReq by ctrl;"), "{reemitted}");
+    assert!(
+        reemitted.contains("requirement sub : SubReq;"),
+        "{reemitted}"
+    );
+    let val = validate_sysml_units(&[("reemitted.sysml".to_string(), reemitted.clone())]);
+    assert!(val.valid, "validation failed: {val:#?}\n{reemitted}");
+
+    let audit = audit_model("reqs", &lifted.model, None);
+    let orphans: Vec<_> = audit
+        .findings
+        .iter()
+        .filter(|f| f.rule == "orphan-requirement")
+        .collect();
+    assert!(
+        orphans.is_empty(),
+        "top-level satisfy should clear orphan-requirement findings: {orphans:#?}"
+    );
+    let trace = build_trace_matrix("reqs", &lifted.model, None);
+    assert_eq!(trace.summary.satisfied_requirements, 2);
+}
+
+#[test]
+fn lifts_inline_comments_and_flow_bind_and_clears_unconnected_port_lint() {
+    let src = r#"
+package FlowBindPkg {
+    item def Fuel;
+    port def FuelOut {
+        out item fuel : Fuel;
+    }
+    port def FuelIn {
+        in item fuel : Fuel;
+    }
+    part def Tank {
+        attribute level : Real;
+        port outlet : FuelOut;
+    }
+    part def Burner {
+        attribute feed : Real;
+        port inlet : FuelIn;
+    }
+    part def Propulsion {
+        part tank : Tank {
+            comment /* tank inline note */
+        }
+        part burner : Burner;
+        flow of Fuel from tank.outlet.fuel to burner.inlet.fuel;
+        bind tank.level = burner.feed;
+    }
+    action def Ignite {
+        comment /* ignition note */
+    }
+    state def BurnerModes {
+        comment /* mode note */
+        state off;
+    }
+    requirement def <'R-1'> FuelFlowReq {
+        comment /* req note */
+    }
+}
+"#;
+    let units = vec![("flow_bind.sysml".to_string(), src.to_string())];
+    let lifted = lift_sysml_units(&units);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    assert!(
+        lifted.unsupported.is_empty(),
+        "expected 0 unsupported constructs, got: {:?}",
+        lifted.unsupported
+    );
+    let reemitted = emit_model(&lifted.model);
+    assert!(
+        reemitted.contains("flow of Fuel from tank.outlet.fuel to burner.inlet.fuel;"),
+        "{reemitted}"
+    );
+    assert!(
+        reemitted.contains("bind tank.level = burner.feed;"),
+        "{reemitted}"
+    );
+    assert!(reemitted.contains("tank inline note"), "{reemitted}");
+    let val = validate_sysml_units(&[("reemitted.sysml".to_string(), reemitted.clone())]);
+    assert!(val.valid, "validation failed: {val:#?}\n{reemitted}");
+
+    let lint = lint_model("flow_bind", &lifted.model);
+    assert!(
+        !lint.findings.iter().any(|f| f.code == "unconnected_port"),
+        "flow should satisfy unconnected_port lint check: {:#?}",
+        lint.findings
     );
 }

@@ -460,70 +460,12 @@ impl LifterCtx {
                 }
                 Some(PackageMember::ItemDef(it))
             }
-            ast::DefKind::Enum => {
-                self.stats.enum_defs += 1;
-                let mut ed = EnumDef {
-                    name: name.clone(),
-                    doc: None,
-                    variants: Vec::new(),
-                };
-                if let Some(body) = &def.body {
-                    for m in body {
-                        let mline = lines.line_col(m.span.start).line as usize;
-                        match &m.kind {
-                            ast::MemberKind::Doc(d) => append_doc(&mut ed.doc, &d.body),
-                            ast::MemberKind::Usage(u)
-                                if u.kind == ast::UsageKind::Enum
-                                    || u.kind == ast::UsageKind::Default =>
-                            {
-                                if let Some(vn) = &u.declaration.id.name {
-                                    ed.variants.push(vn.value.clone());
-                                }
-                            }
-                            other => {
-                                self.record_unsupported(
-                                    file,
-                                    pkg_name,
-                                    &name,
-                                    member_kind_label(other),
-                                    "unsupported enum def member",
-                                    mline,
-                                );
-                            }
-                        }
-                    }
-                }
-                Some(PackageMember::EnumDef(ed))
-            }
-            ast::DefKind::Attribute => {
-                let mut ad = AttributeDef {
-                    name: name.clone(),
-                    is_abstract: def.prefix.is_abstract,
-                    doc: None,
-                    specializes: specs,
-                    attributes: Vec::new(),
-                };
-                if let Some(body) = &def.body {
-                    for m in body {
-                        match &m.kind {
-                            ast::MemberKind::Doc(d) => append_doc(&mut ad.doc, &d.body),
-                            ast::MemberKind::Usage(u)
-                                if u.kind == ast::UsageKind::Attribute
-                                    || u.kind == ast::UsageKind::Default =>
-                            {
-                                self.stats.attributes += 1;
-                                let mut au = lift_attribute_usage(u);
-                                au.is_private =
-                                    matches!(m.visibility, Some(ast::Visibility::Private));
-                                au.is_keywordless = u.kind == ast::UsageKind::Default;
-                                ad.attributes.push(au);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Some(PackageMember::AttributeDef(ad))
-            }
+            ast::DefKind::Enum => Some(PackageMember::EnumDef(
+                self.lift_enum_def(file, pkg_name, &name, lines, def),
+            )),
+            ast::DefKind::Attribute => Some(PackageMember::AttributeDef(
+                self.lift_attribute_def(&name, specs, def),
+            )),
             ast::DefKind::Action => {
                 self.stats.action_defs += 1;
                 let mut ad = ActionDef {
@@ -538,6 +480,10 @@ impl LifterCtx {
                         let mline = lines.line_col(m.span.start).line as usize;
                         match &m.kind {
                             ast::MemberKind::Doc(d) => append_doc(&mut ad.doc, &d.body),
+                            ast::MemberKind::Comment(c) => {
+                                self.stats.comments += 1;
+                                append_doc(&mut ad.doc, &c.body);
+                            }
                             ast::MemberKind::InitialNode(qn) => {
                                 if qn.to_display_string() == "start" {
                                     ad.has_initial_start = true;
@@ -671,6 +617,7 @@ impl LifterCtx {
                     require_constraints: Vec::new(),
                     assume_constraints: Vec::new(),
                     refinements: Vec::new(),
+                    nested_requirements: Vec::new(),
                     tbd: Vec::new(),
                 };
                 if let Some(body) = &def.body {
@@ -678,6 +625,10 @@ impl LifterCtx {
                         let mline = lines.line_col(m.span.start).line as usize;
                         match &m.kind {
                             ast::MemberKind::Doc(d) => append_doc(&mut rd.doc, &d.body),
+                            ast::MemberKind::Comment(c) => {
+                                self.stats.comments += 1;
+                                append_doc(&mut rd.doc, &c.body);
+                            }
                             ast::MemberKind::Subject(u) => {
                                 rd.subject = Some(lift_subject(u));
                             }
@@ -706,6 +657,11 @@ impl LifterCtx {
                             ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
                                 self.stats.attributes += 1;
                                 rd.attributes.push(lift_attribute_usage(u));
+                            }
+                            ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Requirement => {
+                                self.stats.requirement_usages += 1;
+                                rd.nested_requirements
+                                    .push(self.lift_requirement_usage(file, pkg_name, lines, u));
                             }
                             ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Metadata => {
                                 // Extract `@Rationale { text = "..."; }` or `@SafetyGoal { ... }`
@@ -1096,6 +1052,10 @@ impl LifterCtx {
                     doc,
                 }))
             }
+            ast::UsageKind::Satisfy => {
+                self.stats.satisfy_links += 1;
+                Some(PackageMember::Satisfy(lift_satisfy(u)))
+            }
             other => {
                 self.record_unsupported(
                     file,
@@ -1108,6 +1068,90 @@ impl LifterCtx {
                 None
             }
         }
+    }
+
+    fn lift_enum_def(
+        &mut self,
+        file: &str,
+        pkg_name: &str,
+        name: &str,
+        lines: &LineIndex,
+        def: &ast::Definition,
+    ) -> EnumDef {
+        self.stats.enum_defs += 1;
+        let mut ed = EnumDef {
+            name: name.to_string(),
+            doc: None,
+            variants: Vec::new(),
+        };
+        if let Some(body) = &def.body {
+            for m in body {
+                let mline = lines.line_col(m.span.start).line as usize;
+                match &m.kind {
+                    ast::MemberKind::Doc(d) => append_doc(&mut ed.doc, &d.body),
+                    ast::MemberKind::Comment(c) => {
+                        self.stats.comments += 1;
+                        append_doc(&mut ed.doc, &c.body);
+                    }
+                    ast::MemberKind::Usage(u)
+                        if u.kind == ast::UsageKind::Enum || u.kind == ast::UsageKind::Default =>
+                    {
+                        if let Some(vn) = &u.declaration.id.name {
+                            ed.variants.push(vn.value.clone());
+                        }
+                    }
+                    other => {
+                        self.record_unsupported(
+                            file,
+                            pkg_name,
+                            name,
+                            member_kind_label(other),
+                            "unsupported enum def member",
+                            mline,
+                        );
+                    }
+                }
+            }
+        }
+        ed
+    }
+
+    fn lift_attribute_def(
+        &mut self,
+        name: &str,
+        specs: Vec<String>,
+        def: &ast::Definition,
+    ) -> AttributeDef {
+        let mut ad = AttributeDef {
+            name: name.to_string(),
+            is_abstract: def.prefix.is_abstract,
+            doc: None,
+            specializes: specs,
+            attributes: Vec::new(),
+        };
+        if let Some(body) = &def.body {
+            for m in body {
+                match &m.kind {
+                    ast::MemberKind::Doc(d) => append_doc(&mut ad.doc, &d.body),
+                    ast::MemberKind::Comment(c) => {
+                        self.stats.comments += 1;
+                        append_doc(&mut ad.doc, &c.body);
+                    }
+                    ast::MemberKind::Usage(u)
+                        if u.kind == ast::UsageKind::Attribute
+                            || u.kind == ast::UsageKind::Default =>
+                    {
+                        self.stats.attributes += 1;
+                        let mut au = lift_attribute_usage(u);
+                        au.is_private = matches!(m.visibility, Some(ast::Visibility::Private));
+                        au.is_keywordless = u.kind == ast::UsageKind::Default;
+                        ad.attributes.push(au);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ad
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1253,6 +1297,21 @@ impl LifterCtx {
                     pd.attributes.push(attr);
                     LastMemberKind::Other
                 }
+                ast::UsageKind::Enum => {
+                    self.stats.attributes += 1;
+                    pd.attributes.push(lift_attribute_usage(u));
+                    LastMemberKind::Other
+                }
+                ast::UsageKind::Flow => {
+                    pd.flows.push(lift_flow_usage(u));
+                    LastMemberKind::Other
+                }
+                ast::UsageKind::Binding => {
+                    if let Some(b) = lift_binding_usage(u) {
+                        pd.bindings.push(b);
+                    }
+                    LastMemberKind::Other
+                }
                 other => {
                     self.record_unsupported(
                         file,
@@ -1270,6 +1329,36 @@ impl LifterCtx {
                     LastMemberKind::Other
                 }
             },
+            ast::MemberKind::Definition(def) => {
+                let dname = def
+                    .id
+                    .name
+                    .as_ref()
+                    .map(|n| n.value.clone())
+                    .unwrap_or_default();
+                let specs: Vec<String> = def.specializes.iter().map(target_ref_to_string).collect();
+                match def.kind {
+                    ast::DefKind::Attribute => {
+                        pd.attribute_defs
+                            .push(self.lift_attribute_def(&dname, specs, def));
+                    }
+                    ast::DefKind::Enum => {
+                        pd.enum_defs
+                            .push(self.lift_enum_def(file, pkg_name, &dname, lines, def));
+                    }
+                    other => {
+                        self.record_unsupported(
+                            file,
+                            pkg_name,
+                            part_name,
+                            format!("def:{other:?}"),
+                            "unsupported part def member",
+                            line,
+                        );
+                    }
+                }
+                LastMemberKind::Other
+            }
             ast::MemberKind::RequirementVerification(u) => {
                 self.stats.verify_links += 1;
                 pd.verifies.push(lift_verify(u));
@@ -1447,6 +1536,9 @@ impl LifterCtx {
             requirements: Vec::new(),
             portions: Vec::new(),
             tbd: Vec::new(),
+            flows: Vec::new(),
+            bindings: Vec::new(),
+            comments: Vec::new(),
         };
 
         if let Some(body) = &u.body {
@@ -1567,6 +1659,21 @@ impl LifterCtx {
                                 }
                                 last_kind = LastMemberKind::Other;
                             }
+                            ast::UsageKind::Enum => {
+                                self.stats.attributes += 1;
+                                pu.attributes.push(lift_attribute_usage(sub));
+                                last_kind = LastMemberKind::Other;
+                            }
+                            ast::UsageKind::Flow => {
+                                pu.flows.push(lift_flow_usage(sub));
+                                last_kind = LastMemberKind::Other;
+                            }
+                            ast::UsageKind::Binding => {
+                                if let Some(b) = lift_binding_usage(sub) {
+                                    pu.bindings.push(b);
+                                }
+                                last_kind = LastMemberKind::Other;
+                            }
                             other => {
                                 self.record_unsupported(
                                     file,
@@ -1584,6 +1691,14 @@ impl LifterCtx {
                                 last_kind = LastMemberKind::Other;
                             }
                         }
+                    }
+                    ast::MemberKind::Comment(c) => {
+                        self.stats.comments += 1;
+                        pu.comments.push(Comment {
+                            name: c.id.name.as_ref().map(|n| n.value.clone()),
+                            body: c.body.trim().to_string(),
+                        });
+                        last_kind = LastMemberKind::Other;
                     }
                     other => {
                         self.record_unsupported(
@@ -1621,6 +1736,10 @@ impl LifterCtx {
         let line = lines.line_col(m.span.start).line as usize;
         match &m.kind {
             ast::MemberKind::Doc(d) => append_doc(doc, &d.body),
+            ast::MemberKind::Comment(c) => {
+                self.stats.comments += 1;
+                append_doc(doc, &c.body);
+            }
             ast::MemberKind::StateSubaction { kind, action } => {
                 if let Some(act) = action {
                     let au = lift_action_usage(act);
@@ -2121,6 +2240,59 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         doc: None,
         tbd: body_tbd_marks(u),
     }
+}
+
+fn lift_flow_usage(u: &ast::Usage) -> FlowUsage {
+    let name = u.declaration.id.name.as_ref().map(|n| n.value.clone());
+    let (mut item_type, mut from, mut to) = (None, None, None);
+    if let ast::UsageDetail::Flow {
+        payload,
+        source,
+        target,
+    } = &u.detail
+    {
+        if let Some(p) = payload {
+            for spec in &p.specializations {
+                if let ast::FeatureSpecialization::TypedBy(tys) = spec {
+                    if let Some(first) = tys.first() {
+                        item_type = Some(target_ref_to_string(&first.target));
+                        break;
+                    }
+                }
+            }
+            if item_type.is_none() {
+                if let Some(id_name) = &p.id.name {
+                    item_type = Some(id_name.value.clone());
+                }
+            }
+        }
+        if let Some(s) = source {
+            from = Some(target_ref_to_string(&s.target));
+        }
+        if let Some(t) = target {
+            to = Some(target_ref_to_string(&t.target));
+        }
+    }
+    FlowUsage {
+        name,
+        item_type,
+        from,
+        to,
+    }
+}
+
+fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {
+    let name = u.declaration.id.name.as_ref().map(|n| n.value.clone());
+    if let ast::UsageDetail::Binding { ends } = &u.detail {
+        if ends.len() >= 2 {
+            return Some(BindingUsage {
+                name,
+                lhs: target_ref_to_string(&ends[0].target),
+                rhs: target_ref_to_string(&ends[1].target),
+            });
+        }
+    }
+    None
 }
 
 fn lift_action_usage(u: &ast::Usage) -> ActionUsage {
