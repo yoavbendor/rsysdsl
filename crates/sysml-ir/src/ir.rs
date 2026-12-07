@@ -112,6 +112,11 @@ pub enum PackageMember {
     ViewUsage(ViewUsage),
     MetadataDef(MetadataDef),
     Satisfy(SatisfyStmt),
+    FlowDef(FlowDef),
+    /// Package-level flow usage (e.g. a library's `abstract flow streams : Stream[0..*] nonunique;`).
+    FlowUsage(FlowUsage),
+    /// Package-level `allocate X to Y;`.
+    Allocation(AllocationUsage),
 }
 
 /// Name of the auto-included SysML library package that defines the `TBD` metadata.
@@ -292,6 +297,14 @@ pub struct MetadataDef {
     pub name: String,
     pub doc: Option<String>,
     pub attributes: Vec<AttributeUsage>,
+    /// `metadata def <short> Name` short name (the user keyword of semantic metadata).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specializes: Vec<String>,
+    /// `ref :>> baseType = <expr>;` of a `SemanticMetadata` (raw expression text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +506,37 @@ pub struct FlowUsage {
     pub item_type: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// `flow f : Stream ...` — the flow's own definition type (not the payload type).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    /// `abstract flow ...` (library feature declarations such as `abstract flow streams : Stream[0..*]`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_abstract: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplicity: Option<Multiplicity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_nonunique: bool,
+    /// Prefix semantic-metadata keywords (`#stream flow ...` -> `["stream"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<String>,
+    /// Body attribute redefinitions / values (`{ :>> criticality = Criticality::control; }`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+}
+
+/// `flow def Name :> Base { ... }` (SysML v2 flow definition).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlowDef {
+    pub name: String,
+    #[serde(default)]
+    pub is_abstract: bool,
+    #[serde(default)]
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<AttributeUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -534,6 +578,19 @@ pub struct PartUsage {
     pub bindings: Vec<BindingUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
+    /// `allocate X to Y;` members of this usage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allocations: Vec<AllocationUsage>,
+    /// `satisfy R by X;` members of this usage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub satisfies: Vec<SatisfyStmt>,
+    /// Bare `ref` feature (`ref :>> grandmaster = ecu1.clock;`, `ref inputs : Sensor[1..*];`),
+    /// emitted as `ref` rather than `ref part` (requires `is_ref`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_bare_ref: bool,
+    /// `default_value` was written with `=` (bound) rather than `default` (overridable).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub value_is_bound: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,6 +650,12 @@ pub struct PortUsage {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    /// Body attribute redefinitions (`port :>> eth { :>> linkSpeed = 1.0E9 [bit/s]; }`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeUsage>,
+    /// `port p1 :> ports;` subsetting targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -695,6 +758,9 @@ pub struct ConnectionUsage {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    /// Body attribute usages / redefinitions (`{ attribute :>> propagationDelay = 2.5E-8 [s]; }`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -844,6 +910,9 @@ pub struct RequirementUsage {
     pub nested_requirements: Vec<RequirementUsage>,
     pub satisfies: Vec<SatisfyStmt>,
     pub verifies: Vec<VerifyStmt>,
+    /// Attribute redefinitions in the usage body (`:>> maxOffset = 1.0E-6 [s];`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

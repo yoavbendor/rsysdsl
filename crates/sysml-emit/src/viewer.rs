@@ -358,7 +358,10 @@ impl SnapshotBuilder {
             PackageMember::AttributeUsage(a) => Some(self.convert_attribute_usage(a)),
             PackageMember::ViewUsage(v) => Some(self.convert_view_usage(v)),
             PackageMember::MetadataDef(m) => Some(self.convert_metadata_def(m)),
-            PackageMember::Satisfy(_) => None,
+            PackageMember::Satisfy(_)
+            | PackageMember::FlowDef(_)
+            | PackageMember::FlowUsage(_)
+            | PackageMember::Allocation(_) => None,
         }
     }
 

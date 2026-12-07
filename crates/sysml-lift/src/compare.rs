@@ -51,6 +51,12 @@ pub struct SemanticGraph {
     pub analysis_usages: BTreeSet<String>,
     pub portions: BTreeSet<String>,
     pub views: BTreeSet<String>,
+    #[serde(default)]
+    pub allocations: BTreeSet<String>,
+    #[serde(default)]
+    pub metadata_defs: BTreeSet<String>,
+    #[serde(default)]
+    pub flow_defs: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +70,12 @@ pub struct CategoryDiff {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundTripDiff {
+    /// Every extracted fact matches (no missing / extra facts, no parse errors).
     pub fidelity_ok: bool,
+    /// `fidelity_ok` AND the original lifted with zero unsupported constructs, i.e. nothing was
+    /// dropped on both sides where the fact comparison cannot see it.
+    #[serde(default)]
+    pub lossless: bool,
     pub original_parse_errors: Vec<String>,
     pub reemitted_parse_errors: Vec<String>,
     pub original_unsupported_count: usize,
@@ -129,14 +140,13 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     record_attr(&qp, a, g);
                 }
                 for sub in &p.parts {
-                    let sname = sub.name.as_deref().unwrap_or("_");
-                    let tys = sub.type_names.join(",");
-                    g.nested_parts.insert(format!("{qp}.{sname} : {tys}"));
+                    record_part_usage(&qp, ".", sub, g);
                 }
                 for port in &p.ports {
-                    let conj = if port.conjugated { "~" } else { "" };
-                    g.port_usages
-                        .insert(format!("{qp}.{} : {conj}{}", port.name, port.type_name));
+                    record_port(&qp, port, g);
+                }
+                for alloc in &p.allocations {
+                    record_allocation(&qp, alloc, g);
                 }
                 for perf in &p.performs {
                     let pname = perf.name.as_deref().unwrap_or("_");
@@ -148,14 +158,7 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     g.perform_actions.insert(format!("{qp}.{pname} : {pty}"));
                 }
                 for conn in &p.connections {
-                    if let (Some(from), Some(to)) = (&conn.from, &conn.to) {
-                        let ty = conn.type_name.as_deref().unwrap_or("_");
-                        g.connections.insert(format!(
-                            "{qp} [{ty}] {} -> {}",
-                            norm_simple_ref(from),
-                            norm_simple_ref(to)
-                        ));
-                    }
+                    record_connection(&qp, conn, g);
                 }
                 for ad in &p.attribute_defs {
                     let qad = format!("{qp}::{}", ad.name);
@@ -168,14 +171,7 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         .insert(format!("{qp}::{}({})", ed.name, ed.variants.join(",")));
                 }
                 for fl in &p.flows {
-                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
-                        let ty = fl.item_type.as_deref().unwrap_or("_");
-                        g.flows.insert(format!(
-                            "{qp} [{ty}] {} -> {}",
-                            norm_simple_ref(from),
-                            norm_simple_ref(to)
-                        ));
-                    }
+                    record_flow(&qp, fl, g);
                 }
                 for b in &p.bindings {
                     g.bindings.insert(format!(
@@ -215,40 +211,7 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 }
             }
             PackageMember::PartUsage(pu) => {
-                let pname = pu.name.as_deref().unwrap_or("_");
-                let qp = format!("{qpkg}::{pname}");
-                let tys = pu.type_names.join(",");
-                g.nested_parts.insert(format!("{qp} : {tys}"));
-                for a in &pu.attributes {
-                    record_attr(&qp, a, g);
-                }
-                for fl in &pu.flows {
-                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
-                        let ty = fl.item_type.as_deref().unwrap_or("_");
-                        g.flows.insert(format!(
-                            "{qp} [{ty}] {} -> {}",
-                            norm_simple_ref(from),
-                            norm_simple_ref(to)
-                        ));
-                    }
-                }
-                for b in &pu.bindings {
-                    g.bindings.insert(format!(
-                        "{qp}: {} = {}",
-                        norm_simple_ref(&b.lhs),
-                        norm_simple_ref(&b.rhs)
-                    ));
-                }
-                for req in &pu.requirements {
-                    g.requirement_usages.insert(format!(
-                        "{qp}.{} : {}",
-                        norm_simple_ref(&req.name),
-                        req.type_name.as_deref().unwrap_or("")
-                    ));
-                }
-                for po in &pu.portions {
-                    record_portion(&qp, po, g);
-                }
+                record_part_usage(&qpkg, "::", pu, g);
             }
             PackageMember::PortDef(p) => {
                 let qp = format!("{qpkg}::{}", p.name);
@@ -336,7 +299,13 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
             }
             PackageMember::RequirementUsage(ru) => {
                 let qr = format!("{qpkg}::{}", ru.name);
-                g.requirement_usages.insert(qr.clone());
+                g.requirement_usages.insert(format!(
+                    "{qr} : {}",
+                    ru.type_name.as_deref().map(norm_simple_ref).unwrap_or_default()
+                ));
+                for a in &ru.attributes {
+                    record_attr(&qr, a, g);
+                }
                 for n in &ru.nested_requirements {
                     g.requirement_usages.insert(format!(
                         "{qr}.{} : {}",
@@ -390,6 +359,38 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
             PackageMember::ViewUsage(v) => {
                 g.views.insert(format!("{qpkg}::{}", v.name));
             }
+            PackageMember::FlowDef(f) => {
+                let qf = format!("{qpkg}::{}", f.name);
+                g.flow_defs.insert(format!(
+                    "{}{qf}",
+                    if f.is_abstract { "abstract:" } else { "" }
+                ));
+                for sp in &f.specializes {
+                    g.specializations
+                        .insert(format!("{qf} :> {}", norm_simple_ref(sp)));
+                }
+                for a in &f.attributes {
+                    record_attr(&qf, a, g);
+                }
+            }
+            PackageMember::FlowUsage(f) => record_flow(&qpkg, f, g),
+            PackageMember::Allocation(a) => record_allocation(&qpkg, a, g),
+            PackageMember::MetadataDef(m) => {
+                let qm = format!("{qpkg}::{}", m.name);
+                g.metadata_defs.insert(format!(
+                    "{qm}<{}> :> {} base={}",
+                    m.short_name.as_deref().unwrap_or(""),
+                    m.specializes
+                        .iter()
+                        .map(|s| norm_simple_ref(s))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    m.base_type.as_deref().map(norm_ws).unwrap_or_default()
+                ));
+                for a in &m.attributes {
+                    record_attr(&qm, a, g);
+                }
+            }
             PackageMember::Satisfy(sat) => {
                 g.satisfy_links.insert(format!(
                     "{qpkg} satisfy {} by {}",
@@ -400,6 +401,168 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
             _ => {}
         }
     }
+}
+
+/// Record a (possibly nested) part / ref usage and everything it owns.
+fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGraph) {
+    let pname = pu
+        .name
+        .clone()
+        .or_else(|| pu.redefines.first().map(|r| format!(":>>{}", norm_simple_ref(r))))
+        .unwrap_or_else(|| "_".to_string());
+    let qp = format!("{owner}{sep}{pname}");
+    let kind = if pu.is_ref {
+        if pu.is_bare_ref {
+            "ref "
+        } else {
+            "ref part "
+        }
+    } else {
+        ""
+    };
+    let value = pu
+        .default_value
+        .as_deref()
+        .map(|v| format!(" {} {}", if pu.value_is_bound { "=" } else { "default" }, norm_ws(v)))
+        .unwrap_or_default();
+    g.nested_parts.insert(format!(
+        "{kind}{qp} : {}{}{value}",
+        pu.type_names.join(","),
+        pu.multiplicity
+            .as_ref()
+            .map(|m| m.render())
+            .unwrap_or_default()
+    ));
+    for s in &pu.subsets {
+        g.specializations
+            .insert(format!("{qp} :> {}", norm_simple_ref(s)));
+    }
+    for a in &pu.attributes {
+        record_attr(&qp, a, g);
+    }
+    for sub in &pu.nested_parts {
+        record_part_usage(&qp, ".", sub, g);
+    }
+    for port in &pu.ports {
+        record_port(&qp, port, g);
+    }
+    for conn in &pu.connections {
+        record_connection(&qp, conn, g);
+    }
+    for fl in &pu.flows {
+        record_flow(&qp, fl, g);
+    }
+    for b in &pu.bindings {
+        g.bindings.insert(format!(
+            "{qp}: {} = {}",
+            norm_simple_ref(&b.lhs),
+            norm_simple_ref(&b.rhs)
+        ));
+    }
+    for req in &pu.requirements {
+        let qr = format!("{qp}.{}", norm_simple_ref(&req.name));
+        g.requirement_usages.insert(format!(
+            "{qr} : {}",
+            req.type_name.as_deref().unwrap_or("")
+        ));
+        for a in &req.attributes {
+            record_attr(&qr, a, g);
+        }
+    }
+    for po in &pu.portions {
+        record_portion(&qp, po, g);
+    }
+    for alloc in &pu.allocations {
+        record_allocation(&qp, alloc, g);
+    }
+    for sat in &pu.satisfies {
+        g.satisfy_links.insert(format!(
+            "{qp} satisfy {} by {}",
+            norm_simple_ref(&sat.requirement),
+            sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
+        ));
+    }
+}
+
+fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {
+    let conj = if port.conjugated { "~" } else { "" };
+    let qp = format!("{owner}.{}", port.name);
+    g.port_usages
+        .insert(format!("{qp} : {conj}{}", port.type_name));
+    for sub in &port.subsets {
+        g.port_usages
+            .insert(format!("{qp} :> {}", norm_simple_ref(sub)));
+    }
+    for a in &port.attributes {
+        record_attr(&qp, a, g);
+    }
+}
+
+fn record_connection(owner: &str, conn: &ConnectionUsage, g: &mut SemanticGraph) {
+    if let (Some(from), Some(to)) = (&conn.from, &conn.to) {
+        let ty = conn.type_name.as_deref().unwrap_or("_");
+        g.connections.insert(format!(
+            "{owner} [{ty}] {} -> {}",
+            norm_simple_ref(from),
+            norm_simple_ref(to)
+        ));
+    }
+    if !conn.attributes.is_empty() {
+        let cname = conn
+            .name
+            .clone()
+            .or_else(|| {
+                conn.from
+                    .as_ref()
+                    .zip(conn.to.as_ref())
+                    .map(|(f, t)| format!("{}->{}", norm_simple_ref(f), norm_simple_ref(t)))
+            })
+            .unwrap_or_else(|| "_".to_string());
+        let qc = format!("{owner}.{cname}");
+        for a in &conn.attributes {
+            record_attr(&qc, a, g);
+        }
+    }
+}
+
+fn record_flow(owner: &str, fl: &FlowUsage, g: &mut SemanticGraph) {
+    let item = fl.item_type.as_deref().unwrap_or("_");
+    let name = fl.name.as_deref().unwrap_or("_");
+    let meta = fl
+        .metadata
+        .iter()
+        .map(|m| format!("#{}", norm_simple_ref(m)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ends = match (&fl.from, &fl.to) {
+        (Some(f), Some(t)) => format!(" {} -> {}", norm_simple_ref(f), norm_simple_ref(t)),
+        _ => String::new(),
+    };
+    g.flows.insert(format!(
+        "{owner} {}{meta} {name} : {}{} [{item}]{ends}",
+        if fl.is_abstract { "abstract " } else { "" },
+        fl.type_name.as_deref().map(norm_simple_ref).unwrap_or_default(),
+        fl.multiplicity
+            .as_ref()
+            .map(|m| m.render())
+            .unwrap_or_default()
+    ));
+    let qf = format!("{owner}.{name}");
+    for a in &fl.attributes {
+        record_attr(&qf, a, g);
+    }
+}
+
+fn record_allocation(owner: &str, a: &AllocationUsage, g: &mut SemanticGraph) {
+    g.allocations.insert(format!(
+        "{owner}: {}allocate {} to {}",
+        a.name
+            .as_deref()
+            .map(|n| format!("{n} "))
+            .unwrap_or_default(),
+        norm_simple_ref(&a.from),
+        norm_simple_ref(&a.to)
+    ));
 }
 
 fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
@@ -550,6 +713,9 @@ pub fn compare_sysml_roundtrip(
         diff_set("analysis_usages", &og.analysis_usages, &rg.analysis_usages),
         diff_set("portions", &og.portions, &rg.portions),
         diff_set("views", &og.views, &rg.views),
+        diff_set("allocations", &og.allocations, &rg.allocations),
+        diff_set("metadata_defs", &og.metadata_defs, &rg.metadata_defs),
+        diff_set("flow_defs", &og.flow_defs, &rg.flow_defs),
     ];
 
     let total_original_facts: usize = categories.iter().map(|c| c.original_count).sum();
@@ -561,9 +727,13 @@ pub fn compare_sysml_roundtrip(
         && reemit_lift.parse_errors.is_empty()
         && missing_count == 0
         && extra_count == 0;
+    // A construct the lifter could not carry is lost on BOTH sides of this comparison, so the
+    // fact sets alone cannot see it: `lossless` additionally requires zero unsupported constructs.
+    let lossless = fidelity_ok && orig_lift.unsupported.is_empty();
 
     RoundTripDiff {
         fidelity_ok,
+        lossless,
         original_parse_errors: orig_lift.parse_errors,
         reemitted_parse_errors: reemit_lift.parse_errors,
         original_unsupported_count: orig_lift.unsupported.len(),

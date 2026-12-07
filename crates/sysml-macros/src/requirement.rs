@@ -403,6 +403,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
                     nested_requirements: ::std::vec![],
                     satisfies: ::std::vec![],
                     verifies: ::std::vec![],
+                    attributes: ::std::vec![],
                 }
             });
             field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
@@ -505,6 +506,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
                     nested_requirements: ::std::vec![#(#nested_tokens),*],
                     satisfies: ::std::vec![#(#sat_tokens),*],
                     verifies: ::std::vec![#(#ver_tokens),*],
+                    attributes: ::std::vec![],
                 }
             }
         }

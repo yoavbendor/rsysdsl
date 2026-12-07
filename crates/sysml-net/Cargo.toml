@@ -1,0 +1,18 @@
+[package]
+name = "sysml-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Networked-sensor domain for rsysdsl: the SysmlStdNet SysML v2 library, IR elaboration, the net-config builder and a gPTP/TSN discrete-event network simulator with full state observability"
+
+[dependencies]
+sysml-ir = { workspace = true }
+sysml-lift = { workspace = true }
+sysml-sim = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+sysml-emit = { workspace = true }
