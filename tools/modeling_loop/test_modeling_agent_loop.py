@@ -174,3 +174,19 @@ def test_resolve_api_token_and_ssl_context(monkeypatch, tmp_path):
     monkeypatch.setenv("DOCMEM_CA_BUNDLE", str(tmp_path / "missing.pem"))
     with pytest.raises(SystemExit, match="DOCMEM_CA_BUNDLE"):
         loop._ssl_context()
+
+
+def test_actionable_review_findings_filters_correctly():
+    report = {
+        "findings": [
+            {"id": "F1", "severity": "error", "code": "orphan-requirement"},
+            {"id": "F2", "severity": "warning", "code": "duplicate_part_shape"},
+            {"id": "F3", "severity": "info", "code": "unperformed_action"},
+            {"id": "F4", "severity": "info", "code": "unverified_requirement"},
+            {"id": "F5", "severity": "info", "code": "missing_doc"},
+        ]
+    }
+    act = loop._actionable_review_findings(report)
+    assert [f["id"] for f in act] == ["F1", "F2", "F3", "F4"]
+    assert loop._actionable_review_findings({"findings": [{"id": "F1", "severity": "info", "code": "missing_doc"}]}) == []
+

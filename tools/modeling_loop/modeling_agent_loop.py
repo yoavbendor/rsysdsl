@@ -673,6 +673,34 @@ def _tools(args, anthropic: bool) -> list[dict]:
     return TOOLS_OPENAI_V3_PLAN if plan else TOOLS_OPENAI_V3
 
 
+_CROSS_VIEW_INFO_CODES = {
+    "unperformed_action",
+    "unused_definition",
+    "unverified_requirement",
+    "unconnected_port",
+}
+
+
+def _rsysdsl_bin(repo: Path) -> str:
+    """Prefer built target/release/rsysdsl, then target/debug/rsysdsl, else PATH `rsysdsl`."""
+    for profile in ("release", "debug"):
+        cand = repo / "target" / profile / "rsysdsl"
+        if cand.exists():
+            return str(cand)
+    return "rsysdsl"
+
+
+def _actionable_review_findings(report: dict) -> list[dict]:
+    """Return all error/warning findings plus actionable cross-view info findings from a review JSON report."""
+    out = []
+    for f in report.get("findings") or []:
+        sev = str(f.get("severity", "")).lower()
+        code = str(f.get("code", ""))
+        if sev in ("error", "warning") or code in _CROSS_VIEW_INFO_CODES:
+            out.append(f)
+    return out
+
+
 def _structural_review(lib: str) -> list[str]:
     """Static check for requirement rationales missing a section path (missing sources and orphan
     part defs are checked by `rustc` `require_source` and `rsysdsl lint`)."""
@@ -907,6 +935,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--variation", choices=("on", "off"), default="off",
                     help="experiment: also state the product line as a SysML variation enum with a "
                          "variation usage in the context (default off)")
+    ap.add_argument("--dossier-review", choices=("on", "off"), default="on",
+                    help="at finish, emit .sysml and run `rsysdsl review --stdlib` (Model Atlas + fix hints); "
+                         "if actionable findings remain, return the dossier to the agent to fix before finishing (default on)")
     ap.add_argument("--code-review", choices=("on", "off"), default="on",
                     help="at finish, one tool-free model call reviews the package files for reuse and class "
                          "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
@@ -972,16 +1003,15 @@ def main(argv: list[str] | None = None) -> None:
         with agent_trace.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
-    state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "rubric_done": False,
-             "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
+    state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "dossier_tries": 0,
+             "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False}
     src_dir = a.crate_dir / "src"
 
     def run_checks(run_tests: bool = False) -> tuple[bool, str]:
         """Run `rsysdsl check` first (fast compile + emit + audit + lint with fix hints).
         Only invoke `cargo test` when `run_tests=True` and `rsysdsl check` already passed."""
         t0 = time.perf_counter()
-        rbin = a.rsysdsl_repo / "target" / "release" / "rsysdsl"
-        rcmd = [str(rbin) if rbin.exists() else "rsysdsl", "check", str(a.crate_dir), "--format", "markdown",
+        rcmd = [_rsysdsl_bin(a.rsysdsl_repo), "check", str(a.crate_dir), "--format", "markdown",
                 "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
         chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
         cargo_rc = None
@@ -1003,6 +1033,54 @@ def main(argv: list[str] | None = None) -> None:
             text += f"\n\ncargo test rc={cargo_rc}\n" + cargo_out[-3000:]
         ok = chk.returncode == 0 and (cargo_rc is None or cargo_rc == 0)
         return ok, text
+
+    def run_review_dossier() -> tuple[dict | None, str]:
+        """Emit the crate's .sysml and run `rsysdsl review --stdlib` (JSON + Markdown dossier)."""
+        t0 = time.perf_counter()
+        sysml_out = a.crate_dir / "target" / f"{a.crate_name}.sysml"
+        sysml_out.parent.mkdir(parents=True, exist_ok=True)
+        emit_bin = "emit-" + a.crate_name.replace("_", "-")
+        em = subprocess.run(
+            ["cargo", "run", "-q", "--manifest-path", str(a.crate_dir / "Cargo.toml"),
+             "--bin", emit_bin, "--", "-o", str(sysml_out), "--omit-std"],
+            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=180,
+        )
+        if em.returncode != 0 or not sysml_out.exists():
+            err = (em.stderr or em.stdout or "emit failed")[-1000:]
+            log_ev({"tool": "rsysdsl_review", "error": f"emit rc={em.returncode}: {err}"})
+            return None, ""
+        rbin = _rsysdsl_bin(a.rsysdsl_repo)
+        pj = subprocess.run(
+            [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "json"],
+            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
+        )
+        pm = subprocess.run(
+            [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
+            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
+        )
+        report = None
+        try:
+            report = json.loads(pj.stdout)
+        except Exception:
+            pass
+        dt = round(time.perf_counter() - t0, 2)
+        summary = (report or {}).get("summary") or {}
+        actionable = _actionable_review_findings(report) if report else []
+        log_ev({
+            "tool": "rsysdsl_review",
+            "verdict": summary.get("verdict"),
+            "errors": summary.get("errors"),
+            "warnings": summary.get("warnings"),
+            "infos": summary.get("infos"),
+            "actionable": len(actionable),
+            "seconds": dt,
+        })
+        print(
+            f"  [review] rsysdsl review verdict={summary.get('verdict')} "
+            f"actionable={len(actionable)} ({dt}s)",
+            flush=True,
+        )
+        return report, (pm.stdout or "").strip()
 
     def load_scope_sections() -> list[dict]:
         proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
@@ -1130,6 +1208,22 @@ def main(argv: list[str] | None = None) -> None:
             ok, check_text = run_checks(run_tests=True)
             if not ok:
                 return False, "Not finished: the check fails.\n" + check_text
+            if a.dossier_review == "on" and state["dossier_tries"] < 2:
+                rev_report, rev_md = run_review_dossier()
+                actionable = _actionable_review_findings(rev_report) if rev_report else []
+                if actionable and rev_md:
+                    state["dossier_tries"] += 1
+                    print(
+                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s); "
+                        f"requesting fix round {state['dossier_tries']}/2",
+                        flush=True,
+                    )
+                    return False, (
+                        "Not finished: `rsysdsl review` found actionable findings. "
+                        "Fix each finding using its `fix:` hint (`edit_file` / `write_files`, keep `rsysdsl check` "
+                        "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n"
+                        + rev_md
+                    )
             code = package_code()
             issues = _structural_review(code) + _grounding_issues(code, state["seen_paths"], "\n".join(state["read_text"]))
             log_ev({"tool": "finish_review", "issues": issues, "try": state["finish_tries"]})

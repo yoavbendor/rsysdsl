@@ -230,7 +230,12 @@ pub fn review_model(
     }
 
     // 5. Cross-view & hygiene checks (inspired by ortho / sysmlpy / sysml-style / sysmod)
-    findings.extend(cross_view_and_hygiene_findings(model, &trace));
+    let verified_in_ir = collect_verified_reqs(model);
+    findings.extend(cross_view_and_hygiene_findings(
+        model,
+        &trace,
+        &verified_in_ir,
+    ));
 
     // Apply --ignore filter
     if !opts.ignore_codes.is_empty() {
@@ -271,7 +276,7 @@ pub fn review_model(
         ReviewVerdict::Pass
     };
 
-    let atlas = build_model_atlas(model, &trace, &tbds);
+    let atlas = build_model_atlas(model, &trace, &tbds, &verified_in_ir);
     let total_connections: usize = atlas.iter().map(|r| r.connections).sum();
     let total_parts: usize = atlas.iter().map(|r| r.part_defs).sum();
     let satisfied_reqs = trace
@@ -279,7 +284,11 @@ pub fn review_model(
         .iter()
         .filter(|r| !r.satisfied_by.is_empty())
         .count();
-    let verified_reqs = trace.rows.iter().filter(|r| row_is_verified(r)).count();
+    let verified_reqs = trace
+        .rows
+        .iter()
+        .filter(|r| row_is_verified(r, &verified_in_ir))
+        .count();
 
     let ok = match verdict {
         ReviewVerdict::Pass => true,
@@ -434,9 +443,13 @@ fn audit_finding_category_and_fix(
             "traceability",
             "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.".to_string(),
         ),
-        "overdue-tbd" => (
+        "tbd-overdue" | "overdue-tbd" => (
             "tbd",
             "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.".to_string(),
+        ),
+        "hollow-requirement" => (
+            "traceability",
+            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.".to_string(),
         ),
         "requirement-evaluation-error" => (
             "validity",
@@ -563,12 +576,55 @@ fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
     out
 }
 
-fn row_is_verified(r: &crate::trace::TraceRow) -> bool {
+fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    fn record(req: &str, out: &mut BTreeSet<String>) {
+        let trimmed = req.trim();
+        if !trimmed.is_empty() {
+            out.insert(trimmed.to_string());
+            out.insert(simple_name(trimmed).to_string());
+        }
+    }
+    fn walk(pkg: &Package, out: &mut BTreeSet<String>) {
+        if pkg.is_library {
+            return;
+        }
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => walk(sub, out),
+                PackageMember::PartDef(p) => {
+                    for v in &p.verifies {
+                        record(&v.requirement, out);
+                    }
+                }
+                PackageMember::RequirementUsage(r) => {
+                    for v in &r.verifies {
+                        record(&v.requirement, out);
+                    }
+                }
+                PackageMember::VerificationDef(vdef) => {
+                    for v in &vdef.verifies {
+                        record(&v.requirement, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for pkg in &model.packages {
+        walk(pkg, &mut out);
+    }
+    out
+}
+
+fn row_is_verified(r: &crate::trace::TraceRow, verified_in_ir: &BTreeSet<String>) -> bool {
     r.verification_scenario.is_some()
         || matches!(
             r.verification_status.as_str(),
             "PASS" | "VERIFIED" | "pass" | "verified"
         )
+        || verified_in_ir.contains(&r.req_name)
+        || verified_in_ir.contains(&format!("{}::{}", r.package, r.req_name))
 }
 
 /// Cross-view & hygiene findings:
@@ -578,6 +634,7 @@ fn row_is_verified(r: &crate::trace::TraceRow) -> bool {
 fn cross_view_and_hygiene_findings(
     model: &Model,
     trace: &crate::trace::TraceMatrix,
+    verified_in_ir: &BTreeSet<String>,
 ) -> Vec<ReviewFinding> {
     let mut findings = Vec::new();
     let mut action_defs: Vec<(String, String)> = Vec::new();
@@ -743,7 +800,7 @@ fn cross_view_and_hygiene_findings(
     }
 
     for row in &trace.rows {
-        if !row.satisfied_by.is_empty() && !row_is_verified(row) {
+        if !row.satisfied_by.is_empty() && !row_is_verified(row, verified_in_ir) {
             let pkg = row.package.clone();
             findings.push(ReviewFinding {
                 id: String::new(),
@@ -758,7 +815,7 @@ fn cross_view_and_hygiene_findings(
                     row.satisfied_by.join(", ")
                 ),
                 fix: format!(
-                    "Add a `#[sysml::verification]` or `#[sysml::verify(req = {})]` linking a verification case.",
+                    "Add a `#[sysml::verification]` struct with `#[sysml::verify(req = {})]` in the requirements package.",
                     row.req_name
                 ),
             });
@@ -772,6 +829,7 @@ fn build_model_atlas(
     model: &Model,
     trace: &crate::trace::TraceMatrix,
     tbds: &[crate::tbd::TbdEntry],
+    verified_in_ir: &BTreeSet<String>,
 ) -> Vec<PackageAtlasRow> {
     let mut tbd_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
     for t in tbds {
@@ -784,7 +842,7 @@ fn build_model_atlas(
         if !r.satisfied_by.is_empty() {
             *sat_by_pkg.entry(r.package.clone()).or_default() += 1;
         }
-        if row_is_verified(r) {
+        if row_is_verified(r, verified_in_ir) {
             *ver_by_pkg.entry(r.package.clone()).or_default() += 1;
         }
     }

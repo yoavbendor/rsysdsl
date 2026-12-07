@@ -96,11 +96,12 @@ def main(argv=None):
     rcmd = [rbin] if rbin.exists() else ["cargo", "run", "-q", "--manifest-path", rsys / "Cargo.toml", "--bin",
                                          "rsysdsl", "--"]
     for cmd, out in ((["check", model, "--format", "markdown"], "check.md"),
+                     (["review", "--files", sysml, "--stdlib", "--format", "markdown"], "review.md"),
                      (["lint", "--files", sysml, "--format", "markdown"], "lint.md"),
                      (["tbd", "--files", sysml, "--format", "markdown"], "tbd.md")):
         with (report / out).open("w") as fh:
             subprocess.run([str(c) for c in rcmd + cmd], stdout=fh, stderr=subprocess.STDOUT)
-    print(f"\nModel: {model}\nSysML: {sysml}\nReports: {report}/check.md, lint.md, tbd.md")
+    print(f"\nModel: {model}\nSysML: {sysml}\nReports: {report}/check.md, review.md, lint.md, tbd.md")
 
 
 if __name__ == "__main__":
