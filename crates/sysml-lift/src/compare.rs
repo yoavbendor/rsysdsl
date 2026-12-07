@@ -32,6 +32,8 @@ pub struct SemanticGraph {
     pub port_usages: BTreeSet<String>,
     pub interface_defs: BTreeSet<String>,
     pub connections: BTreeSet<String>,
+    pub flows: BTreeSet<String>,
+    pub bindings: BTreeSet<String>,
     pub item_defs: BTreeSet<String>,
     pub enum_defs: BTreeSet<String>,
     pub action_defs: BTreeSet<String>,
@@ -120,7 +122,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     if p.is_abstract { "abstract:" } else { "" }
                 ));
                 for s in &p.specializes {
-                    g.specializations.insert(format!("{qp} :> {}", norm_simple_ref(s)));
+                    g.specializations
+                        .insert(format!("{qp} :> {}", norm_simple_ref(s)));
                 }
                 for a in &p.attributes {
                     record_attr(&qp, a, g);
@@ -154,6 +157,33 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         ));
                     }
                 }
+                for ad in &p.attribute_defs {
+                    let qad = format!("{qp}::{}", ad.name);
+                    for sub in &ad.attributes {
+                        record_attr(&qad, sub, g);
+                    }
+                }
+                for ed in &p.enum_defs {
+                    g.enum_defs
+                        .insert(format!("{qp}::{}({})", ed.name, ed.variants.join(",")));
+                }
+                for fl in &p.flows {
+                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
+                        let ty = fl.item_type.as_deref().unwrap_or("_");
+                        g.flows.insert(format!(
+                            "{qp} [{ty}] {} -> {}",
+                            norm_simple_ref(from),
+                            norm_simple_ref(to)
+                        ));
+                    }
+                }
+                for b in &p.bindings {
+                    g.bindings.insert(format!(
+                        "{qp}: {} = {}",
+                        norm_simple_ref(&b.lhs),
+                        norm_simple_ref(&b.rhs)
+                    ));
+                }
                 for sat in &p.satisfies {
                     g.satisfy_links.insert(format!(
                         "{qp} satisfy {} by {}",
@@ -162,10 +192,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     ));
                 }
                 for ver in &p.verifies {
-                    g.verify_links.insert(format!(
-                        "{qp} verify {}",
-                        norm_simple_ref(&ver.requirement)
-                    ));
+                    g.verify_links
+                        .insert(format!("{qp} verify {}", norm_simple_ref(&ver.requirement)));
                 }
                 for st in &p.exhibit_states {
                     for tr in &st.transitions {
@@ -194,6 +222,23 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 for a in &pu.attributes {
                     record_attr(&qp, a, g);
                 }
+                for fl in &pu.flows {
+                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
+                        let ty = fl.item_type.as_deref().unwrap_or("_");
+                        g.flows.insert(format!(
+                            "{qp} [{ty}] {} -> {}",
+                            norm_simple_ref(from),
+                            norm_simple_ref(to)
+                        ));
+                    }
+                }
+                for b in &pu.bindings {
+                    g.bindings.insert(format!(
+                        "{qp}: {} = {}",
+                        norm_simple_ref(&b.lhs),
+                        norm_simple_ref(&b.rhs)
+                    ));
+                }
                 for req in &pu.requirements {
                     g.requirement_usages.insert(format!(
                         "{qp}.{} : {}",
@@ -209,7 +254,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 let qp = format!("{qpkg}::{}", p.name);
                 g.port_defs.insert(qp.clone());
                 for s in &p.specializes {
-                    g.specializations.insert(format!("{qp} :> {}", norm_simple_ref(s)));
+                    g.specializations
+                        .insert(format!("{qp} :> {}", norm_simple_ref(s)));
                 }
             }
             PackageMember::InterfaceDef(i) => {
@@ -243,7 +289,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     if a.is_abstract { "abstract:" } else { "" }
                 ));
                 for s in &a.specializes {
-                    g.specializations.insert(format!("{qa} :> {}", norm_simple_ref(s)));
+                    g.specializations
+                        .insert(format!("{qa} :> {}", norm_simple_ref(s)));
                 }
                 for rf in &a.refinements {
                     g.refinements.insert(format!(
@@ -257,7 +304,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 let qs = format!("{qpkg}::{}", s.name);
                 g.state_defs.insert(qs.clone());
                 for sp in &s.specializes {
-                    g.specializations.insert(format!("{qs} :> {}", norm_simple_ref(sp)));
+                    g.specializations
+                        .insert(format!("{qs} :> {}", norm_simple_ref(sp)));
                 }
                 for tr in &s.transitions {
                     g.transitions.insert(format!(
@@ -333,16 +381,21 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
             }
             PackageMember::AnalysisUsage(a) => {
                 let qa = format!("{qpkg}::{}", a.name);
-                g.analysis_usages.insert(format!(
-                    "{qa} : {}",
-                    a.type_name.as_deref().unwrap_or("")
-                ));
+                g.analysis_usages
+                    .insert(format!("{qa} : {}", a.type_name.as_deref().unwrap_or("")));
                 for c in &a.assert_constraints {
                     g.constraints.insert(format!("{qa}: {}", norm_ws(c)));
                 }
             }
             PackageMember::ViewUsage(v) => {
                 g.views.insert(format!("{qpkg}::{}", v.name));
+            }
+            PackageMember::Satisfy(sat) => {
+                g.satisfy_links.insert(format!(
+                    "{qpkg} satisfy {} by {}",
+                    norm_simple_ref(&sat.requirement),
+                    sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
+                ));
             }
             _ => {}
         }
@@ -393,8 +446,16 @@ fn record_attr(owner: &str, a: &AttributeUsage, g: &mut SemanticGraph) {
         .name
         .as_deref()
         .map(norm_simple_ref)
-        .or_else(|| a.redefines.first().map(|r| format!(":>>{}", norm_simple_ref(r))))
-        .or_else(|| a.subsets.first().map(|s| format!(":>{}", norm_simple_ref(s))))
+        .or_else(|| {
+            a.redefines
+                .first()
+                .map(|r| format!(":>>{}", norm_simple_ref(r)))
+        })
+        .or_else(|| {
+            a.subsets
+                .first()
+                .map(|s| format!(":>{}", norm_simple_ref(s)))
+        })
         .unwrap_or_else(|| "_".to_string());
     let val = match (&a.value, &a.unit) {
         (Some(v), Some(u)) => format!("={} [{}]", norm_ws(v), norm_simple_ref(u)),
@@ -420,6 +481,26 @@ fn diff_set(name: &str, orig: &BTreeSet<String>, reemit: &BTreeSet<String>) -> C
     }
 }
 
+fn diff_imports(orig: &BTreeSet<String>, reemit: &BTreeSet<String>) -> CategoryDiff {
+    let missing: Vec<String> = orig.difference(reemit).cloned().collect();
+    let extra: Vec<String> = reemit
+        .difference(orig)
+        .filter(|imp| {
+            !imp.ends_with(" -> ScalarValues::*")
+                && !imp.ends_with(" -> SI::*")
+                && !imp.ends_with(" -> ModelingMetadata::*")
+        })
+        .cloned()
+        .collect();
+    CategoryDiff {
+        category: "imports".to_string(),
+        original_count: orig.len(),
+        reemitted_count: reemit.len(),
+        missing,
+        extra,
+    }
+}
+
 /// Compare original `.sysml` units against re-emitted `.sysml` units for semantic round-trip fidelity.
 pub fn compare_sysml_roundtrip(
     original_units: &[(String, String)],
@@ -433,7 +514,7 @@ pub fn compare_sysml_roundtrip(
 
     let categories = vec![
         diff_set("packages", &og.packages, &rg.packages),
-        diff_set("imports", &og.imports, &rg.imports),
+        diff_imports(&og.imports, &rg.imports),
         diff_set("part_defs", &og.part_defs, &rg.part_defs),
         diff_set("specializations", &og.specializations, &rg.specializations),
         diff_set("attributes", &og.attributes, &rg.attributes),
@@ -442,14 +523,24 @@ pub fn compare_sysml_roundtrip(
         diff_set("port_usages", &og.port_usages, &rg.port_usages),
         diff_set("interface_defs", &og.interface_defs, &rg.interface_defs),
         diff_set("connections", &og.connections, &rg.connections),
+        diff_set("flows", &og.flows, &rg.flows),
+        diff_set("bindings", &og.bindings, &rg.bindings),
         diff_set("item_defs", &og.item_defs, &rg.item_defs),
         diff_set("enum_defs", &og.enum_defs, &rg.enum_defs),
         diff_set("action_defs", &og.action_defs, &rg.action_defs),
         diff_set("perform_actions", &og.perform_actions, &rg.perform_actions),
         diff_set("state_defs", &og.state_defs, &rg.state_defs),
         diff_set("transitions", &og.transitions, &rg.transitions),
-        diff_set("requirement_defs", &og.requirement_defs, &rg.requirement_defs),
-        diff_set("requirement_usages", &og.requirement_usages, &rg.requirement_usages),
+        diff_set(
+            "requirement_defs",
+            &og.requirement_defs,
+            &rg.requirement_defs,
+        ),
+        diff_set(
+            "requirement_usages",
+            &og.requirement_usages,
+            &rg.requirement_usages,
+        ),
         diff_set("satisfy_links", &og.satisfy_links, &rg.satisfy_links),
         diff_set("verify_links", &og.verify_links, &rg.verify_links),
         diff_set("constraints", &og.constraints, &rg.constraints),

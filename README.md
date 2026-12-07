@@ -2,6 +2,8 @@
 
 `rsysdsl` is a Cargo workspace MVP that lets systems engineers and AI coding agents author systems in **idiomatic, strongly typed Rust** (`struct`, `enum`, traits, and proc-macros) and deterministically compile them into **OMG-valid SysML v2 (`.sysml`)** — with a **SysML v2 -> Rust DSL lifter**, **compile-time MBSE & anti-semantic-leakage safety enforced by `rustc`**, and an **executable verification loop** validated end-to-end against **Airbus Central R&T's Apollo 11 SysML v2 mission model**.
 
+> **From documents to a model:** the modeling agent loop lives here, in [`tools/modeling_loop/`](tools/modeling_loop/); it reads a docmem knowledge base and writes a checked rsysdsl model. The pipeline is on one page in [`docs/PIPELINE.md`](docs/PIPELINE.md).
+>
 > **Status & handover:** current state, conclusions, next steps and how to run it behind corporate gates are in [`docs/HANDOFF.md`](docs/HANDOFF.md) (start there) and [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md).
 
 ## Why `rustc` as a Verification Oracle?

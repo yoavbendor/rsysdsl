@@ -25,14 +25,26 @@
 //!   latched faults / final states, so it never fails `--strict`.
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
+//! - `count_attribute_instead_of_multiplicity` (warning): an attribute counting parts
+//!   (`impellerCount`, `numberOfValves`) beside a single-valued part usage of that part; the
+//!   count belongs on the usage as `mult = "<n>"`.
 //! - `renamed_inherited_attribute` (warning): a part declares a new attribute whose name is an
 //!   inherited (model, non-library) attribute's name plus words from the part's own or its
-//!   ancestors' names, with the same unit (`torpedoLength` beside inherited `length` on
-//!   `TorpedoG7a`) -> the part now carries two values for one property; redefine the inherited one.
+//!   ancestors' names, with the same unit (`housingLength` beside inherited `length` on
+//!   `HousingP7`) -> the part now carries two values for one property; redefine the inherited one.
 //! - `repeated_sibling_attribute` (warning): the same new attribute (name + unit) is declared in 2+
-//!   specialization branches of a common model ancestor that does not declare it (`U47` and `U96`
-//!   each declaring `surfaceDisplacement`) -> declare it once on that ancestor (value or
+//!   specialization branches of a common model ancestor that does not declare it (`UnitA` and `UnitB`
+//!   each declaring `dryMass`) -> declare it once on that ancestor (value or
 //!   `tbd_value`) and `redefines` it per branch.
+//! - `repeated_sibling_part` (warning / info): a part usage of the same type is declared in every
+//!   specialization branch of a common model ancestor that has no usage of that type (`VariantA` and
+//!   `VariantB` each owning `controller: Controller`) -> declare the usage once on that ancestor
+//!   (redefine its multiplicity or type per branch where they differ). Warning when every branch
+//!   (2+) declares it, info when 2+ branches but not all do (it may be variant-specific, or it may
+//!   belong on an intermediate base).
+//! - `wide_part` (info): a model definition owning more than 9 part usages directly (and not
+//!   already a `flat_god_assembly`) -> group them into subsystems a reader can take in at a glance.
+//! - `missing_doc` (info): model part definitions without a doc comment (one finding listing them).
 //! - `unused_abstract_base`: an `abstract` part/interface/port with zero specializing
 //!   subtypes in the model (useful during refactoring; skipped for library packages).
 //! - `E003` / `E004` (error) and `W001` (warning): SW/HW execution rules on parts specializing
@@ -96,6 +108,27 @@ pub struct LintSummary {
     /// maturity gate is `rsysdsl audit --maturity`, the ratchet `rsysdsl tbd --check`.
     #[serde(default)]
     pub tbd_count: usize,
+    /// How easy the model is to read (model definitions only, library packages excluded).
+    #[serde(default)]
+    pub readability: ReadabilityMetrics,
+}
+
+/// Readability of the part hierarchy (model, non-library part definitions). Reported by
+/// `rsysdsl lint` and used by eval scorers to track "human-readable structure" across runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadabilityMetrics {
+    /// Model part definitions.
+    pub part_defs: usize,
+    /// Share of model part definitions with a doc comment.
+    pub doc_coverage_pct: f64,
+    /// Longest chain of part usages from a top-level part down to a leaf (1 = flat).
+    pub max_composition_depth: usize,
+    /// Most part usages owned directly by one definition, and that definition.
+    pub max_fanout: usize,
+    pub max_fanout_part: String,
+    /// Share of part usages declared on abstract definitions (shared structure, inherited by
+    /// every specialization) rather than on concrete ones.
+    pub shared_usage_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,7 +147,13 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
     let mut total_packages = 0usize;
 
     for pkg in &model.packages {
-        collect_pkg(pkg, &mut total_packages, &mut parts, &mut interfaces, &mut ports);
+        collect_pkg(
+            pkg,
+            &mut total_packages,
+            &mut parts,
+            &mut interfaces,
+            &mut ports,
+        );
     }
 
     let mut summary = LintSummary {
@@ -265,9 +304,9 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
     let model_uses_typed_ifaces = interfaces
         .iter()
         .any(|(_, is_lib, i)| !*is_lib && !i.is_abstract)
-        || parts.iter().any(|(_, is_lib, p)| {
-            !*is_lib && p.connections.iter().any(|c| c.type_name.is_some())
-        });
+        || parts
+            .iter()
+            .any(|(_, is_lib, p)| !*is_lib && p.connections.iter().any(|c| c.type_name.is_some()));
     if model_uses_typed_ifaces {
         for (pkg_name, is_lib, p) in &parts {
             if *is_lib {
@@ -374,8 +413,17 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
         }
     }
 
-    // 4b. Attribute reuse smells along specialization chains (model parts only).
+    // 3b. Readability: wide definitions, undocumented definitions, and the summary metrics.
+    let (readability, readability_findings) = readability_findings(&parts, &findings);
+    summary.readability = readability;
+    findings.extend(readability_findings);
+
+    // 4b. Attribute/part reuse smells, orphan defs, and unconnected ports (model parts only).
     findings.extend(attribute_reuse_findings(&parts, &part_parents));
+    findings.extend(part_reuse_findings(&parts, &part_parents));
+    findings.extend(count_attribute_findings(&parts));
+    findings.extend(orphan_part_findings(&parts, &part_parents, model));
+    findings.extend(unconnected_port_findings(&parts, model));
 
     // 5. Numeric sysml-std defaults inherited without a redefinition.
     findings.extend(inherited_std_defaults(model));
@@ -456,6 +504,14 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
         report.summary.allocations,
         report.summary.reuse_ratio_pct
     );
+    let r = &report.summary.readability;
+    if r.part_defs > 0 {
+        let _ = writeln!(
+            out,
+            "- **Readability:** {} model part defs, {:.0}% documented, composition depth {}, widest `{}` ({} usages), {:.0}% of part usages on abstract bases",
+            r.part_defs, r.doc_coverage_pct, r.max_composition_depth, r.max_fanout_part, r.max_fanout, r.shared_usage_pct
+        );
+    }
     let _ = writeln!(
         out,
         "- **Findings:** {} error(s), {} warning(s), {} info(s), {} definition(s) inheriting sysml-std library defaults, {} state-machine review item(s)\n",
@@ -476,7 +532,10 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     if report.findings.is_empty() {
         let _ = writeln!(out, "No architectural smells detected.");
     } else {
-        let _ = writeln!(out, "| Severity | Code | Package | Element | Finding | Suggestion |");
+        let _ = writeln!(
+            out,
+            "| Severity | Code | Package | Element | Finding | Suggestion |"
+        );
         let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
         for f in &report.findings {
             let sev = match f.severity {
@@ -513,7 +572,9 @@ fn collect_pkg<'a>(
         || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE;
     for m in &pkg.members {
         match m {
-            PackageMember::Package(sub) => collect_pkg(sub, total_packages, parts, interfaces, ports),
+            PackageMember::Package(sub) => {
+                collect_pkg(sub, total_packages, parts, interfaces, ports)
+            }
             PackageMember::PartDef(p) => parts.push((pkg.name.clone(), is_lib, p)),
             PackageMember::InterfaceDef(i) => interfaces.push((pkg.name.clone(), is_lib, i)),
             PackageMember::PortDef(p) => ports.push((pkg.name.clone(), is_lib, p)),
@@ -563,7 +624,11 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
                 }
             }
         }
-        for st in sd.states.iter().filter(|s| !reached.contains(s.name.as_str())) {
+        for st in sd
+            .states
+            .iter()
+            .filter(|s| !reached.contains(s.name.as_str()))
+        {
             out.push(LintFinding {
                 code: "unreachable_state".to_string(),
                 severity: LintSeverity::Warning,
@@ -665,7 +730,10 @@ fn collect_defs<'a>(pkg: &'a Package, out: &mut BTreeMap<String, DefInfo<'a>>) {
             package: pkg.name.clone(),
             is_std,
             is_abstract,
-            specializes: specializes.iter().map(|s| simple_name(s).to_string()).collect(),
+            specializes: specializes
+                .iter()
+                .map(|s| simple_name(s).to_string())
+                .collect(),
             attributes: attributes.as_slice(),
         });
     }
@@ -696,11 +764,17 @@ fn inherited_std_defaults(model: &Model) -> Vec<LintFinding> {
             for a in info.attributes {
                 let mut names: Vec<String> = a.name.iter().cloned().collect();
                 names.extend(a.redefines.iter().map(|r| simple_name(r).to_string()));
-                let Some(primary) = names.first().cloned() else { continue };
+                let Some(primary) = names.first().cloned() else {
+                    continue;
+                };
                 if info.is_std && !resolved.contains(&primary) {
                     if let Some(v) = a.value.as_deref().map(str::trim) {
                         if v.parse::<f64>().is_ok() {
-                            let unit = a.unit.as_deref().map(|u| format!(" [{u}]")).unwrap_or_default();
+                            let unit = a
+                                .unit
+                                .as_deref()
+                                .map(|u| format!(" [{u}]"))
+                                .unwrap_or_default();
                             inherited.push(format!("{primary} = {v}{unit} (from {cur})"));
                         }
                     }
@@ -737,7 +811,7 @@ fn new_attributes(p: &PartDef) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
-/// Lower-case camelCase / snake_case word tokens (`runRangeG7a` -> `run`, `range`, `g7a`).
+/// Lower-case camelCase / snake_case word tokens (`flowRateP7` -> `flow`, `rate`, `p7`).
 fn name_tokens(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -760,6 +834,73 @@ fn name_tokens(name: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// `count_attribute_instead_of_multiplicity` (see module docs): an attribute such as
+/// `impellerCount` / `numberOfImpellers` next to a single-valued part usage `impeller: Impeller`.
+fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFinding> {
+    const COUNT_WORDS: [&str; 4] = ["count", "number", "num", "qty"];
+    let singular = |t: &str| -> String {
+        t.strip_suffix("es")
+            .filter(|b| {
+                b.ends_with('s') || b.ends_with('x') || b.ends_with("ch") || b.ends_with("sh")
+            })
+            .or_else(|| t.strip_suffix('s').filter(|b| !b.ends_with('s')))
+            .unwrap_or(t)
+            .to_string()
+    };
+    let mut findings = Vec::new();
+    for (pkg, is_lib, p) in parts {
+        if *is_lib {
+            continue;
+        }
+        for a in &p.attributes {
+            let Some(aname) = &a.name else { continue };
+            let toks = name_tokens(aname);
+            if !toks.iter().any(|t| COUNT_WORDS.contains(&t.as_str())) {
+                continue;
+            }
+            let subject: Vec<String> = toks
+                .iter()
+                .filter(|t| {
+                    !COUNT_WORDS.contains(&t.as_str()) && !matches!(t.as_str(), "of" | "per")
+                })
+                .map(|t| singular(t))
+                .collect();
+            if subject.is_empty() {
+                continue;
+            }
+            let usage = p.parts.iter().find(|u| {
+                u.multiplicity.is_none()
+                    && std::iter::once(u.name.clone().unwrap_or_default())
+                        .chain(u.type_names.iter().map(|t| simple_name(t).to_string()))
+                        .any(|n| {
+                            let ut: Vec<String> =
+                                name_tokens(&n).iter().map(|t| singular(t)).collect();
+                            !ut.is_empty() && ut == subject
+                        })
+            });
+            let Some(u) = usage else { continue };
+            let uname = u.name.clone().unwrap_or_default();
+            findings.push(LintFinding {
+                code: "count_attribute_instead_of_multiplicity".to_string(),
+                severity: LintSeverity::Warning,
+                package: pkg.clone(),
+                element: format!("{}.{}", p.name, aname),
+                message: format!(
+                    "`{}` stores `{aname}` as a number beside the single part usage `{uname}`: the model shows one `{}` where the system has several.",
+                    p.name,
+                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("part")
+                ),
+                suggestion: format!(
+                    "Put the count on the usage as a multiplicity and drop the attribute: `#[sysml::part] pub {}: [{}; <n>]` (array length sets `[<n>]` automatically; add `mult = \"<min>..<max>\"` only for a range), with the `/// Source:` line of the count above it.",
+                    to_snake(&uname),
+                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("Part")
+                ),
+            });
+        }
+    }
+    findings
 }
 
 /// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
@@ -823,9 +964,13 @@ fn attribute_reuse_findings(
                 if itoks.is_empty() || itoks.len() >= toks.len() {
                     continue;
                 }
-                let hit = (0..=toks.len() - itoks.len()).find(|&i| toks[i..i + itoks.len()] == itoks[..]);
+                let hit =
+                    (0..=toks.len() - itoks.len()).find(|&i| toks[i..i + itoks.len()] == itoks[..]);
                 let Some(i) = hit else { continue };
-                let extra: Vec<&String> = toks[..i].iter().chain(toks[i + itoks.len()..].iter()).collect();
+                let extra: Vec<&String> = toks[..i]
+                    .iter()
+                    .chain(toks[i + itoks.len()..].iter())
+                    .collect();
                 if extra.iter().all(|t| context_tokens.contains(*t)) {
                     findings.push(LintFinding {
                         code: "renamed_inherited_attribute".to_string(),
@@ -879,7 +1024,9 @@ fn attribute_reuse_findings(
         if !is_model(anc_name) || kids.len() < 2 {
             continue;
         }
-        let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else { continue };
+        let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else {
+            continue;
+        };
         let mut seen_on_anc = inherited_names(anc_name);
         seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
         // (name, unit) -> (branch child, declaring part)
@@ -888,7 +1035,9 @@ fn attribute_reuse_findings(
             for member in subtree(kid) {
                 if let Some((_, false, mp)) = by_name.get(member.as_str()) {
                     for (n, u) in new_attributes(mp) {
-                        decl.entry((n, u)).or_default().push((kid.clone(), member.clone()));
+                        decl.entry((n, u))
+                            .or_default()
+                            .push((kid.clone(), member.clone()));
                     }
                 }
             }
@@ -906,7 +1055,11 @@ fn attribute_reuse_findings(
             continue;
         }
         let shown: Vec<&String> = repeated.iter().take(8).collect();
-        let more = if repeated.len() > 8 { format!(" (+{} more)", repeated.len() - 8) } else { String::new() };
+        let more = if repeated.len() > 8 {
+            format!(" (+{} more)", repeated.len() - 8)
+        } else {
+            String::new()
+        };
         findings.push(LintFinding {
             code: "repeated_sibling_attribute".to_string(),
             severity: LintSeverity::Warning,
@@ -925,6 +1078,403 @@ fn attribute_reuse_findings(
         });
     }
     findings
+}
+
+/// `repeated_sibling_part` (see module docs): shared components that belong on the common base.
+fn part_reuse_findings(
+    parts: &[(String, bool, &PartDef)],
+    part_parents: &BTreeMap<String, Vec<String>>,
+) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    let by_name: BTreeMap<&str, (&str, bool, &PartDef)> = parts
+        .iter()
+        .map(|(pkg, is_lib, p)| (p.name.as_str(), (pkg.as_str(), *is_lib, *p)))
+        .collect();
+    let is_model = |n: &str| by_name.get(n).is_some_and(|(_, lib, _)| !*lib);
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (child, ps) in part_parents {
+        if !is_model(child) {
+            continue;
+        }
+        for par in ps {
+            children.entry(par.clone()).or_default().push(child.clone());
+        }
+    }
+    let subtree = |root: &str| -> Vec<String> {
+        let mut out = vec![root.to_string()];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(cs) = children.get(&out[i]) {
+                for c in cs {
+                    if !out.contains(c) {
+                        out.push(c.clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    };
+    // Simple type names of the part usages a definition owns (new usages only: redefinitions and
+    // subsettings refine an inherited usage and are not repeats).
+    let own_usage_types = |p: &PartDef| -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for u in &p.parts {
+            if !u.redefines.is_empty() || !u.subsets.is_empty() {
+                continue;
+            }
+            for t in &u.type_names {
+                out.entry(simple_name(t).to_string())
+                    .or_insert_with(|| u.name.clone().unwrap_or_else(|| to_snake(simple_name(t))));
+            }
+        }
+        out
+    };
+    for (anc_name, kids) in &children {
+        if !is_model(anc_name) || kids.len() < 2 {
+            continue;
+        }
+        let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else {
+            continue;
+        };
+        // Types the ancestor (or its own ancestors) already owns a usage of.
+        let mut on_anc: BTreeSet<String> = own_usage_types(anc_def).into_keys().collect();
+        // A usage typed by the base itself, one of its ancestors or one of its own specializations is
+        // composition along the hierarchy (a tool holding its base unit), not a shared component.
+        on_anc.insert(anc_name.clone());
+        on_anc.extend(ancestors(anc_name, part_parents));
+        on_anc.extend(subtree(anc_name));
+        for a in ancestors(anc_name, part_parents) {
+            if let Some((_, _, ap)) = by_name.get(a.as_str()) {
+                on_anc.extend(own_usage_types(ap).into_keys());
+            }
+        }
+        // type -> (branches declaring it, declaring parts, a usage name)
+        let mut decl: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>, String)> =
+            BTreeMap::new();
+        for kid in kids {
+            for member in subtree(kid) {
+                if let Some((_, false, mp)) = by_name.get(member.as_str()) {
+                    for (ty, uname) in own_usage_types(mp) {
+                        let e = decl
+                            .entry(ty)
+                            .or_insert_with(|| (BTreeSet::new(), BTreeSet::new(), uname));
+                        e.0.insert(kid.clone());
+                        e.1.insert(member.clone());
+                    }
+                }
+            }
+        }
+        let mut in_all: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+        let mut in_some: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+        for (ty, (branches, members, uname)) in decl {
+            if branches.len() < 2 || on_anc.contains(&ty) {
+                continue;
+            }
+            if branches.len() == kids.len() {
+                in_all.push((ty, uname, members));
+            } else {
+                in_some.push((ty, uname, members));
+            }
+        }
+        for (list, severity, scope) in [
+            (&in_all, LintSeverity::Warning, "every specialization"),
+            (&in_some, LintSeverity::Info, "several specializations"),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            let shown: Vec<String> = list
+                .iter()
+                .take(8)
+                .map(|(t, u, _)| format!("`{u}: {t}`"))
+                .collect();
+            let more = if list.len() > 8 {
+                format!(" (+{} more)", list.len() - 8)
+            } else {
+                String::new()
+            };
+            let where_: BTreeSet<String> = list
+                .iter()
+                .flat_map(|(_, _, m)| m.iter().cloned())
+                .collect();
+            let (t0, u0, _) = &list[0];
+            let suggestion = if severity == LintSeverity::Warning {
+                format!(
+                    "Every variant has these parts, so they are common: declare each once on `{anc_name}` (`#[sysml::part] pub {}: {t0}`, or `#[sysml::part(mult = \"<n>\")] pub {}: [{t0}; <n>]` when the source gives a count) and delete the copies; a variant whose count differs redefines the inherited usage (`#[sysml::part(redefines = \"{u0}\", mult = \"<n>\")]`) and the base states the range of counts (`mult = \"<min>..<max>\"`), since a redefinition may only narrow it.",
+                    to_snake(u0),
+                    to_snake(u0)
+                )
+            } else {
+                format!(
+                    "Check the source: if the variants without it really lack it, keep it variant-specific; if the sources just do not repeat it per variant, declare it once on `{anc_name}` (or on an intermediate base shared by the variants that have it)."
+                )
+            };
+            findings.push(LintFinding {
+                code: "repeated_sibling_part".to_string(),
+                severity,
+                package: pkg.to_string(),
+                element: anc_name.clone(),
+                message: format!(
+                    "{} part usage(s) are declared separately in {scope} of `{anc_name}` ({}) but not on `{anc_name}`: {}{more}.",
+                    list.len(),
+                    where_.into_iter().collect::<Vec<_>>().join(", "),
+                    shown.join(", ")
+                ),
+                suggestion,
+            });
+        }
+    }
+    findings
+}
+
+/// `wide_part` / `missing_doc` findings and the [`ReadabilityMetrics`] summary.
+fn readability_findings(
+    parts: &[(String, bool, &PartDef)],
+    so_far: &[LintFinding],
+) -> (ReadabilityMetrics, Vec<LintFinding>) {
+    let model: Vec<&(String, bool, &PartDef)> = parts.iter().filter(|(_, lib, _)| !*lib).collect();
+    let mut m = ReadabilityMetrics {
+        part_defs: model.len(),
+        ..Default::default()
+    };
+    let mut findings = Vec::new();
+    if model.is_empty() {
+        return (m, findings);
+    }
+    let by_name: BTreeMap<&str, &PartDef> = model
+        .iter()
+        .map(|(_, _, p)| (p.name.as_str(), *p))
+        .collect();
+    let documented = model
+        .iter()
+        .filter(|(_, _, p)| p.doc.as_deref().is_some_and(|d| !d.trim().is_empty()))
+        .count();
+    m.doc_coverage_pct = documented as f64 * 100.0 / model.len() as f64;
+    // Shared definitions: abstract bases plus any reusable concrete component referenced by them.
+    let mut shared_defs: BTreeSet<&str> = model
+        .iter()
+        .filter(|(_, _, p)| p.is_abstract)
+        .map(|(_, _, p)| p.name.as_str())
+        .collect();
+    let mut work: Vec<&str> = shared_defs.iter().copied().collect();
+    while let Some(cur) = work.pop() {
+        if let Some(p) = by_name.get(cur) {
+            for u in &p.parts {
+                for t in &u.type_names {
+                    let s = simple_name(t);
+                    if by_name.contains_key(s) && shared_defs.insert(s) {
+                        work.push(s);
+                    }
+                }
+            }
+        }
+    }
+    let (mut shared, mut total) = (0usize, 0usize);
+    for (_, _, p) in &model {
+        total += p.parts.len();
+        if shared_defs.contains(p.name.as_str()) {
+            shared += p.parts.len();
+        }
+        if p.parts.len() > m.max_fanout {
+            m.max_fanout = p.parts.len();
+            m.max_fanout_part = p.name.clone();
+        }
+    }
+    m.shared_usage_pct = if total == 0 {
+        0.0
+    } else {
+        shared as f64 * 100.0 / total as f64
+    };
+    fn depth<'a>(
+        name: &str,
+        by_name: &BTreeMap<&'a str, &'a PartDef>,
+        stack: &mut Vec<String>,
+    ) -> usize {
+        let Some(p) = by_name.get(name) else { return 0 };
+        if stack.iter().any(|s| s == name) {
+            return 0; // recursive composition: do not loop
+        }
+        stack.push(name.to_string());
+        let d = 1 + p
+            .parts
+            .iter()
+            .flat_map(|u| u.type_names.iter())
+            .map(|t| depth(simple_name(t), by_name, stack))
+            .max()
+            .unwrap_or(0);
+        stack.pop();
+        d
+    }
+    m.max_composition_depth = model
+        .iter()
+        .map(|(_, _, p)| depth(&p.name, &by_name, &mut Vec::new()))
+        .max()
+        .unwrap_or(0);
+    let flat: BTreeSet<&str> = so_far
+        .iter()
+        .filter(|f| f.code == "flat_god_assembly")
+        .map(|f| f.element.as_str())
+        .collect();
+    for (pkg, _, p) in &model {
+        if p.parts.len() > 9 && !flat.contains(p.name.as_str()) {
+            findings.push(LintFinding {
+                code: "wide_part".to_string(),
+                severity: LintSeverity::Info,
+                package: pkg.clone(),
+                element: p.name.clone(),
+                message: format!("`{}` owns {} part usages directly; a reader sees one long list.", p.name, p.parts.len()),
+                suggestion: "Group related usages into subsystem parts (by function or by interface) so each level shows a handful of boxes.".to_string(),
+            });
+        }
+    }
+    let mut undocumented_by_pkg: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (pkg, _, p) in &model {
+        if p.doc.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            undocumented_by_pkg
+                .entry(pkg.as_str())
+                .or_default()
+                .push(p.name.as_str());
+        }
+    }
+    for (pkg, undocumented) in undocumented_by_pkg {
+        let shown: Vec<&str> = undocumented.iter().take(10).copied().collect();
+        let more = if undocumented.len() > 10 {
+            format!(" (+{} more)", undocumented.len() - 10)
+        } else {
+            String::new()
+        };
+        findings.push(LintFinding {
+            code: "missing_doc".to_string(),
+            severity: LintSeverity::Info,
+            package: pkg.to_string(),
+            element: shown.join(", "),
+            message: format!("{} part definition(s) have no doc comment: {}{more}.", undocumented.len(), shown.join(", ")),
+            suggestion: "Add a one-line `///` comment above each saying what the part is (it becomes the SysML `doc`).".to_string(),
+        });
+    }
+    (m, findings)
+}
+
+/// `orphan_part_def`: concrete non-library part definitions that are neither composed as a part
+/// usage nor specialized by another part (more than one top-level context root).
+fn orphan_part_findings(
+    parts: &[(String, bool, &PartDef)],
+    part_parents: &BTreeMap<String, Vec<String>>,
+    model: &Model,
+) -> Vec<LintFinding> {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    fn collect_usage_types(u: &sysml_ir::PartUsage, used: &mut BTreeSet<String>) {
+        for t in &u.type_names {
+            used.insert(simple_name(t).to_string());
+        }
+        for sub in &u.nested_parts {
+            collect_usage_types(sub, used);
+        }
+        for por in &u.portions {
+            for sub in &por.parts {
+                collect_usage_types(sub, used);
+            }
+        }
+    }
+    fn walk_pkg(pkg: &Package, used: &mut BTreeSet<String>) {
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => walk_pkg(sub, used),
+                PackageMember::PartDef(p) => {
+                    for u in &p.parts {
+                        collect_usage_types(u, used);
+                    }
+                    for v in &p.variants {
+                        used.insert(simple_name(&v.type_name).to_string());
+                    }
+                }
+                PackageMember::PartUsage(u) => collect_usage_types(u, used),
+                _ => {}
+            }
+        }
+    }
+    for pkg in &model.packages {
+        if !pkg.is_library {
+            walk_pkg(pkg, &mut used);
+        }
+    }
+    for parents in part_parents.values() {
+        for p in parents {
+            used.insert(simple_name(p).to_string());
+        }
+    }
+    let orphans: Vec<(&str, &str)> = parts
+        .iter()
+        .filter(|(_, is_lib, p)| {
+            !*is_lib && !p.is_abstract && !p.is_variation && !used.contains(&p.name)
+        })
+        .map(|(pkg, _, p)| (pkg.as_str(), p.name.as_str()))
+        .collect();
+    if orphans.len() <= 1 {
+        return Vec::new();
+    }
+    let names: Vec<&str> = orphans.iter().map(|(_, n)| *n).collect();
+    vec![LintFinding {
+        code: "orphan_part_def".to_string(),
+        severity: LintSeverity::Info,
+        package: orphans[0].0.to_string(),
+        element: names.join(", "),
+        message: format!(
+            "{} concrete part definitions are neither composed as a part usage nor specialized (only one top-level context root is expected): {}.",
+            names.len(),
+            names.join(", ")
+        ),
+        suggestion: "Compose these parts inside the single top-level context assembly, or specialize them from a shared base.".to_string(),
+    }]
+}
+
+/// `unconnected_port`: model parts declare ports and compose assemblies, yet have zero connections.
+fn unconnected_port_findings(
+    parts: &[(String, bool, &PartDef)],
+    model: &Model,
+) -> Vec<LintFinding> {
+    let model_parts: Vec<&(String, bool, &PartDef)> =
+        parts.iter().filter(|(_, lib, _)| !*lib).collect();
+    let port_parts: Vec<&str> = model_parts
+        .iter()
+        .filter(|(_, _, p)| !p.ports.is_empty())
+        .map(|(_, _, p)| p.name.as_str())
+        .collect();
+    if port_parts.is_empty() {
+        return Vec::new();
+    }
+    let has_assembly = model_parts.iter().any(|(_, _, p)| !p.parts.is_empty());
+    if !has_assembly {
+        return Vec::new();
+    }
+    fn pkg_has_connection(pkg: &Package) -> bool {
+        if pkg.is_library {
+            return false;
+        }
+        pkg.members.iter().any(|m| match m {
+            PackageMember::Package(sub) => pkg_has_connection(sub),
+            PackageMember::PartDef(p) => !p.connections.is_empty() || !p.flows.is_empty(),
+            PackageMember::PartUsage(u) => !u.connections.is_empty() || !u.flows.is_empty(),
+            _ => false,
+        })
+    }
+    if model.packages.iter().any(pkg_has_connection) {
+        return Vec::new();
+    }
+    let shown: Vec<&str> = port_parts.iter().take(6).copied().collect();
+    vec![LintFinding {
+        code: "unconnected_port".to_string(),
+        severity: LintSeverity::Info,
+        package: model_parts[0].0.clone(),
+        element: shown.join(", "),
+        message: format!(
+            "{} part(s) declare ports ({}) but the model has 0 connections; diagrams will show disconnected boxes.",
+            port_parts.len(),
+            shown.join(", ")
+        ),
+        suggestion: "Wire key flows in the owning assembly with `#[sysml::connect(interface = ..., name = \"...\", from = a.port, to = b.port)]`.".to_string(),
+    }]
 }
 
 fn to_snake(name: &str) -> String {
@@ -1053,7 +1603,10 @@ mod tests {
         assert_eq!(codes("overlapping_guards"), vec!["Mode.idle"]);
         assert!(!rep.clean, "unreachable_state is a warning");
         assert_eq!(rep.summary.state_review_count, 2);
-        assert_eq!(rep.summary.info_count, 0, "state review items are counted apart");
+        assert_eq!(
+            rep.summary.info_count, 0,
+            "state review items are counted apart"
+        );
 
         // Unknown initial state: no reachability verdict; info findings never fail --strict.
         let rep = lint_model(
@@ -1080,11 +1633,14 @@ mod tests {
             }),
         );
         assert_eq!(
-            rep.findings.iter().filter(|f| f.code == "overlapping_guards").count(),
+            rep.findings
+                .iter()
+                .filter(|f| f.code == "overlapping_guards")
+                .count(),
             1
         );
     }
-    use sysml_ir::{AttributeUsage, Model, Package, PackageMember, PartDef, PortUsage};
+    use sysml_ir::{AttributeUsage, Model, Package, PackageMember, PartDef, PartUsage, PortUsage};
 
     #[test]
     fn lint_flags_untyped_connections_when_model_uses_interfaces() {
@@ -1115,7 +1671,10 @@ mod tests {
             }])
         };
         // Mixed typed + untyped -> warning.
-        let rep = lint_model("m", &model(vec![conn("a", Some("Link")), conn("b", None)], true));
+        let rep = lint_model(
+            "m",
+            &model(vec![conn("a", Some("Link")), conn("b", None)], true),
+        );
         assert!(rep.findings.iter().any(|f| f.code == "untyped_connections"));
         assert!(!rep.clean);
         // Interface defs left behind but stripped from the connects -> still a warning.
@@ -1192,6 +1751,57 @@ mod tests {
     }
 
     #[test]
+    fn lint_flags_count_attribute_until_multiplicity() {
+        let model = |fixed: bool| {
+            let engine = sysml_ir::PartUsage {
+                name: Some("impeller".into()),
+                type_names: vec!["Impeller".into()],
+                multiplicity: fixed.then(|| sysml_ir::Multiplicity::new(None::<String>, "5")),
+                ..Default::default()
+            };
+            let attrs = if fixed {
+                vec![]
+            } else {
+                vec![AttributeUsage {
+                    name: Some("impellerCount".into()),
+                    type_name: Some("Integer".into()),
+                    value: Some("5".into()),
+                    ..Default::default()
+                }]
+            };
+            Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![
+                    PackageMember::PartDef(PartDef {
+                        name: "Impeller".into(),
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "PumpHead".into(),
+                        attributes: attrs,
+                        parts: vec![engine],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }])
+        };
+        let rep = lint_model("m", &model(false));
+        let f = rep
+            .findings
+            .iter()
+            .find(|f| f.code == "count_attribute_instead_of_multiplicity")
+            .expect("finding");
+        assert_eq!(f.element, "PumpHead.impellerCount");
+        assert!(f.suggestion.contains("[Impeller; <n>]"), "{}", f.suggestion);
+        let rep = lint_model("m", &model(true));
+        assert!(!rep
+            .findings
+            .iter()
+            .any(|f| f.code == "count_attribute_instead_of_multiplicity"));
+    }
+
+    #[test]
     fn lint_flags_renamed_and_repeated_attributes_until_redefined() {
         let attr = |name: Option<&str>, redef: Option<&str>, v: &str, u: &str| AttributeUsage {
             name: name.map(Into::into),
@@ -1201,17 +1811,18 @@ mod tests {
             unit: Some(u.into()),
             ..Default::default()
         };
-        let part = |name: &str, parent: Option<&str>, attrs: Vec<AttributeUsage>, is_abstract: bool| {
-            PackageMember::PartDef(PartDef {
-                name: name.into(),
-                is_abstract,
-                specializes: parent.map(|p| vec![p.into()]).unwrap_or_default(),
-                attributes: attrs,
-                ..Default::default()
-            })
-        };
+        let part =
+            |name: &str, parent: Option<&str>, attrs: Vec<AttributeUsage>, is_abstract: bool| {
+                PackageMember::PartDef(PartDef {
+                    name: name.into(),
+                    is_abstract,
+                    specializes: parent.map(|p| vec![p.into()]).unwrap_or_default(),
+                    attributes: attrs,
+                    ..Default::default()
+                })
+            };
         let model = |fixed: bool| {
-            let (g7a, u47, u96, base) = if fixed {
+            let (p7, unit_a, unit_b, base) = if fixed {
                 (
                     vec![attr(None, Some("length"), "7.163", "m")],
                     vec![attr(None, Some("beam"), "6.2", "m")],
@@ -1220,7 +1831,7 @@ mod tests {
                 )
             } else {
                 (
-                    vec![attr(Some("torpedoLength"), None, "7.163", "m")],
+                    vec![attr(Some("housingLength"), None, "7.163", "m")],
                     vec![attr(Some("beam"), None, "6.2", "m")],
                     vec![attr(Some("beam"), None, "6.2", "m")],
                     vec![],
@@ -1229,43 +1840,230 @@ mod tests {
             Model::new(vec![Package {
                 name: "M".into(),
                 members: vec![
-                    part("TorpedoBase", None, vec![attr(Some("length"), None, "7.2", "m")], true),
-                    part("TorpedoG7a", Some("TorpedoBase"), g7a, false),
-                    part("TypeViiClass", None, base, true),
-                    part("TypeViiB", Some("TypeViiClass"), vec![], true),
-                    part("TypeViiC", Some("TypeViiClass"), vec![], true),
-                    part("U47", Some("TypeViiB"), u47, false),
-                    part("U96", Some("TypeViiC"), u96, false),
+                    part(
+                        "HousingBase",
+                        None,
+                        vec![attr(Some("length"), None, "7.2", "m")],
+                        true,
+                    ),
+                    part("HousingP7", Some("HousingBase"), p7, false),
+                    part("PumpPlatform", None, base, true),
+                    part("PumpSmall", Some("PumpPlatform"), vec![], true),
+                    part("PumpLarge", Some("PumpPlatform"), vec![], true),
+                    part("UnitA", Some("PumpSmall"), unit_a, false),
+                    part("UnitB", Some("PumpLarge"), unit_b, false),
                     // a differently-named attribute with extra words NOT from the part names is fine
-                    part("Stage", None, vec![attr(Some("mass"), None, "1.0", "kg")], true),
-                    part("SIc", Some("Stage"), vec![attr(Some("dryMass"), None, "2.0", "kg")], false),
+                    part(
+                        "Frame",
+                        None,
+                        vec![attr(Some("mass"), None, "1.0", "kg")],
+                        true,
+                    ),
+                    part(
+                        "FrameA",
+                        Some("Frame"),
+                        vec![attr(Some("dryMass"), None, "2.0", "kg")],
+                        false,
+                    ),
                 ],
                 ..Default::default()
             }])
         };
         let rep = lint_model("m", &model(false));
-        let renamed: Vec<_> = rep.findings.iter().filter(|f| f.code == "renamed_inherited_attribute").collect();
+        let renamed: Vec<_> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "renamed_inherited_attribute")
+            .collect();
         assert_eq!(renamed.len(), 1, "{:#?}", rep.findings);
-        assert!(renamed[0].element == "TorpedoG7a.torpedoLength", "{}", renamed[0].element);
+        assert!(
+            renamed[0].element == "HousingP7.housingLength",
+            "{}",
+            renamed[0].element
+        );
         assert!(renamed[0].suggestion.contains("redefines = \"length\""));
-        let repeated: Vec<_> = rep.findings.iter().filter(|f| f.code == "repeated_sibling_attribute").collect();
+        let repeated: Vec<_> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "repeated_sibling_attribute")
+            .collect();
         assert_eq!(repeated.len(), 1, "{:#?}", rep.findings);
-        assert_eq!(repeated[0].element, "TypeViiClass");
-        assert!(repeated[0].message.contains("`beam`") && repeated[0].message.contains("U47"));
+        assert_eq!(repeated[0].element, "PumpPlatform");
+        assert!(repeated[0].message.contains("`beam`") && repeated[0].message.contains("UnitA"));
         assert!(!rep.clean);
         let rep = lint_model("m", &model(true));
         assert!(
-            !rep.findings.iter().any(|f| matches!(f.code.as_str(), "renamed_inherited_attribute" | "repeated_sibling_attribute")),
+            !rep.findings.iter().any(|f| matches!(
+                f.code.as_str(),
+                "renamed_inherited_attribute" | "repeated_sibling_attribute"
+            )),
             "{:#?}",
             rep.findings
         );
     }
 
     #[test]
+    fn lint_flags_parts_repeated_in_every_variant_until_on_base() {
+        let usage = |name: &str, ty: &str, redef: bool| PartUsage {
+            name: Some(name.into()),
+            type_names: vec![ty.into()],
+            redefines: if redef { vec![name.into()] } else { vec![] },
+            ..Default::default()
+        };
+        let part = |name: &str, parent: Option<&str>, parts: Vec<PartUsage>, is_abstract: bool| {
+            PackageMember::PartDef(PartDef {
+                name: name.into(),
+                is_abstract,
+                specializes: parent.map(|p| vec![p.into()]).unwrap_or_default(),
+                parts,
+                ..Default::default()
+            })
+        };
+        let model = |fixed: bool| {
+            let base = if fixed {
+                vec![usage("controller", "Controller", false)]
+            } else {
+                vec![]
+            };
+            let own = |extra: Vec<PartUsage>| {
+                let mut v = if fixed {
+                    vec![]
+                } else {
+                    vec![usage("controller", "Controller", false)]
+                };
+                v.extend(extra);
+                v
+            };
+            Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![
+                    part("Controller", None, vec![], false),
+                    part("Impeller", None, vec![], false),
+                    part("Heater", None, vec![], false),
+                    part("PumpPlatform", None, base, true),
+                    part(
+                        "P20",
+                        Some("PumpPlatform"),
+                        own(vec![usage("impeller", "Impeller", false)]),
+                        false,
+                    ),
+                    part(
+                        "P40",
+                        Some("PumpPlatform"),
+                        own(vec![usage("impeller", "Impeller", false)]),
+                        false,
+                    ),
+                    part(
+                        "P60",
+                        Some("PumpPlatform"),
+                        own(vec![usage("heater", "Heater", false)]),
+                        false,
+                    ),
+                ],
+                ..Default::default()
+            }])
+        };
+        let rep = lint_model("m", &model(false));
+        let found: Vec<_> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "repeated_sibling_part")
+            .collect();
+        assert_eq!(found.len(), 2, "{:#?}", rep.findings);
+        let warn = found
+            .iter()
+            .find(|f| f.severity == LintSeverity::Warning)
+            .expect("warning");
+        assert_eq!(warn.element, "PumpPlatform");
+        assert!(
+            warn.message.contains("`controller: Controller`"),
+            "{}",
+            warn.message
+        );
+        assert!(!warn.message.contains("Impeller"), "{}", warn.message);
+        let info = found
+            .iter()
+            .find(|f| f.severity == LintSeverity::Info)
+            .expect("info");
+        assert!(
+            info.message.contains("`impeller: Impeller`"),
+            "{}",
+            info.message
+        );
+        assert!(!rep.clean);
+        let rep = lint_model("m", &model(true));
+        assert!(
+            !rep.findings
+                .iter()
+                .any(|f| f.code == "repeated_sibling_part" && f.severity == LintSeverity::Warning),
+            "{:#?}",
+            rep.findings
+        );
+        assert!(rep.clean, "{:#?}", rep.findings);
+    }
+
+    #[test]
+    fn lint_reports_readability_metrics_and_wide_parts() {
+        let usage = |name: String, ty: &str| PartUsage {
+            name: Some(name),
+            type_names: vec![ty.into()],
+            ..Default::default()
+        };
+        let leaf = PackageMember::PartDef(PartDef {
+            name: "Leaf".into(),
+            doc: Some("A leaf.".into()),
+            ..Default::default()
+        });
+        let mid = PackageMember::PartDef(PartDef {
+            name: "Mid".into(),
+            parts: vec![usage("leaf".into(), "Leaf")],
+            ..Default::default()
+        });
+        let top = PackageMember::PartDef(PartDef {
+            name: "Top".into(),
+            doc: Some("The system.".into()),
+            parts: (0..10).map(|i| usage(format!("m{i}"), "Mid")).collect(),
+            ..Default::default()
+        });
+        let rep = lint_model(
+            "m",
+            &Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![leaf, mid, top],
+                ..Default::default()
+            }]),
+        );
+        let r = &rep.summary.readability;
+        assert_eq!(r.part_defs, 3);
+        assert_eq!(r.max_composition_depth, 3);
+        assert_eq!((r.max_fanout, r.max_fanout_part.as_str()), (10, "Top"));
+        assert!(
+            (r.doc_coverage_pct - 66.666).abs() < 0.1,
+            "{}",
+            r.doc_coverage_pct
+        );
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.code == "wide_part" && f.element == "Top"),
+            "{:#?}",
+            rep.findings
+        );
+        let doc = rep
+            .findings
+            .iter()
+            .find(|f| f.code == "missing_doc")
+            .expect("missing_doc");
+        assert_eq!(doc.element, "Mid");
+        assert!(rep.clean, "readability findings are info only");
+        assert!(render_lint_markdown(&rep).contains("composition depth 3"));
+    }
+
+    #[test]
     fn name_tokens_split_camel_and_snake() {
-        assert_eq!(name_tokens("runRangeG7a"), vec!["run", "range", "g7a"]);
-        assert_eq!(name_tokens("torpedo_length"), vec!["torpedo", "length"]);
-        assert_eq!(name_tokens("U47Boat"), vec!["u47", "boat"]);
+        assert_eq!(name_tokens("flowRateP7"), vec!["flow", "rate", "p7"]);
+        assert_eq!(name_tokens("housing_length"), vec!["housing", "length"]);
+        assert_eq!(name_tokens("P40Pump"), vec!["p40", "pump"]);
     }
 
     #[test]
@@ -1338,5 +2136,101 @@ mod tests {
         assert!(ref_rep.clean);
         assert_eq!(ref_rep.summary.abstract_bases, 1);
         assert_eq!(ref_rep.summary.specializations, 2);
+    }
+
+    #[test]
+    fn lint_flags_orphan_parts_unconnected_ports_and_per_package_missing_doc() {
+        let model = Model::new(vec![
+            Package {
+                name: "Subsystems".into(),
+                members: vec![
+                    PackageMember::PartDef(PartDef {
+                        name: "LeafCard".into(),
+                        doc: Some("Leaf".into()),
+                        ports: vec![PortUsage {
+                            name: "pwr".into(),
+                            type_name: "PowerPort".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "SubAsm".into(),
+                        // intentionally undocumented in Subsystems
+                        parts: vec![PartUsage {
+                            name: Some("leaf".into()),
+                            type_names: vec!["LeafCard".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "BaseUnit".into(),
+                        is_abstract: true,
+                        doc: Some("Base".into()),
+                        parts: vec![PartUsage {
+                            name: Some("sub".into()),
+                            type_names: vec!["SubAsm".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "VariantA".into(),
+                        doc: Some("A".into()),
+                        specializes: vec!["BaseUnit".into()],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "FloatingOrphan".into(),
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            },
+            Package {
+                name: "Context".into(),
+                members: vec![PackageMember::PartDef(PartDef {
+                    name: "TopContext".into(),
+                    // intentionally undocumented in Context
+                    parts: vec![PartUsage {
+                        name: Some("a".into()),
+                        type_names: vec!["VariantA".into()],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })],
+                ..Default::default()
+            },
+        ]);
+        let rep = lint_model("m", &model);
+        // Orphan finding flags TopContext + FloatingOrphan (>1 concrete unused root)
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.code == "orphan_part_def" && f.element.contains("FloatingOrphan")),
+            "{:#?}",
+            rep.findings
+        );
+        // Unconnected port finding fires because LeafCard has a port and model has 0 connections
+        assert!(
+            rep.findings.iter().any(|f| f.code == "unconnected_port"),
+            "{:#?}",
+            rep.findings
+        );
+        // Missing doc reports accurate package per finding (both Subsystems and Context)
+        let doc_pkgs: BTreeSet<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "missing_doc")
+            .map(|f| f.package.as_str())
+            .collect();
+        assert_eq!(doc_pkgs, BTreeSet::from(["Subsystems", "Context"]));
+        // shared_usage_pct counts BaseUnit's usage AND SubAsm's usage (referenced by BaseUnit): 2/3
+        assert!(
+            rep.summary.readability.shared_usage_pct > 60.0,
+            "expected SubAsm usages under BaseUnit to count as shared, got {}",
+            rep.summary.readability.shared_usage_pct
+        );
     }
 }

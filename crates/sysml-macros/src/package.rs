@@ -31,6 +31,68 @@ fn parse_import_spec(spec: &str) -> (String, TokenStream) {
     }
 }
 
+/// `require_source`: every attribute that states a value (`default` / `value`) carries a
+/// `/// Source: ...` doc line, and every requirement a `Source:` rationale or doc line. Errors
+/// point at the field or struct, so the author sees the exact line to fix.
+fn check_sources(items: &[Item]) -> syn::Result<()> {
+    let mut errors: Option<syn::Error> = None;
+    let mut push = |e: syn::Error| match errors.as_mut() {
+        Some(all) => all.combine(e),
+        None => errors = Some(e),
+    };
+    let has_source = |attrs: &[syn::Attribute]| {
+        extract_doc(attrs).is_some_and(|d| d.contains("Source:"))
+    };
+    for sub in items {
+        let Item::Struct(s) = sub else { continue };
+        let is_req = s.attrs.iter().any(|a| is_sysml_attr(a, "requirement"));
+        let mut req_sourced = false;
+        if is_req {
+            let rationale_has_source = s.attrs.iter().any(|a| {
+                is_sysml_attr(a, "rationale")
+                    && a.parse_args::<LitStr>().is_ok_and(|l| l.value().contains("Source:"))
+            });
+            req_sourced = rationale_has_source || has_source(&s.attrs);
+            if !req_sourced {
+                push(syn::Error::new_spanned(
+                    &s.ident,
+                    format!(
+                        "requirement `{}` has no source\n\
+                         help: add `#[sysml::rationale(\"Source: <doc> › <section> (line N): <shall sentence>\")]`",
+                        s.ident
+                    ),
+                ));
+            }
+        }
+        if is_req && req_sourced {
+            continue;
+        }
+        for field in &s.fields {
+            let Some(attr) = field.attrs.iter().find(|a| is_sysml_attr(a, "attr")) else {
+                continue;
+            };
+            let kv: KvArgs = match &attr.meta {
+                syn::Meta::List(_) => attr.parse_args()?,
+                _ => KvArgs::default(),
+            };
+            let valued = ["default", "value"].iter().any(|k| kv.get_str(k).is_some());
+            if valued && !has_source(&field.attrs) {
+                let name = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+                push(syn::Error::new_spanned(
+                    field.ident.as_ref().map_or_else(|| quote!(#field), |i| quote!(#i)),
+                    format!(
+                        "attribute `{}.{name}` states a value but has no source\n\
+                         help: add `/// Source: <doc> › <section> (line N): \"<quote with the number>\"` above it, \
+                         or use `tbd_value = \"<why the source gives no value>\"` instead of a number",
+                        s.ident
+                    ),
+                ));
+            }
+        }
+    }
+    errors.map_or(Ok(()), Err)
+}
+
 pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
     let kv: KvArgs = if args.is_empty() {
         KvArgs::default()
@@ -72,6 +134,13 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
             });
         }
     }
+
+    // reported next to the normal expansion, so the rest of the model still resolves and the
+    // author sees only the missing sources
+    let source_errors = match (&item.content, kv.has_flag("require_source")) {
+        (Some((_, items)), true) => check_sources(items).err().map(|e| e.to_compile_error()),
+        _ => None,
+    };
 
     let mut member_tokens = Vec::new();
     let mut probe_tokens: Vec<TokenStream> = Vec::new();
@@ -277,5 +346,5 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
 
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
-    Ok(quote!(#item))
+    Ok(quote!(#source_errors #item))
 }

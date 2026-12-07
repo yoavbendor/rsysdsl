@@ -311,10 +311,132 @@ fn default_out_of_source_dir(snake: &str, root: &Path) -> PathBuf {
 
 /// Generate the crate. Defaults to an out-of-source standalone crate at `~/my_sys/<snake_name>`.
 /// Pass `in_repo_example = true` only when adding an official example inside `<root>/examples/`.
-pub fn scaffold(
+/// The four layer modules, in `build_model` order: (Rust module, SysML package suffix).
+pub const LAYERS: [(&str, &str); 4] = [
+    ("types", "Types"),
+    ("requirements", "Requirements"),
+    ("subsystems", "Subsystems"),
+    ("context", "Context"),
+];
+
+/// Tests for a split crate: generic (audit + lint + TBD ledger), so they keep passing once
+/// the placeholders are replaced by the real model.
+const SPLIT_TESTS: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+
+    #[test]
+    fn model_emits_and_audits_zero_errors_zero_warnings() {
+        let model = build_model();
+        let sysml = emit_model(&model);
+        assert!(sysml.contains("package {{PASCAL}}Context"));
+
+        let audit = audit_model_with_stdlib("{{SNAKE}}", &model, None, None, true);
+        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
+        assert!(
+            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
+            "{{SNAKE}} audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
+        );
+    }
+
+    #[test]
+    fn model_is_lint_clean() {
+        let report = lint_model("{{SNAKE}}", &build_model());
+        assert!(report.clean, "lint findings: {:#?}", report.findings);
+    }
+
+    #[test]
+    fn every_tbd_has_a_reason() {
+        for t in sysml_emit::collect_tbd_ledger(&build_model()) {
+            assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
+        }
+    }
+}
+"#;
+
+/// Cut each `#[sysml::package]` module (with the doc comment above it) out of the rendered
+/// single-file `lib.rs` into its own file, leave `include!("<module>.rs");` in its place, and
+/// swap the placeholder-specific tests for [`SPLIT_TESTS`]. Every package gets
+/// `require_source`, so a valued attribute without a `/// Source:` line is a compile error.
+pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(String, String)>), String> {
+    let mut out = lib.to_string();
+    let mut files = Vec::new();
+    for (module, suffix) in LAYERS {
+        let marker = format!("#[sysml::package(name = \"{}{}\")]", names.pascal, suffix);
+        let at = out
+            .find(&marker)
+            .ok_or_else(|| format!("scaffold template has no `{marker}`"))?;
+        // start of the doc comment block directly above the package attribute
+        let mut start = out[..at].rfind('\n').map_or(0, |i| i + 1);
+        while start > 0 {
+            let prev = out[..start - 1].rfind('\n').map_or(0, |i| i + 1);
+            if out[prev..start].trim_start().starts_with("///") {
+                start = prev;
+            } else {
+                break;
+            }
+        }
+        let open_pat = format!("pub mod {module} {{");
+        let open = at
+            + out[at..]
+                .find(&open_pat)
+                .ok_or_else(|| format!("scaffold template has no `{open_pat}`"))?
+            + open_pat.len();
+        let mut depth = 1usize;
+        let mut end = open;
+        for (i, c) in out[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Err(format!("unbalanced braces in `{module}` module"));
+        }
+        let body = out[start..end].replacen(
+            &marker,
+            &format!("#[sysml::package(name = \"{}{}\", require_source)]", names.pascal, suffix),
+            1,
+        );
+        // placeholder payload values have no source: make them TBDs so `require_source` holds
+        let body = body.replace(
+            "#[sysml::attr(default = 0.0, unit = \"W\")]",
+            "#[sysml::attr(unit = \"W\", tbd_value = \"placeholder: replace with the value from the source\")]",
+        );
+        files.push((format!("src/{module}.rs"), format!("{body}\n")));
+        out.replace_range(start..end, &format!("include!(\"{module}.rs\");"));
+    }
+    let tests_at = out
+        .find("#[cfg(test)]")
+        .ok_or("scaffold template has no tests module")?;
+    out.truncate(tests_at);
+    out.push_str(
+        &SPLIT_TESTS
+            .replace("{{PASCAL}}", &names.pascal)
+            .replace("{{SNAKE}}", &names.snake),
+    );
+    let note = "//! Split layout: each package lives in its own file (`src/types.rs`, `src/requirements.rs`,\n\
+                //! `src/subsystems.rs`, `src/context.rs`); edit those, not this file. Every attribute\n\
+                //! with a value needs a `/// Source: <doc> › <section> (line N): \"quote\"` line.\n\n";
+    let first_code = out.find("\nuse ").map_or(0, |i| i + 1);
+    out.insert_str(first_code, note);
+    Ok((out, files))
+}
+
+/// Scaffold a model crate; `split` gives the one-file-per-package layout.
+pub fn scaffold_with(
     name: &str,
     dir: Option<PathBuf>,
     in_repo_example: bool,
+    split: bool,
 ) -> Result<ScaffoldReport, String> {
     let names = derive_names(name)?;
     let root = find_rsysdsl_root().ok_or(
@@ -368,17 +490,19 @@ pub fn scaffold(
     } else {
         cargo_toml_standalone(&names, &norm_root)
     };
-    let files: Vec<(PathBuf, String)> = vec![
-        (target.join("Cargo.toml"), cargo_toml),
-        (
-            target.join("src/lib.rs"),
-            render(LIB_TEMPLATE, &names, in_repo_example),
-        ),
-        (
-            target.join("src/bin/emit.rs"),
-            render(EMIT_TEMPLATE, &names, in_repo_example),
-        ),
-    ];
+    let lib = render(LIB_TEMPLATE, &names, in_repo_example);
+    let mut files: Vec<(PathBuf, String)> = vec![(target.join("Cargo.toml"), cargo_toml)];
+    if split {
+        let (lib, parts) = split_lib(&lib, &names)?;
+        files.push((target.join("src/lib.rs"), lib));
+        files.extend(parts.into_iter().map(|(p, c)| (target.join(p), c)));
+    } else {
+        files.push((target.join("src/lib.rs"), lib));
+    }
+    files.push((
+        target.join("src/bin/emit.rs"),
+        render(EMIT_TEMPLATE, &names, in_repo_example),
+    ));
     for (path, content) in &files {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)

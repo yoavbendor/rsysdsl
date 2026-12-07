@@ -71,6 +71,11 @@ jobs:
       - name: Run full workspace test suite
         run: cargo test --workspace
 
+      - name: Run modeling loop Python unit tests
+        run: |
+          python3 -m pip install --quiet pytest
+          python3 -m pytest tools/modeling_loop -v
+
       # S7.6 TBD ratchet: no example may gain TBDs (total or per kind) unless its
       # examples/<name>/tbd-baseline.json is raised deliberately in the same commit
       # (scripts/check-tbd-baselines.sh --write).

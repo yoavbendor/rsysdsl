@@ -115,7 +115,12 @@ fn cli_verify_scenario_registry_list_all_and_trace() {
     let dir = tempfile::tempdir().unwrap();
     let trace_path = dir.path().join("trace.json");
     let traced = Command::new(bin_path())
-        .args(["verify", "--scenario", "fault_dps_throttle_stuck_65pct", "--trace"])
+        .args([
+            "verify",
+            "--scenario",
+            "fault_dps_throttle_stuck_65pct",
+            "--trace",
+        ])
         .arg(&trace_path)
         .output()
         .expect("run rsysdsl verify --trace");
@@ -144,7 +149,10 @@ fn cli_verify_microwave_fault_scenarios_and_trace_matrix() {
     let all_json: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
     assert_eq!(all_json["microwave_nominal"]["all_passed"], true);
     assert_eq!(all_json["microwave_door_open"]["all_passed"], true);
-    assert_eq!(all_json["microwave_primary_interlock_welded"]["all_passed"], true);
+    assert_eq!(
+        all_json["microwave_primary_interlock_welded"]["all_passed"],
+        true
+    );
     assert_eq!(all_json["microwave_broken_interlock"]["all_passed"], false);
 
     // Deliberately broken interlock: expected failure, exit 1, MW-004 is the failing requirement.
@@ -164,13 +172,25 @@ fn cli_verify_microwave_fault_scenarios_and_trace_matrix() {
     assert_eq!(failed, vec!["MW-004"]);
 
     let md = Command::new(bin_path())
-        .args(["trace-matrix", "--model", "microwave", "--verify", "--format", "markdown"])
+        .args([
+            "trace-matrix",
+            "--model",
+            "microwave",
+            "--verify",
+            "--format",
+            "markdown",
+        ])
         .output()
         .expect("run rsysdsl trace-matrix microwave");
     assert_eq!(md.status.code(), Some(0));
     let md = String::from_utf8(md.stdout).unwrap();
-    assert!(md.contains("2 verified PASS / 0 FAIL / 2 unverified"), "{md}");
-    assert!(md.contains("microwave_door_open_mid_cook, microwave_door_open_primary_interlock_welded"));
+    assert!(
+        md.contains("2 verified PASS / 0 FAIL / 2 unverified"),
+        "{md}"
+    );
+    assert!(
+        md.contains("microwave_door_open_mid_cook, microwave_door_open_primary_interlock_welded")
+    );
 }
 
 #[test]
@@ -723,7 +743,10 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
         "a subsystem part must satisfy the placeholder requirement"
     );
 
-    assert!(!lib.contains("cargo test -p"), "standalone crate cannot use `-p`");
+    assert!(
+        !lib.contains("cargo test -p"),
+        "standalone crate cannot use `-p`"
+    );
     for step in val["next_steps"].as_array().unwrap() {
         assert!(
             !step.as_str().unwrap().contains(" -p "),
@@ -771,7 +794,14 @@ fn cli_new_scaffold_builds_audits_and_lints_clean() {
 
     let sysml = dir.join("gate_demo.sysml");
     let emit = Command::new(env!("CARGO"))
-        .args(["run", "-q", "--offline", "--bin", "emit-gate-demo", "--manifest-path"])
+        .args([
+            "run",
+            "-q",
+            "--offline",
+            "--bin",
+            "emit-gate-demo",
+            "--manifest-path",
+        ])
         .arg(&manifest)
         .arg("--")
         .arg("-o")
@@ -928,7 +958,10 @@ fn audit_exit(file: &Path, maturity: &str) -> (Option<i32>, serde_json::Value) {
         .args(["--stdlib", "--strict", "--maturity", maturity])
         .output()
         .expect("run rsysdsl audit");
-    (out.status.code(), serde_json::from_slice(&out.stdout).unwrap())
+    (
+        out.status.code(),
+        serde_json::from_slice(&out.stdout).unwrap(),
+    )
 }
 
 #[test]
@@ -943,7 +976,12 @@ fn cli_tbd_ledger_and_audit_maturity_gate() {
         .arg(&file)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(val["tbd_count"], 3);
     assert_eq!(val["by_kind"]["value"], 1);
@@ -959,7 +997,10 @@ fn cli_tbd_ledger_and_audit_maturity_gate() {
         .output()
         .unwrap();
     let md = String::from_utf8_lossy(&md.stdout);
-    assert!(md.contains("| `TbdCli::Pump::ratedPower` | value | detailed | — | datasheet pending |"), "{md}");
+    assert!(
+        md.contains("| `TbdCli::Pump::ratedPower` | value | detailed | — | datasheet pending |"),
+        "{md}"
+    );
 
     // Maturity: TBDs due at or before the phase fail the strict audit.
     let (code, val) = audit_exit(&file, "concept");
@@ -975,7 +1016,11 @@ fn cli_tbd_ledger_and_audit_maturity_gate() {
     assert_eq!(val["overdue_tbds"].as_array().unwrap().len(), 2);
     let (code, val) = audit_exit(&file, "release");
     assert_eq!(code, Some(1));
-    assert_eq!(val["overdue_tbds"].as_array().unwrap().len(), 3, "release allows no TBDs");
+    assert_eq!(
+        val["overdue_tbds"].as_array().unwrap().len(),
+        3,
+        "release allows no TBDs"
+    );
     assert!(val["findings"]
         .as_array()
         .unwrap()
@@ -988,7 +1033,12 @@ fn cli_tbd_ledger_and_audit_maturity_gate() {
         .arg(&file)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(val["summary"]["tbd_count"], 3);
     let out = Command::new(bin_path())
@@ -1034,7 +1084,10 @@ fn cli_tbd_ratchet_catches_added_tbds() {
     assert_eq!(val["current_count"], 4);
     assert_eq!(val["new_entries"][0]["element"], "TbdCli::Valve::cv");
     let rose: Vec<String> = serde_json::from_value(val["rose"].clone()).unwrap();
-    assert_eq!(rose, vec!["total: 3 -> 4".to_string(), "value: 1 -> 2".to_string()]);
+    assert_eq!(
+        rose,
+        vec!["total: 3 -> 4".to_string(), "value: 1 -> 2".to_string()]
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("+ TbdCli::Valve::cv [value"));
 
     // Fewer TBDs than the baseline: passes (resolved entries are reported).
@@ -1057,7 +1110,11 @@ fn cli_elevate_slice_and_view_aspect_work_end_to_end() {
         .args(["elevate", "--model", "dishwasher", "--format", "json"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let elev: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(elev["proposal_count"].as_u64().unwrap() >= 1);
 
@@ -1066,7 +1123,11 @@ fn cli_elevate_slice_and_view_aspect_work_end_to_end() {
         .args(["slice", "--model", "dishwasher", "--aspect", "thermal"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let sliced_sysml = String::from_utf8_lossy(&out.stdout);
     assert!(sliced_sysml.contains("WashHeater"));
 
@@ -1077,7 +1138,13 @@ fn cli_elevate_slice_and_view_aspect_work_end_to_end() {
     let safe_html = dir.join("safety.html");
 
     let o_full = Command::new(bin_path())
-        .args(["view", "--model", "dishwasher", "-o", full_html.to_str().unwrap()])
+        .args([
+            "view",
+            "--model",
+            "dishwasher",
+            "-o",
+            full_html.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(o_full.status.success());
@@ -1147,7 +1214,13 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
 
     // 2. rsysdsl trade-study: 2 variations -> 6 combinations, 2 feasible, 2 Pareto
     let out = Command::new(bin_path())
-        .args(["trade-study", "--model", "power-tools-family", "--format", "json"])
+        .args([
+            "trade-study",
+            "--model",
+            "power-tools-family",
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -1159,7 +1232,13 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
 
     // 3. rsysdsl what-if: Tornado sensitivity sweep
     let out = Command::new(bin_path())
-        .args(["what-if", "--model", "power-tools-family", "--format", "json"])
+        .args([
+            "what-if",
+            "--model",
+            "power-tools-family",
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -1234,7 +1313,11 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let rec: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rec["summary"]["matched_entities"], 1);
     assert_eq!(rec["summary"]["missing_entities"], 1);
@@ -1253,7 +1336,11 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
         ])
         .output()
         .unwrap();
-    assert!(v_out.status.success(), "stderr: {}", String::from_utf8_lossy(&v_out.stderr));
+    assert!(
+        v_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&v_out.stderr)
+    );
 
     let view_out = Command::new(bin_path())
         .args([
@@ -1293,24 +1380,43 @@ fn cli_refute_range_locates_feasibility_boundaries() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["status"], "feasible");
     assert_eq!(v["total_variants_searched"], 30);
     let b = v["boundaries"].as_array().unwrap();
     let at = |tool: &str| {
         b.iter()
-            .find(|x| x["at"].as_str().unwrap().starts_with(&format!("pro5Ah + {tool}")))
+            .find(|x| {
+                x["at"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("pro5Ah + {tool}"))
+            })
             .unwrap_or_else(|| panic!("no boundary for {tool}: {b:?}"))["value"]
             .as_f64()
             .unwrap()
     };
     for (tool, watts) in [("drill", 550.0), ("impact", 650.0), ("saw", 1100.0)] {
-        assert!((at(tool) - 300.0 * watts).abs() < 1.0, "{tool}: {}", at(tool));
+        assert!(
+            (at(tool) - 300.0 * watts).abs() < 1.0,
+            "{tool}: {}",
+            at(tool)
+        );
     }
     // A unit of another dimension is rejected (exit 2), never converted.
     let out = Command::new(bin_path())
-        .args(["refute", "--model", "power-tools-family", "--range", "Battery18V5Ah.energyCapacity=1[kg]..2[kg]"])
+        .args([
+            "refute",
+            "--model",
+            "power-tools-family",
+            "--range",
+            "Battery18V5Ah.energyCapacity=1[kg]..2[kg]",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -1343,5 +1449,176 @@ fn cli_check_passes_starter_model_and_rejects_missing_manifest() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], true);
     assert_eq!(v["stage_reached"], "lint");
+}
+
+#[test]
+fn cli_review_reports_verdict_atlas_hints_and_ignore() {
+    let out = Command::new(bin_path())
+        .args(["review", "--model", "dishwasher", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["summary"]["verdict"], "PASS");
+    assert_eq!(v["stdlib_loaded"], true);
+    assert!(!v["atlas"].as_array().unwrap().is_empty());
+    assert!(v["findings"].as_array().unwrap().iter().all(|f| f["id"]
+        .as_str()
+        .unwrap()
+        .starts_with('F')
+        && !f["fix"].as_str().unwrap().is_empty()));
+
+    // --ignore filters out specific rule codes
+    let ign = Command::new(bin_path())
+        .args([
+            "review",
+            "--model",
+            "dishwasher",
+            "--format",
+            "json",
+            "--ignore",
+            "unverified_requirement,overlapping_guards",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ign.status.code(), Some(0));
+    let vi: serde_json::Value = serde_json::from_slice(&ign.stdout).unwrap();
+    assert!(!vi["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "unverified_requirement" || f["code"] == "overlapping_guards"));
+
+    // Markdown output includes Model Atlas and fix hints
+    let md = Command::new(bin_path())
+        .args(["review", "--model", "dishwasher", "--format", "markdown"])
+        .output()
+        .unwrap();
+    assert_eq!(md.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&md.stdout);
+    assert!(
+        text.contains("# Model Review: `dishwasher` — **PASS**"),
+        "{text}"
+    );
+    assert!(text.contains("## Model Atlas"), "{text}");
+    assert!(text.contains("`fix:`"), "{text}");
+}
+
+#[test]
+fn cli_review_files_preserves_locations_handles_untyped_ports_and_ignore_never_hides_errors() {
+    let dir = std::env::temp_dir().join(format!("rsysdsl_rev_fixes_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    // 1. Untyped port + nested part port + flow payload: must PASS with 0 unused_definition and 0 .sysml.sysml
+    let clean_path = dir.join("rig.sysml");
+    std::fs::write(
+        &clean_path,
+        r#"
+package RigPkg {
+    item def Fuel;
+    port def DeepPort;
+    part def Rig {
+        port rawPort;
+        part outer {
+            part inner {
+                port p : DeepPort;
+            }
+        }
+        part a {
+            out item fuel : Fuel;
+        }
+        part b {
+            in item fuel : Fuel;
+        }
+        flow of Fuel from a.fuel to b.fuel;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(bin_path())
+        .args([
+            "review",
+            "--files",
+            clean_path.to_str().unwrap(),
+            "--no-stdlib",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["summary"]["verdict"], "PASS", "{v}");
+    let findings = v["findings"].as_array().unwrap();
+    assert!(
+        !findings.iter().any(|f| f["code"] == "unused_definition"),
+        "nested port and flow payload must not trigger unused_definition: {findings:#?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["element"].as_str().unwrap_or("").contains(".sysml.sysml")),
+        "review --files must not double .sysml extension: {findings:#?}"
+    );
+
+    // 2. Broken file with Error-severity finding: --ignore must NOT turn FAIL into PASS
+    let broken_path = dir.join("broken.sysml");
+    std::fs::write(
+        &broken_path,
+        r#"
+package BrokenPkg {
+    requirement def <'ERR-1'> BadUnits {
+        attribute limit = 100.0 [W];
+        attribute time = 2.0 [s];
+        require constraint { time <= limit }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out_err = Command::new(bin_path())
+        .args([
+            "review",
+            "--files",
+            broken_path.to_str().unwrap(),
+            "--no-stdlib",
+            "--format",
+            "json",
+            "--ignore",
+            "requirement-evaluation-error,orphan-requirement",
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(
+        out_err.status.code(),
+        Some(0),
+        "--ignore must never turn FAIL into exit 0"
+    );
+    let ve: serde_json::Value = serde_json::from_slice(&out_err.stdout).unwrap();
+    assert_eq!(ve["summary"]["verdict"], "FAIL", "{ve}");
+    assert!(ve["summary"]["errors"].as_u64().unwrap() > 0, "{ve}");
+    assert!(ve["summary"]["suppressed"].as_u64().unwrap() >= 1, "{ve}");
+    assert!(
+        !ve["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["element"].as_str().unwrap_or("").contains(".sysml.sysml")),
+        "broken file locations must not double .sysml: {ve}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 

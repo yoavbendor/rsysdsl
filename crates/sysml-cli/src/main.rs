@@ -16,21 +16,20 @@ use std::process::ExitCode;
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
     build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
-    iso26262_metadata_package, lint_model, reconcile_model,
-    render_budget_markdown, render_elevate_markdown, render_lint_markdown,
-    render_reconcile_markdown, render_refute_markdown, render_safety_report_markdown,
+    iso26262_metadata_package, lint_model, reconcile_model, render_budget_markdown,
+    render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
+    render_refute_markdown, render_review_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
-    render_trade_study_markdown, render_what_if_markdown,
-    validate_sysml_units, validate_sysml_units_with_lib, BudgetLimits, KgExport,
-    ModelAspect, ReconcileSeverity, RefuteLimits, ViewerOptions, ViewerTheme, ViewerView,
+    render_trade_study_markdown, render_what_if_markdown, review_model, review_units,
+    validate_sysml_units,
+    validate_sysml_units_with_lib, BudgetLimits, KgExport, ModelAspect, ReconcileSeverity,
+    RefuteLimits, ReviewOptions, ViewerOptions, ViewerTheme, ViewerView,
 };
 mod check;
 mod scaffold;
 mod trace_log;
 
-use sysml_lift::{
-    compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions,
-};
+use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
 
 #[derive(Parser)]
 #[command(
@@ -290,6 +289,49 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Unified single-command model evaluation dossier (OMG stdlib audit + lint + cross-view checks + Model Atlas + fix hints).
+    Review {
+        /// Built-in model name (ignored when `--files` is provided).
+        #[arg(long, default_value = "apollo11-model")]
+        model: String,
+
+        /// Optional `.sysml` input files to lift and review directly.
+        #[arg(long, num_args = 1..)]
+        files: Vec<PathBuf>,
+
+        /// Output format: markdown or json.
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: LintFormat,
+
+        /// Auto-discover and load the official OMG Standard Library (`sysml.library`) (enabled by default; accepted for CLI compatibility).
+        #[arg(long)]
+        stdlib: bool,
+
+        /// Skip loading the OMG Standard Library (`sysml.library`).
+        #[arg(long)]
+        no_stdlib: bool,
+
+        /// Explicit path to the OMG Standard Library (`sysml.library`) directory.
+        #[arg(long)]
+        lib: Option<PathBuf>,
+
+        /// Fail with exit code 1 if any warnings are detected (`NEEDS_FIXES` or `FAIL`).
+        #[arg(long)]
+        strict: bool,
+
+        /// Optional design maturity phase (`concept`, `preliminary`, `detailed`, `release`) for overdue-TBD gating.
+        #[arg(long, value_enum)]
+        maturity: Option<CliPhase>,
+
+        /// Comma-separated rule codes to suppress (e.g. `missing_doc,unverified_requirement`).
+        #[arg(long, value_delimiter = ',')]
+        ignore: Vec<String>,
+
+        /// Optional file path to write the rendered review dossier.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+
     /// Generate a standalone offline interactive HTML diagram viewer (or serve locally).
     View {
         /// Optional `.sysml` files to lift and view (uses `--model` when empty).
@@ -352,6 +394,12 @@ enum Commands {
         /// Deprecated no-op alias (standalone out-of-source crates are now the default).
         #[arg(long, hide = true)]
         no_workspace: bool,
+
+        /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
+        /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
+        /// file and line). Package files demand a `/// Source:` line on every valued attribute.
+        #[arg(long)]
+        split: bool,
     },
 
     /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
@@ -761,7 +809,10 @@ pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, Stri
         .any(|(_, t)| t.contains("library package SysmlStd") || t.contains("package SysmlStd"));
     if references_std && !defines_std {
         let std_model = sysml_ir::Model::new(sysml_std::std_packages());
-        units.push((SYSML_STD_UNIT.to_string(), sysml_emit::emit_model(&std_model)));
+        units.push((
+            SYSML_STD_UNIT.to_string(),
+            sysml_emit::emit_model(&std_model),
+        ));
     }
     Ok(units)
 }
@@ -797,6 +848,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Validate { .. } => "validate",
         Commands::SafetyReport { .. } => "safety-report",
         Commands::Lint { .. } => "lint",
+        Commands::Review { .. } => "review",
         Commands::View { .. } => "view",
         Commands::New { .. } => "new",
         Commands::Check { .. } => "check",
@@ -874,7 +926,16 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             lib,
             strict,
             maturity,
-        } => cmd_audit(&model, &files, verify, stdlib, lib, strict, maturity.into(), pretty),
+        } => cmd_audit(
+            &model,
+            &files,
+            verify,
+            stdlib,
+            lib,
+            strict,
+            maturity.into(),
+            pretty,
+        ),
         Commands::Tbd {
             model,
             files,
@@ -916,6 +977,29 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             strict,
             output,
         } => cmd_lint(&model, &files, format, strict, output, pretty),
+        Commands::Review {
+            model,
+            files,
+            format,
+            stdlib: _,
+            no_stdlib,
+            lib,
+            strict,
+            maturity,
+            ignore,
+            output,
+        } => cmd_review(
+            &model,
+            &files,
+            format,
+            !no_stdlib,
+            lib,
+            strict,
+            maturity.map(Into::into),
+            &ignore,
+            output,
+            pretty,
+        ),
         Commands::View {
             files,
             model,
@@ -947,7 +1031,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             dir,
             in_repo_example,
             no_workspace: _,
-        } => cmd_new(&name, dir, in_repo_example, pretty),
+            split,
+        } => cmd_new(&name, dir, in_repo_example, split, pretty),
         Commands::Check {
             dir,
             no_lint,
@@ -1024,7 +1109,14 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             ranges,
             contexts,
             grid,
-        } => cmd_what_if(&files, &model, delta_pct, format, (ranges, contexts, grid), pretty),
+        } => cmd_what_if(
+            &files,
+            &model,
+            delta_pct,
+            format,
+            (ranges, contexts, grid),
+            pretty,
+        ),
         Commands::Refute {
             files,
             model,
@@ -1072,12 +1164,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
     }
 }
 
-fn cmd_elevate(
-    files: &[PathBuf],
-    model_name: &str,
-    format: LintFormat,
-    pretty: bool,
-) -> ExitCode {
+fn cmd_elevate(files: &[PathBuf], model_name: &str, format: LintFormat, pretty: bool) -> ExitCode {
     let model = match load_files_or_builtin(files, model_name) {
         Ok(m) => m,
         Err(e) => {
@@ -1288,7 +1375,10 @@ fn cmd_reconcile(
     let kg_raw = match fs::read_to_string(kg_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: failed to read KG export '{}': {e}", kg_path.display());
+            eprintln!(
+                "error: failed to read KG export '{}': {e}",
+                kg_path.display()
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -1891,6 +1981,100 @@ fn cmd_lint(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn cmd_review(
+    model_name: &str,
+    files: &[PathBuf],
+    format: LintFormat,
+    load_stdlib: bool,
+    lib: Option<PathBuf>,
+    strict: bool,
+    maturity: Option<sysml_ir::TbdPhase>,
+    ignore: &[String],
+    output: Option<PathBuf>,
+    pretty: bool,
+) -> ExitCode {
+    let (label, model, raw_units) = if !files.is_empty() {
+        let units = match read_units_with_std(files) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let lifted = lift_sysml_units(&units);
+        if !lifted.parse_errors.is_empty() {
+            for err in &lifted.parse_errors {
+                eprintln!("parse error: {err}");
+            }
+            return ExitCode::from(2);
+        }
+        let label = if files.len() == 1 {
+            files[0].display().to_string()
+        } else {
+            format!("{} files", files.len())
+        };
+        (label, lifted.model, Some(units))
+    } else {
+        let model = match resolve_builtin_model(model_name) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        (model_name.to_string(), model, None)
+    };
+
+    let opts = ReviewOptions {
+        stdlib_path: lib,
+        load_stdlib,
+        strict,
+        maturity,
+        ignore_codes: ignore.iter().cloned().collect(),
+    };
+    let report = match &raw_units {
+        Some(units) => review_units(label, units, &model, &opts),
+        None => review_model(label, &model, &opts),
+    };
+    let rendered = match format {
+        LintFormat::Json => {
+            let text = if pretty {
+                serde_json::to_string_pretty(&report)
+            } else {
+                serde_json::to_string(&report)
+            };
+            match text {
+                Ok(s) => format!("{s}\n"),
+                Err(e) => {
+                    eprintln!("error: failed to serialize review report: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        LintFormat::Markdown => render_review_markdown(&report),
+    };
+
+    if let Some(path) = &output {
+        if let Err(e) = fs::write(path, &rendered) {
+            eprintln!("error: failed to write '{}': {e}", path.display());
+            return ExitCode::from(2);
+        }
+    }
+    print!("{rendered}");
+    if !report.ok {
+        eprintln!(
+            "error: review verdict is {} ({} error(s), {} warning(s))",
+            report.summary.verdict.label(),
+            report.summary.errors,
+            report.summary.warnings
+        );
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn cmd_emit(model_name: &str, output: Option<PathBuf>, raw: bool, pretty: bool) -> ExitCode {
     let model = match resolve_builtin_model(model_name) {
         Ok(m) => m,
@@ -1967,7 +2151,9 @@ fn cmd_audit(
     };
     let mut report = if !files.is_empty() {
         if with_verify {
-            eprintln!("error: `--verify` is only supported for executable built-in models, not `--files`");
+            eprintln!(
+                "error: `--verify` is only supported for executable built-in models, not `--files`"
+            );
             return ExitCode::from(2);
         }
         let units = match read_units_with_std(files) {
@@ -2036,7 +2222,9 @@ fn cmd_trace_matrix(
 ) -> ExitCode {
     let (label, model, verification) = if !files.is_empty() {
         if with_verify {
-            eprintln!("error: `--verify` is only supported for executable built-in models, not `--files`");
+            eprintln!(
+                "error: `--verify` is only supported for executable built-in models, not `--files`"
+            );
             return ExitCode::from(2);
         }
         let units = match read_units_with_std(files) {
@@ -2111,12 +2299,7 @@ fn cmd_trace_matrix(
     ExitCode::SUCCESS
 }
 
-fn cmd_lift(
-    files: &[PathBuf],
-    output: Option<PathBuf>,
-    emit_main: bool,
-    pretty: bool,
-) -> ExitCode {
+fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty: bool) -> ExitCode {
     let units = match read_units(files) {
         Ok(u) => u,
         Err(e) => {
@@ -2332,7 +2515,10 @@ fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) 
         );
         ExitCode::from(1)
     } else {
-        eprintln!("error: {} requirement(s) failed verification", report.failed);
+        eprintln!(
+            "error: {} requirement(s) failed verification",
+            report.failed
+        );
         ExitCode::from(1)
     }
 }
@@ -2500,8 +2686,14 @@ fn cmd_validate(
     }
 }
 
-fn cmd_new(name: &str, dir: Option<PathBuf>, in_repo_example: bool, pretty: bool) -> ExitCode {
-    match scaffold::scaffold(name, dir, in_repo_example) {
+fn cmd_new(
+    name: &str,
+    dir: Option<PathBuf>,
+    in_repo_example: bool,
+    split: bool,
+    pretty: bool,
+) -> ExitCode {
+    match scaffold::scaffold_with(name, dir, in_repo_example, split) {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);
@@ -2521,7 +2713,10 @@ fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> Exi
                 let mut fields = serde_json::Map::new();
                 fields.insert("crate_dir".into(), serde_json::json!(report.crate_dir));
                 fields.insert("ok".into(), serde_json::json!(report.ok));
-                fields.insert("stage_reached".into(), serde_json::json!(report.stage_reached));
+                fields.insert(
+                    "stage_reached".into(),
+                    serde_json::json!(report.stage_reached),
+                );
                 fields.insert(
                     "diagnostic_count".into(),
                     serde_json::json!(report.diagnostics.len()),
@@ -2548,7 +2743,10 @@ fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> Exi
         Err(e) => {
             if trace_log::enabled(1) {
                 let mut fields = serde_json::Map::new();
-                fields.insert("crate_dir".into(), serde_json::json!(dir.display().to_string()));
+                fields.insert(
+                    "crate_dir".into(),
+                    serde_json::json!(dir.display().to_string()),
+                );
                 fields.insert("error".into(), serde_json::json!(e));
                 trace_log::emit("check.error", 1, fields);
             }

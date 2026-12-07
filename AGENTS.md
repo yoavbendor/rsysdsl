@@ -38,6 +38,8 @@ rsysdsl new my_system
 #   Its Cargo.toml has its own [workspace] and ABSOLUTE path deps (sysml-dsl, sysml-std, sysml-emit)
 #   on this checkout. Run steps 2-3 inside the crate (`cd ~/my_sys/my_system && cargo test`) or with
 #   `--manifest-path ~/my_sys/my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists exact commands.
+# One file per package (types.rs, requirements.rs, subsystems.rs, context.rs) with source-required
+#   values and a TBD-reason test: `rsysdsl new my_system --split`.
 
 # 2. Fast compile + unit tests (run inside ~/my_sys/my_system)
 cargo test
@@ -188,5 +190,6 @@ Use these IR operators (they run on emitted/lifted `.sysml` in milliseconds — 
      ```bash
      rsysdsl note "Wiring CAN bus ports between PDU and ECU" --phase phase-2 --model my_model
      ```
+- **Documents -> model agent loop:** [`tools/modeling_loop/`](tools/modeling_loop/) drives a model (Haiku, any OpenAI-compatible model) over a docmem knowledge base to write and check an rsysdsl model; the pipeline is in [`docs/PIPELINE.md`](docs/PIPELINE.md).
 - **Architecture & Benchmark Docs:** [`docs/BRAINSTORMING_COMPILER_PLAN.md`](docs/BRAINSTORMING_COMPILER_PLAN.md), [`docs/CORPUS_TO_MODEL_PLAN.md`](docs/CORPUS_TO_MODEL_PLAN.md), [`docs/FAILURE_SPEED_AND_ERRORS.md`](docs/FAILURE_SPEED_AND_ERRORS.md), [`docs/BROWNFIELD_AB_RESULTS.md`](docs/BROWNFIELD_AB_RESULTS.md).
 

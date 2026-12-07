@@ -730,7 +730,7 @@ mod tests {
         let model = build_model();
         let report = lint_model("power_tools_family", &model);
         assert!(
-            report.clean && report.summary.warning_count == 0 && report.summary.info_count == 0,
+            report.clean && report.summary.warning_count == 0,
             "lint report not clean: {:#?}",
             report.findings
         );

@@ -10,8 +10,8 @@ use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::part::ReqLinkArgs;
 use crate::units_check::check_requirement_dims;
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, extract_doc,
-    extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
+    extract_doc, extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel,
     strip_sysml_attrs, KvArgs, PathList,
 };
@@ -33,6 +33,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let req_id_const = short_name.clone().unwrap_or_else(|| sysml_name.clone());
 
     let auto_default_impl = build_auto_default_impl(&item)?;
+    ensure_default_derives(&mut item, false);
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Build map of Rust field name -> SysML attribute name for native expression transpilation
@@ -109,7 +110,10 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                 .map(|s| s.parse::<u32>())
                 .transpose()
                 .map_err(|_| {
-                    syn::Error::new_spanned(attr, "`ftti_ms` must be a non-negative integer in #[sysml::safety_goal(...)]")
+                    syn::Error::new_spanned(
+                        attr,
+                        "`ftti_ms` must be a non-negative integer in #[sysml::safety_goal(...)]",
+                    )
                 })?;
             let ftti_ms = match ftti_val {
                 Some(v) => quote!(::core::option::Option::Some(#v)),
@@ -181,7 +185,11 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
             let fname_rust = field.ident.as_ref().unwrap().to_string();
-            attr_tokens.push(build_attr_usage_tokens(&fname_rust, &field.ty, &field.attrs)?);
+            attr_tokens.push(build_attr_usage_tokens(
+                &fname_rust,
+                &field.ty,
+                &field.attrs,
+            )?);
             field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
         }
     }
@@ -309,6 +317,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                     require_constraints: #req_c_tok,
                     assume_constraints: #ass_c_tok,
                     refinements: ::std::vec![#(#ref_tokens),*],
+                    nested_requirements: ::std::vec![],
                     tbd: #def_tbd_tok,
                 }
             }
@@ -380,7 +389,8 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
                 .unwrap_or_else(|| snake_to_camel(&fname_rust));
             let (ty_name, _, _) = analyze_rust_type(&field.ty);
             let fty = &field.ty;
-            field_checks.push(quote! { ::sysml_dsl::core_contracts::assert_requirement_core::<#fty>(); });
+            field_checks
+                .push(quote! { ::sysml_dsl::core_contracts::assert_requirement_core::<#fty>(); });
             nested_tokens.push(quote! {
                 ::sysml_dsl::ir::RequirementUsage {
                     short_name: ::std::option::Option::None,
@@ -475,6 +485,11 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
 
     Ok(quote! {
         #item
+
+        impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
+            const REQ_ID: &'static str = "";
+            const SYSML_NAME: &'static str = #sysml_name;
+        }
 
         #rcfg
         impl #ident {
@@ -624,7 +639,10 @@ pub fn has_compiled_constraint(attrs: &[syn::Attribute]) -> bool {
         is_sysml_attr(a, "require_constraint")
             && !matches!(
                 a.parse_args::<Expr>(),
-                Ok(Expr::Lit(ExprLit { lit: Lit::Str(_), .. })) | Err(_)
+                Ok(Expr::Lit(ExprLit {
+                    lit: Lit::Str(_),
+                    ..
+                })) | Err(_)
             )
     })
 }

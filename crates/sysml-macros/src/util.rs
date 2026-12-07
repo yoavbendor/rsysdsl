@@ -220,6 +220,115 @@ pub struct KvArgs {
     pub paths: Vec<(String, Path)>,
     /// Source spans of string-literal values (for precise diagnostics, e.g. `unit = "..."`).
     pub str_spans: Vec<(String, proc_macro2::Span)>,
+    /// Compile-time unit conversions parsed from `<num> * <CONST>` (`(key, expected_si_unit, const_name, span)`).
+    pub conv_units: Vec<(String, &'static str, String, proc_macro2::Span)>,
+}
+
+/// Compile-time conversion factors `(factor_to_si, expected_si_unit)` matching `sysml_dsl::units`.
+pub fn unit_conversion_const(name: &str) -> Option<(f64, &'static str)> {
+    Some(match name {
+        "MM" => (1e-3, "m"),
+        "CM" => (1e-2, "m"),
+        "KM" => (1e3, "m"),
+        "IN" => (0.0254, "m"),
+        "FT" => (0.3048, "m"),
+        "NM" => (1852.0, "m"),
+        "KNOT" => (1852.0 / 3600.0, "m/s"),
+        "KM_H" => (1000.0 / 3600.0, "m/s"),
+        "G" => (1e-3, "kg"),
+        "TONNE" => (1e3, "kg"),
+        "LB" => (0.45359237, "kg"),
+        "KN" => (1e3, "N"),
+        "LBF" => (4.4482216152605, "N"),
+        "KW" => (1e3, "W"),
+        "MW" => (1e6, "W"),
+        "PS" => (735.49875, "W"),
+        "BHP" | "HP" => (745.6998715822702, "W"),
+        "KJ" => (1e3, "J"),
+        "MJ" => (1e6, "J"),
+        "WH" => (3600.0, "J"),
+        "KWH" => (3_600_000.0, "J"),
+        "KPA" => (1e3, "Pa"),
+        "MPA" => (1e6, "Pa"),
+        "BAR" => (1e5, "Pa"),
+        "PSI" => (6894.757293168361, "Pa"),
+        "ATM" => (101_325.0, "Pa"),
+        "MS" => (1e-3, "s"),
+        "MIN" => (60.0, "s"),
+        "HOUR" => (3600.0, "s"),
+        "DEG" => (std::f64::consts::PI / 180.0, "rad"),
+        "KHZ" => (1e3, "Hz"),
+        "MHZ" => (1e6, "Hz"),
+        "GHZ" => (1e9, "Hz"),
+        _ => return None,
+    })
+}
+
+fn format_si_value(v: f64) -> String {
+    // Round to 12 significant digits to eliminate binary-float artifacts like `300.00000000000006`.
+    let cleaned = if v == 0.0 || !v.is_finite() {
+        v
+    } else {
+        let mag = v.abs().log10().floor();
+        let scale = 10f64.powf(11.0 - mag);
+        if scale.is_finite() && scale > 0.0 {
+            (v * scale).round() / scale
+        } else {
+            v
+        }
+    };
+    let s = format!("{cleaned}");
+    if s.contains('.') || s.contains('e') || s.contains('E') {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+/// Normalize a `redefines = "..."` string: plain `snake_case` (`dry_mass`) becomes SysML
+/// `camelCase` (`dryMass`) so authors can write either the Rust field name or the SysML name.
+pub fn normalize_redefines_name(raw: String) -> String {
+    if raw.contains('_') && !raw.contains("::") && !raw.chars().any(|c| c.is_ascii_uppercase()) {
+        snake_to_camel(&raw)
+    } else {
+        raw
+    }
+}
+
+/// Inject missing `Debug` / `Clone` (and `Default` when `include_default` is true, e.g. for
+/// `#[sysml::item]` / `#[sysml::port]` which do not generate a custom `impl Default`).
+pub fn ensure_default_derives(item: &mut syn::ItemStruct, include_default: bool) {
+    let mut has_debug = false;
+    let mut has_clone = false;
+    let mut has_default = false;
+    for attr in &item.attrs {
+        if attr.path().is_ident("derive") {
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("Debug") {
+                    has_debug = true;
+                } else if meta.path.is_ident("Clone") {
+                    has_clone = true;
+                } else if meta.path.is_ident("Default") {
+                    has_default = true;
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut missing: Vec<TokenStream> = Vec::new();
+    if !has_debug {
+        missing.push(quote!(::core::fmt::Debug));
+    }
+    if !has_clone {
+        missing.push(quote!(::core::clone::Clone));
+    }
+    if include_default && !has_default {
+        missing.push(quote!(::core::default::Default));
+    }
+    if !missing.is_empty() {
+        let attr: Attribute = syn::parse_quote!(#[derive(#(#missing),*)]);
+        item.attrs.push(attr);
+    }
 }
 
 impl Parse for KvArgs {
@@ -248,12 +357,34 @@ impl Parse for KvArgs {
                 } else if input.peek(syn::LitBool) {
                     let b: syn::LitBool = input.parse()?;
                     out.strings.push((key_str, b.value.to_string()));
-                } else if input.peek(syn::LitInt) {
-                    let n: syn::LitInt = input.parse()?;
-                    out.strings.push((key_str, n.to_string()));
-                } else if input.peek(syn::LitFloat) {
-                    let n: syn::LitFloat = input.parse()?;
-                    out.strings.push((key_str, n.to_string()));
+                } else if input.peek(syn::LitInt) || input.peek(syn::LitFloat) {
+                    let (raw_s, num_val) = if input.peek(syn::LitFloat) {
+                        let n: syn::LitFloat = input.parse()?;
+                        (n.to_string(), n.base10_parse::<f64>()?)
+                    } else {
+                        let n: syn::LitInt = input.parse()?;
+                        (n.to_string(), n.base10_parse::<f64>()?)
+                    };
+                    if input.peek(Token![*]) {
+                        let _star: Token![*] = input.parse()?;
+                        let unit_id: Ident = input.parse()?;
+                        let cname = unit_id.to_string();
+                        let Some((factor, si_unit)) = unit_conversion_const(&cname) else {
+                            return Err(syn::Error::new(
+                                unit_id.span(),
+                                format!(
+                                    "unknown compile-time unit conversion constant `{cname}`\n\
+                                     help: supported constants: MM, CM, KM, IN, FT, NM, KNOT, KM_H, G, TONNE, LB, \
+                                     KN, LBF, KW, MW, PS, BHP, HP, KJ, MJ, WH, KWH, KPA, MPA, BAR, PSI, ATM, \
+                                     MS, MIN, HOUR, DEG, KHZ, MHZ, GHZ"
+                                ),
+                            ));
+                        };
+                        out.conv_units.push((key_str.clone(), si_unit, cname, unit_id.span()));
+                        out.strings.push((key_str, format_si_value(num_val * factor)));
+                    } else {
+                        out.strings.push((key_str, raw_s));
+                    }
                 } else {
                     let p: Path = input.parse()?;
                     out.paths.push((key_str, p));
@@ -528,7 +659,11 @@ pub fn build_attr_usage_tokens(
     tbd_marks.extend(crate::tbd::extract_tbd_marks(attrs)?);
     let tbd_tok = crate::tbd::quote_marks(&tbd_marks);
     let name_override = extract_sysml_name_override(attrs)?.or_else(|| kv.get_str("name"));
-    let mut redefines = kv.get_all_str("redefines");
+    let mut redefines: Vec<String> = kv
+        .get_all_str("redefines")
+        .into_iter()
+        .map(normalize_redefines_name)
+        .collect();
     if redefines.is_empty() && kv.has_flag("redefines") {
         redefines.push(snake_to_camel(field_name_rust));
     }
@@ -581,6 +716,32 @@ pub fn build_attr_usage_tokens(
         .or_else(|| kv.get_str("expr"));
     let unit = kv.get_str("unit");
     crate::units_check::validate_unit_kv(&kv)?;
+    for (k, expected_si, cname, sp) in &kv.conv_units {
+        if k == "default" || k == "value" {
+            match unit.as_deref() {
+                Some(u) if u == *expected_si => {}
+                Some(u) => {
+                    return Err(syn::Error::new(
+                        *sp,
+                        format!(
+                            "conversion constant `{cname}` produces SI unit `{expected_si}`, \
+                             but attribute `{field_name_rust}` declares `unit = \"{u}\"`\n\
+                             help: change to `unit = \"{expected_si}\"` or use a constant matching `{u}`"
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(syn::Error::new(
+                        *sp,
+                        format!(
+                            "conversion constant `{cname}` produces SI unit `{expected_si}`, \
+                             so attribute `{field_name_rust}` must declare `unit = \"{expected_si}\"`"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     let budget_tok = match crate::units_check::budget_role(&kv, field_name_rust, attr_span)? {
         Some(v) => {
             let id = syn::Ident::new(v, proc_macro2::Span::call_site());

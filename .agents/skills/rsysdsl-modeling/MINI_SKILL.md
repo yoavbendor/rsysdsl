@@ -7,39 +7,37 @@ Use this compact guide instead of the full manual when authoring a new model wit
 ## 5 Non-Negotiable Rules
 
 1. **Out-of-source only:** Run `rsysdsl new <name>` (scaffolds `~/my_sys/<name>`). Never write user models inside `rsysdsl/examples/`.
-2. **Rust only:** Edit `src/lib.rs`. Never hand-edit `.sysml`.
+2. **Rust only:** Edit `src/lib.rs`, or the package files of a `rsysdsl new --split` crate (`src/types.rs`, `src/requirements.rs`, `src/subsystems.rs`, `src/context.rs`). Never hand-edit `.sysml`.
 3. **No raw Rust in `#[sysml::package]`:** No raw `fn`, `impl`, `static`, `trait`, or unannotated `struct`/`enum`. Pure formulas use `#[sysml::calc] pub fn`.
 4. **Never invent numbers or units:**
    - Every numeric `#[sysml::attr]` MUST declare one of: `unit = "<SI>"`, `dimensionless`, `tbd_unit = "reason"`, or `custom_unit = "reason"` (with `unit = "..."`).
    - Missing spec value? Use `tbd_value = "reason"` (NO `default = ...`).
-   - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Never use `ms`, `kN`, `%`, `rpm` without `custom_unit = "reason"`.
+   - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Convert non-SI source values at compile time with `sysml_dsl::prelude` constants (e.g. `default = 37.0 * WH, unit = "J"`, `default = 6.0 * BAR, unit = "Pa"`, `default = 7.5 * KW, unit = "W"`, `MM`/`CM`/`KM`/`IN`/`FT`/`NM`/`KNOT`/`KM_H`/`TONNE`/`LB`/`KN`/`LBF`/`KW`/`MW`/`PS`/`BHP`/`HP`/`WH`/`KWH`/`BAR`/`PSI`/`ATM`/`MS`/`MIN`/`HOUR`/`DEG`/`KHZ`/`MHZ`/`GHZ`).
+   - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part] pub impeller: [Impeller; 5]` (exact count is inferred from `[T; N]`; add `mult = "2..5"` only for ranges).
+   - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (a compile error in `--split` crates when missing; a `#[sysml::requirement]` with `#[sysml::rationale("Source: ...")]` already covers its limit attributes).
 5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
 
 ---
 
 ## Single Canonical Template (4 Layers)
 
-Edit `src/lib.rs` in order **STEP 1 → STEP 2 → STEP 3 → STEP 4**, running `rsysdsl check` after each step:
+Edit `src/lib.rs` (or the 4 split files) in order **STEP 1 → STEP 2 → STEP 3 → STEP 4**, running `rsysdsl check` after each step (`Debug`/`Clone`/`Default` and standard SysML imports `ScalarValues::*`, `SI::*`, `ModelingMetadata::*` are injected automatically):
 
 ```rust
 use sysml_dsl::prelude::*;
 
-// STEP 1: Payloads, Ports, Interfaces
+// STEP 1: Payloads, Ports, Interfaces (marker items may be unit structs: `pub struct Signal;`)
 #[sysml::package(name = "DemoTypes")]
-#[sysml::import("ScalarValues::*")]
-#[sysml::import("SI::*")]
 pub mod types {
     use super::*;
 
     #[sysml::item]
-    #[derive(Debug, Clone, Copy, Default)]
     pub struct PowerFlow {
         #[sysml::attr(default = 100.0, unit = "W")]
         pub power: Quantity<f64>,
     }
 
     #[sysml::port]
-    #[derive(Debug, Clone, Copy, Default)]
     pub struct PowerPort {
         #[sysml::out_item]
         pub flow: PowerFlow,
@@ -56,16 +54,12 @@ pub mod types {
 
 // STEP 2: Requirements (limit = default or tbd_value; measured = evidence, NO default)
 #[sysml::package(name = "DemoRequirements")]
-#[sysml::import("ModelingMetadata::*")]
-#[sysml::import("ScalarValues::*")]
-#[sysml::import("SI::*")]
 pub mod requirements {
     use super::*;
 
     #[sysml::requirement(id = "REQ-001")]
     #[sysml::rationale("Source: Spec §2.1")]
     #[sysml::require_constraint(actual_power <= max_power)]
-    #[derive(Debug, Clone, Copy)]
     pub struct PowerBudgetReq {
         #[sysml::attr(default = 500.0, unit = "W")]
         pub max_power: Quantity<f64>,
@@ -77,7 +71,6 @@ pub mod requirements {
 // STEP 3: Subsystems (realizing part carries #[sysml::satisfy])
 #[sysml::package(name = "DemoSubsystems")]
 #[sysml::import("DemoTypes::*")]
-#[sysml::import("SI::*")]
 pub mod subsystems {
     use super::requirements::*;
     use super::types::*;
@@ -85,7 +78,6 @@ pub mod subsystems {
 
     #[sysml::part]
     #[sysml::satisfy(req = PowerBudgetReq, id = "REQ-001")]
-    #[derive(Debug, Clone, Copy)]
     pub struct Supply {
         #[sysml::attr(default = 24.0, unit = "V")]
         pub voltage: Quantity<f64>,
@@ -94,7 +86,6 @@ pub mod subsystems {
     }
 
     #[sysml::part]
-    #[derive(Debug, Clone, Copy)]
     pub struct Load {
         #[sysml::port]
         pub input: Conjugated<PowerPort>,
@@ -112,7 +103,6 @@ pub mod context {
 
     #[sysml::part]
     #[sysml::connect(interface = PowerLink, name = "pwr", from = supply.out, to = load.input)]
-    #[derive(Debug, Clone, Copy)]
     pub struct DemoSystem {
         #[sysml::part] pub supply: Supply,
         #[sysml::part] pub load: Load,
@@ -135,36 +125,39 @@ Add `use sysml_std::prelude::*;` (Rust) + the matching `#[sysml::import("SysmlSt
 | Timing / TSN | `SysmlStdTiming::*` | `PtpGrandmaster`, `TimeAwareBridge`, `PtpEndStation`, `PtpSyncLink` |
 
 ```rust
-// Specializing a sysml-std base (redefine known specs; use tbd_value if omitted):
+// Specializing a sysml-std base (bare `redefines` matches the Rust field name automatically):
 #[sysml::part]
 #[sysml::specializes(SensorBase)]
-#[derive(Debug, Clone, Copy)]
 pub struct TempSensor {
-    #[sysml::attr(redefines = "sampleRate", default = 10.0, unit = "Hz")] // camelCase SysML name
+    #[sysml::attr(redefines, default = 10.0, unit = "Hz")]
     pub sample_rate: Quantity<f64>,
 }
 ```
 
-**Override, never copy:** declare a property ONCE on the class; each variant/instance redefines it with its own value. A renamed copy (`torpedo_length` beside inherited `length`) or the same attribute repeated on siblings (`beam` on both `U47` and `U96`) is a lint warning (`renamed_inherited_attribute`, `repeated_sibling_attribute`).
+**Override, never copy:** declare a property ONCE on the class; each variant/instance redefines it with its own value. A renamed copy (`housing_length` beside inherited `length`) or the same attribute repeated on siblings (`width` on both `P20` and `P40`) is a lint warning (`renamed_inherited_attribute`, `repeated_sibling_attribute`).
 
 ```rust
 #[sysml::part(abstract)]
-#[derive(Debug, Clone, Copy)]
-pub struct TypeViiBoat {                    // the class: declare once
-    #[sysml::attr(unit = "kg", tbd_value = "varies by boat")]
-    pub surface_displacement: Quantity<f64>,
+pub struct PumpPlatform {                  // the class: declare once
+    #[sysml::attr(unit = "kg", tbd_value = "varies by model")]
+    pub dry_mass: Quantity<f64>,
 }
 #[sysml::part]
-#[sysml::specializes(TypeViiBoat)]
-#[derive(Debug, Clone, Copy)]
-pub struct U96 {                            // an instance: override the value
-    /// Source: German submarine U-96 (1940) › Design (line 9): "displacement of 769 t"
-    #[sysml::attr(redefines = "surfaceDisplacement", default = 769000.0, unit = "kg")]
-    pub surface_displacement: Quantity<f64>,
+#[sysml::specializes(PumpPlatform)]
+pub struct P40 {                            // a variant: override the value
+    /// Source: P-series datasheet (rev C) › Model P40 (line 9): "dry mass of 19.3 kg"
+    #[sysml::attr(redefines, default = 19.3, unit = "kg")]
+    pub dry_mass: Quantity<f64>,
 }
 ```
 
 When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files target/<snake>.sysml --format markdown` to generate an `#[sysml::part(abstract)]` parent skeleton.
+
+---
+
+## More Per Topic
+
+[`references/REFERENCE.md`](references/REFERENCE.md) has one short section per topic: `skeleton` (compile the architecture with TBD values first), `override`, `multiplicity`, `tbd`, `source`, `units`, `requirement`, `connect`, `instances`.
 
 ---
 
@@ -179,6 +172,10 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]`. |
 | `renamed_inherited_attribute` / `repeated_sibling_attribute` (lint) | Declare the attribute once on the parent; on each child use `#[sysml::attr(redefines = "camelName", default = ..., unit = "...")]` (example above). |
+| `repeated_sibling_part` (lint) | A part every variant has goes once on the abstract base (`#[sysml::part] pub controller: Controller`); delete the copies. A variant with a different count uses `#[sysml::part(redefines = "inletValve", mult = "4")] pub inlet_valve: [InletValve; 4]`, and the base states the range (`mult = "2..4"`). |
+| `count_attribute_instead_of_multiplicity` (lint) | Delete the count attribute; put `mult = "<n>"` on the part usage and make the field `[Part; n]`. |
+| `attribute ... states a value but has no source` | Add the `/// Source: ...` line above it, or turn the value into `tbd_value = "reason"`. |
+| `requirement ... has no source` | Add `#[sysml::rationale("Source: <Doc> › <Section> (line N): <shall sentence>")]`. |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
 | PTP / TSN / packet sim? | Model declaratively with `SysmlStdTiming` (`examples/ptp_switch`); put `sysml_sim::des` (gPTP/QoS) & `sysml_sim::bfs` (BMCA) runners in a separate `<name>_sim` crate (`examples/ptp_switch_sim`). |
 
@@ -193,8 +190,8 @@ For 2B–14B local/fast models (Gemma 4, Haiku, Qwen), prefer the grammar-constr
 python3 tools/small_model_eval/spec_to_rsysdsl.py \
   --provider ollama --model gemma4:e2b --name drone_gimbal --task "..."
 
-# Multi-subsystem (Apollo-scale): generate per subsystem, stitch into one multi-package crate, and check:
+# Multi-subsystem (large system): generate per subsystem, stitch into one multi-package crate, and check:
 python3 tools/small_model_eval/stitch_subsystems.py \
   --manifest mission_manifest.json --provider ollama --model gemma4:e2b \
-  --dir ~/my_sys/apollo_mini --check
+  --dir ~/my_sys/big_system --check
 ```

@@ -209,7 +209,12 @@ fn build_audit_report(
     let mut total_calcs = 0usize;
 
     for pkg in &model.packages {
-        collect_pkg(pkg, &mut req_defs, &mut satisfied_req_names, &mut total_calcs);
+        collect_pkg(
+            pkg,
+            &mut req_defs,
+            &mut satisfied_req_names,
+            &mut total_calcs,
+        );
     }
 
     let mut findings = Vec::new();
@@ -228,15 +233,21 @@ fn build_audit_report(
             });
         }
     }
-    if strict {
-        for warn in &val.warnings {
-            findings.push(AuditFinding {
-                rule: format!("openmbee:strict-warning:{}", warn.stage),
-                severity: "error".to_string(),
-                element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
-                message: warn.message.clone(),
-            });
-        }
+    for warn in &val.warnings {
+        findings.push(AuditFinding {
+            rule: if strict {
+                format!("openmbee:strict-warning:{}", warn.stage)
+            } else {
+                format!("openmbee:warning:{}", warn.stage)
+            },
+            severity: if strict {
+                "error".to_string()
+            } else {
+                "warning".to_string()
+            },
+            element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
+            message: warn.message.clone(),
+        });
     }
 
     let mut orphan_requirements = Vec::new();
@@ -370,6 +381,14 @@ fn collect_pkg<'a>(
     satisfied_req_names: &mut BTreeSet<String>,
     total_calcs: &mut usize,
 ) {
+    let mut pkg_usage_to_def: BTreeMap<String, String> = BTreeMap::new();
+    for member in &pkg.members {
+        if let PackageMember::RequirementUsage(ru) = member {
+            if let Some(ty) = &ru.type_name {
+                pkg_usage_to_def.insert(ru.name.clone(), simple_name(ty));
+            }
+        }
+    }
     for member in &pkg.members {
         match member {
             PackageMember::Package(sub) => {
@@ -391,6 +410,13 @@ fn collect_pkg<'a>(
             }
             PackageMember::RequirementUsage(ru) => {
                 collect_req_usage(ru, satisfied_req_names);
+            }
+            PackageMember::Satisfy(s) => {
+                let key = simple_name(&s.requirement);
+                if let Some(def_name) = pkg_usage_to_def.get(&key) {
+                    satisfied_req_names.insert(def_name.clone());
+                }
+                satisfied_req_names.insert(key);
             }
             _ => {}
         }
@@ -458,22 +484,34 @@ mod tests {
             members: vec![
                 req(
                     "Fits",
-                    vec![attr("limit", Some("100.0"), "W", false), attr("draw", Some("80.0"), "W", false)],
+                    vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("draw", Some("80.0"), "W", false),
+                    ],
                     "draw <= limit",
                 ),
                 req(
                     "Exceeds",
-                    vec![attr("limit", Some("100.0"), "W", false), attr("draw", Some("120.0"), "W", false)],
+                    vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("draw", Some("120.0"), "W", false),
+                    ],
                     "draw <= limit",
                 ),
                 req(
                     "Unmeasured",
-                    vec![attr("limit", Some("100.0"), "W", false), attr("draw", None, "W", true)],
+                    vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("draw", None, "W", true),
+                    ],
                     "draw <= limit",
                 ),
                 req(
                     "Mismatched",
-                    vec![attr("limit", Some("100.0"), "W", false), attr("time", Some("2.0"), "s", false)],
+                    vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("time", Some("2.0"), "s", false),
+                    ],
                     "time <= limit",
                 ),
             ],
@@ -490,7 +528,10 @@ mod tests {
         assert_eq!(verdict("Exceeds"), Some(Verdict::Fail));
         assert_eq!(verdict("Unmeasured"), Some(Verdict::Unknown));
         assert_eq!(verdict("Mismatched"), Some(Verdict::Error));
-        let unmeasured = evals.iter().find(|e| e.requirement.contains("Unmeasured")).unwrap();
+        let unmeasured = evals
+            .iter()
+            .find(|e| e.requirement.contains("Unmeasured"))
+            .unwrap();
         assert!(unmeasured.constraints[0].reasons[0].contains("evidence"));
 
         let report = audit_model("reqs", &model, None);

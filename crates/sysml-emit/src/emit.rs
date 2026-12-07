@@ -5,20 +5,131 @@ use sysml_ir::*;
 
 /// SysML v2 reserved keywords that must be single-quoted if used as an identifier.
 const SYSML_KEYWORDS: &[&str] = &[
-    "about", "abstract", "accept", "action", "actor", "after", "alias", "all", "allocate",
-    "allocation", "analysis", "and", "as", "assert", "assign", "assume", "at", "attribute",
-    "bind", "binding", "by", "calc", "case", "comment", "concern", "connect", "connection",
-    "constraint", "decide", "def", "default", "defined", "dependency", "derived", "do", "doc",
-    "else", "end", "entry", "enum", "event", "exhibit", "exit", "expose", "false", "filter",
-    "first", "flow", "for", "fork", "frame", "from", "hastype", "if", "implies", "import", "in",
-    "include", "individual", "inout", "interface", "istype", "item", "join", "language",
-    "library", "locale", "loop", "merge", "message", "meta", "metadata", "nonunique", "not",
-    "null", "objective", "occurrence", "of", "or", "ordered", "out", "package", "parallel",
-    "part", "perform", "port", "private", "protected", "public", "redefines", "ref", "references",
-    "render", "rendering", "rep", "require", "requirement", "return", "satisfy", "send",
-    "snapshot", "specializes", "stakeholder", "standard", "state", "subject", "subsets",
-    "succession", "terminate", "then", "timeslice", "to", "transition", "true", "until", "use",
-    "variant", "variation", "verification", "verify", "via", "view", "viewpoint", "when", "while",
+    "about",
+    "abstract",
+    "accept",
+    "action",
+    "actor",
+    "after",
+    "alias",
+    "all",
+    "allocate",
+    "allocation",
+    "analysis",
+    "and",
+    "as",
+    "assert",
+    "assign",
+    "assume",
+    "at",
+    "attribute",
+    "bind",
+    "binding",
+    "by",
+    "calc",
+    "case",
+    "comment",
+    "concern",
+    "connect",
+    "connection",
+    "constraint",
+    "decide",
+    "def",
+    "default",
+    "defined",
+    "dependency",
+    "derived",
+    "do",
+    "doc",
+    "else",
+    "end",
+    "entry",
+    "enum",
+    "event",
+    "exhibit",
+    "exit",
+    "expose",
+    "false",
+    "filter",
+    "first",
+    "flow",
+    "for",
+    "fork",
+    "frame",
+    "from",
+    "hastype",
+    "if",
+    "implies",
+    "import",
+    "in",
+    "include",
+    "individual",
+    "inout",
+    "interface",
+    "istype",
+    "item",
+    "join",
+    "language",
+    "library",
+    "locale",
+    "loop",
+    "merge",
+    "message",
+    "meta",
+    "metadata",
+    "nonunique",
+    "not",
+    "null",
+    "objective",
+    "occurrence",
+    "of",
+    "or",
+    "ordered",
+    "out",
+    "package",
+    "parallel",
+    "part",
+    "perform",
+    "port",
+    "private",
+    "protected",
+    "public",
+    "redefines",
+    "ref",
+    "references",
+    "render",
+    "rendering",
+    "rep",
+    "require",
+    "requirement",
+    "return",
+    "satisfy",
+    "send",
+    "snapshot",
+    "specializes",
+    "stakeholder",
+    "standard",
+    "state",
+    "subject",
+    "subsets",
+    "succession",
+    "terminate",
+    "then",
+    "timeslice",
+    "to",
+    "transition",
+    "true",
+    "until",
+    "use",
+    "variant",
+    "variation",
+    "verification",
+    "verify",
+    "via",
+    "view",
+    "viewpoint",
+    "when",
+    "while",
     "xor",
 ];
 
@@ -154,7 +265,10 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
     let mut model = crate::resolve::qualify_requirement_refs(model);
     if auto_budget_pkg
         && model_has_budget_roles(&model)
-        && !model.packages.iter().any(|p| p.name == BUDGET_METADATA_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == BUDGET_METADATA_PACKAGE)
     {
         model.packages.push(budget_metadata_package());
     }
@@ -166,11 +280,16 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
             .iter()
             .any(|p| p.name == CUSTOM_UNIT_METADATA_PACKAGE)
     {
-        model.packages.push(custom_unit_metadata_package(&custom_units));
+        model
+            .packages
+            .push(custom_unit_metadata_package(&custom_units));
     }
     // TBD markers reference `TbdMetadata::TBD`: include its definition so authors cannot forget it.
     if crate::tbd::model_has_tbd(&model)
-        && !model.packages.iter().any(|p| p.name == TBD_METADATA_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == TBD_METADATA_PACKAGE)
     {
         model.packages.push(tbd_metadata_package());
     }
@@ -216,7 +335,11 @@ fn emit_comment(c: &Comment, level: usize, out: &mut String) {
     let clean = sanitize_doc(c.body.trim());
     match &c.name {
         Some(name) => {
-            let _ = writeln!(out, "{ind}comment {} /* {clean} */", escape_sysml_name(name));
+            let _ = writeln!(
+                out,
+                "{ind}comment {} /* {clean} */",
+                escape_sysml_name(name)
+            );
         }
         None => {
             let _ = writeln!(out, "{ind}comment /* {clean} */");
@@ -261,17 +384,31 @@ fn emit_package_into(pkg: &Package, level: usize, out: &mut String) {
         }
     }
 
+    let req_usages: std::collections::BTreeSet<&str> = pkg
+        .members
+        .iter()
+        .filter_map(|m| match m {
+            PackageMember::RequirementUsage(r) => Some(r.name.as_str()),
+            _ => None,
+        })
+        .collect();
+
     for (i, member) in pkg.members.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        emit_member(member, level + 1, out);
+        emit_member(member, &req_usages, level + 1, out);
     }
 
     let _ = writeln!(out, "{ind}}}");
 }
 
-fn emit_member(member: &PackageMember, level: usize, out: &mut String) {
+fn emit_member(
+    member: &PackageMember,
+    req_usages: &std::collections::BTreeSet<&str>,
+    level: usize,
+    out: &mut String,
+) {
     match member {
         PackageMember::Package(p) => emit_package_into(p, level, out),
         PackageMember::PartDef(p) => emit_part_def(p, level, out),
@@ -287,13 +424,14 @@ fn emit_member(member: &PackageMember, level: usize, out: &mut String) {
         PackageMember::StateDef(s) => emit_state_def(s, level, out),
         PackageMember::RequirementDef(r) => emit_requirement_def(r, level, out),
         PackageMember::RequirementUsage(r) => emit_requirement_usage(r, level, out),
-        PackageMember::VerificationDef(v) => emit_verification_def(v, level, out),
+        PackageMember::VerificationDef(v) => emit_verification_def(v, req_usages, level, out),
         PackageMember::CalcDef(c) => emit_calc(c, true, level, out),
         PackageMember::CalcUsage(c) => emit_calc(c, false, level, out),
         PackageMember::AnalysisDef(a) => emit_analysis_def(a, level, out),
         PackageMember::AnalysisUsage(a) => emit_analysis_usage(a, level, out),
         PackageMember::ViewUsage(v) => emit_view_usage(v, level, out),
         PackageMember::MetadataDef(m) => emit_metadata_def(m, level, out),
+        PackageMember::Satisfy(s) => emit_satisfy(s, level, out),
     }
 }
 
@@ -311,7 +449,11 @@ fn emit_specializes(specs: &[String], out: &mut String) {
 fn emit_attribute_def(a: &AttributeDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if a.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}attribute def {}", escape_sysml_name(&a.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}attribute def {}",
+        escape_sysml_name(&a.name)
+    );
     emit_specializes(&a.specializes, out);
     if a.doc.is_some() || !a.attributes.is_empty() {
         let _ = writeln!(out, " {{");
@@ -416,7 +558,12 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     } else {
         a.doc.clone()
     };
-    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() || a.budget_role.is_some() || a.budget_aggregate {
+    if doc.is_some()
+        || !a.nested_attributes.is_empty()
+        || !a.tbd.is_empty()
+        || a.budget_role.is_some()
+        || a.budget_aggregate
+    {
         let _ = writeln!(out, " {{");
         emit_doc(&doc, level + 1, out);
         emit_tbd(&a.tbd, level + 1, out);
@@ -428,7 +575,11 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
                 BUDGET_METADATA_PACKAGE,
                 BUDGET_ROLE_DEF,
                 role.as_str(),
-                if a.budget_aggregate { " aggregate = true;" } else { "" }
+                if a.budget_aggregate {
+                    " aggregate = true;"
+                } else {
+                    ""
+                }
             );
         }
         for sub in &a.nested_attributes {
@@ -490,11 +641,7 @@ fn emit_directed_item(it: &DirectedItem, level: usize, out: &mut String) {
             escape_sysml_name(&it.name),
         );
     } else {
-        let _ = write!(
-            out,
-            "{ind}{dir}item {}{mult}",
-            escape_sysml_name(&it.name),
-        );
+        let _ = write!(out, "{ind}{dir}item {}{mult}", escape_sysml_name(&it.name),);
     }
     if !it.type_name.is_empty() {
         let _ = write!(out, " : {}", format_qualified(&it.type_name));
@@ -564,6 +711,12 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             .join(", ");
         if p.redefines.len() == 1 && p.redefines[0] == p.name {
             let _ = write!(out, "{ind}port{mult} :>> {joined}");
+        } else if p.type_name.is_empty() {
+            let _ = write!(
+                out,
+                "{ind}port {}{mult} :>> {joined}",
+                escape_sysml_name(&p.name),
+            );
         } else {
             let _ = write!(
                 out,
@@ -572,6 +725,8 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
                 format_qualified(&p.type_name)
             );
         }
+    } else if p.type_name.is_empty() {
+        let _ = write!(out, "{ind}port {}{mult}", escape_sysml_name(&p.name));
     } else {
         let _ = write!(
             out,
@@ -593,7 +748,11 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
 fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if i.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}interface def {}", escape_sysml_name(&i.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}interface def {}",
+        escape_sysml_name(&i.name)
+    );
     emit_specializes(&i.specializes, out);
     if i.doc.is_none() && i.attributes.is_empty() && i.ends.is_empty() && i.tbd.is_empty() {
         let _ = writeln!(out, ";");
@@ -626,7 +785,11 @@ fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
 fn emit_connection_def(c: &ConnectionDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if c.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}connection def {}", escape_sysml_name(&c.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}connection def {}",
+        escape_sysml_name(&c.name)
+    );
     emit_specializes(&c.specializes, out);
     if c.doc.is_none() && c.ends.is_empty() {
         let _ = writeln!(out, ";");
@@ -773,12 +936,18 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         || !p.connections.is_empty()
         || !p.requirements.is_empty()
         || !p.portions.is_empty()
-        || !p.tbd.is_empty();
+        || !p.tbd.is_empty()
+        || !p.flows.is_empty()
+        || !p.bindings.is_empty()
+        || !p.comments.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
     } else {
         let _ = writeln!(out, " {{");
         emit_doc(&p.doc, level + 1, out);
+        for c in &p.comments {
+            emit_comment(c, level + 1, out);
+        }
         emit_tbd(&p.tbd, level + 1, out);
         for a in &p.attributes {
             emit_attribute_usage(a, level + 1, out);
@@ -798,6 +967,12 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         for conn in &p.connections {
             emit_connection_usage(conn, level + 1, out);
         }
+        for fl in &p.flows {
+            emit_flow_usage(fl, level + 1, out);
+        }
+        for b in &p.bindings {
+            emit_binding_usage(b, level + 1, out);
+        }
         for req in &p.requirements {
             emit_requirement_usage(req, level + 1, out);
         }
@@ -808,6 +983,30 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
     }
 }
 
+fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
+    let ind = indent(level);
+    let _ = write!(out, "{ind}flow");
+    if let Some(name) = &f.name {
+        let _ = write!(out, " {}", escape_sysml_name(name));
+    }
+    if let Some(ty) = &f.item_type {
+        let _ = write!(out, " of {}", format_qualified(ty));
+    }
+    if let (Some(from), Some(to)) = (&f.from, &f.to) {
+        let _ = write!(out, " from {} to {}", format_ref(from), format_ref(to));
+    }
+    let _ = writeln!(out, ";");
+}
+
+fn emit_binding_usage(b: &BindingUsage, level: usize, out: &mut String) {
+    let ind = indent(level);
+    let _ = write!(out, "{ind}bind");
+    if let Some(name) = &b.name {
+        let _ = write!(out, " {}", escape_sysml_name(name));
+    }
+    let _ = writeln!(out, " {} = {};", format_ref(&b.lhs), format_ref(&b.rhs));
+}
+
 fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let then_kw = if p.is_then { "then " } else { "" };
@@ -815,7 +1014,15 @@ fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
         PortionKind::Timeslice => "timeslice",
         PortionKind::Snapshot => "snapshot",
     };
-    let _ = write!(out, "{ind}{then_kw}{kind_kw} {}", escape_sysml_name(&p.name));
+    if p.name.is_empty() {
+        let _ = write!(out, "{ind}{then_kw}{kind_kw}");
+    } else {
+        let _ = write!(
+            out,
+            "{ind}{then_kw}{kind_kw} {}",
+            escape_sysml_name(&p.name)
+        );
+    }
     if !p.subsets.is_empty() {
         let joined = p
             .subsets
@@ -893,7 +1100,11 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         || !p.refinements.is_empty()
         || !p.fmea.is_empty()
         || !p.asil_decompositions.is_empty()
-        || !p.tbd.is_empty();
+        || !p.tbd.is_empty()
+        || !p.attribute_defs.is_empty()
+        || !p.enum_defs.is_empty()
+        || !p.flows.is_empty()
+        || !p.bindings.is_empty();
 
     if !has_body {
         let _ = writeln!(out, ";");
@@ -926,9 +1137,25 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}goal = \"{}\";", indent(level + 2), d.goal);
         let _ = writeln!(out, "{}leftPart = \"{}\";", indent(level + 2), d.left_part);
         let _ = writeln!(out, "{}leftAsil = \"{}\";", indent(level + 2), d.left_asil);
-        let _ = writeln!(out, "{}rightPart = \"{}\";", indent(level + 2), d.right_part);
-        let _ = writeln!(out, "{}rightAsil = \"{}\";", indent(level + 2), d.right_asil);
+        let _ = writeln!(
+            out,
+            "{}rightPart = \"{}\";",
+            indent(level + 2),
+            d.right_part
+        );
+        let _ = writeln!(
+            out,
+            "{}rightAsil = \"{}\";",
+            indent(level + 2),
+            d.right_asil
+        );
         let _ = writeln!(out, "{}}}", indent(level + 1));
+    }
+    for ad in &p.attribute_defs {
+        emit_attribute_def(ad, level + 1, out);
+    }
+    for ed in &p.enum_defs {
+        emit_enum_def(ed, level + 1, out);
     }
     for a in &p.attributes {
         emit_attribute_usage(a, level + 1, out);
@@ -963,6 +1190,12 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
     }
     for conn in &p.connections {
         emit_connection_usage(conn, level + 1, out);
+    }
+    for fl in &p.flows {
+        emit_flow_usage(fl, level + 1, out);
+    }
+    for b in &p.bindings {
+        emit_binding_usage(b, level + 1, out);
     }
     for alloc in &p.allocations {
         let from_s = format_ref(&alloc.from);
@@ -1263,6 +1496,7 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
         || !r.require_constraints.is_empty()
         || !r.assume_constraints.is_empty()
         || !r.refinements.is_empty()
+        || !r.nested_requirements.is_empty()
         || !r.tbd.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1304,6 +1538,9 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
     }
     for c in &r.require_constraints {
         let _ = writeln!(out, "{}require constraint {{ {c} }}", indent(level + 1));
+    }
+    for nested in &r.nested_requirements {
+        emit_requirement_usage(nested, level + 1, out);
     }
     for rf in &r.refinements {
         let _ = writeln!(
@@ -1404,9 +1641,19 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
             }
             (Some(v), None) => {
                 // A plain feature path is name-escaped; a lifted expression is kept verbatim.
-                let is_path = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-                let v = if is_path { format_ref(v) } else { v.trim().to_string() };
-                let _ = writeln!(out, "{inner}attribute :>> {} = {v};", format_ref(&b.attribute));
+                let is_path = v
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                let v = if is_path {
+                    format_ref(v)
+                } else {
+                    v.trim().to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "{inner}attribute :>> {} = {v};",
+                    format_ref(&b.attribute)
+                );
             }
             (None, None) => {
                 let _ = writeln!(out, "{inner}attribute :>> {};", format_ref(&b.attribute));
@@ -1425,7 +1672,12 @@ fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
     let _ = writeln!(out, ";");
 }
 
-fn emit_verification_def(v: &VerificationDef, level: usize, out: &mut String) {
+fn emit_verification_def(
+    v: &VerificationDef,
+    req_usages: &std::collections::BTreeSet<&str>,
+    level: usize,
+    out: &mut String,
+) {
     let ind = indent(level);
     let _ = writeln!(
         out,
@@ -1445,12 +1697,26 @@ fn emit_verification_def(v: &VerificationDef, level: usize, out: &mut String) {
     if !v.verifies.is_empty() {
         let _ = writeln!(out, "{}objective {{", indent(level + 1));
         for ver in &v.verifies {
-            let _ = write!(
-                out,
-                "{}verify requirement : {}",
-                indent(level + 2),
-                format_qualified(&ver.requirement)
-            );
+            let simple = ver
+                .requirement
+                .rsplit("::")
+                .next()
+                .unwrap_or(&ver.requirement);
+            if req_usages.contains(simple) {
+                let _ = write!(
+                    out,
+                    "{}verify {}",
+                    indent(level + 2),
+                    format_qualified(&ver.requirement)
+                );
+            } else {
+                let _ = write!(
+                    out,
+                    "{}verify requirement : {}",
+                    indent(level + 2),
+                    format_qualified(&ver.requirement)
+                );
+            }
             if let Some(by) = &ver.by {
                 let _ = write!(out, " by {}", format_ref(by));
             }
@@ -1476,7 +1742,12 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
             .as_ref()
             .map(|m| m.render())
             .unwrap_or_default();
-        let _ = write!(out, "{}in {}", indent(level + 1), escape_sysml_name(&p.name));
+        let _ = write!(
+            out,
+            "{}in {}",
+            indent(level + 1),
+            escape_sysml_name(&p.name)
+        );
         if !p.type_name.is_empty() {
             let _ = write!(out, " : {}{mult}", format_qualified(&p.type_name));
         } else if let Some(sub) = &p.subsets {
@@ -1708,7 +1979,9 @@ pub fn model_has_budget_roles(model: &Model) -> bool {
             PackageMember::Package(sub) => pkg(sub),
             PackageMember::PartDef(d) => {
                 attrs(&d.attributes)
-                    || d.satisfies.iter().any(|s| s.bindings.iter().any(|b| b.total.is_some()))
+                    || d.satisfies
+                        .iter()
+                        .any(|s| s.bindings.iter().any(|b| b.total.is_some()))
             }
             PackageMember::ItemDef(d) => attrs(&d.attributes),
             PackageMember::PortDef(d) => attrs(&d.attributes),

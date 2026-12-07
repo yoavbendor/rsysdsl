@@ -1,5 +1,11 @@
 # Handoff — state of work and next steps
 
+> **Newer state (December 2026):** documents are turned into models by the docmem modeling loop
+> (`docmem/tools/modeling_agent_loop.py`: plan variants, skeleton, fill, coverage, code review). The whole
+> pipeline is on one page in the docmem repository: `docs/PIPELINE.md`. Eval results live in docmem
+> `docs/eval/`. The loop copy that used to be in this repository's `tools/` was removed; this file's
+> sections below describe the November sprint.
+
 Written at the end of a Claude Code session (late November 2026) for whoever continues (Antigravity or another agent). Branch: `claude/antigravity-rust-review-j6vns0`, based on `main` at `bf21107` (PR #16); **not merged, no PR opened** for this sprint.
 
 Read in this order: this file → [`SPRINT_CONSOLIDATE_PLAN.md`](SPRINT_CONSOLIDATE_PLAN.md) (current sprint: problems, design decisions D1–D7, per-stage status notes, deferred items) → [`HAIKU_TRIAL.md`](HAIKU_TRIAL.md) (trial evidence, incl. "Trial 5") → [`trials/`](trials/) (T3 and T5 protocols, keys, gradings). Older plan: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
