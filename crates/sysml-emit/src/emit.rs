@@ -711,6 +711,12 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             .join(", ");
         if p.redefines.len() == 1 && p.redefines[0] == p.name {
             let _ = write!(out, "{ind}port{mult} :>> {joined}");
+        } else if p.type_name.is_empty() {
+            let _ = write!(
+                out,
+                "{ind}port {}{mult} :>> {joined}",
+                escape_sysml_name(&p.name),
+            );
         } else {
             let _ = write!(
                 out,
@@ -719,6 +725,8 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
                 format_qualified(&p.type_name)
             );
         }
+    } else if p.type_name.is_empty() {
+        let _ = write!(out, "{ind}port {}{mult}", escape_sysml_name(&p.name));
     } else {
         let _ = write!(
             out,

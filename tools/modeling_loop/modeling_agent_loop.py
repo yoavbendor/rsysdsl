@@ -1239,14 +1239,17 @@ def main(argv: list[str] | None = None) -> None:
                 return False, "Not finished: the check fails.\n" + check_text
             # 3. Unified `rsysdsl review` cross-view gate (skipped if already clean for this exact code hash)
             cur_hash = code_hash()
-            if a.dossier_review == "on" and state["dossier_tries"] < 2 and state["reviewed_code_hash"] != cur_hash:
+            if a.dossier_review == "on" and state["reviewed_code_hash"] != cur_hash:
                 rev_report, rev_md = run_review_dossier()
                 actionable = _actionable_review_findings(rev_report) if rev_report else []
-                if actionable and rev_md:
+                has_errors = any(
+                    (f.get("severity") or "").lower() == "error" for f in actionable
+                )
+                if actionable and rev_md and (has_errors or state["dossier_tries"] < 2):
                     state["dossier_tries"] += 1
+                    reason = "blocking errors" if has_errors else f"round {state['dossier_tries']}/2"
                     print(
-                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s); "
-                        f"requesting fix round {state['dossier_tries']}/2",
+                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s) ({reason})",
                         flush=True,
                     )
                     return False, (
@@ -1255,7 +1258,8 @@ def main(argv: list[str] | None = None) -> None:
                         "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n"
                         + rev_md
                     )
-                state["reviewed_code_hash"] = cur_hash
+                if not actionable:
+                    state["reviewed_code_hash"] = cur_hash
             # 4. Coverage, LLM code review, and rubric (each fails fast before running the next)
             if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
                 if state["relevant"] is None:

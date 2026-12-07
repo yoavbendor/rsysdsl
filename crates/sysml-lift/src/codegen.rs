@@ -363,11 +363,24 @@ fn index_package_defs(
             }
             _ => {
                 let entry = match m {
-                    PackageMember::PartDef(p) => Some((&p.name, DefCategory::Part)),
+                    PackageMember::PartDef(p) => {
+                        for ad in &p.attribute_defs {
+                            global_defs.entry(ad.name.clone()).or_insert_with(|| {
+                                (mod_path.clone(), to_pascal_ident(&ad.name), DefCategory::Item)
+                            });
+                        }
+                        for ed in &p.enum_defs {
+                            global_defs.entry(ed.name.clone()).or_insert_with(|| {
+                                (mod_path.clone(), to_pascal_ident(&ed.name), DefCategory::Enum)
+                            });
+                        }
+                        Some((&p.name, DefCategory::Part))
+                    }
                     PackageMember::PortDef(p) => Some((&p.name, DefCategory::Port)),
                     PackageMember::InterfaceDef(i) => Some((&i.name, DefCategory::Interface)),
                     PackageMember::ConnectionDef(c) => Some((&c.name, DefCategory::Connection)),
                     PackageMember::ItemDef(i) => Some((&i.name, DefCategory::Item)),
+                    PackageMember::AttributeDef(a) => Some((&a.name, DefCategory::Item)),
                     PackageMember::EnumDef(e) => Some((&e.name, DefCategory::Enum)),
                     PackageMember::ActionDef(a) => Some((&a.name, DefCategory::Action)),
                     PackageMember::StateDef(s) => Some((&s.name, DefCategory::State)),
@@ -562,10 +575,58 @@ fn emit_rust_package(
                     emit_rust_verification_def(vd, global_defs, out);
                 }
             }
+            PackageMember::AttributeDef(ad) => {
+                if local_names.insert(to_pascal_ident(&ad.name)) {
+                    emit_rust_attribute_def(ad, out);
+                }
+            }
             PackageMember::PartDef(p) => {
+                for ad in &p.attribute_defs {
+                    if local_names.insert(to_pascal_ident(&ad.name)) {
+                        emit_rust_attribute_def(ad, out);
+                    }
+                }
+                for ed in &p.enum_defs {
+                    if local_names.insert(to_pascal_ident(&ed.name)) {
+                        emit_rust_enum_def(ed, out);
+                    }
+                }
                 if local_names.insert(to_pascal_ident(&p.name)) {
                     emit_rust_part_def(p, global_defs, out);
                 }
+                for fl in &p.flows {
+                    let from = fl.from.as_deref().unwrap_or("?");
+                    let to = fl.to.as_deref().unwrap_or("?");
+                    let ty = fl
+                        .item_type
+                        .as_deref()
+                        .map(|t| format!(" of {t}"))
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        out,
+                        "    // [sysml-lift] unsupported in Rust DSL ({}): flow{ty} from {from} to {to};",
+                        p.name
+                    );
+                }
+                for b in &p.bindings {
+                    let _ = writeln!(
+                        out,
+                        "    // [sysml-lift] unsupported in Rust DSL ({}): bind {} = {};",
+                        p.name, b.lhs, b.rhs
+                    );
+                }
+            }
+            PackageMember::Satisfy(s) => {
+                let by = s
+                    .by
+                    .as_deref()
+                    .map(|b| format!(" by {b}"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "    // [sysml-lift] unsupported in Rust DSL: satisfy {}{by};",
+                    s.requirement
+                );
             }
             PackageMember::CalcDef(c) => {
                 if local_names.insert(to_pascal_ident(&c.name)) {
@@ -673,6 +734,18 @@ fn emit_rust_item_def(i: &ItemDef, out: &mut String) {
         let _ = writeln!(out, "    }}");
     }
     out.push('\n');
+}
+
+fn emit_rust_attribute_def(a: &AttributeDef, out: &mut String) {
+    let as_item = ItemDef {
+        name: a.name.clone(),
+        is_abstract: a.is_abstract,
+        doc: a.doc.clone(),
+        specializes: a.specializes.clone(),
+        attributes: a.attributes.clone(),
+        tbd: Vec::new(),
+    };
+    emit_rust_item_def(&as_item, out);
 }
 
 fn emit_rust_enum_def(e: &EnumDef, out: &mut String) {

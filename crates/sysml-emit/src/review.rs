@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, Package, PackageMember, PartDef, TbdPhase};
+use sysml_ir::{ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, StateUsage, TbdPhase};
 
-use crate::audit::{apply_maturity, audit_model_with_lib, AuditReport};
+use crate::audit::{apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport};
 use crate::budget::{analyze_budgets, BudgetLimits};
 use crate::emit::model_has_budget_roles;
 use crate::lint::{lint_model, LintSeverity};
@@ -60,7 +60,7 @@ impl ReviewSeverity {
 }
 
 /// Options controlling [`review_model`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ReviewOptions {
     /// Explicit OMG `sysml.library` directory; `None` auto-discovers it when `load_stdlib` is true.
     pub stdlib_path: Option<PathBuf>,
@@ -71,7 +71,20 @@ pub struct ReviewOptions {
     /// Optional design maturity phase for overdue-TBD gating.
     pub maturity: Option<TbdPhase>,
     /// Rule codes to suppress (e.g. `missing_doc`, `unverified_requirement`).
+    /// Error-severity findings cannot be suppressed.
     pub ignore_codes: BTreeSet<String>,
+}
+
+impl Default for ReviewOptions {
+    fn default() -> Self {
+        Self {
+            stdlib_path: None,
+            load_stdlib: true,
+            strict: false,
+            maturity: None,
+            ignore_codes: BTreeSet::new(),
+        }
+    }
 }
 
 /// A single actionable evaluation finding with a short handle (`F1`, `F2`, ...) and 1-line fix hint.
@@ -112,6 +125,8 @@ pub struct ReviewSummary {
     pub errors: usize,
     pub warnings: usize,
     pub infos: usize,
+    #[serde(default)]
+    pub suppressed: usize,
     pub part_defs: usize,
     pub requirements: usize,
     pub satisfied_requirements: usize,
@@ -145,7 +160,26 @@ pub fn review_model(
     model: &Model,
     opts: &ReviewOptions,
 ) -> ReviewReport {
-    let model_name = model_name.into();
+    review_model_inner(model_name.into(), None, model, opts)
+}
+
+/// Like [`review_model`], but audits raw `.sysml` source units directly so Open-MBEE
+/// diagnostics report the original filenames and line numbers instead of a re-emitted buffer.
+pub fn review_units(
+    model_name: impl Into<String>,
+    units: &[(String, String)],
+    model: &Model,
+    opts: &ReviewOptions,
+) -> ReviewReport {
+    review_model_inner(model_name.into(), Some(units), model, opts)
+}
+
+fn review_model_inner(
+    model_name: String,
+    raw_units: Option<&[(String, String)]>,
+    model: &Model,
+    opts: &ReviewOptions,
+) -> ReviewReport {
     let lib_dir = if opts.load_stdlib {
         opts.stdlib_path.clone().or_else(discover_omg_stdlib)
     } else {
@@ -153,8 +187,12 @@ pub fn review_model(
     };
 
     // 1. Open-MBEE OMG stdlib audit (+ optional maturity gate)
-    let mut audit: AuditReport =
-        audit_model_with_lib(&model_name, model, None, lib_dir.as_deref(), opts.strict);
+    let mut audit: AuditReport = match raw_units {
+        Some(units) => {
+            audit_units_with_lib(units, model, None, lib_dir.as_deref(), opts.strict)
+        }
+        None => audit_model_with_lib(&model_name, model, None, lib_dir.as_deref(), opts.strict),
+    };
     if let Some(phase) = opts.maturity {
         apply_maturity(&mut audit, phase, opts.strict);
     }
@@ -237,9 +275,14 @@ pub fn review_model(
         &verified_in_ir,
     ));
 
-    // Apply --ignore filter
+    // Apply --ignore filter (never suppress Error-severity findings so FAIL cannot become PASS)
+    let mut suppressed = 0usize;
     if !opts.ignore_codes.is_empty() {
-        findings.retain(|f| !opts.ignore_codes.contains(&f.code));
+        let before = findings.len();
+        findings.retain(|f| {
+            f.severity == ReviewSeverity::Error || !opts.ignore_codes.contains(&f.code)
+        });
+        suppressed = before - findings.len();
     }
 
     // Sort deterministically: Error -> Warning -> Info, then category, package, element, code
@@ -305,6 +348,7 @@ pub fn review_model(
             errors,
             warnings,
             infos,
+            suppressed,
             part_defs: total_parts,
             requirements: trace.rows.len(),
             satisfied_requirements: satisfied_reqs,
@@ -333,8 +377,13 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
         report.model,
         s.verdict.label()
     ));
+    let sup_note = if s.suppressed > 0 {
+        format!(", {} suppressed", s.suppressed)
+    } else {
+        String::new()
+    };
     out.push_str(&format!(
-        "- **Findings:** {} error(s), {} warning(s), {} info(s) | **OMG stdlib:** {}\n",
+        "- **Findings:** {} error(s), {} warning(s), {} info(s){sup_note} | **OMG stdlib:** {}\n",
         s.errors,
         s.warnings,
         s.infos,
@@ -643,34 +692,129 @@ fn cross_view_and_hygiene_findings(
     let mut item_defs: Vec<(String, String)> = Vec::new();
     let mut used_types: BTreeSet<String> = BTreeSet::new();
 
+    fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+        if let Some(ty) = &au.type_name {
+            performed.insert(simple_name(ty).to_string());
+            used.insert(simple_name(ty).to_string());
+        }
+        for st in &au.steps {
+            if let Some(ty) = &st.type_name {
+                performed.insert(simple_name(ty).to_string());
+                used.insert(simple_name(ty).to_string());
+            }
+        }
+    }
+
+    fn walk_state_usage(su: &StateUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+        if let Some(a) = &su.entry_action {
+            record_action_usage(a, performed, used);
+        }
+        if let Some(a) = &su.do_action {
+            record_action_usage(a, performed, used);
+        }
+        if let Some(a) = &su.exit_action {
+            record_action_usage(a, performed, used);
+        }
+        for tr in &su.transitions {
+            if let Some(ev) = &tr.trigger {
+                used.insert(simple_name(ev).to_string());
+            }
+        }
+        for child in &su.states {
+            walk_state_usage(child, performed, used);
+        }
+    }
+
+    fn walk_portion(po: &PortionUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+        for pf in &po.performs {
+            if let Some(ty) = &pf.action_type {
+                performed.insert(simple_name(ty).to_string());
+                used.insert(simple_name(ty).to_string());
+            }
+            if let Some(r) = &pf.references {
+                performed.insert(simple_name(r).to_string());
+            }
+            if let Some(n) = &pf.name {
+                performed.insert(simple_name(n).to_string());
+            }
+        }
+        for sub in &po.parts {
+            walk_part_usage(sub, performed, used);
+        }
+        for child in &po.portions {
+            walk_portion(child, performed, used);
+        }
+    }
+
+    fn walk_part_usage(u: &PartUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+        for pt in &u.ports {
+            if !pt.type_name.is_empty() {
+                used.insert(simple_name(&pt.type_name).to_string());
+            }
+        }
+        for it in &u.items {
+            if !it.type_name.is_empty() {
+                used.insert(simple_name(&it.type_name).to_string());
+            }
+        }
+        for fl in &u.flows {
+            if let Some(ty) = &fl.item_type {
+                used.insert(simple_name(ty).to_string());
+            }
+        }
+        for pf in &u.performs {
+            if let Some(ty) = &pf.action_type {
+                performed.insert(simple_name(ty).to_string());
+                used.insert(simple_name(ty).to_string());
+            }
+            if let Some(r) = &pf.references {
+                performed.insert(simple_name(r).to_string());
+            }
+            if let Some(n) = &pf.name {
+                performed.insert(simple_name(n).to_string());
+            }
+        }
+        for sub in &u.nested_parts {
+            walk_part_usage(sub, performed, used);
+        }
+        for po in &u.portions {
+            walk_portion(po, performed, used);
+        }
+    }
+
     fn walk_part(p: &PartDef, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
         for pf in &p.performs {
             if let Some(ty) = &pf.action_type {
                 performed.insert(simple_name(ty).to_string());
                 used.insert(simple_name(ty).to_string());
             }
+            if let Some(r) = &pf.references {
+                performed.insert(simple_name(r).to_string());
+            }
             if let Some(n) = &pf.name {
                 performed.insert(simple_name(n).to_string());
             }
         }
         for pt in &p.ports {
-            used.insert(simple_name(&pt.type_name).to_string());
-        }
-        for it in &p.items {
-            used.insert(simple_name(&it.type_name).to_string());
-        }
-        for u in &p.parts {
-            for pt in &u.ports {
+            if !pt.type_name.is_empty() {
                 used.insert(simple_name(&pt.type_name).to_string());
             }
-            for it in &u.items {
+        }
+        for it in &p.items {
+            if !it.type_name.is_empty() {
                 used.insert(simple_name(&it.type_name).to_string());
             }
-            for pf in &u.performs {
-                if let Some(ty) = &pf.action_type {
-                    performed.insert(simple_name(ty).to_string());
-                }
+        }
+        for fl in &p.flows {
+            if let Some(ty) = &fl.item_type {
+                used.insert(simple_name(ty).to_string());
             }
+        }
+        for st in &p.exhibit_states {
+            walk_state_usage(st, performed, used);
+        }
+        for u in &p.parts {
+            walk_part_usage(u, performed, used);
         }
     }
 
@@ -694,8 +838,21 @@ fn cross_view_and_hygiene_findings(
                     if !a.is_abstract {
                         action_defs.push((pkg.name.clone(), a.name.clone()));
                     }
+                    for s in &a.specializes {
+                        performed.insert(simple_name(s).to_string());
+                        used.insert(simple_name(s).to_string());
+                    }
                     for p in &a.params {
                         used.insert(simple_name(&p.type_name).to_string());
+                    }
+                    for sub in &a.subactions {
+                        record_action_usage(sub, performed, used);
+                    }
+                    for st in &a.steps {
+                        if let Some(ty) = &st.type_name {
+                            performed.insert(simple_name(ty).to_string());
+                            used.insert(simple_name(ty).to_string());
+                        }
                     }
                 }
                 PackageMember::PortDef(p) => {
@@ -723,11 +880,24 @@ fn cross_view_and_hygiene_findings(
                     }
                 }
                 PackageMember::PartDef(p) => walk_part(p, performed, used),
+                PackageMember::PartUsage(u) => walk_part_usage(u, performed, used),
                 PackageMember::StateDef(s) => {
+                    if let Some(a) = &s.entry_action {
+                        record_action_usage(a, performed, used);
+                    }
+                    if let Some(a) = &s.do_action {
+                        record_action_usage(a, performed, used);
+                    }
+                    if let Some(a) = &s.exit_action {
+                        record_action_usage(a, performed, used);
+                    }
                     for tr in &s.transitions {
                         if let Some(ev) = &tr.trigger {
                             used.insert(simple_name(ev).to_string());
                         }
+                    }
+                    for child in &s.states {
+                        walk_state_usage(child, performed, used);
                     }
                 }
                 _ => {}
@@ -1008,5 +1178,125 @@ mod tests {
         let hint_bt = fuzzy_unresolved_hint("unresolved reference `PumpPlatfrom`", &syms)
             .expect("expected fuzzy hint for backtick-quoted symbol");
         assert!(hint_bt.contains("PumpPlatform"), "{hint_bt}");
+    }
+
+    #[test]
+    fn review_options_default_enables_stdlib_and_ignore_never_hides_errors() {
+        use sysml_ir::AttributeUsage;
+
+        assert!(ReviewOptions::default().load_stdlib);
+
+        let broken = Model::new(vec![Package {
+            name: "Broken".into(),
+            members: vec![PackageMember::RequirementDef(RequirementDef {
+                short_name: Some("ERR-1".into()),
+                name: "BadUnits".into(),
+                attributes: vec![
+                    AttributeUsage {
+                        name: Some("limit".into()),
+                        value: Some("100.0".into()),
+                        unit: Some("W".into()),
+                        ..Default::default()
+                    },
+                    AttributeUsage {
+                        name: Some("time".into()),
+                        value: Some("2.0".into()),
+                        unit: Some("s".into()),
+                        ..Default::default()
+                    },
+                ],
+                require_constraints: vec!["time <= limit".into()],
+                ..Default::default()
+            })],
+            ..Default::default()
+        }]);
+        let mut opts = ReviewOptions {
+            load_stdlib: false,
+            ..Default::default()
+        };
+        let baseline = review_model("broken", &broken, &opts);
+        assert_eq!(baseline.summary.verdict, ReviewVerdict::Fail, "{:#?}", baseline.findings);
+        assert!(baseline.summary.errors > 0);
+        for f in &baseline.findings {
+            opts.ignore_codes.insert(f.code.clone());
+        }
+        let after = review_model("broken", &broken, &opts);
+        assert_eq!(
+            after.summary.verdict,
+            ReviewVerdict::Fail,
+            "--ignore must never turn FAIL into PASS"
+        );
+        assert_eq!(after.summary.errors, baseline.summary.errors);
+    }
+
+    #[test]
+    fn review_tracks_nested_part_ports_flow_items_and_state_subactions() {
+        use sysml_ir::{FlowUsage, PortUsage, StateDef};
+
+        let model = Model::new(vec![Package {
+            name: "Deep".into(),
+            members: vec![
+                PackageMember::ItemDef(ItemDef {
+                    name: "Fuel".into(),
+                    ..Default::default()
+                }),
+                PackageMember::PortDef(PortDef {
+                    name: "DeepPort".into(),
+                    ..Default::default()
+                }),
+                PackageMember::ActionDef(ActionDef {
+                    name: "Ignite".into(),
+                    ..Default::default()
+                }),
+                PackageMember::StateDef(StateDef {
+                    name: "EngineStates".into(),
+                    entry_action: Some(ActionUsage {
+                        name: "start".into(),
+                        type_name: Some("Ignite".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Assembly".into(),
+                    parts: vec![PartUsage {
+                        name: Some("outer".into()),
+                        nested_parts: vec![PartUsage {
+                            name: Some("inner".into()),
+                            ports: vec![PortUsage {
+                                name: "p".into(),
+                                type_name: "DeepPort".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    flows: vec![FlowUsage {
+                        name: None,
+                        item_type: Some("Fuel".into()),
+                        from: Some("a.p".into()),
+                        to: Some("b.p".into()),
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+        let opts = ReviewOptions {
+            load_stdlib: false,
+            ..Default::default()
+        };
+        let rep = review_model("deep", &model, &opts);
+        assert!(
+            !rep.findings.iter().any(|f| f.code == "unused_definition"),
+            "nested port and flow payload should count as used: {:#?}",
+            rep.findings
+        );
+        assert!(
+            !rep.findings.iter().any(|f| f.code == "unperformed_action"),
+            "state entry_action should count as performed: {:#?}",
+            rep.findings
+        );
     }
 }

@@ -32,6 +32,8 @@ pub struct SemanticGraph {
     pub port_usages: BTreeSet<String>,
     pub interface_defs: BTreeSet<String>,
     pub connections: BTreeSet<String>,
+    pub flows: BTreeSet<String>,
+    pub bindings: BTreeSet<String>,
     pub item_defs: BTreeSet<String>,
     pub enum_defs: BTreeSet<String>,
     pub action_defs: BTreeSet<String>,
@@ -155,6 +157,33 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         ));
                     }
                 }
+                for ad in &p.attribute_defs {
+                    let qad = format!("{qp}::{}", ad.name);
+                    for sub in &ad.attributes {
+                        record_attr(&qad, sub, g);
+                    }
+                }
+                for ed in &p.enum_defs {
+                    g.enum_defs
+                        .insert(format!("{qp}::{}({})", ed.name, ed.variants.join(",")));
+                }
+                for fl in &p.flows {
+                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
+                        let ty = fl.item_type.as_deref().unwrap_or("_");
+                        g.flows.insert(format!(
+                            "{qp} [{ty}] {} -> {}",
+                            norm_simple_ref(from),
+                            norm_simple_ref(to)
+                        ));
+                    }
+                }
+                for b in &p.bindings {
+                    g.bindings.insert(format!(
+                        "{qp}: {} = {}",
+                        norm_simple_ref(&b.lhs),
+                        norm_simple_ref(&b.rhs)
+                    ));
+                }
                 for sat in &p.satisfies {
                     g.satisfy_links.insert(format!(
                         "{qp} satisfy {} by {}",
@@ -192,6 +221,23 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 g.nested_parts.insert(format!("{qp} : {tys}"));
                 for a in &pu.attributes {
                     record_attr(&qp, a, g);
+                }
+                for fl in &pu.flows {
+                    if let (Some(from), Some(to)) = (&fl.from, &fl.to) {
+                        let ty = fl.item_type.as_deref().unwrap_or("_");
+                        g.flows.insert(format!(
+                            "{qp} [{ty}] {} -> {}",
+                            norm_simple_ref(from),
+                            norm_simple_ref(to)
+                        ));
+                    }
+                }
+                for b in &pu.bindings {
+                    g.bindings.insert(format!(
+                        "{qp}: {} = {}",
+                        norm_simple_ref(&b.lhs),
+                        norm_simple_ref(&b.rhs)
+                    ));
                 }
                 for req in &pu.requirements {
                     g.requirement_usages.insert(format!(
@@ -439,7 +485,11 @@ fn diff_imports(orig: &BTreeSet<String>, reemit: &BTreeSet<String>) -> CategoryD
     let missing: Vec<String> = orig.difference(reemit).cloned().collect();
     let extra: Vec<String> = reemit
         .difference(orig)
-        .filter(|imp| !imp.ends_with(" -> ScalarValues::*") && !imp.ends_with(" -> SI::*"))
+        .filter(|imp| {
+            !imp.ends_with(" -> ScalarValues::*")
+                && !imp.ends_with(" -> SI::*")
+                && !imp.ends_with(" -> ModelingMetadata::*")
+        })
         .cloned()
         .collect();
     CategoryDiff {
@@ -473,6 +523,8 @@ pub fn compare_sysml_roundtrip(
         diff_set("port_usages", &og.port_usages, &rg.port_usages),
         diff_set("interface_defs", &og.interface_defs, &rg.interface_defs),
         diff_set("connections", &og.connections, &rg.connections),
+        diff_set("flows", &og.flows, &rg.flows),
+        diff_set("bindings", &og.bindings, &rg.bindings),
         diff_set("item_defs", &og.item_defs, &rg.item_defs),
         diff_set("enum_defs", &og.enum_defs, &rg.enum_defs),
         diff_set("action_defs", &og.action_defs, &rg.action_defs),

@@ -64,7 +64,7 @@ pub use refute::{
 pub use resolve::qualify_requirement_refs;
 #[cfg(feature = "validate")]
 pub use review::{
-    render_review_markdown, review_model, PackageAtlasRow, ReviewFinding, ReviewOptions,
+    render_review_markdown, review_model, review_units, PackageAtlasRow, ReviewFinding, ReviewOptions,
     ReviewReport, ReviewSeverity, ReviewSummary, ReviewVerdict,
 };
 pub use safety_report::{
