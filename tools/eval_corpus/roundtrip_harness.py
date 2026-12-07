@@ -116,12 +116,24 @@ def run_tier2(rsysdsl_bin: Path, sysml_path: Path, crate_dir: Path, emitted_out:
     except Exception:
         pass
     val_ok = val_proc.returncode == 0
+    t2_facts = None
+    if emitted_out.exists():
+        rt_proc = subprocess.run(
+            [str(rsysdsl_bin), "roundtrip-check", str(emitted_out)],
+            capture_output=True,
+            text=True,
+        )
+        try:
+            t2_facts = json.loads(rt_proc.stdout)["roundtrip"]["total_original_facts"]
+        except Exception:
+            pass
     return {
         "ok": val_ok,
         "stage": "ok" if val_ok else "validate",
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "validate_errors": (val_json or {}).get("error_count") if isinstance(val_json, dict) else None,
         "validate_warnings": (val_json or {}).get("warning_count") if isinstance(val_json, dict) else None,
+        "t2_facts": t2_facts,
         "error": "" if val_ok else (val_proc.stdout or val_proc.stderr).strip()[:600],
     }
 
@@ -164,6 +176,7 @@ def main() -> int:
         rt = rep.get("roundtrip") or {}
         fid_ok = bool(rt.get("fidelity_ok", False))
         val_ok = bool(rep.get("validation_ok", False))
+        orig_facts = int(rt.get("total_original_facts") or 0)
         if fid_ok:
             t1_fidelity_pass += 1
         if t1["ok"]:
@@ -176,7 +189,10 @@ def main() -> int:
 
         t1_s = "PASS" if t1["ok"] else ("FID_OK(upst_val)" if fid_ok and not val_ok else f"FAIL(rc={t1['exit_code']})")
         t2_s = "SKIP" if t2 is None else ("PASS" if t2["ok"] else f"FAIL({t2['stage']})")
-        print(f"{mid:24s}  T1={t1_s:16s}  T2={t2_s:16s}")
+        ret_s = ""
+        if t2 and t2.get("t2_facts") is not None and orig_facts > 0:
+            ret_s = f"  facts={t2['t2_facts']:3d}/{orig_facts:<3d} ({100.0 * t2['t2_facts'] / orig_facts:5.1f}%)"
+        print(f"{mid:24s}  T1={t1_s:16s}  T2={t2_s:14s}{ret_s}")
         if not fid_ok:
             msg = rt or t1.get("stderr")
             print(f"   T1 detail: {str(msg)[:240]}")

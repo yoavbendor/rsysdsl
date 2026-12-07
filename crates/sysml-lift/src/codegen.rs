@@ -134,33 +134,12 @@ pub fn generate_rust_dsl(model: &Model, opts: &CodegenOptions) -> String {
     let _ = writeln!(out, "use sysml_dsl::prelude::*;");
     let _ = writeln!(out);
 
-    // Index all known definitions across all lifted packages:
-    // pkg_name -> { sysml_name -> (rust_ident, category) }
+    // Index all known definitions across all lifted packages (including nested sub-packages):
+    // sysml_name -> (full_rust_mod_path, rust_ident, category)
     let mut pkg_map: BTreeMap<String, String> = BTreeMap::new();
     let mut global_defs: BTreeMap<String, (String, String, DefCategory)> = BTreeMap::new();
     for pkg in &model.packages {
-        let mod_name = to_snake_ident(&pkg.name);
-        pkg_map.insert(pkg.name.clone(), mod_name.clone());
-        for m in &pkg.members {
-            let entry = match m {
-                PackageMember::PartDef(p) => Some((&p.name, DefCategory::Part)),
-                PackageMember::PortDef(p) => Some((&p.name, DefCategory::Port)),
-                PackageMember::InterfaceDef(i) => Some((&i.name, DefCategory::Interface)),
-                PackageMember::ConnectionDef(c) => Some((&c.name, DefCategory::Connection)),
-                PackageMember::ItemDef(i) => Some((&i.name, DefCategory::Item)),
-                PackageMember::EnumDef(e) => Some((&e.name, DefCategory::Enum)),
-                PackageMember::ActionDef(a) => Some((&a.name, DefCategory::Action)),
-                PackageMember::StateDef(s) => Some((&s.name, DefCategory::State)),
-                PackageMember::RequirementDef(r) => Some((&r.name, DefCategory::Requirement)),
-                _ => None,
-            };
-            if let Some((sysml_name, cat)) = entry {
-                global_defs.insert(
-                    sysml_name.clone(),
-                    (mod_name.clone(), to_pascal_ident(sysml_name), cat),
-                );
-            }
-        }
+        index_package_defs(pkg, "", &mut pkg_map, &mut global_defs);
     }
 
     // Collect external base/reference types not defined in the lifted model so
@@ -202,6 +181,7 @@ pub fn generate_rust_dsl(model: &Model, opts: &CodegenOptions) -> String {
     for pkg in &model.packages {
         emit_rust_package(
             pkg,
+            "",
             &pkg_map,
             &global_defs,
             !external_stubs.is_empty(),
@@ -343,19 +323,81 @@ fn collect_external_refs(
                     }
                 }
             }
+            PackageMember::VerificationDef(vd) => {
+                if let Some(subj) = &vd.subject {
+                    check(&subj.type_name, DefCategory::Part);
+                }
+                for v in &vd.verifies {
+                    check(&v.requirement, DefCategory::Requirement);
+                }
+            }
+            PackageMember::Package(_) => {}
             _ => {}
+        }
+    }
+    drop(check);
+    for m in &pkg.members {
+        if let PackageMember::Package(sub) = m {
+            collect_external_refs(sub, global_defs, stubs);
+        }
+    }
+}
+
+fn index_package_defs(
+    pkg: &Package,
+    parent_mod_path: &str,
+    pkg_map: &mut BTreeMap<String, String>,
+    global_defs: &mut BTreeMap<String, (String, String, DefCategory)>,
+) {
+    let mod_name = to_snake_ident(&pkg.name);
+    let mod_path = if parent_mod_path.is_empty() {
+        mod_name
+    } else {
+        format!("{parent_mod_path}::{mod_name}")
+    };
+    pkg_map.insert(pkg.name.clone(), mod_path.clone());
+    for m in &pkg.members {
+        match m {
+            PackageMember::Package(sub) => {
+                index_package_defs(sub, &mod_path, pkg_map, global_defs);
+            }
+            _ => {
+                let entry = match m {
+                    PackageMember::PartDef(p) => Some((&p.name, DefCategory::Part)),
+                    PackageMember::PortDef(p) => Some((&p.name, DefCategory::Port)),
+                    PackageMember::InterfaceDef(i) => Some((&i.name, DefCategory::Interface)),
+                    PackageMember::ConnectionDef(c) => Some((&c.name, DefCategory::Connection)),
+                    PackageMember::ItemDef(i) => Some((&i.name, DefCategory::Item)),
+                    PackageMember::EnumDef(e) => Some((&e.name, DefCategory::Enum)),
+                    PackageMember::ActionDef(a) => Some((&a.name, DefCategory::Action)),
+                    PackageMember::StateDef(s) => Some((&s.name, DefCategory::State)),
+                    PackageMember::RequirementDef(r) => Some((&r.name, DefCategory::Requirement)),
+                    _ => None,
+                };
+                if let Some((sysml_name, cat)) = entry {
+                    global_defs
+                        .entry(sysml_name.clone())
+                        .or_insert_with(|| (mod_path.clone(), to_pascal_ident(sysml_name), cat));
+                }
+            }
         }
     }
 }
 
 fn emit_rust_package(
     pkg: &Package,
+    parent_mod_path: &str,
     pkg_map: &BTreeMap<String, String>,
     global_defs: &BTreeMap<String, (String, String, DefCategory)>,
     has_stubs: bool,
     out: &mut String,
 ) {
     let mod_name = to_snake_ident(&pkg.name);
+    let mod_path = if parent_mod_path.is_empty() {
+        mod_name.clone()
+    } else {
+        format!("{parent_mod_path}::{mod_name}")
+    };
     emit_doc_comments(&pkg.doc, "", out);
     if pkg.is_library {
         let _ = writeln!(
@@ -397,29 +439,77 @@ fn emit_rust_package(
     let _ = writeln!(out, "pub mod {mod_name} {{");
     let _ = writeln!(out, "    use sysml_dsl::prelude::*;");
     if has_stubs {
-        let _ = writeln!(out, "    use super::external_stubs::*;");
+        let _ = writeln!(out, "    use crate::external_stubs::*;");
     }
 
-    // Bring imported sibling packages into Rust scope
-    let mut brought_in = BTreeSet::new();
-    for imp in &pkg.imports {
-        let root_pkg = imp.target.split("::").next().unwrap_or(&imp.target);
-        if let Some(target_mod) = pkg_map.get(root_pkg) {
-            if target_mod != &mod_name && brought_in.insert(target_mod.clone()) {
-                let _ = writeln!(out, "    use super::{target_mod}::*;");
+    // Collect local definition names first so cross-package imports never shadow or collide
+    let mut pre_local: BTreeSet<String> = BTreeSet::new();
+    for m in &pkg.members {
+        match m {
+            PackageMember::ItemDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
             }
+            PackageMember::EnumDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::PortDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::InterfaceDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::ConnectionDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::ActionDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::StateDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::RequirementDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::RequirementUsage(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::VerificationDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::PartDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::CalcDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::AnalysisDef(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::AnalysisUsage(x) => {
+                pre_local.insert(to_pascal_ident(&x.name));
+            }
+            PackageMember::Package(sub) => {
+                pre_local.insert(to_snake_ident(&sub.name));
+            }
+            _ => {}
         }
     }
-    // Also bring in any sibling package referenced via qualified name
-    for (_, (target_mod, _, _)) in global_defs {
-        if target_mod != &mod_name && brought_in.insert(target_mod.clone()) {
-            let _ = writeln!(out, "    use super::{target_mod}::*;");
+
+    // Import cross-package definitions explicitly by item name to avoid glob ambiguity across nested modules
+    let mut imported_idents: BTreeSet<String> = BTreeSet::new();
+    for (_, (target_mod, rident, _)) in global_defs {
+        if target_mod != &mod_path
+            && !pre_local.contains(rident)
+            && imported_idents.insert(rident.clone())
+        {
+            let _ = writeln!(out, "    use crate::{target_mod}::{rident};");
         }
     }
     out.push('\n');
 
-    // Track local names in this package to avoid duplicate Rust struct definitions
+    // Track local names in this package to avoid duplicate Rust struct/module definitions
     let mut local_names = BTreeSet::new();
+    let mut local_mods = BTreeSet::new();
     for m in &pkg.members {
         match m {
             PackageMember::ItemDef(i) => {
@@ -467,6 +557,11 @@ fn emit_rust_package(
                     emit_rust_specification(ru, global_defs, out);
                 }
             }
+            PackageMember::VerificationDef(vd) => {
+                if local_names.insert(to_pascal_ident(&vd.name)) {
+                    emit_rust_verification_def(vd, global_defs, out);
+                }
+            }
             PackageMember::PartDef(p) => {
                 if local_names.insert(to_pascal_ident(&p.name)) {
                     emit_rust_part_def(p, global_defs, out);
@@ -487,11 +582,42 @@ fn emit_rust_package(
                     emit_rust_analysis_usage(a, out);
                 }
             }
+            PackageMember::Package(sub) => {
+                let sub_mod = to_snake_ident(&sub.name);
+                if local_mods.insert(sub_mod) {
+                    emit_rust_package(sub, &mod_path, pkg_map, global_defs, has_stubs, out);
+                    out.push('\n');
+                }
+            }
             _ => {}
         }
     }
 
     let _ = writeln!(out, "}}");
+}
+
+fn emit_rust_verification_def(
+    vd: &VerificationDef,
+    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    out: &mut String,
+) {
+    let rname = to_pascal_ident(&vd.name);
+    emit_doc_comments(&vd.doc, "    ", out);
+    let _ = writeln!(out, "    #[sysml::verification]");
+    if rname != vd.name {
+        let _ = writeln!(
+            out,
+            "    #[sysml::name = \"{}\"]",
+            escape_rust_str(&vd.name)
+        );
+    }
+    for v in &vd.verifies {
+        let rty = rust_type_for_sysml(&v.requirement, global_defs);
+        let _ = writeln!(out, "    #[sysml::verify(req = {rty})]");
+    }
+    let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
+    let _ = writeln!(out, "    pub struct {rname};");
+    out.push('\n');
 }
 
 fn rust_type_for_sysml(
@@ -1063,11 +1189,29 @@ fn emit_rust_part_def(
         );
     }
 
+    // Identify part fields emitted as `Vec<T>` (multiplicity) so `#[sysml::connect]` indexes `[0]`
+    let mut vec_part_fields: BTreeSet<String> = BTreeSet::new();
+    for sub in &p.parts {
+        let is_many = sub
+            .multiplicity
+            .as_ref()
+            .map(|m| m.upper == "*" || m.lower.is_some())
+            .unwrap_or(false);
+        if is_many && !sub.type_names.is_empty() {
+            let base_field = sub
+                .name
+                .as_deref()
+                .or_else(|| sub.redefines.first().map(|s| s.as_str()))
+                .unwrap_or("part");
+            vec_part_fields.insert(to_snake_ident(base_field));
+        }
+    }
+
     // Emit `#[sysml::connect(...)]` for interface/connection usages with `from` & `to`
     for conn in &p.connections {
         if let (Some(from), Some(to)) = (&conn.from, &conn.to) {
-            let from_rust = sysml_chain_to_rust_chain(from);
-            let to_rust = sysml_chain_to_rust_chain(to);
+            let from_rust = sysml_chain_to_rust_chain_with_vecs(from, &vec_part_fields);
+            let to_rust = sysml_chain_to_rust_chain_with_vecs(to, &vec_part_fields);
             let mut parts = Vec::new();
             if conn.kind == ConnectionKind::Interface {
                 if let Some(ty) = &conn.type_name {
@@ -1510,12 +1654,12 @@ fn emit_rust_attr_field(a: &AttributeUsage, used: &mut BTreeSet<String>, out: &m
     let _ = writeln!(out, "        pub {fname}: {rust_ty},");
 }
 
-fn sysml_chain_to_rust_chain(chain: &str) -> String {
-    chain
-        .split('.')
-        .map(to_snake_ident)
-        .collect::<Vec<_>>()
-        .join(".")
+fn sysml_chain_to_rust_chain_with_vecs(chain: &str, vec_fields: &BTreeSet<String>) -> String {
+    let mut segs: Vec<String> = chain.split('.').map(to_snake_ident).collect();
+    if segs.len() >= 2 && vec_fields.contains(&segs[0]) {
+        segs[0] = format!("{}[0]", segs[0]);
+    }
+    segs.join(".")
 }
 
 fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {

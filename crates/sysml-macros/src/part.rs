@@ -1203,8 +1203,8 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
             });
             let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
             let to_spanned = quote::quote_spanned!(c.to_expr.span()=> &#to_access);
-            if c.tbd.is_some() {
-                // TBD channel: field paths are still checked, port compatibility is not.
+            if c.tbd.is_some() || c.connection_type.is_some() {
+                // TBD channel or typed SysML `connection`: field paths are checked, port type equality is not.
                 conn_checks.push(quote! {
                     const _: fn(&#ident) = |s: &#ident| {
                         let _ = (#from_spanned, #to_spanned);

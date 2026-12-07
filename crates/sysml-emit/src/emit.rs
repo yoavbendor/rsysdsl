@@ -384,17 +384,31 @@ fn emit_package_into(pkg: &Package, level: usize, out: &mut String) {
         }
     }
 
+    let req_usages: std::collections::BTreeSet<&str> = pkg
+        .members
+        .iter()
+        .filter_map(|m| match m {
+            PackageMember::RequirementUsage(r) => Some(r.name.as_str()),
+            _ => None,
+        })
+        .collect();
+
     for (i, member) in pkg.members.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        emit_member(member, level + 1, out);
+        emit_member(member, &req_usages, level + 1, out);
     }
 
     let _ = writeln!(out, "{ind}}}");
 }
 
-fn emit_member(member: &PackageMember, level: usize, out: &mut String) {
+fn emit_member(
+    member: &PackageMember,
+    req_usages: &std::collections::BTreeSet<&str>,
+    level: usize,
+    out: &mut String,
+) {
     match member {
         PackageMember::Package(p) => emit_package_into(p, level, out),
         PackageMember::PartDef(p) => emit_part_def(p, level, out),
@@ -410,7 +424,7 @@ fn emit_member(member: &PackageMember, level: usize, out: &mut String) {
         PackageMember::StateDef(s) => emit_state_def(s, level, out),
         PackageMember::RequirementDef(r) => emit_requirement_def(r, level, out),
         PackageMember::RequirementUsage(r) => emit_requirement_usage(r, level, out),
-        PackageMember::VerificationDef(v) => emit_verification_def(v, level, out),
+        PackageMember::VerificationDef(v) => emit_verification_def(v, req_usages, level, out),
         PackageMember::CalcDef(c) => emit_calc(c, true, level, out),
         PackageMember::CalcUsage(c) => emit_calc(c, false, level, out),
         PackageMember::AnalysisDef(a) => emit_analysis_def(a, level, out),
@@ -1593,7 +1607,12 @@ fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
     let _ = writeln!(out, ";");
 }
 
-fn emit_verification_def(v: &VerificationDef, level: usize, out: &mut String) {
+fn emit_verification_def(
+    v: &VerificationDef,
+    req_usages: &std::collections::BTreeSet<&str>,
+    level: usize,
+    out: &mut String,
+) {
     let ind = indent(level);
     let _ = writeln!(
         out,
@@ -1613,12 +1632,26 @@ fn emit_verification_def(v: &VerificationDef, level: usize, out: &mut String) {
     if !v.verifies.is_empty() {
         let _ = writeln!(out, "{}objective {{", indent(level + 1));
         for ver in &v.verifies {
-            let _ = write!(
-                out,
-                "{}verify requirement : {}",
-                indent(level + 2),
-                format_qualified(&ver.requirement)
-            );
+            let simple = ver
+                .requirement
+                .rsplit("::")
+                .next()
+                .unwrap_or(&ver.requirement);
+            if req_usages.contains(simple) {
+                let _ = write!(
+                    out,
+                    "{}verify {}",
+                    indent(level + 2),
+                    format_qualified(&ver.requirement)
+                );
+            } else {
+                let _ = write!(
+                    out,
+                    "{}verify requirement : {}",
+                    indent(level + 2),
+                    format_qualified(&ver.requirement)
+                );
+            }
             if let Some(by) = &ver.by {
                 let _ = write!(out, " by {}", format_ref(by));
             }
