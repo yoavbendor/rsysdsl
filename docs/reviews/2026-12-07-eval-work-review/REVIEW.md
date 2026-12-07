@@ -90,3 +90,65 @@ Workspace tests: 258 passed, 0 failed. `review.rs`, `modeling_agent_loop.py` and
 - **N2 (Med): `compare` doesn't count flows, bindings, nested attribute/enum defs or comments as facts.** bind_attr.sysml gives 6 facts with or without `bind x = y`, and nested_defs_comment.sysml gives only 3 facts. Even Tier 1 can't detect losing them.
   - **Fix:** add them to `SemanticGraph`.
 - **N3 (Low): satisfaction is matched by simple name in audit.** The new top-level `satisfy` handling marks requirements satisfied by *simple name* (`satisfied_req_names.insert(key)`). A same-named requirement in another package can hide a real `orphan-requirement`.
+
+---
+
+## Addendum 2: review of PR #50 (`fix/review-lift-codegen-bugs`, main 674e9f2)
+
+Tests: 263 Rust passed, 0 failed; modeling_loop pytest 18 passed, 1 skipped.
+
+### Verified fixed
+
+- **#1 `--ignore` can hide errors.** Error findings can no longer be ignored: `--ignore orphan-requirement` still gives FAIL, rc 1. Suppressed warnings and infos are counted ("2 suppressed").
+- **#2 `unperformed_action` false positives.** fp_subaction is clean. apollo11-model drops from 4 to 1 (`ExecuteLunarAscentBurn`, which is referenced only by `refines`; arguably a true info).
+- **#3 `unused_definition` false positives.** fp_nested_port and fp_flow_item are clean.
+- **#5 untyped port.** `untyped_port` now gets PASS; emit writes `port p;`.
+- **#6 `--files` locations.** Locations are now the real file and line (`defect_unresolved_typo.sysml:8:29`). Multi-file review works.
+- **N1 flow/bind.** These now get a visible `// [sysml-lift] unsupported in Rust DSL` comment. N2: compare now counts flows, bindings and nested defs.
+
+### New regression: **Tier 2 on the corpus dropped from 7/10 to 5/10**
+
+Same harness, same corpus (`fetch_sysml_corpus.py`), run on 9ecbb49 and on 674e9f2:
+
+| model | 9ecbb49 | 674e9f2 |
+|---|---|---|
+| bike | T2 PASS (99/102 facts) | **FAIL(rustc)**: `cannot find type MassValue` |
+| ev_sample | T2 PASS (34/52) | **FAIL(rustc)**: `cannot find type Input` |
+| others | unchanged | unchanged |
+
+**Cause:** `emit_rust_attribute_def` in codegen.rs emits every `attribute def` as a Rust **item** (`#[sysml::item]`, `DefCategory::Item`).
+
+- `attribute def Mass :> ISQ::MassValue;` therefore becomes `#[sysml::specializes(MassValue)] pub struct Mass;`, and Rust can't resolve the stdlib type `MassValue`.
+- Even when it compiles, the re-emitted SysML says `item def Temp`. Validation then fails with "AttributeUsage must be typed by DataType; the declared type is a ItemDefinition":
+
+| repro | 9ecbb49 T2 | 674e9f2 T2 |
+|---|---|---|
+| nested_defs_comment.sysml | PASS (Temp silently dropped) | FAIL(validate): `item def Temp` |
+| toplevel_attrdef.sysml (plain top-level `attribute def`) | def dropped | `#[sysml::item] struct Temp`, which re-emits as an item and is invalid |
+| attrdef_collide.sysml (two parts each with a nested `attribute def Temp`) | PASS | FAIL(validate). Hoisting also **silently merges the two different `Temp` defs into one**. |
+| attrdef_hoist_clash.sysml (package-level `Temp` plus nested `Temp`) | PASS | FAIL(validate), and the two are merged |
+
+**Fix:**
+- Emit attribute defs as attribute/value types, not items. That needs a `#[sysml::attribute_def]` (or similar) macro that keeps the `attribute def` keyword.
+- Keep stdlib supertypes as string refs, as `attr(ty = "...")` already does.
+- Don't hoist nested defs without a collision check. Either mangle the names (`A_Temp`) or report the construct as unsupported.
+
+### Still open / new smaller issues
+
+1. `lift` still reports `unsupported_count: 0` for flow and bind. Only the Rust source comment shows the loss, so the harness and the loop can't see it. Count them in `stats.unsupported_count` / `unsupported`.
+2. Compare's new facts are IR-level (Tier 1), where nothing is lost. The Rust path (Tier 2) still uses only a fact **count**, so `facts=7/6`, `5/4` or `4/3` (gains) mask losses (e.g. bind_attr). Run the semantic diff on Tier 2's re-emitted file.
+3. In the loop gate, error findings now block `finish` with **no cap**. A false or unfixable error (e.g. an audit FP) livelocks the loop until max turns. Cap it (e.g. 4 rounds), then finish with a logged "unresolved errors" status.
+4. In the loop, `reviewed_code_hash` is only stored when there are no actionable findings. With leftover infos after 2 rounds, the review re-runs (cost only) on every `finish`.
+5. Still open from before:
+   - stale `target/{crate}.sysml` (emit only if missing);
+   - `RuntimeError` on review/emit failure crashes the loop;
+   - an empty `rev_md` lets findings through;
+   - binary chosen by mtime;
+   - the info codes `unperformed_action`, `unused_definition` and `unconnected_port` still gate;
+   - the small-model benchmark is still circular (ground truth = review output). The seeded `defect_unconnected_ports` and `defect_unperformed_action` still give PASS.
+6. An untyped port that is `connect`ed fails Tier 2 rustc (`(): PortConnectable` not satisfied). This was already the case before PR #50.
+7. **Process:** the PR's CI runs unit and E2E tests but not the corpus round-trip harness, so the 7→5 regression shipped green. Pin the 10 corpus files (by sha256, already in manifest.json) into the repo, or cache them, and gate on Tier 2 ≥ baseline.
+
+### Verdict on PR #50
+
+Approve the review/loop/emit fixes. Request changes on the codegen attribute-def part (revert to "drop + report unsupported" or implement it properly) before relying on Tier 2 numbers.
