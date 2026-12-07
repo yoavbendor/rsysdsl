@@ -676,17 +676,16 @@ def _tools(args, anthropic: bool) -> list[dict]:
 _CROSS_VIEW_INFO_CODES = {
     "unperformed_action",
     "unused_definition",
-    "unverified_requirement",
     "unconnected_port",
 }
 
 
 def _rsysdsl_bin(repo: Path) -> str:
-    """Prefer built target/release/rsysdsl, then target/debug/rsysdsl, else PATH `rsysdsl`."""
-    for profile in ("release", "debug"):
-        cand = repo / "target" / profile / "rsysdsl"
-        if cand.exists():
-            return str(cand)
+    """Return the newest built `rsysdsl` binary (release or debug), else PATH `rsysdsl`."""
+    cands = [repo / "target" / profile / "rsysdsl" for profile in ("release", "debug")]
+    existing = [c for c in cands if c.exists()]
+    if existing:
+        return str(max(existing, key=lambda p: p.stat().st_mtime))
     return "rsysdsl"
 
 
@@ -1058,11 +1057,12 @@ def main(argv: list[str] | None = None) -> None:
             [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
             cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
         )
-        report = None
         try:
             report = json.loads(pj.stdout)
-        except Exception:
-            pass
+        except Exception as exc:
+            err = (pj.stderr or pj.stdout or str(exc))[-1000:]
+            log_ev({"tool": "rsysdsl_review", "error": f"review rc={pj.returncode}: {err}"})
+            raise RuntimeError(f"rsysdsl review failed (bin={rbin}, rc={pj.returncode}): {err}") from exc
         dt = round(time.perf_counter() - t0, 2)
         summary = (report or {}).get("summary") or {}
         actionable = _actionable_review_findings(report) if report else []

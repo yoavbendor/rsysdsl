@@ -815,8 +815,8 @@ fn cross_view_and_hygiene_findings(
                     row.satisfied_by.join(", ")
                 ),
                 fix: format!(
-                    "Add a `#[sysml::verification]` struct with `#[sysml::verify(req = {})]` in the requirements package.",
-                    row.req_name
+                    "Add a fieldless unit struct `#[sysml::verification] #[sysml::verify(req = {r})] #[derive(Debug, Clone, Copy, Default)] pub struct {r}Verification;` in the requirements package.",
+                    r = row.req_name
                 ),
             });
         }

@@ -187,6 +187,6 @@ def test_actionable_review_findings_filters_correctly():
         ]
     }
     act = loop._actionable_review_findings(report)
-    assert [f["id"] for f in act] == ["F1", "F2", "F3", "F4"]
+    assert [f["id"] for f in act] == ["F1", "F2", "F3"]
     assert loop._actionable_review_findings({"findings": [{"id": "F1", "severity": "info", "code": "missing_doc"}]}) == []
 
