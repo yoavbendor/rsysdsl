@@ -344,6 +344,13 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
             PackageMember::ViewUsage(v) => {
                 g.views.insert(format!("{qpkg}::{}", v.name));
             }
+            PackageMember::Satisfy(sat) => {
+                g.satisfy_links.insert(format!(
+                    "{qpkg} satisfy {} by {}",
+                    norm_simple_ref(&sat.requirement),
+                    sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
+                ));
+            }
             _ => {}
         }
     }

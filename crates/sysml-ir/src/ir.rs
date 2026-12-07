@@ -111,6 +111,7 @@ pub enum PackageMember {
     AttributeUsage(AttributeUsage),
     ViewUsage(ViewUsage),
     MetadataDef(MetadataDef),
+    Satisfy(SatisfyStmt),
 }
 
 /// Name of the auto-included SysML library package that defines the `TBD` metadata.
@@ -476,6 +477,29 @@ pub struct PartDef {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attribute_defs: Vec<AttributeDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_defs: Vec<EnumDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<BindingUsage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlowUsage {
+    pub name: Option<String>,
+    pub item_type: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BindingUsage {
+    pub name: Option<String>,
+    pub lhs: String,
+    pub rhs: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -504,6 +528,12 @@ pub struct PartUsage {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<BindingUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -795,6 +825,8 @@ pub struct RequirementDef {
     pub require_constraints: Vec<String>,
     pub assume_constraints: Vec<String>,
     pub refinements: Vec<RefinementDependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_requirements: Vec<RequirementUsage>,
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,

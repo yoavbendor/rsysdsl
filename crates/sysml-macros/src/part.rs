@@ -852,6 +852,9 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         requirements: ::std::vec![],
                         portions: ::std::vec![],
                         tbd: #field_tbd_tok,
+                        flows: ::std::vec![],
+                        bindings: ::std::vec![],
+                        comments: ::std::vec![],
                     }
                 });
             } else if is_port {
@@ -1392,6 +1395,10 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     fmea: ::std::vec![#(#fmea_tokens),*],
                     asil_decompositions: ::std::vec![#(#asil_decomp_tokens),*],
                     tbd: #def_tbd_tok,
+                    attribute_defs: ::std::vec![],
+                    enum_defs: ::std::vec![],
+                    flows: ::std::vec![],
+                    bindings: ::std::vec![],
                 }
             }
         }
@@ -1519,6 +1526,10 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
                     fmea: ::std::vec![],
                     asil_decompositions: ::std::vec![],
                     tbd: #def_tbd_tok,
+                    attribute_defs: ::std::vec![],
+                    enum_defs: ::std::vec![],
+                    flows: ::std::vec![],
+                    bindings: ::std::vec![],
                 }
             }
         }
