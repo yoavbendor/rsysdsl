@@ -24,11 +24,11 @@ impl Default for CodegenOptions {
 }
 
 const RUST_KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
-    "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
-    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
 fn to_snake_ident(raw: &str) -> String {
@@ -171,7 +171,10 @@ pub fn generate_rust_dsl(model: &Model, opts: &CodegenOptions) -> String {
     }
 
     if !external_stubs.is_empty() {
-        let _ = writeln!(out, "/// Standard library / external reference stubs for standalone compilation.");
+        let _ = writeln!(
+            out,
+            "/// Standard library / external reference stubs for standalone compilation."
+        );
         let _ = writeln!(out, "pub mod external_stubs {{");
         let _ = writeln!(out, "    use sysml_dsl::prelude::*;");
         for (name, cat) in &external_stubs {
@@ -208,7 +211,10 @@ pub fn generate_rust_dsl(model: &Model, opts: &CodegenOptions) -> String {
     }
 
     if opts.emit_model_fn {
-        let _ = writeln!(out, "/// Builds the complete `sysml_ir::Model` from all lifted packages.");
+        let _ = writeln!(
+            out,
+            "/// Builds the complete `sysml_ir::Model` from all lifted packages."
+        );
         let _ = writeln!(out, "pub fn sysml_model() -> ::sysml_ir::Model {{");
         let _ = writeln!(out, "    ::sysml_ir::Model::new(vec![");
         for pkg in &model.packages {
@@ -222,7 +228,10 @@ pub fn generate_rust_dsl(model: &Model, opts: &CodegenOptions) -> String {
     if opts.emit_main_emitter {
         let _ = writeln!(out);
         let _ = writeln!(out, "fn main() {{");
-        let _ = writeln!(out, "    let text = ::sysml_emit::emit_model(&sysml_model());");
+        let _ = writeln!(
+            out,
+            "    let text = ::sysml_emit::emit_model(&sysml_model());"
+        );
         let _ = writeln!(out, "    print!(\"{{text}}\");");
         let _ = writeln!(out, "}}");
     }
@@ -485,7 +494,10 @@ fn emit_rust_package(
     let _ = writeln!(out, "}}");
 }
 
-fn rust_type_for_sysml(raw: &str, global_defs: &BTreeMap<String, (String, String, DefCategory)>) -> String {
+fn rust_type_for_sysml(
+    raw: &str,
+    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+) -> String {
     let simple = raw.rsplit("::").next().unwrap_or(raw).trim();
     match simple {
         "Real" | "RatioValue" => "f64".to_string(),
@@ -558,7 +570,11 @@ fn emit_rust_enum_def(e: &EnumDef, out: &mut String) {
 fn emit_rust_port_def(p: &PortDef, out: &mut String) {
     let rname = to_pascal_ident(&p.name);
     emit_doc_comments(&p.doc, "    ", out);
-    if p.is_symmetric {
+    let has_directed_item = p
+        .items
+        .iter()
+        .any(|it| matches!(it.direction, Some(Direction::In | Direction::Out)));
+    if p.is_symmetric || !has_directed_item {
         let _ = writeln!(out, "    #[sysml::port(symmetric)]");
     } else {
         let _ = writeln!(out, "    #[sysml::port]");
@@ -615,10 +631,23 @@ fn emit_rust_port_def(p: &PortDef, out: &mut String) {
 fn emit_rust_interface_def(i: &InterfaceDef, out: &mut String) {
     let rname = to_pascal_ident(&i.name);
     emit_doc_comments(&i.doc, "    ", out);
-    let _ = writeln!(out, "    #[sysml::interface]");
+    if i.is_abstract || (i.ends.is_empty() && i.specializes.is_empty()) {
+        let _ = writeln!(out, "    #[sysml::interface(abstract)]");
+    } else {
+        let _ = writeln!(out, "    #[sysml::interface]");
+    }
     emit_rust_tbd_attrs(&i.tbd, "    ", out);
     if rname != i.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&i.name));
+    }
+    if !i.specializes.is_empty() {
+        let specs = i
+            .specializes
+            .iter()
+            .map(|s| to_pascal_ident(s.rsplit("::").next().unwrap_or(s)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
     }
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     let _ = writeln!(out, "    pub struct {rname} {{");
@@ -828,7 +857,12 @@ fn emit_rust_requirement_def(r: &RequirementDef, out: &mut String) {
         let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
     }
     if let Some(subj) = &r.subject {
-        let st = to_pascal_ident(subj.type_name.rsplit("::").next().unwrap_or(&subj.type_name));
+        let st = to_pascal_ident(
+            subj.type_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(&subj.type_name),
+        );
         let _ = writeln!(
             out,
             "    #[sysml::subject(name = \"{}\", ty = {st})]",
@@ -1037,7 +1071,10 @@ fn emit_rust_part_def(
             let mut parts = Vec::new();
             if conn.kind == ConnectionKind::Interface {
                 if let Some(ty) = &conn.type_name {
-                    parts.push(format!("interface = {}", rust_type_for_sysml(ty, global_defs)));
+                    parts.push(format!(
+                        "interface = {}",
+                        rust_type_for_sysml(ty, global_defs)
+                    ));
                 }
             } else if let Some(ty) = &conn.type_name {
                 parts.push(format!("connection = \"{}\"", escape_rust_str(ty)));
@@ -1116,7 +1153,10 @@ fn emit_rust_part_def(
         let rty = if let Some(first_ty) = sub.type_names.first() {
             let base = rust_type_for_sysml(first_ty, global_defs);
             if sub.type_names.len() > 1 {
-                opts.push(format!("ty = \"{}\"", escape_rust_str(&sub.type_names.join(", "))));
+                opts.push(format!(
+                    "ty = \"{}\"",
+                    escape_rust_str(&sub.type_names.join(", "))
+                ));
             } else if base != *first_ty {
                 opts.push(format!("ty = \"{}\"", escape_rust_str(first_ty)));
             }
@@ -1138,29 +1178,40 @@ fn emit_rust_part_def(
     }
     for port in &p.ports {
         let fname = unique_ident(&to_snake_ident(&port.name), &mut used);
-        let base_ty = rust_type_for_sysml(&port.type_name, global_defs);
-        let rty = if port.conjugated {
-            format!("Conjugated<{base_ty}>")
+        let mut popts = vec![format!("name = \"{}\"", escape_rust_str(&port.name))];
+        let rty = if port.type_name.trim().is_empty() {
+            popts.push("untyped".to_string());
+            "()".to_string()
         } else {
-            base_ty
+            let base_ty = rust_type_for_sysml(&port.type_name, global_defs);
+            if port.conjugated {
+                format!("Conjugated<{base_ty}>")
+            } else {
+                base_ty
+            }
         };
-        let _ = writeln!(
-            out,
-            "        #[sysml::port(name = \"{}\")]",
-            escape_rust_str(&port.name)
-        );
+        let _ = writeln!(out, "        #[sysml::port({})]", popts.join(", "));
         emit_rust_tbd_attrs(&port.tbd, "        ", out);
         let _ = writeln!(out, "        pub {fname}: {rty},");
     }
     for it in &p.items {
         let fname = unique_ident(&to_snake_ident(&it.name), &mut used);
-        let base_ty = rust_type_for_sysml(&it.type_name, global_defs);
-        let rty = if it.multiplicity.is_some() {
-            format!("Vec<{base_ty}>")
-        } else {
-            base_ty
-        };
         let mut iopts = vec![format!("name = \"{}\"", escape_rust_str(&it.name))];
+        let rty = if it.type_name.trim().is_empty() {
+            iopts.push("untyped".to_string());
+            if it.multiplicity.is_some() {
+                "Vec<()>".to_string()
+            } else {
+                "()".to_string()
+            }
+        } else {
+            let base_ty = rust_type_for_sysml(&it.type_name, global_defs);
+            if it.multiplicity.is_some() {
+                format!("Vec<{base_ty}>")
+            } else {
+                base_ty
+            }
+        };
         for s in &it.subsets {
             iopts.push(format!("subsets = \"{}\"", escape_rust_str(s)));
         }
@@ -1188,7 +1239,11 @@ fn emit_rust_part_def(
             base_ty
         };
         emit_doc_comments(&req.doc, "        ", out);
-        let _ = writeln!(out, "        #[sysml::requirement_ref({})]", opts.join(", "));
+        let _ = writeln!(
+            out,
+            "        #[sysml::requirement_ref({})]",
+            opts.join(", ")
+        );
         let _ = writeln!(out, "        pub {fname}: {rty},");
     }
     let _ = writeln!(out, "    }}");

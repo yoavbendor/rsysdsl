@@ -1324,7 +1324,7 @@ impl LifterCtx {
             .name
             .as_ref()
             .map(|n| n.value.clone())
-            .unwrap_or_else(|| "unnamed".to_string());
+            .unwrap_or_default();
         let label = format!("{parent}.{name}");
         let mut po = PortionUsage {
             kind,

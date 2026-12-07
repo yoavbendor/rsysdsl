@@ -5,20 +5,131 @@ use sysml_ir::*;
 
 /// SysML v2 reserved keywords that must be single-quoted if used as an identifier.
 const SYSML_KEYWORDS: &[&str] = &[
-    "about", "abstract", "accept", "action", "actor", "after", "alias", "all", "allocate",
-    "allocation", "analysis", "and", "as", "assert", "assign", "assume", "at", "attribute",
-    "bind", "binding", "by", "calc", "case", "comment", "concern", "connect", "connection",
-    "constraint", "decide", "def", "default", "defined", "dependency", "derived", "do", "doc",
-    "else", "end", "entry", "enum", "event", "exhibit", "exit", "expose", "false", "filter",
-    "first", "flow", "for", "fork", "frame", "from", "hastype", "if", "implies", "import", "in",
-    "include", "individual", "inout", "interface", "istype", "item", "join", "language",
-    "library", "locale", "loop", "merge", "message", "meta", "metadata", "nonunique", "not",
-    "null", "objective", "occurrence", "of", "or", "ordered", "out", "package", "parallel",
-    "part", "perform", "port", "private", "protected", "public", "redefines", "ref", "references",
-    "render", "rendering", "rep", "require", "requirement", "return", "satisfy", "send",
-    "snapshot", "specializes", "stakeholder", "standard", "state", "subject", "subsets",
-    "succession", "terminate", "then", "timeslice", "to", "transition", "true", "until", "use",
-    "variant", "variation", "verification", "verify", "via", "view", "viewpoint", "when", "while",
+    "about",
+    "abstract",
+    "accept",
+    "action",
+    "actor",
+    "after",
+    "alias",
+    "all",
+    "allocate",
+    "allocation",
+    "analysis",
+    "and",
+    "as",
+    "assert",
+    "assign",
+    "assume",
+    "at",
+    "attribute",
+    "bind",
+    "binding",
+    "by",
+    "calc",
+    "case",
+    "comment",
+    "concern",
+    "connect",
+    "connection",
+    "constraint",
+    "decide",
+    "def",
+    "default",
+    "defined",
+    "dependency",
+    "derived",
+    "do",
+    "doc",
+    "else",
+    "end",
+    "entry",
+    "enum",
+    "event",
+    "exhibit",
+    "exit",
+    "expose",
+    "false",
+    "filter",
+    "first",
+    "flow",
+    "for",
+    "fork",
+    "frame",
+    "from",
+    "hastype",
+    "if",
+    "implies",
+    "import",
+    "in",
+    "include",
+    "individual",
+    "inout",
+    "interface",
+    "istype",
+    "item",
+    "join",
+    "language",
+    "library",
+    "locale",
+    "loop",
+    "merge",
+    "message",
+    "meta",
+    "metadata",
+    "nonunique",
+    "not",
+    "null",
+    "objective",
+    "occurrence",
+    "of",
+    "or",
+    "ordered",
+    "out",
+    "package",
+    "parallel",
+    "part",
+    "perform",
+    "port",
+    "private",
+    "protected",
+    "public",
+    "redefines",
+    "ref",
+    "references",
+    "render",
+    "rendering",
+    "rep",
+    "require",
+    "requirement",
+    "return",
+    "satisfy",
+    "send",
+    "snapshot",
+    "specializes",
+    "stakeholder",
+    "standard",
+    "state",
+    "subject",
+    "subsets",
+    "succession",
+    "terminate",
+    "then",
+    "timeslice",
+    "to",
+    "transition",
+    "true",
+    "until",
+    "use",
+    "variant",
+    "variation",
+    "verification",
+    "verify",
+    "via",
+    "view",
+    "viewpoint",
+    "when",
+    "while",
     "xor",
 ];
 
@@ -154,7 +265,10 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
     let mut model = crate::resolve::qualify_requirement_refs(model);
     if auto_budget_pkg
         && model_has_budget_roles(&model)
-        && !model.packages.iter().any(|p| p.name == BUDGET_METADATA_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == BUDGET_METADATA_PACKAGE)
     {
         model.packages.push(budget_metadata_package());
     }
@@ -166,11 +280,16 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
             .iter()
             .any(|p| p.name == CUSTOM_UNIT_METADATA_PACKAGE)
     {
-        model.packages.push(custom_unit_metadata_package(&custom_units));
+        model
+            .packages
+            .push(custom_unit_metadata_package(&custom_units));
     }
     // TBD markers reference `TbdMetadata::TBD`: include its definition so authors cannot forget it.
     if crate::tbd::model_has_tbd(&model)
-        && !model.packages.iter().any(|p| p.name == TBD_METADATA_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == TBD_METADATA_PACKAGE)
     {
         model.packages.push(tbd_metadata_package());
     }
@@ -216,7 +335,11 @@ fn emit_comment(c: &Comment, level: usize, out: &mut String) {
     let clean = sanitize_doc(c.body.trim());
     match &c.name {
         Some(name) => {
-            let _ = writeln!(out, "{ind}comment {} /* {clean} */", escape_sysml_name(name));
+            let _ = writeln!(
+                out,
+                "{ind}comment {} /* {clean} */",
+                escape_sysml_name(name)
+            );
         }
         None => {
             let _ = writeln!(out, "{ind}comment /* {clean} */");
@@ -311,7 +434,11 @@ fn emit_specializes(specs: &[String], out: &mut String) {
 fn emit_attribute_def(a: &AttributeDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if a.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}attribute def {}", escape_sysml_name(&a.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}attribute def {}",
+        escape_sysml_name(&a.name)
+    );
     emit_specializes(&a.specializes, out);
     if a.doc.is_some() || !a.attributes.is_empty() {
         let _ = writeln!(out, " {{");
@@ -416,7 +543,12 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     } else {
         a.doc.clone()
     };
-    if doc.is_some() || !a.nested_attributes.is_empty() || !a.tbd.is_empty() || a.budget_role.is_some() || a.budget_aggregate {
+    if doc.is_some()
+        || !a.nested_attributes.is_empty()
+        || !a.tbd.is_empty()
+        || a.budget_role.is_some()
+        || a.budget_aggregate
+    {
         let _ = writeln!(out, " {{");
         emit_doc(&doc, level + 1, out);
         emit_tbd(&a.tbd, level + 1, out);
@@ -428,7 +560,11 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
                 BUDGET_METADATA_PACKAGE,
                 BUDGET_ROLE_DEF,
                 role.as_str(),
-                if a.budget_aggregate { " aggregate = true;" } else { "" }
+                if a.budget_aggregate {
+                    " aggregate = true;"
+                } else {
+                    ""
+                }
             );
         }
         for sub in &a.nested_attributes {
@@ -490,11 +626,7 @@ fn emit_directed_item(it: &DirectedItem, level: usize, out: &mut String) {
             escape_sysml_name(&it.name),
         );
     } else {
-        let _ = write!(
-            out,
-            "{ind}{dir}item {}{mult}",
-            escape_sysml_name(&it.name),
-        );
+        let _ = write!(out, "{ind}{dir}item {}{mult}", escape_sysml_name(&it.name),);
     }
     if !it.type_name.is_empty() {
         let _ = write!(out, " : {}", format_qualified(&it.type_name));
@@ -593,7 +725,11 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
 fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if i.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}interface def {}", escape_sysml_name(&i.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}interface def {}",
+        escape_sysml_name(&i.name)
+    );
     emit_specializes(&i.specializes, out);
     if i.doc.is_none() && i.attributes.is_empty() && i.ends.is_empty() && i.tbd.is_empty() {
         let _ = writeln!(out, ";");
@@ -626,7 +762,11 @@ fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
 fn emit_connection_def(c: &ConnectionDef, level: usize, out: &mut String) {
     let ind = indent(level);
     let abs = if c.is_abstract { "abstract " } else { "" };
-    let _ = write!(out, "{ind}{abs}connection def {}", escape_sysml_name(&c.name));
+    let _ = write!(
+        out,
+        "{ind}{abs}connection def {}",
+        escape_sysml_name(&c.name)
+    );
     emit_specializes(&c.specializes, out);
     if c.doc.is_none() && c.ends.is_empty() {
         let _ = writeln!(out, ";");
@@ -815,7 +955,15 @@ fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
         PortionKind::Timeslice => "timeslice",
         PortionKind::Snapshot => "snapshot",
     };
-    let _ = write!(out, "{ind}{then_kw}{kind_kw} {}", escape_sysml_name(&p.name));
+    if p.name.is_empty() {
+        let _ = write!(out, "{ind}{then_kw}{kind_kw}");
+    } else {
+        let _ = write!(
+            out,
+            "{ind}{then_kw}{kind_kw} {}",
+            escape_sysml_name(&p.name)
+        );
+    }
     if !p.subsets.is_empty() {
         let joined = p
             .subsets
@@ -926,8 +1074,18 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}goal = \"{}\";", indent(level + 2), d.goal);
         let _ = writeln!(out, "{}leftPart = \"{}\";", indent(level + 2), d.left_part);
         let _ = writeln!(out, "{}leftAsil = \"{}\";", indent(level + 2), d.left_asil);
-        let _ = writeln!(out, "{}rightPart = \"{}\";", indent(level + 2), d.right_part);
-        let _ = writeln!(out, "{}rightAsil = \"{}\";", indent(level + 2), d.right_asil);
+        let _ = writeln!(
+            out,
+            "{}rightPart = \"{}\";",
+            indent(level + 2),
+            d.right_part
+        );
+        let _ = writeln!(
+            out,
+            "{}rightAsil = \"{}\";",
+            indent(level + 2),
+            d.right_asil
+        );
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     for a in &p.attributes {
@@ -1404,9 +1562,19 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
             }
             (Some(v), None) => {
                 // A plain feature path is name-escaped; a lifted expression is kept verbatim.
-                let is_path = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-                let v = if is_path { format_ref(v) } else { v.trim().to_string() };
-                let _ = writeln!(out, "{inner}attribute :>> {} = {v};", format_ref(&b.attribute));
+                let is_path = v
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                let v = if is_path {
+                    format_ref(v)
+                } else {
+                    v.trim().to_string()
+                };
+                let _ = writeln!(
+                    out,
+                    "{inner}attribute :>> {} = {v};",
+                    format_ref(&b.attribute)
+                );
             }
             (None, None) => {
                 let _ = writeln!(out, "{inner}attribute :>> {};", format_ref(&b.attribute));
@@ -1476,7 +1644,12 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
             .as_ref()
             .map(|m| m.render())
             .unwrap_or_default();
-        let _ = write!(out, "{}in {}", indent(level + 1), escape_sysml_name(&p.name));
+        let _ = write!(
+            out,
+            "{}in {}",
+            indent(level + 1),
+            escape_sysml_name(&p.name)
+        );
         if !p.type_name.is_empty() {
             let _ = write!(out, " : {}{mult}", format_qualified(&p.type_name));
         } else if let Some(sub) = &p.subsets {
@@ -1708,7 +1881,9 @@ pub fn model_has_budget_roles(model: &Model) -> bool {
             PackageMember::Package(sub) => pkg(sub),
             PackageMember::PartDef(d) => {
                 attrs(&d.attributes)
-                    || d.satisfies.iter().any(|s| s.bindings.iter().any(|b| b.total.is_some()))
+                    || d.satisfies
+                        .iter()
+                        .any(|s| s.bindings.iter().any(|b| b.total.is_some()))
             }
             PackageMember::ItemDef(d) => attrs(&d.attributes),
             PackageMember::PortDef(d) => attrs(&d.attributes),
