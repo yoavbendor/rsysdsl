@@ -465,8 +465,9 @@ fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<St
     let bytes = message.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\'' {
-            if let Some(rel_end) = message[i + 1..].find('\'') {
+        if bytes[i] == b'\'' || bytes[i] == b'`' {
+            let delim = bytes[i] as char;
+            if let Some(rel_end) = message[i + 1..].find(delim) {
                 let candidate = &message[i + 1..i + 1 + rel_end];
                 if !candidate.is_empty() && !candidate.chars().any(char::is_whitespace) {
                     if !symbols.contains(candidate) {
@@ -943,7 +944,11 @@ mod tests {
             .collect();
         let hint =
             fuzzy_unresolved_hint("Couldn't resolve reference to Type 'PumpPlatfrom'", &syms)
-                .expect("expected fuzzy hint");
+                .expect("expected fuzzy hint for single-quoted symbol");
         assert!(hint.contains("PumpPlatform"), "{hint}");
+
+        let hint_bt = fuzzy_unresolved_hint("unresolved reference `PumpPlatfrom`", &syms)
+            .expect("expected fuzzy hint for backtick-quoted symbol");
+        assert!(hint_bt.contains("PumpPlatform"), "{hint_bt}");
     }
 }

@@ -19,7 +19,7 @@ Flags:
 
 ### Step 2: Interpret & Synthesize (No Hallucinations)
 Read the `rsysdsl review` output:
-1. **Verdict:** Report `PASS`, `NEEDS_FIXES`, or `FAIL` directly from the dossier.
+1. **Verdict:** Copy the exact verdict word (`PASS`, `NEEDS_FIXES`, or `FAIL`) from the dossier header — never override `PASS` or `FAIL` with `NEEDS_FIXES`.
 2. **Model Atlas:** Check structural balance (parts vs. abstract bases, connections > 0 when ports exist, requirements satisfied & verified, doc coverage, open TBDs).
 3. **Findings (`F1`, `F2`, ...):**
    - Prioritize all `ERROR` findings first, then `WARNING`, then high-impact `INFO` (`unconnected_port`, `orphan_part_def`, `unperformed_action`, `unverified_requirement`).

@@ -228,15 +228,21 @@ fn build_audit_report(
             });
         }
     }
-    if strict {
-        for warn in &val.warnings {
-            findings.push(AuditFinding {
-                rule: format!("openmbee:strict-warning:{}", warn.stage),
-                severity: "error".to_string(),
-                element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
-                message: warn.message.clone(),
-            });
-        }
+    for warn in &val.warnings {
+        findings.push(AuditFinding {
+            rule: if strict {
+                format!("openmbee:strict-warning:{}", warn.stage)
+            } else {
+                format!("openmbee:warning:{}", warn.stage)
+            },
+            severity: if strict {
+                "error".to_string()
+            } else {
+                "warning".to_string()
+            },
+            element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
+            message: warn.message.clone(),
+        });
     }
 
     let mut orphan_requirements = Vec::new();
