@@ -412,10 +412,12 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
     summary.readability = readability;
     findings.extend(readability_findings);
 
-    // 4b. Attribute reuse smells along specialization chains (model parts only).
+    // 4b. Attribute/part reuse smells, orphan defs, and unconnected ports (model parts only).
     findings.extend(attribute_reuse_findings(&parts, &part_parents));
     findings.extend(part_reuse_findings(&parts, &part_parents));
     findings.extend(count_attribute_findings(&parts));
+    findings.extend(orphan_part_findings(&parts, &part_parents, model));
+    findings.extend(unconnected_port_findings(&parts, model));
 
     // 5. Numeric sysml-std defaults inherited without a redefinition.
     findings.extend(inherited_std_defaults(model));
@@ -1183,10 +1185,29 @@ fn readability_findings(
     let by_name: BTreeMap<&str, &PartDef> = model.iter().map(|(_, _, p)| (p.name.as_str(), *p)).collect();
     let documented = model.iter().filter(|(_, _, p)| p.doc.as_deref().is_some_and(|d| !d.trim().is_empty())).count();
     m.doc_coverage_pct = documented as f64 * 100.0 / model.len() as f64;
+    // Shared definitions: abstract bases plus any reusable concrete component referenced by them.
+    let mut shared_defs: BTreeSet<&str> = model
+        .iter()
+        .filter(|(_, _, p)| p.is_abstract)
+        .map(|(_, _, p)| p.name.as_str())
+        .collect();
+    let mut work: Vec<&str> = shared_defs.iter().copied().collect();
+    while let Some(cur) = work.pop() {
+        if let Some(p) = by_name.get(cur) {
+            for u in &p.parts {
+                for t in &u.type_names {
+                    let s = simple_name(t);
+                    if by_name.contains_key(s) && shared_defs.insert(s) {
+                        work.push(s);
+                    }
+                }
+            }
+        }
+    }
     let (mut shared, mut total) = (0usize, 0usize);
     for (_, _, p) in &model {
         total += p.parts.len();
-        if p.is_abstract {
+        if shared_defs.contains(p.name.as_str()) {
             shared += p.parts.len();
         }
         if p.parts.len() > m.max_fanout {
@@ -1229,24 +1250,140 @@ fn readability_findings(
             });
         }
     }
-    let undocumented: Vec<&str> = model
-        .iter()
-        .filter(|(_, _, p)| p.doc.as_deref().is_none_or(|d| d.trim().is_empty()))
-        .map(|(_, _, p)| p.name.as_str())
-        .collect();
-    if !undocumented.is_empty() {
+    let mut undocumented_by_pkg: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (pkg, _, p) in &model {
+        if p.doc.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            undocumented_by_pkg.entry(pkg.as_str()).or_default().push(p.name.as_str());
+        }
+    }
+    for (pkg, undocumented) in undocumented_by_pkg {
         let shown: Vec<&str> = undocumented.iter().take(10).copied().collect();
         let more = if undocumented.len() > 10 { format!(" (+{} more)", undocumented.len() - 10) } else { String::new() };
         findings.push(LintFinding {
             code: "missing_doc".to_string(),
             severity: LintSeverity::Info,
-            package: model[0].0.clone(),
+            package: pkg.to_string(),
             element: shown.join(", "),
             message: format!("{} part definition(s) have no doc comment: {}{more}.", undocumented.len(), shown.join(", ")),
             suggestion: "Add a one-line `///` comment above each saying what the part is (it becomes the SysML `doc`).".to_string(),
         });
     }
     (m, findings)
+}
+
+/// `orphan_part_def`: concrete non-library part definitions that are neither composed as a part
+/// usage nor specialized by another part (more than one top-level context root).
+fn orphan_part_findings(
+    parts: &[(String, bool, &PartDef)],
+    part_parents: &BTreeMap<String, Vec<String>>,
+    model: &Model,
+) -> Vec<LintFinding> {
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    fn collect_usage_types(u: &sysml_ir::PartUsage, used: &mut BTreeSet<String>) {
+        for t in &u.type_names {
+            used.insert(simple_name(t).to_string());
+        }
+        for sub in &u.nested_parts {
+            collect_usage_types(sub, used);
+        }
+        for por in &u.portions {
+            for sub in &por.parts {
+                collect_usage_types(sub, used);
+            }
+        }
+    }
+    fn walk_pkg(pkg: &Package, used: &mut BTreeSet<String>) {
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => walk_pkg(sub, used),
+                PackageMember::PartDef(p) => {
+                    for u in &p.parts {
+                        collect_usage_types(u, used);
+                    }
+                    for v in &p.variants {
+                        used.insert(simple_name(&v.type_name).to_string());
+                    }
+                }
+                PackageMember::PartUsage(u) => collect_usage_types(u, used),
+                _ => {}
+            }
+        }
+    }
+    for pkg in &model.packages {
+        if !pkg.is_library {
+            walk_pkg(pkg, &mut used);
+        }
+    }
+    for parents in part_parents.values() {
+        for p in parents {
+            used.insert(simple_name(p).to_string());
+        }
+    }
+    let orphans: Vec<(&str, &str)> = parts
+        .iter()
+        .filter(|(_, is_lib, p)| !*is_lib && !p.is_abstract && !p.is_variation && !used.contains(&p.name))
+        .map(|(pkg, _, p)| (pkg.as_str(), p.name.as_str()))
+        .collect();
+    if orphans.len() <= 1 {
+        return Vec::new();
+    }
+    let names: Vec<&str> = orphans.iter().map(|(_, n)| *n).collect();
+    vec![LintFinding {
+        code: "orphan_part_def".to_string(),
+        severity: LintSeverity::Info,
+        package: orphans[0].0.to_string(),
+        element: names.join(", "),
+        message: format!(
+            "{} concrete part definitions are neither composed as a part usage nor specialized (only one top-level context root is expected): {}.",
+            names.len(),
+            names.join(", ")
+        ),
+        suggestion: "Compose these parts inside the single top-level context assembly, or specialize them from a shared base.".to_string(),
+    }]
+}
+
+/// `unconnected_port`: model parts declare ports and compose assemblies, yet have zero connections.
+fn unconnected_port_findings(parts: &[(String, bool, &PartDef)], model: &Model) -> Vec<LintFinding> {
+    let model_parts: Vec<&(String, bool, &PartDef)> = parts.iter().filter(|(_, lib, _)| !*lib).collect();
+    let port_parts: Vec<&str> = model_parts
+        .iter()
+        .filter(|(_, _, p)| !p.ports.is_empty())
+        .map(|(_, _, p)| p.name.as_str())
+        .collect();
+    if port_parts.is_empty() {
+        return Vec::new();
+    }
+    let has_assembly = model_parts.iter().any(|(_, _, p)| !p.parts.is_empty());
+    if !has_assembly {
+        return Vec::new();
+    }
+    fn pkg_has_connection(pkg: &Package) -> bool {
+        if pkg.is_library {
+            return false;
+        }
+        pkg.members.iter().any(|m| match m {
+            PackageMember::Package(sub) => pkg_has_connection(sub),
+            PackageMember::PartDef(p) => !p.connections.is_empty(),
+            PackageMember::PartUsage(u) => !u.connections.is_empty(),
+            _ => false,
+        })
+    }
+    if model.packages.iter().any(pkg_has_connection) {
+        return Vec::new();
+    }
+    let shown: Vec<&str> = port_parts.iter().take(6).copied().collect();
+    vec![LintFinding {
+        code: "unconnected_port".to_string(),
+        severity: LintSeverity::Info,
+        package: model_parts[0].0.clone(),
+        element: shown.join(", "),
+        message: format!(
+            "{} part(s) declare ports ({}) but the model has 0 connections; diagrams will show disconnected boxes.",
+            port_parts.len(),
+            shown.join(", ")
+        ),
+        suggestion: "Wire key flows in the owning assembly with `#[sysml::connect(interface = ..., name = \"...\", from = a.port, to = b.port)]`.".to_string(),
+    }]
 }
 
 fn to_snake(name: &str) -> String {
@@ -1790,5 +1927,99 @@ mod tests {
         assert!(ref_rep.clean);
         assert_eq!(ref_rep.summary.abstract_bases, 1);
         assert_eq!(ref_rep.summary.specializations, 2);
+    }
+
+    #[test]
+    fn lint_flags_orphan_parts_unconnected_ports_and_per_package_missing_doc() {
+        let model = Model::new(vec![
+            Package {
+                name: "Subsystems".into(),
+                members: vec![
+                    PackageMember::PartDef(PartDef {
+                        name: "LeafCard".into(),
+                        doc: Some("Leaf".into()),
+                        ports: vec![PortUsage {
+                            name: "pwr".into(),
+                            type_name: "PowerPort".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "SubAsm".into(),
+                        // intentionally undocumented in Subsystems
+                        parts: vec![PartUsage {
+                            name: Some("leaf".into()),
+                            type_names: vec!["LeafCard".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "BaseUnit".into(),
+                        is_abstract: true,
+                        doc: Some("Base".into()),
+                        parts: vec![PartUsage {
+                            name: Some("sub".into()),
+                            type_names: vec!["SubAsm".into()],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "VariantA".into(),
+                        doc: Some("A".into()),
+                        specializes: vec!["BaseUnit".into()],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "FloatingOrphan".into(),
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            },
+            Package {
+                name: "Context".into(),
+                members: vec![PackageMember::PartDef(PartDef {
+                    name: "TopContext".into(),
+                    // intentionally undocumented in Context
+                    parts: vec![PartUsage {
+                        name: Some("a".into()),
+                        type_names: vec!["VariantA".into()],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })],
+                ..Default::default()
+            },
+        ]);
+        let rep = lint_model("m", &model);
+        // Orphan finding flags TopContext + FloatingOrphan (>1 concrete unused root)
+        assert!(
+            rep.findings.iter().any(|f| f.code == "orphan_part_def" && f.element.contains("FloatingOrphan")),
+            "{:#?}",
+            rep.findings
+        );
+        // Unconnected port finding fires because LeafCard has a port and model has 0 connections
+        assert!(
+            rep.findings.iter().any(|f| f.code == "unconnected_port"),
+            "{:#?}",
+            rep.findings
+        );
+        // Missing doc reports accurate package per finding (both Subsystems and Context)
+        let doc_pkgs: BTreeSet<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "missing_doc")
+            .map(|f| f.package.as_str())
+            .collect();
+        assert_eq!(doc_pkgs, BTreeSet::from(["Subsystems", "Context"]));
+        // shared_usage_pct counts BaseUnit's usage AND SubAsm's usage (referenced by BaseUnit): 2/3
+        assert!(
+            rep.summary.readability.shared_usage_pct > 60.0,
+            "expected SubAsm usages under BaseUnit to count as shared, got {}",
+            rep.summary.readability.shared_usage_pct
+        );
     }
 }
