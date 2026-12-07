@@ -700,6 +700,17 @@ def _actionable_review_findings(report: dict) -> list[dict]:
     return out
 
 
+def _should_block_finish_on_review(actionable: list[dict], dossier_tries: int, max_non_error_tries: int = 2) -> tuple[bool, str]:
+    """Block `finish` whenever Error-severity review findings remain; cap retries only for non-Error findings."""
+    if not actionable:
+        return False, ""
+    if any(str(f.get("severity", "")).lower() == "error" for f in actionable):
+        return True, "blocking errors"
+    if dossier_tries < max_non_error_tries:
+        return True, f"round {dossier_tries + 1}/{max_non_error_tries}"
+    return False, ""
+
+
 def _structural_review(lib: str) -> list[str]:
     """Static check for requirement rationales missing a section path (missing sources and orphan
     part defs are checked by `rustc` `require_source` and `rsysdsl lint`)."""
@@ -1242,12 +1253,9 @@ def main(argv: list[str] | None = None) -> None:
             if a.dossier_review == "on" and state["reviewed_code_hash"] != cur_hash:
                 rev_report, rev_md = run_review_dossier()
                 actionable = _actionable_review_findings(rev_report) if rev_report else []
-                has_errors = any(
-                    (f.get("severity") or "").lower() == "error" for f in actionable
-                )
-                if actionable and rev_md and (has_errors or state["dossier_tries"] < 2):
+                block, reason = _should_block_finish_on_review(actionable, state["dossier_tries"])
+                if block and rev_md:
                     state["dossier_tries"] += 1
-                    reason = "blocking errors" if has_errors else f"round {state['dossier_tries']}/2"
                     print(
                         f"  [review] rsysdsl review found {len(actionable)} actionable finding(s) ({reason})",
                         flush=True,

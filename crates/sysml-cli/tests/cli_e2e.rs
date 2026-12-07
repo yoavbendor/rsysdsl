@@ -1509,3 +1509,116 @@ fn cli_review_reports_verdict_atlas_hints_and_ignore() {
     assert!(text.contains("## Model Atlas"), "{text}");
     assert!(text.contains("`fix:`"), "{text}");
 }
+
+#[test]
+fn cli_review_files_preserves_locations_handles_untyped_ports_and_ignore_never_hides_errors() {
+    let dir = std::env::temp_dir().join(format!("rsysdsl_rev_fixes_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    // 1. Untyped port + nested part port + flow payload: must PASS with 0 unused_definition and 0 .sysml.sysml
+    let clean_path = dir.join("rig.sysml");
+    std::fs::write(
+        &clean_path,
+        r#"
+package RigPkg {
+    item def Fuel;
+    port def DeepPort;
+    part def Rig {
+        port rawPort;
+        part outer {
+            part inner {
+                port p : DeepPort;
+            }
+        }
+        part a {
+            out item fuel : Fuel;
+        }
+        part b {
+            in item fuel : Fuel;
+        }
+        flow of Fuel from a.fuel to b.fuel;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(bin_path())
+        .args([
+            "review",
+            "--files",
+            clean_path.to_str().unwrap(),
+            "--no-stdlib",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["summary"]["verdict"], "PASS", "{v}");
+    let findings = v["findings"].as_array().unwrap();
+    assert!(
+        !findings.iter().any(|f| f["code"] == "unused_definition"),
+        "nested port and flow payload must not trigger unused_definition: {findings:#?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["element"].as_str().unwrap_or("").contains(".sysml.sysml")),
+        "review --files must not double .sysml extension: {findings:#?}"
+    );
+
+    // 2. Broken file with Error-severity finding: --ignore must NOT turn FAIL into PASS
+    let broken_path = dir.join("broken.sysml");
+    std::fs::write(
+        &broken_path,
+        r#"
+package BrokenPkg {
+    requirement def <'ERR-1'> BadUnits {
+        attribute limit = 100.0 [W];
+        attribute time = 2.0 [s];
+        require constraint { time <= limit }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out_err = Command::new(bin_path())
+        .args([
+            "review",
+            "--files",
+            broken_path.to_str().unwrap(),
+            "--no-stdlib",
+            "--format",
+            "json",
+            "--ignore",
+            "requirement-evaluation-error,orphan-requirement",
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(
+        out_err.status.code(),
+        Some(0),
+        "--ignore must never turn FAIL into exit 0"
+    );
+    let ve: serde_json::Value = serde_json::from_slice(&out_err.stdout).unwrap();
+    assert_eq!(ve["summary"]["verdict"], "FAIL", "{ve}");
+    assert!(ve["summary"]["errors"].as_u64().unwrap() > 0, "{ve}");
+    assert!(ve["summary"]["suppressed"].as_u64().unwrap() >= 1, "{ve}");
+    assert!(
+        !ve["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["element"].as_str().unwrap_or("").contains(".sysml.sysml")),
+        "broken file locations must not double .sysml: {ve}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
