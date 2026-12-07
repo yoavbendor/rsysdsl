@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "description": "10 curated, permissively licensed public SysML v2 models from mycr0ft/awesome-sysml for round-trip and small-model evaluation benchmarking. Fetched on demand into /tmp/sysml_eval_corpus; never vendored into git.",
+  "source_index": "https://github.com/mycr0ft/awesome-sysml",
+  "models": [
+    {
+      "id": "drone_logical",
+      "repo": "GfSE/SysML-v2-Models",
+      "commit": "ebbb0c39f4813b059e0bf14270ec58618aa012ca",
+      "path": "models/SE_Models/DroneModelLogical.sysml",
+      "license": "BSD-3-Clause",
+      "domain": "UAV Drone",
+      "features": ["parts", "ports", "interfaces", "connections", "packages"]
+    },
+    {
+      "id": "batmobile",
+      "repo": "MBSE4U/dont-panic-batmobile",
+      "commit": "f6cdf3577397eb290805b733811a9548c7ce2cfb",
+      "path": "DontPanic-SysMLv2-Batmobile.sysml",
+      "license": "Apache-2.0",
+      "domain": "Automotive",
+      "features": ["parts", "attributes", "requirements", "use_cases"]
+    },
+    {
+      "id": "ev_sample",
+      "repo": "Systems-Modeling/SysML-v2-Release",
+      "commit": "9546486f49f704d1df092e3f252f4fcfbce534dd",
+      "path": "sysml/src/examples/State Space Representation Examples/EVSample.sysml",
+      "license": "EPL-2.0",
+      "domain": "EV Control",
+      "features": ["parts", "ports", "connections", "state_space", "attributes"]
+    },
+    {
+      "id": "turbojet_analysis",
+      "repo": "Systems-Modeling/SysML-v2-Release",
+      "commit": "9546486f49f704d1df092e3f252f4fcfbce534dd",
+      "path": "sysml/src/examples/Analysis Examples/Turbojet Stage Analysis.sysml",
+      "license": "EPL-2.0",
+      "domain": "Propulsion Analysis",
+      "features": ["calc_def", "analysis", "attributes", "units"]
+    },
+    {
+      "id": "ams_gra",
+      "repo": "mycr0ft/ams-gra-sysml",
+      "commit": "dacae91fea845f9c19da410d55bc6fd8df9b6fba",
+      "path": "model/ams_gra.sysml",
+      "license": "MIT",
+      "domain": "Open Mission Systems",
+      "features": ["requirements", "satisfy", "parts", "ports", "interfaces"]
+    },
+    {
+      "id": "toaster_system",
+      "repo": "daltskin/sysml-v2-lsp",
+      "commit": "3d9a2210c5636e989e8d1846a72ac778df84bd58",
+      "path": "examples/toaster-system.sysml",
+      "license": "MIT",
+      "domain": "Electromechanical Appliance",
+      "features": ["parts", "ports", "connections", "states", "actions"]
+    },
+    {
+      "id": "bike",
+      "repo": "daltskin/sysml-v2-lsp",
+      "commit": "3d9a2210c5636e989e8d1846a72ac778df84bd58",
+      "path": "examples/bike.sysml",
+      "license": "MIT",
+      "domain": "Mechanical Mobility",
+      "features": ["parts", "requirements", "verification", "attributes"]
+    },
+    {
+      "id": "sleigh_cruise_control",
+      "repo": "sensmetry/advent-of-sysml-v2",
+      "commit": "7cdc6238bf1ee66173bef389a85e7e296daafcf2",
+      "path": "lesson18/models/L18_SantaSleighCruiseControl_Solution.sysml",
+      "license": "MIT",
+      "domain": "Control State Machine",
+      "features": ["states", "transitions", "guards", "actions", "events"]
+    },
+    {
+      "id": "lawnmower",
+      "repo": "GfSE/SysML-v2-Models",
+      "commit": "ebbb0c39f4813b059e0bf14270ec58618aa012ca",
+      "path": "models/SE_Models/lawnmowerPackage.sysml",
+      "license": "BSD-3-Clause",
+      "domain": "Industrial Power Equipment",
+      "features": ["parts", "ports", "connections", "attributes"]
+    },
+    {
+      "id": "flashlight",
+      "repo": "voidaliot/sysml-v2-docs",
+      "commit": "6482ab636171be2c3b584dd382a7207ada50a30d",
+      "path": "examples/flashlight.sysml",
+      "license": "CC0-1.0",
+      "domain": "Consumer Device",
+      "features": ["parts", "requirements", "verification", "states"]
+    }
+  ]
+}

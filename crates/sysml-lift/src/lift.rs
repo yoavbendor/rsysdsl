@@ -81,7 +81,8 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
         let lines = LineIndex::new(src);
         let parsed = parse_source(src);
         for d in &parsed.diagnostics {
-            let lc = lines.line_col(d.span.start); let (line, col) = (lc.line as usize, lc.col as usize);
+            let lc = lines.line_col(d.span.start);
+            let (line, col) = (lc.line as usize, lc.col as usize);
             ctx.parse_errors
                 .push(format!("{file_name}:{line}:{col}: {}", d.message));
         }
@@ -93,8 +94,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                 // are stripped back to the raw custom unit symbol.
                 ast::MemberKind::Package(pkg)
                     if pkg.id.name.as_ref().is_some_and(|n| {
-                        n.value == TBD_METADATA_PACKAGE
-                            || n.value == CUSTOM_UNIT_METADATA_PACKAGE
+                        n.value == TBD_METADATA_PACKAGE || n.value == CUSTOM_UNIT_METADATA_PACKAGE
                     }) => {}
                 ast::MemberKind::Package(pkg) => {
                     packages.push(ctx.lift_package(file_name, &lines, pkg));
@@ -256,13 +256,7 @@ impl LifterCtx {
                     let mut last_kind = LastMemberKind::Other;
                     for m in body {
                         last_kind = self.lift_part_def_member(
-                            file,
-                            pkg_name,
-                            &name,
-                            lines,
-                            m,
-                            &mut pd,
-                            last_kind,
+                            file, pkg_name, &name, lines, m, &mut pd, last_kind,
                         );
                     }
                 }
@@ -519,7 +513,8 @@ impl LifterCtx {
                             {
                                 self.stats.attributes += 1;
                                 let mut au = lift_attribute_usage(u);
-                                au.is_private = matches!(m.visibility, Some(ast::Visibility::Private));
+                                au.is_private =
+                                    matches!(m.visibility, Some(ast::Visibility::Private));
                                 au.is_keywordless = u.kind == ast::UsageKind::Default;
                                 ad.attributes.push(au);
                             }
@@ -1057,14 +1052,20 @@ impl LifterCtx {
             }
             ast::UsageKind::Calc => {
                 self.stats.calc_defs += 1;
-                Some(PackageMember::CalcUsage(self.lift_calc_body(
-                    file,
-                    pkg_name,
-                    u.declaration.id.short_name.as_ref().map(|n| n.value.clone()),
-                    &name,
-                    lines,
-                    u.body.as_deref(),
-                )))
+                Some(PackageMember::CalcUsage(
+                    self.lift_calc_body(
+                        file,
+                        pkg_name,
+                        u.declaration
+                            .id
+                            .short_name
+                            .as_ref()
+                            .map(|n| n.value.clone()),
+                        &name,
+                        lines,
+                        u.body.as_deref(),
+                    ),
+                ))
             }
             ast::UsageKind::View => {
                 self.stats.views += 1;
@@ -1311,7 +1312,7 @@ impl LifterCtx {
             .name
             .as_ref()
             .map(|n| n.value.clone())
-            .unwrap_or_else(|| "unnamed".to_string());
+            .unwrap_or_default();
         let label = format!("{parent}.{name}");
         let mut po = PortionUsage {
             kind,
@@ -1355,9 +1356,8 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Part => {
                                 self.stats.part_usages += 1;
-                                po.parts.push(
-                                    self.lift_part_usage(file, pkg_name, &label, lines, sub),
-                                );
+                                po.parts
+                                    .push(self.lift_part_usage(file, pkg_name, &label, lines, sub));
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
@@ -1705,7 +1705,12 @@ impl LifterCtx {
             .unwrap_or_else(|| "requirement".to_string());
         let (ty, _) = first_typed_by(&u.declaration);
         let mut ru = RequirementUsage {
-            short_name: u.declaration.id.short_name.as_ref().map(|n| n.value.clone()),
+            short_name: u
+                .declaration
+                .id
+                .short_name
+                .as_ref()
+                .map(|n| n.value.clone()),
             name: name.clone(),
             type_name: ty,
             multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
@@ -1906,7 +1911,11 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         if let Some(rest) = d.trim_start().strip_prefix(sysml_ir::EVIDENCE_DOC_TAG) {
             is_evidence = true;
             let rest = rest.trim();
-            doc = if rest.is_empty() { None } else { Some(rest.to_string()) };
+            doc = if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            };
         }
     }
     let (value_kind, value, unit) = if let Some(fv) = &u.value {
@@ -1930,7 +1939,12 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
     };
 
     AttributeUsage {
-        short_name: u.declaration.id.short_name.as_ref().map(|n| n.value.clone()),
+        short_name: u
+            .declaration
+            .id
+            .short_name
+            .as_ref()
+            .map(|n| n.value.clone()),
         name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
         is_private: false,
         is_nonunique: u.declaration.is_nonunique,
@@ -1962,7 +1976,10 @@ fn body_budget_aggregate(u: &ast::Usage) -> bool {
         ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
             let (ty, _) = first_typed_by(&sub.declaration);
             ty.as_deref().and_then(|t| t.rsplit("::").next()) == Some(sysml_ir::BUDGET_ROLE_DEF)
-                && extract_metadata_fields(sub).get("aggregate").map(|v| v.trim()) == Some("true")
+                && extract_metadata_fields(sub)
+                    .get("aggregate")
+                    .map(|v| v.trim())
+                    == Some("true")
         }
         _ => false,
     })
@@ -2184,7 +2201,9 @@ fn lift_transition(u: &ast::Usage) -> Option<Transition> {
                 None
             }
         });
-        let guard_str = guard.as_deref().map(|g| print_expr_source(g, Dialect::Sysml));
+        let guard_str = guard
+            .as_deref()
+            .map(|g| print_expr_source(g, Dialect::Sysml));
         let effect_str = effect
             .as_deref()
             .and_then(|e| e.declaration.id.name.as_ref().map(|n| n.value.clone()));
@@ -2395,9 +2414,7 @@ fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
     Some(SafetyGoalMeta {
         asil: fields.get("asil").cloned().unwrap_or_default(),
         safe_state: fields.get("safeState").cloned().unwrap_or_default(),
-        ftti_ms: fields
-            .get("fttiMs")
-            .and_then(|s| s.parse::<u32>().ok()),
+        ftti_ms: fields.get("fttiMs").and_then(|s| s.parse::<u32>().ok()),
     })
 }
 
@@ -2411,9 +2428,18 @@ fn extract_fmea_meta(u: &ast::Usage) -> Option<FmeaEntry> {
     Some(FmeaEntry {
         failure_mode: fields.get("failureMode").cloned().unwrap_or_default(),
         effect: fields.get("effect").cloned().unwrap_or_default(),
-        severity: fields.get("severity").and_then(|s| s.parse().ok()).unwrap_or(1),
-        occurrence: fields.get("occurrence").and_then(|s| s.parse().ok()).unwrap_or(1),
-        detection: fields.get("detection").and_then(|s| s.parse().ok()).unwrap_or(1),
+        severity: fields
+            .get("severity")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1),
+        occurrence: fields
+            .get("occurrence")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1),
+        detection: fields
+            .get("detection")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1),
         asil: fields.get("asil").cloned(),
     })
 }

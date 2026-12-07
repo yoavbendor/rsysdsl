@@ -81,7 +81,10 @@ impl Parse for BindArg {
                 if !inner.is_empty() {
                     return Err(inner.error("expected a single role: `budget(mass)`"));
                 }
-                return Ok(Self { req_field, target: BindTarget::Budget(role) });
+                return Ok(Self {
+                    req_field,
+                    target: BindTarget::Budget(role),
+                });
             }
         }
         let expr: Expr = input.parse()?;
@@ -117,7 +120,10 @@ impl Parse for BindArg {
                 "expected a field path of the satisfying part (`self.motor.rated_power`) or `budget(<role>)` in bind(...)",
             ));
         }
-        Ok(Self { req_field, target: BindTarget::Path(segs) })
+        Ok(Self {
+            req_field,
+            target: BindTarget::Path(segs),
+        })
     }
 }
 
@@ -136,7 +142,8 @@ fn bind_tokens(
     for b in binds {
         let rf = &b.req_field;
         let rf_str = rf.to_string();
-        let req_entry = quote!(#cc::field_entry(<#rpath as #cc::SysmlFields>::SYSML_FIELDS, #rf_str));
+        let req_entry =
+            quote!(#cc::field_entry(<#rpath as #cc::SysmlFields>::SYSML_FIELDS, #rf_str));
         checks.push(quote! {
             const _: fn(&#rpath) = |r: &#rpath| { let _ = &r.#rf; };
         });
@@ -144,7 +151,10 @@ fn bind_tokens(
             BindTarget::Path(segs) => {
                 let src = format!(
                     "self.{}",
-                    segs.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(".")
+                    segs.iter()
+                        .map(|i| i.to_string())
+                        .collect::<Vec<_>>()
+                        .join(".")
                 );
                 checks.push(quote! {
                     const _: fn(&#ident) = |s: &#ident| { let _ = &s.#(#segs).*; };
@@ -399,7 +409,10 @@ impl Parse for ConnectArgs {
             connection_type,
             name,
             from_expr: from_expr.ok_or_else(|| {
-                syn::Error::new(input.span(), "missing `from = ...` in #[sysml::connect(...)]")
+                syn::Error::new(
+                    input.span(),
+                    "missing `from = ...` in #[sysml::connect(...)]",
+                )
             })?,
             to_expr: to_expr.ok_or_else(|| {
                 syn::Error::new(input.span(), "missing `to = ...` in #[sysml::connect(...)]")
@@ -454,10 +467,16 @@ impl Parse for AllocateArgs {
         Ok(Self {
             name,
             from_expr: from_expr.ok_or_else(|| {
-                syn::Error::new(input.span(), "missing `from = ...` in #[sysml::allocate(...)]")
+                syn::Error::new(
+                    input.span(),
+                    "missing `from = ...` in #[sysml::allocate(...)]",
+                )
             })?,
             to_expr: to_expr.ok_or_else(|| {
-                syn::Error::new(input.span(), "missing `to = ...` in #[sysml::allocate(...)]")
+                syn::Error::new(
+                    input.span(),
+                    "missing `to = ...` in #[sysml::allocate(...)]",
+                )
             })?,
         })
     }
@@ -550,26 +569,40 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
             allocates.push(a);
         } else if is_sysml_attr(attr, "exhibit") {
             let ekv: KvArgs = attr.parse_args()?;
-            let ename = ekv.get_str("name").unwrap_or_else(|| "stateMachine".to_string());
+            let ename = ekv
+                .get_str("name")
+                .unwrap_or_else(|| "stateMachine".to_string());
             let estate = ekv.get_path("state").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `state = StateType` in #[sysml::exhibit(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `state = StateType` in #[sysml::exhibit(...)]",
+                )
             })?;
             let inline = ekv.has_flag("inline");
             exhibits.push((ename, estate, inline));
         } else if is_sysml_attr(attr, "fmea") {
             let fkv: KvArgs = attr.parse_args()?;
             let failure_mode = fkv.get_str("failure_mode").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "missing `failure_mode = \"...\"` in #[sysml::fmea(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "missing `failure_mode = \"...\"` in #[sysml::fmea(...)]",
+                )
             })?;
             let effect = fkv.get_str("effect").ok_or_else(|| {
                 syn::Error::new_spanned(attr, "missing `effect = \"...\"` in #[sysml::fmea(...)]")
             })?;
             let parse_1_10 = |key: &str| -> syn::Result<u8> {
                 let raw = fkv.get_str(key).ok_or_else(|| {
-                    syn::Error::new_spanned(attr, format!("missing `{key} = 1..=10` in #[sysml::fmea(...)]"))
+                    syn::Error::new_spanned(
+                        attr,
+                        format!("missing `{key} = 1..=10` in #[sysml::fmea(...)]"),
+                    )
                 })?;
                 let val: u8 = raw.parse().map_err(|_| {
-                    syn::Error::new_spanned(attr, format!("`{key}` must be an integer 1..=10 in #[sysml::fmea(...)]"))
+                    syn::Error::new_spanned(
+                        attr,
+                        format!("`{key}` must be an integer 1..=10 in #[sysml::fmea(...)]"),
+                    )
                 })?;
                 if !(1..=10).contains(&val) {
                     return Err(syn::Error::new_spanned(
@@ -607,19 +640,34 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         } else if is_sysml_attr(attr, "asil_decompose") {
             let dkv: KvArgs = attr.parse_args()?;
             let goal = dkv.get_path("goal").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `goal = SafetyGoalReq` in #[sysml::asil_decompose(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `goal = SafetyGoalReq` in #[sysml::asil_decompose(...)]",
+                )
             })?;
             let left = dkv.get_path("left").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `left = LeftPart` in #[sysml::asil_decompose(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `left = LeftPart` in #[sysml::asil_decompose(...)]",
+                )
             })?;
             let left_asil = dkv.get_path("left_asil").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `left_asil = AsilB` in #[sysml::asil_decompose(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `left_asil = AsilB` in #[sysml::asil_decompose(...)]",
+                )
             })?;
             let right = dkv.get_path("right").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `right = RightPart` in #[sysml::asil_decompose(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `right = RightPart` in #[sysml::asil_decompose(...)]",
+                )
             })?;
             let right_asil = dkv.get_path("right_asil").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `right_asil = AsilB` in #[sysml::asil_decompose(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `right_asil = AsilB` in #[sysml::asil_decompose(...)]",
+                )
             })?;
             asil_decomp_checks.push(quote! {
                 const _: fn() = || {
@@ -670,7 +718,10 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
             let is_part = field.attrs.iter().any(|a| is_sysml_attr(a, "part"));
             let is_port = field.attrs.iter().any(|a| is_sysml_attr(a, "port"));
             let is_item = field.attrs.iter().any(|a| is_sysml_attr(a, "item"));
-            let is_req = field.attrs.iter().any(|a| is_sysml_attr(a, "requirement_ref"));
+            let is_req = field
+                .attrs
+                .iter()
+                .any(|a| is_sysml_attr(a, "requirement_ref"));
 
             if is_part {
                 let mut fkv = KvArgs::default();
@@ -681,7 +732,14 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                             fkv.reject_unknown_keys(
                                 syn::spanned::Spanned::span(a),
                                 "#[sysml::part(...)]",
-                                &["anonymous", "ordered", "individual", "ref", "redefines", "untyped"],
+                                &[
+                                    "anonymous",
+                                    "ordered",
+                                    "individual",
+                                    "ref",
+                                    "redefines",
+                                    "untyped",
+                                ],
                                 &["name", "ty", "mult", "subsets", "redefines", "default"],
                                 &["variation"],
                             )?;
@@ -746,9 +804,9 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     for r in &redefines {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
-                            let ancestor_checks = specializes_paths.iter().map(|base_path| {
-                                quote!(#base_path::__sysml_has_field(#r_str))
-                            });
+                            let ancestor_checks = specializes_paths
+                                .iter()
+                                .map(|base_path| quote!(#base_path::__sysml_has_field(#r_str)));
                             redef_checks.push(quote! {
                                 const _: () = assert!(
                                     #(#ancestor_checks)||*,
@@ -826,9 +884,9 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     for r in &port_redefs {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
-                            let ancestor_checks = specializes_paths.iter().map(|base_path| {
-                                quote!(#base_path::__sysml_has_field(#r_str))
-                            });
+                            let ancestor_checks = specializes_paths
+                                .iter()
+                                .map(|base_path| quote!(#base_path::__sysml_has_field(#r_str)));
                             redef_checks.push(quote! {
                                 const _: () = assert!(
                                     #(#ancestor_checks)||*,
@@ -841,11 +899,16 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let port_redefs_tok = quote_vec_str(&port_redefs);
                 let port_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
                 let fty = &field.ty;
-                field_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#fty>(); });
+                let is_untyped = fkv.has_flag("untyped");
+                if !is_untyped {
+                    field_type_checks
+                        .push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#fty>(); });
+                }
+                let final_ty_name = if is_untyped { String::new() } else { ty_name };
                 port_tokens.push(quote! {
                     ::sysml_dsl::ir::PortUsage {
                         name: ::std::string::String::from(#fname_sysml),
-                        type_name: ::std::string::String::from(#ty_name),
+                        type_name: ::std::string::String::from(#final_ty_name),
                         conjugated: #conjugated,
                         multiplicity: #mult_tok,
                         redefines: #port_redefs_tok,
@@ -869,14 +932,18 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let mult_tok = quote_opt_mult(&rust_mult);
                 let subsets = fkv.get_all_str("subsets");
                 let subsets_tok = quote_vec_str(&subsets);
-                if let Some(inner_ty) = unwrap_container_type(&field.ty) {
-                    field_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#inner_ty>(); });
+                let is_untyped = fkv.has_flag("untyped");
+                if !is_untyped {
+                    if let Some(inner_ty) = unwrap_container_type(&field.ty) {
+                        field_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#inner_ty>(); });
+                    }
                 }
+                let final_ty_name = if is_untyped { String::new() } else { ty_name };
                 item_tokens.push(quote! {
                     ::sysml_dsl::ir::DirectedItem {
                         direction: ::std::option::Option::None,
                         name: ::std::string::String::from(#fname_sysml),
-                        type_name: ::std::string::String::from(#ty_name),
+                        type_name: ::std::string::String::from(#final_ty_name),
                         multiplicity: #mult_tok,
                         subsets: #subsets_tok,
                         redefines: ::std::vec![],
@@ -942,9 +1009,9 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     for r in &redefs {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
-                            let ancestor_checks = specializes_paths.iter().map(|base_path| {
-                                quote!(#base_path::__sysml_has_field(#r_str))
-                            });
+                            let ancestor_checks = specializes_paths
+                                .iter()
+                                .map(|base_path| quote!(#base_path::__sysml_has_field(#r_str)));
                             redef_checks.push(quote! {
                                 const _: () = assert!(
                                     #(#ancestor_checks)||*,
@@ -954,7 +1021,11 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         }
                     }
                 }
-                attr_tokens.push(build_attr_usage_tokens(&fname_rust, &field.ty, &field.attrs)?);
+                attr_tokens.push(build_attr_usage_tokens(
+                    &fname_rust,
+                    &field.ty,
+                    &field.attrs,
+                )?);
             }
 
             field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
@@ -1077,8 +1148,14 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
         let conn_tbd_tok = match &c.tbd {
             Some((reason, span)) => {
-                let kind = if c.interface_path.is_some() { "Element" } else { "Channel" };
-                crate::tbd::quote_marks(&[crate::tbd::mark_tokens(kind, reason, None, None, *span)?])
+                let kind = if c.interface_path.is_some() {
+                    "Element"
+                } else {
+                    "Channel"
+                };
+                crate::tbd::quote_marks(&[crate::tbd::mark_tokens(
+                    kind, reason, None, None, *span,
+                )?])
             }
             None => quote!(::std::vec![]),
         };
@@ -1255,12 +1332,12 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         });
     }
 
-    let own_field_checks = declared_field_names.iter().map(|n| {
-        quote!(::sysml_dsl::core_contracts::const_str_eq(name, #n))
-    });
-    let parent_field_checks = specializes_paths.iter().map(|base| {
-        quote!(#base::__sysml_has_field(name))
-    });
+    let own_field_checks = declared_field_names
+        .iter()
+        .map(|n| quote!(::sysml_dsl::core_contracts::const_str_eq(name, #n)));
+    let parent_field_checks = specializes_paths
+        .iter()
+        .map(|base| quote!(#base::__sysml_has_field(name)));
     let has_field_expr = quote!(false #(|| #own_field_checks)* #(|| #parent_field_checks)*);
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
@@ -1352,10 +1429,7 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
         .unwrap_or_else(|| item.ident.to_string());
 
     let base_path = kv.get_path("of");
-    let spec_names: Vec<String> = base_path
-        .iter()
-        .map(path_to_sysml_string)
-        .collect();
+    let spec_names: Vec<String> = base_path.iter().map(path_to_sysml_string).collect();
 
     let mut variant_tokens = Vec::new();
     let mut variant_checks = Vec::new();
