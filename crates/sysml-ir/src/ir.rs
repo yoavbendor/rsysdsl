@@ -653,6 +653,9 @@ pub struct PortUsage {
     /// Body attribute redefinitions (`port :>> eth { :>> linkSpeed = 1.0E9 [bit/s]; }`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<AttributeUsage>,
+    /// `port p1 :> ports;` subsetting targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

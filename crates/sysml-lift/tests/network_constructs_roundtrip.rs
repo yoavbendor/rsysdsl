@@ -5,9 +5,9 @@
 use sysml_emit::{emit_model, validate_sysml_units_with_lib};
 use sysml_lift::{compare_sysml_roundtrip, lift_sysml_units};
 
-const LIB: &str = include_str!("../../../docs/plans/2026-12-07-networked-sensors/SysmlStdNet.sysml");
+const LIB: &str = include_str!("../../sysml-net/sysml/SysmlStdNet.sysml");
 const REF: &str =
-    include_str!("../../../docs/plans/2026-12-07-networked-sensors/NetSensorsRef.sysml");
+    include_str!("../../sysml-net/sysml/NetSensorsRef.sysml");
 
 fn units() -> Vec<(String, String)> {
     vec![
@@ -46,6 +46,9 @@ fn plan_files_roundtrip_losslessly_and_reemit_valid_sysml() {
         ":>> linkSpeed = 1.0E9 [bit/s];",
         "attribute :>> propagationDelay = 2.5E-8 [s];",
         ":>> maxOffset = 1.0E-6 [s];",
+        "port p1 :> ports;",
+        "attribute fabricLatency : DurationDistribution {",
+        "attribute :>> release {",
     ] {
         assert!(
             reemitted.contains(needle),
@@ -100,6 +103,7 @@ fn comparator_detects_each_dropped_network_construct() {
         ),
         ("satisfy in part usage", "satisfy SyncWithin1us by gptp;", ""),
         ("requirement usage value", ":>> maxOffset = 1.0E-6 [s];", ":>> maxOffset = 2.0E-6 [s];"),
+        ("port subsetting", "port p1 :> ports;", "port p1;"),
         (
             "metadata base type",
             "ref :>> baseType = streams meta SysML::Usage;",

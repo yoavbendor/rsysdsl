@@ -1,0 +1,251 @@
+//! Resolved network description: what the simulator and `net-check` consume.
+//!
+//! Every field comes from a SysmlStdNet attribute (model value, or the library default). All
+//! quantities are SI: seconds, bit/s for rates, bytes for sizes.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NodeKind {
+    Sensor,
+    Ecu,
+    Actuator,
+    EndStation,
+    Bridge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeKind {
+    TimeAware,
+    Transparent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TxPattern {
+    Paced,
+    PerLineBurst,
+    SingleBurst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IpVersion {
+    Ipv4,
+    Ipv6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimestampPoint {
+    Phy,
+    Mac,
+    Software,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TraceLevel {
+    Off,
+    Summary,
+    Events,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DistKind {
+    Fixed,
+    Uniform,
+    Normal,
+    Exponential,
+}
+
+/// `DurationDistribution` (seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Dist {
+    pub kind: DistKind,
+    pub mean: f64,
+    pub spread: f64,
+    pub bound: f64,
+}
+
+impl Default for Dist {
+    fn default() -> Self {
+        Self {
+            kind: DistKind::Fixed,
+            mean: 0.0,
+            spread: 0.0,
+            bound: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServoSpec {
+    pub kp: f64,
+    pub ki: f64,
+    pub freq_clamp_ppm: f64,
+    pub max_freq_step_ppm: f64,
+    pub step_threshold_s: f64,
+    pub lock_threshold_s: f64,
+    pub lock_count: u32,
+    pub holdover_after_missed_syncs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClockSpec {
+    pub drift_bound_ppm: f64,
+    pub drift_wander_ppm_per_s: f64,
+    pub initial_offset_bound_s: f64,
+    pub timestamp_resolution_s: f64,
+    pub timestamp_point: TimestampPoint,
+    pub timestamp_jitter: Dist,
+    pub servo: ServoSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortSpec {
+    pub name: String,
+    pub link_speed_bps: f64,
+    pub phy_tx_latency_s: f64,
+    pub phy_rx_latency_s: f64,
+    /// PCP -> queue (identity unless the model says otherwise). Queue 7 is served first.
+    pub pcp_to_queue: [u8; 8],
+    /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
+    pub queue_capacity_b: [Option<f64>; 8],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BridgeSpec {
+    pub kind: BridgeKind,
+    pub cut_through: bool,
+    pub fabric_latency: Dist,
+    pub shared_buffer_b: Option<f64>,
+    pub shaper: String,
+    pub preemption: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSpec {
+    pub tx_processing: Dist,
+    pub rx_processing: Dist,
+    pub reassembly_timeout_s: f64,
+    pub reassembly_buffer_b: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeSpec {
+    pub name: String,
+    pub kind: NodeKind,
+    pub type_name: String,
+    pub clock: ClockSpec,
+    pub ports: Vec<PortSpec>,
+    pub bridge: Option<BridgeSpec>,
+    pub host: HostSpec,
+    /// Sensors: average data rate (bit/s) and frame rate (Hz).
+    pub avg_data_rate_bps: Option<f64>,
+    pub frame_rate_hz: Option<f64>,
+    pub grandmaster_capable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkSpec {
+    pub name: String,
+    pub a: (usize, usize),
+    pub b: (usize, usize),
+    pub propagation_delay_s: f64,
+    pub delay_asymmetry_s: f64,
+    pub bit_error_rate: f64,
+    /// The slower of the two port speeds.
+    pub speed_bps: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrafficSpec {
+    pub period_s: f64,
+    pub phase_s: f64,
+    pub active_fraction: f64,
+    pub pattern: TxPattern,
+    pub lines_per_frame: u32,
+    pub ip_version: IpVersion,
+    pub mtu_b: f64,
+    pub udp_payload_b: f64,
+    pub vlan_tagged: bool,
+    pub pcp: u8,
+    pub bytes_per_frame: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamSpec {
+    pub name: String,
+    pub talker: usize,
+    pub listener: usize,
+    pub criticality: String,
+    pub deadline_s: Option<f64>,
+    pub traffic: TrafficSpec,
+    /// Links allocated in the model (`allocate s to l;`), in model order. Empty = shortest path.
+    pub allocated_links: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GptpSpec {
+    pub name: String,
+    pub grandmaster: Option<usize>,
+    pub log_sync_interval: i32,
+    pub log_pdelay_req_interval: i32,
+    pub sync_receipt_timeout: u32,
+    pub allowed_lost_responses: u32,
+    pub neighbor_prop_delay_thresh_s: f64,
+    pub bmca_enabled: bool,
+    pub two_step: bool,
+    pub ptp_pcp: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SimSpec {
+    pub duration_s: f64,
+    pub warmup_s: f64,
+    pub seed: u64,
+    pub trace_level: TraceLevel,
+    pub trace_sample_interval_s: f64,
+}
+
+/// A requirement the run is checked against (from `satisfy R by x;` in the system part).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RequirementSpec {
+    SyncAccuracy {
+        id: String,
+        max_offset_s: f64,
+        settle_time_s: f64,
+    },
+    StreamDeadline {
+        id: String,
+        max_loss_ratio: f64,
+        /// Streams the satisfying element covers (a ControlLoop's inputs and outputs).
+        streams: Vec<usize>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetSpec {
+    /// Qualified name of the system part (state paths start with it).
+    pub system: String,
+    pub nodes: Vec<NodeSpec>,
+    pub links: Vec<LinkSpec>,
+    pub streams: Vec<StreamSpec>,
+    pub gptp: GptpSpec,
+    pub sim: SimSpec,
+    pub requirements: Vec<RequirementSpec>,
+    /// Model content the simulator cannot honour yet (reported, never silently ignored).
+    pub warnings: Vec<String>,
+}
+
+impl NetSpec {
+    pub fn node_index(&self, name: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.name == name)
+    }
+}

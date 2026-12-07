@@ -748,6 +748,15 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             format_qualified(&p.type_name)
         );
     }
+    if !p.subsets.is_empty() {
+        let joined = p
+            .subsets
+            .iter()
+            .map(|r| format_ref(r))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(out, " :> {joined}");
+    }
     emit_attr_body(&p.doc, &p.tbd, &p.attributes, level, out);
 }
 

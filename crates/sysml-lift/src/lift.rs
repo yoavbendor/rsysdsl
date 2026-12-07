@@ -2334,6 +2334,7 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
         type_name: ty.unwrap_or_default(),
         conjugated: conj,
         multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
+        subsets: all_subsets(&u.declaration),
         redefines,
         doc,
         tbd: body_tbd_marks(u),

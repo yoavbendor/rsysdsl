@@ -928,6 +928,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                         doc: #fdoc_tok,
                         tbd: #port_tbd_tok,
                         attributes: ::std::vec![],
+                        subsets: ::std::vec![],
                     }
                 });
             } else if is_item {

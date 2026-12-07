@@ -143,7 +143,13 @@ package NetSensorsRef {
         #stream flow sd2 of UdpDatagram from d2.eth to ecu1.eth { :>> criticality = Criticality::sensing; :>> deadline = 0.02 [s]; }
         #stream flow sc1 of UdpDatagram from c1.eth to ecu2.eth { :>> criticality = Criticality::control; :>> deadline = 0.005 [s]; }
         #stream flow sc2 of UdpDatagram from c2.eth to ecu2.eth { :>> criticality = Criticality::control; :>> deadline = 0.005 [s]; }
-        #stream flow cmd of UdpDatagram from ecu2.eth to act1.eth { :>> criticality = Criticality::control; :>> deadline = 0.001 [s]; }
+        #stream flow cmd of UdpDatagram from ecu2.eth to act1.eth {
+            :>> criticality = Criticality::control;
+            :>> deadline = 0.001 [s];
+            :>> bytesPerFrame = 64.0 [B];
+            attribute :>> release { :>> period = 0.033333 [s]; :>> phase = 0.005 [s]; :>> pattern = TxPattern::singleBurst; }
+            attribute :>> packetization { :>> pcp = 6; }
+        }
 
         // stream -> path allocation (routing is explicit model content, not simulator magic)
         allocate sa1 to la1;  allocate sa1 to le1;

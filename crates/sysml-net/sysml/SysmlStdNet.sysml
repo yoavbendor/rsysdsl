@@ -2,7 +2,9 @@
  * SysmlStdNet - DRAFT domain library for time-synchronized, switched-Ethernet sensor networks
  * with closed-loop control (IEEE 802.1AS gPTP, IEEE 802.1Q TSN shaping, IPv4/IPv6 UDP).
  *
- * Status: design draft (2026-12-07). Pure SysML v2: it uses only standard model-library and
+ * Status: shipped with crates/sysml-net (2026-12-07). Every knob the simulator reads has a
+ * visible default here; models override with `:>> x = v` and the CLI with `--set path=v`.
+ * Pure SysML v2: it uses only standard model-library and
  * semantic-metadata extension. It says WHAT a stream, clock, bridge or loop is. The DES/network
  * calculus engine in `sysml-sim` is ONE documented interpretation of it (see PLAN.md).
  *
@@ -71,10 +73,10 @@ library package SysmlStdNet {
 
     attribute def DurationDistribution {
         doc /* A random duration; `fixed` uses only `mean`. Seeds come from SimulationConfig. */
-        attribute kind : DistributionKind;
-        attribute mean : DurationValue;
-        attribute spread : DurationValue; // std-dev (normal) or half-width (uniform)
-        attribute bound : DurationValue;  // hard upper bound used by worst-case analysis
+        attribute kind : DistributionKind default DistributionKind::fixed;
+        attribute mean : DurationValue default 0.0 [s];
+        attribute spread : DurationValue default 0.0 [s]; // std-dev (normal) or half-width (uniform)
+        attribute bound : DurationValue default 0.0 [s];  // hard upper bound used by worst-case analysis
     }
 
     // =====================================================================================
@@ -83,39 +85,40 @@ library package SysmlStdNet {
 
     part def ClockServo {
         doc /* PI clock servo of a gPTP slave. `servoState` is exposed for observability. */
-        attribute kp : Real;
-        attribute ki : Real;
-        attribute freqClampPpm : Real;
-        attribute maxFreqStepPpm : Real;
-        attribute stepThreshold : DurationValue;   // offsets above this are stepped, not slewed
-        attribute lockThreshold : DurationValue;   // |offset| below this counts as locked
-        attribute holdoverAfterMissedSyncs : Natural;
-        attribute servoState : ServoState;
+        attribute kp : Real default 0.7;                // fraction of the measured phase error removed per Sync
+        attribute ki : Real default 0.4;                // frequency gain on the offset/interval slope
+        attribute freqClampPpm : Real default 500.0;
+        attribute maxFreqStepPpm : Real default 50.0;
+        attribute stepThreshold : DurationValue default 1.0E-3 [s];   // offsets above this are stepped, not slewed
+        attribute lockThreshold : DurationValue default 1.0E-6 [s];   // |offset| below this counts as locked
+        attribute lockCount : Natural default 3;                     // consecutive in-threshold Syncs: locking -> locked
+        attribute holdoverAfterMissedSyncs : Natural default 3;
+        attribute servoState : ServoState default ServoState::unlocked;
     }
 
     part def PtpClock :> Clock {
         doc /* Local oscillator plus gPTP servo. Each node redefines `localClock` to its PtpClock. */
-        attribute nominalDriftPpm : Real;
-        attribute driftWanderPpmPerS : Real;
-        attribute initialOffset : DurationValue;
-        attribute timestampResolution : DurationValue;
-        attribute timestampPoint : TimestampPoint;
+        attribute nominalDriftPpm : Real default 25.0;            // |drift| bound; each clock draws its drift in +-bound from (seed, path)
+        attribute driftWanderPpmPerS : Real default 0.0;          // random-walk intensity of the drift
+        attribute initialOffset : DurationValue default 1.0E-3 [s]; // |offset| bound at t = 0, drawn like the drift
+        attribute timestampResolution : DurationValue default 8.0E-9 [s];
+        attribute timestampPoint : TimestampPoint default TimestampPoint::phy;
         attribute timestampJitter : DurationDistribution;
         part servo : ClockServo;
     }
 
     attribute def GptpProfile {
         doc /* One gPTP domain, P2P (peer delay) mechanism. Intervals are log2 seconds as in 802.1AS. */
-        attribute domainNumber : Natural;
-        attribute logSyncInterval : Integer;
-        attribute logPdelayReqInterval : Integer;
-        attribute logAnnounceInterval : Integer;
-        attribute syncReceiptTimeout : Natural;
-        attribute allowedLostResponses : Natural;
-        attribute neighborPropDelayThresh : DurationValue;
-        attribute bmcaEnabled : Boolean;  // false = static grandmaster (automotive profile)
-        attribute twoStep : Boolean;
-        attribute ptpPcp : Natural;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
+        attribute domainNumber : Natural default 0;
+        attribute logSyncInterval : Integer default -3;
+        attribute logPdelayReqInterval : Integer default 0;
+        attribute logAnnounceInterval : Integer default 0;
+        attribute syncReceiptTimeout : Natural default 3;
+        attribute allowedLostResponses : Natural default 3;
+        attribute neighborPropDelayThresh : DurationValue default 8.0E-7 [s];
+        attribute bmcaEnabled : Boolean default false;  // false = static grandmaster (automotive profile)
+        attribute twoStep : Boolean default true;
+        attribute ptpPcp : Natural default 7;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
     }
 
     part def GptpDomain {
@@ -130,18 +133,18 @@ library package SysmlStdNet {
 
     port def EthPort {
         doc /* A full-duplex Ethernet MAC/PHY port. */
-        attribute linkSpeed : BinaryDigitRateValue;
-        attribute phyTxLatency : DurationValue;
-        attribute phyRxLatency : DurationValue;
+        attribute linkSpeed : BinaryDigitRateValue default 1.0E9 [bit/s]; // a link runs at the slower of its two ends
+        attribute phyTxLatency : DurationValue default 0.0 [s];
+        attribute phyRxLatency : DurationValue default 0.0 [s];
     }
 
     interface def EthLink {
         doc /* Full-duplex cable. `delayAsymmetry` is the uncompensable part for gPTP. */
         end port a : EthPort;
         end port b : EthPort;
-        attribute propagationDelay : DurationValue;
-        attribute delayAsymmetry : DurationValue;
-        attribute bitErrorRate : Real;
+        attribute propagationDelay : DurationValue default 2.5E-8 [s];
+        attribute delayAsymmetry : DurationValue default 0.0 [s]; // a->b is propagationDelay + delayAsymmetry/2
+        attribute bitErrorRate : Real default 0.0;
     }
 
     attribute def GateControlEntry {
@@ -157,27 +160,27 @@ library package SysmlStdNet {
 
     part def EgressQueue {
         attribute trafficClass : Natural;
-        attribute capacity : StorageCapacityValue;
+        attribute capacity : StorageCapacityValue[0..1];  // absent: bounded only by the node's sharedBuffer
         attribute idleSlope : BinaryDigitRateValue[0..1]; // CBS only
         attribute occupancy : StorageCapacityValue;      // observed state
     }
 
     part def EgressPort {
         doc /* One egress port with up to 8 traffic-class queues. */
-        attribute shaper : ShaperKind;
-        attribute pcpToQueue : Natural[8] ordered;
-        attribute preemptionEnabled : Boolean;            // 802.1Qbu / 802.3br
-        attribute expressQueueMask : Natural;
+        attribute shaper : ShaperKind default ShaperKind::strictPriority;
+        attribute pcpToQueue : Natural[8] ordered;       // absent: identity (PCP p -> queue p, queue 7 served first)
+        attribute preemptionEnabled : Boolean default false;            // 802.1Qbu / 802.3br
+        attribute expressQueueMask : Natural default 128;
         attribute gcl : GateControlList[0..1];
         part queues : EgressQueue[1..8];
     }
 
     part def Bridge {
         doc /* Switch. timeAware bridges correct gPTP for residence time; transparent ones do not. */
-        attribute kind : BridgeKind;
-        attribute forwarding : ForwardingMode;
-        attribute fabricLatency : DurationDistribution;
-        attribute sharedBuffer : StorageCapacityValue;
+        attribute kind : BridgeKind default BridgeKind::timeAware;
+        attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
+        attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }
+        attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
         part clock : PtpClock;
         ref :>> localClock = clock;
         port ports : EthPort[1..*];
@@ -185,16 +188,16 @@ library package SysmlStdNet {
     }
 
     part def Nic {
-        attribute txQueues : Natural;
-        attribute interruptCoalescing : DurationValue;
-        attribute hwTimestamping : Boolean;
+        attribute txQueues : Natural default 8;
+        attribute interruptCoalescing : DurationValue default 0.0 [s];
+        attribute hwTimestamping : Boolean default true;
     }
     part def HostStack {
         doc /* Software path between application and NIC (IP stack, driver, scheduler). */
         attribute txProcessing : DurationDistribution;
         attribute rxProcessing : DurationDistribution;
-        attribute reassemblyTimeout : DurationValue;     // IP fragment reassembly
-        attribute reassemblyBuffer : StorageCapacityValue;
+        attribute reassemblyTimeout : DurationValue default 30.0 [s];     // IP fragment reassembly (Linux ipfrag_time)
+        attribute reassemblyBuffer : StorageCapacityValue default 4194304.0 [B]; // Linux ipfrag_high_thresh
     }
 
     part def EndStation {
@@ -213,29 +216,29 @@ library package SysmlStdNet {
     attribute def ReleaseSpec {
         doc /* Frame release relative to the node's localClock (so sync quality moves the bursts). */
         attribute period : DurationValue;
-        attribute phase : DurationValue;     // offset within period; equal phases = coherent bursts
-        attribute activeFraction : Real;     // e.g. 0.9 = data spread over 90 % of the slot
-        attribute pattern : TxPattern;
-        attribute linesPerFrame : Natural;
+        attribute phase : DurationValue default 0.0 [s];     // offset within period; equal phases = coherent bursts
+        attribute activeFraction : Real default 0.9;     // e.g. 0.9 = data spread over 90 % of the slot
+        attribute pattern : TxPattern default TxPattern::perLineBurst;
+        attribute linesPerFrame : Natural default 1;
     }
 
     attribute def PacketizationSpec {
         doc /* Datagrams larger than mtu - ip/udp headers are IP-fragmented. */
-        attribute ipVersion : IpVersion;
-        attribute mtu : StorageCapacityValue;
-        attribute udpPayloadPerDatagram : StorageCapacityValue;
-        attribute vlanTagged : Boolean;
-        attribute pcp : Natural;
-        attribute dscp : Natural;
+        attribute ipVersion : IpVersion default IpVersion::ipv4;
+        attribute mtu : StorageCapacityValue default 1500.0 [B];
+        attribute udpPayloadPerDatagram : StorageCapacityValue default 1472.0 [B];
+        attribute vlanTagged : Boolean default true;
+        attribute pcp : Natural default 0;
+        attribute dscp : Natural default 0;
     }
 
     abstract flow def Stream {
         doc /* A periodic application stream from one talker to one or more listeners. */
-        attribute criticality : Criticality;
-        attribute release : ReleaseSpec;
-        attribute packetization : PacketizationSpec;
-        attribute bytesPerFrame : StorageCapacityValue;
-        attribute deadline : DurationValue;   // release-to-last-byte-delivered
+        attribute criticality : Criticality default Criticality::bestEffort;
+        attribute release : ReleaseSpec;                // absent: the talker's release (sensors)
+        attribute packetization : PacketizationSpec;    // absent: the talker's packetization (sensors)
+        attribute bytesPerFrame : StorageCapacityValue[0..1]; // absent: talker avgDataRate / frameRate
+        attribute deadline : DurationValue[0..1];   // per datagram: its release -> its last byte delivered
     }
     abstract flow streams : Stream[0..*] nonunique;
 
@@ -351,13 +354,13 @@ library package SysmlStdNet {
 
     part def SimulationConfig {
         doc /* Run control. Everything is overridable from the CLI with --set path=value. */
-        attribute duration : DurationValue;
-        attribute warmup : DurationValue;
-        attribute seed : Natural;
-        attribute replications : Natural;
-        attribute traceLevel : TraceLevel;
-        attribute traceSampleInterval : DurationValue;
-        attribute captureFrames : Boolean;        // pcapng export of every frame
+        attribute duration : DurationValue default 1.0 [s];
+        attribute warmup : DurationValue default 0.0 [s];
+        attribute seed : Natural default 1;
+        attribute replications : Natural default 1;
+        attribute traceLevel : TraceLevel default TraceLevel::events;
+        attribute traceSampleInterval : DurationValue default 1.0E-3 [s];
+        attribute captureFrames : Boolean default false;        // pcapng export of every frame
         attribute sweep : SweepAxis[0..*];
     }
 }

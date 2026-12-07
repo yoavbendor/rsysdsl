@@ -489,6 +489,10 @@ fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {
     let qp = format!("{owner}.{}", port.name);
     g.port_usages
         .insert(format!("{qp} : {conj}{}", port.type_name));
+    for sub in &port.subsets {
+        g.port_usages
+            .insert(format!("{qp} :> {}", norm_simple_ref(sub)));
+    }
     for a in &port.attributes {
         record_attr(&qp, a, g);
     }

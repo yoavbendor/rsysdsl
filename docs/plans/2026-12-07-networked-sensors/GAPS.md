@@ -53,6 +53,35 @@ All **B** gaps and the model-coverage/honesty **M** gaps are closed in IR, lift,
 
 Regression check: corpus Tier 2 stays at 7/10, the same as main. Workspace tests: 270 pass, 0 fail.
 
+## Status after P1 and the P3/P5 skeleton (dev branch, 2026-12-07)
+
+New crate `crates/sysml-net` (see its README) and three CLI commands: `net-config`, `net-sim` and `net-query`. The library and the reference config moved to `crates/sysml-net/sysml/`. Every simulator knob now has a visible `default` in `SysmlStdNet`, so the simulator has no hidden constants.
+
+**One more silent P0 drop, found and fixed:** `port p1 :> ports;` was re-emitted as `port p1;`. The port lost its subsetting, and with it the inherited `EthPort` defaults. `PortUsage.subsets` is now lifted, emitted and compared, and the mutation test covers it.
+
+| Acceptance (PLAN) | Result | Test |
+|---|---|---|
+| P1: every target-space point (8/16/24/32 sensors × 1/2/4/6 switches × 1/2/4 ECUs) generates SysML that lifts with 0 unsupported, round-trips losslessly and elaborates to the requested shape | **48/48** | `builder_matrix::every_target_space_point_elaborates_and_roundtrips` |
+| P1: generated points validate against the OMG stdlib with 0 errors and 0 warnings | sampled, including 32 sensors / 6-switch ring / IPv6 / transparent | `builder_matrix::sampled_points_validate_cleanly_against_the_omg_stdlib` |
+| P1: builder Baseline8 ≡ `NetSensorsRef` | equal on the elaborated network (nodes, links, streams, gPTP, run settings, requirements) | `builder_matrix::builder_baseline8_is_equivalent_to_net_sensors_ref` |
+| P3: coherent `singleBurst` backlog at sw1 → ecu1 ≈ 608 kB ± 5 % | **627 kB** (+3.1 %) | `sim_golden::coherent_single_burst_reproduces_the_critical_instant` |
+| P3: last-byte delay ≈ 9.7 ms | sd1 9.5 ms, sd2 10.2 ms (± 10 %) | same |
+| P3: time-aware bridges < 100 ns | max 12 ns (Baseline8, after 2 s) | `sim_golden::baseline8_time_aware_bridges_…` |
+| P3: transparent switches break 1 µs | 2.5–17.6 µs; `SyncWithin1us` FAILS | `sim_golden::transparent_bridges_break_the_1us_sync_requirement` |
+| P3: matches `syncsim` baselines | **not done** (needs a gptp-spike scenario port) | — |
+| P3: never exceeds P2 bounds (oracle) | **blocked on P2** | — |
+| P3: ≥ 1 M events/s | about 0.4–0.7 M events/s in a **debug** build with the full change log (32 sensors × 6 switches: 3.25 M events in 7.6 s); release not measured | — |
+| P5: any state at any time (`net-query`) | exact change log of about 900 (Baseline8) to 3,500 (32×6) states | `sim_golden::every_internal_state_is_registered_and_readable_at_any_time` |
+| P5: same seed gives byte-identical traces | yes | `sim_golden::run_file_answers_queries_and_runs_are_deterministic` |
+| P5: pcapng, columnar sink, capture window | **not done** | — |
+
+**Modelling decisions made while building it** (each is in the code and the README):
+- **Two time bases per node.** gPTP timestamps come from the free-running oscillator; talkers run on the disciplined clock. Timestamping on the steered clock let servo phase steps leak into the residence and rate-ratio measurements, giving a spurious 840 ppm rate ratio and 150 ns errors behind sw2.
+- **`Stream.deadline` is per datagram**, from the datagram's release to its last byte. With the original reading, from frame release to last byte, a sensor that spreads its frame over 90 % of its slot misses any deadline shorter than its own spreading. The frame span is still reported, as `frame_span_max_s`.
+- **Transparent bridges are not gPTP members.** They are not judged by `SyncAccuracy`, and their clocks free-run.
+
+**Still open for these phases:** P2 `net-check`, CBS/TAS/preemption, cut-through, BMCA, closed loops (P4), the pcapng/columnar sinks, G8 units and `#Probe` per-element trace levels. The general metadata usage (G1 rest) is still needed for `#Probe` on parts.
+
 ## Gaps, ordered by what the networking simulator needs first
 
 Severity: **B** = blocks the plan, **M** = must fix during it, **L** = later.

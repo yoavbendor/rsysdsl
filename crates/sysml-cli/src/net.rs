@@ -1,0 +1,311 @@
+//! `net-config`, `net-sim` and `net-query`: the networked-sensor commands (sysml-net).
+
+use std::fs;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, ValueEnum};
+use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
+use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliTopology {
+    Star,
+    Line,
+    Ring,
+    Tree,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliIp {
+    V4,
+    V6,
+    Mixed,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliPhases {
+    Coherent,
+    Staggered,
+    Random,
+}
+
+#[derive(Args)]
+pub struct NetConfigArgs {
+    /// Number of sensors (target space: 8, 16, 24, 32).
+    #[arg(long, default_value_t = 8)]
+    sensors: u32,
+    /// Class weights A:B:C:D (2 Mbit/s@10 fps : 8@20 : 32@30 control : 128@30).
+    #[arg(long, default_value = "1:1:1:1")]
+    mix: String,
+    /// Number of switches (target space: 1, 2, 4, 6).
+    #[arg(long, default_value_t = 2)]
+    switches: u32,
+    #[arg(long, value_enum, default_value = "line")]
+    topology: CliTopology,
+    /// Number of ECUs (target space: 1, 2, 4). ecu1 is the grandmaster.
+    #[arg(long, default_value_t = 2)]
+    ecus: u32,
+    #[arg(long, value_enum, default_value = "mixed")]
+    ip: CliIp,
+    #[arg(long, value_enum, default_value = "coherent")]
+    phases: CliPhases,
+    /// paced | perLineBurst | singleBurst (default: the library's perLineBurst).
+    #[arg(long)]
+    pattern: Option<String>,
+    /// timeAware | transparent.
+    #[arg(long, default_value = "timeAware")]
+    bridges: String,
+    #[arg(long, default_value_t = 10.0)]
+    duration: f64,
+    #[arg(long, default_value_t = 2.0)]
+    warmup: f64,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Simulation trace level written into the model: off | summary | events | full.
+    #[arg(long = "trace", default_value = "events")]
+    trace: String,
+    /// Sampling interval (s) of continuous states such as the true clock offset.
+    #[arg(long, default_value_t = 1.0e-3)]
+    sample_interval: f64,
+    #[arg(long, default_value = "NetSensorsGen")]
+    package: String,
+    #[arg(long, default_value = "net")]
+    system: String,
+    /// Output `.sysml` file (stdout when omitted).
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+}
+
+pub fn cmd_net_config(a: NetConfigArgs) -> ExitCode {
+    let mix: Vec<u32> = a
+        .mix
+        .split(':')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    if mix.len() != 4 {
+        eprintln!("error: --mix expects four weights A:B:C:D, got `{}`", a.mix);
+        return ExitCode::FAILURE;
+    }
+    let p = BuilderParams {
+        package: a.package,
+        system: a.system,
+        sensors: a.sensors,
+        mix: [mix[0], mix[1], mix[2], mix[3]],
+        switches: a.switches,
+        topology: match a.topology {
+            CliTopology::Star => Topology::Star,
+            CliTopology::Line => Topology::Line,
+            CliTopology::Ring => Topology::Ring,
+            CliTopology::Tree => Topology::Tree,
+        },
+        ecus: a.ecus,
+        ip: match a.ip {
+            CliIp::V4 => IpMode::V4,
+            CliIp::V6 => IpMode::V6,
+            CliIp::Mixed => IpMode::Mixed,
+        },
+        phases: match a.phases {
+            CliPhases::Coherent => Phases::Coherent,
+            CliPhases::Staggered => Phases::Staggered,
+            CliPhases::Random => Phases::Random,
+        },
+        pattern: a.pattern,
+        bridge_kind: a.bridges,
+        duration_s: a.duration,
+        warmup_s: a.warmup,
+        seed: a.seed,
+        trace_level: a.trace,
+        trace_sample_interval_s: a.sample_interval,
+    };
+    let text = match build(&p) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match a.output {
+        Some(out) => {
+            if let Err(e) = fs::write(&out, &text) {
+                eprintln!("error: failed to write '{}': {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+            eprintln!(
+                "wrote {} ({} bytes); simulate with: rsysdsl net-sim {}",
+                out.display(),
+                text.len(),
+                out.display()
+            );
+        }
+        None => print!("{text}"),
+    }
+    ExitCode::SUCCESS
+}
+
+#[derive(Args)]
+pub struct NetSimArgs {
+    /// Model `.sysml` files. `SysmlStdNet` is added automatically when no file defines it.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// System part to simulate (default: the top-level part that holds a GptpDomain).
+    #[arg(long)]
+    root: Option<String>,
+    /// Override any model value: `--set sw*.kind=transparent`, `--set sim.duration=2`,
+    /// `--set d1.release.phase="0.004 [s]"` (paths relative to the system part).
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    set: Vec<String>,
+    /// Write the run (every state change, `full` events, summary) as JSONL.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Print the elaborated network (NetSpec JSON) and exit without simulating.
+    #[arg(long)]
+    spec: bool,
+    /// Exit with code 1 when a requirement verdict fails.
+    #[arg(long)]
+    strict: bool,
+}
+
+/// Model files plus the bundled SysmlStdNet when none of them defines it.
+pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    let mut units = Vec::new();
+    for f in files {
+        let t =
+            fs::read_to_string(f).map_err(|e| format!("failed to read '{}': {e}", f.display()))?;
+        units.push((f.display().to_string(), t));
+    }
+    if !units.iter().any(|(_, t)| t.contains("package SysmlStdNet")) {
+        units.push((
+            "<SysmlStdNet>".to_string(),
+            sysml_net::STD_NET_SYSML.to_string(),
+        ));
+    }
+    Ok(units)
+}
+
+pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
+    let units = match net_units(&a.files) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut overrides = Vec::new();
+    for s in &a.set {
+        match s.parse::<Override>() {
+            Ok(o) => overrides.push(o),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let opts = ElaborateOptions {
+        root: a.root,
+        overrides,
+    };
+    let spec = match elaborate_units(&units, &opts) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if a.spec {
+        crate::print_json(&spec, pretty);
+        return ExitCode::SUCCESS;
+    }
+    for w in &spec.warnings {
+        eprintln!("warning: {w}");
+    }
+    let header = serde_json::json!({
+        "system": spec.system,
+        "files": a.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
+        "overrides": a.set,
+        "seed": spec.sim.seed,
+        "duration_s": spec.sim.duration_s,
+        "trace_level": spec.sim.trace_level,
+    });
+    let (summary, obs) = match sysml_net::sim::simulate(spec) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(out) = &a.out {
+        let file = match fs::File::create(out) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("error: failed to create '{}': {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut w = std::io::BufWriter::new(file);
+        let extra = serde_json::to_value(&summary).unwrap_or_default();
+        if let Err(e) = obs.write_jsonl(&mut w, &header, &extra) {
+            eprintln!("error: failed to write '{}': {e}", out.display());
+            return ExitCode::FAILURE;
+        }
+        eprintln!(
+            "wrote {} ({} states; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>)",
+            out.display(),
+            obs.paths().len(),
+            out.display()
+        );
+    }
+    let pass = summary.pass;
+    crate::print_json(&summary, pretty);
+    if a.strict && !pass {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+#[derive(Args)]
+pub struct NetQueryArgs {
+    /// Run file written by `net-sim --out`.
+    run: PathBuf,
+    /// State path, or a glob with `*` (`'*.clock.servo.servoState'`, `'net.sw1.egress[*].queues[7].*'`).
+    path: String,
+    /// Simulation time: seconds (`2.5`) or with a unit (`'2500 [ms]'`).
+    #[arg(long)]
+    at: String,
+}
+
+pub fn cmd_net_query(a: NetQueryArgs, pretty: bool) -> ExitCode {
+    let t = match parse_quantity(&a.at, None) {
+        Ok(t) if t >= 0.0 => (t * 1e9).round() as u64,
+        _ => {
+            eprintln!("error: --at expects a time in seconds, e.g. 2.5 or '2500 [ms]'");
+            return ExitCode::FAILURE;
+        }
+    };
+    let file = match fs::File::open(Path::new(&a.run)) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: failed to open '{}': {e}", a.run.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    match sysml_net::observe::query_jsonl(BufReader::new(file), &a.path, t) {
+        Ok(answers) if answers.is_empty() => {
+            eprintln!(
+                "error: no state matches `{}` (or the run was written below the `events` trace level)",
+                a.path
+            );
+            ExitCode::FAILURE
+        }
+        Ok(answers) => {
+            crate::print_json(&answers, pretty);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

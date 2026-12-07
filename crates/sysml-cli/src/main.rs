@@ -26,6 +26,7 @@ use sysml_emit::{
     RefuteLimits, ReviewOptions, ViewerOptions, ViewerTheme, ViewerView,
 };
 mod check;
+mod net;
 mod scaffold;
 mod trace_log;
 
@@ -646,6 +647,16 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Generate a networked-sensor configuration (SysML v2, SysmlStdNet) for a target-space point.
+    NetConfig(net::NetConfigArgs),
+
+    /// Simulate a SysmlStdNet network (gPTP, TSN queues, fragmentation) and report verdicts;
+    /// every internal state is recorded under its SysML path.
+    NetSim(net::NetSimArgs),
+
+    /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
+    NetQuery(net::NetQueryArgs),
+
     /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
     Note {
         /// Short description of current modeling intent, decision, or obstacle.
@@ -770,7 +781,7 @@ impl From<CliViewerTheme> for ViewerTheme {
     }
 }
 
-fn print_json<T: Serialize>(val: &T, pretty: bool) {
+pub(crate) fn print_json<T: Serialize>(val: &T, pretty: bool) {
     let text = if pretty {
         serde_json::to_string_pretty(val)
     } else {
@@ -803,7 +814,20 @@ const SYSML_STD_UNIT: &str = "<sysml-std>";
 /// unit so validation, lint and trace resolve it.
 pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = read_units(files)?;
-    let references_std = units.iter().any(|(_, t)| t.contains("SysmlStd"));
+    let references_net = units.iter().any(|(_, t)| t.contains("SysmlStdNet"));
+    let defines_net = units
+        .iter()
+        .any(|(_, t)| t.contains("package SysmlStdNet"));
+    if references_net && !defines_net {
+        units.push((
+            "<SysmlStdNet>".to_string(),
+            sysml_net::STD_NET_SYSML.to_string(),
+        ));
+    }
+    let references_std = units.iter().any(|(_, t)| {
+        t.match_indices("SysmlStd")
+            .any(|(i, _)| !t[i..].starts_with("SysmlStdNet"))
+    });
     let defines_std = units
         .iter()
         .any(|(_, t)| t.contains("library package SysmlStd") || t.contains("package SysmlStd"));
@@ -860,6 +884,9 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Elevate { .. } => "elevate",
         Commands::Slice { .. } => "slice",
         Commands::Note { .. } => "note",
+        Commands::NetConfig(_) => "net-config",
+        Commands::NetSim(_) => "net-sim",
+        Commands::NetQuery(_) => "net-query",
     }
 }
 
@@ -1156,6 +1183,9 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             model,
             output,
         } => cmd_slice(aspect.into(), &files, &model, output),
+        Commands::NetConfig(a) => net::cmd_net_config(a),
+        Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
+        Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::Note {
             intent,
             phase,
