@@ -351,6 +351,10 @@ package LiftComparePkg {
         port outp;
     }
     part def Engine {
+        enum def Mode {
+            enum cold;
+            enum hot;
+        }
         attribute feed : Real;
         port inp;
     }
@@ -375,8 +379,14 @@ package LiftComparePkg {
     let lifted = lift_sysml_units(&[("orig.sysml".to_string(), with_flow_bind.to_string())]);
     let rust = generate_rust_dsl(&lifted.model, &CodegenOptions::default());
     assert!(
-        rust.contains("pub struct Temp") && rust.contains("pub enum Mode"),
-        "nested attribute def / enum def must be hoisted into Rust output:\n{rust}"
+        !rust.contains("pub struct Temp")
+            && rust.contains("[sysml-lift] unsupported in Rust DSL (Tank): attribute def Temp;"),
+        "attribute def must not be emitted as #[sysml::item]; it must be explicitly annotated:\n{rust}"
+    );
+    assert!(
+        rust.contains("pub enum Mode")
+            && rust.contains("[sysml-lift] unsupported in Rust DSL (Engine): colliding nested enum def Mode;"),
+        "first nested enum def hoists and colliding second nested enum def is explicitly annotated:\n{rust}"
     );
     assert!(
         rust.contains("[sysml-lift] unsupported in Rust DSL (System): flow of Fuel")

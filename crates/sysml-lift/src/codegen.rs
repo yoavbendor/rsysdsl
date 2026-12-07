@@ -364,11 +364,6 @@ fn index_package_defs(
             _ => {
                 let entry = match m {
                     PackageMember::PartDef(p) => {
-                        for ad in &p.attribute_defs {
-                            global_defs.entry(ad.name.clone()).or_insert_with(|| {
-                                (mod_path.clone(), to_pascal_ident(&ad.name), DefCategory::Item)
-                            });
-                        }
                         for ed in &p.enum_defs {
                             global_defs.entry(ed.name.clone()).or_insert_with(|| {
                                 (mod_path.clone(), to_pascal_ident(&ed.name), DefCategory::Enum)
@@ -380,7 +375,6 @@ fn index_package_defs(
                     PackageMember::InterfaceDef(i) => Some((&i.name, DefCategory::Interface)),
                     PackageMember::ConnectionDef(c) => Some((&c.name, DefCategory::Connection)),
                     PackageMember::ItemDef(i) => Some((&i.name, DefCategory::Item)),
-                    PackageMember::AttributeDef(a) => Some((&a.name, DefCategory::Item)),
                     PackageMember::EnumDef(e) => Some((&e.name, DefCategory::Enum)),
                     PackageMember::ActionDef(a) => Some((&a.name, DefCategory::Action)),
                     PackageMember::StateDef(s) => Some((&s.name, DefCategory::State)),
@@ -576,19 +570,29 @@ fn emit_rust_package(
                 }
             }
             PackageMember::AttributeDef(ad) => {
-                if local_names.insert(to_pascal_ident(&ad.name)) {
-                    emit_rust_attribute_def(ad, out);
-                }
+                let _ = writeln!(
+                    out,
+                    "    // [sysml-lift] unsupported in Rust DSL: attribute def {};",
+                    ad.name
+                );
             }
             PackageMember::PartDef(p) => {
                 for ad in &p.attribute_defs {
-                    if local_names.insert(to_pascal_ident(&ad.name)) {
-                        emit_rust_attribute_def(ad, out);
-                    }
+                    let _ = writeln!(
+                        out,
+                        "    // [sysml-lift] unsupported in Rust DSL ({}): attribute def {};",
+                        p.name, ad.name
+                    );
                 }
                 for ed in &p.enum_defs {
                     if local_names.insert(to_pascal_ident(&ed.name)) {
                         emit_rust_enum_def(ed, out);
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "    // [sysml-lift] unsupported in Rust DSL ({}): colliding nested enum def {};",
+                            p.name, ed.name
+                        );
                     }
                 }
                 if local_names.insert(to_pascal_ident(&p.name)) {
@@ -734,18 +738,6 @@ fn emit_rust_item_def(i: &ItemDef, out: &mut String) {
         let _ = writeln!(out, "    }}");
     }
     out.push('\n');
-}
-
-fn emit_rust_attribute_def(a: &AttributeDef, out: &mut String) {
-    let as_item = ItemDef {
-        name: a.name.clone(),
-        is_abstract: a.is_abstract,
-        doc: a.doc.clone(),
-        specializes: a.specializes.clone(),
-        attributes: a.attributes.clone(),
-        tbd: Vec::new(),
-    };
-    emit_rust_item_def(&as_item, out);
 }
 
 fn emit_rust_enum_def(e: &EnumDef, out: &mut String) {
