@@ -45,12 +45,15 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
     };
     for sub in items {
         let Item::Struct(s) = sub else { continue };
-        if s.attrs.iter().any(|a| is_sysml_attr(a, "requirement")) {
+        let is_req = s.attrs.iter().any(|a| is_sysml_attr(a, "requirement"));
+        let mut req_sourced = false;
+        if is_req {
             let rationale_has_source = s.attrs.iter().any(|a| {
                 is_sysml_attr(a, "rationale")
                     && a.parse_args::<LitStr>().is_ok_and(|l| l.value().contains("Source:"))
             });
-            if !rationale_has_source && !has_source(&s.attrs) {
+            req_sourced = rationale_has_source || has_source(&s.attrs);
+            if !req_sourced {
                 push(syn::Error::new_spanned(
                     &s.ident,
                     format!(
@@ -60,6 +63,9 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
                     ),
                 ));
             }
+        }
+        if is_req && req_sourced {
+            continue;
         }
         for field in &s.fields {
             let Some(attr) = field.attrs.iter().find(|a| is_sysml_attr(a, "attr")) else {
