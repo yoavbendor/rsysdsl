@@ -2237,6 +2237,15 @@ fn cmd_audit(
         )
     };
     sysml_emit::apply_maturity(&mut report, maturity, strict);
+    let v = &report.verification;
+    eprintln!(
+        "audit: {} open TBDs; requirements: {} pass, {} fail, {} unknown, {} error",
+        v.open_tbds,
+        v.requirements.pass,
+        v.requirements.fail,
+        v.requirements.unknown,
+        v.requirements.error
+    );
     print_json(&report, pretty);
     if report.ok {
         ExitCode::SUCCESS

@@ -70,6 +70,29 @@ pub struct AuditReport {
     /// are report-only.
     #[serde(default)]
     pub requirement_evaluations: Vec<RequirementEvaluation>,
+    /// What the audit could not verify: open TBDs and the requirement evaluation counts. A
+    /// passing audit can still have these, so they are summarized to keep a clean exit from being
+    /// read as verified.
+    #[serde(default)]
+    pub verification: VerificationSummary,
+}
+
+/// The unverified part of an audit (see [`AuditReport::verification`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationSummary {
+    /// Open TBD markers: every entry of `tbd_ledger`.
+    pub open_tbds: usize,
+    pub requirements: RequirementVerdictCounts,
+}
+
+/// How many requirement evaluations (see [`AuditReport::requirement_evaluations`]) reached each
+/// verdict.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementVerdictCounts {
+    pub pass: usize,
+    pub fail: usize,
+    pub unknown: usize,
+    pub error: usize,
 }
 
 /// IR evaluation of one requirement's constraints (see [`AuditReport::requirement_evaluations`]).
@@ -341,6 +364,19 @@ fn build_audit_report(
         && unverified_constrained_requirements.is_empty();
 
     let tbd_ledger = collect_tbd_ledger(model);
+    let mut requirements = RequirementVerdictCounts::default();
+    for e in &requirement_evaluations {
+        match e.verdict {
+            crate::expr_eval::Verdict::Pass => requirements.pass += 1,
+            crate::expr_eval::Verdict::Fail => requirements.fail += 1,
+            crate::expr_eval::Verdict::Unknown => requirements.unknown += 1,
+            crate::expr_eval::Verdict::Error => requirements.error += 1,
+        }
+    }
+    let verification = VerificationSummary {
+        open_tbds: tbd_ledger.len(),
+        requirements,
+    };
     let mut report = AuditReport {
         ok,
         stdlib_loaded: val.stdlib_loaded,
@@ -359,6 +395,7 @@ fn build_audit_report(
         maturity: TbdPhase::Concept,
         overdue_tbds: Vec::new(),
         requirement_evaluations,
+        verification,
     };
     apply_maturity(&mut report, TbdPhase::Concept, strict);
     report
@@ -635,7 +672,50 @@ fn satisfied_defs(idx: &ReqIndex<'_>) -> BTreeSet<String> {
 mod tests {
     use super::*;
     use crate::expr_eval::Verdict;
-    use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt};
+    use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt, TbdKind, TbdMark};
+
+    /// A4: the audit reports what it could not verify, so a clean exit is not read as verified:
+    /// one open TBD and one requirement whose constraint is unknown (unmeasured evidence).
+    #[test]
+    fn audit_summarizes_open_tbds_and_requirement_verdicts() {
+        let mut limit_part = PartDef {
+            name: "Limiter".into(),
+            ..Default::default()
+        };
+        limit_part.tbd = vec![TbdMark::new(TbdKind::Element, "limit not yet chosen")];
+        let model = Model::new(vec![Package {
+            name: "Reqs".into(),
+            members: vec![
+                PackageMember::PartDef(limit_part),
+                PackageMember::RequirementDef(RequirementDef {
+                    name: "Unmeasured".into(),
+                    short_name: Some("U-1".into()),
+                    attributes: vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("draw", None, "W", true),
+                    ],
+                    require_constraints: vec!["draw <= limit".into()],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+        let report = audit_model("summary", &model, None);
+        assert_eq!(report.verification.open_tbds, 1);
+        assert_eq!(report.verification.open_tbds, report.tbd_count);
+        assert_eq!(
+            report.verification.requirements,
+            RequirementVerdictCounts {
+                pass: 0,
+                fail: 0,
+                unknown: 1,
+                error: 0,
+            }
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["verification"]["open_tbds"], 1);
+        assert_eq!(json["verification"]["requirements"]["unknown"], 1);
+    }
 
     fn req_def(name: &str) -> PackageMember {
         PackageMember::RequirementDef(RequirementDef {
