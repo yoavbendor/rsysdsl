@@ -35,3 +35,121 @@ fn per_queue_frames_add_up_to_the_port_transmit_count() {
     }
     assert!(any_queue_frames);
 }
+
+/// Warnings about the egress settings (the baseline's open control loops are not about them).
+fn egress_warnings(w: &[String]) -> Vec<&String> {
+    w.iter()
+        .filter(|x| x.contains("egress") || x.contains("pcpToQueue"))
+        .collect()
+}
+
+/// The coherent single burst of `coherent_single_burst_reproduces_the_critical_instant`.
+const BURST: &str = "*.release.pattern=singleBurst";
+
+fn spec_of(sets: &[&str]) -> sysml_net::spec::NetSpec {
+    let opts = ElaborateOptions {
+        root: None,
+        overrides: sets
+            .iter()
+            .map(|s| s.parse::<Override>().unwrap())
+            .collect(),
+    };
+    elaborate_units(&sysml_net::reference_units(), &opts).unwrap()
+}
+
+#[test]
+fn reference_model_has_no_queue_capacity_and_identity_pcp_map() {
+    let spec = spec_of(&[]);
+    for n in spec.nodes.iter().filter(|n| n.bridge.is_some()) {
+        for p in &n.ports {
+            assert_eq!(p.queue_capacity_b, [None; 8], "{}.{}", n.name, p.name);
+            assert_eq!(p.pcp_to_queue, [0, 1, 2, 3, 4, 5, 6, 7]);
+        }
+    }
+    assert!(
+        egress_warnings(&spec.warnings).is_empty(),
+        "{:?}",
+        spec.warnings
+    );
+}
+
+#[test]
+fn queue_capacity_from_egress_drops_frames_when_full() {
+    // Without a capacity the burst backs up in the queue and nothing is dropped.
+    let (_, free) = run_units(
+        &sysml_net::reference_units(),
+        &["sim.duration=2.3", "sim.traceLevel=summary", BURST],
+    );
+    assert!(free
+        .ports
+        .iter()
+        .all(|p| p.queues.iter().all(|q| q.drops == 0)));
+    assert!(free.streams.iter().all(|s| s.frames_lost == 0));
+
+    // 3000 B per queue on both switches: two frames fit, the rest of the burst is tail-dropped.
+    let (warnings, s) = run_units(
+        &sysml_net::reference_units(),
+        &[
+            "sim.duration=2.3",
+            "sim.traceLevel=summary",
+            BURST,
+            "sw*.egress.queues.capacity=3000 [B]",
+        ],
+    );
+    assert!(egress_warnings(&warnings).is_empty(), "{warnings:?}");
+    let drops: u64 = s
+        .ports
+        .iter()
+        .flat_map(|p| &p.queues)
+        .map(|q| q.drops)
+        .sum();
+    assert!(drops > 0, "no queue dropped a frame");
+    for q in s
+        .ports
+        .iter()
+        .flat_map(|p| &p.queues)
+        .filter(|q| q.drops > 0)
+    {
+        assert!(q.max_occupancy_b <= 3000.0, "{q:?}");
+    }
+    assert!(
+        s.streams.iter().any(|st| st.frames_lost > 0),
+        "no stream lost a frame"
+    );
+}
+
+#[test]
+fn pcp_to_queue_from_egress_is_applied() {
+    let (warnings, s) = run_units(
+        &sysml_net::reference_units(),
+        &[
+            "sim.duration=0.5",
+            "sim.traceLevel=summary",
+            "sw*.egress.pcpToQueue=(0,0,0,0,0,0,0,0)",
+        ],
+    );
+    assert!(egress_warnings(&warnings).is_empty(), "{warnings:?}");
+    let switch_ports: Vec<_> = s.ports.iter().filter(|p| p.path.contains(".sw")).collect();
+    assert!(switch_ports.iter().any(|p| p.tx_frames > 0));
+    for p in switch_ports {
+        for q in &p.queues {
+            if q.path.ends_with("queues[0]") {
+                assert_eq!(q.frames, p.tx_frames, "{}", p.path);
+            } else {
+                assert_eq!(q.frames, 0, "{q:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_egress_pcp_to_queue_is_reported_by_name() {
+    let (warnings, _) = run_units(
+        &sysml_net::reference_units(),
+        &["sim.duration=0.1", "sw*.egress.pcpToQueue=(0,0,0,0,0,0,0)"],
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("egress.pcpToQueue")),
+        "{warnings:?}"
+    );
+}

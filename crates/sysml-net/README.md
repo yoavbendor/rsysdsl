@@ -68,6 +68,10 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.
   - Per-queue capacity and a shared buffer, with tail drop.
+    The capacity is `egress.queues.capacity` (bytes, uniform over the 8 queues; absent means
+    unlimited, bounded only by `sharedBuffer`), and `egress.pcpToQueue` is the PCP map. Both are
+    read from the bridge's `egress` and apply to every port of that node, because the model has
+    no per-port egress binding yet. A port's own `pcpToQueue` is used only when the node has none.
   - Links: per-direction propagation delay with asymmetry, and bit errors.
 - **Listeners.**
   - Reassembly, with its buffer and timeout.
