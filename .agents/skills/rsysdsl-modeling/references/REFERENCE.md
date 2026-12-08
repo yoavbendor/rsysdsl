@@ -54,6 +54,8 @@ declare the same attribute separately on siblings (`repeated_sibling_attribute`)
 - A base value that differs per child is a TBD on the base ("varies by model") and a value on
   each child.
 
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
 ```rust
 // layer: Subsystems (filled)
 #[sysml::part]
@@ -122,6 +124,8 @@ Convert to SI and keep the original in the `Source:` line. Add `#[sysml::import(
 a package that uses units.
 
 ## requirement
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 // layer: Requirements

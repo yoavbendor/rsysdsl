@@ -48,8 +48,9 @@ cargo test
 #    (--omit-std keeps the sysml-std library packages out of the file; audit/lint/view load them)
 cargo run -q --bin emit-my-system -- -o target/my_system.sysml --omit-std
 
-# 4. Strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check
-rsysdsl audit --files target/my_system.sysml --stdlib --strict --pretty
+# 4. Final gate: strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check, with every
+#    value sourced (no TBD due by `detailed` may remain). Omit `--maturity` only during Phase 1 (skeleton).
+rsysdsl audit --files target/my_system.sysml --stdlib --strict --maturity detailed --pretty
 
 # 5. Export ASPICE bidirectional traceability matrix (Markdown or CSV)
 rsysdsl trace-matrix --files target/my_system.sysml --format markdown
@@ -119,7 +120,7 @@ Always build the system in **compiling, auditable increments** — never try to 
    - Create 1–2 packages (`Architecture` or `TypesAndPorts` + `Architecture`) importing `sysml-std` packages (`SysmlStdFlows`, `SysmlStdComms`, `SysmlStdPower`, `SysmlStdMechanics`, `SysmlStdElectronics`, `SysmlStdHmi`, `SysmlStdNatural`, `SysmlStdSoftware`, `SysmlStdTiming`).
    - Specialize `sysml-std` bases (`PowerSource`, `ElectricMotor`, `Microcontroller`, `SensorBase`, `HmiPanel`, `ThermalEnclosure`, `AmbientEnvironment`, etc.) and wire arrows via `#[sysml::connect]`.
    - Always include **one top-level context `#[sysml::part]`** composing all top-level boxes so `rsysdsl view` renders a clean connected Internal Block Diagram (IBD).
-   - **Gate:** `cargo test` + `emit` + `rsysdsl audit --files ... --stdlib --strict` -> **0 errors, 0 warnings**.
+   - **Gate:** `cargo test` + `emit` + `rsysdsl audit --files ... --stdlib --strict` -> **0 errors, 0 warnings** (no `--maturity` here: open TBDs are expected in the skeleton).
 2. **Phase 1.5 — Refactor & Generalize (`rsysdsl lint`):**
    - Run `rsysdsl lint --files target/my_system.sysml --strict --format markdown`.
    - Refactor copy-paste parts into `#[sysml::part(abstract)]` parents + `#[sysml::specializes]` + `#[sysml::variation]`, classify custom interfaces under an end-less abstract base (`#[sysml::interface(abstract)] pub struct EnergyChannel {}` + `#[sysml::specializes(EnergyChannel)]`; never strip interfaces from connects), and break flat >10-part God-assemblies into domain subsystems (`Power`, `Electronics`, `Mechanics`, `HMI`).
@@ -128,10 +129,10 @@ Always build the system in **compiling, auditable increments** — never try to 
    - Add a `Requirements` package with `#[sysml::requirement(id = "...")]`.
    - Record source traceability on every requirement using `#[sysml::rationale("Source: <doc>, <section/page>")]` and `///` doc comments.
    - Add `#[sysml::require_constraint(...)]` for quantitative limits and `#[sysml::satisfy(req = ..., id = "...")]` on realizing parts.
-   - **Gate:** `audit --stdlib --strict` -> **0 orphan requirements** + `trace-matrix --format markdown` shows 100% linkage.
+   - **Gate:** `audit --stdlib --strict --maturity detailed` -> **0 orphan requirements** + `trace-matrix --format markdown` shows 100% linkage.
 4. **Phase 3 — Functions, Modes & Calculations:**
    - Add `#[sysml::action]` + `#[sysml::perform(...)]`, executable guarded `#[sysml::state]` enums, and `#[sysml::calc]` formulas (reusing `SysmlStdFlows` physical laws).
-   - **Gate:** Unit tests exercise `evaluate()`, `dispatch_with()` (returns `StepOutcome::Ignored` for an event no transition takes; `step_with()` returns `Err` for it), and `#[sysml::calc]` functions; `audit --stdlib --strict` stays at 0 errors / 0 warnings.
+   - **Gate:** Unit tests exercise `evaluate()`, `dispatch_with()` (returns `StepOutcome::Ignored` for an event no transition takes; `step_with()` returns `Err` for it), and `#[sysml::calc]` functions; `audit --stdlib --strict --maturity detailed` stays at 0 errors / 0 warnings.
 5. **Phase 4 — ISO 26262 Safety & Closed-Loop Simulation (Optional):**
    - Add `#[sysml::safety_goal]`, `#[sysml::fmea]`, `#[sysml::independent]`, `#[sysml::asil_decompose]`, and (if needed) a separate `<system>_sim` crate (`sysml_sim::Scenario` for RK4 ODEs, `sysml_sim::des` for nanosecond packet/PTP DES, `sysml_sim::bfs` for exhaustive state-space checking).
 
@@ -146,7 +147,7 @@ Keep your context small — only read these files when you need copy-pasteable t
 - **Copy-pasteable Rust DSL patterns (IBD, Provenance, States, Calcs, ISO 26262, `no_std`):** [`.agents/skills/rsysdsl-modeling/references/PATTERNS.md`](.agents/skills/rsysdsl-modeling/references/PATTERNS.md)
 - **Compiler & Open-MBEE error -> 1-line fix + SI unit table:** [`.agents/skills/rsysdsl-modeling/references/ERRORS.md`](.agents/skills/rsysdsl-modeling/references/ERRORS.md)
 - **Universal Standard Library:** [`crates/sysml-std/`](crates/sysml-std/)
-- **Working reference examples:** [`examples/starter_model/`](examples/starter_model/), [`examples/solar_system/`](examples/solar_system/), [`examples/earth_water_cycle/`](examples/earth_water_cycle/), [`examples/bicycle/`](examples/bicycle/), [`examples/power_tools_family/`](examples/power_tools_family/), [`examples/dishwasher/`](examples/dishwasher/), [`examples/microwave/`](examples/microwave/), [`examples/apollo11_model/`](examples/apollo11_model/), [`examples/embedded_flight_controller/`](examples/embedded_flight_controller/), [`examples/automotive_aeb/`](examples/automotive_aeb/), [`examples/px4_fmuv6x/`](examples/px4_fmuv6x/), [`examples/ptp_switch/`](examples/ptp_switch/) (+ [`examples/ptp_switch_sim/`](examples/ptp_switch_sim/) for dual BFS + DES verification)
+- **Working reference examples:** [`examples/starter_model/`](examples/starter_model/), [`examples/solar_system/`](examples/solar_system/), [`examples/earth_water_cycle/`](examples/earth_water_cycle/), [`examples/bicycle/`](examples/bicycle/), [`examples/power_tools_family/`](examples/power_tools_family/), [`examples/dishwasher/`](examples/dishwasher/), [`examples/microwave/`](examples/microwave/), [`examples/apollo11_model/`](examples/apollo11_model/), [`examples/embedded_flight_controller/`](examples/embedded_flight_controller/), [`examples/automotive_aeb/`](examples/automotive_aeb/), [`examples/px4_fmuv6x/`](examples/px4_fmuv6x/) (trial reference: do not copy values from it), [`examples/ptp_switch/`](examples/ptp_switch/) (+ [`examples/ptp_switch_sim/`](examples/ptp_switch_sim/) for dual BFS + DES verification)
 
 ---
 
@@ -169,7 +170,7 @@ Use these IR operators (they run on emitted/lifted `.sysml` in milliseconds — 
    - **Aggregate roles (D7):** a role value that is the whole subtree's total (`#[sysml::attr(budget = "mass", budget_aggregate, ...)]`) replaces its parts' values; a part and a descendant carrying the same role without it is an `overlapping aggregate` (`budget` domain `incomplete`).
 4. **Cross-Domain Budgets & Critical Path (`budget`) — Phase B1:**
    - `rsysdsl budget --model dishwasher --max-power-w 2200 --format markdown --strict`: rolls up mass, power, waste heat (explicit, else `P*(1-eta)`), BOM cost, DAG critical-path latency (sum of each stage's latency-role attributes, e.g. LLM `ttft` + decode time), pipeline FPS bottleneck, and top-3 hot spots.
-   - **Budget roles, never names:** a value counts only through its role: `#[sysml::attr(budget = "mass"|"power"|"waste_heat"|"cost"|"latency"|"efficiency"|"none", ...)]` (unit dimension checked by `rustc`: kg / W / W / dimensionless currency amount / s / dimensionless), or inherited by redefining a `sysml-std` role attribute (`PowerElement::ratedPower`, `PhysicalComponent::mass`, `wasteHeat`, `powerDraw`, `cutoffLatency`, ...). Each domain reports `status` (`pass | fail | incomplete`), `untracked` (attributes whose dimension matches but that have no role, e.g. an untagged `ratedPowerW [W]`) and `unresolved` (role-tagged `tbd_value` / expression values); a limited domain with anything untracked or no contributors is `incomplete`. Top-level `ok` is false unless every limited domain is `pass`; `--strict` exits 1 when `ok` is false. Tag the attribute or opt it out with `budget = "none"`.
+   - **Budget roles, never names:** a value counts only through its role: `#[sysml::attr(budget = "mass"|"power"|"waste_heat"|"cost"|"latency"|"efficiency"|"none", ...)]` (unit dimension checked by `rustc`: kg / W / W / dimensionless currency amount / s / dimensionless), or inherited by redefining a `sysml-std` role attribute (`PowerElement::ratedPower`, `PhysicalComponent::mass`, `wasteHeat`, `powerDraw`, `cutoffLatency`, ...). Each domain reports `status` (`pass | fail | incomplete | not_applicable`; `not_applicable` means no contributors and no limit), `untracked` (attributes whose dimension matches but that have no role, e.g. an untagged `ratedPowerW [W]`) and `unresolved` (role-tagged `tbd_value` / expression values); a limited domain with anything untracked or no contributors is `incomplete`. Top-level `ok` is false unless every limited domain is `pass`; `--strict` exits 1 when `ok` is false. Tag the attribute or opt it out with `budget = "none"`.
    - **Requirement evaluation in `audit`:** every `require constraint` is also evaluated on the requirement's own values (`requirement_evaluations`: `pass | fail | unknown | error`). `audit --strict` fails (exit 1, `requirement-evaluation-error`) only on `error` (unresolved name, dimension or unit-scale mismatch, bad calc call); `fail` / `unknown` are report-only, because defaults are a self-consistency check, not verification evidence.
 5. **Brownfield KG Reconciliation (`reconcile` + `cppognee/apps/docmem`) — PRs #10–#11:**
    - Fetch/index a multi-doc corpus with `tools/corpus_kg/px4_docmem_kg.py` (no-AI, 0.55 s, byte-offset + SHA-256 provenance), then run `rsysdsl reconcile --kg kg_export.json --files model.sysml --corpus-dir corpus/ --format markdown` to check entity coverage (`R001`), alias drift (`R002`), provenance % (`R003`), unresolved conflicts → `@TBD` (`R004`), and stale docs (`R005`).

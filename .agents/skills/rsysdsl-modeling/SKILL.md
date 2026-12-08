@@ -32,13 +32,13 @@ Use this skill to incrementally build and validate **System as Code** models in 
 - [ ] Every Visio arrow has a `#[sysml::item]` payload, `#[sysml::port]` (`out_item`/`in_item` or `symmetric`), and `#[sysml::interface]`.
 - [ ] One top-level assembly `#[sysml::part]` composes all boxes as `#[sysml::part]` fields and wires every arrow with `#[sysml::connect(...)]`.
 - [ ] Only import `ScalarValues::*` / `SI::*` / `ISQ::*` / `ModelingMetadata::*` in packages that use them.
-- [ ] Passes `cargo test` + `cargo run -q --bin emit-<kebab> -- -o target/<snake>.sysml --omit-std` + `rsysdsl audit --files target/<snake>.sysml --stdlib --strict`.
+- [ ] Passes `cargo test` + `cargo run -q --bin emit-<kebab> -- -o target/<snake>.sysml --omit-std` + `rsysdsl audit --files target/<snake>.sysml --stdlib --strict` (no `--maturity` in the skeleton: TBDs are expected).
 
 ### Phase 2: Spec Corpus -> Requirements & Provenance
 - [ ] Each requirement has a stable `id = "REQ-..."`, concise `///` doc, and `#[sysml::rationale("Source: <doc> §<sec>")]`.
 - [ ] Quantitative thresholds use `#[sysml::require_constraint(...)]` over `Quantity<f64>` fields.
 - [ ] Every requirement is satisfied by at least one part via `#[sysml::satisfy(req = ..., id = "...")]`.
-- [ ] `rsysdsl audit --files <out.sysml> --stdlib --strict` reports `orphan_requirements: []`.
+- [ ] `rsysdsl audit --files <out.sysml> --stdlib --strict --maturity detailed` reports `orphan_requirements: []` and no TBD due by `detailed`.
 - [ ] `rsysdsl trace-matrix --files <out.sysml> --format markdown` generated and reviewed.
 - [ ] Every gap in the source is a TBD with a reason (`tbd_value` / `tbd_unit` / `#[sysml::tbd]` / `connect(tbd = ...)`, PATTERNS Pattern 8), never an invented number or unit; `rsysdsl tbd --files <out.sysml> --format markdown` reviewed.
 
