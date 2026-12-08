@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
+    overall_not_applicable,
     build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
     iso26262_metadata_package, lint_model, reconcile_model, render_budget_markdown,
     render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
@@ -484,6 +485,7 @@ enum Commands {
         max_cost_usd: Option<f64>,
 
         /// Exit 1 unless `ok`: every domain with a limit must be `pass` (`fail` or `incomplete` exit 1).
+        /// `ok` is also false when every domain is `not_applicable` (nothing to check); that case still exits 0.
         #[arg(long)]
         strict: bool,
     },
@@ -1496,7 +1498,9 @@ fn cmd_budget(
         LintFormat::Markdown => print!("{}", render_budget_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
     }
-    if strict && !report.ok {
+    // Nothing to check at all (every domain `not_applicable`) keeps the exit code it had before:
+    // `ok` is false there, so it does not read as a pass, but `--strict` does not start to fail.
+    if strict && !report.ok && !overall_not_applicable(&report) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

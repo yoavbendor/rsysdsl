@@ -33,8 +33,8 @@ pub use audit::{
     audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, RequirementEvaluation,
 };
 pub use budget::{
-    analyze_budgets, render_budget_markdown, BudgetLimits, BudgetReport, BudgetStatus,
-    DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
+    analyze_budgets, overall_not_applicable, render_budget_markdown, BudgetLimits, BudgetReport,
+    BudgetStatus, DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use emit::{
