@@ -23,6 +23,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> R
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
+| `src/columnar.rs` | Run directories: the streamed `states` / `changes` / `events` tables (Parquet or Arrow IPC) and `net-query` over them. |
 
 ## Commands
 
@@ -32,13 +33,15 @@ rsysdsl net-config --sensors 32 --switches 6 --topology tree --ecus 4 \
     --pattern singleBurst --phases coherent -o net32.sysml
 rsysdsl validate --stdlib net32.sysml            # SysmlStdNet is added automatically
 
-# 2. Simulate it; verdicts and KPIs go to stdout as JSON, every state to the run file
-rsysdsl net-sim net32.sysml --out run.jsonl
+# 2. Simulate it; verdicts and KPIs go to stdout as JSON, every state change to the run
+rsysdsl net-sim net32.sysml --out run                   # run directory of Parquet tables
+rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC (net-query reads it)
+rsysdsl net-sim net32.sysml --out run.jsonl             # one JSONL file
 rsysdsl net-sim net32.sysml --set 'sw*.kind=transparent' --set sim.duration=4 --strict
 rsysdsl net-sim net32.sysml --spec               # the elaborated network, without simulating
 
-# 3. Any internal state at any time
-rsysdsl net-query run.jsonl '*.clock.servo.servoState' --at 0.2
+# 3. Any internal state at any time (a JSONL file or an Arrow IPC run directory)
+rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
 ```
 
@@ -99,7 +102,56 @@ Trace levels (`sim.traceLevel`):
 | `events` | Adds the **exact change log** of every state, so `net-query` can answer for any time. |
 | `full` | Adds one record per enqueue, transmit, drop and delivery, and per gPTP message, with its hardware timestamp. |
 
-The same (model, seed) always gives a byte-identical run file.
+The same (model, seed) always gives a byte-identical run file or run directory.
+
+### Run output
+
+`--out <path>` with a `.jsonl` / `.json` extension writes one JSONL file: a `run` header, one
+`state` record per state, every `change` in time order, every `event` (`full`), and the `summary`.
+
+Any other path is a **run directory**, written while the simulation runs: changes and events
+become table rows as they happen, and background threads write them in 64 Ki-row chunks (one
+Parquet row group or Arrow IPC batch each). Nothing accumulates in memory.
+
+| File | Columns |
+|---|---|
+| `run.json` | `run` header, `summary`, `format`, `tables`, `rows` |
+| `states.<ext>` | `id`, `path`, `kind` (`num` / `enum`), `unit`, `literals` (JSON array) |
+| `changes.<ext>` | `t_ns`, `id`, `v`: the JSONL `change` records, same rows, same order |
+| `events.<ext>` (`full`) | `t_ns`, `kind`, `at`, `what`, `seq`, `dgram`, `frag`, `bytes`, `queue`, `ts`, `note`, `lat_ns`, `span_ns` |
+
+`<ext>` is `parquet` (default; ZSTD, dictionary-encoded `kind` / `at` / `what` / `note`) or
+`arrows` (`--format arrows`). `kind`, `at`, `what` and `note` are dictionary columns whose values
+are fixed before the run, so the simulator writes integers, never strings. A `frameDone` event's
+latency and frame span are in `lat_ns` / `span_ns` (JSONL puts them in the note text).
+
+`net-query` reads JSONL and Arrow IPC runs. Read a Parquet run with any Parquet reader, for
+example DuckDB:
+
+```sql
+SELECT s.path, c.v, c.t_ns
+FROM 'run/changes.parquet' c JOIN 'run/states.parquet' s USING (id)
+WHERE s.path LIKE '%servoState' AND c.t_ns <= 200000000
+QUALIFY row_number() OVER (PARTITION BY c.id ORDER BY c.t_ns DESC) = 1;
+```
+
+Cost of the run output at `full` (10 s simulated, median of 3 runs, 4-core container under
+light load; peak RSS of the whole process):
+
+| Model | Output | Wall time | Peak RSS | Size |
+|---|---|---|---|---|
+| Baseline8 | `summary`, no output | 0.37 s | 17 MB | — |
+| Baseline8 | JSONL | 5.62 s | 605 MB | 618 MB |
+| Baseline8 | Parquet | 0.98 s | 32 MB | 21 MB |
+| Baseline8 | Arrow IPC | 0.74 s | 25 MB | 221 MB |
+| 32×6 (`net-config --sensors 32 --switches 6 --ecus 4`) | `summary`, no output | 2.22 s | 18 MB | — |
+| 32×6 | JSONL | 32.72 s | 3317 MB | 3310 MB |
+| 32×6 | Parquet | 4.64 s | 44 MB | 97 MB |
+| 32×6 | Arrow IPC | 4.09 s | 31 MB | 1230 MB |
+
+The 32×6 run logs 29.7 M changes and 11.2 M events. Against JSONL, Parquet output is 5.7× (Baseline8)
+and 7.0× (32×6) faster end to end, 29× and 34× smaller, and needs 19× and 75× less memory; what remains is mostly the simulation itself
+(compare the `summary` rows).
 
 ## Not simulated yet
 
@@ -112,7 +164,7 @@ The simulator reports each of these as a warning; none is ignored silently.
 | Cut-through forwarding | P3 |
 | BMCA | P3 |
 | Closed control loops | P4 |
-| pcapng and columnar sinks | P5 |
+| pcapng sink | P5 |
 | Prefixed units (G8) | — |
 
 gPTP crossing a transparent bridge is sent once per downstream gPTP node; there is no
