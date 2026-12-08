@@ -387,9 +387,10 @@ pub fn table_reader<'a>(
     let parquet = match run["format"].as_str() {
         Some("arrows") => false,
         Some("parquet") if cfg!(feature = "parquet") => true,
-        f => return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
+        f => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
                 "'{}' is a {} run; this build reads Arrow IPC runs{} (rerun with --format arrows)",
                 dir.display(),
                 f.unwrap_or("unknown"),
@@ -399,7 +400,8 @@ pub fn table_reader<'a>(
                     ""
                 }
             ),
-        )),
+            ))
+        }
     };
     Ok(move |name: &str| -> io::Result<Vec<RecordBatch>> {
         let file = run["tables"][name]

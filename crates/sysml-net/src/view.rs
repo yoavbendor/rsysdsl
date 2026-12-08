@@ -1,0 +1,458 @@
+//! `net-view`: the visual summary of a run directory. [`extract`] reduces the run to a small
+//! bundle (topology with a layout, plus every port's and clock's states folded into time
+//! buckets), and [`html`] renders the bundle as one self-contained offline HTML page.
+//!
+//! A bucket holds what happened in its time span, not a sample: the time-weighted mean of a
+//! port's `txBusy` (link utilization), the highest occupancy any of its queues reached, the
+//! extremes of each clock's true offset from the grandmaster, and each servo's state at the end.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::spec::{NetSpec, NodeKind};
+
+/// Default number of time buckets.
+pub const BUCKETS: usize = 600;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Bundle {
+    pub system: String,
+    pub duration_s: f64,
+    pub warmup_s: f64,
+    /// Bucket width (s); bucket `i` covers `[i * dt, (i + 1) * dt)`.
+    pub dt_s: f64,
+    pub buckets: usize,
+    pub nodes: Vec<VNode>,
+    pub links: Vec<VLink>,
+    pub ports: Vec<VPort>,
+    pub clocks: Vec<VClock>,
+    pub servo_states: Vec<String>,
+    /// The run summary (verdicts and KPIs), as written in `run.json`.
+    pub summary: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VNode {
+    pub name: String,
+    pub kind: NodeKind,
+    pub grandmaster: bool,
+    /// Layout: column (hops from the grandmaster, or from the first node) and row.
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VLink {
+    pub name: String,
+    pub a: usize,
+    pub b: usize,
+    pub speed_bps: f64,
+    /// Egress port of each end in [`Bundle::ports`] (a -> b, b -> a), when the run has it.
+    pub port_ab: Option<usize>,
+    pub port_ba: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VPort {
+    pub path: String,
+    pub node: usize,
+    pub name: String,
+    pub speed_bps: f64,
+    /// Fraction of the bucket the port was transmitting.
+    pub util: Vec<f32>,
+    /// Highest occupancy (bytes) of any of its queues during the bucket.
+    pub queue_max_b: Vec<f32>,
+    /// Frames dropped (all queues and link errors) up to the end of the bucket.
+    pub drops: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VClock {
+    pub node: usize,
+    /// Extremes of the true offset from the grandmaster (s) during the bucket.
+    pub offset_min_s: Vec<f32>,
+    pub offset_max_s: Vec<f32>,
+    /// Servo state index (into [`Bundle::servo_states`]) at the end of the bucket.
+    pub servo: Vec<u8>,
+}
+
+/// What to fold a state into.
+#[derive(Clone, Copy)]
+enum Role {
+    Busy(usize),
+    Occupancy(usize),
+    Drops(usize),
+    Offset(usize),
+    Servo(usize),
+}
+
+/// Running fold of one state over the buckets.
+struct Track {
+    role: Role,
+    v: f64,
+    t: u64,
+    /// Bucket being filled.
+    b: usize,
+    min: f64,
+    max: f64,
+    /// Integral of the value over the bucket so far (value * ns).
+    area: f64,
+}
+
+struct Fold {
+    dt: u64,
+    n: usize,
+    end: u64,
+}
+
+impl Fold {
+    fn bucket_end(&self, b: usize) -> u64 {
+        if b + 1 >= self.n {
+            self.end
+        } else {
+            (b as u64 + 1) * self.dt
+        }
+    }
+}
+
+/// Outputs of the fold, per role target.
+struct Out {
+    util: Vec<Vec<f64>>,
+    qmax: Vec<Vec<f64>>,
+    drops: Vec<Vec<f64>>,
+    off_min: Vec<Vec<f64>>,
+    off_max: Vec<Vec<f64>>,
+    servo: Vec<Vec<u8>>,
+}
+
+impl Track {
+    fn new(role: Role, v: f64) -> Self {
+        Track {
+            role,
+            v,
+            t: 0,
+            b: 0,
+            min: v,
+            max: v,
+            area: 0.0,
+        }
+    }
+
+    /// Close bucket `self.b` (its value held from `self.t` to the bucket's end).
+    fn close(&mut self, f: &Fold, out: &mut Out) {
+        let end = f.bucket_end(self.b);
+        self.area += self.v * end.saturating_sub(self.t) as f64;
+        let start = self.b as u64 * f.dt;
+        let width = end.saturating_sub(start).max(1) as f64;
+        let b = self.b;
+        match self.role {
+            Role::Busy(p) => out.util[p][b] = self.area / width,
+            Role::Occupancy(p) => out.qmax[p][b] = out.qmax[p][b].max(self.max),
+            Role::Drops(p) => out.drops[p][b] += self.v,
+            Role::Offset(c) => {
+                out.off_min[c][b] = out.off_min[c][b].min(self.min);
+                out.off_max[c][b] = out.off_max[c][b].max(self.max);
+            }
+            Role::Servo(c) => out.servo[c][b] = self.v as u8,
+        }
+        self.b += 1;
+        self.t = end;
+        self.area = 0.0;
+        self.min = self.v;
+        self.max = self.v;
+    }
+
+    /// The state takes value `v` at time `t`.
+    fn set(&mut self, t: u64, v: f64, f: &Fold, out: &mut Out) {
+        let t = t.max(self.t).min(f.end);
+        while self.b + 1 < f.n && t >= f.bucket_end(self.b) {
+            self.close(f, out);
+        }
+        self.area += self.v * (t - self.t) as f64;
+        self.t = t;
+        self.v = v;
+        self.min = self.min.min(v);
+        self.max = self.max.max(v);
+    }
+
+    fn finish(&mut self, f: &Fold, out: &mut Out) {
+        while self.b < f.n {
+            self.close(f, out);
+        }
+    }
+}
+
+/// Reduce the Arrow IPC run directory `dir` to a [`Bundle`] of `buckets` time buckets.
+pub fn extract(dir: &Path, buckets: usize) -> io::Result<Bundle> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+    let run = crate::columnar::read_run_json(dir)?;
+    let spec: NetSpec = serde_json::from_value(run["run"]["spec"].clone()).map_err(|_| {
+        bad("run.json has no network spec (written by an older net-sim); rerun net-sim".into())
+    })?;
+    let read = crate::columnar::table_reader(dir, &run)?;
+
+    let sys = spec.system.clone();
+    let n_buckets = buckets.max(1);
+    let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
+    let fold = Fold {
+        dt: end.div_ceil(n_buckets as u64).max(1),
+        n: n_buckets,
+        end,
+    };
+
+    // Ports and clocks of the bundle, and the states that feed them.
+    let mut ports = Vec::new();
+    let mut port_ix: HashMap<(usize, String), usize> = HashMap::new();
+    let mut wanted: HashMap<String, Role> = HashMap::new();
+    for (ni, n) in spec.nodes.iter().enumerate() {
+        for p in &n.ports {
+            let pi = ports.len();
+            let path = format!("{sys}.{}.egress[{}]", n.name, p.name);
+            wanted.insert(format!("{path}.txBusy"), Role::Busy(pi));
+            wanted.insert(format!("{path}.linkErrors"), Role::Drops(pi));
+            for q in 0..8 {
+                wanted.insert(format!("{path}.queues[{q}].occupancy"), Role::Occupancy(pi));
+                wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
+            }
+            port_ix.insert((ni, p.name.clone()), pi);
+            ports.push(VPort {
+                path,
+                node: ni,
+                name: p.name.clone(),
+                speed_bps: p.link_speed_bps,
+                util: Vec::new(),
+                queue_max_b: Vec::new(),
+                drops: Vec::new(),
+            });
+        }
+    }
+    let mut clocks = Vec::new();
+    for (ni, n) in spec.nodes.iter().enumerate() {
+        let ci = clocks.len();
+        let base = format!("{sys}.{}.clock", n.name);
+        wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
+        wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
+        clocks.push(VClock {
+            node: ni,
+            offset_min_s: Vec::new(),
+            offset_max_s: Vec::new(),
+            servo: Vec::new(),
+        });
+    }
+
+    // State ids -> tracks.
+    let mut tracks: Vec<Option<Track>> = Vec::new();
+    let mut servo_states = Vec::new();
+    for b in read("states")? {
+        let (id, path, lits) = (&b.columns[0], &b.columns[1], &b.columns[4]);
+        for (r, &id) in id.values_typed::<u32>().iter().enumerate() {
+            let p = path.str_at(r).unwrap_or("");
+            let Some(role) = wanted.get(p).copied() else {
+                continue;
+            };
+            if let (Role::Servo(_), true) = (role, servo_states.is_empty()) {
+                servo_states =
+                    serde_json::from_str(lits.str_at(r).unwrap_or("[]")).unwrap_or_default();
+            }
+            let i = id as usize;
+            if tracks.len() <= i {
+                tracks.resize_with(i + 1, || None);
+            }
+            tracks[i] = Some(Track::new(role, 0.0));
+        }
+    }
+
+    let (np, nc, nb) = (ports.len(), clocks.len(), n_buckets);
+    let mut out = Out {
+        util: vec![vec![0.0; nb]; np],
+        qmax: vec![vec![0.0; nb]; np],
+        drops: vec![vec![0.0; nb]; np],
+        off_min: vec![vec![f64::INFINITY; nb]; nc],
+        off_max: vec![vec![f64::NEG_INFINITY; nb]; nc],
+        servo: vec![vec![0; nb]; nc],
+    };
+    let mut seen = vec![false; tracks.len()];
+    for b in read("changes")? {
+        let ts = b.columns[0].values_typed::<u64>();
+        let ids = b.columns[1].values_typed::<u32>();
+        let vs = b.columns[2].values_typed::<f64>();
+        for ((&t, &id), &v) in ts.iter().zip(ids).zip(vs) {
+            let i = id as usize;
+            let Some(Some(tr)) = tracks.get_mut(i) else {
+                continue;
+            };
+            if !seen[i] && t == 0 {
+                // Initial value.
+                *tr = Track::new(tr.role, v);
+            } else if v.is_finite() {
+                tr.set(t, v, &fold, &mut out);
+            }
+            seen[i] = true;
+        }
+    }
+    for tr in tracks.iter_mut().flatten() {
+        tr.finish(&fold, &mut out);
+    }
+
+    let f32s = |v: &[f64]| -> Vec<f32> {
+        v.iter()
+            .map(|x| if x.is_finite() { *x as f32 } else { 0.0 })
+            .collect()
+    };
+    for (pi, p) in ports.iter_mut().enumerate() {
+        p.util = f32s(&out.util[pi]);
+        p.queue_max_b = f32s(&out.qmax[pi]);
+        p.drops = f32s(&out.drops[pi]);
+    }
+    for (ci, c) in clocks.iter_mut().enumerate() {
+        c.offset_min_s = f32s(&out.off_min[ci]);
+        c.offset_max_s = f32s(&out.off_max[ci]);
+        c.servo = out.servo[ci].clone();
+    }
+
+    let links = spec
+        .links
+        .iter()
+        .map(|l| {
+            let pname = |end: (usize, usize)| spec.nodes[end.0].ports[end.1].name.clone();
+            VLink {
+                name: l.name.clone(),
+                a: l.a.0,
+                b: l.b.0,
+                speed_bps: l.speed_bps,
+                port_ab: port_ix.get(&(l.a.0, pname(l.a))).copied(),
+                port_ba: port_ix.get(&(l.b.0, pname(l.b))).copied(),
+            }
+        })
+        .collect();
+
+    Ok(Bundle {
+        system: sys,
+        duration_s: spec.sim.duration_s,
+        warmup_s: spec.sim.warmup_s,
+        dt_s: fold.dt as f64 * 1e-9,
+        buckets: n_buckets,
+        nodes: layout(&spec),
+        links,
+        ports,
+        clocks,
+        servo_states,
+        summary: run["summary"].clone(),
+    })
+}
+
+/// Columns by hop distance from the grandmaster (else the first node). In each column, a node
+/// wants the mean row of its neighbours in the previous column; nodes keep that order and are
+/// pushed apart to one row of spacing, then the column is shifted back so that on average each
+/// node sits where it wants. Links then mostly run short and do not cross other columns' boxes.
+fn layout(spec: &NetSpec) -> Vec<VNode> {
+    let n = spec.nodes.len();
+    let mut adj = vec![Vec::new(); n];
+    for l in &spec.links {
+        adj[l.a.0].push(l.b.0);
+        adj[l.b.0].push(l.a.0);
+    }
+    let root = spec.gptp.grandmaster.unwrap_or(0);
+    let mut depth = vec![usize::MAX; n];
+    let mut order = Vec::new();
+    let mut q = VecDeque::new();
+    for start in std::iter::once(root).chain(0..n) {
+        if start >= n || depth[start] != usize::MAX {
+            continue;
+        }
+        depth[start] = 0;
+        q.push_back(start);
+        while let Some(u) = q.pop_front() {
+            order.push(u);
+            for &v in &adj[u] {
+                if depth[v] == usize::MAX {
+                    depth[v] = depth[u] + 1;
+                    q.push_back(v);
+                }
+            }
+        }
+    }
+    let cols = depth.iter().copied().max().unwrap_or(0) + 1;
+    let mut by_col: Vec<Vec<usize>> = vec![Vec::new(); cols];
+    for &u in &order {
+        by_col[depth[u]].push(u);
+    }
+    let mut row = vec![0.0f64; n];
+    for (c, col) in by_col.iter_mut().enumerate() {
+        let want: HashMap<usize, f64> = col
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| {
+                let prev: Vec<f64> = adj[u]
+                    .iter()
+                    .filter(|&&v| depth[v] + 1 == depth[u])
+                    .map(|&v| row[v])
+                    .collect();
+                let w = if c == 0 || prev.is_empty() {
+                    i as f64
+                } else {
+                    prev.iter().sum::<f64>() / prev.len() as f64
+                };
+                (u, w)
+            })
+            .collect();
+        // Nodes that lead further (switches) go after leaves wanting the same row, so the
+        // next column fans out below rather than through the leaves.
+        let fan = |u: usize| adj[u].iter().filter(|&&v| depth[v] > depth[u]).count();
+        col.sort_by(|&a, &b| {
+            want[&a]
+                .total_cmp(&want[&b])
+                .then(fan(a).cmp(&fan(b)))
+                .then(a.cmp(&b))
+        });
+        let mut placed = Vec::with_capacity(col.len());
+        for &u in col.iter() {
+            let y = match placed.last() {
+                Some(&prev) => want[&u].max(prev + 1.0),
+                None => want[&u],
+            };
+            placed.push(y);
+        }
+        let shift = col
+            .iter()
+            .zip(&placed)
+            .map(|(u, y)| want[u] - y)
+            .sum::<f64>()
+            / col.len().max(1) as f64;
+        for (&u, y) in col.iter().zip(&placed) {
+            row[u] = y + shift;
+        }
+    }
+    let top = row.iter().copied().fold(f64::INFINITY, f64::min);
+    let top = if top.is_finite() { top } else { 0.0 };
+    spec.nodes
+        .iter()
+        .enumerate()
+        .map(|(i, nd)| VNode {
+            name: nd.name.clone(),
+            kind: nd.kind,
+            grandmaster: Some(i) == spec.gptp.grandmaster,
+            x: depth[i] as f64,
+            y: row[i] - top,
+        })
+        .collect()
+}
+
+const TEMPLATE: &str = include_str!("view.html");
+
+/// The bundle as one self-contained HTML page (no network access, no external files).
+pub fn html(b: &Bundle) -> String {
+    // `</` would end the script element that holds the JSON.
+    let json = serde_json::to_string(b)
+        .unwrap_or_default()
+        .replace("</", "<\\/");
+    let title = format!("{} · net-view", b.system)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;");
+    TEMPLATE
+        .replacen("/*TITLE*/", &title, 1)
+        .replacen("/*BUNDLE*/", &json, 1)
+}

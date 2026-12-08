@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>/*TITLE*/</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f7f7f7;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --rule: #e2e2e2;
+  --grid: #efefef;
+  --node-fill: #ffffff;
+  --node-stroke: #9c9c9c;
+  --series-1: #257de0;
+  --band-1: rgba(37, 125, 224, 0.22);
+  --cursor: #191919;
+  --select: #6a4ce2;
+  /* Sequential (blue), near zero recedes toward the surface. */
+  --seq-0: #e6effa; --seq-1: #b6d5f8; --seq-2: #84b9f3; --seq-3: #519ced;
+  --seq-4: #257de0; --seq-5: #1b64be; --seq-6: #0f4a96; --seq-7: #0e3d7e;
+  /* Status: fixed, always with an icon and a label. */
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --neutral: #9c9c9c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --rule: #333333; --grid: #262626;
+    --node-fill: #222222; --node-stroke: #6b6b6b;
+    --series-1: #338ced; --band-1: rgba(51, 140, 237, 0.30);
+    --cursor: #efefef; --select: #9887ef;
+    --seq-0: #1d2a3a; --seq-1: #1757ac; --seq-2: #1b64be; --seq-3: #2370cd;
+    --seq-4: #338ced; --seq-5: #6aabf1; --seq-6: #9dc8f7; --seq-7: #cce3fd;
+    --neutral: #6b6b6b;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-0: #111111; --surface-1: #191919;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --rule: #333333; --grid: #262626;
+  --node-fill: #222222; --node-stroke: #6b6b6b;
+  --series-1: #338ced; --band-1: rgba(51, 140, 237, 0.30);
+  --cursor: #efefef; --select: #9887ef;
+  --seq-0: #1d2a3a; --seq-1: #1757ac; --seq-2: #1b64be; --seq-3: #2370cd;
+  --seq-4: #338ced; --seq-5: #6aabf1; --seq-6: #9dc8f7; --seq-7: #cce3fd;
+  --neutral: #6b6b6b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--surface-0); color: var(--text-primary);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 16px 20px 40px;
+}
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+.sub { color: var(--text-secondary); }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; margin-bottom: 12px; }
+.verdicts { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 12px; padding: 0; list-style: none; }
+.verdicts li { display: inline-flex; gap: 6px; align-items: baseline; }
+.badge { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.badge .ic { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  color: #ffffff; font-size: 11px; line-height: 1; }
+.controls { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px 16px;
+  align-items: center; padding: 8px 12px; margin: 0 -12px 12px; background: var(--surface-0);
+  border-bottom: 1px solid var(--rule); }
+.controls input[type=range] { flex: 1 1 320px; accent-color: var(--series-1); }
+button { font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--node-stroke); }
+button[aria-pressed=true] { border-color: var(--series-1); }
+.time { font-variant-numeric: tabular-nums; min-width: 230px; }
+.panel { background: var(--surface-1); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 12px 14px; margin-bottom: 12px; }
+.panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: baseline; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; color: var(--text-secondary); }
+.legend .item { display: inline-flex; gap: 5px; align-items: center; }
+.ramp { display: inline-block; width: 120px; height: 8px; border-radius: 4px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--text-primary); font: 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+svg .muted { fill: var(--text-secondary); font-size: 11px; }
+svg .halo { paint-order: stroke; stroke: var(--surface-1); stroke-width: 4px; stroke-linejoin: round; }
+.node:focus { outline: none; }
+.node:focus-visible rect.box { stroke: var(--select); stroke-dasharray: 3 2; }
+.link-base { stroke: var(--rule); }
+.node rect { fill: var(--node-fill); stroke: var(--node-stroke); stroke-width: 1px; }
+.node.sel rect.box { stroke: var(--select); stroke-width: 2px; }
+.node, .link-hit, .row-hit { cursor: pointer; }
+.link-hit { stroke: transparent; stroke-width: 14px; }
+.grid { stroke: var(--grid); stroke-width: 1px; }
+.axis { stroke: var(--rule); stroke-width: 1px; }
+.cursor { stroke: var(--cursor); stroke-width: 1px; stroke-dasharray: 3 3; pointer-events: none; }
+.row-sel { fill: var(--select); opacity: 0.08; }
+.tip { position: fixed; z-index: 5; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+  font-size: 12px; white-space: nowrap; display: none; font-variant-numeric: tabular-nums; }
+.tip b { font-weight: 600; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; }
+tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+@media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.empty { color: var(--text-secondary); font-style: italic; }
+</style>
+</head>
+<body>
+<div class="viz-root" id="root">
+  <header>
+    <h1 id="title"></h1>
+    <span class="sub" id="meta"></span>
+  </header>
+  <ul class="verdicts" id="verdicts" aria-label="Requirement verdicts"></ul>
+
+  <div class="controls" role="group" aria-label="Time">
+    <button id="play" aria-label="Play">&#9654; Play</button>
+    <input id="scrub" type="range" min="0" value="0" step="1" aria-label="Simulation time">
+    <span class="time" id="time"></span>
+    <button id="theme" aria-label="Toggle dark mode">Dark</button>
+  </div>
+
+  <section class="panel" aria-labelledby="topo-h">
+    <div class="panel-head">
+      <h2 id="topo-h">Topology at the scrubber time</h2>
+      <div class="legend" id="topo-legend"></div>
+    </div>
+    <svg id="topo" role="img" aria-label="Network topology"></svg>
+  </section>
+
+  <section class="panel" aria-labelledby="clk-h">
+    <div class="panel-head">
+      <h2 id="clk-h">Clocks: worst |offset from the grandmaster| per time bucket, and servo state</h2>
+      <div class="legend" id="clk-legend"></div>
+    </div>
+    <svg id="clocks" role="img" aria-label="Clock offsets and servo states over time"></svg>
+  </section>
+
+  <div class="cols">
+    <section class="panel" aria-labelledby="ports-h">
+      <h2 id="ports-h">Egress ports at the scrubber time</h2>
+      <div id="ports-table"></div>
+    </section>
+    <section class="panel" aria-labelledby="clk-t-h">
+      <h2 id="clk-t-h">Clocks at the scrubber time</h2>
+      <div id="clocks-table"></div>
+    </section>
+  </div>
+  <div class="tip" id="tip" role="tooltip"></div>
+</div>
+<script id="bundle" type="application/json">/*BUNDLE*/</script>
+<script>
+"use strict";
+const B = JSON.parse(document.getElementById("bundle").textContent);
+const NS = "http://www.w3.org/2000/svg";
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs, parent) => {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+const css = (v) => getComputedStyle($("root")).getPropertyValue(v).trim();
+
+// ---------- formatting ----------
+const fmtTime = (s) => s >= 1 ? s.toFixed(3) + " s" : (s * 1e3).toFixed(1) + " ms";
+const fmtTick = (s) => {
+  const d = B.duration_s >= 10 ? 0 : B.duration_s >= 1 ? 1 : 3;
+  return s.toFixed(d) + " s";
+};
+const fmtOff = (s) => {
+  const a = Math.abs(s);
+  if (a === 0) return "0";
+  if (a < 1e-6) return (s * 1e9).toFixed(1) + " ns";
+  if (a < 1e-3) return (s * 1e6).toFixed(2) + " µs";
+  return (s * 1e3).toFixed(2) + " ms";
+};
+const fmtBytes = (b) => b < 1e3 ? b.toFixed(0) + " B" : b < 1e6 ? (b / 1e3).toFixed(1) + " kB" : (b / 1e6).toFixed(2) + " MB";
+const fmtPct = (u) => (u * 100).toFixed(u < 0.1 ? 1 : 0) + "%";
+const fmtRate = (bps) => bps >= 1e9 ? bps / 1e9 + " Gb/s" : bps / 1e6 + " Mb/s";
+
+// ---------- servo state -> status ----------
+const STATUS = {
+  locked: { v: "--good", icon: "✓", label: "locked" },
+  locking: { v: "--warning", icon: "…", label: "locking" },
+  holdover: { v: "--serious", icon: "!", label: "holdover" },
+  unlocked: { v: "--critical", icon: "✕", label: "unlocked" },
+};
+const GM_STATUS = { v: "--neutral", icon: "★", label: "grandmaster" };
+const servoName = (i) => B.servo_states[i] || String(i);
+const statusOf = (clock, b) => B.nodes[clock.node].grandmaster ? GM_STATUS
+  : (STATUS[servoName(clock.servo[b])] || { v: "--neutral", icon: "?", label: servoName(clock.servo[b]) });
+const badge = (st, text) =>
+  `<span class="badge"><span class="ic" style="background:var(${st.v})">${st.icon}</span>${text ?? st.label}</span>`;
+
+// ---------- header ----------
+document.title = B.system + " · net-view";
+$("title").textContent = B.system;
+$("meta").textContent = `${fmtTime(B.duration_s)} simulated · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
+const reqs = (B.summary && B.summary.requirements) || [];
+$("verdicts").innerHTML = reqs.map((r) => {
+  const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
+  return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span></li>`;
+}).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---------- state ----------
+let cur = B.buckets - 1;
+let selected = null; // node index
+const nodeClock = new Map(B.clocks.map((c) => [c.node, c]));
+const nodePorts = B.nodes.map(() => []);
+B.ports.forEach((p, i) => nodePorts[p.node].push(i));
+const tip = $("tip");
+function showTip(ev, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = ev.clientY - h - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+// ---------- utilization ramp ----------
+const SEQ = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => "--seq-" + i);
+// Any load takes at least step 1, so a busy link never looks idle; an idle link shows only its gray base.
+const utilVar = (u) => SEQ[Math.min(7, Math.max(1, Math.ceil(u * 7)))];
+const portUtil = (pi, b) => pi == null ? 0 : B.ports[pi].util[b];
+const portDropsIn = (pi, b) => pi == null ? 0 : B.ports[pi].drops[b] - (b > 0 ? B.ports[pi].drops[b - 1] : 0);
+
+// ---------- topology ----------
+const topo = $("topo");
+const NW = 92, NH = 34, CX = 190, RY = 56, PAD = 24;
+const cols = Math.max(...B.nodes.map((n) => n.x)) + 1;
+const rows = Math.max(...B.nodes.map((n) => n.y)) + 1; // y may be fractional
+const TW = PAD * 2 + (cols - 1) * CX + NW, TH = PAD * 2 + (rows - 1) * RY + NH + 14;
+topo.setAttribute("viewBox", `0 0 ${TW} ${TH}`);
+topo.style.maxWidth = TW * 1.25 + "px";
+const nx = (n) => PAD + n.x * CX + NW / 2, ny = (n) => PAD + n.y * RY + NH / 2;
+const gLinks = el("g", {}, topo), gDrops = el("g", {}, topo), gNodes = el("g", {}, topo);
+const linkEls = B.links.map((l, li) => {
+  const a = B.nodes[l.a], b = B.nodes[l.b];
+  el("line", { class: "link-base", x1: nx(a), y1: ny(a), x2: nx(b), y2: ny(b), "stroke-width": 4, "stroke-linecap": "round" }, gLinks);
+  const line = el("line", { x1: nx(a), y1: ny(a), x2: nx(b), y2: ny(b), "stroke-width": 4, "stroke-linecap": "round" }, gLinks);
+  const hit = el("line", { class: "link-hit", x1: nx(a), y1: ny(a), x2: nx(b), y2: ny(b) }, gLinks);
+  const mx = (nx(a) + nx(b)) / 2, my = (ny(a) + ny(b)) / 2;
+  const drop = el("g", { transform: `translate(${mx},${my})`, visibility: "hidden" }, gDrops);
+  el("circle", { r: 8, fill: css("--critical") }, drop).style.fill = "var(--critical)";
+  const t = el("text", { "text-anchor": "middle", dy: "4", "font-size": "11", "font-weight": "700" }, drop);
+  t.textContent = "✕"; t.style.fill = "#ffffff";
+  const lbl = el("text", { x: 11, dy: "4", class: "muted halo" }, drop); lbl.textContent = "drops";
+  hit.addEventListener("mousemove", (ev) => showTip(ev, linkTip(li)));
+  hit.addEventListener("mouseleave", hideTip);
+  hit.addEventListener("click", () => select(l.a));
+  return { line, drop };
+});
+function linkTip(li) {
+  const l = B.links[li], A = B.nodes[l.a].name, Bn = B.nodes[l.b].name;
+  const dir = (pi, from, to) => pi == null ? `<div>${from} → ${to}: no egress data</div>`
+    : `<div>${from} → ${to}: busy <b>${fmtPct(B.ports[pi].util[cur])}</b>, queue max <b>${fmtBytes(B.ports[pi].queue_max_b[cur])}</b>, drops <b>${B.ports[pi].drops[cur]}</b></div>`;
+  return `<div><b>${esc(l.name)}</b> · ${fmtRate(l.speed_bps)} · ${bucketText(cur)}</div>` + dir(l.port_ab, A, Bn) + dir(l.port_ba, Bn, A);
+}
+const nodeEls = B.nodes.map((n, ni) => {
+  const g = el("g", { class: "node", transform: `translate(${PAD + n.x * CX},${PAD + n.y * RY})`, tabindex: 0, role: "button", "aria-label": n.name }, gNodes);
+  el("rect", { class: "box", width: NW, height: NH, rx: 6 }, g);
+  const ring = el("rect", { x: 6, y: NH / 2 - 7, width: 14, height: 14, rx: 7 }, g);
+  const ic = el("text", { x: 13, y: NH / 2 + 4, "text-anchor": "middle", "font-size": "10", "font-weight": "700" }, g);
+  ic.style.fill = "#ffffff";
+  const name = el("text", { x: 26, y: NH / 2 + 4 }, g); name.textContent = n.name;
+  const q = el("text", { x: NW / 2, y: NH + 12, "text-anchor": "middle", class: "muted halo" }, g);
+  g.addEventListener("mousemove", (ev) => showTip(ev, nodeTip(ni)));
+  g.addEventListener("mouseleave", hideTip);
+  g.addEventListener("click", () => select(ni));
+  g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(ni); } });
+  return { g, ring, ic, q };
+});
+function nodeQueueMax(ni, b) { return nodePorts[ni].reduce((m, pi) => Math.max(m, B.ports[pi].queue_max_b[b]), 0); }
+function nodeTip(ni) {
+  const n = B.nodes[ni], c = nodeClock.get(ni);
+  let h = `<div><b>${esc(n.name)}</b> · ${esc(n.kind)} · ${bucketText(cur)}</div>`;
+  if (c) h += `<div>${badge(statusOf(c, cur))} · offset ${fmtOff(c.offset_min_s[cur])} … ${fmtOff(c.offset_max_s[cur])}</div>`;
+  if (nodePorts[ni].length) h += `<div>highest queue occupancy ${fmtBytes(nodeQueueMax(ni, cur))}</div>`;
+  return h + `<div class="sub">click to select</div>`;
+}
+
+// Legends.
+$("topo-legend").innerHTML =
+  `<span class="item">link busy (max of both directions) 0%<span class="ramp" style="background:linear-gradient(90deg,${SEQ.map((v) => `var(${v})`).join(",")})"></span>100%</span>` +
+  [GM_STATUS, STATUS.locked, STATUS.locking, STATUS.holdover, STATUS.unlocked].map((s) => `<span class="item">${badge(s)}</span>`).join("") +
+  `<span class="item">${badge({ v: "--critical", icon: "✕" }, "frames dropped in this bucket")}</span>` +
+  `<span class="item">under a node: its highest queue occupancy</span>`;
+
+// ---------- clocks ----------
+const clk = $("clocks");
+const LW = 96, RH = 26, SH = 6, CW = 900, AX = 30;
+const clocks = B.clocks.slice().sort((a, b) => (B.nodes[b.node].grandmaster - B.nodes[a.node].grandmaster)
+  || B.nodes[a.node].x - B.nodes[b.node].x || B.nodes[a.node].y - B.nodes[b.node].y);
+const CH = AX + clocks.length * RH + 20;
+clk.setAttribute("viewBox", `0 0 ${LW + CW + 8} ${CH}`);
+const absMax = (c, b) => Math.max(Math.abs(c.offset_min_s[b]), Math.abs(c.offset_max_s[b]));
+let hi = 1e-9;
+for (const c of clocks) for (let b = 0; b < B.buckets; b++) hi = Math.max(hi, absMax(c, b));
+const LO_E = -9, HI_E = Math.max(LO_E + 1, Math.ceil(Math.log10(hi)));
+const bx = (b) => LW + (b / B.buckets) * CW;
+const ly = (v) => { // log scale inside a row: 1 ns at the bottom, 10^HI_E at the top
+  const e = Math.log10(Math.max(v, 10 ** LO_E));
+  return (RH - SH - 4) * (1 - (e - LO_E) / (HI_E - LO_E));
+};
+// Time along the bottom; the offset scale is stated once above the rows.
+const gAx = el("g", {}, clk);
+const tTicks = 10;
+for (let i = 0; i <= tTicks; i++) {
+  const x = LW + (i / tTicks) * CW;
+  el("line", { class: "grid", x1: x, x2: x, y1: AX - 4, y2: CH - 18 }, gAx);
+  const t = el("text", { x, y: CH - 4, "text-anchor": i === 0 ? "start" : i === tTicks ? "end" : "middle", class: "muted" }, gAx);
+  t.textContent = fmtTick((i / tTicks) * B.duration_s);
+}
+const scaleNote = el("text", { x: LW, y: AX - 10, class: "muted" }, gAx);
+scaleNote.textContent = `each row: |offset| on a log scale, 1 ns (row bottom) to ${fmtOff(10 ** HI_E)} (row top); strip below: servo state`;
+if (B.warmup_s > 0) {
+  const x = LW + (B.warmup_s / B.duration_s) * CW;
+  el("line", { class: "axis", x1: x, x2: x, y1: AX - 4, y2: CH - 18, "stroke-dasharray": "2 2" }, gAx);
+  const t = el("text", { x: x + 3, y: AX + 8, class: "muted" }, gAx); t.textContent = "warmup ends";
+}
+const gRows = el("g", {}, clk);
+const rowSel = [];
+clocks.forEach((c, r) => {
+  const y0 = AX + r * RH;
+  const g = el("g", { transform: `translate(0,${y0})` }, gRows);
+  rowSel.push(el("rect", { class: "row-sel", x: 0, y: 0, width: LW + CW, height: RH - 2, visibility: "hidden" }, g));
+  const name = el("text", { x: LW - 8, y: (RH - SH) / 2 + 2, "text-anchor": "end" }, g);
+  name.textContent = B.nodes[c.node].name + (B.nodes[c.node].grandmaster ? " ★" : "");
+  el("line", { class: "axis", x1: LW, x2: LW + CW, y1: RH - SH - 4, y2: RH - SH - 4 }, g);
+  // Band: worst |offset| per bucket, as a filled step area with a 2px top line.
+  let top = "", area = `M${bx(0)},${ly(0)}`;
+  for (let b = 0; b < B.buckets; b++) {
+    const y = ly(absMax(c, b));
+    top += `${b ? "L" : "M"}${bx(b)},${y}L${bx(b + 1)},${y}`;
+    area += `L${bx(b)},${y}L${bx(b + 1)},${y}`;
+  }
+  area += `L${bx(B.buckets)},${ly(0)}Z`;
+  el("path", { d: area }, g).style.fill = "var(--band-1)";
+  const ln = el("path", { d: top, fill: "none", "stroke-width": 2, "stroke-linejoin": "round" }, g);
+  ln.style.stroke = "var(--series-1)";
+  // Servo strip: runs of equal state.
+  const gm = B.nodes[c.node].grandmaster;
+  let s0 = 0;
+  for (let b = 1; b <= B.buckets; b++) {
+    if (b === B.buckets || c.servo[b] !== c.servo[s0]) {
+      const st = gm ? GM_STATUS : statusOf(c, s0);
+      const rc = el("rect", { x: bx(s0), y: RH - SH - 2, width: Math.max(0.5, bx(b) - bx(s0) - (b < B.buckets ? 1 : 0)), height: SH, rx: 1 }, g);
+      rc.style.fill = `var(${st.v})`;
+      s0 = b;
+    }
+  }
+  const hit = el("rect", { class: "row-hit", x: 0, y: 0, width: LW + CW, height: RH, fill: "transparent" }, g);
+  hit.addEventListener("mousemove", (ev) => {
+    const p = clk.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+    const x = p.matrixTransform(clk.getScreenCTM().inverse()).x;
+    const b = Math.min(B.buckets - 1, Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
+    showTip(ev, `<div><b>${esc(B.nodes[c.node].name)}</b> · ${bucketText(b)}</div><div>${badge(statusOf(c, b))}</div>` +
+      `<div>offset ${fmtOff(c.offset_min_s[b])} … ${fmtOff(c.offset_max_s[b])}</div><div class="sub">click to move the scrubber here and select</div>`);
+  });
+  hit.addEventListener("mouseleave", hideTip);
+  hit.addEventListener("click", (ev) => {
+    const p = clk.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+    const x = p.matrixTransform(clk.getScreenCTM().inverse()).x;
+    if (x >= LW) setBucket(Math.min(B.buckets - 1, Math.max(0, Math.floor(((x - LW) / CW) * B.buckets))));
+    select(c.node);
+  });
+});
+const cursor = el("line", { class: "cursor", y1: AX - 4, y2: CH - 18 }, clk);
+$("clk-legend").innerHTML =
+  `<span class="item"><svg width="22" height="10" style="display:inline;width:22px"><path d="M1 5H21" stroke="var(--series-1)" stroke-width="2"/></svg>worst |offset| in the bucket</span>` +
+  [STATUS.locked, STATUS.locking, STATUS.holdover, STATUS.unlocked].map((s) => `<span class="item">${badge(s)}</span>`).join("");
+
+// ---------- tables ----------
+function portsTable(b) {
+  const sel = selected;
+  const list = B.ports.map((p, i) => i).filter((i) => sel == null || B.ports[i].node === sel);
+  if (!list.length) return `<p class="empty">${esc(B.nodes[sel].name)} has no egress ports.</p>`;
+  const rowsHtml = list.map((i) => {
+    const p = B.ports[i], d = portDropsIn(i, b);
+    return `<tr class="${p.node === sel ? "sel" : ""}"><td>${esc(B.nodes[p.node].name)}.${esc(p.name)}</td><td>${fmtRate(p.speed_bps)}</td>` +
+      `<td>${fmtPct(p.util[b])}</td><td>${fmtBytes(p.queue_max_b[b])}</td><td>${p.drops[b]}${d > 0 ? " " + badge({ v: "--critical", icon: "✕" }, "+" + d) : ""}</td></tr>`;
+  }).join("");
+  return `<table><thead><tr><th>port</th><th>speed</th><th>busy</th><th>queue max</th><th>drops (total)</th></tr></thead><tbody>${rowsHtml}</tbody></table>` +
+    (sel != null ? `<p class="sub">Showing ${esc(B.nodes[sel].name)}. <button id="clear">Show all ports</button></p>` : "");
+}
+function clocksTable(b) {
+  const rowsHtml = clocks.map((c) =>
+    `<tr class="${c.node === selected ? "sel" : ""}"><td>${esc(B.nodes[c.node].name)}</td><td>${badge(statusOf(c, b))}</td>` +
+    `<td>${fmtOff(c.offset_min_s[b])}</td><td>${fmtOff(c.offset_max_s[b])}</td></tr>`).join("");
+  return `<table><thead><tr><th>clock</th><th>servo</th><th>offset min</th><th>offset max</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+}
+
+// ---------- update ----------
+function bucketText(b) { return `${fmtTime(b * B.dt_s)} – ${fmtTime(Math.min(B.duration_s, (b + 1) * B.dt_s))}`; }
+function render() {
+  const b = cur;
+  $("time").textContent = "t = " + bucketText(b);
+  B.links.forEach((l, li) => {
+    const u = Math.max(portUtil(l.port_ab, b), portUtil(l.port_ba, b));
+    linkEls[li].line.style.stroke = u > 0 ? `var(${utilVar(u)})` : "none";
+    const dropped = portDropsIn(l.port_ab, b) + portDropsIn(l.port_ba, b) > 0;
+    linkEls[li].drop.setAttribute("visibility", dropped ? "visible" : "hidden");
+  });
+  B.nodes.forEach((n, ni) => {
+    const e = nodeEls[ni], c = nodeClock.get(ni);
+    const st = c ? statusOf(c, b) : { v: "--neutral", icon: "" };
+    e.ring.style.fill = `var(${st.v})`;
+    e.ic.textContent = st.icon;
+    e.g.classList.toggle("sel", ni === selected);
+    e.q.textContent = nodePorts[ni].length ? "queue " + fmtBytes(nodeQueueMax(ni, b)) : "";
+  });
+  const x = LW + ((b + 0.5) / B.buckets) * CW;
+  cursor.setAttribute("x1", x); cursor.setAttribute("x2", x);
+  clocks.forEach((c, r) => rowSel[r].setAttribute("visibility", c.node === selected ? "visible" : "hidden"));
+  $("ports-table").innerHTML = portsTable(b);
+  $("clocks-table").innerHTML = clocksTable(b);
+  const clr = $("clear"); if (clr) clr.onclick = () => select(null);
+}
+function setBucket(b) { cur = b; scrub.value = b; render(); }
+function select(ni) { selected = selected === ni ? null : ni; render(); }
+
+const scrub = $("scrub");
+scrub.max = B.buckets - 1; scrub.value = cur;
+scrub.addEventListener("input", () => { cur = +scrub.value; render(); });
+let timer = null;
+$("play").addEventListener("click", () => {
+  if (timer) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
+  if (cur >= B.buckets - 1) cur = 0;
+  $("play").innerHTML = "&#10074;&#10074; Pause";
+  timer = setInterval(() => {
+    if (cur >= B.buckets - 1) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
+    setBucket(cur + 1);
+  }, Math.max(16, 12000 / B.buckets));
+});
+const themeBtn = $("theme");
+const isDark = () => document.documentElement.dataset.theme === "dark" ||
+  (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+const syncThemeBtn = () => { themeBtn.textContent = isDark() ? "Light" : "Dark"; themeBtn.setAttribute("aria-pressed", isDark()); };
+themeBtn.addEventListener("click", () => { document.documentElement.dataset.theme = isDark() ? "light" : "dark"; syncThemeBtn(); });
+syncThemeBtn();
+document.addEventListener("keydown", (ev) => {
+  if (ev.target === scrub) return;
+  if (ev.key === "ArrowRight") setBucket(Math.min(B.buckets - 1, cur + 1));
+  if (ev.key === "ArrowLeft") setBucket(Math.max(0, cur - 1));
+});
+render();
+</script>
+</body>
+</html>

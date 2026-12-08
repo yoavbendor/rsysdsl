@@ -251,6 +251,8 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         "seed": spec.sim.seed,
         "duration_s": spec.sim.duration_s,
         "trace_level": spec.sim.trace_level,
+        // The elaborated network, so a run directory is self-describing (`net-view`).
+        "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });
     // Where the run goes: one JSONL file, or a directory of streamed tables.
     let dir_format = match (a.out.as_deref(), a.format.as_deref()) {
@@ -296,14 +298,12 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
                 f.events
                     .map(|n| format!(", {n} events"))
                     .unwrap_or_default(),
-                if f.format == RunFormat::Arrows {
-                    format!(
-                        "; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>",
-                        dir.display()
-                    )
-                } else {
-                    String::new()
-                }
+                format!(
+                    "; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>, \
+                     view with: rsysdsl net-view {} -o run.html",
+                    dir.display(),
+                    dir.display()
+                )
             ),
             Err(e) => {
                 eprintln!("error: failed to write '{}': {e}", dir.display());
@@ -342,7 +342,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
 
 #[derive(Args)]
 pub struct NetQueryArgs {
-    /// Run written by `net-sim --out`: a JSONL file or an Arrow IPC run directory.
+    /// Run written by `net-sim --out`: a JSONL file or a run directory.
     run: PathBuf,
     /// State path, or a glob with `*` (`'*.clock.servo.servoState'`, `'net.sw1.egress[*].queues[7].*'`).
     path: String,
@@ -387,4 +387,61 @@ pub fn cmd_net_query(a: NetQueryArgs, pretty: bool) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[derive(Args)]
+pub struct NetViewArgs {
+    /// Run directory written by `net-sim --out <dir>` (trace level `events` or `full`).
+    run: PathBuf,
+    /// Output HTML file.
+    #[arg(short, long)]
+    out: PathBuf,
+    /// Number of time buckets the run is folded into.
+    #[arg(long, default_value_t = sysml_net::view::BUCKETS)]
+    buckets: usize,
+    /// Also write the extracted bundle as JSON to this file.
+    #[arg(long)]
+    extract: Option<PathBuf>,
+}
+
+pub fn cmd_net_view(a: NetViewArgs) -> ExitCode {
+    if !a.run.is_dir() {
+        eprintln!(
+            "error: '{}' is not a run directory (write one with net-sim --out <dir>)",
+            a.run.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    if a.buckets == 0 || a.buckets > 100_000 {
+        eprintln!("error: --buckets must be between 1 and 100000");
+        return ExitCode::FAILURE;
+    }
+    let bundle = match sysml_net::view::extract(&a.run, a.buckets) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(p) = &a.extract {
+        let json = serde_json::to_string(&bundle).unwrap_or_default();
+        if let Err(e) = fs::write(p, json) {
+            eprintln!("error: failed to write '{}': {e}", p.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    let html = sysml_net::view::html(&bundle);
+    if let Err(e) = fs::write(&a.out, &html) {
+        eprintln!("error: failed to write '{}': {e}", a.out.display());
+        return ExitCode::FAILURE;
+    }
+    eprintln!(
+        "wrote {} ({} nodes, {} links, {} buckets, {} kB)",
+        a.out.display(),
+        bundle.nodes.len(),
+        bundle.links.len(),
+        bundle.buckets,
+        html.len() / 1000
+    );
+    ExitCode::SUCCESS
 }

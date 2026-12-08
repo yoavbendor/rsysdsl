@@ -23,6 +23,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> R
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
+| `src/view.rs`, `src/view.html` | `net-view`: run directory -> bucketed bundle -> one offline HTML page. |
 | `src/columnar.rs` | Run directories: the streamed `states` / `changes` / `events` tables (Parquet or Arrow IPC) and `net-query` over them. |
 
 ## Commands
@@ -43,7 +44,22 @@ rsysdsl net-sim net32.sysml --spec               # the elaborated network, witho
 # 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
+
+# 4. The run as one offline HTML page (a run directory at trace level `events` or `full`)
+rsysdsl net-view run -o run.html                 # --buckets 600 (default), --extract bundle.json
 ```
+
+`net-view` folds the run into time buckets and draws two panels with one time scrubber.
+The topology panel colours each link by how busy it was in the bucket (the busier direction)
+and shows each node's servo state, its highest queue occupancy, and frames dropped in the bucket.
+The clocks panel has one row per clock: the worst |offset from the grandmaster| per bucket on a
+log scale, over a strip of servo states. Hover for values and click a node to select it.
+Tables below the panels list every port and clock at the scrubbed time. The page has a dark
+mode and makes no network requests. Its size depends on the network, not on the run's length: Baseline8 is
+0.5 MB and the 32x6 tree is 1.9 MB at 600 buckets. A bucket is a summary of its span: the mean
+of `txBusy`, the highest occupancy of any queue, the extremes of `trueOffsetFromGm`, and the
+servo state and drop counts at the end. The layout places nodes in columns by hops from the
+grandmaster. In large trees, links from a switch with many ports can cross other columns.
 
 The `--set` path is relative to the system part. Its first segment may be a glob
 (`*.release.pattern=paced`, `sw*.kind=transparent`). A value may carry a unit
