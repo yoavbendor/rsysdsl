@@ -3,6 +3,9 @@
 Run: `python3 -m pytest tools/modeling_loop` from the rsysdsl repo root (docmem need not be installed).
 """
 import importlib.util
+import json
+import os
+import subprocess
 
 import pytest
 from pathlib import Path
@@ -186,22 +189,132 @@ def test_actionable_review_findings_filters_correctly():
             {"id": "F5", "severity": "info", "code": "missing_doc"},
         ]
     }
+    # info findings never gate finish, not even the cross-view codes
     act = loop._actionable_review_findings(report)
-    assert [f["id"] for f in act] == ["F1", "F2", "F3"]
+    assert [f["id"] for f in act] == ["F1", "F2"]
     assert loop._actionable_review_findings({"findings": [{"id": "F1", "severity": "info", "code": "missing_doc"}]}) == []
 
 
-def test_finish_review_gate_always_blocks_on_errors():
+def test_cross_view_info_findings_are_listed_for_information_only():
+    report = {"findings": [
+        {"id": "F3", "severity": "info", "code": "unperformed_action"},
+        {"id": "F4", "severity": "info", "code": "unused_definition"},
+        {"id": "F5", "severity": "info", "code": "missing_doc"},
+    ]}
+    assert loop._actionable_review_findings(report) == []
+    assert [f["id"] for f in loop._info_review_findings(report)] == ["F3", "F4"]
+
+
+def test_finish_review_gate_caps_error_rounds():
     err = [{"id": "F1", "severity": "error", "code": "requirement-evaluation-error"}]
     warn = [{"id": "F2", "severity": "warning", "code": "orphan-requirement"}]
     assert loop._should_block_finish_on_review([], 0) == (False, "")
-    # Error findings block even past the 2-retry cap
-    assert loop._should_block_finish_on_review(err, 0) == (True, "blocking errors")
-    assert loop._should_block_finish_on_review(err, 2) == (True, "blocking errors")
-    assert loop._should_block_finish_on_review(err, 5) == (True, "blocking errors")
+    # Errors block for at most 4 rounds by default, then finish is allowed
+    assert loop._should_block_finish_on_review(err, 0) == (True, "blocking errors 1/4")
+    assert loop._should_block_finish_on_review(err, 0, error_tries=3) == (True, "blocking errors 4/4")
+    assert loop._should_block_finish_on_review(err, 0, error_tries=4) == (False, "unresolved_review_errors")
+    assert loop._should_block_finish_on_review(err, 9, error_tries=5) == (False, "unresolved_review_errors")
     # Non-error findings block up to 2 rounds, then allow finish
     assert loop._should_block_finish_on_review(warn, 0) == (True, "round 1/2")
     assert loop._should_block_finish_on_review(warn, 1) == (True, "round 2/2")
     assert loop._should_block_finish_on_review(warn, 2) == (False, "")
 
 
+ERR_REPORT = {"findings": [
+    {"id": "F1", "severity": "error", "code": "requirement-evaluation-error", "element": "Pump.p20.flow",
+     "message": "unit mismatch m3/h vs kg"},
+    {"id": "F9", "severity": "info", "code": "unused_definition", "element": "Pump.Spare", "message": "unused"},
+]}
+
+
+def _gate_state(**kw) -> dict:
+    st = {"dossier_tries": 0, "error_tries": 0, "reviewed_code_hash": None}
+    st.update(kw)
+    return st
+
+
+def test_review_gate_blocks_on_errors_when_markdown_is_empty():
+    logs, st = [], _gate_state()
+    msg = loop._review_gate_step(lambda: (ERR_REPORT, ""), st, "h1", 4, logs.append)
+    assert msg is not None
+    assert "requirement-evaluation-error" in msg and "Pump.p20.flow" in msg and "unit mismatch" in msg
+    assert "For information (not blocking):" in msg and "unused_definition" in msg
+    assert st["dossier_tries"] == 1 and st["error_tries"] == 1 and st["reviewed_code_hash"] is None
+    assert any(e.get("status") == "empty_markdown_blocked_from_json" for e in logs)
+
+
+def test_review_gate_survives_a_review_that_cannot_run():
+    logs, st = [], _gate_state()
+
+    def boom():
+        raise RuntimeError("rsysdsl review failed (bin=rsysdsl, rc=2): no json here")
+
+    msg = loop._review_gate_step(boom, st, "h1", 4, logs.append)
+    assert msg is not None and "could not run" in msg and "no json here" in msg
+    assert st["dossier_tries"] == 1 and st["reviewed_code_hash"] is None
+    assert loop._review_gate_step(boom, st, "h1", 4, logs.append) is not None  # second try still blocks
+    assert st["dossier_tries"] == 2
+    assert loop._review_gate_step(boom, st, "h1", 4, logs.append) is None  # then finish goes through
+    assert any(e.get("tool") == "rsysdsl_review" and "no json here" in e.get("error", "") for e in logs)
+
+
+def test_review_gate_caps_error_rounds_and_logs_unresolved_findings():
+    logs, st = [], _gate_state()
+    for i in range(4):
+        assert loop._review_gate_step(lambda: (ERR_REPORT, "md"), st, f"h{i}", 4, logs.append) is not None
+    assert st["error_tries"] == 4
+    assert loop._review_gate_step(lambda: (ERR_REPORT, "md"), st, "h-final", 4, logs.append) is None
+    assert st["reviewed_code_hash"] == "h-final"
+    unresolved = [e for e in logs if e.get("status") == "unresolved_review_errors"]
+    assert unresolved and unresolved[0]["findings"][0]["code"] == "requirement-evaluation-error"
+
+
+def test_review_gate_records_hash_and_residual_text_when_not_blocking():
+    warn = {"findings": [{"id": "W1", "severity": "warning", "code": "orphan-requirement",
+                          "element": "Pump.R1", "message": "no satisfy"}]}
+    logs, st = [], _gate_state(dossier_tries=2)  # warning rounds used up
+    assert loop._review_gate_step(lambda: (warn, "md"), st, "h-clean", 4, logs.append) is None
+    assert st["reviewed_code_hash"] == "h-clean"
+    residual = [e for e in logs if e.get("status") == "residual"]
+    assert residual and residual[0]["findings"] == [
+        {"code": "orphan-requirement", "severity": "warning", "element": "Pump.R1"}]
+
+
+def test_review_dossier_always_reemits_the_sysml(tmp_path, monkeypatch):
+    crate = tmp_path / "crate"
+    (crate / "target").mkdir(parents=True)
+    out = crate / "target" / "m.sysml"
+    out.write_text("stale", encoding="utf-8")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if "--bin" in cmd:  # the emit step
+            Path(cmd[cmd.index("-o") + 1]).write_text("fresh", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"findings": [], "summary": {"verdict": "PASS"}}), "")
+
+    monkeypatch.setattr(loop.subprocess, "run", fake_run)
+    report, md = loop._run_review_dossier(crate, "m", tmp_path, "rsysdsl", {}, [].append)
+    assert any("--bin" in c for c in calls)  # emitted again although the file already existed
+    assert out.read_text(encoding="utf-8") == "fresh" and md == "" and report["findings"] == []
+
+
+def test_rsysdsl_bin_is_pinned_not_chosen_by_mtime(tmp_path):
+    repo = tmp_path / "repo"
+    rel, dbg = repo / "target" / "release" / "rsysdsl", repo / "target" / "debug" / "rsysdsl"
+    rel.parent.mkdir(parents=True)
+    dbg.parent.mkdir(parents=True)
+    for f in (rel, dbg):
+        f.write_text("bin", encoding="utf-8")
+        f.chmod(0o755)
+    os.utime(rel, (1_000_000, 1_000_000))
+    os.utime(dbg, (2_000_000, 2_000_000))  # debug is the newer file
+    assert loop._rsysdsl_bin(repo, env={}) == str(rel)
+    assert loop._rsysdsl_bin(repo, env={"RSYSDSL_BIN": str(dbg)}) == str(dbg)
+    assert loop._rsysdsl_bin(repo, str(dbg), env={"RSYSDSL_BIN": str(rel)}) == str(dbg)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert loop._rsysdsl_bin(empty, env={}) == "rsysdsl"
+    with pytest.raises(SystemExit, match="not found"):
+        loop._rsysdsl_bin(repo, str(tmp_path / "nope"), env={})

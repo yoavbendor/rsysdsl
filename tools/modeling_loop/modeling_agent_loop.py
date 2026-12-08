@@ -28,6 +28,7 @@ import hashlib
 import json
 import shutil
 import os
+from collections.abc import Mapping
 from pathlib import Path
 import re
 import subprocess
@@ -680,35 +681,155 @@ _CROSS_VIEW_INFO_CODES = {
 }
 
 
-def _rsysdsl_bin(repo: Path) -> str:
-    """Return the newest built `rsysdsl` binary (release or debug), else PATH `rsysdsl`."""
-    cands = [repo / "target" / profile / "rsysdsl" for profile in ("release", "debug")]
-    existing = [c for c in cands if c.exists()]
-    if existing:
-        return str(max(existing, key=lambda p: p.stat().st_mtime))
+def _rsysdsl_bin(repo: Path, explicit: str | None = None, env: Mapping[str, str] | None = None) -> str:
+    """Pick one `rsysdsl` binary, in this order: `--rsysdsl-bin` (explicit), `$RSYSDSL_BIN`,
+    `target/release/rsysdsl`, `target/debug/rsysdsl`, then `rsysdsl` on PATH. Never chosen by mtime."""
+    env = os.environ if env is None else env
+    chosen = explicit or env.get("RSYSDSL_BIN")
+    if chosen:
+        exe = shutil.which(chosen)
+        if exe is None:
+            raise SystemExit(f"modeling_agent_loop: rsysdsl binary not found: {chosen}")
+        return exe
+    for profile in ("release", "debug"):
+        cand = repo / "target" / profile / "rsysdsl"
+        if cand.exists():
+            return str(cand)
     return "rsysdsl"
 
 
 def _actionable_review_findings(report: dict) -> list[dict]:
-    """Return all error/warning findings plus actionable cross-view info findings from a review JSON report."""
+    """Return the error and warning findings. Info findings never gate `finish` (see `_info_review_findings`)."""
     out = []
     for f in report.get("findings") or []:
-        sev = str(f.get("severity", "")).lower()
-        code = str(f.get("code", ""))
-        if sev in ("error", "warning") or code in _CROSS_VIEW_INFO_CODES:
+        if str(f.get("severity", "")).lower() in ("error", "warning"):
             out.append(f)
     return out
 
 
-def _should_block_finish_on_review(actionable: list[dict], dossier_tries: int, max_non_error_tries: int = 2) -> tuple[bool, str]:
-    """Block `finish` whenever Error-severity review findings remain; cap retries only for non-Error findings."""
+def _info_review_findings(report: dict) -> list[dict]:
+    """Cross-view info findings: shown to the agent 'for information', never blocking."""
+    return [f for f in (report.get("findings") or [])
+            if str(f.get("severity", "")).lower() == "info" and str(f.get("code", "")) in _CROSS_VIEW_INFO_CODES]
+
+
+def _review_findings_text(findings: list[dict]) -> str:
+    """One line per finding: severity, code, element, message."""
+    return "\n".join(f"- [{f.get('severity', '')}] {f.get('code', '')} ({f.get('element', '')}): {f.get('message', '')}"
+                     for f in findings)
+
+
+def _should_block_finish_on_review(actionable: list[dict], dossier_tries: int, max_non_error_tries: int = 2,
+                                   error_tries: int = 0, max_error_tries: int = 4) -> tuple[bool, str]:
+    """Errors block `finish` for at most `max_error_tries` rounds; warnings for at most `max_non_error_tries`.
+    Returns (False, "unresolved_review_errors") once the error rounds are used up."""
     if not actionable:
         return False, ""
     if any(str(f.get("severity", "")).lower() == "error" for f in actionable):
-        return True, "blocking errors"
+        if error_tries < max_error_tries:
+            return True, f"blocking errors {error_tries + 1}/{max_error_tries}"
+        return False, "unresolved_review_errors"
     if dossier_tries < max_non_error_tries:
         return True, f"round {dossier_tries + 1}/{max_non_error_tries}"
     return False, ""
+
+
+def _run_review_dossier(crate_dir: Path, crate_name: str, rsysdsl_repo: Path, rbin: str, env: dict,
+                        log_ev) -> tuple[dict, str]:
+    """Re-emit the crate's `.sysml` (always, so it cannot be stale), then run `rsysdsl review` (JSON; Markdown
+    only if actionable). Raises RuntimeError when the emit or the review cannot produce a report."""
+    t0 = time.perf_counter()
+    sysml_out = crate_dir / "target" / f"{crate_name}.sysml"
+    sysml_out.parent.mkdir(parents=True, exist_ok=True)
+    sysml_out.unlink(missing_ok=True)
+    emit_bin = "emit-" + crate_name.replace("_", "-")
+    em = subprocess.run(
+        ["cargo", "run", "-q", "--manifest-path", str(crate_dir / "Cargo.toml"),
+         "--bin", emit_bin, "--", "-o", str(sysml_out), "--omit-std"],
+        cwd=str(rsysdsl_repo), env=env, text=True, capture_output=True, timeout=180,
+    )
+    if em.returncode != 0 or not sysml_out.exists():
+        err = (em.stderr or em.stdout or "emit failed")[-1000:]
+        raise RuntimeError(f"emit failed before review (rc={em.returncode}): {err}")
+    pj = subprocess.run(
+        [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "json"],
+        cwd=str(rsysdsl_repo), env=env, text=True, capture_output=True, timeout=120,
+    )
+    try:
+        report = json.loads(pj.stdout)
+    except Exception as exc:
+        err = (pj.stderr or pj.stdout or str(exc))[-1000:]
+        raise RuntimeError(f"rsysdsl review failed (bin={rbin}, rc={pj.returncode}): {err}") from exc
+    actionable = _actionable_review_findings(report)
+    rev_md = ""
+    if actionable:
+        pm = subprocess.run(
+            [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
+            cwd=str(rsysdsl_repo), env=env, text=True, capture_output=True, timeout=120,
+        )
+        rev_md = (pm.stdout or "").strip()
+    dt = round(time.perf_counter() - t0, 2)
+    summary = (report or {}).get("summary") or {}
+    log_ev({
+        "tool": "rsysdsl_review",
+        "verdict": summary.get("verdict"),
+        "errors": summary.get("errors"),
+        "warnings": summary.get("warnings"),
+        "infos": summary.get("infos"),
+        "actionable": len(actionable),
+        "seconds": dt,
+    })
+    print(f"  [review] rsysdsl review verdict={summary.get('verdict')} actionable={len(actionable)} ({dt}s)",
+          flush=True)
+    return report, rev_md
+
+
+def _review_gate_step(run_review, state: dict, cur_hash: str, max_error_rounds: int, log_ev) -> str | None:
+    """The `finish` cross-view review gate. Returns the message that blocks `finish`, or None when `finish`
+    may proceed (then `state["reviewed_code_hash"]` is set to `cur_hash`). `run_review` is the dossier runner."""
+    try:
+        report, rev_md = run_review()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        err = str(exc)[-1000:]
+        state["dossier_tries"] += 1
+        log_ev({"tool": "rsysdsl_review", "error": err, "try": state["dossier_tries"]})
+        print(f"  [review] rsysdsl review could not run (try {state['dossier_tries']}): {err[-200:]}", flush=True)
+        if state["dossier_tries"] <= 2:  # two blocked tries, like the warning cap; then finish is allowed
+            return ("Not finished: the `rsysdsl review` step could not run, so the cross-view review did not happen.\n"
+                    f"Error (tail):\n{err[-1000:]}\nCall `finish` again to retry it. If it fails again, it is skipped.")
+        log_ev({"tool": "finish_gate", "status": "review_unavailable", "error": err[-500:]})
+        print("  [review] WARNING: rsysdsl review unavailable after 2 tries; finish allowed without it", flush=True)
+        return None
+
+    actionable = _actionable_review_findings(report) if report else []
+    info = _info_review_findings(report) if report else []
+    block, reason = _should_block_finish_on_review(
+        actionable, state["dossier_tries"], error_tries=state["error_tries"], max_error_tries=max_error_rounds)
+    if block:
+        state["dossier_tries"] += 1
+        if any(str(f.get("severity", "")).lower() == "error" for f in actionable):
+            state["error_tries"] += 1
+        body = rev_md
+        if not body:
+            body = _review_findings_text(actionable)
+            log_ev({"tool": "rsysdsl_review", "status": "empty_markdown_blocked_from_json", "actionable": len(actionable)})
+        print(f"  [review] rsysdsl review found {len(actionable)} actionable finding(s) ({reason})", flush=True)
+        msg = ("Not finished: `rsysdsl review` found actionable findings. "
+               "Fix each finding using its `fix:` hint (`edit_file` / `write_files`, keep `rsysdsl check` "
+               "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n" + body)
+        if info:
+            msg += "\n\nFor information (not blocking):\n" + _review_findings_text(info)
+        return msg
+
+    rows = [{"code": f.get("code"), "severity": f.get("severity"), "element": f.get("element")} for f in actionable]
+    if reason == "unresolved_review_errors":
+        log_ev({"tool": "finish_gate", "status": "unresolved_review_errors", "findings": rows})
+        print(f"  [review] WARNING: {len(actionable)} review finding(s) still unresolved after the error rounds; "
+              "finish allowed", flush=True)
+    elif actionable:
+        log_ev({"tool": "finish_gate", "status": "residual", "findings": rows})
+    state["reviewed_code_hash"] = cur_hash
+    return None
 
 
 def _structural_review(lib: str) -> list[str]:
@@ -948,6 +1069,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--dossier-review", choices=("on", "off"), default="on",
                     help="at finish, emit .sysml and run `rsysdsl review --stdlib` (Model Atlas + fix hints); "
                          "if actionable findings remain, return the dossier to the agent to fix before finishing (default on)")
+    ap.add_argument("--max-review-error-rounds", type=int, default=4,
+                    help="at finish, error-severity review findings block for at most this many rounds; then finish "
+                         "is allowed and the run logs `unresolved_review_errors` (default 4)")
+    ap.add_argument("--rsysdsl-bin", default=None,
+                    help="rsysdsl binary to use for check and review (default: $RSYSDSL_BIN, else "
+                         "<repo>/target/release/rsysdsl, else target/debug, else rsysdsl on PATH)")
     ap.add_argument("--code-review", choices=("on", "off"), default="on",
                     help="at finish, one tool-free model call reviews the package files for reuse and class "
                          "hierarchy (shared parts on bases, specialization, placement); the agent fixes what it finds "
@@ -970,6 +1097,7 @@ def main(argv: list[str] | None = None) -> None:
         if not a.product:
             ap.error("pass --goal or --product")
         a.goal = GOAL_TEMPLATE.format(product=a.product)
+    a.rsysdsl_exe = _rsysdsl_bin(a.rsysdsl_repo, a.rsysdsl_bin)
 
     a.log_dir.mkdir(parents=True, exist_ok=True)
     docmem_trace = a.log_dir / "docmem_trace.jsonl"
@@ -1013,9 +1141,12 @@ def main(argv: list[str] | None = None) -> None:
         with agent_trace.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
+    log_ev({"tool": "rsysdsl_bin", "path": a.rsysdsl_exe})
+    print(f"[setup] rsysdsl binary: {a.rsysdsl_exe}", flush=True)
+
     state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "dossier_tries": 0,
-             "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None, "review_done": False,
-             "clean_code_hash": None, "reviewed_code_hash": None}
+             "error_tries": 0, "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None,
+             "review_done": False, "clean_code_hash": None, "reviewed_code_hash": None}
     src_dir = a.crate_dir / "src"
 
     def package_code() -> str:
@@ -1033,7 +1164,7 @@ def main(argv: list[str] | None = None) -> None:
             chk_rc = 0
             chk_out = "PASS `rsysdsl check` (cached for unchanged files)\n"
         else:
-            rcmd = [_rsysdsl_bin(a.rsysdsl_repo), "check", str(a.crate_dir), "--format", "markdown",
+            rcmd = [a.rsysdsl_exe, "check", str(a.crate_dir), "--format", "markdown",
                     "--trace-log", str(a.log_dir / "check_trace.jsonl"), "--trace-level", "2"]
             chk = subprocess.run(rcmd, env=rsys_env, text=True, capture_output=True, timeout=300)
             chk_rc = chk.returncode
@@ -1059,59 +1190,6 @@ def main(argv: list[str] | None = None) -> None:
             text += f"\n\ncargo test rc={cargo_rc}\n" + cargo_out[-3000:]
         ok = chk_rc == 0 and (cargo_rc is None or cargo_rc == 0)
         return ok, text
-
-    def run_review_dossier() -> tuple[dict | None, str]:
-        """Run `rsysdsl review --stdlib` on the emitted .sysml (JSON first; Markdown only if actionable)."""
-        t0 = time.perf_counter()
-        sysml_out = a.crate_dir / "target" / f"{a.crate_name}.sysml"
-        if not sysml_out.exists():
-            sysml_out.parent.mkdir(parents=True, exist_ok=True)
-            emit_bin = "emit-" + a.crate_name.replace("_", "-")
-            em = subprocess.run(
-                ["cargo", "run", "-q", "--manifest-path", str(a.crate_dir / "Cargo.toml"),
-                 "--bin", emit_bin, "--", "-o", str(sysml_out), "--omit-std"],
-                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=180,
-            )
-            if em.returncode != 0 or not sysml_out.exists():
-                err = (em.stderr or em.stdout or "emit failed")[-1000:]
-                log_ev({"tool": "rsysdsl_review", "error": f"emit rc={em.returncode}: {err}"})
-                raise RuntimeError(f"emit failed before review (rc={em.returncode}): {err}")
-        rbin = _rsysdsl_bin(a.rsysdsl_repo)
-        pj = subprocess.run(
-            [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "json"],
-            cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
-        )
-        try:
-            report = json.loads(pj.stdout)
-        except Exception as exc:
-            err = (pj.stderr or pj.stdout or str(exc))[-1000:]
-            log_ev({"tool": "rsysdsl_review", "error": f"review rc={pj.returncode}: {err}"})
-            raise RuntimeError(f"rsysdsl review failed (bin={rbin}, rc={pj.returncode}): {err}") from exc
-        actionable = _actionable_review_findings(report)
-        rev_md = ""
-        if actionable:
-            pm = subprocess.run(
-                [rbin, "review", "--files", str(sysml_out), "--stdlib", "--format", "markdown"],
-                cwd=str(a.rsysdsl_repo), env=rsys_env, text=True, capture_output=True, timeout=120,
-            )
-            rev_md = (pm.stdout or "").strip()
-        dt = round(time.perf_counter() - t0, 2)
-        summary = (report or {}).get("summary") or {}
-        log_ev({
-            "tool": "rsysdsl_review",
-            "verdict": summary.get("verdict"),
-            "errors": summary.get("errors"),
-            "warnings": summary.get("warnings"),
-            "infos": summary.get("infos"),
-            "actionable": len(actionable),
-            "seconds": dt,
-        })
-        print(
-            f"  [review] rsysdsl review verdict={summary.get('verdict')} "
-            f"actionable={len(actionable)} ({dt}s)",
-            flush=True,
-        )
-        return report, rev_md
 
     def load_scope_sections() -> list[dict]:
         proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
@@ -1251,23 +1329,12 @@ def main(argv: list[str] | None = None) -> None:
             # 3. Unified `rsysdsl review` cross-view gate (skipped if already clean for this exact code hash)
             cur_hash = code_hash()
             if a.dossier_review == "on" and state["reviewed_code_hash"] != cur_hash:
-                rev_report, rev_md = run_review_dossier()
-                actionable = _actionable_review_findings(rev_report) if rev_report else []
-                block, reason = _should_block_finish_on_review(actionable, state["dossier_tries"])
-                if block and rev_md:
-                    state["dossier_tries"] += 1
-                    print(
-                        f"  [review] rsysdsl review found {len(actionable)} actionable finding(s) ({reason})",
-                        flush=True,
-                    )
-                    return False, (
-                        "Not finished: `rsysdsl review` found actionable findings. "
-                        "Fix each finding using its `fix:` hint (`edit_file` / `write_files`, keep `rsysdsl check` "
-                        "passing and keep every `/// Source:` line with its value), then call `finish` again.\n\n"
-                        + rev_md
-                    )
-                if not actionable:
-                    state["reviewed_code_hash"] = cur_hash
+                block_msg = _review_gate_step(
+                    lambda: _run_review_dossier(a.crate_dir, a.crate_name, a.rsysdsl_repo, a.rsysdsl_exe,
+                                                rsys_env, log_ev),
+                    state, cur_hash, a.max_review_error_rounds, log_ev)
+                if block_msg is not None:
+                    return False, block_msg
             # 4. Coverage, LLM code review, and rubric (each fails fast before running the next)
             if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
                 if state["relevant"] is None:
