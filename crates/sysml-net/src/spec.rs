@@ -92,7 +92,6 @@ pub struct ServoSpec {
     pub step_threshold_s: f64,
     pub lock_threshold_s: f64,
     pub lock_count: u32,
-    pub holdover_after_missed_syncs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

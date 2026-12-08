@@ -564,7 +564,6 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
             step_threshold_s: r.f64_or(s, "stepThreshold", &sx, 1e-3),
             lock_threshold_s: r.f64_or(s, "lockThreshold", &sx, 1e-6),
             lock_count: r.f64_or(s, "lockCount", &sx, 3.0) as u32,
-            holdover_after_missed_syncs: r.f64_or(s, "holdoverAfterMissedSyncs", &sx, 3.0) as u32,
         },
     }
 }

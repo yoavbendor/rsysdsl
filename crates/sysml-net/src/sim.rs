@@ -139,14 +139,27 @@ impl Clock {
     }
     /// Hardware timestamp: quantized to the resolution, plus jitter.
     fn timestamp(&self, t: u64, rng: &mut Rng) -> f64 {
+        let jitter_ns = rng.sample(&self.jitter) * 1e9;
+        self.stamp(t, jitter_ns)
+    }
+    /// The clock's reading at `t`, quantized to the resolution, plus a given capture error.
+    fn stamp(&self, t: u64, jitter_ns: f64) -> f64 {
         let l = self.read(t);
         let q = if self.res_ns > 0.0 {
             (l / self.res_ns).floor() * self.res_ns
         } else {
             l
         };
-        q + rng.sample(&self.jitter) * 1e9
+        q + jitter_ns
     }
+}
+
+/// One hardware capture of an ingress event read on both of a node's clocks: the free-running
+/// oscillator (protocol timestamps) and the disciplined clock (what the servo compares). It is
+/// one capture, so it has one capture error (jitter), drawn once.
+fn capture(osc: &Clock, clock: &Clock, t: u64, rng: &mut Rng) -> (f64, f64) {
+    let jitter_ns = rng.sample(&osc.jitter) * 1e9;
+    (osc.stamp(t, jitter_ns), clock.stamp(t, jitter_ns))
 }
 
 #[derive(Debug, Clone)]
@@ -567,6 +580,9 @@ pub struct ClockSummary {
     pub drift_ppm: f64,
     pub servo_state: String,
     pub syncs_received: u64,
+    /// Time of the last Sync this clock's servo used; `None` for a gPTP slave that never
+    /// received one (and for the grandmaster and non-members).
+    pub last_sync_s: Option<f64>,
     pub max_abs_offset_after_settle_s: f64,
     pub mean_link_delay_s: Option<f64>,
     pub neighbor_rate_ratio: Option<f64>,
@@ -1459,9 +1475,7 @@ impl NetSim {
             Payload::Ptp { msg, from, to } => {
                 let (ts, clk_ts) = if msg.is_event() {
                     let n = &mut self.nodes[node];
-                    let o = n.osc.timestamp(rx_start, &mut n.rng);
-                    let c = n.clock.timestamp(rx_start, &mut n.rng);
-                    (o, c)
+                    capture(&n.osc, &n.clock, rx_start, &mut n.rng)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1897,9 +1911,12 @@ impl NetSim {
         q.schedule(SimTimeNs(next), Ev::PdelayTimer { node: node as u32 });
     }
 
+    /// 802.1AS syncReceiptTimeout: a slave that has had no Sync for `syncReceiptTimeout` Sync
+    /// intervals leaves locking/locked for holdover. A node that never received a Sync stays
+    /// unlocked; the run summary reports it (`ClockSummary::last_sync_s` is `None`).
     fn on_sync_watch(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
+        let limit = self.spec.gptp.sync_receipt_timeout.max(1) as u64 * self.sync_interval_ns;
         let n = &mut self.nodes[node];
-        let limit = n.servo.spec.holdover_after_missed_syncs.max(1) as u64 * self.sync_interval_ns;
         let stale = match n.servo.last_sync_t {
             Some(t) => now.saturating_sub(t) > limit,
             None => false,
@@ -2104,6 +2121,7 @@ impl NetSim {
                 drift_ppm: n.osc.drift_ppm,
                 servo_state: SERVO_STATES[n.servo.state].to_string(),
                 syncs_received: n.gptp.syncs,
+                last_sync_s: n.servo.last_sync_t.map(|t| t as f64 * 1e-9),
                 max_abs_offset_after_settle_s: n.max_abs_offset_after_settle,
                 mean_link_delay_s: n.gptp.pdelay.as_ref().map(|p| p.mld_ns * 1e-9),
                 neighbor_rate_ratio: n.gptp.pdelay.as_ref().map(|p| p.nrr),
@@ -2151,13 +2169,24 @@ impl NetSim {
                     let (m, who) = worst
                         .map(|c| (c.max_abs_offset_after_settle_s, c.node.clone()))
                         .unwrap_or((0.0, String::new()));
+                    // A slave that never synchronized cannot meet the requirement, whatever
+                    // its sampled offset happens to be.
+                    let never: Vec<&str> = clocks
+                        .iter()
+                        .filter(|c| !c.is_grandmaster && c.gptp_member && c.last_sync_s.is_none())
+                        .map(|c| c.node.as_str())
+                        .collect();
+                    let mut measured = format!(
+                        "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who})",
+                        m * 1e9
+                    );
+                    if !never.is_empty() {
+                        measured += &format!("; never synchronized: {}", never.join(", "));
+                    }
                     reqs.push(RequirementVerdict {
                         id: id.clone(),
-                        pass: self.gm.is_some() && m <= *max_offset_s,
-                        measured: format!(
-                            "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who})",
-                            m * 1e9
-                        ),
+                        pass: self.gm.is_some() && m <= *max_offset_s && never.is_empty(),
+                        measured,
                         limit: format!("{:.1} ns", max_offset_s * 1e9),
                     });
                 }
@@ -2257,6 +2286,42 @@ mod tests {
             .map(|f| f - 18 - 20)
             .sum();
         assert_eq!(ip, 64008);
+    }
+
+    /// One ingress capture: both clocks carry the same capture error, so their difference is
+    /// exactly the difference of their quantized readings (no independent jitter).
+    #[test]
+    fn one_capture_has_one_jitter_on_both_clocks() {
+        let jitter = Dist {
+            kind: crate::spec::DistKind::Normal,
+            mean: 0.0,
+            spread: 4e-9,
+            bound: 0.0,
+        };
+        let mk = |off: f64, drift: f64, adj: f64| Clock {
+            base_t: 0,
+            base_l: off,
+            drift_ppm: drift,
+            adj_ppm: adj,
+            res_ns: 8.0,
+            jitter,
+        };
+        let osc = mk(123_456.0, 30.0, 0.0);
+        let clock = mk(-777.0, 30.0, -29.5);
+        let mut rng = Rng::for_path(7, "test");
+        let mut spread = 0.0f64;
+        for k in 0..1000u64 {
+            let t = 1_000_000 + k * 125_013;
+            let (o, c) = capture(&osc, &clock, t, &mut rng);
+            let exact = clock.stamp(t, 0.0) - osc.stamp(t, 0.0);
+            assert!(
+                ((c - o) - exact).abs() < 1e-6,
+                "t={t}: {} vs {exact}",
+                c - o
+            );
+            spread = spread.max((o - osc.stamp(t, 0.0)).abs());
+        }
+        assert!(spread > 1.0, "the jitter was not applied ({spread} ns)");
     }
 
     #[test]
