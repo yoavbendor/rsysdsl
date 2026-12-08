@@ -153,3 +153,22 @@ fn malformed_egress_pcp_to_queue_is_reported_by_name() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_set_path_that_no_part_declares_is_an_error() {
+    let opts = |set: &str| ElaborateOptions {
+        root: None,
+        overrides: vec![set.parse::<Override>().unwrap()],
+    };
+    let units = sysml_net::reference_units();
+    // Declared without a value: settable.
+    assert!(elaborate_units(&units, &opts("sw*.egress.queues.capacity=3000 [B]")).is_ok());
+    // A typo in the attribute or in the path below the first segment.
+    for bad in [
+        "sw*.egress.queues.capacty=3000 [B]",
+        "sw*.egres.pcpToQueue=(0,0,0,0,0,0,0,0)",
+    ] {
+        let err = elaborate_units(&units, &opts(bad)).unwrap_err();
+        assert!(err.contains("no feature or link matches"), "{bad}: {err}");
+    }
+}

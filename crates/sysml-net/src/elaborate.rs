@@ -50,12 +50,12 @@ impl Feat {
         Some(cur)
     }
 
-    fn get_mut_or_insert(&mut self, path: &str) -> &mut Feat {
+    fn get_mut(&mut self, path: &str) -> Option<&mut Feat> {
         let mut cur = self;
         for seg in path.split('.') {
-            cur = cur.kids.entry(seg.to_string()).or_default();
+            cur = cur.kids.get_mut(seg)?;
         }
-        cur
+        Some(cur)
     }
 
     pub fn raw(&self, path: &str) -> Option<&str> {
@@ -485,14 +485,19 @@ fn apply_override(root: &mut Feat, system: &str, o: &Override) -> Result<usize, 
         .filter(|k| glob(first, k))
         .cloned()
         .collect();
+    // A matched part takes the value only where it declares the whole path (with or without a
+    // value), so a glob like `*.x` skips parts without `x`, and a mistyped path, which no part
+    // declares, is an error rather than a new attribute nobody reads.
     for k in keys {
         let kid = root.kids.get_mut(&k).unwrap();
         let target = match rest {
-            Some(r) => kid.get_mut_or_insert(r),
-            None => kid,
+            Some(r) => kid.get_mut(r),
+            None => Some(kid),
         };
-        target.value = Some((value.clone(), unit.clone()));
-        n += 1;
+        if let Some(t) = target {
+            t.value = Some((value.clone(), unit.clone()));
+            n += 1;
+        }
     }
     if n == 0 {
         return Err(format!("--set {}: no feature matches", o.path));
