@@ -50,12 +50,12 @@ impl Feat {
         Some(cur)
     }
 
-    fn get_mut_or_insert(&mut self, path: &str) -> &mut Feat {
+    fn get_mut(&mut self, path: &str) -> Option<&mut Feat> {
         let mut cur = self;
         for seg in path.split('.') {
-            cur = cur.kids.entry(seg.to_string()).or_default();
+            cur = cur.kids.get_mut(seg)?;
         }
-        cur
+        Some(cur)
     }
 
     pub fn raw(&self, path: &str) -> Option<&str> {
@@ -485,14 +485,19 @@ fn apply_override(root: &mut Feat, system: &str, o: &Override) -> Result<usize, 
         .filter(|k| glob(first, k))
         .cloned()
         .collect();
+    // A matched part takes the value only where it declares the whole path (with or without a
+    // value), so a glob like `*.x` skips parts without `x`, and a mistyped path, which no part
+    // declares, is an error rather than a new attribute nobody reads.
     for k in keys {
         let kid = root.kids.get_mut(&k).unwrap();
         let target = match rest {
-            Some(r) => kid.get_mut_or_insert(r),
-            None => kid,
+            Some(r) => kid.get_mut(r),
+            None => Some(kid),
         };
-        target.value = Some((value.clone(), unit.clone()));
-        n += 1;
+        if let Some(t) = target {
+            t.value = Some((value.clone(), unit.clone()));
+            n += 1;
+        }
     }
     if n == 0 {
         return Err(format!("--set {}: no feature matches", o.path));
@@ -511,30 +516,63 @@ pub struct ElaborateOptions {
     pub overrides: Vec<Override>,
 }
 
-fn port_spec(r: &mut Reader, name: &str, t: &Feat, ctx: &str) -> PortSpec {
-    let c = format!("{ctx}.{name}");
-    let mut pcp_to_queue = [0, 1, 2, 3, 4, 5, 6, 7];
-    if let Some(v) = t.raw("pcpToQueue") {
-        let items: Vec<u8> = v
-            .trim_matches(|c| c == '(' || c == ')')
-            .split(',')
-            .filter_map(|x| x.trim().parse().ok())
-            .collect();
-        if items.len() == 8 && items.iter().all(|q| *q < 8) {
-            pcp_to_queue.copy_from_slice(&items);
-        } else {
-            r.warnings.push(format!(
-                "{c}.pcpToQueue: expected 8 queue numbers 0..7, got `{v}`"
-            ));
-        }
+/// PCP -> queue map from `(q0,...,q7)`. Warns (named `what`) and gives `None` if malformed.
+fn parse_pcp_to_queue(r: &mut Reader, v: &str, what: &str) -> Option<[u8; 8]> {
+    let items: Vec<u8> = v
+        .trim_matches(|c| c == '(' || c == ')')
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    if items.len() == 8 && items.iter().all(|q| *q < 8) {
+        let mut map = [0; 8];
+        map.copy_from_slice(&items);
+        Some(map)
+    } else {
+        r.warnings
+            .push(format!("{what}: expected 8 queue numbers 0..7, got `{v}`"));
+        None
     }
+}
+
+/// Bridge-wide egress settings of a node (`egress.*`). They apply to every port of the node,
+/// because the model has no per-port egress binding yet.
+#[derive(Default)]
+struct EgressCfg {
+    pcp_to_queue: Option<[u8; 8]>,
+    queue_capacity_b: Option<f64>,
+}
+
+fn egress_cfg(r: &mut Reader, node: &Feat, ctx: &str) -> EgressCfg {
+    let Some(e) = node.get("egress") else {
+        return EgressCfg::default();
+    };
+    let ex = format!("{ctx}.egress");
+    EgressCfg {
+        pcp_to_queue: e
+            .raw("pcpToQueue")
+            .and_then(|v| parse_pcp_to_queue(r, v, &format!("{ex}.pcpToQueue"))),
+        // The capacity is per queue and uniform over the node's queues; absent = unlimited.
+        queue_capacity_b: r.f64(e, "queues.capacity", &ex),
+    }
+}
+
+fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str) -> PortSpec {
+    let c = format!("{ctx}.{name}");
+    // The port's own pcpToQueue is a fallback for models without an egress setting.
+    let pcp_to_queue = egress
+        .pcp_to_queue
+        .or_else(|| {
+            t.raw("pcpToQueue")
+                .and_then(|v| parse_pcp_to_queue(r, v, &format!("{c}.pcpToQueue")))
+        })
+        .unwrap_or([0, 1, 2, 3, 4, 5, 6, 7]);
     PortSpec {
         name: name.to_string(),
         link_speed_bps: r.f64_or(t, "linkSpeed", &c, 1.0e9),
         phy_tx_latency_s: r.f64_or(t, "phyTxLatency", &c, 0.0),
         phy_rx_latency_s: r.f64_or(t, "phyRxLatency", &c, 0.0),
         pcp_to_queue,
-        queue_capacity_b: [None; 8],
+        queue_capacity_b: [egress.queue_capacity_b; 8],
     }
 }
 
@@ -564,7 +602,6 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
             step_threshold_s: r.f64_or(s, "stepThreshold", &sx, 1e-3),
             lock_threshold_s: r.f64_or(s, "lockThreshold", &sx, 1e-6),
             lock_count: r.f64_or(s, "lockCount", &sx, 3.0) as u32,
-            holdover_after_missed_syncs: r.f64_or(s, "holdoverAfterMissedSyncs", &sx, 3.0) as u32,
         },
     }
 }
@@ -728,10 +765,11 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         } else {
             continue;
         };
+        let egress = egress_cfg(&mut r, f, &ctx);
         let mut ports = Vec::new();
         for (pn, pf) in &f.kids {
             if pf.is_port && !pf.is_collection {
-                ports.push(port_spec(&mut r, pn, pf, &ctx));
+                ports.push(port_spec(&mut r, pn, pf, &egress, &ctx));
             }
         }
         let bridge = if kind == NodeKind::Bridge {

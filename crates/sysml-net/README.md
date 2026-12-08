@@ -23,6 +23,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> R
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
+| `src/view.rs`, `src/view.html` | `net-view`: run directory -> bucketed bundle -> one offline HTML page. |
 | `src/columnar.rs` | Run directories: the streamed `states` / `changes` / `events` tables (Parquet or Arrow IPC) and `net-query` over them. |
 
 ## Commands
@@ -35,15 +36,30 @@ rsysdsl validate --stdlib net32.sysml            # SysmlStdNet is added automati
 
 # 2. Simulate it; verdicts and KPIs go to stdout as JSON, every state change to the run
 rsysdsl net-sim net32.sysml --out run                   # run directory of Parquet tables
-rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC (net-query reads it)
+rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC
 rsysdsl net-sim net32.sysml --out run.jsonl             # one JSONL file
 rsysdsl net-sim net32.sysml --set 'sw*.kind=transparent' --set sim.duration=4 --strict
 rsysdsl net-sim net32.sysml --spec               # the elaborated network, without simulating
 
-# 3. Any internal state at any time (a JSONL file or an Arrow IPC run directory)
+# 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
+
+# 4. The run as one offline HTML page (a run directory at trace level `events` or `full`)
+rsysdsl net-view run -o run.html                 # --buckets 600 (default), --extract bundle.json
 ```
+
+`net-view` folds the run into time buckets and draws two panels with one time scrubber.
+The topology panel colours each link by how busy it was in the bucket (the busier direction)
+and shows each node's servo state, its highest queue occupancy, and frames dropped in the bucket.
+The clocks panel has one row per clock: the worst |offset from the grandmaster| per bucket on a
+log scale, over a strip of servo states. Hover for values and click a node to select it.
+Tables below the panels list every port and clock at the scrubbed time. The page has a dark
+mode and makes no network requests. Its size depends on the network, not on the run's length: Baseline8 is
+0.5 MB and the 32x6 tree is 1.9 MB at 600 buckets. A bucket is a summary of its span: the mean
+of `txBusy`, the highest occupancy of any queue, the extremes of `trueOffsetFromGm`, and the
+servo state and drop counts at the end. The layout places nodes in columns by hops from the
+grandmaster. In large trees, links from a switch with many ports can cross other columns.
 
 The `--set` path is relative to the system part. Its first segment may be a glob
 (`*.release.pattern=paced`, `sw*.kind=transparent`). A value may carry a unit
@@ -68,6 +84,10 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.
   - Per-queue capacity and a shared buffer, with tail drop.
+    The capacity is `egress.queues.capacity` (bytes, uniform over the 8 queues; absent means
+    unlimited, bounded only by `sharedBuffer`), and `egress.pcpToQueue` is the PCP map. Both are
+    read from the bridge's `egress` and apply to every port of that node, because the model has
+    no per-port egress binding yet. A port's own `pcpToQueue` is used only when the node has none.
   - Links: per-direction propagation delay with asymmetry, and bit errors.
 - **Listeners.**
   - Reassembly, with its buffer and timeout.
@@ -125,8 +145,9 @@ Parquet row group or Arrow IPC batch each). Nothing accumulates in memory.
 are fixed before the run, so the simulator writes integers, never strings. A `frameDone` event's
 latency and frame span are in `lat_ns` / `span_ns` (JSONL puts them in the note text).
 
-`net-query` reads JSONL and Arrow IPC runs. Read a Parquet run with any Parquet reader, for
-example DuckDB:
+`net-query` reads JSONL runs and both kinds of run directory (Parquet through the bundled
+parquet2nanoarrow reader, in builds with the default `parquet` feature). Any other Parquet reader
+works too, for example DuckDB:
 
 ```sql
 SELECT s.path, c.v, c.t_ns

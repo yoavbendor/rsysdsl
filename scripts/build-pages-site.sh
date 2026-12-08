@@ -98,6 +98,13 @@ fi
 "$RSYSDSL" roundtrip-check "${OMG_CAMERA_FILES[@]}" --reemitted-out "$OUT_DIR/sysml/omg_camera_reemitted.sysml" > "$OUT_DIR/data/omg-camera-roundtrip.json"
 "$RSYSDSL" view "${OMG_CAMERA_FILES[@]}" --view general --title "OMG Canonical Camera (General)" -o "$OUT_DIR/omg-camera.html" > /dev/null
 
+# Networked sensors: simulate the reference network (Baseline8) and render the run.
+NET_RUN="$(mktemp -d)"
+"$RSYSDSL" net-sim crates/sysml-net/sysml/NetSensorsRef.sysml --set sim.traceLevel=events \
+  --out "$NET_RUN/run" > "$OUT_DIR/data/net-baseline8-summary.json" 2> /dev/null
+"$RSYSDSL" net-view "$NET_RUN/run" -o "$OUT_DIR/net-baseline8.html" 2> /dev/null
+rm -rf "$NET_RUN"
+
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
@@ -132,6 +139,7 @@ a11_rt = load_json("apollo11-roundtrip.json")
 veh_val = load_json("omg-vehicle-validate.json")
 veh_rt = load_json("omg-vehicle-roundtrip.json")
 cam_val = load_json("omg-camera-validate.json")
+net_sum = load_json("net-baseline8-summary.json")
 cam_rt = load_json("omg-camera-roundtrip.json")
 
 total_rt_facts = (
@@ -400,6 +408,23 @@ cards = [
             ("General Viewer", "omg-camera.html", True),
             ("Re-emitted .sysml", "sysml/omg_camera_reemitted.sysml", False),
             ("Round-Trip JSON", "data/omg-camera-roundtrip.json", False),
+        ],
+    },
+    {
+        "tag": "07 · Networked Sensors",
+        "title": "Baseline8 gPTP / TSN Run",
+        "desc": "The SysmlStdNet reference network simulated for 10 s: link load, queues and servo states at a scrubbed time, and every clock's offset from the grandmaster over the run.",
+        "ok": net_sum["pass"],
+        "status": "REQUIREMENTS PASS" if net_sum["pass"] else "REQUIREMENT FAILS",
+        "metrics": [
+            ("Requirements", f"{sum(r['pass'] for r in net_sum['requirements'])}/{len(net_sum['requirements'])} pass"),
+            ("Nodes / Ports", f"{len(net_sum['clocks'])} / {len(net_sum['ports'])}"),
+            ("Simulated", f"{net_sum['duration_s']:g} s"),
+            ("Events", f"{net_sum['events']:,}"),
+        ],
+        "links": [
+            ("Run Viewer", "net-baseline8.html", True),
+            ("Summary JSON", "data/net-baseline8-summary.json", False),
         ],
     },
 ]

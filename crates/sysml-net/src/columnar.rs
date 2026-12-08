@@ -367,9 +367,70 @@ fn file_name(p: &Path) -> serde_json::Value {
         .into()
 }
 
-/// [`crate::observe::query_jsonl`] for a run directory written as Arrow IPC (`.arrows`).
+/// `run.json` of a run directory.
+pub fn read_run_json(dir: &Path) -> io::Result<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(dir.join("run.json"))?).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", dir.join("run.json").display()),
+        )
+    })
+}
+
+/// A function that reads a whole table of the run directory (`states`, `changes`, `events`)
+/// as record batches.
+pub fn table_reader<'a>(
+    dir: &'a Path,
+    run: &'a serde_json::Value,
+) -> io::Result<impl Fn(&str) -> io::Result<Vec<RecordBatch>> + 'a> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+    let parquet = match run["format"].as_str() {
+        Some("arrows") => false,
+        Some("parquet") if cfg!(feature = "parquet") => true,
+        f => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                "'{}' is a {} run; this build reads Arrow IPC runs{} (rerun with --format arrows)",
+                dir.display(),
+                f.unwrap_or("unknown"),
+                if cfg!(feature = "parquet") {
+                    " and Parquet runs"
+                } else {
+                    ""
+                }
+            ),
+            ))
+        }
+    };
+    Ok(move |name: &str| -> io::Result<Vec<RecordBatch>> {
+        let file = run["tables"][name]
+            .as_str()
+            .ok_or_else(|| bad(format!("run.json names no `{name}` table")))?;
+        if parquet {
+            return read_parquet_table(&dir.join(file));
+        }
+        let bytes = std::fs::read(dir.join(file))?;
+        rnanoarrow::read_ipc_stream(&bytes)
+            .map(|(_, b)| b)
+            .map_err(|e| bad(format!("{file}: {e}")))
+    })
+}
+
+#[cfg(feature = "parquet")]
+fn read_parquet_table(path: &Path) -> io::Result<Vec<RecordBatch>> {
+    rnanoarrow::parquet::read_parquet(path, None).map(|(_, b)| b)
+}
+
+#[cfg(not(feature = "parquet"))]
+fn read_parquet_table(_: &Path) -> io::Result<Vec<RecordBatch>> {
+    unreachable!("Parquet runs are refused above without the parquet feature")
+}
+
+/// [`crate::observe::query_jsonl`] for a run directory: Arrow IPC (`.arrows`), or Parquet when
+/// built with the `parquet` feature.
 ///
-/// A Parquet run is read with any Parquet reader instead, for example DuckDB:
+/// Any other Parquet reader works on a Parquet run too, for example DuckDB:
 /// `SELECT s.path, c.v FROM 'changes.parquet' c JOIN 'states.parquet' s USING (id)
 ///  WHERE s.path LIKE '%servoState' AND c.t_ns <= 2500000000 QUALIFY row_number() OVER
 ///  (PARTITION BY c.id ORDER BY c.t_ns DESC) = 1`.
@@ -379,41 +440,20 @@ pub fn query_run_dir(
     t_ns: u64,
 ) -> io::Result<Vec<crate::observe::QueryAnswer>> {
     use crate::observe::{glob_match, render, QueryAnswer, StateKind};
-    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
-    let run: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("run.json"))?)
-        .map_err(|e| bad(format!("run.json: {e}")))?;
-    if run["format"] != "arrows" {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "net-query reads JSONL and Arrow IPC runs; '{}' is {}. Read its tables with a \
-                 Parquet reader (DuckDB, pandas, polars), or rerun with --format arrows",
-                dir.display(),
-                run["format"]
-            ),
-        ));
-    }
-    let read = |name: &str| -> io::Result<Vec<RecordBatch>> {
-        let file = run["tables"][name]
-            .as_str()
-            .ok_or_else(|| bad(format!("run.json names no `{name}` table")))?;
-        let bytes = std::fs::read(dir.join(file))?;
-        rnanoarrow::read_ipc_stream(&bytes)
-            .map(|(_, b)| b)
-            .map_err(|e| bad(format!("{file}: {e}")))
-    };
+    let run = read_run_json(dir)?;
+    let read = table_reader(dir, &run)?;
 
     let mut wanted: Vec<Option<(String, StateKind)>> = Vec::new();
     for b in read("states")? {
         let (id, path, kind) = (&b.columns[0], &b.columns[1], &b.columns[2]);
         let (unit, lits) = (&b.columns[3], &b.columns[4]);
-        let kinds = kind.values_typed::<u8>();
         for (r, &id) in id.values_typed::<u32>().iter().enumerate() {
             let p = path.str_at(r).unwrap_or("");
             if !glob_match(pattern, p) {
                 continue;
             }
-            let k = if kinds[r] == 1 {
+            // By name: an Arrow IPC run has `kind` dictionary-encoded, a Parquet run decoded.
+            let k = if kind.str_at(r) == Some("enum") {
                 StateKind::Enum {
                     literals: serde_json::from_str(lits.str_at(r).unwrap_or("[]"))
                         .unwrap_or_default(),

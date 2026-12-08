@@ -657,6 +657,10 @@ enum Commands {
     /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
     NetQuery(net::NetQueryArgs),
 
+    /// Render a `net-sim --out` run directory as one offline HTML page: topology with link load,
+    /// queues and servo states at a scrubbed time, and every clock's offset over the run.
+    NetView(net::NetViewArgs),
+
     /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
     Note {
         /// Short description of current modeling intent, decision, or obstacle.
@@ -887,6 +891,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetConfig(_) => "net-config",
         Commands::NetSim(_) => "net-sim",
         Commands::NetQuery(_) => "net-query",
+        Commands::NetView(_) => "net-view",
     }
 }
 
@@ -1186,6 +1191,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::NetConfig(a) => net::cmd_net_config(a),
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
+        Commands::NetView(a) => net::cmd_net_view(a),
         Commands::Note {
             intent,
             phase,

@@ -92,7 +92,6 @@ library package SysmlStdNet {
         attribute stepThreshold : DurationValue default 1.0E-3 [s];   // offsets above this are stepped, not slewed
         attribute lockThreshold : DurationValue default 1.0E-6 [s];   // |offset| below this counts as locked
         attribute lockCount : Natural default 3;                     // consecutive in-threshold Syncs: locking -> locked
-        attribute holdoverAfterMissedSyncs : Natural default 3;
         attribute servoState : ServoState default ServoState::unlocked;
     }
 
@@ -113,7 +112,7 @@ library package SysmlStdNet {
         attribute logSyncInterval : Integer default -3;
         attribute logPdelayReqInterval : Integer default 0;
         attribute logAnnounceInterval : Integer default 0;
-        attribute syncReceiptTimeout : Natural default 3;
+        attribute syncReceiptTimeout : Natural default 3;      // Sync intervals without a Sync before a slave enters holdover
         attribute allowedLostResponses : Natural default 3;
         attribute neighborPropDelayThresh : DurationValue default 8.0E-7 [s];
         attribute bmcaEnabled : Boolean default false;  // false = static grandmaster (automotive profile)

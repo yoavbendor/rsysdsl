@@ -304,20 +304,38 @@ fn summary_level_cannot_stream() {
 
 #[cfg(feature = "parquet")]
 #[test]
-fn parquet_run_is_refused_by_query_run_dir() {
-    let dir = TmpDir::new("parquet");
-    let (s, mut obs) = simulate_to(spec(&FULL), Some((dir.path(), RunFormat::Parquet))).unwrap();
+fn parquet_run_answers_like_the_arrows_run() {
+    let pq = TmpDir::new("parquet");
+    let (s, mut obs) = simulate_to(spec(&FULL), Some((pq.path(), RunFormat::Parquet))).unwrap();
     obs.finish_run(&header(), &serde_json::to_value(&s).unwrap())
         .unwrap();
-    match query_run_dir(dir.path(), "*", 0) {
-        Ok(_) => panic!("a Parquet run is not queried by net-query"),
-        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::Unsupported),
+    let ar = TmpDir::new("parquet_vs_arrows");
+    let (s2, mut obs2) = simulate_to(spec(&FULL), Some((ar.path(), RunFormat::Arrows))).unwrap();
+    obs2.finish_run(&header(), &serde_json::to_value(&s2).unwrap())
+        .unwrap();
+
+    // Every table holds the same rows, read through either format.
+    let (rp, ra) = (run_json(pq.path()), run_json(ar.path()));
+    let read_p = sysml_net::columnar::table_reader(pq.path(), &rp).unwrap();
+    for name in ["states", "changes", "events"] {
+        let (p, a) = (read_p(name).unwrap(), table(ar.path(), &ra, name));
+        assert_eq!(row_count(&p), row_count(&a), "{name} rows");
     }
-    for name in ["changes", "events", "states"] {
-        let bytes = std::fs::read(dir.path().join(format!("{name}.parquet"))).unwrap();
-        assert!(bytes.len() > 8, "{name}.parquet is {} bytes", bytes.len());
-        assert_eq!(&bytes[..4], b"PAR1", "{name}.parquet head");
-        assert_eq!(&bytes[bytes.len() - 4..], b"PAR1", "{name}.parquet tail");
+    for pat in [
+        "*.clock.servo.servoState",
+        "baseline8.sw1.egress[*].queues[*].occupancy",
+        "*",
+    ] {
+        for t in [0, 150_000, 200_000_000, 10_000_000_000u64] {
+            let a = query_run_dir(ar.path(), pat, t).unwrap();
+            let b = query_run_dir(pq.path(), pat, t).unwrap();
+            assert!(!a.is_empty(), "{pat} @ {t} matched nothing");
+            assert_eq!(
+                serde_json::to_string(&a).unwrap(),
+                serde_json::to_string(&b).unwrap(),
+                "{pat} @ {t} ns"
+            );
+        }
     }
 }
 

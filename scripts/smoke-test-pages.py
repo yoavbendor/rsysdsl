@@ -25,6 +25,7 @@ VIEWER_PAGES = [
     "omg-vehicle.html",
     "omg-vehicle-ibd.html",
     "omg-camera.html",
+    "net-baseline8.html",
 ]
 
 
@@ -106,6 +107,18 @@ def main() -> int:
                     metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
                 else:
                     metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
+
+                if rel == "net-baseline8.html":
+                    # The scrubber moves the time, and clicking a node selects it.
+                    t_end = page.locator("#time").inner_text()
+                    page.locator("#scrub").fill("0")
+                    t0 = page.locator("#time").inner_text()
+                    page.locator(".node").first.click()
+                    selected = page.locator("#clocks-table tr.sel").count()
+                    if t0 == t_end or not t0.startswith("t = 0") or selected != 1:
+                        page_errors.append(
+                            f"net-view interaction mismatch: end={t_end!r}, start={t0!r}, selected rows={selected}"
+                        )
 
                 page.close()
 
