@@ -239,3 +239,18 @@ Top 5, verbatim as above: items 1, 2, 3, 4 and 5.
 - Tier 1 and Tier 2 ran with the shared harness on the repros and the 10-model corpus (`/tmp/claude-0/haiku-step0/corpus`, fetched 10/10).
 - The units probe was checked with `cargo check` on a scaffolded crate, not `cargo build`. The probe emit and the Tier 2 harness used `CARGO_TARGET_DIR=/tmp/claude-0/haiku-step0/target`, which is removed after this run.
 - The loop (`modeling_agent_loop.py`) was checked by reading code only. It was not run, as no LLM calls were allowed.
+
+## Step 0b results (batches A and B, merged)
+
+| Fix | What changed | Check |
+|---|---|---|
+| A1 | `audit` matches requirements by qualified name and resolves `satisfy` through scope and imports | N3 repro: 2 requirements, 1 orphan (`PkgB::MaxTempReq`); built-in orphan counts unchanged; import and usage probes satisfied |
+| A2 | `lift` reports `rust_dropped` (what the Rust DSL drops); the harness prints `PASS(lossy:N)` | 4 attrdef repros: lossy 1, 1, 2, 2 |
+| A3 | `budget` status `not_applicable` (no contributors, no limit); overall not PASS when all are | test + built-ins |
+| A4 | `audit` JSON `verification` + stderr `audit:` line (open TBDs, requirement verdict counts) | test |
+| A5 | `reconcile` status pass / incomplete / fail, `--min-entity-coverage` (default 80) | test (1 of 4 entities = incomplete) |
+| B1-B6 | loop: fail closed on empty review markdown; review failure blocks twice (own counter), then logs `review_unavailable`; pinned binary (`--rsysdsl-bin`, `$RSYSDSL_BIN`); only errors and warnings gate; error rounds capped (`--max-review-error-rounds 4`); hash recorded and residual findings logged; `.sysml` always re-emitted | 25 pytest pass; sabotage per item |
+| B7 | "example values: never copy" notes above 13 template blocks | Pattern 10 values stay: `crates/sysml-std/tests/patterns_c4.rs` pins them, and they demonstrate the E003 and E004 rules |
+| B8 | AGENTS: gates keep plain `--strict` and point at the `audit:` summary line; px4 example marked "trial reference" | a `--maturity detailed` gate was rejected: it fails every legitimate TBD (Rule 3) and the scaffold's placeholder |
+
+Carried into step 1: Tier 1 still says `lossless` for constructs codegen drops (the compare path works on the IR).
