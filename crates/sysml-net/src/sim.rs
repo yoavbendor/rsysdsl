@@ -335,6 +335,8 @@ struct PortRt {
     busy: bool,
     busy_ns: u64,
     tx_frames: u64,
+    /// Frames transmitted per queue (all frames, like `tx_frames`).
+    tx_frames_q: [u64; 8],
     ids: Vec<QueueIds>,
     id_busy: StateId,
     id_link_drops: StateId,
@@ -593,6 +595,8 @@ pub struct ClockSummary {
 pub struct QueueSummary {
     pub path: String,
     pub max_occupancy_b: f64,
+    /// Frames transmitted from this queue over the whole run. Summed over a port's queues this
+    /// equals `PortSummary::tx_frames`. (The `queues[q].frames` state is the queue depth instead.)
     pub frames: u64,
     pub drops: u64,
 }
@@ -697,6 +701,7 @@ impl NetSim {
                     busy: false,
                     busy_ns: 0,
                     tx_frames: 0,
+                    tx_frames_q: [0; 8],
                     ids,
                 });
             }
@@ -1360,6 +1365,7 @@ impl NetSim {
         p.q_bytes[qi] -= frame.bytes as u64;
         p.busy = true;
         p.tx_frames += 1;
+        p.tx_frames_q[qi] += 1;
         let bit_ns = 1e9 / p.speed_bps;
         let wire_ns = ((frame.bytes as f64 + 20.0) * 8.0 * bit_ns).ceil() as u64;
         let sfd_ns = (8.0 * 8.0 * bit_ns).round() as u64;
@@ -2141,10 +2147,11 @@ impl NetSim {
                         let ids = &p.ids[qi];
                         let (_, max) = self.obs.extremes(ids.occupancy).unwrap_or((0.0, 0.0));
                         let drops = self.obs.get(ids.drops) as u64;
-                        (max > 0.0 || drops > 0).then(|| QueueSummary {
+                        let frames = p.tx_frames_q[qi];
+                        (max > 0.0 || drops > 0 || frames > 0).then(|| QueueSummary {
                             path: format!("{}.queues[{qi}]", p.path),
                             max_occupancy_b: max,
-                            frames: 0,
+                            frames,
                             drops,
                         })
                     })
