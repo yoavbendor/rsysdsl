@@ -1,0 +1,99 @@
+error: unit symbol `GHz` (gigahertz) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `Hz` instead and convert the value accordingly
+   --> src/lib.rs:142:45
+    |
+142 |         #[sysml::attr(default = 1.0, unit = "GHz")]
+    |                                             ^^^^^
+
+error: unit symbol `ms` (millisecond) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `s` instead and convert the value accordingly
+   --> src/lib.rs:135:45
+    |
+135 |         #[sysml::attr(default = 1.0, unit = "ms")]
+    |                                             ^^^^
+
+error: unit symbol `mA` (milliampere) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `A` instead and convert the value accordingly
+   --> src/lib.rs:107:45
+    |
+107 |         #[sysml::attr(default = 1.0, unit = "mA")]
+    |                                             ^^^^
+
+error: unknown unit symbol `Mbit` in #[sysml::attr(unit = ...)]
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+   --> src/lib.rs:100:45
+    |
+100 |         #[sysml::attr(default = 1.0, unit = "Mbit")]
+    |                                             ^^^^^^
+
+error: unknown unit symbol `MiB` in #[sysml::attr(unit = ...)]
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:93:45
+   |
+93 |         #[sysml::attr(default = 1.0, unit = "MiB")]
+   |                                             ^^^^^
+
+error: unknown unit symbol `MB` in #[sysml::attr(unit = ...)]; did you mean `dB` or `MJ`?
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:86:45
+   |
+86 |         #[sysml::attr(default = 1.0, unit = "MB")]
+   |                                             ^^^^
+
+error: unknown unit symbol `kB` in #[sysml::attr(unit = ...)]; did you mean `dB` or `km` or `kg`?
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:79:45
+   |
+79 |         #[sysml::attr(default = 1.0, unit = "kB")]
+   |                                             ^^^^
+
+error: unknown unit symbol `byte` in #[sysml::attr(unit = ...)]
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:72:45
+   |
+72 |         #[sysml::attr(default = 1.0, unit = "byte")]
+   |                                             ^^^^^^
+
+error: unknown unit symbol `bit` in #[sysml::attr(unit = ...)]
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:65:45
+   |
+65 |         #[sysml::attr(default = 1.0, unit = "bit")]
+   |                                             ^^^^^
+
+error: unknown unit symbol `B` in #[sysml::attr(unit = ...)]; did you mean `dB`?
+       help: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+  --> src/lib.rs:58:45
+   |
+58 |         #[sysml::attr(default = 1.0, unit = "B")]
+   |                                             ^^^
+
+error: unit symbol `degC` (degree Celsius) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `°C` instead and convert the value accordingly
+  --> src/lib.rs:37:45
+   |
+37 |         #[sysml::attr(default = 1.0, unit = "degC")]
+   |                                             ^^^^^^
+
+error: unit symbol `kHz` (kilohertz) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `Hz` instead and convert the value accordingly
+  --> src/lib.rs:30:45
+   |
+30 |         #[sysml::attr(default = 1.0, unit = "kHz")]
+   |                                             ^^^^^
+
+error: unit symbol `MHz` (megahertz) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `Hz` instead and convert the value accordingly
+  --> src/lib.rs:23:45
+   |
+23 |         #[sysml::attr(default = 1.0, unit = "MHz")]
+   |                                             ^^^^^
+
+error: unit symbol `ohm` (ohm) is not defined in the OMG SysML v2 `SI` library; the strict audit would report an unresolved reference
+       help: use `Ω` instead and convert the value accordingly
+ --> src/lib.rs:9:45
+  |
+9 |         #[sysml::attr(default = 1.0, unit = "ohm")]
+  |                                             ^^^^^
+
+error: could not compile `units-probe` (lib) due to 14 previous errors

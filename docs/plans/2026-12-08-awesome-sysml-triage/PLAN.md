@@ -137,3 +137,105 @@ Polarion is the main source; DOORS (Classic through its ReqIF export, or DOORS N
 3. A thin MCP server is wanted, at low priority: step 6 stays last.
 
 Order: step 0, step 1 (diff), step 2 (query), step 2b (ReqIF), step 3 (DSM), step 4 (obfuscation), step 5 (spike), step 6 (MCP).
+
+## Step 0 results (main 9d03bc3)
+
+Measured on the pinned binary `/tmp/claude-0/haiku-step0/rsysdsl` (built from this code). Repro files are in `step0-repros/`. Counts: 7 fixed, 8 partly fixed, 31 open, 1 data row, 2 could not check (49 rows). Reviewed by the coordinator: the N3 clash, the seeded-defect verdicts, the attribute-def drop (`unsupported_count: 0`) and the unit messages were re-run and match; T5 #8 was reclassified (non-SI symbols are rejected by design, with a hint).
+
+Repro paths: `R/` = `docs/reviews/2026-12-07-eval-work-review/repros/`, `S/` = `step0-repros/`.
+
+### Table
+
+| Source | Finding (short) | Status | Evidence (command or file:line) | Decisive output |
+|---|---|---|---|---|
+| T5 #1 | bin name per crate | fixed | probe `Cargo.toml` from `rsysdsl new probe_model` | `name = "emit-probe-model"` |
+| T5 #1 | header stamp (crate name or source hash) | open | `/tmp/claude-0/haiku-step0/probe_model/target/probe_model.sysml` line 1 | file starts `package ProbeModelTypes {`, no stamp |
+| T5 #2 | reconcile PASS and R004 matching | open | `crates/sysml-emit/src/reconcile.rs:246`, `:330` | `all_docs_lower.contains(&c.id…)`; `ok: !has_errors` |
+| T5 #3 | provenance per part, token only | open | `reconcile.rs:142` | `has_citation(doc_str, …) \|\| !p.tbd.is_empty()` per part |
+| T5 #4 | template literal defaults (`cores = 1`) | open | `.agents/skills/rsysdsl-modeling/references/PATTERNS.md:730-732` | `default = 1` (cores), `default = 0.69` |
+| T5 #5 | budget PASS with 0 contributors | open | `budget --files probe_model.sysml` ; `budget.rs:1096` | mass `"status":"pass","contributors":0,"reasons":["no contributors"]` |
+| T5 #6 | audit gate passes an unverified model | partly | `audit --files probe.sysml --stdlib --strict`; same with `--maturity release` | default rc=0 with `tbd_count: 2`, verdicts `unknown`; `release` rc=1; `AGENTS.md:122` gate has no `--maturity` |
+| T5 #7 | bus rates blank, no lint says so | open | `crates/sysml-emit/src/lint.rs:20-40` (rule list) | no rule for interface without rate |
+| T5 #8 | unit table (ohm, MHz, degC, bytes) | partly (by design) | `crates/sysml-core/src/units.rs` marks `ohm`, `MHz`, `degC` as known non-SI symbols (`x(...)`); `S/t5_08_units_cargo_check.txt` | each is rejected with a conversion hint (`help: use \`Hz\` instead…`), because the OMG `SI` package lacks them; the real gap is information units (`unknown unit symbol \`B\``) |
+| T5 #8 | units accepted | (data) | same log | accepted: `Ω`, `K`, `mm`, `V`, `W`, `s`; rejected with a hint: `ohm`, `MHz`, `kHz`, `degC`, `mA`, `ms`, `GHz`; unknown: `B`, `bit`, `byte`, `kB`, `MB`, `MiB`, `Mbit` |
+| T5 #9 | import hint names the package | open | `S/t5_09_no_import.sysml` (audit) | `unresolved reference \`DataBusPort\`` (no package named); with `SysmlStdFlows` import rc 0 (`S/t5_09_with_import.sysml`) |
+| T5 #10 | docmem to KG with alias mining | partly | `tools/corpus_kg/px4_docmem_kg.py:33` | `CANONICAL_ALIASES` is a hand-seeded dict; no "also known as" or `X (Y)` mining (grep) |
+| T5 #11 | R001 misses state defs, protocols, terms; no out-of-scope marker | open | `reconcile.rs:132`, `:158`, `:161`, `:187` | only part, requirement and item names are inserted |
+| T5 #12 | PDF page markers as sections | open | grep of `tools/corpus_kg/px4_docmem_kg.py` (no page markers); docmem is external (`CPPOGNEE_ROOT`) | repo side has no page handling |
+| T5 #13a | scaffold tests assume placeholder | open | probe `src/lib.rs:248` | `fn placeholder_requirement_is_satisfied_by_a_subsystem` |
+| T5 #13b | `overlapping_guards` false positive | open | `S/t5_13b_guards_fp.sysml` via `review --files` | flags `s.a and not s.b` vs `s.b`; control `S/t5_13b_guards_control.sysml` correctly flags `s.a` vs `s.b` |
+| T5 #13c | refute scope misunderstood | partly | `rsysdsl refute --help` | help now says "design space (variation usages + --range)"; agent-facing docs not checked |
+| T5 #14 (extra) | AGENTS advertises `examples/px4_fmuv6x/` | open | `AGENTS.md:149` | listed under "Working reference examples" |
+| T5 #14 (extra) | usage-limit interruption | could not check | trial history, not in repo | n/a |
+| REVIEW bug 1 | `--ignore` hides errors | fixed | `review --files R/defect_orphan_req.sysml --ignore orphan-requirement` | verdict FAIL, rc 1, `suppressed: 0` |
+| REVIEW bug 2 | `unperformed_action` false positives | fixed | `review --files R/fp_subaction.sysml`; `review --model apollo11-model` | fp_subaction PASS; apollo11 has 1 info left (ExecuteLunarAscentBurn) |
+| REVIEW bug 3 | `unused_definition` false positives | fixed | `review --files R/fp_nested_port.sysml`, `R/fp_flow_item.sysml` | both PASS, 0 findings |
+| REVIEW bug 4 | `unconnected_port` ignores flows | fixed | `review --files R/fp_flow_item.sysml` | no `unconnected_port` finding |
+| REVIEW bug 5 | untyped port | fixed | `review --files R/untyped_port.sysml` | PASS |
+| REVIEW bug 6 | `--files` locations and package | partly | `review --files R/defect_unresolved_typo.sysml` | element `…defect_unresolved_typo.sysml:8:29` (fixed); `package` still holds the directory path |
+| REVIEW bug 7 | loop gate treats 3 info codes as actionable | open | `tools/modeling_loop/modeling_agent_loop.py:676-680`, `:698` | `_CROSS_VIEW_INFO_CODES` still gates |
+| REVIEW bug 8a | stale `target/{crate}.sysml` | open (code) | `modeling_agent_loop.py:1067` | emit only `if not sysml_out.exists()`; mitigated because `check` rewrites the file first (`check.rs:232-233`) |
+| REVIEW bug 8b | empty markdown passes | open | `modeling_agent_loop.py:1257` | `if block and rev_md:`; otherwise falls through to coverage and LLM review |
+| REVIEW bug 8c | review failure crashes loop | open | `modeling_agent_loop.py:1078`, `:1089`; call site `:1254` has no `try` | `raise RuntimeError(...)` |
+| REVIEW bug 8d | residual findings not logged | partly | `modeling_agent_loop.py:1102-1110` | logs counts (`actionable`), not finding text |
+| REVIEW bug 8e | binary chosen by mtime | open | `modeling_agent_loop.py:683-689` | `max(existing, key=lambda p: p.stat().st_mtime)` |
+| REVIEW bug 9 | seeded defects graded | open | `review --files R/defect_unconnected_ports.sysml`, `R/defect_unperformed_action.sysml` | both PASS (info only); `defect_unresolved_typo` NEEDS_FIXES, not FAIL |
+| REVIEW bug 9 | `expected_codes` names and scoring | open | `tools/eval_corpus/small_model_review_bench.py:34`, `:55`, `:86`, `:115`, `:132` | `orphan_requirement`, `duplicate_parts`, `validation_error` are not rsysdsl codes; `score_response` (`:249`) never reads them |
+| REVIEW bug 10 | compare ignores interface abstract/specializes | open | `crates/sysml-lift/src/compare.rs:239` | key is `{qi}({ends})` only |
+| REVIEW bug 10 | `diff_imports` exempts ScalarValues/SI | open | `compare.rs:652-653` | `!imp.ends_with(" -> ScalarValues::*")` |
+| REVIEW bug 10 | Tier 2 checks validity only, count printed | open | `tools/eval_corpus/roundtrip_harness.py:108-111`, `:121-130` | pass = `validate` rc; fact count is printed, not diffed |
+| REVIEW bug 11 | rustfmt noise in feature commits | could not check | would need a per-commit diff audit of history | n/a |
+| REVIEW rec 1 | independent ground truth (mutations) | open | `small_model_review_bench.py:250` ; `.agents/skills/rsysdsl-modeling/EVAL_SKILL.md` | `gt_verdict = gt_review["summary"]["verdict"]`; "never override" text present |
+| REVIEW rec 5 | unresolved references as errors | open | `review --files R/defect_unresolved_typo.sysml` | `openmbee:warning:model_ref` warning, NEEDS_FIXES |
+| REVIEW rec 8 | apollo11 gets PASS with 0 warnings | open | `review --model apollo11-model --format json` | NEEDS_FIXES, W=1 (`hollow-requirement`, CLR-R057) |
+| REVIEW rec 10 | formatting-only commits | could not check | same as bug 11 | n/a |
+| Addendum 1 N1 | flow, bind, nested defs dropped in Rust | partly | `lift` on `R/fp_flow_item.sysml`, `R/toplevel_attrdef.sysml` | comment `// [sysml-lift] unsupported in Rust DSL` present; `unsupported_count: 0`, `unsupported: []` |
+| Addendum 1 N2 | compare misses flows and bindings | fixed (Tier 1) | `S/n2_bind_present.sysml` vs `S/n2_bind_absent.sysml`; `S/n2_flow_present.sysml` vs `S/n2_flow_absent.sysml` | bind 7 vs 6 facts; flow 11 vs 10 facts |
+| Addendum 1 N3 | satisfy matched by simple name | open | `S/n3_satisfy_name_clash.sysml`; `crates/sysml-emit/src/audit.rs:398-400` | `orphan_requirements: []`, `total_requirements: 1` for two `MaxTempReq` defs (control `S/n3_control_no_satisfy.sysml` gives 1 orphan) |
+| Addendum 2 | Tier 2 regression (attribute defs as items) | partly | `S/tier2_attrdef_repros_run.txt`; `S/tier2_corpus_run.txt` | 4/4 repros T2 PASS, but the re-emitted file drops `attribute def Temp`; corpus 7/10 (FAIL: drone_logical, batmobile, lawnmower) |
+| Addendum 2 #1 | `unsupported_count` 0 for dropped constructs | open | `lift` stats on `R/toplevel_attrdef.sysml` | `"unsupported_count":0,"unsupported":[]` |
+| Addendum 2 #2 | Tier 2 fidelity is a count, not a diff | open | `roundtrip_harness.py:121-130` | `facts=n/m` printed only |
+| Addendum 2 #3 | error gate has no retry cap | open | `modeling_agent_loop.py:703-707` | `if any(… == "error"): return True, "blocking errors"` with no cap |
+| Addendum 2 #4 | `reviewed_code_hash` only stored when clean | open | `modeling_agent_loop.py:1269-1270` | `if not actionable: state["reviewed_code_hash"] = cur_hash` |
+| Addendum 2 #6 | connected untyped port fails Tier 2 | open | `S/untyped_connected.sysml` through the harness | `FAIL(rustc)`: `(): PortConnectable<_>` not satisfied |
+| Addendum 2 #7 | corpus Tier 2 not gated in CI | open | `.github/workflows/` contains only `ci-pages.yml` | no harness job |
+
+### Still open, ranked
+
+Silent wrong results first:
+1. Lift and Tier 2 silently drop `attribute def` and `flow` (`unsupported_count: 0` while the Rust comment says unsupported); Tier 2 still reports PASS (`R/toplevel_attrdef.sysml`, `R/fp_flow_item.sysml`).
+2. Same-named requirements in another package are hidden: `S/n3_satisfy_name_clash.sysml` gives 0 orphans and `total_requirements: 1` for two defs (`audit.rs:398-400`).
+3. Loop: an empty review markdown lets actionable findings through (`modeling_agent_loop.py:1257`).
+4. Template defaults ship as model values: `cores = 1`, `maxUtilization = 0.69` (`PATTERNS.md:730-732`).
+
+False passes:
+5. `audit --strict` exits 0 at default maturity with 2 open TBDs and every requirement `unknown` (AGENTS gate, `AGENTS.md:122`, has no `--maturity`).
+6. `budget` reports `status: pass` with 0 contributors for mass and cost (`budget.rs:1096`).
+7. `reconcile` is PASS whenever there are no errors (`reconcile.rs:330`), and R004 is a substring match (`reconcile.rs:246`).
+8. Seeded defects give PASS (`R/defect_unconnected_ports.sysml`, `R/defect_unperformed_action.sysml`); the benchmark ground truth is the review output (`small_model_review_bench.py:250`).
+9. Tier 2 PASS means only that `validate` exits 0; `validate` does not catch the unresolved `Temp` that `audit --strict` reports.
+
+Cost and noise:
+10. The loop gate still treats 3 info codes as actionable (`modeling_agent_loop.py:676-680`). Separately, apollo11-model is NEEDS_FIXES on one `hollow-requirement` warning (CLR-R057).
+11. No information units (`B`, `bit`, `byte`, ...), so memory sizes and data rates cannot be modelled. Non-SI symbols such as `MHz` and `degC` are rejected by design, with a conversion hint.
+12. `overlapping_guards` false positive on mutually exclusive guards (`S/t5_13b_guards_fp.sysml`).
+13. Unresolved references are warnings, not errors (`R/defect_unresolved_typo.sysml`).
+14. A `DataBusPort` unresolved reference names no package (`S/t5_09_no_import.sysml`).
+15. Loop robustness: a review failure raises and ends the loop (`:1078`, `:1089`); the binary is chosen by mtime (`:683-689`); the error gate has no cap (`:703-707`).
+16. Corpus Tier 2 is not run in CI (`.github/workflows/` has only `ci-pages.yml`).
+17. Scaffold tests assert placeholder names (probe `src/lib.rs:248`); `AGENTS.md:149` still lists `px4_fmuv6x`.
+
+Top 5, verbatim as above: items 1, 2, 3, 4 and 5.
+
+### Could not check
+
+- T5 #2 silent value picks (r1 480 MHz, r3 BMM150): needs the trial runs' KG and models, which are not in the repo.
+- T5 #12 page markers: the docmem scanner is external (`CPPOGNEE_ROOT`); only the repo side was read.
+- T5 #14 usage-limit interruption: trial history, not in the repo.
+- REVIEW bug 11 and rec 10 (rustfmt-only commits): needs a per-commit diff audit of history, which was out of the time budget.
+
+### Method notes
+
+- Tier 1 and Tier 2 ran with the shared harness on the repros and the 10-model corpus (`/tmp/claude-0/haiku-step0/corpus`, fetched 10/10).
+- The units probe was checked with `cargo check` on a scaffolded crate, not `cargo build`. The probe emit and the Tier 2 harness used `CARGO_TARGET_DIR=/tmp/claude-0/haiku-step0/target`, which is removed after this run.
+- The loop (`modeling_agent_loop.py`) was checked by reading code only. It was not run, as no LLM calls were allowed.
