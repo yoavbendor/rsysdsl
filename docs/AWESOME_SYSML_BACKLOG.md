@@ -2,6 +2,7 @@
 
 > **Source:** Curated survey of [`mycr0ft/awesome-sysml`](https://github.com/mycr0ft/awesome-sysml) (2026-12-06).
 > **Verification status:** All entries below summarize *claimed* README features. Verify the actual source code before adopting any design or dependency.
+> **Triage (2026-12-08):** each idea has a decision (do / ask / defer / no) and the plan that follows in [`plans/2026-12-08-awesome-sysml-triage/PLAN.md`](plans/2026-12-08-awesome-sysml-triage/PLAN.md).
 > **Scope:** Features that do *not* directly target model evaluation/review (evaluation features—rule codes, cross-view checks, Model Atlas, short handles—are tracked in the active evaluation plan).
 
 ---
