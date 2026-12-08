@@ -244,16 +244,17 @@ def test_review_gate_blocks_on_errors_when_markdown_is_empty():
 
 
 def test_review_gate_survives_a_review_that_cannot_run():
-    logs, st = [], _gate_state()
+    # Fix rounds already spent on findings do not use up the retries of a review that fails.
+    logs, st = [], _gate_state(dossier_tries=2)
 
     def boom():
         raise RuntimeError("rsysdsl review failed (bin=rsysdsl, rc=2): no json here")
 
     msg = loop._review_gate_step(boom, st, "h1", 4, logs.append)
     assert msg is not None and "could not run" in msg and "no json here" in msg
-    assert st["dossier_tries"] == 1 and st["reviewed_code_hash"] is None
+    assert st["review_fail_tries"] == 1 and st["reviewed_code_hash"] is None
     assert loop._review_gate_step(boom, st, "h1", 4, logs.append) is not None  # second try still blocks
-    assert st["dossier_tries"] == 2
+    assert st["review_fail_tries"] == 2
     assert loop._review_gate_step(boom, st, "h1", 4, logs.append) is None  # then finish goes through
     assert any(e.get("tool") == "rsysdsl_review" and "no json here" in e.get("error", "") for e in logs)
 

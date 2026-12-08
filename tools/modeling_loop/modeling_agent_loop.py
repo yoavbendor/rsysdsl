@@ -791,10 +791,12 @@ def _review_gate_step(run_review, state: dict, cur_hash: str, max_error_rounds: 
         report, rev_md = run_review()
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         err = str(exc)[-1000:]
-        state["dossier_tries"] += 1
-        log_ev({"tool": "rsysdsl_review", "error": err, "try": state["dossier_tries"]})
-        print(f"  [review] rsysdsl review could not run (try {state['dossier_tries']}): {err[-200:]}", flush=True)
-        if state["dossier_tries"] <= 2:  # two blocked tries, like the warning cap; then finish is allowed
+        # Own counter: fix rounds already spent on findings must not use up the retries of a review that failed.
+        state["review_fail_tries"] = state.get("review_fail_tries", 0) + 1
+        tries = state["review_fail_tries"]
+        log_ev({"tool": "rsysdsl_review", "error": err, "try": tries})
+        print(f"  [review] rsysdsl review could not run (try {tries}): {err[-200:]}", flush=True)
+        if tries <= 2:  # two blocked tries, like the warning cap; then finish is allowed
             return ("Not finished: the `rsysdsl review` step could not run, so the cross-view review did not happen.\n"
                     f"Error (tail):\n{err[-1000:]}\nCall `finish` again to retry it. If it fails again, it is skipped.")
         log_ev({"tool": "finish_gate", "status": "review_unavailable", "error": err[-500:]})

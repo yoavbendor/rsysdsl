@@ -48,9 +48,10 @@ cargo test
 #    (--omit-std keeps the sysml-std library packages out of the file; audit/lint/view load them)
 cargo run -q --bin emit-my-system -- -o target/my_system.sysml --omit-std
 
-# 4. Final gate: strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check, with every
-#    value sourced (no TBD due by `detailed` may remain). Omit `--maturity` only during Phase 1 (skeleton).
-rsysdsl audit --files target/my_system.sysml --stdlib --strict --maturity detailed --pretty
+# 4. Strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check. A pass does not mean
+#    verified: read the `audit:` summary line (open TBDs; requirements pass / fail / unknown). Add
+#    `--maturity <phase>` only when the project has reached that phase (it fails on TBDs due by then).
+rsysdsl audit --files target/my_system.sysml --stdlib --strict --pretty
 
 # 5. Export ASPICE bidirectional traceability matrix (Markdown or CSV)
 rsysdsl trace-matrix --files target/my_system.sysml --format markdown
@@ -120,7 +121,7 @@ Always build the system in **compiling, auditable increments** — never try to 
    - Create 1–2 packages (`Architecture` or `TypesAndPorts` + `Architecture`) importing `sysml-std` packages (`SysmlStdFlows`, `SysmlStdComms`, `SysmlStdPower`, `SysmlStdMechanics`, `SysmlStdElectronics`, `SysmlStdHmi`, `SysmlStdNatural`, `SysmlStdSoftware`, `SysmlStdTiming`).
    - Specialize `sysml-std` bases (`PowerSource`, `ElectricMotor`, `Microcontroller`, `SensorBase`, `HmiPanel`, `ThermalEnclosure`, `AmbientEnvironment`, etc.) and wire arrows via `#[sysml::connect]`.
    - Always include **one top-level context `#[sysml::part]`** composing all top-level boxes so `rsysdsl view` renders a clean connected Internal Block Diagram (IBD).
-   - **Gate:** `cargo test` + `emit` + `rsysdsl audit --files ... --stdlib --strict` -> **0 errors, 0 warnings** (no `--maturity` here: open TBDs are expected in the skeleton).
+   - **Gate:** `cargo test` + `emit` + `rsysdsl audit --files ... --stdlib --strict` -> **0 errors, 0 warnings** (open TBDs are expected in the skeleton).
 2. **Phase 1.5 — Refactor & Generalize (`rsysdsl lint`):**
    - Run `rsysdsl lint --files target/my_system.sysml --strict --format markdown`.
    - Refactor copy-paste parts into `#[sysml::part(abstract)]` parents + `#[sysml::specializes]` + `#[sysml::variation]`, classify custom interfaces under an end-less abstract base (`#[sysml::interface(abstract)] pub struct EnergyChannel {}` + `#[sysml::specializes(EnergyChannel)]`; never strip interfaces from connects), and break flat >10-part God-assemblies into domain subsystems (`Power`, `Electronics`, `Mechanics`, `HMI`).
@@ -129,10 +130,10 @@ Always build the system in **compiling, auditable increments** — never try to 
    - Add a `Requirements` package with `#[sysml::requirement(id = "...")]`.
    - Record source traceability on every requirement using `#[sysml::rationale("Source: <doc>, <section/page>")]` and `///` doc comments.
    - Add `#[sysml::require_constraint(...)]` for quantitative limits and `#[sysml::satisfy(req = ..., id = "...")]` on realizing parts.
-   - **Gate:** `audit --stdlib --strict --maturity detailed` -> **0 orphan requirements** + `trace-matrix --format markdown` shows 100% linkage.
+   - **Gate:** `audit --stdlib --strict` -> **0 orphan requirements** + `trace-matrix --format markdown` shows 100% linkage. Its `audit:` summary line lists the open TBDs: each must be a gap in the source with a reason, never a value the source gives (Rule 3).
 4. **Phase 3 — Functions, Modes & Calculations:**
    - Add `#[sysml::action]` + `#[sysml::perform(...)]`, executable guarded `#[sysml::state]` enums, and `#[sysml::calc]` formulas (reusing `SysmlStdFlows` physical laws).
-   - **Gate:** Unit tests exercise `evaluate()`, `dispatch_with()` (returns `StepOutcome::Ignored` for an event no transition takes; `step_with()` returns `Err` for it), and `#[sysml::calc]` functions; `audit --stdlib --strict --maturity detailed` stays at 0 errors / 0 warnings.
+   - **Gate:** Unit tests exercise `evaluate()`, `dispatch_with()` (returns `StepOutcome::Ignored` for an event no transition takes; `step_with()` returns `Err` for it), and `#[sysml::calc]` functions; `audit --stdlib --strict` stays at 0 errors / 0 warnings.
 5. **Phase 4 — ISO 26262 Safety & Closed-Loop Simulation (Optional):**
    - Add `#[sysml::safety_goal]`, `#[sysml::fmea]`, `#[sysml::independent]`, `#[sysml::asil_decompose]`, and (if needed) a separate `<system>_sim` crate (`sysml_sim::Scenario` for RK4 ODEs, `sysml_sim::des` for nanosecond packet/PTP DES, `sysml_sim::bfs` for exhaustive state-space checking).
 
