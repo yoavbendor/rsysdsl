@@ -50,6 +50,7 @@ sysml-std = { path = "crates/sysml-std" }
 sysml-emit = { path = "crates/sysml-emit" }
 sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
+rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "27026df9baa97c892be39a006751312907ec0095" }
 sysml-net = { path = "crates/sysml-net" }
 apollo11-model = { path = "examples/apollo11_model" }
 apollo11-sim = { path = "examples/apollo11_sim" }

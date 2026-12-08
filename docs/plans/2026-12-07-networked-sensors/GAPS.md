@@ -73,14 +73,15 @@ New crate `crates/sysml-net` (see its README) and three CLI commands: `net-confi
 | P3: ≥ 1 M events/s | about 0.4–0.7 M events/s in a **debug** build with the full change log (32 sensors × 6 switches: 3.25 M events in 7.6 s); release not measured | — |
 | P5: any state at any time (`net-query`) | exact change log of about 900 (Baseline8) to 3,500 (32×6) states | `sim_golden::every_internal_state_is_registered_and_readable_at_any_time` |
 | P5: same seed gives byte-identical traces | yes | `sim_golden::run_file_answers_queries_and_runs_are_deterministic` |
-| P5: pcapng, columnar sink, capture window | **not done** | — |
+| P5: columnar sink | done: run directories of streamed Parquet / Arrow IPC tables (`states`, `changes`, `events`) | `crates/sysml-net/tests/run_dir.rs` |
+| P5: pcapng, capture window | **not done** | — |
 
 **Modelling decisions made while building it** (each is in the code and the README):
 - **Two time bases per node.** gPTP timestamps come from the free-running oscillator; talkers run on the disciplined clock. Timestamping on the steered clock let servo phase steps leak into the residence and rate-ratio measurements, giving a spurious 840 ppm rate ratio and 150 ns errors behind sw2.
 - **`Stream.deadline` is per datagram**, from the datagram's release to its last byte. With the original reading, from frame release to last byte, a sensor that spreads its frame over 90 % of its slot misses any deadline shorter than its own spreading. The frame span is still reported, as `frame_span_max_s`.
 - **Transparent bridges are not gPTP members.** They are not judged by `SyncAccuracy`, and their clocks free-run.
 
-**Still open for these phases:** P2 `net-check`, CBS/TAS/preemption, cut-through, BMCA, closed loops (P4), the pcapng/columnar sinks, G8 units and `#Probe` per-element trace levels. The general metadata usage (G1 rest) is still needed for `#Probe` on parts.
+**Still open for these phases:** P2 `net-check`, CBS/TAS/preemption, cut-through, BMCA, closed loops (P4), the pcapng sink, G8 units and `#Probe` per-element trace levels. The general metadata usage (G1 rest) is still needed for `#Probe` on parts.
 
 ## Gaps, ordered by what the networking simulator needs first
 

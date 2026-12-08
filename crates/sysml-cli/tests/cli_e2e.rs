@@ -1622,3 +1622,70 @@ package BrokenPkg {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn net_sim_run_directory_and_net_query() {
+    let dir = std::env::temp_dir().join(format!("rsysdsl_net_run_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = workspace_root().join("crates/sysml-net/sysml/NetSensorsRef.sysml");
+    let sim = |out: &Path, extra: &[&str]| {
+        Command::new(bin_path())
+            .arg("net-sim")
+            .arg(&model)
+            .args(["--set", "sim.duration=0.2", "--set", "sim.traceLevel=full"])
+            .arg("--out")
+            .arg(out)
+            .args(extra)
+            .output()
+            .expect("run rsysdsl net-sim")
+    };
+    let jsonl = dir.join("run.jsonl");
+    let rundir = dir.join("dir");
+    let a = sim(&jsonl, &[]);
+    assert_eq!(
+        a.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = sim(&rundir, &["--format", "arrows"]);
+    assert_eq!(
+        b.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    assert!(rundir.join("run.json").is_file());
+
+    let query = |run: &Path| {
+        Command::new(bin_path())
+            .arg("net-query")
+            .arg(run)
+            .args(["*.clock.servo.servoState", "--at", "0.1"])
+            .output()
+            .expect("run rsysdsl net-query")
+    };
+    let qa = query(&jsonl);
+    let qb = query(&rundir);
+    assert_eq!(
+        qa.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&qa.stderr)
+    );
+    assert_eq!(
+        qb.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&qb.stderr)
+    );
+    assert!(!qa.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&qa.stdout),
+        String::from_utf8_lossy(&qb.stdout)
+    );
+
+    let bad = sim(&dir.join("bad"), &["--format", "bogus"]);
+    assert_ne!(bad.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
