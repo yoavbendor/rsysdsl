@@ -13,6 +13,12 @@ sysml-lift = { workspace = true }
 sysml-sim = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rnanoarrow = { workspace = true }
+
+[features]
+# Parquet run output (`net-sim --out <dir> --format parquet`): compiles the vendored C++
+# nanoarrow2parquet writer through rnanoarrow (needs a C++23 compiler).
+parquet = ["rnanoarrow/parquet"]
 
 [dev-dependencies]
 sysml-emit = { workspace = true }

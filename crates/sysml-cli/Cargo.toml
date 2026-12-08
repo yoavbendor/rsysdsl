@@ -33,6 +33,11 @@ clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[features]
+default = ["parquet"]
+# `net-sim --format parquet`. Without it, directory runs are written as Arrow IPC (`.arrows`).
+parquet = ["sysml-net/parquet"]
+
 [dev-dependencies]
 tempfile = { workspace = true }
 bicycle = { workspace = true }

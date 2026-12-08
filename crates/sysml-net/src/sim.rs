@@ -28,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
 
-use crate::observe::{EventKind, NetEvent, Observer, StateId};
+use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
 use crate::spec::*;
 
 const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
@@ -187,6 +187,25 @@ enum Ptp {
 }
 
 impl Ptp {
+    const NAMES: [&'static str; 5] = [
+        "Sync",
+        "Follow_Up",
+        "Pdelay_Req",
+        "Pdelay_Resp",
+        "Pdelay_Resp_Follow_Up",
+    ];
+
+    fn idx(&self) -> usize {
+        match self {
+            Ptp::Sync { .. } => 0,
+            Ptp::FollowUp { .. } => 1,
+            Ptp::PdelayReq { .. } => 2,
+            Ptp::PdelayResp { .. } => 3,
+            Ptp::PdelayRespFu { .. } => 4,
+        }
+    }
+
+    #[allow(dead_code)]
     fn name(&self) -> &'static str {
         match self {
             Ptp::Sync { .. } => "Sync",
@@ -291,6 +310,7 @@ struct PortRt {
     node: usize,
     name: String,
     path: String,
+    loc: LocId,
     peer: Option<usize>,
     speed_bps: f64,
     prop_ns: u64,
@@ -353,6 +373,9 @@ struct GptpRt {
 struct NodeRt {
     name: String,
     path: String,
+    loc: LocId,
+    /// `<node>.stack`: where datagrams are reassembled and delivered.
+    loc_stack: LocId,
     /// Free-running local oscillator: every gPTP protocol timestamp (t1..t4, Sync ingress and
     /// egress, residence) is taken on it, as 802.1AS's LocalClock.
     osc: Clock,
@@ -390,6 +413,7 @@ struct FrameTrack {
 
 struct StreamRt {
     name: String,
+    what: WhatId,
     talker: usize,
     listener: usize,
     route: u32,
@@ -504,6 +528,8 @@ pub struct NetSim {
     id_gm_seq: Option<StateId>,
     settle_ns: u64,
     events_handled: u64,
+    /// `what` ids of the gPTP message types, by [`Ptp::idx`].
+    ptp_what: [WhatId; 5],
     pub warnings: Vec<String>,
 }
 
@@ -642,6 +668,7 @@ impl NetSim {
                     name: p.name.clone(),
                     id_busy: obs.num(format!("{ppath}.txBusy"), "1", 0.0),
                     id_link_drops: obs.num(format!("{ppath}.linkErrors"), "1", 0.0),
+                    loc: obs.loc(&ppath),
                     path: ppath,
                     peer: None,
                     speed_bps: p.link_speed_bps,
@@ -693,6 +720,8 @@ impl NetSim {
                     id_meas: obs.num(format!("{path}.clock.measuredOffset"), "s", 0.0),
                     id_syncs: obs.num(format!("{path}.clock.syncCount"), "1", 0.0),
                 },
+                loc: obs.loc(&path),
+                loc_stack: obs.loc(&format!("{path}.stack")),
                 path,
                 clock,
                 servo: Servo {
@@ -822,6 +851,7 @@ impl NetSim {
                 .collect();
             streams.push(StreamRt {
                 name: s.name.clone(),
+                what: obs.what(&s.name),
                 talker: s.talker,
                 listener: s.listener,
                 route: intern(r),
@@ -943,7 +973,9 @@ impl NetSim {
         }
 
         let sample_ns = s_to_ns(spec.sim.trace_sample_interval_s).max(1_000);
+        let ptp_what = Ptp::NAMES.map(|n| obs.what(n));
         Ok(NetSim {
+            ptp_what,
             sync_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_sync_interval)),
             pdelay_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_pdelay_req_interval)),
             duration_ns: s_to_ns(spec.sim.duration_s),
@@ -1158,7 +1190,7 @@ impl NetSim {
         }
     }
 
-    fn frame_label(&self, f: &Frame) -> (String, u32, u32, u16) {
+    fn frame_label(&self, f: &Frame) -> (WhatId, u32, u32, u16) {
         match f.payload {
             Payload::Data {
                 stream,
@@ -1166,13 +1198,8 @@ impl NetSim {
                 dgram,
                 frag,
                 ..
-            } => (
-                self.streams[stream as usize].name.clone(),
-                frame,
-                dgram,
-                frag,
-            ),
-            Payload::Ptp { msg, .. } => (msg.name().to_string(), msg.seq(), 0, 0),
+            } => (self.streams[stream as usize].what, frame, dgram, frag),
+            Payload::Ptp { msg, .. } => (self.ptp_what[msg.idx()], msg.seq(), 0, 0),
         }
     }
 
@@ -1181,20 +1208,38 @@ impl NetSim {
         &mut self,
         t: u64,
         kind: EventKind,
-        at: &str,
+        at: LocId,
         f: &Frame,
         queue: u8,
         ts: f64,
-        note: &str,
+        note: Note,
+    ) {
+        self.log_timed(t, kind, at, f, queue, ts, note, 0, 0);
+    }
+
+    /// [`NetSim::log`] with the latency and span of a completed frame.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn log_timed(
+        &mut self,
+        t: u64,
+        kind: EventKind,
+        at: LocId,
+        f: &Frame,
+        queue: u8,
+        ts: f64,
+        note: Note,
+        lat_ns: u64,
+        span_ns: u64,
     ) {
         if !self.obs.full() {
             return;
         }
         let (what, seq, dgram, frag) = self.frame_label(f);
-        self.obs.event(NetEvent {
+        self.obs.record(&EventRec {
             t,
             kind,
-            at: at.to_string(),
+            at,
             what,
             seq,
             dgram,
@@ -1202,7 +1247,9 @@ impl NetSim {
             bytes: f.bytes,
             queue,
             ts,
-            note: note.to_string(),
+            note,
+            lat_ns,
+            span_ns,
         });
     }
 
@@ -1235,18 +1282,18 @@ impl NetSim {
         if over_queue || over_shared {
             let id = self.ports[port].ids[qi].drops;
             self.obs.add(now, id, 1.0);
-            let at = self.ports[port].path.clone();
+            let at = self.ports[port].loc;
             self.log(
                 now,
                 EventKind::Drop,
-                &at,
+                at,
                 &frame,
                 qi as u8,
                 0.0,
                 if over_queue {
-                    "queue full"
+                    Note::QueueFull
                 } else {
-                    "shared buffer full"
+                    Note::SharedBufferFull
                 },
             );
             self.mark_lost(now, &frame);
@@ -1272,8 +1319,16 @@ impl NetSim {
             }
         }
         if self.obs.full() {
-            let at = self.ports[port].path.clone();
-            self.log(now, EventKind::Enqueue, &at, &frame, qi as u8, 0.0, "");
+            let at = self.ports[port].loc;
+            self.log(
+                now,
+                EventKind::Enqueue,
+                at,
+                &frame,
+                qi as u8,
+                0.0,
+                Note::None,
+            );
         }
         if !self.ports[port].busy {
             self.start_tx(now, port, q);
@@ -1322,14 +1377,22 @@ impl NetSim {
                     let n = &mut self.nodes[node];
                     n.osc.timestamp(now + sfd_ns, &mut n.rng)
                 };
-                let at = self.ports[port].path.clone();
-                self.log(now, EventKind::PtpTx, &at, &frame, qi as u8, ts, "");
+                let at = self.ports[port].loc;
+                self.log(now, EventKind::PtpTx, at, &frame, qi as u8, ts, Note::None);
                 self.on_ptp_egress(now, node, to as usize, msg, ts, q);
             }
         }
         if self.obs.full() {
-            let at = self.ports[port].path.clone();
-            self.log(now, EventKind::Transmit, &at, &frame, qi as u8, 0.0, "");
+            let at = self.ports[port].loc;
+            self.log(
+                now,
+                EventKind::Transmit,
+                at,
+                &frame,
+                qi as u8,
+                0.0,
+                Note::None,
+            );
         }
 
         let Some(peer) = peer else {
@@ -1340,15 +1403,15 @@ impl NetSim {
             if self.nodes[node].rng.unit() < p_err {
                 let id = self.ports[port].id_link_drops;
                 self.obs.add(now, id, 1.0);
-                let at = self.ports[port].path.clone();
+                let at = self.ports[port].loc;
                 self.log(
                     now,
                     EventKind::Drop,
-                    &at,
+                    at,
                     &frame,
                     qi as u8,
                     0.0,
-                    "bit error",
+                    Note::BitError,
                 );
                 self.mark_lost(now, &frame);
                 return;
@@ -1403,8 +1466,8 @@ impl NetSim {
                     (0.0, 0.0)
                 };
                 if self.obs.full() {
-                    let at = self.nodes[node].path.clone();
-                    self.log(now, EventKind::PtpRx, &at, &frame, 0, ts, "");
+                    let at = self.nodes[node].loc;
+                    self.log(now, EventKind::PtpRx, at, &frame, 0, ts, Note::None);
                 }
                 debug_assert_eq!(to as usize, node);
                 self.on_ptp_rx(now, node, from as usize, msg, ts, clk_ts, q);
@@ -1445,15 +1508,15 @@ impl NetSim {
                     r.dead = true;
                 }
                 self.obs.add(now, id, 1.0);
-                let at = format!("{}.stack", self.nodes[node].path);
+                let at = self.nodes[node].loc_stack;
                 self.log(
                     now,
                     EventKind::Drop,
-                    &at,
+                    at,
                     frame,
                     0,
                     0.0,
-                    "reassembly buffer full",
+                    Note::ReassemblyBufferFull,
                 );
                 self.mark_lost(now, frame);
                 return;
@@ -1502,8 +1565,8 @@ impl NetSim {
             }
         }
         if self.obs.full() {
-            let at = format!("{}.stack", self.nodes[node].path);
-            self.log(now, EventKind::Deliver, &at, frame, 0, 0.0, "datagram");
+            let at = self.nodes[node].loc_stack;
+            self.log(now, EventKind::Deliver, at, frame, 0, 0.0, Note::Datagram);
         }
         let s = &mut self.streams[si as usize];
         let tr = s.frames.get(&k).unwrap();
@@ -1534,13 +1597,19 @@ impl NetSim {
         self.obs.set(now, ids.1, vals.1);
         self.obs.set(now, ids.2, vals.2);
         if self.obs.full() {
-            let at = format!("{}.stack", self.nodes[node].path);
-            let note = format!(
-                "worst datagram latency {:.3} us, frame span {:.3} us",
-                lat as f64 * 1e-3,
-                (now - tr.release_t) as f64 * 1e-3
+            let at = self.nodes[node].loc_stack;
+            let span = now - tr.release_t;
+            self.log_timed(
+                now,
+                EventKind::FrameDone,
+                at,
+                frame,
+                0,
+                0.0,
+                Note::FrameDone,
+                lat,
+                span,
             );
-            self.log(now, EventKind::FrameDone, &at, frame, 0, 0.0, &note);
         }
     }
 
@@ -2146,7 +2215,21 @@ impl NetSim {
 
 /// Elaborate-free convenience: build and run.
 pub fn simulate(spec: NetSpec) -> Result<(RunSummary, Observer), String> {
+    simulate_to(spec, None)
+}
+
+/// Build and run, streaming the logs to a run directory when `out` is given (finish it with
+/// [`Observer::finish_run`]); without it the logs stay in memory.
+pub fn simulate_to(
+    spec: NetSpec,
+    out: Option<(&std::path::Path, crate::columnar::RunFormat)>,
+) -> Result<(RunSummary, Observer), String> {
     let mut sim = NetSim::new(spec)?;
+    if let Some((dir, fmt)) = out {
+        sim.obs
+            .stream_to(dir, fmt)
+            .map_err(|e| format!("failed to create run directory '{}': {e}", dir.display()))?;
+    }
     let summary = sim.run();
     Ok((summary, sim.obs))
 }

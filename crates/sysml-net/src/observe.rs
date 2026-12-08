@@ -7,15 +7,27 @@
 //!   in the log at time t kept its previous value.
 //! - `full`: additionally one record per frame operation (enqueue, transmit, drop, deliver) and
 //!   per gPTP message, with its hardware timestamps.
+//!
+//! The logs are kept in memory (and written as JSONL by [`Observer::write_jsonl`]) unless the
+//! run streams to a directory ([`Observer::stream_to`]): then every change and event becomes a
+//! table row as it happens, written in chunks by background threads, and nothing accumulates.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+use rnanoarrow::Column;
 
 use serde::{Deserialize, Serialize};
 
+use crate::columnar::{self, RunFiles, RunFormat, RunOut};
 use crate::spec::TraceLevel;
 
 pub type StateId = u32;
+/// Interned event location (a SysML path).
+pub type LocId = u32;
+/// Interned event subject (a stream name or a gPTP message type).
+pub type WhatId = u32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +48,87 @@ pub enum EventKind {
     FrameDone,
     PtpTx,
     PtpRx,
+}
+
+impl EventKind {
+    /// Dictionary values of the `kind` column, in discriminant order (the JSONL names).
+    pub const LITERALS: [&'static str; 7] = [
+        "enqueue",
+        "transmit",
+        "drop",
+        "deliver",
+        "frameDone",
+        "ptpTx",
+        "ptpRx",
+    ];
+}
+
+/// Why an event happened, when it says more than its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    None,
+    QueueFull,
+    SharedBufferFull,
+    BitError,
+    ReassemblyBufferFull,
+    Datagram,
+    /// `FrameDone`: `lat_ns` and `span_ns` hold the worst datagram latency and the frame span.
+    FrameDone,
+}
+
+impl Note {
+    /// Dictionary values of the `note` column, in discriminant order.
+    pub const LITERALS: [&'static str; 7] = [
+        "",
+        "queue full",
+        "shared buffer full",
+        "bit error",
+        "reassembly buffer full",
+        "datagram",
+        "frame done",
+    ];
+}
+
+/// One `full`-level record as the simulator produces it: numbers and interned ids only.
+#[derive(Debug, Clone, Copy)]
+pub struct EventRec {
+    pub t: u64,
+    pub kind: EventKind,
+    pub at: LocId,
+    pub what: WhatId,
+    pub seq: u32,
+    pub dgram: u32,
+    pub frag: u16,
+    pub bytes: u32,
+    pub queue: u8,
+    pub ts: f64,
+    pub note: Note,
+    pub lat_ns: u64,
+    pub span_ns: u64,
+}
+
+/// Strings interned before the run, so the hot path only carries ids.
+#[derive(Debug, Clone, Default)]
+struct Interner {
+    names: Vec<String>,
+    index: HashMap<String, u32>,
+}
+
+impl Interner {
+    fn id(&mut self, s: &str) -> u32 {
+        if let Some(i) = self.index.get(s) {
+            return *i;
+        }
+        let i = self.names.len() as u32;
+        self.names.push(s.to_string());
+        self.index.insert(s.to_string(), i);
+        i
+    }
+
+    fn column(&self) -> Column {
+        let v: Vec<&str> = self.names.iter().map(String::as_str).collect();
+        Column::from_strs(&v)
+    }
 }
 
 /// One `full`-level record.
@@ -59,7 +152,6 @@ pub struct NetEvent {
     pub note: String,
 }
 
-#[derive(Debug, Clone)]
 pub struct Observer {
     pub level: TraceLevel,
     paths: Vec<String>,
@@ -72,6 +164,16 @@ pub struct Observer {
     pub events: Vec<NetEvent>,
     /// Only states (and events) after this time count towards min/max (warmup).
     pub stats_from_ns: u64,
+    locs: Interner,
+    whats: Interner,
+    /// Streaming output; `None` keeps the logs in memory.
+    out: Option<Box<RunOut>>,
+    /// Streaming: changes at time `pend_t` not yet written, so that a state set twice at the
+    /// same time writes one row (as the in-memory log does) and rows come out sorted by id.
+    pend_t: u64,
+    pend: Vec<(StateId, f64)>,
+    /// Per state: index into `pend`, or `u32::MAX`.
+    pend_slot: Vec<u32>,
 }
 
 impl Observer {
@@ -87,7 +189,127 @@ impl Observer {
             changes: Vec::new(),
             events: Vec::new(),
             stats_from_ns,
+            locs: Interner::default(),
+            whats: Interner::default(),
+            out: None,
+            pend_t: 0,
+            pend: Vec::new(),
+            pend_slot: Vec::new(),
         }
+    }
+
+    /// Intern an event location (before the run; ids index the `at` dictionary).
+    pub fn loc(&mut self, path: &str) -> LocId {
+        let n = self.locs.names.len();
+        let id = self.locs.id(path);
+        debug_assert!(
+            self.out.is_none() || self.locs.names.len() == n,
+            "loc interned after stream_to"
+        );
+        id
+    }
+
+    /// Intern an event subject (before the run; ids index the `what` dictionary).
+    pub fn what(&mut self, name: &str) -> WhatId {
+        let n = self.whats.names.len();
+        let id = self.whats.id(name);
+        debug_assert!(
+            self.out.is_none() || self.whats.names.len() == n,
+            "what interned after stream_to"
+        );
+        id
+    }
+
+    /// Stream the change log (and, at `full`, the event log) to `dir` from now on, instead of
+    /// keeping it in memory. Call after every state, location and subject is registered and
+    /// before the run; finish with [`Observer::finish_run`].
+    pub fn stream_to(&mut self, dir: &Path, fmt: RunFormat) -> io::Result<()> {
+        if self.level < TraceLevel::Events {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a run directory needs trace level `events` or `full` (nothing to stream at `summary`)",
+            ));
+        }
+        let dicts = self.full().then(|| {
+            (
+                Column::from_strs(&EventKind::LITERALS),
+                self.locs.column(),
+                self.whats.column(),
+                Column::from_strs(&Note::LITERALS),
+            )
+        });
+        self.out = Some(Box::new(RunOut::create(dir, fmt, dicts)?));
+        // The initial values logged so far (time 0) go through the pending set, so a set at
+        // t = 0 still replaces them.
+        let logs = std::mem::take(&mut self.changes);
+        self.pend_slot = vec![u32::MAX; self.paths.len()];
+        self.pend_t = 0;
+        for (i, log) in logs.iter().enumerate() {
+            for &(t, v) in log {
+                self.stream_change(t, i as StateId, v);
+            }
+        }
+        self.changes = vec![Vec::new(); self.paths.len()];
+        Ok(())
+    }
+
+    /// True while the run streams to a directory.
+    pub fn streaming(&self) -> bool {
+        self.out.is_some()
+    }
+
+    #[inline]
+    fn stream_change(&mut self, t: u64, id: StateId, v: f64) {
+        if t != self.pend_t {
+            self.flush_pending();
+            self.pend_t = t;
+        }
+        let slot = self.pend_slot[id as usize];
+        if slot != u32::MAX {
+            self.pend[slot as usize].1 = v;
+        } else {
+            self.pend_slot[id as usize] = self.pend.len() as u32;
+            self.pend.push((id, v));
+        }
+    }
+
+    fn flush_pending(&mut self) {
+        if self.pend.is_empty() {
+            return;
+        }
+        self.pend.sort_unstable_by_key(|p| p.0);
+        let t = self.pend_t;
+        let out = self.out.as_deref_mut().expect("streaming");
+        for &(id, v) in &self.pend {
+            self.pend_slot[id as usize] = u32::MAX;
+            let c = &mut out.changes;
+            c.t.push(0, t);
+            c.t.push(1, id);
+            c.t.push(2, v);
+            let r = c.end_row();
+            out.check(r);
+        }
+        self.pend.clear();
+    }
+
+    /// Write the last rows, close the tables, and write `states` and `run.json`.
+    pub fn finish_run(
+        &mut self,
+        header: &serde_json::Value,
+        summary: &serde_json::Value,
+    ) -> io::Result<RunFiles> {
+        if self.out.is_none() {
+            return Err(io::Error::other("finish_run: the run is not streaming"));
+        }
+        self.flush_pending();
+        let out = self.out.take().expect("streaming");
+        let states: Vec<(String, StateKind)> = self
+            .paths
+            .iter()
+            .cloned()
+            .zip(self.kinds.iter().cloned())
+            .collect();
+        out.finish(&states, header, summary, self.level)
     }
 
     /// Register a state (idempotent per path) with its initial value at t = 0.
@@ -103,11 +325,17 @@ impl Observer {
         self.last.push(init);
         self.min.push(f64::INFINITY);
         self.max.push(f64::NEG_INFINITY);
-        self.changes.push(if self.level >= TraceLevel::Events {
-            vec![(0, init)]
+        if self.out.is_some() {
+            self.changes.push(Vec::new());
+            self.pend_slot.push(u32::MAX);
+            self.stream_change(0, id, init);
         } else {
-            Vec::new()
-        });
+            self.changes.push(if self.level >= TraceLevel::Events {
+                vec![(0, init)]
+            } else {
+                Vec::new()
+            });
+        }
         id
     }
 
@@ -151,7 +379,9 @@ impl Observer {
             return;
         }
         self.last[i] = v;
-        if self.level >= TraceLevel::Events {
+        if self.out.is_some() {
+            self.stream_change(t, id, v);
+        } else if self.level >= TraceLevel::Events {
             let log = &mut self.changes[i];
             match log.last_mut() {
                 Some(last) if last.0 == t => last.1 = v,
@@ -179,6 +409,63 @@ impl Observer {
     pub fn event(&mut self, e: NetEvent) {
         if self.full() {
             self.events.push(e);
+        }
+    }
+
+    /// Record a `full`-level event: a table row when streaming, else a [`NetEvent`].
+    #[inline]
+    pub fn record(&mut self, e: &EventRec) {
+        if !self.full() {
+            return;
+        }
+        let Some(out) = self.out.as_deref_mut() else {
+            let ev = self.net_event(e);
+            self.events.push(ev);
+            return;
+        };
+        let Some(tab) = out.events.as_mut() else {
+            return;
+        };
+        let t = &mut tab.t;
+        t.push(columnar::E_T, e.t);
+        t.push(columnar::E_KIND, e.kind as u8);
+        t.push(columnar::E_AT, e.at);
+        t.push(columnar::E_WHAT, e.what);
+        t.push(columnar::E_SEQ, e.seq);
+        t.push(columnar::E_DGRAM, e.dgram);
+        t.push(columnar::E_FRAG, e.frag);
+        t.push(columnar::E_BYTES, e.bytes);
+        t.push(columnar::E_QUEUE, e.queue);
+        t.push(columnar::E_TS, e.ts);
+        t.push(columnar::E_NOTE, e.note as u8);
+        t.push(columnar::E_LAT, e.lat_ns);
+        t.push(columnar::E_SPAN, e.span_ns);
+        let r = tab.end_row();
+        out.check(r);
+    }
+
+    /// The JSONL form of an event record.
+    pub fn net_event(&self, e: &EventRec) -> NetEvent {
+        let note = match e.note {
+            Note::FrameDone => format!(
+                "worst datagram latency {:.3} us, frame span {:.3} us",
+                e.lat_ns as f64 * 1e-3,
+                e.span_ns as f64 * 1e-3
+            ),
+            n => Note::LITERALS[n as usize].to_string(),
+        };
+        NetEvent {
+            t: e.t,
+            kind: e.kind,
+            at: self.locs.names[e.at as usize].clone(),
+            what: self.whats.names[e.what as usize].clone(),
+            seq: e.seq,
+            dgram: e.dgram,
+            frag: e.frag,
+            bytes: e.bytes,
+            queue: e.queue,
+            ts: e.ts,
+            note,
         }
     }
 

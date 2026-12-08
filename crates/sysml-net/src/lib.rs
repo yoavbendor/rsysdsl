@@ -8,6 +8,7 @@
 //!   its SysML path in [`observe::Observer`].
 
 pub mod builder;
+pub mod columnar;
 pub mod elaborate;
 pub mod observe;
 pub mod sim;

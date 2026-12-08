@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
+use sysml_net::columnar::RunFormat;
 use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -156,9 +157,14 @@ pub struct NetSimArgs {
     /// `--set d1.release.phase="0.004 [s]"` (paths relative to the system part).
     #[arg(long = "set", value_name = "PATH=VALUE")]
     set: Vec<String>,
-    /// Write the run (every state change, `full` events, summary) as JSONL.
+    /// Write the run (every state change, `full` events, summary). A path ending in `.jsonl`
+    /// or `.json` gets one JSONL file; any other path is a run directory of tables
+    /// (`run.json`, `states`, `changes`, `events`) streamed while the simulation runs.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Table format of a run directory: parquet (default when built with it) | arrows | jsonl.
+    #[arg(long)]
+    format: Option<String>,
     /// Print the elaborated network (NetSpec JSON) and exit without simulating.
     #[arg(long)]
     spec: bool,
@@ -182,6 +188,24 @@ pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
         ));
     }
     Ok(units)
+}
+
+/// Streaming a run frees a chunk-sized buffer per column and per page on three threads. glibc
+/// raises its mmap threshold after the first such free, then keeps the freed memory in its
+/// per-thread heaps: on 32x6 at `full` the peak RSS reached 450 MB instead of 50 MB. A fixed
+/// threshold returns those buffers to the system when they are freed.
+fn bound_heap_growth() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+        // SAFETY: mallopt only changes allocator tuning; it is called before the writer threads start.
+        unsafe {
+            mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+        }
+    }
 }
 
 pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
@@ -228,14 +252,65 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         "duration_s": spec.sim.duration_s,
         "trace_level": spec.sim.trace_level,
     });
-    let (summary, obs) = match sysml_net::sim::simulate(spec) {
+    // Where the run goes: one JSONL file, or a directory of streamed tables.
+    let dir_format = match (a.out.as_deref(), a.format.as_deref()) {
+        (None, Some(_)) => {
+            eprintln!("error: --format needs --out");
+            return ExitCode::FAILURE;
+        }
+        (None, None) | (Some(_), Some("jsonl")) => None,
+        (Some(_), Some(f)) => match f.parse::<RunFormat>() {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        (Some(p), None) => {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            (!matches!(ext, "jsonl" | "json" | "ndjson")).then(RunFormat::best)
+        }
+    };
+    let stream = match (&a.out, dir_format) {
+        (Some(dir), Some(fmt)) => Some((dir.as_path(), fmt)),
+        _ => None,
+    };
+    if stream.is_some() {
+        bound_heap_growth();
+    }
+    let (summary, mut obs) = match sysml_net::sim::simulate_to(spec, stream) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
-    if let Some(out) = &a.out {
+    if let Some((dir, _)) = stream {
+        let extra = serde_json::to_value(&summary).unwrap_or_default();
+        match obs.finish_run(&header, &extra) {
+            Ok(f) => eprintln!(
+                "wrote {} ({} states, {} changes{}){}",
+                dir.display(),
+                f.states,
+                f.changes,
+                f.events
+                    .map(|n| format!(", {n} events"))
+                    .unwrap_or_default(),
+                if f.format == RunFormat::Arrows {
+                    format!(
+                        "; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>",
+                        dir.display()
+                    )
+                } else {
+                    String::new()
+                }
+            ),
+            Err(e) => {
+                eprintln!("error: failed to write '{}': {e}", dir.display());
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if let Some(out) = &a.out {
         let file = match fs::File::create(out) {
             Ok(f) => f,
             Err(e) => {
@@ -267,7 +342,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
 
 #[derive(Args)]
 pub struct NetQueryArgs {
-    /// Run file written by `net-sim --out`.
+    /// Run written by `net-sim --out`: a JSONL file or an Arrow IPC run directory.
     run: PathBuf,
     /// State path, or a glob with `*` (`'*.clock.servo.servoState'`, `'net.sw1.egress[*].queues[7].*'`).
     path: String,
@@ -284,14 +359,18 @@ pub fn cmd_net_query(a: NetQueryArgs, pretty: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let file = match fs::File::open(Path::new(&a.run)) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("error: failed to open '{}': {e}", a.run.display());
-            return ExitCode::FAILURE;
+    let answers = if a.run.is_dir() {
+        sysml_net::columnar::query_run_dir(&a.run, &a.path, t)
+    } else {
+        match fs::File::open(Path::new(&a.run)) {
+            Ok(f) => sysml_net::observe::query_jsonl(BufReader::new(f), &a.path, t),
+            Err(e) => {
+                eprintln!("error: failed to open '{}': {e}", a.run.display());
+                return ExitCode::FAILURE;
+            }
         }
     };
-    match sysml_net::observe::query_jsonl(BufReader::new(file), &a.path, t) {
+    match answers {
         Ok(answers) if answers.is_empty() => {
             eprintln!(
                 "error: no state matches `{}` (or the run was written below the `events` trace level)",
