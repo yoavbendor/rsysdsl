@@ -23,9 +23,9 @@ shows the loop what it missed. Ideas that only add export formats help only if s
 | 9a | Structural query (`--select`) | **Do (P1)** | The grader's other half: "every attribute with a default and no source", "ports with no connection". It shares the element listing with the diff. |
 | 4b | Design Structure Matrix | **Do (P2, small)** | Coupling analysis from connections we already have; it fits the `review` dossier and the viewer. |
 | 1 | Obfuscation | **Do, narrow (P2)** | Real models renamed so a model under test cannot recall them from training (T5 §0.2 had to check contamination by hand). Also lets users share repro models. We reimplement it: the source repository declares no license. |
-| 7a | MCP server | **Do, thin (P3)** | Gives agents outside a shell (chat and desktop clients) `check`, `review`, `tbd`, `budget`, `diff`, `query`, `net-sim`, `net-query` and `net-view` as typed tools. Our own loop gains nothing, because it already calls the CLI. |
-| 3a | ReqIF import / export | **Ask** | ReqIF import could make a better source: requirements arrive with stable IDs, which helps provenance. It only pays off if your requirements live in DOORS, Polarion or a similar tool. Export only pays off with a consumer. |
-| 5 | Cameo `.mdzip` / SysML v1 XMI importer | **Ask, else defer** | A large job (a v1-to-v2 mapping and an elision ledger). It is worth it only if existing v1 models are a real input for you. |
+| 3a | ReqIF import / export | **Do (P1)** | Requirements live in Polarion (some projects in DOORS); both export ReqIF. Import gives the loop requirements with their real IDs, so each model requirement can be checked against its source item. Export sends the trace (which parts satisfy, which checks verify) back to the requirements tool. |
+| 7a | MCP server | **Do, thin (P3, last)** | Wanted, but not urgent. It gives agents outside a shell (chat and desktop clients) `check`, `review`, `tbd`, `budget`, `diff`, `query`, `net-sim`, `net-query` and `net-view` as typed tools. Our own loop gains nothing, because it already calls the CLI. |
+| 5 | Cameo `.mdzip` / SysML v1 XMI importer | **No** | There are no SysML v1 models to start from. |
 | 8 | `.kpar` packaging | **Defer** | Cheap (a zip plus two JSON files). Do it when we need to hand `sysml-std` or `SysmlStdNet` to a non-Rust SysML v2 tool (sysand, SysIDE). |
 | 10.3 | Behaviour control flow, use case / stakeholder / concern | **Measure first (P2 spike)** | Do it only if the trial keys show source facts the DSL cannot hold (operating sequences, actors, concerns). If they don't, defer. |
 | 6b | Deterministic SVG export | **Defer** | The HTML viewer covers human review. Static SVG helps only docs pipelines that cannot embed HTML. |
@@ -71,6 +71,31 @@ gives false passes.
 - The loop's coverage step and the graders use it: "attributes with a value and no `Source:`" is the T5 §5 item 3 leak as one query.
 - **DoD:** tests per selector on the example models. One query reproduces run 2's `cores = 1` leak from T5.
 
+### Step 2b: ReqIF in and out (P1; Haiku implements the reader and the writer, I review)
+Polarion is the main source; DOORS (Classic through its ReqIF export, or DOORS Next) must also work. Both write ReqIF 1.x, as a `.reqif` file or as a `.reqifz` zip.
+
+- **Read (docmem):** a `reqif` reader in `docmem/readers.py`, under the reader contract test.
+  - Each SPEC-OBJECT becomes one section. The heading is the requirement's ID and title, and the body is the text (XHTML rendered to markdown) plus its attributes (type, status, ...).
+  - The SPECIFICATION hierarchy becomes heading levels, and SPEC-RELATIONS become "links to" lines.
+  - Passages therefore cite the requirement ID, and `docmem find` / `next-fact` work on requirements like on any document.
+- **Use in the model:**
+  - The loop's prompt tells the model to use the source requirement's ID as `#[sysml::requirement(id = ...)]` and to quote its text in `#[sysml::rationale]`.
+  - A new `reconcile` check (or a `--reqif` input to it) lists source requirements with no model requirement. It also lists model requirement IDs that are missing from the ReqIF file, and requirements whose text differs from the source.
+- **Write (rsysdsl):** `rsysdsl reqif-export` writes the model's requirements, with the same IDs, plus relations (satisfied by part, verified by scenario or verdict).
+  - The file goes back into Polarion or DOORS as an update of the same items.
+  - Which relation types and attribute names the import maps is set in the tool's ReqIF import configuration. Step 2b finds the minimal set that works.
+- **Needs from you:**
+  - one small ReqIF export from Polarion, and one from DOORS if possible;
+  - a few requirements are enough, renamed if needed (step 4's obfuscation can do this once it exists);
+  - the Polarion work item types and link roles you use (e.g. "verifies", "is satisfied by").
+  - Without real exports the reader is built against the ReqIF 1.2 schema and public samples, and checked on your files when they arrive.
+- **DoD:**
+  - the reader passes the contract test, and a Polarion-style and a DOORS-style sample both render with IDs, hierarchy and relations;
+  - `.reqifz` is read too;
+  - a model built from a ReqIF source passes the new reconcile check;
+  - `reqif-export` output validates against the ReqIF 1.2 XSD and re-reads through the docmem reader with the same IDs and text;
+  - a real Polarion import of the export is done with you.
+
 ### Step 3: Design Structure Matrix (P2; Haiku implements)
 - **N×N matrix** of the parts under a root, built from connections (`connect`, flows, bindings).
 - **Outputs:** the matrix with clustering (a reordering that puts coupled parts together), coupling counts, and parts whose links cross subsystem boundaries.
@@ -105,8 +130,10 @@ gives false passes.
 - Update `docs/AWESOME_SYSML_BACKLOG.md` with the decision and the shipped command.
 - Commit, push, and run the CI pages smoke test.
 
-## Questions for you
+## Answers (2026-12-08)
 
-1. Do your requirements live in DOORS, Polarion, Jama or a similar tool? If yes, ReqIF import (as a docmem reader) moves into step 2.
-2. Do you have existing SysML v1 / Cameo models you'd want to start from? If yes, the importer gets its own plan.
-3. Is the MCP server wanted for chat or desktop use, or is CLI access through Claude Code enough? If CLI is enough, step 6 drops.
+1. Requirements are mainly in Polarion, some projects in DOORS: ReqIF import and export are step 2b.
+2. No SysML v1 models: the importer is declined.
+3. A thin MCP server is wanted, at low priority: step 6 stays last.
+
+Order: step 0, step 1 (diff), step 2 (query), step 2b (ReqIF), step 3 (DSM), step 4 (obfuscation), step 5 (spike), step 6 (MCP).
