@@ -83,22 +83,61 @@ pub struct ReconcileSummary {
     pub kg_conflicts: usize,
     pub unresolved_conflicts: usize,
     pub stale_docs: usize,
+    /// `matched_entities / kg_entities` in percent (100 when the KG has no entities).
+    #[serde(default)]
+    pub entity_coverage_pct: f64,
+}
+
+/// Default minimum entity coverage (percent) below which a reconcile run is `incomplete`.
+pub const DEFAULT_MIN_ENTITY_COVERAGE_PCT: f64 = 80.0;
+
+/// Verdict of a reconcile run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReconcileStatus {
+    /// No errors, and entity coverage is at or above the minimum.
+    Pass,
+    /// No errors, but fewer KG entities are matched than the minimum coverage requires.
+    Incomplete,
+    /// At least one error finding.
+    Fail,
+}
+
+impl ReconcileStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReconcileStatus::Pass => "pass",
+            ReconcileStatus::Incomplete => "incomplete",
+            ReconcileStatus::Fail => "fail",
+        }
+    }
 }
 
 /// Full report produced by [`reconcile_model`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReconcileReport {
+    /// `status == pass`.
     pub ok: bool,
+    /// `fail` on any error finding, `incomplete` when entity coverage is below the minimum,
+    /// else `pass`.
+    pub status: ReconcileStatus,
     pub summary: ReconcileSummary,
     pub findings: Vec<ReconcileFinding>,
 }
 
 /// Reconcile a `sysml_ir::Model` against a `KgExport` (and optional corpus directory for
-/// SHA-256 stale-file checks).
-pub fn reconcile_model(
+/// SHA-256 stale-file checks), with [`DEFAULT_MIN_ENTITY_COVERAGE_PCT`] as the minimum coverage.
+pub fn reconcile_model(model: &Model, kg: &KgExport, corpus_dir: Option<&Path>) -> ReconcileReport {
+    reconcile_model_with_min_coverage(model, kg, corpus_dir, DEFAULT_MIN_ENTITY_COVERAGE_PCT)
+}
+
+/// [`reconcile_model`] with an explicit minimum entity coverage (percent): below it the run is
+/// `incomplete`, so a model that matches few KG entities cannot read as a pass.
+pub fn reconcile_model_with_min_coverage(
     model: &Model,
     kg: &KgExport,
     corpus_dir: Option<&Path>,
+    min_entity_coverage_pct: f64,
 ) -> ReconcileReport {
     let mut findings = Vec::new();
 
@@ -326,10 +365,27 @@ pub fn reconcile_model(
         .iter()
         .any(|f| f.severity == ReconcileSeverity::Error);
 
+    let kg_entities = kg.entities.len();
+    let raw_entity_coverage = if kg_entities == 0 {
+        100.0
+    } else {
+        matched_entities as f64 * 100.0 / kg_entities as f64
+    };
+    let entity_coverage_pct = (raw_entity_coverage * 10.0).round() / 10.0;
+
+    let status = if has_errors {
+        ReconcileStatus::Fail
+    } else if raw_entity_coverage + 1e-9 < min_entity_coverage_pct {
+        ReconcileStatus::Incomplete
+    } else {
+        ReconcileStatus::Pass
+    };
+
     ReconcileReport {
-        ok: !has_errors,
+        ok: status == ReconcileStatus::Pass,
+        status,
         summary: ReconcileSummary {
-            kg_entities: kg.entities.len(),
+            kg_entities,
             matched_entities,
             missing_entities,
             alias_drift_count,
@@ -339,6 +395,7 @@ pub fn reconcile_model(
             kg_conflicts: kg.conflicts_and_gaps.len(),
             unresolved_conflicts,
             stale_docs,
+            entity_coverage_pct,
         },
         findings,
     }
@@ -350,10 +407,11 @@ pub fn render_reconcile_markdown(report: &ReconcileReport) -> String {
     let mut out = String::new();
     out.push_str("# Knowledge Graph Reconciliation Report\n\n");
     out.push_str(&format!(
-        "- **Status:** {}\n- **KG Entities Matched:** {}/{} (missing: {}, alias drift: {})\n- **Provenance Coverage:** {}/{} ({:.1}%)\n- **KG Conflicts/Gaps:** {} ({} unrecorded in model)\n- **Stale Corpus Docs:** {}\n\n",
-        if report.ok { "PASS" } else { "FAIL" },
+        "- **Status:** {}\n- **KG Entities Matched:** {}/{} ({:.1}%; missing: {}, alias drift: {})\n- **Provenance Coverage:** {}/{} ({:.1}%)\n- **KG Conflicts/Gaps:** {} ({} unrecorded in model)\n- **Stale Corpus Docs:** {}\n\n",
+        report.status.as_str().to_uppercase(),
         s.matched_entities,
         s.kg_entities,
+        s.entity_coverage_pct,
         s.missing_entities,
         s.alias_drift_count,
         s.cited_model_elements,
@@ -459,8 +517,11 @@ mod tests {
             }],
         };
 
+        // 1 of 3 KG entities matched is 33.3%, below the default 80% minimum: incomplete, not ok.
         let report = reconcile_model(&model, &kg, None);
-        assert!(report.ok); // warnings/info only unless stale docs or --strict
+        assert_eq!(report.status, ReconcileStatus::Incomplete);
+        assert!(!report.ok);
+        assert_eq!(report.summary.entity_coverage_pct, 33.3);
         assert_eq!(report.summary.matched_entities, 1);
         assert_eq!(report.summary.alias_drift_count, 1);
         assert_eq!(report.summary.missing_entities, 1);
@@ -469,5 +530,43 @@ mod tests {
         assert!(report.findings.iter().any(|f| f.code == "R002" && f.element == "PX4IO"));
         assert!(report.findings.iter().any(|f| f.code == "R003" && f.element == "TestPkg::PX4IO"));
         assert!(report.findings.iter().any(|f| f.code == "R004" && f.element == "CONFLICT-01"));
+
+        // Warnings and info only: with the minimum at 0 the same run passes.
+        let relaxed = reconcile_model_with_min_coverage(&model, &kg, None, 0.0);
+        assert_eq!(relaxed.status, ReconcileStatus::Pass);
+        assert!(relaxed.ok);
+    }
+
+    /// A5: 1 of 4 KG entities matched is `incomplete` at the default minimum and `pass` once the
+    /// minimum is lowered to 20%.
+    #[test]
+    fn one_of_four_entities_matched_is_incomplete_until_minimum_is_lowered() {
+        let model = Model::new(vec![Package {
+            name: "TestPkg".into(),
+            members: vec![PackageMember::PartDef(PartDef {
+                name: "Alpha".into(),
+                ..Default::default()
+            })],
+            ..Default::default()
+        }]);
+        let entities: BTreeMap<String, KgEntity> = ["Alpha", "Beta", "Gamma", "Delta"]
+            .iter()
+            .map(|n| (n.to_string(), KgEntity::default()))
+            .collect();
+        let kg = KgExport {
+            engine: "test".into(),
+            entities,
+            conflicts_and_gaps: vec![],
+        };
+        let default_run = reconcile_model(&model, &kg, None);
+        assert_eq!(default_run.summary.matched_entities, 1);
+        assert_eq!(default_run.summary.kg_entities, 4);
+        assert_eq!(default_run.summary.entity_coverage_pct, 25.0);
+        assert_eq!(default_run.status, ReconcileStatus::Incomplete);
+        assert!(!default_run.ok);
+
+        let lowered = reconcile_model_with_min_coverage(&model, &kg, None, 20.0);
+        assert_eq!(lowered.status, ReconcileStatus::Pass);
+        assert!(lowered.ok);
     }
 }

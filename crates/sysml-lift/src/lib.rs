@@ -12,6 +12,6 @@ pub mod codegen;
 pub mod compare;
 pub mod lift;
 
-pub use codegen::{generate_rust_dsl, CodegenOptions};
+pub use codegen::{generate_rust_dsl, generate_rust_dsl_with_drops, CodegenOptions, RustDropped};
 pub use compare::{compare_sysml_roundtrip, extract_semantic_graph, RoundTripDiff, SemanticGraph};
 pub use lift::{lift_sysml_source, lift_sysml_units, LiftReport, LiftStats, UnsupportedConstruct};

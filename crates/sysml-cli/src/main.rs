@@ -7,6 +7,7 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
     build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
-    iso26262_metadata_package, lint_model, reconcile_model, render_budget_markdown,
+    iso26262_metadata_package, lint_model, overall_not_applicable, render_budget_markdown,
     render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
     render_refute_markdown, render_review_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
@@ -30,7 +31,10 @@ mod net;
 mod scaffold;
 mod trace_log;
 
-use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
+use sysml_lift::{
+    compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
+    RustDropped,
+};
 
 #[derive(Parser)]
 #[command(
@@ -443,6 +447,11 @@ enum Commands {
         /// Exit with non-zero code on any error OR warning (alias drift, missing entity, unresolved conflict).
         #[arg(long)]
         strict: bool,
+
+        /// Minimum percentage of KG entities the model must match (`matched / kg entities`).
+        /// Below it the status is `incomplete` and the run exits non-zero.
+        #[arg(long, default_value_t = sysml_emit::DEFAULT_MIN_ENTITY_COVERAGE_PCT)]
+        min_entity_coverage: f64,
     },
 
     /// Compute cross-domain budgets (mass, power, waste heat, cost), DAG critical-path latency, FPS bottleneck, and top-3 hot spots.
@@ -480,6 +489,7 @@ enum Commands {
         max_cost_usd: Option<f64>,
 
         /// Exit 1 unless `ok`: every domain with a limit must be `pass` (`fail` or `incomplete` exit 1).
+        /// `ok` is also false when every domain is `not_applicable` (nothing to check); that case still exits 0.
         #[arg(long)]
         strict: bool,
     },
@@ -1077,6 +1087,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             corpus_dir,
             format,
             strict,
+            min_entity_coverage,
         } => cmd_reconcile(
             &kg,
             &files,
@@ -1084,6 +1095,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             corpus_dir.as_deref(),
             format,
             strict,
+            min_entity_coverage,
             pretty,
         ),
         Commands::Budget {
@@ -1399,6 +1411,7 @@ fn load_files_or_builtin(files: &[PathBuf], model_name: &str) -> Result<sysml_ir
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_reconcile(
     kg_path: &Path,
     files: &[PathBuf],
@@ -1406,8 +1419,13 @@ fn cmd_reconcile(
     corpus_dir: Option<&Path>,
     format: LintFormat,
     strict: bool,
+    min_entity_coverage: f64,
     pretty: bool,
 ) -> ExitCode {
+    if !(0.0..=100.0).contains(&min_entity_coverage) {
+        eprintln!("error: --min-entity-coverage must be between 0 and 100");
+        return ExitCode::from(2);
+    }
     let kg_raw = match fs::read_to_string(kg_path) {
         Ok(s) => s,
         Err(e) => {
@@ -1444,7 +1462,8 @@ fn cmd_reconcile(
         }
     };
 
-    let report = reconcile_model(&model, &kg, corpus_dir);
+    let report =
+        sysml_emit::reconcile_model_with_min_coverage(&model, &kg, corpus_dir, min_entity_coverage);
     match format {
         LintFormat::Markdown => print!("{}", render_reconcile_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
@@ -1492,7 +1511,9 @@ fn cmd_budget(
         LintFormat::Markdown => print!("{}", render_budget_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
     }
-    if strict && !report.ok {
+    // Nothing to check at all (every domain `not_applicable`) keeps the exit code it had before:
+    // `ok` is false there, so it does not read as a pass, but `--strict` does not start to fail.
+    if strict && !report.ok && !overall_not_applicable(&report) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -2229,6 +2250,15 @@ fn cmd_audit(
         )
     };
     sysml_emit::apply_maturity(&mut report, maturity, strict);
+    let v = &report.verification;
+    eprintln!(
+        "audit: {} open TBDs; requirements: {} pass, {} fail, {} unknown, {} error",
+        v.open_tbds,
+        v.requirements.pass,
+        v.requirements.fail,
+        v.requirements.unknown,
+        v.requirements.error
+    );
     print_json(&report, pretty);
     if report.ok {
         ExitCode::SUCCESS
@@ -2335,6 +2365,19 @@ fn cmd_trace_matrix(
     ExitCode::SUCCESS
 }
 
+/// `attribute_def 1, flow 2`: the count of each kind of construct the Rust DSL drops.
+fn rust_dropped_summary(dropped: &[RustDropped]) -> String {
+    let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in dropped {
+        *by_kind.entry(d.kind.as_str()).or_default() += 1;
+    }
+    by_kind
+        .iter()
+        .map(|(kind, n)| format!("{kind} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty: bool) -> ExitCode {
     let units = match read_units(files) {
         Ok(u) => u,
@@ -2343,7 +2386,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             return ExitCode::from(2);
         }
     };
-    let report = lift_sysml_units(&units);
+    let mut report = lift_sysml_units(&units);
     if !report.parse_errors.is_empty() {
         for err in &report.parse_errors {
             eprintln!("parse error: {err}");
@@ -2351,13 +2394,14 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
         return ExitCode::from(2);
     }
 
-    let rust_src = generate_rust_dsl(
+    let (rust_src, rust_dropped) = generate_rust_dsl_with_drops(
         &report.model,
         &CodegenOptions {
             emit_model_fn: true,
             emit_main_emitter: emit_main,
         },
     );
+    report.stats.rust_dropped_count = rust_dropped.len();
 
     if let Some(path) = &output {
         if let Err(e) = fs::write(path, &rust_src) {
@@ -2373,6 +2417,13 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             report.unsupported.len()
         );
     }
+    if !rust_dropped.is_empty() {
+        eprintln!(
+            "warning: lossy lift: the Rust DSL drops {} construct(s) ({}); see rust_dropped",
+            rust_dropped.len(),
+            rust_dropped_summary(&rust_dropped)
+        );
+    }
 
     #[derive(Serialize)]
     struct LiftOutput {
@@ -2380,6 +2431,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
         output_path: Option<String>,
         stats: sysml_lift::LiftStats,
         unsupported: Vec<sysml_lift::UnsupportedConstruct>,
+        rust_dropped: Vec<RustDropped>,
         rust_bytes: usize,
         rust_source: String,
     }
@@ -2389,6 +2441,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             output_path: output.map(|p| p.display().to_string()),
             stats: report.stats,
             unsupported: report.unsupported,
+            rust_dropped,
             rust_bytes: rust_src.len(),
             rust_source: rust_src,
         },
