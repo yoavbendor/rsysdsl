@@ -140,7 +140,7 @@ Order: step 0, step 1 (diff), step 2 (query), step 2b (ReqIF), step 3 (DSM), ste
 
 ## Step 0 results (main 9d03bc3)
 
-Measured on the pinned binary `/tmp/claude-0/haiku-step0/rsysdsl` (built from this code). Repro files are in `step0-repros/`. Counts: 7 fixed, 7 partly fixed, 33 open, 0 not a bug, 2 could not check (49 rows).
+Measured on the pinned binary `/tmp/claude-0/haiku-step0/rsysdsl` (built from this code). Repro files are in `step0-repros/`. Counts: 7 fixed, 8 partly fixed, 31 open, 1 data row, 2 could not check (49 rows). Reviewed by the coordinator: the N3 clash, the seeded-defect verdicts, the attribute-def drop (`unsupported_count: 0`) and the unit messages were re-run and match; T5 #8 was reclassified (non-SI symbols are rejected by design, with a hint).
 
 Repro paths: `R/` = `docs/reviews/2026-12-07-eval-work-review/repros/`, `S/` = `step0-repros/`.
 
@@ -156,8 +156,8 @@ Repro paths: `R/` = `docs/reviews/2026-12-07-eval-work-review/repros/`, `S/` = `
 | T5 #5 | budget PASS with 0 contributors | open | `budget --files probe_model.sysml` ; `budget.rs:1096` | mass `"status":"pass","contributors":0,"reasons":["no contributors"]` |
 | T5 #6 | audit gate passes an unverified model | partly | `audit --files probe.sysml --stdlib --strict`; same with `--maturity release` | default rc=0 with `tbd_count: 2`, verdicts `unknown`; `release` rc=1; `AGENTS.md:122` gate has no `--maturity` |
 | T5 #7 | bus rates blank, no lint says so | open | `crates/sysml-emit/src/lint.rs:20-40` (rule list) | no rule for interface without rate |
-| T5 #8 | unit table (ohm, MHz, degC, bytes) | open | units probe `cargo check`, `S/t5_08_units_cargo_check.txt` | `unit symbol \`ohm\` … not defined in the OMG SysML v2 SI library`; `unknown unit symbol \`B\`` |
-| T5 #8 | units accepted | open | same log | accepted: `Ω`, `K`, `mm`, `V`, `W`, `s`; rejected: `ohm`, `MHz`, `kHz`, `degC`, `mA`, `ms`, `GHz`, `B`, `bit`, `byte`, `kB`, `MB`, `MiB`, `Mbit` |
+| T5 #8 | unit table (ohm, MHz, degC, bytes) | partly (by design) | `crates/sysml-core/src/units.rs` marks `ohm`, `MHz`, `degC` as known non-SI symbols (`x(...)`); `S/t5_08_units_cargo_check.txt` | each is rejected with a conversion hint (`help: use \`Hz\` instead…`), because the OMG `SI` package lacks them; the real gap is information units (`unknown unit symbol \`B\``) |
+| T5 #8 | units accepted | (data) | same log | accepted: `Ω`, `K`, `mm`, `V`, `W`, `s`; rejected with a hint: `ohm`, `MHz`, `kHz`, `degC`, `mA`, `ms`, `GHz`; unknown: `B`, `bit`, `byte`, `kB`, `MB`, `MiB`, `Mbit` |
 | T5 #9 | import hint names the package | open | `S/t5_09_no_import.sysml` (audit) | `unresolved reference \`DataBusPort\`` (no package named); with `SysmlStdFlows` import rc 0 (`S/t5_09_with_import.sysml`) |
 | T5 #10 | docmem to KG with alias mining | partly | `tools/corpus_kg/px4_docmem_kg.py:33` | `CANONICAL_ALIASES` is a hand-seeded dict; no "also known as" or `X (Y)` mining (grep) |
 | T5 #11 | R001 misses state defs, protocols, terms; no out-of-scope marker | open | `reconcile.rs:132`, `:158`, `:161`, `:187` | only part, requirement and item names are inserted |
@@ -216,8 +216,8 @@ False passes:
 9. Tier 2 PASS means only that `validate` exits 0; `validate` does not catch the unresolved `Temp` that `audit --strict` reports.
 
 Cost and noise:
-10. The loop gate blocks on 3 info codes, so apollo11 is NEEDS_FIXES (`modeling_agent_loop.py:676-680`).
-11. Unit table: `ohm`, `MHz`, `degC`, `kHz`, `mA`, `ms`, `GHz` and all byte/bit units are rejected, while `Ω` is accepted.
+10. The loop gate still treats 3 info codes as actionable (`modeling_agent_loop.py:676-680`). Separately, apollo11-model is NEEDS_FIXES on one `hollow-requirement` warning (CLR-R057).
+11. No information units (`B`, `bit`, `byte`, ...), so memory sizes and data rates cannot be modelled. Non-SI symbols such as `MHz` and `degC` are rejected by design, with a conversion hint.
 12. `overlapping_guards` false positive on mutually exclusive guards (`S/t5_13b_guards_fp.sysml`).
 13. Unresolved references are warnings, not errors (`R/defect_unresolved_typo.sysml`).
 14. A `DataBusPort` unresolved reference names no package (`S/t5_09_no_import.sysml`).
