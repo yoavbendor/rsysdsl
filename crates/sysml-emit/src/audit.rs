@@ -11,9 +11,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use sysml_ir::{PartUsage, 
-    Model, Package, PackageMember, RequirementDef, RequirementUsage, TbdPhase, VerificationReport,
-    VerificationStatus,
+use sysml_ir::{
+    Import, ImportWildcard, Model, Package, PackageMember, PartUsage, RequirementDef,
+    RequirementUsage, TbdPhase, VerificationReport, VerificationStatus,
 };
 
 use crate::tbd::{collect_tbd_ledger, overdue_at, TbdEntry};
@@ -84,25 +84,23 @@ pub struct RequirementEvaluation {
 /// Evaluate every requirement definition's `require constraint`s on its own values.
 pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
     use crate::expr_eval::{combine, evaluate_constraint, Evaluator, RequirementScope};
-    let mut req_defs: BTreeMap<String, &RequirementDef> = BTreeMap::new();
-    let (mut sat, mut calcs) = (BTreeSet::new(), 0usize);
-    for pkg in &model.packages {
-        collect_pkg(pkg, &mut req_defs, &mut sat, &mut calcs);
-    }
+    let index = index_requirements(model);
     let ev = Evaluator::new(model);
-    req_defs
+    index
+        .defs
         .iter()
-        .filter(|(_, r)| !r.require_constraints.is_empty())
-        .map(|(name, r)| {
+        .filter(|e| !e.def.require_constraints.is_empty())
+        .map(|e| {
+            let r = e.def;
             let scope = RequirementScope::new(model, r);
             let constraints: Vec<_> = r
                 .require_constraints
                 .iter()
                 .map(|c| evaluate_constraint(&ev, c, &scope))
                 .collect();
-            let id = r.short_name.as_deref().unwrap_or(name.as_str());
+            let id = r.short_name.as_deref().unwrap_or(r.name.as_str());
             RequirementEvaluation {
-                requirement: format!("{id} ({name})"),
+                requirement: format!("{id} ({})", e.display),
                 verdict: combine(&constraints),
                 constraints,
             }
@@ -204,18 +202,8 @@ fn build_audit_report(
     val: crate::validate::ValidationReport,
     strict: bool,
 ) -> AuditReport {
-    let mut req_defs: BTreeMap<String, &RequirementDef> = BTreeMap::new();
-    let mut satisfied_req_names: BTreeSet<String> = BTreeSet::new();
-    let mut total_calcs = 0usize;
-
-    for pkg in &model.packages {
-        collect_pkg(
-            pkg,
-            &mut req_defs,
-            &mut satisfied_req_names,
-            &mut total_calcs,
-        );
-    }
+    let index = index_requirements(model);
+    let total_calcs = index.total_calcs;
 
     let mut findings = Vec::new();
     if !val.valid {
@@ -251,19 +239,18 @@ fn build_audit_report(
     }
 
     let mut orphan_requirements = Vec::new();
-    for (req_name, rdef) in &req_defs {
-        let req_id = rdef.short_name.as_deref().unwrap_or(req_name.as_str());
-        let is_satisfied =
-            satisfied_req_names.contains(req_name) || satisfied_req_names.contains(req_id);
-        if !is_satisfied {
-            let label = format!("{req_id} ({req_name})");
+    for e in &index.defs {
+        let req_id = e.def.short_name.as_deref().unwrap_or(e.def.name.as_str());
+        if !index.satisfied.contains(&e.qname) {
+            let label = format!("{req_id} ({})", e.display);
             orphan_requirements.push(label.clone());
             findings.push(AuditFinding {
                 rule: "orphan-requirement".to_string(),
                 severity: "error".to_string(),
                 element: label,
                 message: format!(
-                    "requirement `{req_name}` has no `satisfy` link in any part or specification"
+                    "requirement `{}` has no `satisfy` link in any part or specification",
+                    e.display
                 ),
             });
         }
@@ -278,11 +265,12 @@ fn build_audit_report(
                 passed_ids.insert(v.req_name.as_str());
             }
         }
-        for (req_name, rdef) in &req_defs {
+        for e in &index.defs {
+            let rdef = e.def;
             if !rdef.require_constraints.is_empty() {
-                let req_id = rdef.short_name.as_deref().unwrap_or(req_name.as_str());
-                if !passed_ids.contains(req_id) && !passed_ids.contains(req_name.as_str()) {
-                    let label = format!("{req_id} ({req_name})");
+                let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+                if !passed_ids.contains(req_id) && !passed_ids.contains(rdef.name.as_str()) {
+                    let label = format!("{req_id} ({})", e.display);
                     unverified_constrained_requirements.push(label.clone());
                     findings.push(AuditFinding {
                         rule: "unverified-constrained-requirement".to_string(),
@@ -298,13 +286,14 @@ fn build_audit_report(
     }
 
     let mut hollow_requirements = Vec::new();
-    for (req_name, rdef) in &req_defs {
+    for e in &index.defs {
+        let rdef = e.def;
         let ev = crate::evidence::analyze_requirement(rdef);
         if ev.hollow_comparisons.is_empty() {
             continue;
         }
-        let req_id = rdef.short_name.as_deref().unwrap_or(req_name.as_str());
-        let label = format!("{req_id} ({req_name})");
+        let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+        let label = format!("{req_id} ({})", e.display);
         hollow_requirements.push(label.clone());
         findings.push(AuditFinding {
             rule: "hollow-requirement".to_string(),
@@ -343,7 +332,7 @@ fn build_audit_report(
         }
     }
 
-    let total_requirements = req_defs.len();
+    let total_requirements = index.defs.len();
     let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
     let strict_ok = !strict || (val.warning_count == 0 && evaluation_errors == 0);
     let ok = val.valid
@@ -375,127 +364,351 @@ fn build_audit_report(
     report
 }
 
-fn collect_pkg<'a>(
-    pkg: &'a Package,
-    req_defs: &mut BTreeMap<String, &'a RequirementDef>,
-    satisfied_req_names: &mut BTreeSet<String>,
-    total_calcs: &mut usize,
-) {
-    // Requirement usage name -> definition name, model-wide, so a `satisfy <usage>` anywhere
-    // (package level, part def, nested part usage) also satisfies the usage's definition.
-    let mut usage_to_def: BTreeMap<String, String> = BTreeMap::new();
-    let mut satisfied: BTreeSet<String> = BTreeSet::new();
-    collect_pkg_inner(
-        pkg,
-        false,
-        req_defs,
-        &mut usage_to_def,
-        &mut satisfied,
-        total_calcs,
-    );
-    for key in satisfied {
-        if let Some(def_name) = usage_to_def.get(&key) {
-            satisfied_req_names.insert(def_name.clone());
-        }
-        satisfied_req_names.insert(key);
+/// A requirement definition, with its package-qualified name (`PkgA::MaxTempReq`).
+struct ReqDefEntry<'a> {
+    qname: String,
+    pkg: String,
+    def: &'a RequirementDef,
+    /// The simple name, or the qualified name when the simple name is declared more than once.
+    display: String,
+}
+
+/// A requirement usage (`requirement x : Req;`), resolved to a definition after collection.
+struct ReqUsageEntry {
+    qname: String,
+    name: String,
+    type_ref: String,
+    scope: Scope,
+}
+
+/// The lexical scope a name is written in: enclosing packages (innermost first) and every
+/// import of those packages.
+#[derive(Clone, Default)]
+struct Scope {
+    pkg: String,
+    names: Vec<String>,
+    imports: Vec<Import>,
+}
+
+#[derive(Default)]
+struct ReqIndex<'a> {
+    defs: Vec<ReqDefEntry<'a>>,
+    usages: Vec<ReqUsageEntry>,
+    /// Raw `satisfy` references, each with the scope it is written in.
+    satisfies: Vec<(String, Scope)>,
+    total_calcs: usize,
+    /// Qualified names of the definitions that some `satisfy` link resolves to.
+    satisfied: BTreeSet<String>,
+}
+
+fn qualify(pkg: &str, name: &str) -> String {
+    if pkg.is_empty() {
+        name.to_string()
+    } else {
+        format!("{pkg}::{name}")
     }
 }
 
-fn collect_pkg_inner<'a>(
-    pkg: &'a Package,
-    in_library: bool,
-    req_defs: &mut BTreeMap<String, &'a RequirementDef>,
-    usage_to_def: &mut BTreeMap<String, String>,
-    satisfied: &mut BTreeSet<String>,
-    total_calcs: &mut usize,
-) {
+/// Strips quotes and whitespace from each segment of a possibly qualified name.
+fn normalize_ref(raw: &str) -> String {
+    raw.trim()
+        .split("::")
+        .map(|s| s.trim().trim_matches('\''))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Collect every requirement definition and usage, and every `satisfy` reference, with its scope.
+fn index_requirements(model: &Model) -> ReqIndex<'_> {
+    let mut idx = ReqIndex::default();
+    let root = Scope::default();
+    for pkg in &model.packages {
+        index_pkg(pkg, &root, false, &mut idx);
+    }
+    let satisfied = satisfied_defs(&idx);
+    idx.satisfied = satisfied;
+
+    let displays: Vec<String> = {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in &idx.defs {
+            *counts.entry(e.def.name.as_str()).or_default() += 1;
+        }
+        idx.defs
+            .iter()
+            .map(|e| {
+                if counts[e.def.name.as_str()] == 1 {
+                    e.def.name.clone()
+                } else {
+                    e.qname.clone()
+                }
+            })
+            .collect()
+    };
+    for (e, display) in idx.defs.iter_mut().zip(displays) {
+        e.display = display;
+    }
+    idx.defs.sort_by(|a, b| {
+        (a.def.name.as_str(), a.qname.as_str()).cmp(&(b.def.name.as_str(), b.qname.as_str()))
+    });
+    idx
+}
+
+fn index_pkg<'a>(pkg: &'a Package, parent: &Scope, in_library: bool, idx: &mut ReqIndex<'a>) {
+    let qpkg = qualify(&parent.pkg, &pkg.name);
+    let mut names = vec![qpkg.clone()];
+    names.extend(parent.names.iter().cloned());
+    let mut imports = parent.imports.clone();
+    imports.extend(pkg.imports.iter().cloned());
+    let scope = Scope {
+        pkg: qpkg,
+        names,
+        imports,
+    };
     // Requirement *definitions* in a `library package` are reusable templates, not model
     // requirements: they are never orphans themselves (their usages are checked instead).
     let in_library = in_library || pkg.is_library;
     for member in &pkg.members {
         match member {
-            PackageMember::Package(sub) => {
-                collect_pkg_inner(sub, in_library, req_defs, usage_to_def, satisfied, total_calcs);
-            }
+            PackageMember::Package(sub) => index_pkg(sub, &scope, in_library, idx),
             PackageMember::RequirementDef(r) => {
                 if !in_library {
-                    req_defs.insert(r.name.clone(), r);
+                    idx.defs.push(ReqDefEntry {
+                        qname: qualify(&scope.pkg, &r.name),
+                        pkg: scope.pkg.clone(),
+                        def: r,
+                        display: String::new(),
+                    });
                 }
             }
-            PackageMember::CalcDef(_) => {
-                *total_calcs += 1;
-            }
+            PackageMember::CalcDef(_) => idx.total_calcs += 1,
             PackageMember::PartDef(p) => {
                 for s in &p.satisfies {
-                    satisfied.insert(simple_name(&s.requirement));
+                    idx.satisfies
+                        .push((normalize_ref(&s.requirement), scope.clone()));
                 }
                 for ru in &p.requirements {
-                    collect_req_usage_into(ru, usage_to_def, satisfied);
+                    index_req_usage(ru, &scope, idx);
                 }
                 for pu in &p.parts {
-                    collect_part_usage_satisfies(pu, usage_to_def, satisfied);
+                    index_part_usage(pu, &scope, idx);
                 }
             }
-            PackageMember::PartUsage(pu) => {
-                collect_part_usage_satisfies(pu, usage_to_def, satisfied);
-            }
-            PackageMember::RequirementUsage(ru) => {
-                collect_req_usage_into(ru, usage_to_def, satisfied);
-            }
+            PackageMember::PartUsage(pu) => index_part_usage(pu, &scope, idx),
+            PackageMember::RequirementUsage(ru) => index_req_usage(ru, &scope, idx),
             PackageMember::Satisfy(s) => {
-                satisfied.insert(simple_name(&s.requirement));
+                idx.satisfies
+                    .push((normalize_ref(&s.requirement), scope.clone()));
             }
             _ => {}
         }
     }
 }
 
-fn collect_part_usage_satisfies(
-    pu: &PartUsage,
-    usage_to_def: &mut BTreeMap<String, String>,
-    satisfied: &mut BTreeSet<String>,
-) {
+fn index_part_usage<'a>(pu: &'a PartUsage, scope: &Scope, idx: &mut ReqIndex<'a>) {
     for s in &pu.satisfies {
-        satisfied.insert(simple_name(&s.requirement));
+        idx.satisfies
+            .push((normalize_ref(&s.requirement), scope.clone()));
     }
     for ru in &pu.requirements {
-        collect_req_usage_into(ru, usage_to_def, satisfied);
+        index_req_usage(ru, scope, idx);
     }
     for sub in &pu.nested_parts {
-        collect_part_usage_satisfies(sub, usage_to_def, satisfied);
+        index_part_usage(sub, scope, idx);
     }
 }
 
-fn collect_req_usage_into(
-    ru: &RequirementUsage,
-    usage_to_def: &mut BTreeMap<String, String>,
-    satisfied: &mut BTreeSet<String>,
-) {
+fn index_req_usage(ru: &RequirementUsage, scope: &Scope, idx: &mut ReqIndex<'_>) {
     if let Some(ty) = &ru.type_name {
-        usage_to_def.insert(ru.name.clone(), simple_name(ty));
+        idx.usages.push(ReqUsageEntry {
+            qname: qualify(&scope.pkg, &ru.name),
+            name: ru.name.clone(),
+            type_ref: normalize_ref(ty),
+            scope: scope.clone(),
+        });
     }
     for nested in &ru.nested_requirements {
-        collect_req_usage_into(nested, usage_to_def, satisfied);
+        index_req_usage(nested, scope, idx);
     }
     for s in &ru.satisfies {
-        satisfied.insert(simple_name(&s.requirement));
+        idx.satisfies
+            .push((normalize_ref(&s.requirement), scope.clone()));
     }
 }
 
-fn simple_name(raw: &str) -> String {
-    raw.rsplit("::")
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_matches('\'')
-        .to_string()
+/// A named requirement-like entity, as seen by [`lookup`].
+struct EntryKey<'a> {
+    pkg: &'a str,
+    qname: &'a str,
+    simple: &'a str,
+    short: Option<&'a str>,
+}
+
+fn def_key<'a>(e: &'a ReqDefEntry<'_>) -> EntryKey<'a> {
+    EntryKey {
+        pkg: &e.pkg,
+        qname: &e.qname,
+        simple: &e.def.name,
+        short: e.def.short_name.as_deref(),
+    }
+}
+
+fn usage_key(u: &ReqUsageEntry) -> EntryKey<'_> {
+    EntryKey {
+        pkg: &u.scope.pkg,
+        qname: &u.qname,
+        simple: &u.name,
+        short: None,
+    }
+}
+
+/// Resolve `raw`, written in `scope`, to indices into `items`.
+///
+/// A qualified reference matches by qualified name. An unqualified one is tried, in order, in
+/// the enclosing packages (innermost first), then through the imports in scope, and finally
+/// as a simple name that is unique model-wide. An ambiguous simple name resolves to nothing.
+fn lookup<T>(
+    items: &[T],
+    key: impl Fn(&T) -> EntryKey<'_>,
+    raw: &str,
+    scope: &Scope,
+) -> Vec<usize> {
+    let keys: Vec<EntryKey<'_>> = items.iter().map(&key).collect();
+    let select = |pred: &dyn Fn(&EntryKey<'_>) -> bool| -> Vec<usize> {
+        keys.iter()
+            .enumerate()
+            .filter(|(_, k)| pred(k))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let named = |k: &EntryKey<'_>| k.simple == raw || k.short == Some(raw);
+    if raw.contains("::") {
+        let suffix = format!("::{raw}");
+        return select(&|k| k.qname == raw || k.qname.ends_with(&suffix));
+    }
+    for p in &scope.names {
+        let hits = select(&|k| k.pkg == p && named(k));
+        if !hits.is_empty() {
+            return hits;
+        }
+    }
+    for imp in &scope.imports {
+        let target = imp.target.trim_end_matches("::**").trim_end_matches("::*");
+        let hits = match imp.wildcard {
+            ImportWildcard::None => select(&|k| k.qname == target && named(k)),
+            ImportWildcard::Star => select(&|k| k.pkg == target && named(k)),
+            ImportWildcard::RecursiveStar => {
+                let nested = format!("{target}::");
+                select(&|k| (k.pkg == target || k.pkg.starts_with(&nested)) && named(k))
+            }
+        };
+        if !hits.is_empty() {
+            return hits;
+        }
+    }
+    let hits = select(&|k| named(k));
+    if hits.len() == 1 {
+        hits
+    } else {
+        Vec::new()
+    }
+}
+
+/// Qualified names of every definition that a `satisfy` link reaches. A reference to a
+/// requirement usage reaches the definition its type names.
+fn satisfied_defs(idx: &ReqIndex<'_>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (raw, scope) in &idx.satisfies {
+        for i in lookup(&idx.defs, def_key, raw, scope) {
+            out.insert(idx.defs[i].qname.clone());
+        }
+        for i in lookup(&idx.usages, usage_key, raw, scope) {
+            let u = &idx.usages[i];
+            for j in lookup(&idx.defs, def_key, &u.type_ref, &u.scope) {
+                out.insert(idx.defs[j].qname.clone());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::expr_eval::Verdict;
-    use sysml_ir::{AttributeUsage, PackageMember};
+    use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt};
+
+    fn req_def(name: &str) -> PackageMember {
+        PackageMember::RequirementDef(RequirementDef {
+            name: name.into(),
+            ..Default::default()
+        })
+    }
+
+    fn part_satisfying(name: &str, requirement: &str) -> PackageMember {
+        PackageMember::PartDef(PartDef {
+            name: name.into(),
+            satisfies: vec![SatisfyStmt {
+                requirement: requirement.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    /// A1: two `MaxTempReq` definitions in different packages are two requirements. A `satisfy`
+    /// resolves to the package it sits in, so only PkgA's definition is satisfied.
+    #[test]
+    fn same_simple_name_in_two_packages_is_two_requirements() {
+        let model = Model::new(vec![
+            Package {
+                name: "PkgA".into(),
+                members: vec![req_def("MaxTempReq"), part_satisfying("SysA", "MaxTempReq")],
+                ..Default::default()
+            },
+            Package {
+                name: "PkgB".into(),
+                members: vec![req_def("MaxTempReq")],
+                ..Default::default()
+            },
+        ]);
+        let report = audit_model("clash", &model, None);
+        assert_eq!(report.total_requirements, 2);
+        assert_eq!(report.satisfied_requirements, 1);
+        assert_eq!(
+            report.orphan_requirements,
+            vec!["MaxTempReq (PkgB::MaxTempReq)".to_string()]
+        );
+    }
+
+    /// A1: an unqualified `satisfy` reaches a definition through an import when the enclosing
+    /// package does not declare the name.
+    #[test]
+    fn satisfy_resolves_through_import() {
+        let mut consumer = Package {
+            name: "PkgC".into(),
+            members: vec![part_satisfying("SysC", "MaxTempReq")],
+            ..Default::default()
+        };
+        consumer.imports.push(Import::private_star("PkgB"));
+        let model = Model::new(vec![
+            Package {
+                name: "PkgA".into(),
+                members: vec![req_def("MaxTempReq")],
+                ..Default::default()
+            },
+            Package {
+                name: "PkgB".into(),
+                members: vec![req_def("MaxTempReq")],
+                ..Default::default()
+            },
+            consumer,
+        ]);
+        let report = audit_model("imports", &model, None);
+        assert_eq!(
+            report.orphan_requirements,
+            vec!["MaxTempReq (PkgA::MaxTempReq)".to_string()]
+        );
+    }
 
     fn attr(name: &str, value: Option<&str>, unit: &str, evidence: bool) -> AttributeUsage {
         AttributeUsage {
