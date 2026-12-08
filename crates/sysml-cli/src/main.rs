@@ -16,9 +16,8 @@ use std::process::ExitCode;
 
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
-    overall_not_applicable,
     build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
-    iso26262_metadata_package, lint_model, reconcile_model, render_budget_markdown,
+    iso26262_metadata_package, lint_model, overall_not_applicable, render_budget_markdown,
     render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
     render_refute_markdown, render_review_markdown, render_safety_report_markdown,
     render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
@@ -448,6 +447,11 @@ enum Commands {
         /// Exit with non-zero code on any error OR warning (alias drift, missing entity, unresolved conflict).
         #[arg(long)]
         strict: bool,
+
+        /// Minimum percentage of KG entities the model must match (`matched / kg entities`).
+        /// Below it the status is `incomplete` and the run exits non-zero.
+        #[arg(long, default_value_t = sysml_emit::DEFAULT_MIN_ENTITY_COVERAGE_PCT)]
+        min_entity_coverage: f64,
     },
 
     /// Compute cross-domain budgets (mass, power, waste heat, cost), DAG critical-path latency, FPS bottleneck, and top-3 hot spots.
@@ -1083,6 +1087,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             corpus_dir,
             format,
             strict,
+            min_entity_coverage,
         } => cmd_reconcile(
             &kg,
             &files,
@@ -1090,6 +1095,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             corpus_dir.as_deref(),
             format,
             strict,
+            min_entity_coverage,
             pretty,
         ),
         Commands::Budget {
@@ -1405,6 +1411,7 @@ fn load_files_or_builtin(files: &[PathBuf], model_name: &str) -> Result<sysml_ir
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_reconcile(
     kg_path: &Path,
     files: &[PathBuf],
@@ -1412,8 +1419,13 @@ fn cmd_reconcile(
     corpus_dir: Option<&Path>,
     format: LintFormat,
     strict: bool,
+    min_entity_coverage: f64,
     pretty: bool,
 ) -> ExitCode {
+    if !(0.0..=100.0).contains(&min_entity_coverage) {
+        eprintln!("error: --min-entity-coverage must be between 0 and 100");
+        return ExitCode::from(2);
+    }
     let kg_raw = match fs::read_to_string(kg_path) {
         Ok(s) => s,
         Err(e) => {
@@ -1450,7 +1462,8 @@ fn cmd_reconcile(
         }
     };
 
-    let report = reconcile_model(&model, &kg, corpus_dir);
+    let report =
+        sysml_emit::reconcile_model_with_min_coverage(&model, &kg, corpus_dir, min_entity_coverage);
     match format {
         LintFormat::Markdown => print!("{}", render_reconcile_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),

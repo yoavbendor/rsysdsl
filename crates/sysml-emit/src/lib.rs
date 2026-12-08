@@ -50,8 +50,9 @@ pub use lint::{
     lint_model, render_lint_markdown, LintFinding, LintReport, LintSeverity, LintSummary,
 };
 pub use reconcile::{
-    reconcile_model, render_reconcile_markdown, KgConflict, KgEntity, KgExport, ReconcileFinding,
-    ReconcileReport, ReconcileSeverity, ReconcileSummary,
+    reconcile_model, reconcile_model_with_min_coverage, render_reconcile_markdown, KgConflict,
+    KgEntity, KgExport, ReconcileFinding, ReconcileReport, ReconcileSeverity, ReconcileStatus,
+    ReconcileSummary, DEFAULT_MIN_ENTITY_COVERAGE_PCT,
 };
 pub use refactor::{
     classify_model, elevate_model, render_elevate_markdown, slice_model, slice_model_report,
