@@ -35,12 +35,12 @@ rsysdsl validate --stdlib net32.sysml            # SysmlStdNet is added automati
 
 # 2. Simulate it; verdicts and KPIs go to stdout as JSON, every state change to the run
 rsysdsl net-sim net32.sysml --out run                   # run directory of Parquet tables
-rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC (net-query reads it)
+rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC
 rsysdsl net-sim net32.sysml --out run.jsonl             # one JSONL file
 rsysdsl net-sim net32.sysml --set 'sw*.kind=transparent' --set sim.duration=4 --strict
 rsysdsl net-sim net32.sysml --spec               # the elaborated network, without simulating
 
-# 3. Any internal state at any time (a JSONL file or an Arrow IPC run directory)
+# 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
 ```
@@ -129,8 +129,9 @@ Parquet row group or Arrow IPC batch each). Nothing accumulates in memory.
 are fixed before the run, so the simulator writes integers, never strings. A `frameDone` event's
 latency and frame span are in `lat_ns` / `span_ns` (JSONL puts them in the note text).
 
-`net-query` reads JSONL and Arrow IPC runs. Read a Parquet run with any Parquet reader, for
-example DuckDB:
+`net-query` reads JSONL runs and both kinds of run directory (Parquet through the bundled
+parquet2nanoarrow reader, in builds with the default `parquet` feature). Any other Parquet reader
+works too, for example DuckDB:
 
 ```sql
 SELECT s.path, c.v, c.t_ns
