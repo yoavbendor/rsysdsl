@@ -7,6 +7,7 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -30,7 +31,10 @@ mod net;
 mod scaffold;
 mod trace_log;
 
-use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
+use sysml_lift::{
+    compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
+    RustDropped,
+};
 
 #[derive(Parser)]
 #[command(
@@ -2335,6 +2339,19 @@ fn cmd_trace_matrix(
     ExitCode::SUCCESS
 }
 
+/// `attribute_def 1, flow 2`: the count of each kind of construct the Rust DSL drops.
+fn rust_dropped_summary(dropped: &[RustDropped]) -> String {
+    let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in dropped {
+        *by_kind.entry(d.kind.as_str()).or_default() += 1;
+    }
+    by_kind
+        .iter()
+        .map(|(kind, n)| format!("{kind} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty: bool) -> ExitCode {
     let units = match read_units(files) {
         Ok(u) => u,
@@ -2343,7 +2360,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             return ExitCode::from(2);
         }
     };
-    let report = lift_sysml_units(&units);
+    let mut report = lift_sysml_units(&units);
     if !report.parse_errors.is_empty() {
         for err in &report.parse_errors {
             eprintln!("parse error: {err}");
@@ -2351,13 +2368,14 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
         return ExitCode::from(2);
     }
 
-    let rust_src = generate_rust_dsl(
+    let (rust_src, rust_dropped) = generate_rust_dsl_with_drops(
         &report.model,
         &CodegenOptions {
             emit_model_fn: true,
             emit_main_emitter: emit_main,
         },
     );
+    report.stats.rust_dropped_count = rust_dropped.len();
 
     if let Some(path) = &output {
         if let Err(e) = fs::write(path, &rust_src) {
@@ -2373,6 +2391,13 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             report.unsupported.len()
         );
     }
+    if !rust_dropped.is_empty() {
+        eprintln!(
+            "warning: lossy lift: the Rust DSL drops {} construct(s) ({}); see rust_dropped",
+            rust_dropped.len(),
+            rust_dropped_summary(&rust_dropped)
+        );
+    }
 
     #[derive(Serialize)]
     struct LiftOutput {
@@ -2380,6 +2405,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
         output_path: Option<String>,
         stats: sysml_lift::LiftStats,
         unsupported: Vec<sysml_lift::UnsupportedConstruct>,
+        rust_dropped: Vec<RustDropped>,
         rust_bytes: usize,
         rust_source: String,
     }
@@ -2389,6 +2415,7 @@ fn cmd_lift(files: &[PathBuf], output: Option<PathBuf>, emit_main: bool, pretty:
             output_path: output.map(|p| p.display().to_string()),
             stats: report.stats,
             unsupported: report.unsupported,
+            rust_dropped,
             rust_bytes: rust_src.len(),
             rust_source: rust_src,
         },
