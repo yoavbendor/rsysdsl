@@ -254,3 +254,30 @@ Top 5, verbatim as above: items 1, 2, 3, 4 and 5.
 | B8 | AGENTS: gates keep plain `--strict` and point at the `audit:` summary line; px4 example marked "trial reference" | a `--maturity detailed` gate was rejected: it fails every legitimate TBD (Rule 3) and the scaffold's placeholder |
 
 Carried into step 1: Tier 1 still says `lossless` for constructs codegen drops (the compare path works on the IR).
+
+## Step 5 results: behaviour and governance spike (decision: defer 10.3)
+
+**What I counted.**
+- **T5 key §5:** all 56 normative statements, each sorted into one bucket.
+- **The 12 no-leakage runs** (`docmem/docs/eval/2026-12-06-no-leakage/runs`; Apollo, OreSat, U-boat × 4): behaviour constructs in the final `.sysml`, and all 114 TBD reasons.
+- **The T3 grading** (greenhouse, e-bike, water heater, ventilation; 12 runs).
+
+| Bucket (T5 §5, 56 statements) | Count | IDs | Can the DSL hold it today? |
+|---|---|---|---|
+| Modes, timeouts, state changes | 5 | R-44, R-45, R-48, R-53, R-54 | Yes: `state def` with triggered and guarded transitions. R-44's three branches are guards on one mode state machine, and R-48 is two timed transitions. |
+| Ordering of steps | 2 | R-27, R-38 | Yes: `then` successions in an `action def`, or the statement as requirement text. |
+| Branching that needs `decide`/`merge`/`fork` | 0 | — | — |
+| Governance: actors, process, compliance, scope | 9 | R-7, R-8, R-15, R-20, R-21, R-22, R-31, R-52, R-56 | As requirement text, yes. `stakeholder`/`concern` would add a label, not a checkable fact. |
+| Structure, interfaces, values | 40 | the rest | Yes |
+
+**The runs.**
+- Across the 12 eval models: 0 transitions, 5 `state` lines (U-boat only), 10 `action` lines and 6 `then` successions (OreSat).
+- None of the 114 TBD reasons says a fact could not be expressed. They are values the source gives per boat, fill-phase placeholders, and so on.
+- T3: the ventilation runs model their modes (Boost, Frost, Normal) as states with TBD transitions. Those fit the existing constructs.
+
+**Decision.** Backlog 10.3 stays deferred.
+- No source fact in either key needs `decide`/`merge`. The behaviour facts that do exist (5 of 56) already fit states and transitions, and the models simply do not write them.
+- The gap is in prompting and coverage, not in the IR. So the follow-ups are cheap:
+  1. A PATTERNS.md entry: "mode / timeout / fallback text → `state def` with guarded transitions". Use R-48 as the shape (0.5 s → zero setpoints, 5 s → HOLD), with `tbd_value` for any number the source does not give.
+  2. When a trial key marks behaviour rows (T5 R-44/45/48/53/54), grade them as a coverage column, the same way `rsysdsl diff --against` measures structure.
+- Revisit 10.3 if a future key holds source branching (`if … else …` procedures, checklists with decisions) that guards cannot express.

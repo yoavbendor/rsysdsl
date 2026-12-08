@@ -230,6 +230,13 @@ pub struct ControlModule {
 
 ## Pattern 4: Executable Guarded State Machine
 
+**When to use it:** the source describes modes, timeouts, fallbacks or "if X, then the system does Y".
+- Model this as states and transitions, not only as requirement text.
+- *Example source:* "no range data for longer than 0.5 s → velocity setpoints forced to zero; after 5 s without data → HOLD mode".
+- *How to model it:* three states, with two transitions triggered by a data-timeout event. The guards compare the elapsed time with the two limits.
+- Every trigger, guard value or target the source does not give gets `tbd = "..."` on the transition. Never invent the missing step.
+- Branches such as "arming is not allowed / the mode cannot be selected / failsafe is triggered" are guards on the transitions out of one state. No decision node is needed.
+
 Guards reference `event.<field>` (from the `on = EventItem` struct) and `subject.<field>` (from the `subject = Part` struct). The exact same guard emits SysML `if ...` AND runs in `mode.step_with(&event, &subject)`.
 
 > **Ignored events are not errors in SysML — but `step_with` returns `Err` for them.** An event that matches no transition from the current state (wrong trigger, or every guard false) leaves the state unchanged. Use **`mode.dispatch_with(&event, &subject)`** (or `dispatch_event(&event)` for a machine without `subject`), which returns `StepOutcome::Moved(new_state)` or `StepOutcome::Ignored`. Use `step_with` / `step_event` (`Result<State, _>`, `Err` = no transition matched) only when an unmatched event should fail the test. `StepOutcome` is in `sysml_dsl::prelude`.
