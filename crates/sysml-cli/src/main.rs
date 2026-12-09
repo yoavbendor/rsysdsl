@@ -27,6 +27,7 @@ use sysml_emit::{
 };
 mod check;
 mod net;
+mod product_line_cmd;
 mod scaffold;
 mod trace_log;
 
@@ -74,6 +75,37 @@ enum Commands {
         /// Print raw `.sysml` text to stdout instead of a JSON envelope.
         #[arg(long)]
         raw: bool,
+
+        /// Product line: emit only what this product uses (core, its product features, modules, variants).
+        #[arg(long)]
+        product: Option<String>,
+
+        /// Product line: add the products as one SysML `variation` (for tools / design-space operators).
+        #[arg(long)]
+        as_variation: bool,
+
+        /// Write each package to `<DIR>/<Package>.sysml` (modules, core, product features, products, libraries).
+        #[arg(long)]
+        split: Option<PathBuf>,
+    },
+
+    /// Product line: the products x usages matrix (core / product feature / module variant / product-specific), the product features and the products.
+    ProductMatrix {
+        /// `.sysml` files to lift (uses `--model` when empty).
+        #[arg(long)]
+        files: Vec<PathBuf>,
+
+        /// Built-in model name when `--files` is empty.
+        #[arg(long, default_value = "power-tools-line")]
+        model: String,
+
+        /// Output format.
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: product_line_cmd::MatrixFormat,
+
+        /// Also write the output to this file.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 
     /// Lift existing `.sysml` files into compilable Rust DSL (`#[sysml::*]`) source code.
@@ -455,6 +487,10 @@ enum Commands {
         #[arg(long, default_value = "dishwasher")]
         model: String,
 
+        /// Product line: analyze only this product (its core, product features, modules and variants).
+        #[arg(long)]
+        product: Option<String>,
+
         /// Output format (`json` or `markdown`).
         #[arg(long, value_enum, default_value = "json")]
         format: LintFormat,
@@ -493,6 +529,10 @@ enum Commands {
         /// Built-in model name when `--files` is empty.
         #[arg(long, default_value = "power-tools-family")]
         model: String,
+
+        /// Product line: analyze only this product (its core, product features, modules and variants).
+        #[arg(long)]
+        product: Option<String>,
 
         /// Output format (`json` or `markdown`).
         #[arg(long, value_enum, default_value = "json")]
@@ -535,6 +575,10 @@ enum Commands {
         #[arg(long, default_value = "power-tools-family")]
         model: String,
 
+        /// Product line: analyze only this product (its core, product features, modules and variants).
+        #[arg(long)]
+        product: Option<String>,
+
         /// Perturbation percentage (±%, default 10.0); ignored for `--range` parameters.
         #[arg(long, default_value_t = 10.0)]
         delta_pct: f64,
@@ -567,6 +611,10 @@ enum Commands {
         /// Built-in model name when `--files` is empty.
         #[arg(long, default_value = "power-tools-family")]
         model: String,
+
+        /// Product line: analyze only this product (its core, product features, modules and variants).
+        #[arg(long)]
+        product: Option<String>,
 
         /// DEPRECATED: there is no model-independent runtime. Listed under `unevaluated`;
         /// bind the requirement's runtime attribute (`#[sysml::satisfy(..., bind(...))]`) instead.
@@ -873,6 +921,7 @@ fn resolve_lib_dir(stdlib: bool, lib: Option<PathBuf>) -> Result<Option<PathBuf>
 fn command_name(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Emit { .. } => "emit",
+        Commands::ProductMatrix { .. } => "product-matrix",
         Commands::Lift { .. } => "lift",
         Commands::RoundtripCheck { .. } => "roundtrip-check",
         Commands::Verify { .. } => "verify",
@@ -924,7 +973,20 @@ fn main() -> ExitCode {
 
 fn run_command(command: Commands, pretty: bool) -> ExitCode {
     match command {
-        Commands::Emit { model, output, raw } => cmd_emit(&model, output, raw, pretty),
+        Commands::Emit {
+            model,
+            output,
+            raw,
+            product,
+            as_variation,
+            split,
+        } => cmd_emit(&model, output, raw, pretty, product.as_deref(), as_variation, split),
+        Commands::ProductMatrix {
+            files,
+            model,
+            format,
+            output,
+        } => product_line_cmd::cmd_product_matrix(&model, &files, format, output, pretty),
         Commands::Lift {
             files,
             output,
@@ -1094,6 +1156,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             pretty,
         ),
         Commands::Budget {
+            product,
             files,
             model,
             format,
@@ -1103,7 +1166,9 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             max_mass_kg,
             max_cost_usd,
             strict,
-        } => cmd_budget(
+        } => {
+            product_line_cmd::set_product(product);
+            cmd_budget(
             &files,
             &model,
             format,
@@ -1116,8 +1181,10 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             },
             strict,
             pretty,
-        ),
+        )
+        }
         Commands::TradeStudy {
+            product,
             files,
             model,
             format,
@@ -1127,7 +1194,9 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             ranges,
             contexts,
             grid,
-        } => cmd_trade_study(
+        } => {
+            product_line_cmd::set_product(product);
+            cmd_trade_study(
             &files,
             &model,
             format,
@@ -1139,8 +1208,10 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             },
             (ranges, contexts, grid),
             pretty,
-        ),
+        )
+        }
         Commands::WhatIf {
+            product,
             files,
             model,
             delta_pct,
@@ -1148,15 +1219,19 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             ranges,
             contexts,
             grid,
-        } => cmd_what_if(
+        } => {
+            product_line_cmd::set_product(product);
+            cmd_what_if(
             &files,
             &model,
             delta_pct,
             format,
             (ranges, contexts, grid),
             pretty,
-        ),
+        )
+        }
         Commands::Refute {
+            product,
             files,
             model,
             min_runtime_s,
@@ -1169,7 +1244,9 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             grid,
             format,
             strict,
-        } => cmd_refute(
+        } => {
+            product_line_cmd::set_product(product);
+            cmd_refute(
             &files,
             &model,
             RefuteLimits {
@@ -1183,7 +1260,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             format,
             strict,
             pretty,
-        ),
+        )
+        }
         Commands::Elevate {
             files,
             model,
@@ -1397,13 +1475,14 @@ fn cmd_what_if(
     ExitCode::SUCCESS
 }
 
-fn load_files_or_builtin(files: &[PathBuf], model_name: &str) -> Result<sysml_ir::Model, String> {
-    if !files.is_empty() {
+pub(crate) fn load_files_or_builtin(files: &[PathBuf], model_name: &str) -> Result<sysml_ir::Model, String> {
+    let model = if !files.is_empty() {
         let units = read_units_with_std(files)?;
-        Ok(lift_sysml_units(&units).model)
+        lift_sysml_units(&units).model
     } else {
-        resolve_builtin_model(model_name)
-    }
+        resolve_builtin_model(model_name)?
+    };
+    product_line_cmd::apply_product(model)
 }
 
 fn cmd_reconcile(
@@ -1491,6 +1570,13 @@ fn cmd_budget(
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
+        }
+    };
+    let model = match product_line_cmd::apply_product(model) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
         }
     };
 
@@ -2118,14 +2204,33 @@ fn cmd_review(
     }
 }
 
-fn cmd_emit(model_name: &str, output: Option<PathBuf>, raw: bool, pretty: bool) -> ExitCode {
-    let model = match resolve_builtin_model(model_name) {
+fn cmd_emit(
+    model_name: &str,
+    output: Option<PathBuf>,
+    raw: bool,
+    pretty: bool,
+    product: Option<&str>,
+    as_variation: bool,
+    split: Option<PathBuf>,
+) -> ExitCode {
+    let model = match resolve_builtin_model(model_name)
+        .and_then(|m| sysml_emit::emit_cli::product_line_view(&m, product, as_variation))
+    {
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::from(2);
         }
     };
+    if let Some(dir) = &split {
+        return match sysml_emit::emit_cli::write_split(dir, &model) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let sysml = emit_model(&model);
     let validation = validate_sysml_units(&[(format!("{model_name}.sysml"), sysml.clone())]);
 

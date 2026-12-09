@@ -272,6 +272,29 @@ pub fn emit_model(model: &Model) -> String {
 /// even when attributes carry budget roles (used for the model half of an `--omit-std` split,
 /// whose std half carries the package).
 pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
+    let model = prepare_model(model, auto_budget_pkg);
+    let mut out = String::new();
+    for (i, pkg) in model.packages.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        emit_package_into(pkg, 0, &mut out);
+    }
+    out
+}
+
+/// Each top-level package of the model as its own `.sysml` text, after the same preparation
+/// [`emit_model`] does (qualified requirement references, auto-included metadata libraries):
+/// `(package name, text)` in model order (`emit --split`).
+pub fn emit_packages_separately(model: &Model) -> Vec<(String, String)> {
+    prepare_model(model, true)
+        .packages
+        .iter()
+        .map(|p| (p.name.clone(), emit_package(p)))
+        .collect()
+}
+
+fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
     let mut model = crate::resolve::qualify_requirement_refs(model);
     if auto_budget_pkg
         && model_has_budget_roles(&model)
@@ -312,14 +335,7 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
     {
         model.packages.push(tbd_metadata_package());
     }
-    let mut out = String::new();
-    for (i, pkg) in model.packages.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        emit_package_into(pkg, 0, &mut out);
-    }
-    out
+    model
 }
 
 /// Emit a single `Package` into deterministic OMG SysML v2 text.

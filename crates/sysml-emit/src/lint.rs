@@ -452,6 +452,9 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
         });
     }
 
+    // 8. Product-line layering (PL001-PL008).
+    findings.extend(crate::product_line::pl_lint_findings(model));
+
     for f in &findings {
         match f.severity {
             LintSeverity::Error => summary.error_count += 1,

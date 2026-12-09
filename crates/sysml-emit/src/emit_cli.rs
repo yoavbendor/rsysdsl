@@ -9,6 +9,12 @@
 //!   --files ...` load the sysml-std library automatically when a file references it.
 //! - `--std-out <path>`: also write the `SysmlStd*` packages the model uses to their own file
 //!   (implies `--omit-std`), e.g. for tools other than `rsysdsl`.
+//! - `--product <Name>`: only what that product of a product line uses (its core, product
+//!   features, modules and variants; other products and unused modules are left out).
+//! - `--as-variation`: add the products as one SysML `variation` (for tools and the
+//!   design-space operators that expect one).
+//! - `--split <dir>`: write each package to `<dir>/<Package>.sysml` (modules, core, product
+//!   features, each product package, and the libraries) instead of one file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,6 +78,9 @@ pub fn run(args: impl IntoIterator<Item = String>, model: &Model) -> ExitCode {
     let mut out_path: Option<PathBuf> = None;
     let mut std_out: Option<PathBuf> = None;
     let mut omit_std = false;
+    let mut product: Option<String> = None;
+    let mut as_variation = false;
+    let mut split: Option<PathBuf> = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -84,15 +93,41 @@ pub fn run(args: impl IntoIterator<Item = String>, model: &Model) -> ExitCode {
                 }
             },
             "--omit-std" => omit_std = true,
+            "--as-variation" => as_variation = true,
+            "--product" | "--split" => match args.next() {
+                Some(v) if arg == "--product" => product = Some(v),
+                Some(v) => split = Some(PathBuf::from(v)),
+                None => {
+                    eprintln!("error: missing value after {arg}");
+                    return ExitCode::from(2);
+                }
+            },
             other => {
                 eprintln!(
-                    "usage: emit [-o <output.sysml>] [--omit-std] [--std-out <std.sysml>] (unexpected argument `{other}`)"
+                    "usage: emit [-o <output.sysml>] [--omit-std] [--std-out <std.sysml>] [--product <Name>] [--as-variation] [--split <dir>] (unexpected argument `{other}`)"
                 );
                 return ExitCode::from(2);
             }
         }
     }
 
+    let model = match product_line_view(model, product.as_deref(), as_variation) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let model = &model;
+    if let Some(dir) = &split {
+        return match write_split(dir, model) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let (sysml, std_text) = if omit_std || std_out.is_some() {
         emit_model_split_std(model)
     } else {
@@ -114,4 +149,24 @@ pub fn run(args: impl IntoIterator<Item = String>, model: &Model) -> ExitCode {
         print!("{sysml}");
     }
     ExitCode::SUCCESS
+}
+
+/// The model `emit` writes: one product's slice and/or the products as a variation.
+pub fn product_line_view(model: &Model, product: Option<&str>, as_variation: bool) -> Result<Model, String> {
+    let mut m = match product {
+        Some(p) => crate::product_line::product_slice(model, p)?,
+        None => model.clone(),
+    };
+    if as_variation {
+        m = crate::product_line::with_product_variation(&m)?;
+    }
+    Ok(m)
+}
+
+/// `<dir>/<Package>.sysml` per top-level package (`emit --split`).
+pub fn write_split(dir: &Path, model: &Model) -> Result<(), String> {
+    for (name, text) in crate::emit::emit_packages_separately(model) {
+        write_file(&dir.join(format!("{name}.sysml")), &text)?;
+    }
+    Ok(())
 }
