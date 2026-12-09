@@ -281,3 +281,30 @@ Carried into step 1: Tier 1 still says `lossless` for constructs codegen drops (
   1. A PATTERNS.md entry: "mode / timeout / fallback text → `state def` with guarded transitions". Use R-48 as the shape (0.5 s → zero setpoints, 5 s → HOLD), with `tbd_value` for any number the source does not give.
   2. When a trial key marks behaviour rows (T5 R-44/45/48/53/54), grade them as a coverage column, the same way `rsysdsl diff --against` measures structure.
 - Revisit 10.3 if a future key holds source branching (`if … else …` procedures, checklists with decisions) that guards cannot express.
+
+## Status: parked (2026-12-09)
+
+The plan is on hold while more pressing problems are solved. It resumes from branch **`claude/awesome-sysml-plan-parked`**, which holds everything below, the unmerged work included.
+
+| Step | State | Where |
+|---|---|---|
+| 0, 0b | Done, merged | session branch, commits up to fb0ce39 |
+| 1 `rsysdsl diff` + recall | **Unreviewed, tests never run.** About 2,300 lines from a Haiku agent that stopped on a usage limit. | `claude/awesome-sysml-plan-parked`, commit "WIP (unreviewed, untested)" |
+| 2 `query --select` | Not started | — |
+| 2b ReqIF reader (docmem) | Done, merged | docmem branch `claude/medium-models-failure-investigation-1ha1lw` (1f124e3) |
+| 2b ReqIF export, `reconcile --reqif` (rsysdsl) | Not started. The ReqIF 1.2 XSD is patched for offline `xmllint` validation. | `docs/plans/2026-12-08-awesome-sysml-triage/reqif-schema/` on the parked branch |
+| 3 DSM, 4 obfuscate, 6 MCP | Not started | — |
+| 5 behaviour spike | Done: 10.3 stays deferred | this file, § Step 5 results |
+
+**Resuming:**
+1. Check out the parked branch.
+2. Run step 1's DoD: `cargo test -p sysml-emit -p sysml-cli`, clippy, and the two report commands.
+3. Review step 1 in three pieces: the element listing, the diff, then recall + CLI. Commit each separately.
+4. Continue with 2b (export, `reconcile --reqif`), then 2, 3, 4 and 6.
+
+**Rules for agent work:**
+- One bounded piece per agent, ending in a commit.
+- Keep working while agents run, and schedule a fallback wake-up.
+- If an agent stops on a usage limit, take its piece over rather than wait.
+
+**Open inputs:** real Polarion and DOORS `.reqif` sample exports. The reader is tested only on hand-written fixtures.
