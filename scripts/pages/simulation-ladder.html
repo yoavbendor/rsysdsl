@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rsysdsl Simulation Ladder — From No Clock to Nanosecond Networks</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121a2f;
+      --surface-2: #18233f;
+      --border: #253459;
+      --text: #e6edf7;
+      --muted: #93a4c7;
+      --accent: #60a5fa;
+      --accent-2: #a78bfa;
+      --ok: #34d399;
+      --bad: #f87171;
+      --code-bg: #090e1c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, #162347 0%, var(--bg) 55%);
+      color: var(--text); font-family: var(--sans); line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--mono); font-size: 0.95em; }
+    .wrap { max-width: 1140px; margin: 0 auto; padding: 24px 20px 56px; display: flex; flex-direction: column; gap: 18px; }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); }
+    .links { display: flex; gap: 8px; flex-wrap: wrap; }
+    .back-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-family: var(--mono); font-size: 12px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .back-link:hover { border-color: var(--accent); text-decoration: none; }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(24,35,63,0.92), rgba(14,21,40,0.95));
+      border: 1px solid var(--border); border-radius: 16px; padding: 22px 24px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .hero-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    h1 code { color: var(--accent); font-size: 20px; }
+    .sub { margin: 0; font-size: 13px; color: var(--muted); max-width: 86ch; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 5px 12px; border-radius: 999px;
+      font-family: var(--mono); font-size: 12px; font-weight: 600;
+      background: rgba(96, 165, 250, 0.14); border: 1px solid rgba(96, 165, 250, 0.4); color: var(--accent);
+      white-space: nowrap;
+    }
+    .controls { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+    .slider-row { display: flex; align-items: center; gap: 12px; }
+    .slider-label { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+    #step-slider { flex: 1; accent-color: var(--accent); cursor: pointer; height: 6px; }
+    .step-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 6px; }
+    @media (max-width: 640px) { .step-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    .step-btn {
+      padding: 6px 8px; border-radius: 8px; font-family: var(--mono); font-size: 12px;
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--muted); cursor: pointer;
+    }
+    .step-btn:hover { color: var(--text); border-color: var(--accent); }
+    .step-btn.active { font-weight: 700; border-color: var(--accent); background: var(--accent); color: #071022; }
+    .step-btn.net { border-color: rgba(167, 139, 250, 0.55); }
+    .step-btn.net.active { background: var(--accent-2); border-color: var(--accent-2); }
+
+    .engine-bar { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 860px) { .engine-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .engine {
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+      padding: 10px 12px; color: var(--muted); opacity: 0.72;
+    }
+    .engine.active { border-color: var(--accent); background: var(--surface-2); color: var(--text); opacity: 1; box-shadow: 0 0 0 1px rgba(96,165,250,0.25); }
+    .engine.net.active { border-color: var(--accent-2); box-shadow: 0 0 0 1px rgba(167,139,250,0.3); }
+    .engine-title { font-family: var(--mono); font-size: 12px; font-weight: 600; }
+    .engine-sub { font-size: 11px; margin-top: 2px; opacity: 0.85; }
+    .engine-time { font-family: var(--mono); font-size: 10.5px; margin-top: 6px; color: var(--accent); }
+    .engine.net .engine-time { color: var(--accent-2); }
+
+    .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 920px) { .split { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 20px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .step-badge { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--accent); }
+    .time-badge { font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--code-bg); color: var(--muted); }
+    h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+    h3 { margin: 0; font-size: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .repo-line { font-size: 12px; color: var(--muted); }
+    .repo-line code { color: var(--accent); }
+    .prose { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
+    .label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; gap: 8px; }
+    .label .cost { color: var(--ok); text-transform: none; letter-spacing: 0; }
+    pre {
+      margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--code-bg); border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #dbe7ff; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    pre.out { border-color: rgba(167, 139, 250, 0.45); }
+    .lens-title { font-family: var(--mono); font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+    .lens-a { color: var(--accent); } .lens-b { color: var(--accent-2); } .lens-c { color: var(--ok); }
+    .blind { padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+    .blind strong { color: var(--text); }
+
+    .figure { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; display: none; flex-direction: column; gap: 12px; }
+    .figure.on { display: flex; }
+    .fig-title { font-size: 14px; font-weight: 700; }
+    .fig-sub { font-size: 12px; color: var(--muted); margin-top: -8px; }
+    .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .charts.one { grid-template-columns: minmax(0, 620px); }
+    @media (max-width: 920px) { .charts { grid-template-columns: 1fr; } }
+    .chart-title { font-family: var(--mono); font-size: 12px; color: var(--text); margin-bottom: 4px; }
+    .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+    .chart text { font-family: var(--sans); font-size: 11px; fill: var(--muted); }
+    .chart .val { fill: var(--text); font-family: var(--mono); }
+    .chart .row-label { fill: var(--text); }
+    .chart .grid { stroke: var(--border); stroke-width: 1; }
+    .chart .limit { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 4 3; }
+    .chart .bar { fill: var(--accent-2); }
+    .chart .hit { fill: transparent; cursor: default; }
+    .chart .hit:hover + .bar, .chart g.row:hover .bar { fill: #c4b5fd; }
+    .ok-t { fill: var(--ok) !important; font-family: var(--mono); font-weight: 700; }
+    .bad-t { fill: var(--bad) !important; font-family: var(--mono); font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+    th { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: 600; }
+    td.num { font-family: var(--mono); text-align: right; }
+    th.num { text-align: right; }
+    .ok { color: var(--ok); font-family: var(--mono); font-weight: 700; }
+    .bad { color: var(--bad); font-family: var(--mono); font-weight: 700; }
+    .note { font-size: 11.5px; color: var(--muted); }
+    #tip {
+      position: fixed; pointer-events: none; z-index: 10; display: none;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 9px; font-size: 12px; color: var(--text); box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+      max-width: 320px;
+    }
+    #tip .k { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="links">
+        <a class="back-link" href="index.html">← Back to rsysdsl Showcase</a>
+        <a class="back-link" href="verification-dial.html">← Verification Dial</a>
+      </div>
+      <span>Tip: use keyboard <strong>← / →</strong> arrows or click any step below</span>
+    </div>
+
+    <header class="hero">
+      <div class="hero-head">
+        <div>
+          <div class="eyebrow">Interactive Walkthrough · Simulation engines in rsysdsl</div>
+          <h1>The <code>rsysdsl</code> Simulation Ladder: Which Engine Sees Which Failure</h1>
+        </div>
+        <span id="engine-pill" class="pill">No clock · IR evaluator</span>
+      </div>
+      <p class="sub">
+        Each step adds one way of handling <strong>time</strong>: no time at all, continuous time, every ordering of events,
+        and finally integer-nanosecond events on a whole Ethernet network with its own clocks. Every number on this page
+        is output from a run of the commands shown, on this repository. The last four steps are the new
+        <strong>networked-sensor simulator</strong> (<code>sysml-net</code>): gPTP time sync, TSN queues and UDP traffic, all configured
+        from SysML v2.
+      </p>
+      <div class="controls">
+        <div class="slider-row">
+          <span class="slider-label">No time</span>
+          <input id="step-slider" type="range" min="0" max="8" step="1" value="0" aria-label="Simulation step" />
+          <span class="slider-label">ns networks</span>
+        </div>
+        <div id="step-buttons" class="step-grid"></div>
+      </div>
+    </header>
+
+    <div id="engine-bar" class="engine-bar"></div>
+
+    <main class="split">
+      <section class="card">
+        <div class="meta-row">
+          <span id="step-badge" class="step-badge">STEP 1 / 9</span>
+          <span id="time-badge" class="time-badge"></span>
+        </div>
+        <h2 id="title"></h2>
+        <div class="repo-line"><strong>Where:</strong> <code id="repo"></code></div>
+        <p id="story" class="prose"></p>
+        <div>
+          <div class="label"><span>Command</span><span id="cost" class="cost"></span></div>
+          <pre id="cmd"></pre>
+        </div>
+        <div>
+          <div class="label"><span>Actual output (excerpt)</span></div>
+          <pre id="out" class="out"></pre>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>How the Engine Works</h3>
+        <div>
+          <div class="lens-title lens-a">1. What rsysdsl does</div>
+          <p id="how" class="prose"></p>
+        </div>
+        <div>
+          <div class="lens-title lens-b">2. C++ / Python mental model</div>
+          <p id="analogy" class="prose"></p>
+        </div>
+        <div>
+          <div class="label"><span id="model-label">Model input</span></div>
+          <pre id="model"></pre>
+        </div>
+        <div class="blind"><strong>What it cannot see:</strong> <span id="blind"></span></div>
+      </section>
+    </main>
+
+    <section id="fig-sync" class="figure" aria-label="Baseline8 worst clock offset by bridge kind">
+      <div class="fig-title">Baseline8: one bridge setting, 1,200× more clock error</div>
+      <div class="fig-sub">Worst |offset from the grandmaster| over all gPTP members after the 2 s settle time; dashed line = SyncWithin1us limit (1 µs). Log scale.</div>
+      <div class="charts one"><div class="chart" id="chart-b8"></div></div>
+    </section>
+
+    <section id="fig-scale" class="figure" aria-label="32-sensor tree design matrix">
+      <div class="fig-title">32 sensors · 6-switch tree · 4 ECUs: two requirements, two separate settings</div>
+      <div class="fig-sub">Same network, single-burst traffic; four runs differing only in bridge kind and sensor release phase. 10 s simulated each, about 11 M events per run.</div>
+      <div class="charts">
+        <div class="chart"><div class="chart-title">SyncWithin1us · worst clock offset (log scale)</div><div id="chart-sync"></div></div>
+        <div class="chart"><div class="chart-title">ControlStreamsOnTime · control frames late or lost (of 2,160)</div><div id="chart-late"></div></div>
+      </div>
+      <table aria-label="Design matrix as a table">
+        <thead><tr><th>Bridges</th><th>Release phases</th><th class="num">Worst offset</th><th>SyncWithin1us</th><th class="num">Late or lost</th><th>ControlStreamsOnTime</th></tr></thead>
+        <tbody id="matrix-body"></tbody>
+      </table>
+      <div class="note">Reproduce: <code>rsysdsl net-config --sensors 32 --switches 6 --topology tree --ecus 4 --pattern singleBurst --phases &lt;coherent|staggered&gt; --bridges &lt;timeAware|transparent&gt; -o n.sysml &amp;&amp; rsysdsl net-sim n.sysml --set sim.traceLevel=summary</code></div>
+    </section>
+  </div>
+  <div id="tip" role="tooltip"></div>
+
+  <script>
+    const ENGINES = [
+      { title: "No clock · IR evaluator", sub: "budget, trade-study, refute", time: "time: none", net: false },
+      { title: "Continuous · RK4 + states", sub: "sysml-sim::integrate + step_with()", time: "time: fixed dt (1 ms)", net: false },
+      { title: "All orderings · BFS", sub: "sysml-sim::bfs", time: "time: abstract ticks", net: false },
+      { title: "Events · hand-built DES", sub: "sysml-sim::des (ptp_switch_sim)", time: "time: integer ns", net: false },
+      { title: "Events · SysML network", sub: "sysml-net (net-sim)", time: "time: integer ns, per-node clocks", net: true }
+    ];
+
+    const STEPS = [
+      {
+        engine: 0, time: "Time: none", cost: "~10 ms",
+        title: "No Clock: Is Any Variant Feasible At All?",
+        repo: "examples/power_tools_family · rsysdsl refute",
+        story: "Before simulating anything, the model's own requirement constraints are evaluated over every point of the design space. Six battery × tool variants, a runtime requirement and a mass limit: no time-stepping is needed to see that no variant meets both.",
+        cmd: "rsysdsl refute --model power-tools-family --max-mass-kg 2.20 --format markdown",
+        out:
+`Status: REFUTED (UNSAT — No Feasible Design) (6 design points searched)
+Minimal Unsatisfiable Core:
+  - TOOL-001@ToolConfiguration: actualRuntimeS >= minRuntimeS
+  - CLI-MAX-MASS: total mass of ToolConfiguration <= 2.2 [kg]
+Minimum Relaxations to Restore Feasibility:
+  - minRuntimeS 300 s -> 199.384615 s via compact2Ah + impact
+  - --max-mass-kg 2.2 kg -> 2.43 kg via pro5Ah + impact`,
+        how: "The emitted SysML is lowered to IR; every #[sysml::variation] that types a usage is expanded into a design space, budgets are rolled up by role (mass, power, cost), and every bound require_constraint is evaluated by the IR evaluator. A refuted space gets a minimal unsatisfiable core and the smallest relaxation per core member.",
+        analogy: "C++: constexpr evaluation of every std::variant combination. Python: itertools.product over the variants plus a feasibility filter, with the conflicting constraints reported instead of just 'no solution'.",
+        modelLabel: "Model input (Rust DSL)",
+        model:
+`#[sysml::part]
+#[sysml::satisfy(req = BatteryRuntimeRequirement, id = "TOOL-001",
+                 bind(actual_runtime_s = self.runtime))]
+pub struct ToolConfiguration {
+    #[sysml::part(variation = PowerToolVariant)]   pub tool: CordlessToolBase,
+    #[sysml::part(variation = BatteryPackVariant)] pub battery: Battery18VBase,
+    #[sysml::attr(unit = "s", budget = "none",
+                  expr = "battery.energyCapacity / tool.ratedPower")]
+    pub runtime: Quantity<f64>,
+}`,
+        blind: "Anything that depends on when things happen: a temperature that rises over minutes, a door opened mid-cycle, a frame waiting in a queue. The next step adds time."
+      },
+      {
+        engine: 1, time: "Time: continuous, RK4 at dt = 1 ms", cost: "milliseconds",
+        title: "Continuous Physics Coupled to the Model's Own State Machine",
+        repo: "examples/microwave_sim · rsysdsl verify --scenario mw-door-open",
+        story: "A 120 s reheat at 900 W. At t = 45 s the door opens. The plant (food and magnetron temperatures, RF power) is integrated with RK4 while the model's compiled state machine reacts to interlock events. MW-004 requires RF cut-off within the 20 ms FTTI.",
+        cmd: "rsysdsl verify --scenario mw-door-open",
+        out:
+`MW-001 pass  Magnetron RF output stayed >= 800 W while cooking
+MW-004 pass  door_opened_s: 45.0  cutoff_complete_s: 45.013
+             actual_cutoff_latency_s: 0.013  (max 0.02)
+             final_state: doorOpenCutoff  final_rf_power_w: 0.0`,
+        how: "The companion *_sim crate steps rk4_step() on the plant equations and feeds events to the model's generated step_with() state machine. Requirement monitors evaluate the model's EvaluableRequirement predicates on the trace, and ZeroCrossing locates threshold crossings between steps.",
+        analogy: "C++: a Software-in-the-Loop harness where a fixed-step plant model drives the compiled controller state machine. Python: scipy.integrate.solve_ivp with event detection driving a state machine, plus pass/fail monitors.",
+        modelLabel: "Model input (Rust DSL)",
+        model:
+`#[sysml::state(subject = MicrowaveMcu)]
+pub enum MicrowaveState {
+    ...
+    #[sysml::transition(
+        on = DoorInterlockEvent,
+        guard = event.door_open > subject.door_open_trip_factor,
+        to = DoorOpenCutoff
+    )]
+    Cooking,
+    ...
+}`,
+        blind: "Only the timeline you scripted. The door opened at 45 s with healthy interlocks; a broken part is a different run."
+      },
+      {
+        engine: 1, time: "Time: continuous, RK4 at dt = 1 ms", cost: "milliseconds",
+        title: "FMEA Fault Injection: Same Run, Both Interlocks Welded Closed",
+        repo: "examples/microwave_sim · rsysdsl verify --scenario mw-broken-interlock",
+        story: "The failure modes declared with #[sysml::fmea] become injectable faults. With both door interlocks ContactsWeldedClosed, nothing reports the open door, so RF stays on. The scenario is expected to fail: it proves the monitor catches the violation.",
+        cmd: "rsysdsl verify --scenario mw-broken-interlock",
+        out:
+`MW-004 fail  HV/RF not cut off within the 20 ms limit after door opening
+  injected_fmea:
+    PrimaryDoorInterlock  ContactsWeldedClosed -> DoorOpenNotReportedByPrimaryInterlock
+    MonitorDoorInterlock  ContactsWeldedClosed -> RedundantDoorOpenDetectionLost
+  primary_interlock_reported_open: false
+  monitor_interlock_reported_open: false
+  final_rf_power_w: 900.0`,
+        how: "Each scenario selects FMEA failure modes from the model and applies their effects to the plant inputs. The same requirement monitors run unchanged, and the scenario declares whether it expects a pass or a fail, so a monitor that never fires is itself a test failure.",
+        analogy: "C++: fault-injection hooks in a SIL harness, one test per FMEA row. Python: parametrized pytest over failure modes, asserting the safety monitor trips.",
+        modelLabel: "Scenario list (rsysdsl verify --list, excerpt)",
+        model:
+`microwave_door_open_primary_interlock_welded   expect_pass: true
+microwave_door_open_both_interlocks_welded     expect_pass: false
+power_tool_overheat_cutoff                     expect_pass: false
+dishwasher_flood_fault                         expect_pass: true`,
+        blind: "Faults at the times you chose. A fault that arrives one tick earlier, or two faults in a different order, are runs nobody wrote."
+      },
+      {
+        engine: 2, time: "Time: abstract ticks, every ordering", cost: "0.53 ms",
+        title: "Exhaustive State Space: Every Ordering of Faults and Events",
+        repo: "crates/sysml-sim/src/bfs.rs · rsysdsl model-check",
+        story: "Instead of one timeline, breadth-first search explores every reachable combination of mode, door, HV relay and interlock faults. It either proves the invariant over all of them or returns the shortest trace that breaks it.",
+        cmd: "rsysdsl model-check --check all",
+        out:
+`microwave-dual-fault: status violations
+  distinct_states: 88  generated_states: 377
+  elapsed_ms: 0.53  threads: 4
+  MW-004:DoorInterlockCutoffRequirement  first_depth: 25
+    [d=0] mode=Standby door_open=false hv=false
+    [d=1] PressStart -> mode=Cooking hv=true
+    [d=2] OpenDoor   -> door_open=true hv=true
+    [d=3] InterlockCutoffTick ...`,
+        how: "State enums and FMEA fault flags are bit-packed into one u64. Worker threads expand states in parallel against a lock-free fingerprint table, check every invariant and deadlock, and rebuild the shortest counterexample from parent links.",
+        analogy: "C++: an explicit-state model checker (SPIN, TLA+ TLC) embedded in the test binary. Python: a BFS over immutable state tuples with a visited set, at about 166k states per second.",
+        modelLabel: "State word",
+        model:
+`mode | door_open | hv | overtemp | fault P | fault M | exp_ms
+ → packed into one u64 per state, fingerprinted in an AtomicU64 table`,
+        blind: "Continuous quantities and real durations. BFS abstracts time to ticks, so it cannot tell how long a frame waits in a 100 Mbps queue."
+      },
+      {
+        engine: 3, time: "Time: integer nanoseconds", cost: "~0.5 s",
+        title: "Nanosecond Packet DES: One Switch, One QoS Setting",
+        repo: "examples/ptp_switch_sim/src/des_ptp.rs · rsysdsl verify --scenario ptp-qos-fail",
+        story: "A 100 Mbps egress carries about 142 Mbps of traffic next to gPTP Sync frames. With untagged traffic in queue 1 (best effort), gPTP frames are dropped and the sink clock drifts far past its 150 µs limit. Queue 0 keeps it at 115.9 µs with no drops.",
+        cmd: "rsysdsl verify --scenario ptp-qos-fail",
+        out:
+`PTP-002 fail  sink_peak_offset_us: 1109.94  (limit 150)
+              q1_max_sojourn_us: 2678.169  q1_dropped: 105934
+PTP-003 fail  ptp_dropped: 90  (limit 0)
+[ptp-qos-ok]  untagged_class = 0: 115.90 us, 0 drops (PASS)`,
+        how: "sysml-sim::des is a min-heap event queue over SimTimeNs(u64) with FIFO tie-breaking. The scenario code builds the frames, strict-priority queues and a PI servo by hand, reading parameters from the model, and was cross-checked against ns-3 baselines.",
+        analogy: "C++: a small deterministic ns-3/OMNeT++ kernel compiled into the test. Python: simpy with integer timestamps and a heapq loop.",
+        modelLabel: "Model input (Rust DSL)",
+        model:
+`#[sysml::part]
+#[sysml::specializes(CoreTimeAwareSwitch)]
+pub struct PtpBestEffortSwitch {
+    #[sysml::attr(dimensionless, redefines = "untaggedPriorityClass", default = 1.0)]
+    pub untagged_priority_class: f64,
+}`,
+        blind: "Anything the scenario author did not code: a second switch, oscillator drift per node, fragmentation, a different topology. Each new network is new Rust code."
+      },
+      {
+        engine: 4, net: true, time: "Time: integer ns, one oscillator per node", cost: "2.44 M events",
+        title: "The SysML Model Is the Simulator Configuration",
+        repo: "crates/sysml-net · NetSensorsRef.sysml (Baseline8)",
+        story: "Baseline8: 8 sensors in 4 classes, 2 time-aware TSN bridges, 2 ECUs (one is the gPTP grandmaster) and a steering actuator. Nothing about the network is Rust code: rsysdsl lifts the SysML, elaborates it into a network spec and simulates 10 s. Both requirements are checked from their satisfy relations.",
+        cmd: "rsysdsl net-sim crates/sysml-net/sysml/NetSensorsRef.sysml --out run",
+        out:
+`system baseline8  duration_s 10.0  seed 1  trace_level full
+events: 2,444,182   states: 903
+SyncWithin1us        PASS  max |offset from GM| after 2 s = 14.7 ns (ecu2)
+ControlStreamsOnTime PASS  0 of 720 frames late or lost on sc1, sc2, cmd
+stream sa1: 79/80 delivered, latency p99 179 us, deadline 20 ms, 0 misses`,
+        how: "SysmlStdNet is a SysML v2 library in which every simulator setting is an attribute with a visible default: drift bounds, timestamp resolution, sync interval, queue capacities, PCP maps, release patterns. A configuration specializes and redefines them; elaborate() resolves inheritance, redefinitions and --set overrides into a NetSpec; the simulator reads only that.",
+        analogy: "C++: generating the whole ns-3 scenario from an IDL instead of writing main(). Python: a dataclass config tree loaded from a schema, where the schema is the engineering model itself.",
+        modelLabel: "Model input (NetSensorsRef.sysml)",
+        model:
+`part baseline8 {
+    part a1 : SensorA2M10;  part d1 : SensorD128M30;  ...
+    part sw1 : Tsn8PortBridge;  part sw2 : Tsn8PortBridge;
+    part ecu1 : Ecu { :>> isGrandmasterCapable = true; }
+    part gptp : GptpDomain {
+        attribute :>> profile { :>> logSyncInterval = -3; ... } }
+    satisfy SyncWithin1us by gptp;
+    satisfy ControlStreamsOnTime by steering;
+}
+requirement SyncWithin1us : SyncAccuracy {
+    :>> maxOffset = 1.0E-6 [s];
+    :>> settleTime = 2.0 [s];
+}`,
+        blind: "The control loops are still open-loop (the simulator warns about it): the steering command stream is simulated, but no controller acts on the sensor data yet."
+      },
+      {
+        engine: 4, net: true, fig: "sync", time: "Time: integer ns, one oscillator per node", cost: "one --set",
+        title: "Time Sync Physics: Time-Aware vs Transparent Bridges",
+        repo: "crates/sysml-net/src/sim.rs · Bridge.kind in SysmlStdNet",
+        story: "Every node has a free-running oscillator with its own drift and initial offset. gPTP measures link delay (Pdelay), sends two-step Sync/Follow_Up from the grandmaster, and a PI servo disciplines each clock. Time-aware bridges correct for their residence time; transparent bridges forward gPTP like data, so queueing becomes clock error. One override flips that for both bridges.",
+        cmd: "rsysdsl net-sim NetSensorsRef.sysml --set 'sw*.kind=transparent'",
+        out:
+`timeAware   SyncWithin1us PASS  max |offset| = 14.7 ns     (ecu2)
+transparent SyncWithin1us FAIL  max |offset| = 17,624.7 ns (ecu2)
+  a1: mean_link_delay 23.9 ns -> 5.73 us   servo_state: locked
+ControlStreamsOnTime PASS in both runs (0 of 720 late or lost)`,
+        how: "Timestamps are taken on each node's oscillator, quantized to timestampResolution (8 ns) with jitter. A transparent bridge's store-and-forward and queueing delay lands inside the measured path delay and Sync correction, and the servo locks onto the wrong time. Note the servo still reports locked: only the ground-truth offset, which the simulator records, shows the error.",
+        analogy: "C++: like a std::chrono clock adjusted by NTP over a congested path; it believes it is in sync. Python: two time.monotonic() sources with different drift, corrected by noisy round-trip measurements.",
+        modelLabel: "Model input (SysmlStdNet.sysml)",
+        model:
+`part def Bridge {
+    doc /* Switch. timeAware bridges correct gPTP
+           for residence time; transparent ones do not. */
+    attribute kind : BridgeKind
+        default BridgeKind::timeAware;
+    attribute fabricLatency : DurationDistribution {
+        :>> mean default 2.0E-6 [s]; }
+    part clock : PtpClock;
+}`,
+        blind: "Nothing yet about whether this matters for data delivery: here sync failed while every control frame still arrived. The scaled-up run shows the two can fail independently."
+      },
+      {
+        engine: 4, net: true, time: "Time: integer ns, exact change log", cost: "5.67 M changes",
+        title: "Every Internal State, at Any Time, by Its SysML Path",
+        repo: "crates/sysml-net/src/observe.rs, columnar.rs, view.rs",
+        story: "903 states of Baseline8 are registered under their SysML paths: clock offsets, servo states, queue occupancy per egress queue, reassembly buffers, per-stream counters. At trace level 'full' the run directory streams every change and every frame event to Parquet while the run executes, so any state can be asked for at any instant afterwards.",
+        cmd:
+`rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
+rsysdsl net-query run 'baseline8.sw1.egress[p5].queues[*].occupancy' --at '2000.5 [ms]'
+rsysdsl net-view run -o run.html`,
+        out:
+`wrote run (903 states, 5,668,996 changes, 1,878,445 events)
+run/run.json          header + summary
+run/states.parquet    id, path, kind, unit, literals
+run/changes.parquet   t_ns, id, v      (exact change log)
+run/events.parquet    t_ns, kind, at, what, seq, bytes, queue, lat_ns, ...`,
+        how: "The simulator writes integers into dictionary-encoded columns in 64 Ki-row chunks on background threads, so memory does not grow with run length. net-query reads JSONL or Parquet/Arrow run directories; any Parquet reader (DuckDB, pandas) works too. net-view folds the run into time buckets and draws topology and clocks with one scrubber, offline.",
+        analogy: "C++: a flight-data recorder with a schema, queried after the run instead of printf debugging. Python: a pandas DataFrame of every variable change, keyed by the model path.",
+        modelLabel: "See it",
+        model:
+`Open the Baseline8 run viewer built with this site:
+  net-baseline8.html
+Topology links coloured by load, servo states, queue peaks,
+and |offset from GM| per clock on a log scale.`,
+        link: { href: "net-baseline8.html", text: "Open the Baseline8 run viewer →" },
+        blind: "Nothing hidden inside the simulator; the remaining limits are the model's (open-loop control, no per-port egress binding yet)."
+      },
+      {
+        engine: 4, net: true, fig: "scale", time: "Time: integer ns · 4 runs × ~11 M events", cost: "4 runs",
+        title: "Design Space at Scale: Sync and Scheduling Fail Independently",
+        repo: "rsysdsl net-config + net-sim · 32 sensors, 6 switches (tree), 4 ECUs",
+        story: "net-config writes a SysML configuration for any point of the target space. With every sensor releasing its burst at the same phase, the control streams drown: 1,912 of 2,160 control frames are late or lost, even though clocks are within 27 ns. Staggering the release phases fixes delivery; transparent bridges break sync either way. Each requirement has its own cause, and each run tells you which.",
+        cmd:
+`rsysdsl net-config --sensors 32 --switches 6 --topology tree --ecus 4 \\
+    --pattern singleBurst --phases staggered --bridges timeAware -o net32.sysml
+rsysdsl net-sim net32.sysml --set sim.traceLevel=summary`,
+        out:
+`phases    bridges      sync offset        control late/lost
+coherent  timeAware    PASS     26.9 ns   FAIL 1912 / 2160
+coherent  transparent  FAIL  26452.7 ns   FAIL 1921 / 2160
+staggered timeAware    PASS     38.9 ns   PASS    0 / 2160
+staggered transparent  FAIL  32947.4 ns   PASS    0 / 2160`,
+        how: "The builder emits NetSensorsRef-shaped SysML (sensors, bridges in a tree, ECUs, streams, satisfy relations) that validates against the OMG library like any hand-written model. Sweeps declared in the model (phases, pattern, bridges) or --set globs change one knob at a time; the same seed gives byte-identical runs.",
+        analogy: "C++: a parameter sweep over generated simulation configs, with a pass/fail matrix instead of plots to eyeball. Python: a grid search where each cell is a full packet-level run checked against the requirements.",
+        modelLabel: "What to read in the matrix",
+        model:
+`Release phase -> ControlStreamsOnTime
+                 (bursts queueing toward the ECUs)
+Bridge kind   -> SyncWithin1us
+                 (residence-time correction)
+Neither setting fixes the other requirement.`,
+        blind: "Closed-loop control quality (P4 of the plan): whether a 33 µs clock error or a late frame changes what the steering controller does."
+      }
+    ];
+
+    const B8 = [
+      { label: "timeAware bridges", value: 14.7, pass: true },
+      { label: "transparent bridges", value: 17624.7, pass: false }
+    ];
+    const MATRIX = [
+      { bridges: "timeAware", phases: "coherent", offset: 26.9, syncPass: true, late: 1912, ctlPass: false },
+      { bridges: "transparent", phases: "coherent", offset: 26452.7, syncPass: false, late: 1921, ctlPass: false },
+      { bridges: "timeAware", phases: "staggered", offset: 38.9, syncPass: true, late: 0, ctlPass: true },
+      { bridges: "transparent", phases: "staggered", offset: 32947.4, syncPass: false, late: 0, ctlPass: true }
+    ];
+
+    const tip = document.getElementById('tip');
+    function showTip(e, html) {
+      tip.innerHTML = html; tip.style.display = 'block';
+      const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+      tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+    }
+    function hideTip() { tip.style.display = 'none'; }
+    const fmtNs = v => v >= 1000 ? (v / 1000).toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' µs' : v.toLocaleString('en-US') + ' ns';
+    const NS = 'http://www.w3.org/2000/svg';
+    function el(tag, attrs, text) {
+      const n = document.createElementNS(NS, tag);
+      for (const k in attrs) n.setAttribute(k, attrs[k]);
+      if (text !== undefined) n.textContent = text;
+      return n;
+    }
+
+    // Horizontal bars, one axis. scale: 'log' (ns) or 'linear' (count).
+    function barChart(host, rows, opt) {
+      host.innerHTML = '';
+      const W = 520, labelW = 168, right = 96, rowH = 30, top = 8, axisH = 22;
+      const H = top + rows.length * rowH + axisH;
+      const x0 = labelW, x1 = W - right;
+      const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': opt.aria });
+      let pos;
+      if (opt.scale === 'log') {
+        const lo = Math.log10(opt.min), hi = Math.log10(opt.max);
+        pos = v => x0 + (Math.log10(Math.max(v, opt.min)) - lo) / (hi - lo) * (x1 - x0);
+      } else {
+        pos = v => x0 + v / opt.max * (x1 - x0);
+      }
+      opt.ticks.forEach(t => {
+        const x = pos(t.v);
+        svg.appendChild(el('line', { x1: x, x2: x, y1: top - 4, y2: H - axisH + 2, class: 'grid' }));
+        svg.appendChild(el('text', { x, y: H - 6, 'text-anchor': 'middle' }, t.label));
+      });
+      rows.forEach((r, i) => {
+        const y = top + i * rowH;
+        const g = el('g', { class: 'row' });
+        g.appendChild(el('text', { x: labelW - 10, y: y + rowH / 2 + 4, 'text-anchor': 'end', class: 'row-label' }, r.label));
+        const w = Math.max(pos(r.value) - x0, 0);
+        if (w > 0) {
+          const h = 16, by = y + (rowH - h) / 2, rr = Math.min(4, w / 2);
+          // flat at the baseline, rounded at the data end
+          g.appendChild(el('path', { class: 'bar', d: `M${x0},${by} h${w - rr} a${rr},${rr} 0 0 1 ${rr},${rr} v${h - 2 * rr} a${rr},${rr} 0 0 1 -${rr},${rr} h-${w - rr} z` }));
+        }
+        g.appendChild(el('text', { x: x0 + w + 6, y: y + rowH / 2 + 4, class: 'val' }, r.valueText));
+        g.appendChild(el('text', { x: W - 4, y: y + rowH / 2 + 4, 'text-anchor': 'end', class: r.pass ? 'ok-t' : 'bad-t' }, r.pass ? '✓ PASS' : '✗ FAIL'));
+        const hit = el('rect', { x: 0, y, width: W, height: rowH, class: 'hit' });
+        hit.addEventListener('mousemove', e => showTip(e, r.tip));
+        hit.addEventListener('mouseleave', hideTip);
+        g.appendChild(hit);
+        svg.appendChild(g);
+      });
+      if (opt.limit !== undefined) {
+        const x = pos(opt.limit);
+        svg.appendChild(el('line', { x1: x, x2: x, y1: top - 6, y2: H - axisH + 2, class: 'limit' }));
+        svg.appendChild(el('text', { x: x + 4, y: top + 2, class: 'val' }, opt.limitText));
+      }
+      host.appendChild(svg);
+    }
+
+    const LOG_TICKS = [{ v: 10, label: '10 ns' }, { v: 100, label: '100 ns' }, { v: 1000, label: '1 µs' }, { v: 10000, label: '10 µs' }, { v: 100000, label: '100 µs' }];
+    function drawFigures() {
+      barChart(document.getElementById('chart-b8'), B8.map(r => ({
+        label: r.label, value: r.value, pass: r.pass, valueText: fmtNs(r.value),
+        tip: `<strong>Baseline8, ${r.label}</strong><br><span class="k">worst |offset| after 2 s:</span> ${fmtNs(r.value)}<br><span class="k">limit:</span> 1 µs · ${r.pass ? 'PASS' : 'FAIL'}`
+      })), { scale: 'log', min: 10, max: 100000, ticks: LOG_TICKS, limit: 1000, limitText: '1 µs limit', aria: 'Baseline8 worst clock offset, time-aware 14.7 ns, transparent 17.6 microseconds, limit 1 microsecond' });
+
+      const rowLabel = m => `${m.bridges} · ${m.phases}`;
+      barChart(document.getElementById('chart-sync'), MATRIX.map(m => ({
+        label: rowLabel(m), value: m.offset, pass: m.syncPass, valueText: fmtNs(m.offset),
+        tip: `<strong>${m.bridges} bridges, ${m.phases} phases</strong><br><span class="k">worst |offset|:</span> ${fmtNs(m.offset)} (limit 1 µs)`
+      })), { scale: 'log', min: 10, max: 100000, ticks: LOG_TICKS, limit: 1000, limitText: '1 µs', aria: 'Worst clock offset per configuration' });
+      barChart(document.getElementById('chart-late'), MATRIX.map(m => ({
+        label: rowLabel(m), value: m.late, pass: m.ctlPass, valueText: m.late.toLocaleString('en-US'),
+        tip: `<strong>${m.bridges} bridges, ${m.phases} phases</strong><br><span class="k">control frames late or lost:</span> ${m.late.toLocaleString('en-US')} of 2,160 (${(m.late / 21.6).toFixed(1)}%)<br><span class="k">allowed loss ratio:</span> 1e-6`
+      })), { scale: 'linear', max: 2160, ticks: [{ v: 0, label: '0' }, { v: 540, label: '540' }, { v: 1080, label: '1,080' }, { v: 1620, label: '1,620' }, { v: 2160, label: '2,160' }], aria: 'Control frames late or lost per configuration' });
+
+      document.getElementById('matrix-body').innerHTML = MATRIX.map(m => `<tr>
+        <td>${m.bridges}</td><td>${m.phases}</td><td class="num">${fmtNs(m.offset)}</td>
+        <td class="${m.syncPass ? 'ok' : 'bad'}">${m.syncPass ? '✓ PASS' : '✗ FAIL'}</td>
+        <td class="num">${m.late.toLocaleString('en-US')} / 2,160</td>
+        <td class="${m.ctlPass ? 'ok' : 'bad'}">${m.ctlPass ? '✓ PASS' : '✗ FAIL'}</td></tr>`).join('');
+    }
+
+    const slider = document.getElementById('step-slider');
+    const stepBtns = document.getElementById('step-buttons');
+    const engineBar = document.getElementById('engine-bar');
+    STEPS.forEach((s, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'step-btn' + (s.net ? ' net' : '');
+      b.textContent = 'Step ' + (idx + 1);
+      b.addEventListener('click', () => { slider.value = String(idx); render(idx); });
+      stepBtns.appendChild(b);
+    });
+
+    function render(idx) {
+      const s = STEPS[idx];
+      Array.from(stepBtns.children).forEach((b, i) => b.classList.toggle('active', i === idx));
+      engineBar.innerHTML = ENGINES.map((e, i) => `<div class="engine${e.net ? ' net' : ''}${i === s.engine ? ' active' : ''}">
+          <div class="engine-title">${e.title}</div><div class="engine-sub">${e.sub}</div><div class="engine-time">${e.time}</div></div>`).join('');
+      document.getElementById('engine-pill').textContent = ENGINES[s.engine].title;
+      document.getElementById('step-badge').textContent = `STEP ${idx + 1} / ${STEPS.length}`;
+      document.getElementById('time-badge').textContent = s.time;
+      document.getElementById('title').textContent = s.title;
+      document.getElementById('repo').textContent = s.repo;
+      document.getElementById('story').textContent = s.story;
+      document.getElementById('cmd').textContent = s.cmd;
+      document.getElementById('cost').textContent = s.cost;
+      document.getElementById('out').textContent = s.out;
+      document.getElementById('how').textContent = s.how;
+      document.getElementById('analogy').textContent = s.analogy;
+      document.getElementById('model-label').textContent = s.modelLabel;
+      const model = document.getElementById('model');
+      model.textContent = s.model;
+      if (s.link) {
+        model.appendChild(document.createTextNode('\n\n'));
+        const a = document.createElement('a');
+        a.href = s.link.href; a.textContent = s.link.text; a.id = 'viewer-link';
+        model.appendChild(a);
+      }
+      document.getElementById('blind').textContent = s.blind;
+      document.getElementById('fig-sync').classList.toggle('on', s.fig === 'sync');
+      document.getElementById('fig-scale').classList.toggle('on', s.fig === 'scale');
+      hideTip();
+    }
+
+    slider.addEventListener('input', () => render(Number(slider.value)));
+    document.addEventListener('keydown', e => {
+      const cur = Number(slider.value);
+      if (e.key === 'ArrowRight' && cur < STEPS.length - 1) { slider.value = String(cur + 1); render(cur + 1); }
+      else if (e.key === 'ArrowLeft' && cur > 0) { slider.value = String(cur - 1); render(cur - 1); }
+    });
+    drawFigures();
+    render(0);
+  </script>
+</body>
+</html>
