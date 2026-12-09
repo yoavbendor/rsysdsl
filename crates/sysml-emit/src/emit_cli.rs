@@ -37,6 +37,13 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
     {
         std_pkgs.push(crate::emit::budget_metadata_package());
     }
+    if crate::emit::model_has_pl_roles(&own_model)
+        && !std_pkgs
+            .iter()
+            .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
+    {
+        std_pkgs.push(sysml_ir::product_line_metadata_package());
+    }
     (
         crate::emit::emit_model_with(&own_model, false),
         emit_model(&Model::new(std_pkgs)),

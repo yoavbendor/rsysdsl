@@ -1,0 +1,28 @@
+error[E0277]: the trait bound `Bracket: PlModule` is not satisfied
+  --> tests/ui/pl_core_part_not_module.rs:45:22
+   |
+45 |         pub bracket: Bracket,
+   |                      ^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `PlModule` is not implemented for `Bracket`
+  --> tests/ui/pl_core_part_not_module.rs:38:5
+   |
+38 |     pub struct Bracket {}
+   |     ^^^^^^^^^^^^^^^^^^
+help: the following other types implement trait `PlModule`
+  --> tests/ui/pl_core_part_not_module.rs:11:5
+   |
+11 |     #[sysml::module]
+   |     ^^^^^^^^^^^^^^^^ `BaseA`
+...
+18 |     #[sysml::module]
+   |     ^^^^^^^^^^^^^^^^ `ModA`
+...
+25 |     #[sysml::module]
+   |     ^^^^^^^^^^^^^^^^ `ModB`
+note: required by a bound in `assert_pl_module`
+  --> $WORKSPACE/crates/sysml-core/src/product_line.rs
+   |
+   | pub const fn assert_pl_module<T: PlModule + ?Sized>() {}
+   |                                  ^^^^^^^^ required by this bound in `assert_pl_module`
+   = note: this error originates in the attribute macro `sysml::module` (in Nightly builds, run with -Z macro-backtrace for more info)

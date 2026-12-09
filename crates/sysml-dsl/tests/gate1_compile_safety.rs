@@ -11,6 +11,8 @@
 //! - Calling an opaque unmodeled Rust function inside `#[sysml::calc]` fails `rustc`.
 //! - Unknown or OMG-unresolvable `#[sysml::attr(unit = ...)]` symbols fail `rustc`.
 //! - Numeric attributes without a unit declaration, empty TBD reasons and a bare `custom_unit` fail `rustc` (S7.1).
+//! - Product-line layering: core/feature parts that are not modules, `adapt` to a non-variant, a
+//!   product feature of another core, unmet `requires`/`excludes`, and items in the wrong layer.
 //! - Dimensionally inconsistent constraints and transition guards (e.g. `K` vs `W`) fail `rustc`.
 
 #[test]
@@ -38,6 +40,15 @@ fn gate1_compile_time_safety() {
     t.pass("tests/ui/valid_hierarchy.rs");
     t.compile_fail("tests/ui/bad_redefines_field.rs");
     t.compile_fail("tests/ui/bad_interface_no_ends.rs");
+    // Product lines: modules -> product core + product features -> products (R1-R4, R6)
+    t.pass("tests/ui/valid_product_line.rs");
+    t.compile_fail("tests/ui/pl_core_part_not_module.rs");
+    t.compile_fail("tests/ui/pl_adapt_not_variant.rs");
+    t.compile_fail("tests/ui/pl_feature_of_other_core.rs");
+    t.compile_fail("tests/ui/pl_requires_missing.rs");
+    t.compile_fail("tests/ui/pl_excludes_selected.rs");
+    t.compile_fail("tests/ui/pl_connect_bad_inherited.rs");
+    t.compile_fail("tests/ui/pl_wrong_layer.rs");
     t.compile_fail("tests/ui/bad_item_redefines.rs");
     t.compile_fail("tests/ui/bad_variation_member.rs");
     // S1: compile-time unit & dimension safety

@@ -1,0 +1,16 @@
+error[E0271]: type mismatch resolving `<FeatX as PlFeature>::Core == Core`
+  --> tests/ui/pl_feature_of_other_core.rs:48:44
+   |
+48 |     #[sysml::product(core = Core, features(FeatX))]
+   |                                            ^^^^^ type mismatch resolving `<FeatX as PlFeature>::Core == Core`
+   |
+note: expected this to be `pl::Core`
+  --> tests/ui/pl_feature_of_other_core.rs:43:29
+   |
+43 |     #[sysml::feature(core = OtherCore)]
+   |                             ^^^^^^^^^
+note: required by a bound in `assert_pl_feature_of`
+  --> $WORKSPACE/crates/sysml-core/src/product_line.rs
+   |
+   | pub const fn assert_pl_feature_of<F: PlFeature<Core = C> + ?Sized, C: PlCore>() {}
+   |                                                ^^^^^^^^ required by this bound in `assert_pl_feature_of`

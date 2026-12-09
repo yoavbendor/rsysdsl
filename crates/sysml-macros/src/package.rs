@@ -116,6 +116,22 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
         })
         .collect();
     let is_library = kv.has_flag("library");
+    // Product line (R6): `layer = "modules" | "core" | "features" | "products"` admits only
+    // its own product-line attribute.
+    let layer = kv.get_str("layer");
+    let layer_own: Option<&str> = match layer.as_deref() {
+        None => None,
+        Some("modules") => Some("module"),
+        Some("core") => Some("product_core"),
+        Some("features") => Some("feature"),
+        Some("products") => Some("product"),
+        Some(other) => {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                format!("unknown `layer = \"{other}\"`; expected \"modules\", \"core\", \"features\" or \"products\""),
+            ))
+        }
+    };
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| snake_to_pascal(&item.ident.to_string()));
@@ -174,10 +190,26 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                 }
                 Item::Struct(s) => {
                     let id = &s.ident;
+                    if let (Some(own), Some(lname)) = (layer_own, layer.as_deref()) {
+                        for pl in ["module", "product_core", "feature", "product"] {
+                            if pl != own {
+                                if let Some(bad) = s.attrs.iter().find(|a| is_sysml_attr(a, pl)) {
+                                    return Err(syn::Error::new_spanned(
+                                        bad,
+                                        format!("`#[sysml::{pl}]` does not belong in a `layer = \"{lname}\"` package (it holds `#[sysml::{own}]` items): move `{id}` to its own layer's package"),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     if is_no_std {
                         s.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
                     }
-                    if s.attrs.iter().any(|a| is_sysml_attr(a, "part")) {
+                    if s.attrs.iter().any(|a| {
+                        ["part", "module", "product_core", "feature", "product"]
+                            .iter()
+                            .any(|n| is_sysml_attr(a, n))
+                    }) {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::PartDef(<#id as ::sysml_dsl::ir::SysmlPart>::part_def())
                         });

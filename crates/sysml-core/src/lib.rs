@@ -7,11 +7,16 @@
 
 #![no_std]
 
+pub mod product_line;
 pub mod quantity;
 pub mod safety;
 pub mod traits;
 pub mod units;
 
+pub use product_line::{
+    assert_pl_adapt, assert_pl_core, assert_pl_feature_of, assert_pl_module, pl_all_selected,
+    pl_inherited, pl_none_selected, PlCore, PlFeature, PlModule, PlProduct,
+};
 pub use quantity::Quantity;
 pub use safety::{
     assert_asil_decomposition, assert_independent, assert_safety_goal, Asil, AsilA, AsilB, AsilC,

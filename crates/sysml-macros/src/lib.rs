@@ -33,6 +33,7 @@ mod expr_transpile;
 mod package;
 mod part;
 mod port;
+mod product_line;
 mod requirement;
 mod tbd;
 mod units_check;
@@ -68,6 +69,44 @@ pub fn package(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn part(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
     part::expand_part(args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A product-line module (a `part def` in the module library):
+/// `#[sysml::module]` or `#[sysml::module(variant_of = BaseModule)]` for a named variant.
+#[proc_macro_attribute]
+pub fn module(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    product_line::expand(product_line::PlAttr::Module, args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// The product core: `#[sysml::product_core]`; every part is a `#[sysml::module]`.
+#[proc_macro_attribute]
+pub fn product_core(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    product_line::expand(product_line::PlAttr::Core, args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A product feature: `#[sysml::feature(core = Core, requires(F), excludes(G))]`, or a
+/// variant of one: `#[sysml::feature(variant_of = F, adapt(mod_a = ModAVariant))]`.
+#[proc_macro_attribute]
+pub fn feature(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    product_line::expand(product_line::PlAttr::Feature, args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A product: `#[sysml::product(core = Core, features(F, G), adapt(base_a = BaseAVariant))]`.
+#[proc_macro_attribute]
+pub fn product(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    product_line::expand(product_line::PlAttr::Product, args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -162,6 +201,10 @@ fn reorder_below_primary(
 ) -> Option<proc_macro2::TokenStream> {
     const PRIMARY: &[&str] = &[
         "part",
+        "module",
+        "product_core",
+        "feature",
+        "product",
         "variation",
         "port",
         "interface",

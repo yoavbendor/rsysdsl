@@ -498,6 +498,9 @@ pub struct PartDef {
     pub flows: Vec<FlowUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<BindingUsage>,
+    /// Product-line role (`@SysmlStdProductLine::PlElement`), see [`crate::product_line`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pl: Option<crate::product_line::PlMark>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

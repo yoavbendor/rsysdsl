@@ -282,6 +282,15 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
     {
         model.packages.push(budget_metadata_package());
     }
+    if auto_budget_pkg
+        && model_has_pl_roles(&model)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
+    {
+        model.packages.push(sysml_ir::product_line_metadata_package());
+    }
     crate::resolve::ensure_scalar_values_import(&mut model);
     let custom_units = crate::resolve::resolve_custom_units(&mut model);
     if !custom_units.is_empty()
@@ -1197,7 +1206,8 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         || !p.attribute_defs.is_empty()
         || !p.enum_defs.is_empty()
         || !p.flows.is_empty()
-        || !p.bindings.is_empty();
+        || !p.bindings.is_empty()
+        || p.pl.is_some();
 
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1206,6 +1216,9 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
 
     let _ = writeln!(out, " {{");
     emit_doc(&p.doc, level + 1, out);
+    if let Some(pl) = &p.pl {
+        emit_pl_mark(pl, level + 1, out);
+    }
     emit_tbd(&p.tbd, level + 1, out);
     for c in &p.comments {
         emit_comment(c, level + 1, out);
@@ -1983,6 +1996,39 @@ fn emit_analysis_usage(a: &AnalysisUsage, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}assert constraint {{ {c} }}", indent(level + 1));
     }
     let _ = writeln!(out, "{ind}}}");
+}
+
+/// `@SysmlStdProductLine::PlElement { role = "feature"; requires = "FeatB"; }`
+fn emit_pl_mark(m: &sysml_ir::PlMark, level: usize, out: &mut String) {
+    let mut body = format!("role = \"{}\";", m.role.as_str());
+    if let Some(v) = &m.variant_of {
+        body.push_str(&format!(" variantOf = \"{}\";", tbd_str(v)));
+    }
+    if !m.requires.is_empty() {
+        body.push_str(&format!(" requires = \"{}\";", tbd_str(&m.requires.join(" "))));
+    }
+    if !m.excludes.is_empty() {
+        body.push_str(&format!(" excludes = \"{}\";", tbd_str(&m.excludes.join(" "))));
+    }
+    let _ = writeln!(
+        out,
+        "{}@{}::{} {{ {body} }}",
+        indent(level),
+        sysml_ir::PRODUCT_LINE_PACKAGE,
+        sysml_ir::PL_ELEMENT_DEF
+    );
+}
+
+/// `true` if any part definition of the model carries a product-line role.
+pub fn model_has_pl_roles(model: &Model) -> bool {
+    fn pkg(p: &Package) -> bool {
+        p.members.iter().any(|m| match m {
+            PackageMember::Package(sub) => pkg(sub),
+            PackageMember::PartDef(d) => d.pl.is_some(),
+            _ => false,
+        })
+    }
+    model.packages.iter().any(pkg)
 }
 
 fn tbd_str(s: &str) -> String {

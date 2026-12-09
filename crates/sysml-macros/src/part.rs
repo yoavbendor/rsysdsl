@@ -513,7 +513,17 @@ fn prefix_with_self_param(expr: &Expr) -> TokenStream {
     quote::quote_spanned!(expr.span()=> s.#expr)
 }
 
-pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
+pub fn expand_part(args: TokenStream, item: ItemStruct) -> syn::Result<TokenStream> {
+    expand_part_with(args, item, None)
+}
+
+/// [`expand_part`] with a product-line role (`#[sysml::module]`, `#[sysml::product_core]`,
+/// `#[sysml::feature]`, `#[sysml::product]`, see [`crate::product_line`]).
+pub fn expand_part_with(
+    args: TokenStream,
+    mut item: ItemStruct,
+    pl: Option<crate::product_line::PlContext>,
+) -> syn::Result<TokenStream> {
     let kv: KvArgs = if args.is_empty() {
         KvArgs::default()
     } else {
@@ -825,6 +835,12 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 if let Some(inner_ty) = unwrap_container_type(&field.ty) {
                     if !fkv.has_flag("untyped") {
                         field_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_part_core::<#inner_ty>(); });
+                        // Product line (R1): the parts of a product core / product feature are modules.
+                        if pl.as_ref().is_some_and(|c| c.parts_are_modules) && !is_ref {
+                            field_type_checks.push(quote::quote_spanned! { field.ty.span()=>
+                                ::sysml_dsl::core_contracts::assert_pl_module::<#inner_ty>();
+                            });
+                        }
                     }
                 }
 
@@ -1150,17 +1166,26 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     let mut conn_tokens = Vec::new();
     let mut conn_checks = Vec::new();
     for c in &connects {
-        let from_str = c
-            .from_sysml
-            .clone()
-            .unwrap_or_else(|| expr_chain_to_sysml(&c.from_expr));
-        let to_str = c
-            .to_sysml
-            .clone()
-            .unwrap_or_else(|| expr_chain_to_sysml(&c.to_expr));
+        let aliases = pl.as_ref().map(|c| c.aliases.as_slice()).unwrap_or(&[]);
+        let from_inh = inherited_access(&c.from_expr, aliases, &declared_field_names);
+        let to_inh = inherited_access(&c.to_expr, aliases, &declared_field_names);
+        let from_str = c.from_sysml.clone().unwrap_or_else(|| match &from_inh {
+            Some((_, s)) => s.clone(),
+            None => expr_chain_to_sysml(&c.from_expr),
+        });
+        let to_str = c.to_sysml.clone().unwrap_or_else(|| match &to_inh {
+            Some((_, s)) => s.clone(),
+            None => expr_chain_to_sysml(&c.to_expr),
+        });
         let cname_tok = quote_opt_str(&c.name);
-        let from_access = prefix_with_self_param(&c.from_expr);
-        let to_access = prefix_with_self_param(&c.to_expr);
+        let from_access = match from_inh {
+            Some((t, _)) => t,
+            None => prefix_with_self_param(&c.from_expr),
+        };
+        let to_access = match to_inh {
+            Some((t, _)) => t,
+            None => prefix_with_self_param(&c.to_expr),
+        };
 
         let conn_tbd_tok = match &c.tbd {
             Some((reason, span)) => {
@@ -1362,6 +1387,10 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
+    let (pl_tok, pl_extra) = match pl {
+        Some(c) => (c.mark, c.extra),
+        None => (quote!(::std::option::Option::None), quote!()),
+    };
 
     Ok(quote! {
         #item
@@ -1414,6 +1443,7 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     enum_defs: ::std::vec![],
                     flows: ::std::vec![],
                     bindings: ::std::vec![],
+                    pl: #pl_tok,
                 }
             }
         }
@@ -1432,7 +1462,43 @@ pub fn expand_part(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         #(#conn_checks)*
         #(#alloc_checks)*
         #(#exhibit_checks)*
+        #pl_extra
     })
+}
+
+/// A `connect` end rooted at a product-line alias (`core.base_a.aux_in`, `feat_a.mod_a.out`)
+/// that is not a field of this struct: the access tokens type-check it against the inherited
+/// type, and the SysML path drops the alias (`baseA.auxIn`: the element is inherited).
+fn inherited_access(
+    expr: &Expr,
+    aliases: &[(String, TokenStream)],
+    own_fields: &[String],
+) -> Option<(TokenStream, String)> {
+    let mut members = Vec::new();
+    let mut cur = expr;
+    while let Expr::Field(ef) = cur {
+        members.push(ef.member.clone());
+        cur = &ef.base;
+    }
+    let Expr::Path(ep) = cur else { return None };
+    let root = ep.path.get_ident()?.to_string();
+    if members.is_empty() || own_fields.iter().any(|f| *f == root) {
+        return None;
+    }
+    let (_, ty) = aliases.iter().find(|(n, _)| *n == root)?;
+    members.reverse();
+    let sysml = members
+        .iter()
+        .map(|m| match m {
+            syn::Member::Named(id) => snake_to_camel(&id.to_string()),
+            syn::Member::Unnamed(i) => i.index.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    let tokens = quote::quote_spanned!(expr.span()=>
+        ::sysml_dsl::core_contracts::pl_inherited::<#ty>() #(.#members)*
+    );
+    Some((tokens, sysml))
 }
 
 /// Expands `#[sysml::variation(of = BasePart)]` on a Rust `enum` whose tuple variants
@@ -1545,6 +1611,7 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
                     enum_defs: ::std::vec![],
                     flows: ::std::vec![],
                     bindings: ::std::vec![],
+                    pl: ::std::option::Option::None,
                 }
             }
         }

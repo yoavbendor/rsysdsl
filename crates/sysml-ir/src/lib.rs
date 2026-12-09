@@ -9,12 +9,16 @@
 
 pub mod ir;
 pub mod probe;
+pub mod product_line;
 pub mod quantity;
 pub mod swhw;
 pub mod traits;
 pub mod verify;
 
 pub use ir::*;
+pub use product_line::{
+    product_line_metadata_package, PlMark, PlRole, PL_ELEMENT_DEF, PRODUCT_LINE_PACKAGE,
+};
 pub use probe::{CalcProbe, CompiledProbes, RequirementProbe};
 pub use quantity::Quantity;
 pub use swhw::{

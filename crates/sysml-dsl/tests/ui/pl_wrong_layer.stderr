@@ -1,0 +1,5 @@
+error: `#[sysml::product_core]` does not belong in a `layer = "modules"` package (it holds `#[sysml::module]` items): move `Core` to its own layer's package
+  --> tests/ui/pl_wrong_layer.rs:12:5
+   |
+12 |     #[sysml::product_core]
+   |     ^^^^^^^^^^^^^^^^^^^^^^

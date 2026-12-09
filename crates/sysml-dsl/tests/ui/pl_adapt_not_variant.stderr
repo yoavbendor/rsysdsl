@@ -1,0 +1,22 @@
+error[E0277]: the trait bound `ModB: Specializes<_>` is not satisfied
+  --> tests/ui/pl_adapt_not_variant.rs:37:50
+   |
+37 |     #[sysml::product(core = Core, adapt(base_a = ModB))]
+   |                                                  ^^^^ unsatisfied trait bound
+   |
+help: the trait `Specializes<_>` is not implemented for `ModB`
+  --> tests/ui/pl_adapt_not_variant.rs:27:5
+   |
+27 |     pub struct ModB {}
+   |     ^^^^^^^^^^^^^^^
+help: the trait `Specializes<pl::Core>` is implemented for `pl::Product`
+  --> tests/ui/pl_adapt_not_variant.rs:37:5
+   |
+37 |     #[sysml::product(core = Core, adapt(base_a = ModB))]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `assert_pl_adapt`
+  --> $WORKSPACE/crates/sysml-core/src/product_line.rs
+   |
+   | pub fn assert_pl_adapt<H, B: ?Sized, V: Specializes<B> + PlModule>(_get: fn(&H) -> &B) {}
+   |                                         ^^^^^^^^^^^^^^ required by this bound in `assert_pl_adapt`
+   = note: this error originates in the attribute macro `sysml::product` (in Nightly builds, run with -Z macro-backtrace for more info)

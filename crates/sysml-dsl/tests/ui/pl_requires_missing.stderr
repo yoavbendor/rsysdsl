@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: product `Product` selects product feature `FeatB`, which `requires(...)` a product feature `Product` does not select: add it to features(...)
+  --> tests/ui/pl_requires_missing.rs:45:5
+   |
+45 |     #[sysml::product(core = Core, features(FeatB))]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `pl::_` failed here

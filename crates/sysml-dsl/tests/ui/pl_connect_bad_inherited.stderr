@@ -1,0 +1,11 @@
+error[E0609]: no field `base_c` on type `&'static pl::Core`
+  --> tests/ui/pl_connect_bad_inherited.rs:38:34
+   |
+38 |     #[sysml::connect(from = core.base_c.fluid_out, to = mod_a.fluid_in)]
+   |                                  ^^^^^^ unknown field
+   |
+help: a field with a similar name exists
+   |
+38 -     #[sysml::connect(from = core.base_c.fluid_out, to = mod_a.fluid_in)]
+38 +     #[sysml::connect(from = core.base_a.fluid_out, to = mod_a.fluid_in)]
+   |
