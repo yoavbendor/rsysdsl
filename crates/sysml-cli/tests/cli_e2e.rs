@@ -1689,3 +1689,48 @@ fn net_sim_run_directory_and_net_query() {
     assert_ne!(bad.status.code(), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "slow: compiles the scaffolded crate from scratch"]
+fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("pl_demo");
+    let out = Command::new(bin_path())
+        .args(["new", "pl_demo", "--product-line", "--dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["sysml_packages"],
+        serde_json::json!(["PlDemoModules", "PlDemoCore", "PlDemoFeatures", "PlDemoProducts"])
+    );
+    std::fs::copy(workspace_root().join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    let manifest = dir.join("Cargo.toml");
+    let test = Command::new(env!("CARGO"))
+        .args(["test", "-q", "--offline", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(test.status.success(), "cargo test failed: {}", String::from_utf8_lossy(&test.stderr));
+
+    let sysml = dir.join("pl_demo.sysml");
+    let emit = Command::new(env!("CARGO"))
+        .args(["run", "-q", "--offline", "--bin", "emit-pl-demo", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--")
+        .arg("-o")
+        .arg(&sysml)
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{}", String::from_utf8_lossy(&emit.stderr));
+    let matrix = Command::new(bin_path())
+        .args(["product-matrix", "--format", "json", "--files"])
+        .arg(&sysml)
+        .output()
+        .unwrap();
+    assert_eq!(matrix.status.code(), Some(0), "{}", String::from_utf8_lossy(&matrix.stderr));
+    let m: serde_json::Value = serde_json::from_slice(&matrix.stdout).unwrap();
+    assert_eq!(m["products"], serde_json::json!(["PlDemoBasic", "PlDemoPlus"]));
+}

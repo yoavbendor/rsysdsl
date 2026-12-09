@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 const LIB_TEMPLATE: &str = include_str!("../templates/new/lib.rs.tmpl");
 const EMIT_TEMPLATE: &str = include_str!("../templates/new/emit.rs.tmpl");
+const PRODUCT_LINE_TEMPLATE: &str = include_str!("../templates/new/product_line.rs.tmpl");
 
 /// Names derived from the user-supplied system name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,13 +432,18 @@ pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(Strin
     Ok((out, files))
 }
 
-/// Scaffold a model crate; `split` gives the one-file-per-package layout.
+/// Scaffold a model crate; `split` gives the one-file-per-package layout, `product_line` the
+/// four product-line layers (modules, product core, product features, products).
 pub fn scaffold_with(
     name: &str,
     dir: Option<PathBuf>,
     in_repo_example: bool,
     split: bool,
+    product_line: bool,
 ) -> Result<ScaffoldReport, String> {
+    if split && product_line {
+        return Err("`--split` and `--product-line` cannot be combined yet".to_string());
+    }
     let names = derive_names(name)?;
     let root = find_rsysdsl_root().ok_or(
         "could not locate the rsysdsl workspace (run `rsysdsl new` from inside the rsysdsl checkout)",
@@ -490,7 +496,8 @@ pub fn scaffold_with(
     } else {
         cargo_toml_standalone(&names, &norm_root)
     };
-    let lib = render(LIB_TEMPLATE, &names, in_repo_example);
+    let template = if product_line { PRODUCT_LINE_TEMPLATE } else { LIB_TEMPLATE };
+    let lib = render(template, &names, in_repo_example);
     let mut files: Vec<(PathBuf, String)> = vec![(target.join("Cargo.toml"), cargo_toml)];
     if split {
         let (lib, parts) = split_lib(&lib, &names)?;
@@ -550,8 +557,12 @@ pub fn scaffold_with(
         package: names.kebab.clone(),
         crate_name: names.snake.clone(),
         dir: target.display().to_string(),
-        sysml_packages: ["Types", "Requirements", "Subsystems", "Context"]
-            .iter()
+        sysml_packages: if product_line {
+            ["Modules", "Core", "Features", "Products"]
+        } else {
+            ["Types", "Requirements", "Subsystems", "Context"]
+        }
+        .iter()
             .map(|l| format!("{}{l}", names.pascal))
             .collect(),
         files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
@@ -561,7 +572,10 @@ pub fn scaffold_with(
             emit_cmd,
             format!("rsysdsl audit --files {out} --stdlib --strict --pretty"),
             format!("rsysdsl lint --files {out} --strict --format markdown"),
-        ],
+        ]
+        .into_iter()
+        .chain(product_line.then(|| format!("rsysdsl product-matrix --files {out} --format markdown")))
+        .collect(),
     })
 }
 

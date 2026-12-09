@@ -1,0 +1,171 @@
+//! `{{PASCAL}}` product line, scaffolded by `rsysdsl new --product-line`.
+//!
+//! Four layer packages (keep it this way as the line grows; PATTERNS Pattern 11):
+//! 1. `{{PASCAL}}Modules`  - every module once (`#[sysml::module]`), and named module variants
+//!    (`#[sysml::module(variant_of = M)]`, redefining what differs). Ports live here too.
+//! 2. `{{PASCAL}}Core`     - the product core: the base modules every product has, wired once.
+//! 3. `{{PASCAL}}Features` - product features: optional modules and their wiring to the core
+//!    (`core.<usage>.<port>`); `requires(..)` / `excludes(..)`; feature variants with `adapt(..)`.
+//! 4. `{{PASCAL}}Products` - each product = core + `features(..)` + `adapt(usage = Variant)`
+//!    (+ product-specific parts: a SW capability, an approval sticker).
+//!
+//! Never put every product in one package. Verify after every change:
+//! ```text
+//! {{TEST_CMD}}
+//! {{EMIT_CMD}}
+//! rsysdsl audit --files target/{{SNAKE}}.sysml --stdlib --strict --pretty
+//! rsysdsl lint --files target/{{SNAKE}}.sysml --strict --format markdown
+//! rsysdsl product-matrix --files target/{{SNAKE}}.sysml --format markdown
+//! ```
+//!
+//! Gaps in the source are TBDs, never invented values (`tbd_value = "reason"`).
+
+use sysml_dsl::prelude::*;
+
+/// The module library.
+#[sysml::package(name = "{{PASCAL}}Modules", layer = "modules")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod modules {
+    use super::*;
+
+    /// Placeholder interface between modules: replace with the real ports.
+    #[sysml::port]
+    #[derive(Debug, Clone, Copy)]
+    pub struct LinkPort {}
+
+    /// Placeholder base module: every product has it (it is used by the core).
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct BaseModule {
+        #[sysml::attr(budget = "mass", unit = "kg", tbd_value = "placeholder: replace with the value from the source")]
+        pub mass: Quantity<f64>,
+        #[sysml::port]
+        pub link_in: Conjugated<LinkPort>,
+    }
+
+    /// Placeholder module variant: what differs is redefined.
+    #[sysml::module(variant_of = BaseModule)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct BaseModuleVariant {
+        #[sysml::attr(redefines = "mass", unit = "kg", tbd_value = "placeholder: the variant's own value")]
+        pub mass: Quantity<f64>,
+    }
+
+    /// Placeholder optional module: delivered by a product feature.
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OptionalModule {
+        #[sysml::attr(budget = "mass", unit = "kg", tbd_value = "placeholder: replace with the value from the source")]
+        pub mass: Quantity<f64>,
+        #[sysml::port]
+        pub link_out: LinkPort,
+    }
+}
+
+/// The product core.
+#[sysml::package(name = "{{PASCAL}}Core", layer = "core")]
+#[sysml::import("{{PASCAL}}Modules::*")]
+pub mod core {
+    use super::modules::*;
+    use super::*;
+
+    /// The base modules every product has, wired once.
+    #[sysml::product_core]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {{PASCAL}}Core {
+        #[sysml::part]
+        pub base: BaseModule,
+    }
+}
+
+/// Product features.
+#[sysml::package(name = "{{PASCAL}}Features", layer = "features")]
+#[sysml::import("{{PASCAL}}Modules::*")]
+#[sysml::import("{{PASCAL}}Core::*")]
+pub mod features {
+    use super::core::*;
+    use super::modules::*;
+    use super::*;
+
+    /// Placeholder product feature: an optional module wired to the core.
+    #[sysml::feature(core = {{PASCAL}}Core)]
+    #[sysml::connect(from = option.link_out, to = core.base.link_in)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct OptionalFeature {
+        #[sysml::part]
+        pub option: OptionalModule,
+    }
+}
+
+/// The products.
+#[sysml::package(name = "{{PASCAL}}Products", layer = "products")]
+#[sysml::import("{{PASCAL}}Core::*")]
+#[sysml::import("{{PASCAL}}Features::*")]
+#[sysml::import("{{PASCAL}}Modules::*")]
+pub mod products {
+    use super::core::*;
+    use super::features::*;
+    use super::modules::*;
+    use super::*;
+
+    /// Placeholder entry product: the core only.
+    #[sysml::product(core = {{PASCAL}}Core)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {{PASCAL}}Basic {}
+
+    /// Placeholder upper product: the optional feature and the base module's variant.
+    #[sysml::product(core = {{PASCAL}}Core, features(OptionalFeature), adapt(base = BaseModuleVariant))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct {{PASCAL}}Plus {}
+}
+
+/// The product line: the four layer packages.
+pub fn build_model() -> Model {
+    Model::new(vec![
+        modules::sysml_package(),
+        core::sysml_package(),
+        features::sysml_package(),
+        products::sysml_package(),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+
+    #[test]
+    fn model_emits_and_audits_zero_errors_zero_warnings() {
+        let model = build_model();
+        let audit = audit_model_with_stdlib("{{SNAKE}}", &model, None, None, true);
+        assert!(
+            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
+            "{{SNAKE}} audit failed: {audit:#?}\n--- SYSML ---\n{}",
+            emit_model(&model)
+        );
+    }
+
+    #[test]
+    fn model_is_lint_clean() {
+        let report = lint_model("{{SNAKE}}", &build_model());
+        assert!(report.clean && report.summary.warning_count == 0, "lint findings: {:#?}", report.findings);
+    }
+
+    #[test]
+    fn every_product_slice_audits_on_its_own() {
+        let model = build_model();
+        for p in sysml_emit::product_line::product_matrix(&model).products {
+            let slice = sysml_emit::product_line::product_slice(&model, &p).unwrap();
+            let audit = audit_model_with_stdlib(&p, &slice, None, None, true);
+            assert!(audit.ok && audit.validation_warnings == 0, "{p}: {audit:#?}");
+        }
+    }
+
+    #[test]
+    fn every_tbd_has_a_reason() {
+        for t in sysml_emit::collect_tbd_ledger(&build_model()) {
+            assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
+        }
+    }
+}

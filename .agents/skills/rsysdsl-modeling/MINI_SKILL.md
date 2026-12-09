@@ -157,7 +157,7 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 
 ## Product Lines (several products from shared modules)
 
-Never put every product in one model. Use four layer packages (PATTERNS Pattern 11):
+Never put every product in one model. Use four layer packages (PATTERNS Pattern 11; `rsysdsl new <name> --product-line` scaffolds them):
 
 | Layer | Write |
 | --- | --- |

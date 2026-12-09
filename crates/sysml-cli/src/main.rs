@@ -433,6 +433,11 @@ enum Commands {
         /// file and line). Package files demand a `/// Source:` line on every valued attribute.
         #[arg(long)]
         split: bool,
+
+        /// A product line in four layer packages: modules, product core, product features and
+        /// products (PATTERNS Pattern 11), with placeholder modules to replace.
+        #[arg(long)]
+        product_line: bool,
     },
 
     /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
@@ -1133,7 +1138,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             in_repo_example,
             no_workspace: _,
             split,
-        } => cmd_new(&name, dir, in_repo_example, split, pretty),
+            product_line,
+        } => cmd_new(&name, dir, in_repo_example, split, product_line, pretty),
         Commands::Check {
             dir,
             no_lint,
@@ -2840,9 +2846,10 @@ fn cmd_new(
     dir: Option<PathBuf>,
     in_repo_example: bool,
     split: bool,
+    product_line: bool,
     pretty: bool,
 ) -> ExitCode {
-    match scaffold::scaffold_with(name, dir, in_repo_example, split) {
+    match scaffold::scaffold_with(name, dir, in_repo_example, split, product_line) {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);

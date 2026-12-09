@@ -268,7 +268,7 @@ where the usage lives (core, feature, product). One `HardDisk` module may be use
 | P6 loop | `plan_product_line`, layered skeleton, coverage labels, rubric, eval. | The eval shows the new loop puts at least as many components in the right place as the key, with PL lint clean. |
 
 **Progress (2026-12-09):** P0, P1, P2, P3 done. P4 done except `view --product-line/--product` and
-`layer`. P5 done except `rsysdsl new --product-line`; `power_tools_line` is a fresh layered model
+`layer`. P5 done (`rsysdsl new --product-line` included); `power_tools_line` is a fresh layered model
 (own modules and ports), so its `--as-variation` test checks that the view validates rather than
 comparing answers with `power_tools_family`. P6 not started.
 
