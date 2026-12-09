@@ -136,6 +136,7 @@ rsysdsl elevate --model dishwasher --format markdown
 rsysdsl slice --model dishwasher --aspect thermal -o target/dw_thermal.sysml
 rsysdsl reconcile --kg target/px4_corpus/kg_export.json --model dishwasher --format markdown
 # status is pass | incomplete | fail: incomplete when fewer KG entities are matched than --min-entity-coverage (default 80, percent)
+rsysdsl diff OLD NEW --format markdown  # what changed between two models; `diff --against REF CAND` measures recall
 
 # SW/HW execution model (macros on SysmlStdSoftware; lint rules E003/E004/W001)
 cargo test -p automotive-aeb

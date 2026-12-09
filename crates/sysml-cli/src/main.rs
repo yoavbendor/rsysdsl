@@ -454,6 +454,33 @@ enum Commands {
         min_entity_coverage: f64,
     },
 
+    /// Diff two models (`diff OLD NEW`), or measure how much of a reference model a candidate contains (`diff --against REF CAND`).
+    Diff {
+        /// `OLD NEW` models, or only `CAND` with `--against`. Each is a `.sysml` file, a directory of `.sysml` files, or `builtin:<name>`.
+        #[arg(required = true, num_args = 1..=2)]
+        models: Vec<String>,
+
+        /// Recall mode: the reference model the candidate (the single model argument) is measured against.
+        #[arg(long)]
+        against: Option<String>,
+
+        /// Recall mode only: `kg_export.json` whose entity aliases also count as matches.
+        #[arg(long)]
+        kg: Option<PathBuf>,
+
+        /// Output format (`json` or `markdown`).
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: LintFormat,
+
+        /// Print only the summary (markdown: one line; json: the summary object).
+        #[arg(long)]
+        summary: bool,
+
+        /// Write the report to a file instead of stdout.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+
     /// Compute cross-domain budgets (mass, power, waste heat, cost), DAG critical-path latency, FPS bottleneck, and top-3 hot spots.
     Budget {
         /// `.sysml` files to lift and analyze (uses `--model` when empty).
@@ -891,6 +918,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::New { .. } => "new",
         Commands::Check { .. } => "check",
         Commands::Reconcile { .. } => "reconcile",
+        Commands::Diff { .. } => "diff",
         Commands::Budget { .. } => "budget",
         Commands::TradeStudy { .. } => "trade-study",
         Commands::WhatIf { .. } => "what-if",
@@ -1096,6 +1124,22 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             format,
             strict,
             min_entity_coverage,
+            pretty,
+        ),
+        Commands::Diff {
+            models,
+            against,
+            kg,
+            format,
+            summary,
+            output,
+        } => cmd_diff(
+            &models,
+            against.as_deref(),
+            kg.as_deref(),
+            format,
+            summary,
+            output,
             pretty,
         ),
         Commands::Budget {
@@ -1477,6 +1521,170 @@ fn cmd_reconcile(
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Load one `diff` model: `builtin:<name>`, a `.sysml` file, or a directory of `.sysml` files.
+fn load_diff_model(spec: &str) -> Result<(String, sysml_ir::Model), ExitCode> {
+    if let Some(name) = spec.strip_prefix("builtin:") {
+        return resolve_builtin_model(name)
+            .map(|m| (spec.to_string(), m))
+            .map_err(|e| {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            });
+    }
+    let path = Path::new(spec);
+    let files = if path.is_dir() {
+        let entries = fs::read_dir(path).map_err(|e| {
+            eprintln!("error: failed to read directory '{spec}': {e}");
+            ExitCode::from(2)
+        })?;
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("sysml"))
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            eprintln!("error: no .sysml files in directory '{spec}'");
+            return Err(ExitCode::from(2));
+        }
+        files
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let units = read_units_with_std(&files).map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::from(2)
+    })?;
+    let lifted = lift_sysml_units(&units);
+    if !lifted.parse_errors.is_empty() {
+        for err in &lifted.parse_errors {
+            eprintln!("parse error: {err}");
+        }
+        return Err(ExitCode::from(2));
+    }
+    Ok((spec.to_string(), lifted.model))
+}
+
+fn json_text<T: Serialize>(val: &T, pretty: bool) -> String {
+    let text = if pretty {
+        serde_json::to_string_pretty(val)
+    } else {
+        serde_json::to_string(val)
+    };
+    format!("{}\n", text.expect("diff report serializes to JSON"))
+}
+
+fn recall_summary_line(report: &sysml_emit::model_diff::RecallReport) -> String {
+    let total: usize = report.categories.iter().map(|c| c.reference).sum();
+    let matched: usize = report.categories.iter().map(|c| c.matched).sum();
+    format!(
+        "recall: overall {:.2}% ({matched} of {total} reference elements)",
+        report.overall_pct
+    )
+}
+
+fn cmd_diff(
+    models: &[String],
+    against: Option<&str>,
+    kg_path: Option<&Path>,
+    format: LintFormat,
+    summary: bool,
+    output: Option<PathBuf>,
+    pretty: bool,
+) -> ExitCode {
+    use sysml_emit::model_diff::{
+        diff_models, recall, render_markdown, render_recall_markdown, summary_line,
+    };
+
+    let expected = if against.is_some() { 1 } else { 2 };
+    if models.len() != expected {
+        eprintln!(
+            "error: `diff` takes OLD NEW, or CAND with --against REF (got {} model argument(s))",
+            models.len()
+        );
+        return ExitCode::from(2);
+    }
+    if kg_path.is_some() && against.is_none() {
+        eprintln!("error: --kg applies to recall mode (use --against REF)");
+        return ExitCode::from(2);
+    }
+    let kg: Option<KgExport> = match kg_path {
+        Some(p) => {
+            let raw = match fs::read_to_string(p) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read KG export '{}': {e}", p.display());
+                    return ExitCode::from(2);
+                }
+            };
+            match serde_json::from_str::<KgExport>(&raw) {
+                Ok(k) => Some(k),
+                Err(e) => {
+                    eprintln!("error: invalid KG JSON '{}': {e}", p.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        None => None,
+    };
+
+    let text = if let Some(reference) = against {
+        let (ref_label, ref_model) = match load_diff_model(reference) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let (cand_label, cand_model) = match load_diff_model(&models[0]) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let mut report = recall(&ref_model, &cand_model, kg.as_ref());
+        report.reference_label = ref_label;
+        report.candidate_label = cand_label;
+        match (format, summary) {
+            (LintFormat::Markdown, true) => format!("{}\n", recall_summary_line(&report)),
+            (LintFormat::Markdown, false) => render_recall_markdown(&report),
+            (LintFormat::Json, true) => {
+                let mut map: BTreeMap<String, f64> = report
+                    .categories
+                    .iter()
+                    .map(|c| (c.category.clone(), c.recall_pct))
+                    .collect();
+                map.insert("overall".to_string(), report.overall_pct);
+                json_text(&map, pretty)
+            }
+            (LintFormat::Json, false) => json_text(&report, pretty),
+        }
+    } else {
+        let (old_label, old_model) = match load_diff_model(&models[0]) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let (new_label, new_model) = match load_diff_model(&models[1]) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let mut report = diff_models(&old_model, &new_model);
+        report.old_label = old_label;
+        report.new_label = new_label;
+        match (format, summary) {
+            (LintFormat::Markdown, true) => format!("{}\n", summary_line(&report)),
+            (LintFormat::Markdown, false) => render_markdown(&report),
+            (LintFormat::Json, true) => json_text(&report.summary, pretty),
+            (LintFormat::Json, false) => json_text(&report, pretty),
+        }
+    };
+
+    match output {
+        Some(path) => {
+            if let Err(e) = fs::write(&path, &text) {
+                eprintln!("error: failed to write '{}': {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+        None => print!("{text}"),
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_budget(

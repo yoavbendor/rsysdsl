@@ -5,12 +5,14 @@
 pub mod audit;
 pub mod budget;
 pub mod design_space;
+pub mod elements;
 pub mod emit;
 pub mod emit_cli;
 pub mod evidence;
 pub mod expr_eval;
 pub mod ir_validate;
 pub mod lint;
+pub mod model_diff;
 pub mod reconcile;
 pub mod refactor;
 pub mod refute;
