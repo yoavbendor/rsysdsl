@@ -223,3 +223,17 @@ fn pattern11_traits_carry_the_layering() {
     assert_eq!(<FeatB as PlFeature>::EXCLUDES, ["FeatA"]);
     assert!(<FeatAVariantX as PlFeature>::EXCLUDES.is_empty());
 }
+
+/// The emitted model is the fixture of the lift round trip (`sysml-lift/tests/product_line_roundtrip.rs`).
+/// `UPDATE_PL_FIXTURE=1 cargo test -p sysml-dsl --test patterns_pl` rewrites it.
+#[test]
+fn pattern11_matches_the_lift_fixture() {
+    let sysml = sysml_emit::emit_model(&model());
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/product-line/pump_line.sysml");
+    if std::env::var_os("UPDATE_PL_FIXTURE").is_some() {
+        std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+        std::fs::write(path, &sysml).unwrap();
+    }
+    let fixture = std::fs::read_to_string(path).unwrap_or_default();
+    assert_eq!(fixture, sysml, "fixture is stale: rerun with UPDATE_PL_FIXTURE=1");
+}

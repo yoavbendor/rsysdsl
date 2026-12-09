@@ -89,12 +89,16 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
 
         for member in &parsed.unit.members {
             match &member.kind {
-                // Auto-generated emitter metadata/custom-unit libraries are regenerated on emit;
+                // Auto-generated emitter metadata/custom-unit libraries (TBD, custom units, budget
+                // roles, product-line roles) are regenerated on emit;
                 // `@TBD` usages are lifted into `tbd` fields and `CustomUnitMetadata::` prefixes
                 // are stripped back to the raw custom unit symbol.
                 ast::MemberKind::Package(pkg)
                     if pkg.id.name.as_ref().is_some_and(|n| {
-                        n.value == TBD_METADATA_PACKAGE || n.value == CUSTOM_UNIT_METADATA_PACKAGE
+                        n.value == TBD_METADATA_PACKAGE
+                            || n.value == CUSTOM_UNIT_METADATA_PACKAGE
+                            || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
+                            || n.value == sysml_ir::PRODUCT_LINE_PACKAGE
                     }) => {}
                 ast::MemberKind::Package(pkg) => {
                     packages.push(ctx.lift_package(file_name, &lines, pkg));
@@ -1332,6 +1336,8 @@ impl LifterCtx {
                 ast::UsageKind::Metadata => {
                     if let Some(mark) = extract_tbd_mark(u) {
                         pd.tbd.push(mark);
+                    } else if let Some(pl) = extract_pl_mark(u) {
+                        pd.pl = Some(pl);
                     } else if let Some(fmea) = extract_fmea_meta(u) {
                         pd.fmea.push(fmea);
                     } else if let Some(decomp) = extract_asil_decomp_meta(u) {
@@ -2774,6 +2780,31 @@ fn extract_tbd_mark(u: &ast::Usage) -> Option<TbdMark> {
             .get("resolveBy")
             .and_then(|p| TbdPhase::parse(p))
             .unwrap_or_default(),
+    })
+}
+
+/// Lift `@SysmlStdProductLine::PlElement { role = "..."; variantOf = "..."; requires = "..."; excludes = "..."; }`.
+fn extract_pl_mark(u: &ast::Usage) -> Option<sysml_ir::PlMark> {
+    if u.kind != ast::UsageKind::Metadata {
+        return None;
+    }
+    let (ty, _) = first_typed_by(&u.declaration);
+    let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+    if simple != sysml_ir::PL_ELEMENT_DEF {
+        return None;
+    }
+    let f = extract_metadata_fields(u);
+    let role = sysml_ir::PlRole::parse(f.get("role")?)?;
+    let names = |k: &str| -> Vec<String> {
+        f.get(k)
+            .map(|v| v.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    Some(sysml_ir::PlMark {
+        role,
+        variant_of: f.get("variantOf").cloned().filter(|v| !v.is_empty()),
+        requires: names("requires"),
+        excludes: names("excludes"),
     })
 }
 

@@ -1166,6 +1166,59 @@ fn emit_rust_specification(
     out.push('\n');
 }
 
+/// The product-line attribute of a part def and how many leading `specializes` entries it
+/// implies (a module variant / product feature variant: its parent; a product feature: its
+/// core; a product: its core and product features, core first as `rsysdsl` emits them).
+fn rust_pl_attr(
+    m: &sysml_ir::PlMark,
+    specializes: &[String],
+    flags: &[&str],
+    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+) -> (Option<String>, usize) {
+    let ty = |s: &str| rust_type_for_sysml(s, global_defs);
+    let simple = |s: &String| s.rsplit("::").next().unwrap_or(s).to_string();
+    let mut args: Vec<String> = Vec::new();
+    let list = |key: &str, v: &[String]| -> Option<String> {
+        (!v.is_empty()).then(|| format!("{key}({})", v.iter().map(|n| ty(n)).collect::<Vec<_>>().join(", ")))
+    };
+    let (name, implied) = match m.role {
+        PlRole::Module | PlRole::ModuleVariant | PlRole::FeatureVariant => {
+            let attr = if m.role == PlRole::FeatureVariant { "feature" } else { "module" };
+            let parent = m.variant_of.as_ref().and_then(|v| specializes.iter().position(|s| simple(s) == *v).map(|i| (i, v)));
+            match parent {
+                // Only the leading entry can be implied (the attribute adds it first).
+                Some((0, v)) => {
+                    args.push(format!("variant_of = {}", ty(v)));
+                    (attr, 1)
+                }
+                _ if m.role == PlRole::FeatureVariant => return (None, 0),
+                _ => (attr, 0),
+            }
+        }
+        PlRole::Core => ("product_core", 0),
+        PlRole::Feature => {
+            let Some(core) = specializes.first() else { return (None, 0) };
+            args.push(format!("core = {}", ty(core)));
+            args.extend(list("requires", &m.requires));
+            args.extend(list("excludes", &m.excludes));
+            ("feature", 1)
+        }
+        PlRole::Product => {
+            let Some(core) = specializes.first() else { return (None, 0) };
+            args.push(format!("core = {}", ty(core)));
+            args.extend(list("features", &specializes[1..]));
+            ("product", specializes.len())
+        }
+    };
+    args.extend(flags.iter().map(|f| f.to_string()));
+    let attr = if args.is_empty() {
+        format!("#[sysml::{name}]")
+    } else {
+        format!("#[sysml::{name}({})]", args.join(", "))
+    };
+    (Some(attr), implied)
+}
+
 fn emit_rust_part_def(
     p: &PartDef,
     global_defs: &BTreeMap<String, (String, String, DefCategory)>,
@@ -1175,13 +1228,20 @@ fn emit_rust_part_def(
     emit_doc_comments(&p.doc, "    ", out);
 
     let mut part_flags = Vec::new();
-    if p.is_abstract {
+    if p.is_abstract && !p.pl.as_ref().is_some_and(|m| matches!(m.role, PlRole::Core | PlRole::Feature | PlRole::FeatureVariant)) {
         part_flags.push("abstract");
     }
     if p.is_individual {
         part_flags.push("individual");
     }
-    if part_flags.is_empty() {
+    // Product-line role: the attribute supplies the specializations its role implies.
+    let (pl_attr, implied) = match &p.pl {
+        Some(m) => rust_pl_attr(m, &p.specializes, &part_flags, global_defs),
+        None => (None, 0),
+    };
+    if let Some(attr) = &pl_attr {
+        let _ = writeln!(out, "    {attr}");
+    } else if part_flags.is_empty() {
         let _ = writeln!(out, "    #[sysml::part]");
     } else {
         let _ = writeln!(out, "    #[sysml::part({})]", part_flags.join(", "));
@@ -1190,10 +1250,11 @@ fn emit_rust_part_def(
     if rname != p.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&p.name));
     }
-    if !p.specializes.is_empty() {
+    if p.specializes.len() > implied {
         let specs = p
             .specializes
             .iter()
+            .skip(implied)
             .map(|sp| rust_type_for_sysml(sp, global_defs))
             .collect::<Vec<_>>()
             .join(", ");
@@ -1272,11 +1333,30 @@ fn emit_rust_part_def(
         }
     }
 
+    // A product feature / product reaches the core's (inherited) parts as `core.<path>`.
+    let own_roots: BTreeSet<String> = p
+        .parts
+        .iter()
+        .filter_map(|u| u.name.clone().or_else(|| u.redefines.first().cloned()))
+        .chain(p.ports.iter().map(|pu| pu.name.clone()))
+        .collect();
+    let inherits_core = p
+        .pl
+        .as_ref()
+        .is_some_and(|m| matches!(m.role, PlRole::Feature | PlRole::FeatureVariant | PlRole::Product));
+    let pl_root = |sysml: &str, rust: String| -> String {
+        let root = sysml.split('.').next().unwrap_or("");
+        if inherits_core && sysml.contains('.') && !own_roots.contains(root) {
+            format!("core.{rust}")
+        } else {
+            rust
+        }
+    };
     // Emit `#[sysml::connect(...)]` for interface/connection usages with `from` & `to`
     for conn in &p.connections {
         if let (Some(from), Some(to)) = (&conn.from, &conn.to) {
-            let from_rust = sysml_chain_to_rust_chain_with_vecs(from, &vec_part_fields);
-            let to_rust = sysml_chain_to_rust_chain_with_vecs(to, &vec_part_fields);
+            let from_rust = pl_root(from, sysml_chain_to_rust_chain_with_vecs(from, &vec_part_fields));
+            let to_rust = pl_root(to, sysml_chain_to_rust_chain_with_vecs(to, &vec_part_fields));
             let mut parts = Vec::new();
             if conn.kind == ConnectionKind::Interface {
                 if let Some(ty) = &conn.type_name {
