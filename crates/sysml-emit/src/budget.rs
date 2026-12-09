@@ -40,14 +40,17 @@ pub struct HotSpot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetStatus {
-    /// Within the limit, every candidate attribute has a role, at least one contributor
-    /// (also reported for a domain without a limit: nothing to check).
+    /// Within the limit, every candidate attribute has a role, at least one contributor.
+    /// A domain without a limit that has contributors also reports pass: nothing to check.
     Pass,
     /// The tracked total already exceeds the limit.
     Fail,
     /// A limit is set but the total cannot be trusted: untracked candidates, role-tagged
     /// values that cannot be summed (`unresolved`), or zero contributors.
     Incomplete,
+    /// No limit and zero contributors: the model has nothing in this domain to check. This is
+    /// not a pass; when every domain is not applicable the overall `ok` is false.
+    NotApplicable,
 }
 
 impl BudgetStatus {
@@ -56,6 +59,7 @@ impl BudgetStatus {
             BudgetStatus::Pass => "pass",
             BudgetStatus::Fail => "fail",
             BudgetStatus::Incomplete => "incomplete",
+            BudgetStatus::NotApplicable => "not_applicable",
         }
     }
 }
@@ -938,9 +942,16 @@ pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
     let waste_heat = build_rollup("waste_heat", "W", heat, None);
     let cost = build_rollup("cost", "USD", cost, limits.max_cost_usd);
 
-    let ok = [&mass, &power, &waste_heat, &cost]
+    // Nothing was checked at all: no domain has a limit or a contributor, and no timing limit is
+    // set. Such a report is never `ok`, so it cannot read as a pass.
+    let all_not_applicable = [&mass, &power, &waste_heat, &cost]
         .iter()
-        .all(|d| d.limit.is_none() || d.status == BudgetStatus::Pass)
+        .all(|d| d.status == BudgetStatus::NotApplicable)
+        && !timing_limited;
+    let ok = !all_not_applicable
+        && [&mass, &power, &waste_heat, &cost]
+            .iter()
+            .all(|d| d.limit.is_none() || d.status == BudgetStatus::Pass)
         && (!timing_limited || timing_status == BudgetStatus::Pass);
 
     BudgetReport {
@@ -985,13 +996,28 @@ fn render_attr_list(label: &str, list: &[UntrackedAttr], out: &mut String) {
     out.push_str(&format!("  - {label}: {items}\n"));
 }
 
+/// True when every domain is [`BudgetStatus::NotApplicable`] and no timing limit is set.
+pub fn overall_not_applicable(r: &BudgetReport) -> bool {
+    [&r.mass, &r.power, &r.waste_heat, &r.cost]
+        .iter()
+        .all(|d| d.status == BudgetStatus::NotApplicable)
+        && r.timing.latency_limit_ms.is_none()
+        && r.timing.min_fps_limit.is_none()
+}
+
 /// Render a [`BudgetReport`] as clean Markdown.
 pub fn render_budget_markdown(r: &BudgetReport) -> String {
     let mut out = String::new();
     out.push_str("# Cross-Domain System Budget & Critical-Path Report\n\n");
     out.push_str(&format!(
         "- **Overall Status:** {}\n",
-        if r.ok { "PASS" } else { "NOT OK" }
+        if overall_not_applicable(r) {
+            "NOT APPLICABLE"
+        } else if r.ok {
+            "PASS"
+        } else {
+            "NOT OK"
+        }
     ));
     out.push_str(&format!(
         "- **Rollup:** {} from {}\n",
@@ -1096,6 +1122,7 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
         reasons.push("no contributors".to_string());
     }
     let status = match limit {
+        None if merged.is_empty() => BudgetStatus::NotApplicable,
         None => BudgetStatus::Pass,
         // An overlap double-counts, so an excess proves nothing: incomplete, not fail (D7).
         Some(_) if reasons.iter().any(|r| r.starts_with("overlapping aggregate")) => {
@@ -1352,6 +1379,70 @@ mod tests {
         assert!((report.waste_heat.total - 6.25).abs() < 1e-6);
     }
 
+    /// A3: a domain with no limit and no contributors is `not_applicable`, not `pass`. When every
+    /// domain is, the overall `ok` is false and the markdown says NOT APPLICABLE.
+    #[test]
+    fn domain_without_contributors_or_limit_is_not_applicable_not_pass() {
+        let model = Model::new(vec![Package {
+            name: "Bare".into(),
+            members: vec![part("Frame", vec![attr("label", "1.0", None, None)])],
+            ..Default::default()
+        }]);
+        let r = analyze_budgets(&model, &BudgetLimits::default());
+        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.mass.status.as_str(), "not_applicable");
+        assert_eq!(r.power.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.cost.status, BudgetStatus::NotApplicable);
+        assert!(!r.ok, "every domain not applicable must not be ok");
+        assert!(overall_not_applicable(&r));
+        assert!(render_budget_markdown(&r).contains("**Overall Status:** NOT APPLICABLE"));
+    }
+
+    /// A3: one applicable domain keeps the overall status meaningful. Mass has no roles
+    /// (not applicable) while power has a tracked contributor and no limit (pass).
+    #[test]
+    fn one_applicable_domain_keeps_overall_pass() {
+        let model = Model::new(vec![Package {
+            name: "Heater".into(),
+            members: vec![part(
+                "Element",
+                vec![attr(
+                    "ratedPowerW",
+                    "2000.0",
+                    Some("W"),
+                    Some(BudgetRole::Power),
+                )],
+            )],
+            ..Default::default()
+        }]);
+        let r = analyze_budgets(&model, &BudgetLimits::default());
+        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.power.status, BudgetStatus::Pass);
+        assert!(r.ok);
+        assert!(!overall_not_applicable(&r));
+        assert!(render_budget_markdown(&r).contains("**Overall Status:** PASS"));
+    }
+
+    /// A3: a limit with zero contributors stays incomplete, never not applicable.
+    #[test]
+    fn limited_domain_without_contributors_stays_incomplete() {
+        let model = Model::new(vec![Package {
+            name: "Bare".into(),
+            members: vec![part("Frame", vec![attr("label", "1.0", None, None)])],
+            ..Default::default()
+        }]);
+        let r = analyze_budgets(
+            &model,
+            &BudgetLimits {
+                max_mass_kg: Some(5.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.mass.status, BudgetStatus::Incomplete);
+        assert!(!r.ok);
+        assert!(!overall_not_applicable(&r));
+    }
+
     /// P2 regression: a 2000 W element named `ratedPowerW` without a role used to be
     /// invisible (total 0 W, `pass: true`). It is now `untracked` and the limited power domain
     /// is `incomplete`, so `ok` is false.
@@ -1382,8 +1473,8 @@ mod tests {
         assert_eq!(r.power.untracked.len(), 1);
         assert_eq!(r.power.untracked[0].attribute, "ratedPowerW");
         assert_eq!(r.power.untracked[0].value, Some(2000.0));
-        // No limit on mass: nothing to check.
-        assert_eq!(r.mass.status, BudgetStatus::Pass);
+        // No limit and no mass roles: nothing to check, which is not a pass.
+        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
 
         // Tagging it makes the budget decidable: 2000 W > 100 W -> fail.
         let mut tagged = model.clone();

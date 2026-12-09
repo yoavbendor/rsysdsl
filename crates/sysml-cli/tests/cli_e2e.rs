@@ -1301,6 +1301,8 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
     });
     std::fs::write(&kg_path, serde_json::to_string_pretty(&kg_json).unwrap()).unwrap();
 
+    // Only 1 of 2 KG entities matches, below the default 80% coverage (`incomplete`, exit 1).
+    // This test exercises the playback pipeline, so it lowers the minimum to 0.
     let out = Command::new(bin_path())
         .args([
             "reconcile",
@@ -1310,6 +1312,8 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
             "dishwasher",
             "--format",
             "json",
+            "--min-entity-coverage",
+            "0",
         ])
         .output()
         .unwrap();
@@ -1319,6 +1323,7 @@ fn cli_reconcile_and_sim_trace_playback_end_to_end() {
         String::from_utf8_lossy(&out.stderr)
     );
     let rec: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rec["status"], "pass");
     assert_eq!(rec["summary"]["matched_entities"], 1);
     assert_eq!(rec["summary"]["missing_entities"], 1);
     assert_eq!(rec["summary"]["unresolved_conflicts"], 1);

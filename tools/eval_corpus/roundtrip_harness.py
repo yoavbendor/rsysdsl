@@ -80,6 +80,11 @@ def run_tier2(rsysdsl_bin: Path, sysml_path: Path, crate_dir: Path, emitted_out:
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
             "error": (lift_proc.stderr or lift_proc.stdout).strip()[:800],
         }
+    # Constructs the generated Rust drops (comments only): the pass is lossy when N > 0.
+    try:
+        lossy = int(json.loads(lift_proc.stdout)["stats"]["rust_dropped_count"])
+    except Exception:
+        lossy = None
 
     # Step 2: cargo run (compile + emit .sysml)
     cargo_proc = subprocess.run(
@@ -98,6 +103,7 @@ def run_tier2(rsysdsl_bin: Path, sysml_path: Path, crate_dir: Path, emitted_out:
         return {
             "ok": False,
             "stage": "rustc",
+            "lossy": lossy,
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
             "error": summary,
         }
@@ -130,6 +136,7 @@ def run_tier2(rsysdsl_bin: Path, sysml_path: Path, crate_dir: Path, emitted_out:
     return {
         "ok": val_ok,
         "stage": "ok" if val_ok else "validate",
+        "lossy": lossy,
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
         "validate_errors": (val_json or {}).get("error_count") if isinstance(val_json, dict) else None,
         "validate_warnings": (val_json or {}).get("warning_count") if isinstance(val_json, dict) else None,
@@ -169,6 +176,7 @@ def main() -> int:
     t1_lossless = 0
     t1_valid_pass = 0
     t2_pass = 0
+    t2_lossy = 0
     for m in models:
         mid = m["id"]
         sysml_path = Path(m["path"])
@@ -190,12 +198,21 @@ def main() -> int:
             t2 = run_tier2(args.bin, sysml_path, tier2_crate, tier2_emit_dir / f"{mid}.sysml")
             if t2["ok"]:
                 t2_pass += 1
+                if t2.get("lossy"):
+                    t2_lossy += 1
 
         t1_s = "PASS" if t1["ok"] else ("FID_OK(upst_val)" if fid_ok and not val_ok else f"FAIL(rc={t1['exit_code']})")
         if fid_ok and not lossless:
             # Facts match, but the lifter logged constructs it could not carry (lost on both sides).
             t1_s += f"/LOSSY({rt.get('original_unsupported_count', '?')})"
-        t2_s = "SKIP" if t2 is None else ("PASS" if t2["ok"] else f"FAIL({t2['stage']})")
+        if t2 is None:
+            t2_s = "SKIP"
+        elif not t2["ok"]:
+            t2_s = f"FAIL({t2['stage']})"
+        elif t2.get("lossy"):
+            t2_s = f"PASS(lossy:{t2['lossy']})"
+        else:
+            t2_s = "PASS"
         ret_s = ""
         if t2 and t2.get("t2_facts") is not None and orig_facts > 0:
             ret_s = f"  facts={t2['t2_facts']:3d}/{orig_facts:<3d} ({100.0 * t2['t2_facts'] / orig_facts:5.1f}%)"
@@ -213,7 +230,7 @@ def main() -> int:
         f"\nSummary: Tier 1 fidelity = {t1_fidelity_pass}/{len(results)}, "
         f"Tier 1 lossless = {t1_lossless}/{len(results)}, "
         f"Tier 1 valid = {t1_valid_pass}/{len(results)}, "
-        f"Tier 2 = {t2_pass}/{len(results)}"
+        f"Tier 2 = {t2_pass}/{len(results)} (lossy passes: {t2_lossy})"
     )
     if args.json_out:
         args.json_out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")

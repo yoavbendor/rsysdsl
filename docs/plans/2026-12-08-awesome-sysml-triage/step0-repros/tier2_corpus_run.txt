@@ -1,0 +1,16 @@
+drone_logical             T1=FID_OK(upst_val)/LOSSY(4)  T2=FAIL(rustc)   
+   T2 detail: error[E0609]: no field `power_ctrl_port` on type `Vec<()>` |    --> src/main.rs:113:48 |     |                                                ^^^^^^^^^^^^^^^ unknown field
+batmobile                 T1=PASS/LOSSY(14)    T2=FAIL(rustc)   
+   T2 detail: error[E0080]: evaluation panicked: `redefines` target field `problemStatement` does not exist on any specialized ancestor part |    --> src/main.rs:101:5 |     |     ^^^^^^^^^^^^^^ evaluation of `dont_panic_batmobile::_` failed here
+ev_sample                 T1=PASS/LOSSY(22)    T2=PASS            facts= 34/99  ( 34.3%)
+turbojet_analysis         T1=PASS/LOSSY(4)     T2=PASS            facts= 35/40  ( 87.5%)
+ams_gra                   T1=PASS              T2=PASS            facts=314/317 ( 99.1%)
+toaster_system            T1=FID_OK(upst_val)/LOSSY(3)  T2=PASS            facts= 40/46  ( 87.0%)
+bike                      T1=PASS              T2=PASS            facts= 99/113 ( 87.6%)
+sleigh_cruise_control     T1=PASS/LOSSY(10)    T2=PASS            facts= 10/10  (100.0%)
+lawnmower                 T1=PASS/LOSSY(2)     T2=FAIL(rustc)   
+   T2 detail: error[E0609]: no field `piston_port` on type `Piston` |   --> src/main.rs:23:49 |    |                                                 ^^^^^^^^^^^ unknown field
+flashlight                T1=PASS/LOSSY(3)     T2=PASS            facts= 24/29  ( 82.8%)
+
+Summary: Tier 1 fidelity = 10/10, Tier 1 lossless = 2/10, Tier 1 valid = 8/10, Tier 2 = 7/10
+DONE rc=0

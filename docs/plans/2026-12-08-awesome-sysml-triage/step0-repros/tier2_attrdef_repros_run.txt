@@ -1,0 +1,7 @@
+toplevel_attrdef          T1=PASS              T2=PASS            facts=  3/3   (100.0%)
+nested_defs_comment       T1=PASS              T2=PASS            facts=  4/4   (100.0%)
+attrdef_collide           T1=PASS              T2=PASS            facts=  5/5   (100.0%)
+attrdef_hoist_clash       T1=PASS              T2=PASS            facts=  3/3   (100.0%)
+
+Summary: Tier 1 fidelity = 4/4, Tier 1 lossless = 4/4, Tier 1 valid = 4/4, Tier 2 = 4/4
+DONE rc=0

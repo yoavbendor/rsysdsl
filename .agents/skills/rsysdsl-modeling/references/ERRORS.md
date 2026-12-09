@@ -77,6 +77,8 @@
 
 Use these exact unit strings with `#[sysml::import("SI::*")]` and `Quantity<f64>`:
 
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
 | Quantity | Unit String (`unit = "..."`) | Example |
 | --- | --- | --- |
 | Time | `"s"` | `#[sysml::attr(default = 0.050, unit = "s")]` |

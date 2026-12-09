@@ -1,7 +1,10 @@
 # `awesome-sysml` Feature Backlog (Non-Evaluation Ideas)
 
+> **Status 2026-12-09: triage plan parked.** Steps 0, 0b, 5 and the docmem ReqIF reader are done. The rest resumes from branch `claude/awesome-sysml-plan-parked`; see `docs/plans/2026-12-08-awesome-sysml-triage/PLAN.md` § Status: parked.
+
 > **Source:** Curated survey of [`mycr0ft/awesome-sysml`](https://github.com/mycr0ft/awesome-sysml) (2026-12-06).
 > **Verification status:** All entries below summarize *claimed* README features. Verify the actual source code before adopting any design or dependency.
+> **Triage (2026-12-08):** each idea has a decision (do / ask / defer / no) and the plan that follows in [`plans/2026-12-08-awesome-sysml-triage/PLAN.md`](plans/2026-12-08-awesome-sysml-triage/PLAN.md).
 > **Scope:** Features that do *not* directly target model evaluation/review (evaluation features—rule codes, cross-view checks, Model Atlas, short handles—are tracked in the active evaluation plan).
 
 ---
@@ -59,4 +62,5 @@
    - **Why high-risk:** SysML v2 allows arbitrary `analysis` cases, `objective` blocks, `return` parameters, and nested `calc` usages directly inside `part` usages (e.g., `turbojet_analysis`, `ams_gra`). Lifting these cleanly into strongly typed Rust requires extending `PartUsage` + `#[sysml::calc]` / analysis macros with expression-level type inference and scoping across nested part paths.
 3. **Behavioral control-flow & SysML governance constructs (`decide`, `merge`, `first ... then ...` successions, `use case`, `stakeholder`, `concern`, `viewpoint` — ~10× across corpus)**
    - **Why high-risk:** Full activity control-flow graphs (`decide`/`merge`/branching successions) and OMG governance views (`use case`, `stakeholder`, `concern`, `viewpoint`) introduce new IR node families, macro surfaces, viewer layouts, and validation rules that are orthogonal to structural/requirements/state modeling and need dedicated design passes.
+   - **Triage 2026-12-08 (spike, step 5): stays deferred.** Of the 56 normative statements in the T5 key, 0 need `decide`/`merge`. The 5 behaviour facts fit `state def` with guarded transitions, and the 9 governance statements fit requirement text. The 12 eval runs write 0 transitions and give no TBD saying a fact could not be expressed. Counts: `docs/plans/2026-12-08-awesome-sysml-triage/PLAN.md` § Step 5 results.
 

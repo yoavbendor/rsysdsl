@@ -52,6 +52,10 @@ pub struct LiftStats {
     pub portions: usize,
     pub views: usize,
     pub unsupported_count: usize,
+    /// Constructs the generated Rust DSL drops (`rust_dropped`). Not set by `lift_sysml_units`:
+    /// it is known only after codegen, so the `lift` command fills it in.
+    #[serde(default)]
+    pub rust_dropped_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

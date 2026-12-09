@@ -31,10 +31,11 @@ pub mod viewer;
 pub use audit::{
     apply_maturity, audit_model, audit_model_with_lib, audit_model_with_stdlib,
     audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, RequirementEvaluation,
+    RequirementVerdictCounts, VerificationSummary,
 };
 pub use budget::{
-    analyze_budgets, render_budget_markdown, BudgetLimits, BudgetReport, BudgetStatus,
-    DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
+    analyze_budgets, overall_not_applicable, render_budget_markdown, BudgetLimits, BudgetReport,
+    BudgetStatus, DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use emit::{
@@ -49,8 +50,9 @@ pub use lint::{
     lint_model, render_lint_markdown, LintFinding, LintReport, LintSeverity, LintSummary,
 };
 pub use reconcile::{
-    reconcile_model, render_reconcile_markdown, KgConflict, KgEntity, KgExport, ReconcileFinding,
-    ReconcileReport, ReconcileSeverity, ReconcileSummary,
+    reconcile_model, reconcile_model_with_min_coverage, render_reconcile_markdown, KgConflict,
+    KgEntity, KgExport, ReconcileFinding, ReconcileReport, ReconcileSeverity, ReconcileStatus,
+    ReconcileSummary, DEFAULT_MIN_ENTITY_COVERAGE_PCT,
 };
 pub use refactor::{
     classify_model, elevate_model, render_elevate_markdown, slice_model, slice_model_report,
