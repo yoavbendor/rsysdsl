@@ -26,6 +26,7 @@ microwave-sim = { workspace = true }
 dishwasher = { workspace = true }
 dishwasher-sim = { workspace = true }
 power-tools-family = { workspace = true }
+power-tools-line = { workspace = true }
 power-tools-family-sim = { workspace = true }
 ptp-switch = { workspace = true }
 ptp-switch-sim = { workspace = true }

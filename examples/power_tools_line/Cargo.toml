@@ -1,0 +1,12 @@
+[package]
+name = "power-tools-line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The 18V cordless power tool family as a layered product line: modules -> product core -> product features -> products"
+
+[dependencies]
+sysml-dsl = { workspace = true }
+sysml-emit = { workspace = true }

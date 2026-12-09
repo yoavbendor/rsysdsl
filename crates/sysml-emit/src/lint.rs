@@ -1140,6 +1140,11 @@ fn part_reuse_findings(
         let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else {
             continue;
         };
+        // In a product line, features and products differ from the core on purpose: the
+        // product-line rules (PL003/PL004/PL008) judge what they add.
+        if anc_def.pl.is_some() {
+            continue;
+        }
         // Types the ancestor (or its own ancestors) already owns a usage of.
         let mut on_anc: BTreeSet<String> = own_usage_types(anc_def).into_keys().collect();
         // A usage typed by the base itself, one of its ancestors or one of its own specializations is
@@ -1410,7 +1415,12 @@ fn orphan_part_findings(
     let orphans: Vec<(&str, &str)> = parts
         .iter()
         .filter(|(_, is_lib, p)| {
-            !*is_lib && !p.is_abstract && !p.is_variation && !used.contains(&p.name)
+            !*is_lib
+                && !p.is_abstract
+                && !p.is_variation
+                && !used.contains(&p.name)
+                // Products are the roots of a product line, one per product.
+                && !p.pl.as_ref().is_some_and(|m| m.role == sysml_ir::PlRole::Product)
         })
         .map(|(pkg, _, p)| (pkg.as_str(), p.name.as_str()))
         .collect();

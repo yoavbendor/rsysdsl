@@ -749,3 +749,184 @@ pub mod sw_execution {
     }
 }
 ```
+
+## Pattern 11: Product Lines in Layers (modules -> product core -> product features -> products)
+
+Model a product line the way engineering and project management think of it: a **module library**, a **product core** of base modules every product has, **product features** (a capability delivered by optional modules, wired to the core once), and **products** = core + the product features they have + the variants they pick (+ product-specific parts). Never write one model with every product mixed in.
+
+| Layer | Write | Emits |
+| --- | --- | --- |
+| Module | `#[sysml::module]` | `part def M` + `PlElement { role="module"; }` |
+| Module variant | `#[sysml::module(variant_of = M)]` (redefine what differs) | `part def MV :> M` |
+| Product core | `#[sysml::product_core]`; every part is a module (R1) | `part def Core` |
+| Product feature | `#[sysml::feature(core = Core, requires(..), excludes(..))]`; reach the core as `core.x.y` in `connect` | `abstract part def F :> Core` (a mixin) |
+| Product feature variant | `#[sysml::feature(variant_of = F, adapt(mod_a = ModAVariantX))]` | `abstract part def FV :> F` + `part : V :>> modA;` |
+| Product | `#[sysml::product(core = Core, features(F, ..), adapt(x = V))]`; its own parts are product-specific | `part def P :> Core, F, ..` |
+| Layer package | `#[sysml::package(name = .., layer = "modules"\|"core"\|"features"\|"products")]` (R6) | one package per layer |
+
+A module may be used many times under different names (three `HardDisk` usages on three PCIe ports). Roles belong to usages: the same module may be base in one line and optional in another.
+
+`rustc` checks R1 (core/feature parts are modules), R2 (`adapt` picks a variant of that usage's module), R3 (a product's features share its core), R4 (`requires` / `excludes`), R6 (layer discipline) and every `core.x.y` path. `rsysdsl lint` adds `PL001` unused module, `PL002` feature without modules / never selected, `PL003` usage name collision, `PL004` (info) product-specific parts, `PL005` product edits a module in place, `PL006` variant changes nothing, `PL007` requires/excludes/other core on lifted models, `PL008` two identical products. Outputs: `rsysdsl product-matrix` (JSON / `--format markdown` / `csv`), `rsysdsl emit --product P` (one product's slice), `--split DIR` (one file per layer package), `--as-variation` (a SysML `variation` over the products), and `--product P` on `budget`, `trade-study`, `what-if`, `refute`. Complete example: [`examples/power_tools_line/`](../../../../examples/power_tools_line/).
+
+```rust
+/// The module library: every module once, and named variants of modules.
+#[sysml::package(name = "PumpLineModules", layer = "modules")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod pump_line_modules {
+    use super::*;
+
+    #[sysml::port]
+    #[derive(Debug, Clone, Copy)]
+    pub struct FluidPort {}
+
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct BaseA {
+        #[sysml::attr(budget = "mass", default = 1.0, unit = "kg")]
+        pub mass: Quantity<f64>,
+        #[sysml::port]
+        pub fluid_out: FluidPort,
+        #[sysml::port]
+        pub aux_in: Conjugated<FluidPort>,
+    }
+
+    /// Base A for hot media: a heavier housing.
+    #[sysml::module(variant_of = BaseA)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct BaseAVariantB {
+        #[sysml::attr(redefines = "mass", default = 1.3, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct BaseB {
+        #[sysml::attr(budget = "mass", default = 2.0, unit = "kg")]
+        pub mass: Quantity<f64>,
+        #[sysml::port]
+        pub inlet: Conjugated<FluidPort>,
+    }
+
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModA {
+        #[sysml::attr(budget = "mass", default = 0.5, unit = "kg")]
+        pub mass: Quantity<f64>,
+        #[sysml::port]
+        pub fluid_out: FluidPort,
+    }
+
+    #[sysml::module(variant_of = ModA)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModAVariantX {
+        #[sysml::attr(redefines = "mass", default = 0.6, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModB {
+        #[sysml::attr(budget = "mass", default = 0.3, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::module]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ModC {
+        #[sysml::attr(budget = "mass", default = 0.2, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+}
+
+/// The product core: the base modules every product has, wired once.
+#[sysml::package(name = "PumpLineCore", layer = "core")]
+#[sysml::import("PumpLineModules::*")]
+pub mod pump_line_core {
+    use super::pump_line_modules::*;
+    use super::*;
+
+    #[sysml::product_core]
+    #[sysml::connect(from = base_a.fluid_out, to = base_b.inlet)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PumpCore {
+        #[sysml::part]
+        pub base_a: BaseA,
+        #[sysml::part]
+        pub base_b: BaseB,
+    }
+}
+
+/// Product features: optional modules and their wiring to the core, written once.
+#[sysml::package(name = "PumpLineFeatures", layer = "features")]
+#[sysml::import("PumpLineModules::*")]
+#[sysml::import("PumpLineCore::*")]
+pub mod pump_line_features {
+    use super::pump_line_core::*;
+    use super::pump_line_modules::*;
+    use super::*;
+
+    /// Feat A: auxiliary feed into Base A.
+    #[sysml::feature(core = PumpCore)]
+    #[sysml::connect(from = mod_a.fluid_out, to = core.base_a.aux_in)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct FeatA {
+        #[sysml::part]
+        pub mod_a: ModA,
+    }
+
+    /// Feat A with the larger Mod A.
+    #[sysml::feature(variant_of = FeatA, adapt(mod_a = ModAVariantX))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct FeatAVariantX {}
+
+    /// Feat B: Mod B and two Mod C (one module, two named usages).
+    #[sysml::feature(core = PumpCore, excludes(FeatA))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct FeatB {
+        #[sysml::part]
+        pub mod_b: ModB,
+        #[sysml::part]
+        pub mod_c_left: ModC,
+        #[sysml::part]
+        pub mod_c_right: ModC,
+    }
+}
+
+/// Products: core + product features + the variants they pick (+ product-specific parts).
+#[sysml::package(name = "PumpLineProducts", layer = "products")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+#[sysml::import("PumpLineModules::*")]
+#[sysml::import("PumpLineCore::*")]
+#[sysml::import("PumpLineFeatures::*")]
+pub mod pump_line_products {
+    use super::pump_line_core::*;
+    use super::pump_line_features::*;
+    use super::pump_line_modules::*;
+    use super::*;
+
+    /// A product-specific part: the regulatory approval sticker only Product A carries.
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ApprovalSticker {
+        #[sysml::attr(budget = "mass", default = 0.001, unit = "kg")]
+        pub mass: Quantity<f64>,
+    }
+
+    #[sysml::product(core = PumpCore, features(FeatA))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ProductA {
+        #[sysml::part]
+        pub approval_sticker: ApprovalSticker,
+    }
+
+    #[sysml::product(core = PumpCore, features(FeatB), adapt(base_a = BaseAVariantB))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ProductB {}
+
+    #[sysml::product(core = PumpCore, features(FeatAVariantX))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct ProductC {}
+}
+```

@@ -19,6 +19,7 @@ members = [
     "examples/earth_water_cycle",
     "examples/bicycle",
     "examples/power_tools_family",
+    "examples/power_tools_line",
     "examples/dishwasher",
     "examples/microwave",
     "examples/microwave_sim",
@@ -60,6 +61,7 @@ microwave-sim = { path = "examples/microwave_sim" }
 dishwasher = { path = "examples/dishwasher" }
 dishwasher-sim = { path = "examples/dishwasher_sim" }
 power-tools-family = { path = "examples/power_tools_family" }
+power-tools-line = { path = "examples/power_tools_line" }
 power-tools-family-sim = { path = "examples/power_tools_family_sim" }
 bicycle = { path = "examples/bicycle" }
 earth-water-cycle = { path = "examples/earth_water_cycle" }

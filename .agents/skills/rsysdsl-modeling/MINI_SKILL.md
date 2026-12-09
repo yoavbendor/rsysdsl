@@ -155,6 +155,21 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 
 ---
 
+## Product Lines (several products from shared modules)
+
+Never put every product in one model. Use four layer packages (PATTERNS Pattern 11):
+
+| Layer | Write |
+| --- | --- |
+| `layer = "modules"` | `#[sysml::module] pub struct ModA {..}`, `#[sysml::module(variant_of = ModA)] pub struct ModAVariantX {..}` |
+| `layer = "core"` | `#[sysml::product_core] pub struct Core { #[sysml::part] pub base_a: BaseA, .. }` (base modules, wired once) |
+| `layer = "features"` | `#[sysml::feature(core = Core)] #[sysml::connect(from = mod_a.out, to = core.base_a.aux_in)] pub struct FeatA { #[sysml::part] pub mod_a: ModA }` |
+| `layer = "products"` | `#[sysml::product(core = Core, features(FeatA), adapt(base_a = BaseAVariantB))] pub struct ProductA {}` |
+
+Check with `rsysdsl product-matrix --files <f>.sysml --format markdown` and `rsysdsl lint` (PL001-PL008).
+
+---
+
 ## More Per Topic
 
 [`references/REFERENCE.md`](references/REFERENCE.md) has one short section per topic: `skeleton` (compile the architecture with TBD values first), `override`, `multiplicity`, `tbd`, `source`, `units`, `requirement`, `connect`, `instances`.
@@ -177,6 +192,7 @@ When 2+ sibling parts share attributes/ports, run `rsysdsl elevate --files targe
 | `attribute ... states a value but has no source` | Add the `/// Source: ...` line above it, or turn the value into `tbd_value = "reason"`. |
 | `requirement ... has no source` | Add `#[sysml::rationale("Source: <Doc> › <Section> (line N): <shall sentence>")]`. |
 | SW/HW modeling? | Specialize `SwPartition` / `SwTask` / `ComputeNode` / `BusChannel` from `SysmlStdSoftware` (`#[sysml::*]` macros only). |
+| `PL0xx` (lint) / `PlModule` / `PlFeature` (rustc) | Product-line layering: see the Product Lines section above and ERRORS.md. |
 | PTP / TSN / packet sim? | Model declaratively with `SysmlStdTiming` (`examples/ptp_switch`); put `sysml_sim::des` (gPTP/QoS) & `sysml_sim::bfs` (BMCA) runners in a separate `<name>_sim` crate (`examples/ptp_switch_sim`). |
 
 ---

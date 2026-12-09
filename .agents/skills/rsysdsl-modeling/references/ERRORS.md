@@ -34,6 +34,13 @@
 | `` error[E0609]: no field `dat` on type `Node` `` on a `#[sysml::connect(tbd = ...)]` | A TBD channel skips port-compatibility checks, not field-path checks | Fix the field path (`from = a.port_field`, `to = b.port_field`). |
 | `` dimension mismatch in `<=`: `temp_k` [K] has dimension K, but `power_w` [W] has dimension kg*m^2*s^-3 (...) `` | `#[sysml::require_constraint]` / `assume_constraint` compares or adds operands of different dimensions | Compare like with like (`K` vs `K`), or convert explicitly with a ratio attribute that carries the bridging unit (e.g. `power_w / conductance_w_per_k <= temp_rise_k` with `unit = "W/K"`). Numeric literals are dimensionless wildcards. |
 | `` error[E0080]: evaluation panicked: dimension mismatch in `>`: `event.cavity_temp` [K] ... `subject.max_rf_power` [W] ... `` | Same mismatch inside `#[sysml::transition(guard = ...)]` (operand units live on the `#[sysml::item]` / subject `#[sysml::part]`, so it is reported by a `const` assertion) | Fix the guard operands or their `unit = ...` on the item / part so both sides share a dimension. |
+| `the trait bound 'X: PlModule' is not satisfied` (R1) | A part of a `#[sysml::product_core]` or `#[sysml::feature]` is not a module | Make `X` a `#[sysml::module]` (or a `#[sysml::module(variant_of = ..)]`) in the module library package. |
+| `the trait bound 'V: Specializes<_>' is not satisfied` in `adapt(x = V)` (R2) | `V` is not a variant of the module `x` is typed by | Declare `#[sysml::module(variant_of = <x's module>)] pub struct V { .. }` and pick that. |
+| `type mismatch resolving '<F as PlFeature>::Core == C'` (R3) | A product selects a product feature of another product core | Select only features with `core = <the product's core>`. |
+| `evaluation panicked: product 'P' selects product feature 'F', which 'requires(...)' ...` (R4) | A required product feature is missing from `features(...)` | Add it (a variant of it also counts). |
+| `evaluation panicked: ... together with a product feature that 'F' 'excludes(...)'` (R4) | Two mutually exclusive product features in one product | Drop one of them. |
+| `` `#[sysml::product_core]` does not belong in a `layer = "modules"` package `` (R6) | A layer package holds another layer's element | Move it to its own layer's package (`modules`, `core`, `features`, `products`). |
+| `no field 'x' on type '&'static Core'` in a feature's `connect` | `core.x.y` names a usage the core does not have | Use the core's Rust field name (`core.base_a.aux_in`). |
 
 ---
 
@@ -70,6 +77,14 @@
 | `overlapping_guards` (info, does not fail `--strict`) | 2+ transitions leave one state on the same event and may be enabled together (guards not provably disjoint, or 2+ unguarded) | Make the guards mutually exclusive, or keep the order on purpose: the first declared transition wins (e.g. a fault transition before the normal one). |
 | `summary.tbd_count` / `TBDs (info)` line | Count of TBD markers; informational, never a warning | Nothing to fix for lint; list them with `rsysdsl tbd` and gate them with `audit --maturity`. `untyped_connections` does not count TBD channels (`#[sysml::connect(tbd = ...)]`). |
 | `flat_god_assembly` | A part owns > 10 leaf parts directly | Group them into domain subsystem parts (Power, Electronics, Mechanics, HMI). |
+| `PL001` unused module (warning) | A module no core, feature, product or variant uses | Use it, or remove it from the module library. |
+| `PL002` product feature without modules (error) / never selected (warning) | A feature must add optional modules; every feature belongs to some product | Add its part usages (and wiring to the core); add it to a product's `features(...)` or remove it. |
+| `PL003` usage name collision (error) | Two features (or a feature and the core) declare the same usage name | Rename one (a module may be used many times under different names), or `adapt` the existing usage. |
+| `PL004` product-specific parts (info) | A product adds its own parts | Fine for one product (a SW capability, an approval sticker); if several products need it, make it a product feature. |
+| `PL005` product edits a module in place (warning) | A product redefines the inside of a core usage | Make the change a `#[sysml::module(variant_of = ..)]` and pick it with `adapt(...)`. |
+| `PL006` module variant changes nothing (warning) | A variant with no redefinition | Redefine what differs, or use the module itself. |
+| `PL007` requires / excludes / other core (error, lifted models) | Same as R3/R4, found in `.sysml` input | Fix the product's feature list. |
+| `PL008` identical products (warning) | Two products with the same parts | Merge them, or model what tells them apart. |
 
 ---
 

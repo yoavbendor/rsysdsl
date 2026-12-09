@@ -1791,9 +1791,10 @@ fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model, String> {
         "microwave" => Ok(microwave::build_model()),
         "dishwasher" => Ok(dishwasher::build_model()),
         "power-tools-family" => Ok(power_tools_family::build_model()),
+        "power-tools-line" => Ok(power_tools_line::build_model()),
         "ptp-switch" => Ok(ptp_switch::build_model()),
         other => Err(format!(
-            "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family, ptp-switch)"
+            "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family, power-tools-line, ptp-switch)"
         )),
     }
 }
