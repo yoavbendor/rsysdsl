@@ -20,8 +20,8 @@ HW = {
     "S-II": r"sii(?!b)|s2(?!b)|saturnvsecond|saturnv2nd",
     "LM": r"lunarmodule|lunarlander|^lm|lm$",
     "J-class LM": r"extended|jclass",
-    "LRV": r"rover|lrv",
-    "SIM bay": r"sim",
+    "LRV": r"rover|roving|lrv",
+    "SIM bay": r"sim|scientificinstrument|instrumentbay",
 }
 # mission type -> (must have, must not have)
 KEY = {
