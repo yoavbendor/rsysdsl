@@ -78,13 +78,13 @@
 | `summary.tbd_count` / `TBDs (info)` line | Count of TBD markers; informational, never a warning | Nothing to fix for lint; list them with `rsysdsl tbd` and gate them with `audit --maturity`. `untyped_connections` does not count TBD channels (`#[sysml::connect(tbd = ...)]`). |
 | `flat_god_assembly` | A part owns > 10 leaf parts directly | Group them into domain subsystem parts (Power, Electronics, Mechanics, HMI). |
 | `PL001` unused module (warning) | A module no core, feature, product or variant uses | Use it, or remove it from the module library. |
-| `PL002` product feature without modules (error) / never selected (warning) | A feature must add optional modules; every feature belongs to some product | Add its part usages (and wiring to the core); add it to a product's `features(...)` or remove it. |
+| `PL002` product feature without modules (error) / never selected (warning) | A feature must add optional modules, or be a capability: `requires(...)` the feature with the modules and state what it is (attribute, `perform`, `satisfy`); every feature belongs to some product | Add its part usages (and wiring to the core), or make it a capability; add it to a product's `features(...)` or remove it. |
 | `PL003` usage name collision (error) | Two features (or a feature and the core) declare the same usage name | Rename one (a module may be used many times under different names), or `adapt` the existing usage. |
 | `PL004` product-specific parts (info) | A product adds its own parts | Fine for one product (a SW capability, an approval sticker); if several products need it, make it a product feature. |
 | `PL005` product edits a module in place (warning) | A product redefines the inside of a core usage | Make the change a `#[sysml::module(variant_of = ..)]` and pick it with `adapt(...)`. |
 | `PL006` module variant changes nothing (warning) | A variant with no redefinition | Redefine what differs, or use the module itself. |
 | `PL007` requires / excludes / other core (error, lifted models) | Same as R3/R4, found in `.sysml` input | Fix the product's feature list. |
-| `PL008` identical products (warning) | Two products with the same parts | Merge them, or model what tells them apart. |
+| `PL008` identical products (warning) | Two products with the same parts, attribute values and satisfied requirements | Merge them, or model what tells them apart: a feature, a module variant, a product-specific part, or (same hardware, other use) the product's own attributes, e.g. `destination: Destination`. |
 
 ---
 

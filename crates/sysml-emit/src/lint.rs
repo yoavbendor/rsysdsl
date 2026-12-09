@@ -1030,6 +1030,10 @@ fn attribute_reuse_findings(
         let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else {
             continue;
         };
+        // Products of a product line state their own values (a destination) on purpose.
+        if anc_def.pl.is_some() {
+            continue;
+        }
         let mut seen_on_anc = inherited_names(anc_name);
         seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
         // (name, unit) -> (branch child, declaring part)

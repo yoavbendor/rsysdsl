@@ -768,6 +768,15 @@ A module may be used many times under different names (three `HardDisk` usages o
 
 `rustc` checks R1 (core/feature parts are modules), R2 (`adapt` picks a variant of that usage's module), R3 (a product's features share its core), R4 (`requires` / `excludes`), R6 (layer discipline) and every `core.x.y` path. `rsysdsl lint` adds `PL001` unused module, `PL002` feature without modules / never selected, `PL003` usage name collision, `PL004` (info) product-specific parts, `PL005` product edits a module in place, `PL006` variant changes nothing, `PL007` requires/excludes/other core on lifted models, `PL008` two identical products. Outputs: `rsysdsl product-matrix` (JSON / `--format markdown` / `csv`), `rsysdsl emit --product P` (one product's slice), `--split DIR` (one file per layer package), `--as-variation` (a SysML `variation` over the products), and `--product P` on `budget`, `trade-study`, `what-if`, `refute`. Complete example: [`examples/power_tools_line/`](../../../../examples/power_tools_line/).
 
+Decisions that come up:
+
+- **Same hardware, different use** (two pump products with the same modules, one sold for drinking water and one for irrigation): give each product its own attributes, e.g. `#[sysml::attr(default = Duty::Irrigation)] pub duty: Duty` with an `#[sysml::enum_def] pub enum Duty { Potable, Irrigation }` in the modules package, and the requirements it satisfies. `PL008` compares parts, attribute values and satisfied requirements. Do not invent empty "profile" parts to tell products apart.
+- **A capability with no hardware of its own** (frost protection needs the heater that `FeatHeater` brings): a product feature with no parts that `requires(FeatHeater)` and says what it does, best with `#[sysml::perform(protect: ProtectFromFrost)]` (an `#[sysml::action] pub struct ProtectFromFrost;`) or the requirement it satisfies. A feature with no parts and none of those (attribute, `perform`, `satisfy`) is `PL002`; never add a placeholder flag such as `frost_capable = true` just to pass it.
+- **Feature or module variant?** Different hardware in the same place (a heavier `BaseA` housing replacing `BaseA`) is a module variant picked with `adapt(...)`. Hardware that is added (`ModB`, a work light) is a product feature. A whole option that also swaps a module is a feature variant (`#[sysml::feature(variant_of = FeatA, adapt(...))]`).
+- **`excludes` on one side is enough**: `FeatB excludes(FeatA)` already rejects every product with both. `requires` / `excludes` of a feature variant default to its parent's.
+- **A module variant must change something**: a redefined attribute or part, or an added one. A variant with neither is `PL006`.
+- **`core.` paths on either end**: `from = mod_a.fluid_out, to = core.base_a.aux_in` and `from = core.base_a.fluid_out, to = mod_c.inlet` are both checked; `from` is the plain `Port`, `to` the `Conjugated<Port>`.
+
 ```rust
 /// The module library: every module once, and named variants of modules.
 #[sysml::package(name = "PumpLineModules", layer = "modules")]

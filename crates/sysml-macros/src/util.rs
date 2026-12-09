@@ -702,7 +702,7 @@ pub fn build_attr_usage_tokens(
         Some("default") => quote!(::sysml_dsl::ir::ValueKind::Default),
         Some("default_initial") => quote!(::sysml_dsl::ir::ValueKind::DefaultInitial),
         _ => {
-            if kv.get_str("default").is_some() {
+            if kv.get_str("default").is_some() || kv.get_path("default").is_some() {
                 quote!(::sysml_dsl::ir::ValueKind::Default)
             } else {
                 quote!(::sysml_dsl::ir::ValueKind::Bound)
@@ -713,7 +713,8 @@ pub fn build_attr_usage_tokens(
     let value = kv
         .get_str("value")
         .or_else(|| kv.get_str("default"))
-        .or_else(|| kv.get_str("expr"));
+        .or_else(|| kv.get_str("expr"))
+        .or_else(|| enum_literal_value(kv.get_path("value").or_else(|| kv.get_path("default"))));
     let unit = kv.get_str("unit");
     crate::units_check::validate_unit_kv(&kv)?;
     for (k, expected_si, cname, sp) in &kv.conv_units {
@@ -940,4 +941,23 @@ fn is_prim_ident(ty: &Type, name: &str) -> bool {
         }
     }
     false
+}
+
+/// `default = Destination::EarthOrbit` (an `#[sysml::enum_def]` variant) as the SysML literal
+/// `Destination::earthorbit`, named the way `#[sysml::enum_def]` names its literals.
+fn enum_literal_value(path: Option<Path>) -> Option<String> {
+    let path = path?;
+    let n = path.segments.len();
+    if n < 2 {
+        return None;
+    }
+    let ty = path.segments[n - 2].ident.to_string();
+    let var = path.segments[n - 1].ident.to_string();
+    let upper = |x: &str| x.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    // `Type::Variant` only (not a `module::CONST` path).
+    if !upper(&ty) || !upper(&var) || var.chars().all(|c| !c.is_ascii_lowercase()) {
+        return None;
+    }
+    let lit = snake_to_camel(&path.segments[n - 1].ident.to_string().to_lowercase());
+    Some(format!("{ty}::{lit}"))
 }

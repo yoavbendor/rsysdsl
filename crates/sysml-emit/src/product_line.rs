@@ -547,10 +547,16 @@ fn lint_features(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
     feats.extend(idx.with_role(PlRole::FeatureVariant));
     for f in feats {
         let (us, collisions) = idx.resolve(&f.name);
-        if !us.iter().any(|u| u.origin != Origin::Core || u.adapted_in.as_deref() == Some(&f.name)) {
+        let adds_module = us.iter().any(|u| u.origin != Origin::Core || u.adapted_in.as_deref() == Some(&f.name));
+        // A capability feature (a lunar landing, a mission mode) adds no module of its own: it
+        // `requires` the features that deliver the hardware and carries what it is (attributes,
+        // performed actions, satisfied requirements).
+        let is_capability = f.pl.as_ref().is_some_and(|m| !m.requires.is_empty())
+            && (!f.attributes.is_empty() || !f.performs.is_empty() || !f.satisfies.is_empty());
+        if !adds_module && !is_capability {
             out.push(finding("PL002", LintSeverity::Error, idx, &f.name,
                 format!("product feature `{}` adds no module", f.name),
-                "A product feature is delivered by optional modules: add their part usages (and their wiring to the core)."));
+                "A product feature is delivered by optional modules: add their part usages (and their wiring to the core). A capability that only needs other features' modules `requires(...)` them and says what it is (an attribute, a `perform`, a `satisfy`)."));
         }
         let parent_selected = |n: &str| idx.with_role(PlRole::FeatureVariant).iter()
             .any(|v| v.pl.as_ref().and_then(|m| m.variant_of.as_deref()) == Some(n) && selected.contains(&v.name));
@@ -588,13 +594,20 @@ fn lint_products(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
                 "Make the change a module variant in the module library (`#[sysml::module(variant_of = ...)]`) and pick it with `adapt(...)`."));
         }
         lint_selection(idx, p, out);
+        // A product is told apart by its parts and by what it states itself: its own attribute
+        // values (a destination, a mission profile) and the requirements it satisfies.
         let mut shape: Vec<String> = us.iter().map(|u| format!("{}:{}", u.name, u.ty)).collect();
+        shape.extend(p.attributes.iter().map(|a| {
+            let name = a.name.clone().or_else(|| a.redefines.first().cloned()).unwrap_or_default();
+            format!("attr {name}={}", a.value.clone().unwrap_or_default())
+        }));
+        shape.extend(p.satisfies.iter().map(|s| format!("satisfy {}", s.requirement)));
         shape.sort();
         let key = shape.join(",");
         if let Some(other) = shapes.get(&key) {
             out.push(finding("PL008", LintSeverity::Warning, idx, &p.name,
-                format!("products `{other}` and `{}` have the same parts", p.name),
-                "Merge them, or model what tells them apart (a product feature, a module variant or a product-specific part)."));
+                format!("products `{other}` and `{}` have the same parts, attribute values and satisfied requirements", p.name),
+                "Merge them, or model what tells them apart: a product feature, a module variant, a product-specific part, or (same hardware, different use) the product's own attributes (`#[sysml::attr]`, e.g. a destination) and the requirements it satisfies."));
         } else {
             shapes.insert(key, p.name.clone());
         }
