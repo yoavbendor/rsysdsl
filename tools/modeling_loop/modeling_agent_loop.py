@@ -261,7 +261,35 @@ def _pl_status(val) -> tuple[str, int | None]:
     if txt.isdigit():
         n = int(txt)
         return ("has", n) if n > 0 else ("lacks", 0)
-    return (txt if txt in ("has", "lacks") else "unstated"), None
+    if txt in ("has", "yes", "true", "y"):
+        return "has", None
+    if txt in ("lacks", "no", "none", "false", "n", "absent", "-"):
+        return "lacks", None
+    if txt in ("", "unstated", "unknown", "?", "n/a", "na", "tbd"):
+        return "unstated", None
+    # any other text is a value the product has ("1U", "octavo"): the product has the part
+    return "has", None
+
+
+def _pl_label(val) -> str:
+    """The free-text value of a status cell ("1U", "octavo"), or "" for has / lacks / unstated / a count."""
+    txt = str(val if not isinstance(val, bool) else "").strip()
+    if not txt or txt.isdigit() or txt.lower() in ("has", "lacks", "unstated", "yes", "no", "true", "false", "y", "n",
+                                                     "none", "absent", "-", "unknown", "?", "n/a", "na", "tbd"):
+        return ""
+    return txt
+
+
+def _base_adaptations(adapted: dict[str, str], has: list[str]) -> dict[str, str]:
+    """Drop adaptations that are the base version: a value shared by most products that have the part (the
+    model listed `stm32` for every satellite and `mcxn` for one: only `mcxn` is a variant)."""
+    if not adapted:
+        return {}
+    from collections import Counter
+    common, n = Counter(v.lower() for v in adapted.values()).most_common(1)[0]
+    if n >= 2 or (len(adapted) == len(has) and len(has) > 1 and n * 2 > len(has)):
+        return {p: v for p, v in adapted.items() if v.lower() != common}
+    return adapted
 
 
 def _snake(name: str) -> str:
@@ -284,6 +312,15 @@ def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
     if len(products) < 2:
         return ("No product line (fewer than 2 products): nothing to place. Write the skeleton.", plan)
     groups: dict[tuple[str, ...], dict] = {}
+    plan["notes"] = []
+    # a word that also labels a core part is a category (power, structure), not the sources' name of an option
+    core_words = set()
+    for r in rows:
+        per = {str(k).strip(): v for k, v in (r.get("products") or r.get("variants") or {}).items()}
+        sts = [_pl_status(per.get(p, "unstated"))[0] for p in products]
+        if "lacks" not in sts and (all(x == "has" for x in sts) or r.get("platform")):
+            core_words.add(str(r.get("group") or "").strip().lower())
+    core_words.discard("")
     for r in rows:
         part = str(r["part"]).strip()
         per = {str(k).strip(): v for k, v in (r.get("products") or r.get("variants") or {}).items()}
@@ -293,7 +330,15 @@ def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
         platform = bool(r.get("platform"))
         adapted = {str(k).strip(): str(v).strip() for k, v in (r.get("adapted") or {}).items()
                    if str(v).strip() and str(k).strip() in products}
+        adapted = _base_adaptations(adapted, has)
         word = str(r.get("group") or "").strip()
+        if word.lower() in core_words:
+            word = ""
+        labels = {p: _pl_label(per.get(p)) for p in has}
+        if len({v.lower() for v in labels.values()}) > 1:
+            plan["notes"].append(f"{part}: differs per product (" + ", ".join(f"{p} {v or 'has'}" for p, v in labels.items())
+                                 + "). If the part itself differs, a module variant; if only a value, an attribute "
+                                   "the product or the variant sets")
         counts = {p: st[p][1] for p in has if st[p][1] is not None}
         if not lacks and (len(has) == len(products) or platform):
             plan["core"].append(part)
@@ -356,6 +401,8 @@ def _product_line_text(plan: dict) -> str:
             out.append(f"  - `{v['variant']}` for {v['product']}'s `{v['part']}`: {v['how']}")
     if plan["review"]:
         out.append("- Decide from the sources:\n  - " + "\n  - ".join(plan["review"]))
+    if plan.get("notes"):
+        out.append("- Values in your table that differ per product:\n  - " + "\n  - ".join(plan["notes"]))
     sel = []
     for p in plan["products"]:
         feats = [n for n, f in plan["features"].items() if p in f["products"]]
