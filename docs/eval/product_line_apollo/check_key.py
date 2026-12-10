@@ -23,8 +23,8 @@ import sys
 # keyword -> regex on the lower-cased alphanumeric module/variant name
 HW = {
     "S-IB": r"sib(?!.*sivb)|s1b|saturnib",
-    "S-IC": r"sic|s1c|saturnvfirst|saturnv1st",
-    "S-II": r"sii(?!b)|s2(?!b)|saturnvsecond|saturnv2nd",
+    "S-IC": r"sic|s1c|saturnic|saturnvfirst|saturnv1st",
+    "S-II": r"sii(?!b)|s2(?!b)|saturnii(?!b)|saturnvsecond|saturnv2nd",
     "LM": r"lunarmodule|lunarlander|^lm|lm$",
     "J-class LM": r"extended|jclass",
     "LRV": r"rover|roving|lrv",
@@ -52,7 +52,9 @@ def hw_of(names):
     found = set()
     for n in names:
         key = re.sub(r"[^a-z0-9]", "", n.split(":")[-1].lower())
-        found |= {hw for hw, rx in HW.items() if re.search(rx, key)}
+        # the usage name counts too ("sIc: SaturnFirstStage")
+        for k in {key} | {re.sub(r"[^a-z0-9]", "", u.lower()) for u in n.split(":")[:-1]}:
+            found |= {hw for hw, rx in HW.items() if re.search(rx, k)}
         if re.search(r"saturnv(?!.*(first|second|third|stage))", key):
             found |= {"S-IC", "S-II"}
         if re.search(r"saturnib(?!.*(first|second|stage))", key):
@@ -121,7 +123,7 @@ def hardware(matrix, product):
         cell = row["cells"][i]
         if cell == "-":
             continue
-        names.add(row["module"])
+        names.add(f'{row["usage"]}: {row["module"]}')
         if "->" in cell:
             names.add(cell.split("->")[1].strip())
     return hw_of(names)

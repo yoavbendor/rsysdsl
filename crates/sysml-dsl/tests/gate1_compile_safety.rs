@@ -46,6 +46,7 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/pl_adapt_not_variant.rs");
     t.compile_fail("tests/ui/pl_feature_of_other_core.rs");
     t.compile_fail("tests/ui/pl_requires_missing.rs");
+    t.compile_fail("tests/ui/pl_requires_variant_base_selected.rs");
     t.compile_fail("tests/ui/pl_excludes_selected.rs");
     t.compile_fail("tests/ui/pl_connect_bad_inherited.rs");
     t.compile_fail("tests/ui/pl_wrong_layer.rs");
