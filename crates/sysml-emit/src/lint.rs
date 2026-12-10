@@ -350,6 +350,11 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
         if *is_lib || p.parts.len() <= 10 {
             continue;
         }
+        // a product core or feature lists its modules flat by design (R1: every part is a module), so
+        // grouping them into subsystems is not the fix; `wide_part` (info) still notes the long list
+        if p.pl.as_ref().is_some_and(|m| matches!(m.role, sysml_ir::PlRole::Core | sysml_ir::PlRole::Feature)) {
+            continue;
+        }
         let has_nested_subsystems = p.parts.iter().any(|sub| {
             !sub.nested_parts.is_empty()
                 || sub

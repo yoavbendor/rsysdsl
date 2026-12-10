@@ -1740,6 +1740,36 @@ fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
     assert_eq!(m["products"], serde_json::json!(["PlDemoBasic", "PlDemoPlus"]));
 }
 
+/// `rsysdsl new --split --product-line`: one file per layer package, each with `require_source`,
+/// and `lib.rs` keeps the product-line tests (the modeling loop scaffolds this way).
+#[test]
+fn cli_new_split_product_line_writes_one_file_per_layer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("pl_split");
+    let out = Command::new(bin_path())
+        .args(["new", "pl_split", "--split", "--product-line", "--dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    for (module, pkg) in [
+        ("modules", "PlSplitModules"),
+        ("core", "PlSplitCore"),
+        ("features", "PlSplitFeatures"),
+        ("products", "PlSplitProducts"),
+    ] {
+        assert!(lib.contains(&format!("include!(\"{module}.rs\");")), "{lib}");
+        let body = std::fs::read_to_string(dir.join(format!("src/{module}.rs"))).unwrap();
+        assert!(
+            body.contains(&format!("#[sysml::package(name = \"{pkg}\", require_source, layer = ")),
+            "{module}.rs: {body}"
+        );
+    }
+    assert!(lib.contains("fn every_product_slice_audits_on_its_own"), "{lib}");
+    assert!(lib.contains("`src/modules.rs`, `src/core.rs`"), "{lib}");
+}
+
 /// `rsysdsl layer` on a mixed `.sysml` model with no `variation`: products from `--products`; a
 /// usage every product has is core, and where one product swaps its type it is a module variant.
 #[test]

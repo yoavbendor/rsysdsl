@@ -271,7 +271,8 @@ where the usage lives (core, feature, product). One `HardDisk` module may be use
 `product_line_view.rs`, one offline HTML page from the product matrix; `rsysdsl layer`, `layer_proposal.rs`,
 products from `--products` or the largest `variation part def`). P5 done (`rsysdsl new --product-line` included); `power_tools_line` is a fresh layered model
 (own modules and ports), so its `--as-variation` test checks that the view validates rather than
-comparing answers with `power_tools_family`. P6 not started.
+comparing answers with `power_tools_family`. P6 done (2026-12-10): `--product-line on`, eval in
+`docs/eval/product_line_oresat/` (Haiku 5.5 card F1 1.0 in 3/3 runs, PL lint clean; Haiku 4.5 finishes at 0.967).
 
 P0 decides the shape, so it goes first. P1 to P3 can be delegated in pieces (`notes/DELEGATION.md`
 style briefs) once P0 has fixed the emitted SysML.

@@ -320,6 +320,14 @@ pub const LAYERS: [(&str, &str); 4] = [
     ("context", "Context"),
 ];
 
+/// The product-line layer modules (`rsysdsl new --product-line`), in `build_model` order.
+pub const PRODUCT_LINE_LAYERS: [(&str, &str); 4] = [
+    ("modules", "Modules"),
+    ("core", "Core"),
+    ("features", "Features"),
+    ("products", "Products"),
+];
+
 /// Tests for a split crate: generic (audit + lint + TBD ledger), so they keep passing once
 /// the placeholders are replaced by the real model.
 const SPLIT_TESTS: &str = r#"#[cfg(test)]
@@ -361,10 +369,21 @@ mod tests {
 /// swap the placeholder-specific tests for [`SPLIT_TESTS`]. Every package gets
 /// `require_source`, so a valued attribute without a `/// Source:` line is a compile error.
 pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(String, String)>), String> {
+    split_lib_layers(lib, names, &LAYERS, false)
+}
+
+/// [`split_lib`] over any set of layer modules. `product_line` keeps the template's own tests
+/// (they are generic already) and writes the product-line note.
+pub fn split_lib_layers(
+    lib: &str,
+    names: &ScaffoldNames,
+    layers: &[(&str, &str)],
+    product_line: bool,
+) -> Result<(String, Vec<(String, String)>), String> {
     let mut out = lib.to_string();
     let mut files = Vec::new();
-    for (module, suffix) in LAYERS {
-        let marker = format!("#[sysml::package(name = \"{}{}\")]", names.pascal, suffix);
+    for (module, suffix) in layers {
+        let marker = format!("#[sysml::package(name = \"{}{}\"", names.pascal, suffix);
         let at = out
             .find(&marker)
             .ok_or_else(|| format!("scaffold template has no `{marker}`"))?;
@@ -402,11 +421,7 @@ pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(Strin
         if depth != 0 {
             return Err(format!("unbalanced braces in `{module}` module"));
         }
-        let body = out[start..end].replacen(
-            &marker,
-            &format!("#[sysml::package(name = \"{}{}\", require_source)]", names.pascal, suffix),
-            1,
-        );
+        let body = out[start..end].replacen(&marker, &format!("{marker}, require_source"), 1);
         // placeholder payload values have no source: make them TBDs so `require_source` holds
         let body = body.replace(
             "#[sysml::attr(default = 0.0, unit = \"W\")]",
@@ -415,20 +430,28 @@ pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(Strin
         files.push((format!("src/{module}.rs"), format!("{body}\n")));
         out.replace_range(start..end, &format!("include!(\"{module}.rs\");"));
     }
-    let tests_at = out
-        .find("#[cfg(test)]")
-        .ok_or("scaffold template has no tests module")?;
-    out.truncate(tests_at);
-    out.push_str(
-        &SPLIT_TESTS
-            .replace("{{PASCAL}}", &names.pascal)
-            .replace("{{SNAKE}}", &names.snake),
+    if !product_line {
+        let tests_at = out
+            .find("#[cfg(test)]")
+            .ok_or("scaffold template has no tests module")?;
+        out.truncate(tests_at);
+        out.push_str(
+            &SPLIT_TESTS
+                .replace("{{PASCAL}}", &names.pascal)
+                .replace("{{SNAKE}}", &names.snake),
+        );
+    }
+    let listed = layers
+        .iter()
+        .map(|(m, _)| format!("`src/{m}.rs`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = format!(
+        "//! Split layout: each package lives in its own file ({listed}); edit those, not this\n\
+         //! file. Every attribute with a value needs a `/// Source: <doc> › <section> (line N): \"quote\"` line.\n\n"
     );
-    let note = "//! Split layout: each package lives in its own file (`src/types.rs`, `src/requirements.rs`,\n\
-                //! `src/subsystems.rs`, `src/context.rs`); edit those, not this file. Every attribute\n\
-                //! with a value needs a `/// Source: <doc> › <section> (line N): \"quote\"` line.\n\n";
     let first_code = out.find("\nuse ").map_or(0, |i| i + 1);
-    out.insert_str(first_code, note);
+    out.insert_str(first_code, &note);
     Ok((out, files))
 }
 
@@ -441,9 +464,6 @@ pub fn scaffold_with(
     split: bool,
     product_line: bool,
 ) -> Result<ScaffoldReport, String> {
-    if split && product_line {
-        return Err("`--split` and `--product-line` cannot be combined yet".to_string());
-    }
     let names = derive_names(name)?;
     let root = find_rsysdsl_root().ok_or(
         "could not locate the rsysdsl workspace (run `rsysdsl new` from inside the rsysdsl checkout)",
@@ -500,7 +520,11 @@ pub fn scaffold_with(
     let lib = render(template, &names, in_repo_example);
     let mut files: Vec<(PathBuf, String)> = vec![(target.join("Cargo.toml"), cargo_toml)];
     if split {
-        let (lib, parts) = split_lib(&lib, &names)?;
+        let (lib, parts) = if product_line {
+            split_lib_layers(&lib, &names, &PRODUCT_LINE_LAYERS, true)?
+        } else {
+            split_lib(&lib, &names)?
+        };
         files.push((target.join("src/lib.rs"), lib));
         files.extend(parts.into_iter().map(|(p, c)| (target.join(p), c)));
     } else {

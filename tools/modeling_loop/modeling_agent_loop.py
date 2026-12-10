@@ -101,8 +101,7 @@ PACKAGE_FILES = ("types.rs", "requirements.rs", "subsystems.rs", "context.rs")
 
 V3_RULES = (
     "\n\n### Workflow (loop v3): skeleton first, then fill\n"
-    "The crate is split: one file per package, `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs`, "
-    "`src/context.rs`. `src/lib.rs` (`build_model` + tests) is fixed; never write it. Each package file holds "
+    "The crate is split: one file per package, @FILES@. `src/lib.rs` (`build_model` + tests) is fixed; never write it. Each package file holds "
     "the whole `#[sysml::package(..., require_source)] pub mod ... { ... }` block, doc comment included.\n"
     "1. **Research** with `run_docmem` until you know the parts, the instances named in the goal, and the stated limits.\n"
     "2. **Skeleton phase.** Write all four files with the real architecture: abstract bases, `specializes`, part "
@@ -215,6 +214,243 @@ def _plan_variants(fn_args: dict) -> tuple[str, dict]:
     return "\n".join(out), {"base": base, "variants": variants, "placement": placement}
 
 
+PRODUCT_LINE_FILES = ("modules.rs", "core.rs", "features.rs", "products.rs")
+
+PRODUCT_LINE_RULES = (
+    "\n\n### Product line in layers (`--product-line on`)\n"
+    "The crate has one file per layer package: `src/modules.rs` (every module once, module variants with "
+    "`#[sysml::module(variant_of = M)]`, ports, enums and requirements about one module), `src/core.rs` (the "
+    "`#[sysml::product_core]`: the modules every product has, wired once), `src/features.rs` (each "
+    "`#[sysml::feature(core = C)]` adds the optional modules some products have and wires them to the core with "
+    "`#[sysml::connect(from = x.port, to = core.usage.port)]`) and `src/products.rs` (each product is "
+    "`#[sysml::product(core = C, features(F1, F2), adapt(usage = ModuleVariant))] pub struct P { .. }`, whose body "
+    "holds only that product's own attributes: size, orbit, launch date, mission values).\n"
+    "- Before the first `write_files`, call `plan_product_line` once with the products and, per component, which "
+    "products have it (`has` / `lacks` / `unstated`, or a number when the count differs) and how a product adapts "
+    "it. It answers with the core, the features and the module variants; follow it.\n"
+    "- Write all four files in the first `write_files`; they compile together.\n"
+    "- Values go where the source sentence puts them: a card's or module's value on its module (a variant "
+    "redefines it), a value of one product (its size, orbit, mission) as an attribute on that product. Declare "
+    "every attribute the goal asks for in the skeleton (TBD), then fill them.\n"
+    "- A product never declares a part: a part only one product has goes in a feature that only that product "
+    "selects. A part whose type or version differs per product is a module variant picked with `adapt`, not a "
+    "second part. A count that differs per product: the core has the smallest count, a feature adds the rest as a "
+    "second usage (`extra_x: [X; 2]`).\n"
+    "- Every feature has at least one module part (lint PL002) and is selected by at least one product.\n"
+    "- Check with `rsysdsl_reference` topic `product_line` when unsure of the syntax.\n"
+)
+
+PRODUCT_LINE_RUBRIC = (
+    "6. Every part all products have is in the core, declared once; `src/products.rs` declares no part.\n"
+    "7. Each optional part is in a feature selected by exactly the products the sources give it to.\n"
+    "8. A part whose type, version or processor differs per product is a module variant (`variant_of`) picked with "
+    "`adapt`, not a second part; a count that differs is a core count plus a feature's extra usage.\n"
+    "9. Every quantity the goal names that the passages you read state has a sourced value: module values on the "
+    "module, per-product values (size, orbit, launch) on the product.\n"
+)
+
+
+def _pl_status(val) -> tuple[str, int | None]:
+    """`has` / `lacks` / `unstated` or a count (a number, or a string of digits) -> (status, count)."""
+    if isinstance(val, bool):
+        return ("has" if val else "lacks"), None
+    if isinstance(val, (int, float)):
+        n = int(val)
+        return ("has", n) if n > 0 else ("lacks", 0)
+    txt = str(val or "").strip().lower()
+    if txt.isdigit():
+        n = int(txt)
+        return ("has", n) if n > 0 else ("lacks", 0)
+    if txt in ("has", "yes", "true", "y"):
+        return "has", None
+    if txt in ("lacks", "no", "none", "false", "n", "absent", "-"):
+        return "lacks", None
+    if txt in ("", "unstated", "unknown", "?", "n/a", "na", "tbd"):
+        return "unstated", None
+    # any other text is a value the product has ("1U", "octavo"): the product has the part
+    return "has", None
+
+
+def _pl_label(val) -> str:
+    """The free-text value of a status cell ("1U", "octavo"), or "" for has / lacks / unstated / a count."""
+    txt = str(val if not isinstance(val, bool) else "").strip()
+    if not txt or txt.isdigit() or txt.lower() in ("has", "lacks", "unstated", "yes", "no", "true", "false", "y", "n",
+                                                     "none", "absent", "-", "unknown", "?", "n/a", "na", "tbd"):
+        return ""
+    return txt
+
+
+def _base_adaptations(adapted: dict[str, str], has: list[str]) -> dict[str, str]:
+    """Drop adaptations that are the base version: a value shared by most products that have the part (the
+    model listed `stm32` for every satellite and `mcxn` for one: only `mcxn` is a variant)."""
+    if not adapted:
+        return {}
+    from collections import Counter
+    common, n = Counter(v.lower() for v in adapted.values()).most_common(1)[0]
+    if n >= 2 or (len(adapted) == len(has) and len(has) > 1 and n * 2 > len(has)):
+        return {p: v for p, v in adapted.items() if v.lower() != common}
+    return adapted
+
+
+def _snake(name: str) -> str:
+    return "_".join(w.lower() for w in re.split(r"[^A-Za-z0-9]+", name) if w)
+
+
+def _camel(name: str) -> str:
+    return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", name) if w)
+
+
+def _plan_rows(raw) -> tuple[list, str]:
+    """The `rows` argument as a list. A weaker model sends it as a JSON string, sometimes malformed: parse
+    a valid one, and say what is wrong with a broken one (``("", error)``)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            return [], (f"`rows` must be a list of objects, not a string; the string you sent is not valid JSON "
+                        f"({exc}). Send `rows` as a JSON array of objects, each with `part` and `products`.")
+    if not isinstance(raw, list):
+        return [], "`rows` must be a list of objects, each with `part` and `products`."
+    return raw, ""
+
+
+def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
+    """Place each component of a product line: core, a feature (grouped by which products have it), a module
+    variant (adapted per product), or a core count plus a feature's extra usage. Deterministic, so a small
+    model gets the layering from its own has / lacks table instead of having to work it out."""
+    core_name = str(fn_args.get("core") or "the core").strip()
+    products = [str(v).strip() for v in (fn_args.get("products") or []) if str(v).strip()]
+    raw_rows, err = _plan_rows(fn_args.get("rows") or [])
+    rows = [r for r in raw_rows if isinstance(r, dict) and str(r.get("part") or "").strip()]
+    plan = {"core_name": core_name, "products": products, "core": [], "features": {}, "variants": [],
+            "review": [], "placement": {}}
+    if err or (len(products) >= 2 and not rows):
+        plan["error"] = err or "no rows: list every component with `part` and `products`."
+        return "ERROR: nothing was planned. " + plan["error"] + " Then call `plan_product_line` again.", plan
+    if len(products) < 2:
+        return ("No product line (fewer than 2 products): nothing to place. Write the skeleton.", plan)
+    groups: dict[tuple[str, ...], dict] = {}
+    plan["notes"] = []
+    # a word that also labels a core part is a category (power, structure), not the sources' name of an option
+    core_words = set()
+    for r in rows:
+        per = {str(k).strip(): v for k, v in (r.get("products") or r.get("variants") or {}).items()}
+        sts = [_pl_status(per.get(p, "unstated"))[0] for p in products]
+        if "lacks" not in sts and (all(x == "has" for x in sts) or r.get("platform")):
+            core_words.add(str(r.get("group") or "").strip().lower())
+    core_words.discard("")
+    for r in rows:
+        part = str(r["part"]).strip()
+        per = {str(k).strip(): v for k, v in (r.get("products") or r.get("variants") or {}).items()}
+        st = {p: _pl_status(per.get(p, "unstated")) for p in products}
+        has = [p for p in products if st[p][0] == "has"]
+        lacks = [p for p in products if st[p][0] == "lacks"]
+        platform = bool(r.get("platform"))
+        adapted = {str(k).strip(): str(v).strip() for k, v in (r.get("adapted") or {}).items()
+                   if str(v).strip() and str(k).strip() in products}
+        adapted = _base_adaptations(adapted, has)
+        word = str(r.get("group") or "").strip()
+        if word.lower() in core_words:
+            word = ""
+        labels = {p: _pl_label(per.get(p)) for p in has}
+        if len({v.lower() for v in labels.values()}) > 1:
+            plan["notes"].append(f"{part}: differs per product (" + ", ".join(f"{p} {v or 'has'}" for p, v in labels.items())
+                                 + "). If the part itself differs, a module variant; if only a value, an attribute "
+                                   "the product or the variant sets")
+        counts = {p: st[p][1] for p in has if st[p][1] is not None}
+        if not lacks and (len(has) == len(products) or platform):
+            plan["core"].append(part)
+            plan["placement"][part] = "core"
+            if counts and len(set(counts.values())) > 1:
+                low = min(counts.values())
+                more = tuple(p for p in products if counts.get(p, low) > low)
+                g = groups.setdefault(("extra", part, more), {"parts": [], "products": list(more), "word": word,
+                                                              "extra_of": part})
+                g["parts"].append(f"extra {part} (the core has {low}; " + ", ".join(
+                    f"{p} has {counts[p]}" for p in more) + ")")
+                plan["placement"][part] = f"core x{low} + feature extra"
+        elif has and lacks:
+            # same products and the same word in the sources: one feature; a different word, another one
+            g = groups.setdefault((tuple(has), word.lower()), {"parts": [], "products": has, "word": word})
+            g["parts"].append(part)
+            plan["placement"][part] = "feature"
+        elif has:
+            plan["review"].append(f"{part}: stated for {', '.join(has)}, unstated for the others. If the sources call "
+                                  "it common design, put it in the core; otherwise in a feature for these products")
+            plan["placement"][part] = "review"
+        else:
+            plan["review"].append(f"{part}: no product is stated to have it; leave it out unless the goal needs it")
+            plan["placement"][part] = "unplaced"
+        for p, how in adapted.items():
+            plan["variants"].append({"part": part, "product": p, "how": how,
+                                     "variant": _camel(f"{part} {p}") or f"{part}Variant"})
+    # a part without a word joins the one named group with the same products (parts that come together
+    # are one feature); with several named groups for those products it stays on its own
+    for key in [k for k in groups if k[0] != "extra" and not k[1]]:
+        named = [k for k in groups if k[0] == key[0] and k[1]]
+        if len(named) == 1:
+            groups[named[0]]["parts"].extend(groups.pop(key)["parts"])
+    for key, g in groups.items():
+        if key and key[0] == "extra":
+            name = f"Extra{_camel(g['extra_of'])}"
+        elif g["word"]:
+            name = _camel(g["word"])
+        else:
+            name = _camel(g["parts"][0]) + ("Option" if len(g["products"]) > 1 else "")
+        base, i = name, 2
+        while name in plan["features"]:
+            name, i = f"{base}{i}", i + 1
+        plan["features"][name] = {"products": g["products"], "parts": g["parts"]}
+    return _product_line_text(plan), plan
+
+
+def _product_line_text(plan: dict) -> str:
+    out = [f"Placement for the product line {', '.join(plan['products'])}:"]
+    out.append(f"- Core `{plan['core_name']}` (every product, declared once in `src/core.rs`): "
+               + (", ".join(plan["core"]) or "(none)"))
+    if plan["features"]:
+        out.append("- Features (`src/features.rs`; one `#[sysml::feature(core = ...)]` each, its parts are modules):")
+        for name, f in plan["features"].items():
+            out.append(f"  - `{name}`: {', '.join(f['parts'])}; selected by {', '.join(f['products'])}")
+    if plan["variants"]:
+        out.append("- Module variants (`src/modules.rs`: `#[sysml::module(variant_of = <the part's module>)]` "
+                   "redefining what differs; the product picks it with `adapt(<usage> = <Variant>)`):")
+        for v in plan["variants"]:
+            out.append(f"  - `{v['variant']}` for {v['product']}'s `{v['part']}`: {v['how']}")
+    if plan["review"]:
+        out.append("- Decide from the sources:\n  - " + "\n  - ".join(plan["review"]))
+    if plan.get("notes"):
+        out.append("- Values in your table that differ per product:\n  - " + "\n  - ".join(plan["notes"]))
+    sel = []
+    for p in plan["products"]:
+        feats = [n for n, f in plan["features"].items() if p in f["products"]]
+        adapt = [f"{_snake(v['part'])} = {v['variant']}" for v in plan["variants"] if v["product"] == p]
+        what = f"features({', '.join(feats)})" if feats else "the core only (no `features(..)`)"
+        sel.append(f"  - `{_camel(p)}`: {what}" + (f", adapt({', '.join(adapt)})" if adapt else ""))
+    out.append("- Products (`src/products.rs`; no parts of their own, but their own attributes such as size or "
+               "orbit):\n" + "\n".join(sel))
+    out.append("Write all four files with this placement now. Use these names or better ones from the sources.")
+    return "\n".join(out)
+
+
+def _layer_label(sec: dict, plan: dict | None) -> str:
+    """`  [layer: ...]` for a coverage section: a section that names one product feeds that product's features
+    and variants, one that names a feature feeds the feature, an unnamed one is probably about a module."""
+    if not plan or not plan.get("products"):
+        return ""
+    from docmem.facts import variant_tag
+    tag = variant_tag(plan["products"], section_path=str(sec.get("path") or ""),
+                      doc_title=str(sec.get("doc_title") or sec.get("title") or ""), uri=str(sec.get("uri") or ""))
+    if tag:
+        return f"  [layer: product {tag}: its features and module variants]"
+    hay = " ".join(str(sec.get(k) or "") for k in ("path", "doc_title", "title")).lower()
+    for name, f in (plan.get("features") or {}).items():
+        words = [name] + [str(x).split(" (")[0] for x in f.get("parts", [])]
+        if any(w and w.lower() in hay for w in words):
+            return f"  [layer: feature {name}]"
+    return "  [layer: no product named: probably a module or the core]"
+
+
 def _ssl_context():
     """Return an SSLContext honoring DOCMEM_CA_BUNDLE when set (corporate TLS proxy)."""
     ca_bundle = os.environ.get("DOCMEM_CA_BUNDLE")
@@ -325,6 +561,90 @@ RUBRIC = (
     "5. A TBD is used only where the passages you read give no value, and its reason says so.\n"
     "Then call `finish` again, saying in the summary which items you checked and what you changed."
 )
+
+
+def _norm_file(name: str) -> str:
+    """`src/modules.rs`, `./modules.rs` -> `modules.rs` (weaker models add the folder)."""
+    n = str(name or "").strip().replace("\\", "/")
+    while n.startswith(("./", "src/")):
+        n = n[2:] if n.startswith("./") else n[4:]
+    return n
+
+
+def _fuzzy_replace(cur: str, old: str, new: str) -> str | None:
+    """Replace ``old`` when it matches exactly one window of lines in ``cur`` with each line's leading and
+    trailing whitespace ignored (a model that re-indents its copy). None when there is no unique match."""
+    want = [l.strip() for l in old.strip("\n").splitlines()]
+    want = [l for l in want if l] or [""]
+    lines = cur.splitlines(keepends=True)
+    keyed = [(i, l.strip()) for i, l in enumerate(lines) if l.strip()]
+    hits = []
+    for k in range(len(keyed) - len(want) + 1):
+        if [t for _, t in keyed[k:k + len(want)]] == want:
+            hits.append((keyed[k][0], keyed[k + len(want) - 1][0]))
+    if len(hits) != 1 or want == [""]:
+        return None
+    a, b = hits[0]
+    indent = lines[a][: len(lines[a]) - len(lines[a].lstrip())]
+    body = new.strip("\n").splitlines()
+    if body and not body[0].startswith((" ", "\t")):
+        body = [indent + l if l.strip() else l for l in body]
+    return "".join(lines[:a]) + "\n".join(body) + ("\n" if body else "") + "".join(lines[b + 1:])
+
+
+def _attr_value_span(args: str) -> tuple[int, int, str] | None:
+    """(start, end, expression) of `default = EXPR` / `value = EXPR` inside an attr's argument text."""
+    m = re.search(r"\b(default|value)\s*=\s*", args)
+    if not m:
+        return None
+    i, depth, quote = m.end(), 0, False
+    while i < len(args):
+        c = args[i]
+        if c == '"' and (i == 0 or args[i - 1] != "\\"):
+            quote = not quote
+        elif not quote and c in "([{":
+            depth += 1
+        elif not quote and c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif not quote and c == "," and depth == 0:
+            break
+        i += 1
+    return m.start(), i, args[m.end():i].strip()
+
+
+def _skeletonize(code: str) -> tuple[str, list[str]]:
+    """Turn the values of numeric attributes (`unit =` or `dimensionless`) into skeleton TBDs that keep the
+    value text, so a skeleton written with values is accepted. Returns the new code and what was turned."""
+    turned: list[str] = []
+
+    def fix(m: re.Match) -> str:
+        args = m.group(1)
+        if "tbd_value" in args or not re.search(r"\bunit\s*=|\bdimensionless\b", args):
+            return m.group(0)
+        span = _attr_value_span(args)
+        if not span:
+            return m.group(0)
+        a, b, expr = span
+        turned.append(expr)
+        tbd = 'tbd_value = "skeleton: value ' + expr.replace('"', "'") + '"'
+        return "#[sysml::attr(" + args[:a] + tbd + args[b:] + ")]"
+
+    return re.sub(r"#\[sysml::attr\(((?:[^()\]]|\([^()]*\))*)\)\]", fix, code), turned
+
+
+def _rubric(product_line: bool) -> str:
+    """The rubric, with the layering items for a product line before its closing line."""
+    if not product_line:
+        return RUBRIC
+    body, _, tail = RUBRIC.rpartition("\nThen call")
+    return body + "\n" + PRODUCT_LINE_RUBRIC.rstrip("\n") + "\nThen call" + tail
+
+
+def _product_parts(code: str) -> list[str]:
+    """Part usages declared in a products file (a product may only select features and adapt)."""
+    return re.findall(r"#\[sysml::part[^\]]*\]\s*(?:///[^\n]*\n\s*)*pub\s+(\w+)\s*:", code)
 
 
 def _cargo_cache_dir(rsysdsl_repo: Path, base: str) -> Path | None:
@@ -505,12 +825,12 @@ def _variant_label(sec: dict, variants) -> str:
     return f"  [variant: {tag}]" if tag else "  [variant: not named; may be shared]"
 
 
-def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[list[dict], str]:
+def _coverage_batch(unseen: list[dict], max_chars: int, variants=None, label=None) -> tuple[list[dict], str]:
     """The next sections to show (at least one), as text with the exact Source path and line numbers. With
     ``variants`` (from `plan_variants`), each header says which variant the structure ties the section to."""
     shown, parts, used = [], [], 0
     for sec in unseen:
-        block = f"### {sec['path']}{_variant_label(sec, variants)}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
+        block = f"### {sec['path']}{label(sec) if label else _variant_label(sec, variants)}\n" + "\n".join(f"(line {p['line']}) {p['text'].strip()}" for p in sec["passages"])
         if shown and used + len(block) > max_chars:
             break
         shown.append(sec)
@@ -521,7 +841,7 @@ def _coverage_batch(unseen: list[dict], max_chars: int, variants=None) -> tuple[
 
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
                          rsysdsl_repo: Path | None = None, variant_plan: bool = False,
-                         variation: bool = False) -> str:
+                         variation: bool = False, product_line: bool = False) -> str:
     mini_skill = _docmem_mini_skill()
     if rsysdsl_repo is not None:
         mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
@@ -548,8 +868,9 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
         "on every requirement."
         f"{excl}"
         f"{V2_RULES}"
-        f"{V3_RULES}"
-        f"{VARIANT_PLAN_RULES if variant_plan else ''}"
+        f"{V3_RULES.replace('@FILES@', ', '.join(f'`src/{f}`' for f in (PRODUCT_LINE_FILES if product_line else PACKAGE_FILES)))}"
+        f"{VARIANT_PLAN_RULES if variant_plan and not product_line else ''}"
+        f"{PRODUCT_LINE_RULES if product_line else ''}"
         f"{VARIATION_RULES if variation else ''}\n\n"
         f"### Goal\n{goal}\n\n"
         "Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
@@ -657,6 +978,58 @@ PLAN_VARIANTS_TOOL = {
 }
 TOOLS_OPENAI_V3_PLAN = TOOLS_OPENAI_V3[:1] + [PLAN_VARIANTS_TOOL] + TOOLS_OPENAI_V3[1:]
 
+PLAN_PRODUCT_LINE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "plan_product_line",
+        "description": "Before the skeleton: list the products and, per component, which products have it (has / "
+                       "lacks / unstated, or a number when the count differs) and how a product adapts it. Returns "
+                       "the core, the features and the module variants to write.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "core": {"type": "string", "description": "name of the product core (what every product has)"},
+                "products": {"type": "array", "items": {"type": "string"}},
+                "rows": {"type": "array", "items": {"type": "object", "properties": {
+                    "part": {"type": "string"},
+                    "platform": {"type": "boolean",
+                                 "description": "the sources describe it as part of the shared platform / common design"},
+                    "products": {"type": "object",
+                                 "description": "product -> has | lacks | unstated, or the count it has (e.g. 4)"},
+                    "adapted": {"type": "object", "description": "product -> how its version differs "
+                                "(e.g. 'MCX-N processor instead of STM32'); only where the sources say so"},
+                    "group": {"type": "string", "description": "the sources' own word for the option or package "
+                              "this part comes with, if any (e.g. 'attitude control kit')"},
+                    "source": {"type": "string", "description": "the section(s) this comes from"}},
+                    "required": ["part", "products"]}},
+            },
+            "required": ["core", "products", "rows"],
+        },
+    },
+}
+
+
+def _with_files(tools: list[dict], files) -> list[dict]:
+    """The same tools with `write_files` / `edit_file` limited to ``files``."""
+    out = []
+    for t in tools:
+        fn = t["function"]
+        if fn["name"] == "edit_file":
+            t = json.loads(json.dumps(t))
+            t["function"]["parameters"]["properties"]["file"]["enum"] = list(files)
+        elif fn["name"] == "write_files":
+            t = json.loads(json.dumps(t))
+            t["function"]["description"] = fn["description"].replace(", ".join(PACKAGE_FILES), ", ".join(files))
+            props = t["function"]["parameters"]["properties"]["files"]
+            if "properties" in props:
+                props["properties"] = {f: {"type": "string"} for f in files}
+        out.append(t)
+    return out
+
+
+TOOLS_OPENAI_V3_PL = _with_files(TOOLS_OPENAI_V3[:1] + [PLAN_PRODUCT_LINE_TOOL] + TOOLS_OPENAI_V3[1:],
+                                 PRODUCT_LINE_FILES)
+
 
 def _anthropic_tools(tools: list[dict]) -> list[dict]:
     return [{"name": t["function"]["name"], "description": t["function"]["description"],
@@ -668,6 +1041,8 @@ TOOLS_ANTHROPIC_V3_PLAN = _anthropic_tools(TOOLS_OPENAI_V3_PLAN)
 
 
 def _tools(args, anthropic: bool) -> list[dict]:
+    if getattr(args, "product_line", "off") == "on":
+        return _anthropic_tools(TOOLS_OPENAI_V3_PL) if anthropic else TOOLS_OPENAI_V3_PL
     plan = getattr(args, "variant_plan", "off") == "on"
     if anthropic:
         return TOOLS_ANTHROPIC_V3_PLAN if plan else TOOLS_ANTHROPIC_V3
@@ -915,6 +1290,49 @@ def _transcript(args, record: dict) -> None:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def _usage_usd(usage: dict, prices: tuple[float, float, float, float]) -> float:
+    """Dollars for one response: input, output, cache write, cache read (prices per million tokens)."""
+    return (usage.get("input_tokens", 0) * prices[0] + usage.get("output_tokens", 0) * prices[1]
+            + (usage.get("cache_creation_input_tokens") or 0) * prices[2]
+            + (usage.get("cache_read_input_tokens") or 0) * prices[3]) / 1e6
+
+
+def _prompt_tokens(usage: dict) -> int:
+    return (usage.get("input_tokens", 0) + (usage.get("cache_creation_input_tokens") or 0)
+            + (usage.get("cache_read_input_tokens") or 0))
+
+
+_STUB = "[earlier output removed to keep the context small; run the tool again if you need it]"
+
+
+def _compact_messages(messages: list[dict], keep_last: int = 8) -> int:
+    """Shorten every turn but the first (the task) and the last ``keep_last``: tool results longer than a few
+    hundred characters become a stub, and the file contents in earlier `write_files` / `edit_file` calls are
+    elided (the current files are sent again after a compaction). Returns how many blocks were shortened."""
+    n = 0
+    for msg in messages[1:max(1, len(messages) - keep_last)]:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if b.get("type") == "tool_result" and isinstance(b.get("content"), str) and len(b["content"]) > 400:
+                b["content"] = b["content"][:200] + "\n" + _STUB
+                n += 1
+            elif b.get("type") == "text" and msg["role"] == "user" and len(b.get("text", "")) > 2000:
+                b["text"] = b["text"][:200] + "\n" + _STUB
+                n += 1
+            elif b.get("type") == "tool_use" and b.get("name") in ("write_files", "edit_file"):
+                inp = b.get("input") or {}
+                if isinstance(inp.get("files"), dict) and any(v != "[file content elided]" for v in inp["files"].values()):
+                    inp["files"] = {f: "[file content elided]" for f in inp["files"]}
+                    n += 1
+                for k in ("old", "new"):
+                    if isinstance(inp.get(k), str) and len(inp[k]) > 300:
+                        inp[k] = inp[k][:120] + " [elided]"
+                        n += 1
+    return n
+
+
 def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
     import urllib.request
 
@@ -927,7 +1345,15 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
     send_temperature = True
 
+    prices = tuple(float(x) for x in str(getattr(args, "prices", "1,5,1.25,0.1")).split(","))
+    spent = 0.0
     for step in range(1, args.max_steps + 1):
+        args._step = step
+        max_usd = getattr(args, "max_usd", None)
+        if max_usd and spent >= max_usd:
+            print(f"[agent] stopping: spent ${spent:.2f} >= --max-usd {max_usd}", flush=True)
+            log_ev({"step": step, "event": "max_usd", "usd": round(spent, 3)})
+            break
         print(f"[agent] Step {step}/{args.max_steps}: calling Anthropic {args.model}...", flush=True)
         t0 = time.perf_counter()
         body = {
@@ -992,6 +1418,8 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         blocks = data.get("content") or []
         tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
         usage = data.get("usage") or {}
+        spent += _usage_usd(usage, prices)
+        args._usd = spent
         print(f"[agent] Step {step}: {dt}s | usage={usage} | tools={[b['name'] for b in tool_uses]}", flush=True)
         log_ev({"step": step, "provider": "anthropic", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [b["name"] for b in tool_uses]})
         _transcript(args, {"step": step, "kind": "response", "stop_reason": data.get("stop_reason"), "content": blocks, "usage": usage})
@@ -1032,6 +1460,17 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             if done:
                 return
             tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "content": result})
+        budget = getattr(args, "context_budget", 0) or 0
+        if budget and _prompt_tokens(usage) > budget:
+            n = _compact_messages(messages)
+            files = getattr(args, "_current_files", None)
+            if n and files:
+                tool_results.append({"type": "text", "text": (
+                    "Context compacted: earlier tool outputs and file contents were shortened. The package files "
+                    "as they are now:\n\n" + files())})
+            print(f"[agent] Step {step}: prompt {_prompt_tokens(usage)} tokens > {budget}; compacted {n} blocks",
+                  flush=True)
+            log_ev({"step": step, "event": "compacted", "blocks": n, "prompt_tokens": _prompt_tokens(usage)})
         messages.append({"role": "user", "content": tool_results})
         _transcript(args, {"step": step, "kind": "tool_results", "content": tool_results})
 
@@ -1056,6 +1495,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--max-usd", type=float, default=None,
+                    help="anthropic provider: stop once the run's estimated cost reaches this many dollars")
+    ap.add_argument("--prices", default="1,5,1.25,0.1",
+                    help="anthropic provider: $ per million tokens for input, output, cache write, cache read "
+                         "(default Haiku), for --max-usd and progress.jsonl")
+    ap.add_argument("--context-budget", type=int, default=0,
+                    help="anthropic provider: when a prompt exceeds this many tokens, shorten earlier tool outputs "
+                         "and file contents and send the current files again (0 = never; long runs need it)")
     ap.add_argument("--cache", choices=("on", "off"), default="on",
                     help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
     ap.add_argument("--coverage", choices=("on", "off"), default="on",
@@ -1065,6 +1512,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--variant-plan", choices=("on", "off"), default="on",
                     help="before the first skeleton write, the model fills a has/lacks/unstated table per "
                          "variant (`plan_variants`) and gets told which components go on the abstract base (default on)")
+    ap.add_argument("--product-line", choices=("on", "off"), default="off",
+                    help="model a product line in layers: `rsysdsl new --split --product-line` crate (modules, core, "
+                         "features, products), `plan_product_line` before the skeleton, product files without parts, "
+                         "coverage sections labelled by layer, layering items in the rubric (default off)")
     ap.add_argument("--variation", choices=("on", "off"), default="off",
                     help="experiment: also state the product line as a SysML variation enum with a "
                          "variation usage in the context (default off)")
@@ -1107,7 +1558,10 @@ def main(argv: list[str] | None = None) -> None:
     agent_trace = a.log_dir / "agent_trace.jsonl"
 
     system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.rsysdsl_repo,
-                                         variant_plan=a.variant_plan == "on", variation=a.variation == "on")
+                                         variant_plan=a.variant_plan == "on", variation=a.variation == "on",
+                                         product_line=a.product_line == "on")
+    pl = a.product_line == "on"
+    files_of = PRODUCT_LINE_FILES if pl else PACKAGE_FILES
     if a.dry_run:
         print(json.dumps({"provider": a.provider, "model": a.model, "kb": str(a.kb), "scope": a.scope, "crate_dir": str(a.crate_dir), "log_dir": str(a.log_dir)}, indent=2))
         print("\n--- SYSTEM PROMPT ---\n" + system_prompt[:1500])
@@ -1120,7 +1574,8 @@ def main(argv: list[str] | None = None) -> None:
     if not (a.crate_dir / "Cargo.toml").exists():
         print(f"[setup] Scaffolding {a.crate_name} at {a.crate_dir}...", flush=True)
         subprocess.run(
-            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name, "--split"],
+            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name, "--split"]
+            + (["--product-line"] if pl else []),
             cwd=str(a.rsysdsl_repo), env=rsys_env, check=True,
         )
 
@@ -1152,7 +1607,7 @@ def main(argv: list[str] | None = None) -> None:
     src_dir = a.crate_dir / "src"
 
     def package_code() -> str:
-        return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in PACKAGE_FILES if (src_dir / f).exists())
+        return "\n".join((src_dir / f).read_text(encoding="utf-8") for f in files_of if (src_dir / f).exists())
 
     def code_hash() -> str:
         return hashlib.sha256(package_code().encode("utf-8")).hexdigest()
@@ -1201,21 +1656,67 @@ def main(argv: list[str] | None = None) -> None:
             return []
         return json.loads(proc.stdout).get("sections") or []
 
+    def _snapshot(ok: bool) -> None:
+        """Copy the package files after each write and log a progress line (`progress.jsonl`): the run's
+        advance over time, to tell a loop (a file state seen before) from a plateau (metrics flat)."""
+        state["writes"] = state.get("writes", 0) + 1
+        code = package_code()
+        h = hashlib.sha256(code.encode("utf-8")).hexdigest()[:12]
+        snap = a.log_dir / "snapshots" / f"{state['writes']:04d}"
+        snap.mkdir(parents=True, exist_ok=True)
+        for f in files_of:
+            if (src_dir / f).exists():
+                (snap / f).write_text((src_dir / f).read_text(encoding="utf-8"), encoding="utf-8")
+        seen = state.setdefault("hashes", {})
+        rec = {"write": state["writes"], "step": getattr(a, "_step", None), "usd": round(getattr(a, "_usd", 0.0), 3),
+               "phase": state["phase"], "check_ok": ok, "hash": h, "seen_at_write": seen.get(h),
+               "valued": len(re.findall(r"sysml::attr\([^)]*\b(default|value)\s*=", code)),
+               "tbds": len(re.findall(r"tbd_value\s*=", code)), "sources": code.count("/// Source:"),
+               "parts": len(re.findall(r"#\[sysml::part", code)), "chars": len(code),
+               "coverage_rounds": state["coverage_rounds"], "seen_paths": len(state["seen_paths"])}
+        seen.setdefault(h, state["writes"])
+        with (a.log_dir / "progress.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
     def after_write(changed: dict[str, str]) -> str:
-        if state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
+        if pl and state["plan"] is None:
+            return ("REFUSED: call `plan_product_line` first (the products, and for each component has / lacks / "
+                    "unstated or its count per product, and how a product adapts it), then write the four files with "
+                    "the placement it returns. Nothing was written.")
+        if pl and "products.rs" in changed and _product_parts(changed["products.rs"]):
+            return ("REFUSED: `src/products.rs` declares parts (" + ", ".join(_product_parts(changed["products.rs"])) +
+                    "). A product is `#[sysml::product(core = .., features(..), adapt(..))] pub struct P {}`: move a "
+                    "part only this product has into a feature only it selects, and a different version of a core "
+                    "part into a module variant picked with `adapt`. Nothing was written.")
+        if not pl and state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
             return ("REFUSED: call `plan_variants` first (base, variants, and for each component has / lacks / unstated "
                     "per variant), then write the skeleton with the placement it returns. Nothing was written.")
+        note = ""
         if state["phase"] == "skeleton":
+            turned_all = []
+            for f in list(changed):
+                changed[f], turned = _skeletonize(changed[f])
+                turned_all += turned
+            if turned_all:
+                note = (f"\n\nNOTE (skeleton phase): {len(turned_all)} attribute value(s) became "
+                        "`tbd_value = \"skeleton: value ...\"` (the value text is kept there); put them back with their "
+                        "`/// Source:` lines in the fill phase.")
+                log_ev({"event": "skeletonized", "count": len(turned_all)})
             valued = [f for f, c in changed.items() if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", c)]
             if valued:
-                return ("REFUSED (skeleton phase): " + ", ".join(valued) + " state values (`default =` / `value =`). "
-                        "Write the architecture with `tbd_value = \"skeleton: ...\"` first; values come in the fill phase. "
-                        "Nothing was written.")
+                lines = [f"{f}:{i}: {l.strip()}" for f in valued for i, l in enumerate(changed[f].splitlines(), 1)
+                         if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", l)]
+                return ("REFUSED (skeleton phase): these attributes state values (`default =` / `value =`) that "
+                        "cannot be a TBD here (an enum, a flag or a string):\n- " + "\n- ".join(lines[:12]) +
+                        "\nRemove the value for now (an enum or flag needs its `Default` in the skeleton: drop the "
+                        "`default =`); values come in the fill phase. Nothing was written.")
         for f, c in changed.items():
             (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
         state["clean_code_hash"] = None
         state["reviewed_code_hash"] = None
         ok, text = run_checks(run_tests=False)
+        text += note
+        _snapshot(ok)
         if ok and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
                 log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
@@ -1285,28 +1786,45 @@ def main(argv: list[str] | None = None) -> None:
                   f"{len(plan['placement'])} rows", flush=True)
             return False, text
 
+        if name == "plan_product_line":
+            text, plan = _plan_product_line(fn_args)
+            if plan.get("error"):
+                log_ev({"tool": "plan_product_line", "error": plan["error"]})
+                print(f"  [plan] refused: {plan['error'][:80]}", flush=True)
+                return False, text
+            state["plan"] = plan
+            log_ev({"tool": "plan_product_line", "input": fn_args, "placement": plan.get("placement"),
+                    "features": plan.get("features"), "variants": plan.get("variants")})
+            print(f"  [plan] core {len(plan['core'])}, features {len(plan['features'])}, "
+                  f"variants {len(plan['variants'])}", flush=True)
+            return False, text
+
         if name == "rsysdsl_reference":
             out = _rsysdsl_reference(a.rsysdsl_repo, str(fn_args.get("topic", "")))
             log_ev({"tool": "rsysdsl_reference", "topic": fn_args.get("topic"), "out_chars": len(out)})
             return False, out
 
         if name == "write_files":
-            files = fn_args.get("files") or {}
-            bad = [f for f in files if f not in PACKAGE_FILES]
+            files = {_norm_file(f): c for f, c in (fn_args.get("files") or {}).items()}
+            bad = [f for f in files if f not in files_of]
             if bad or not files:
-                return False, f"ERROR: write_files takes only {', '.join(PACKAGE_FILES)} (got {', '.join(bad) or 'nothing'})."
+                return False, f"ERROR: write_files takes only {', '.join(files_of)} (got {', '.join(bad) or 'nothing'})."
             changed = {f: _extract_rust(str(c)) for f, c in files.items()}
             log_ev({"tool": "write_files", "files": {f: len(c) for f, c in changed.items()}})
             return False, after_write(changed)
 
         if name == "edit_file":
-            f = str(fn_args.get("file", ""))
-            if f not in PACKAGE_FILES:
-                return False, f"ERROR: edit_file takes one of {', '.join(PACKAGE_FILES)}."
+            f = _norm_file(str(fn_args.get("file", "")))
+            if f not in files_of:
+                return False, f"ERROR: edit_file takes one of {', '.join(files_of)}."
             cur = (src_dir / f).read_text(encoding="utf-8")
             old, new = str(fn_args.get("old", "")), str(fn_args.get("new", ""))
             n = cur.count(old) if old else 0
-            log_ev({"tool": "edit_file", "file": f, "old_chars": len(old), "new_chars": len(new), "matches": n})
+            fuzzy = _fuzzy_replace(cur, old, new) if n == 0 and old.strip() else None
+            log_ev({"tool": "edit_file", "file": f, "old_chars": len(old), "new_chars": len(new), "matches": n,
+                    "fuzzy": fuzzy is not None})
+            if fuzzy is not None:
+                return False, after_write({f: fuzzy})
             if n != 1:
                 return False, (f"ERROR: `old` occurs {n} times in {f}; it must occur exactly once. Copy it exactly "
                                "(whitespace included) and add surrounding lines to make it unique. Nothing was changed.")
@@ -1344,7 +1862,8 @@ def main(argv: list[str] | None = None) -> None:
                 unseen = _unseen_sections(state["relevant"], state["seen_paths"], "\n".join(state["read_text"]))
                 if unseen:
                     shown, text = _coverage_batch(unseen, a.coverage_chars,
-                                                  (state["plan"] or {}).get("variants") or None)
+                                                  None if pl else (state["plan"] or {}).get("variants") or None,
+                                                  label=(lambda sec: _layer_label(sec, state["plan"])) if pl else None)
                     state["coverage_rounds"] += 1
                     for sec in shown:
                         state["seen_paths"].add(sec["path"])
@@ -1366,7 +1885,7 @@ def main(argv: list[str] | None = None) -> None:
             if a.code_review == "on" and not state["review_done"]:
                 state["review_done"] = True
                 files = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```"
-                                     for f in PACKAGE_FILES if (src_dir / f).exists())
+                                     for f in files_of if (src_dir / f).exists())
                 t0 = time.perf_counter()
                 try:
                     review, usage = _one_shot(a, CODE_REVIEW_SYSTEM, CODE_REVIEW_PROMPT.format(goal=a.goal, code=files))
@@ -1385,7 +1904,7 @@ def main(argv: list[str] | None = None) -> None:
                 state["rubric_done"] = True
                 log_ev({"tool": "rubric"})
                 print("  [review] rubric self-review requested", flush=True)
-                return False, RUBRIC
+                return False, _rubric(pl)
             # 5. Final `cargo test` only once every review/coverage/rubric gate has passed
             ok, test_text = run_checks(run_tests=True)
             if not ok:
@@ -1401,14 +1920,17 @@ def main(argv: list[str] | None = None) -> None:
     if a.seed_facts and a.seed_facts.exists():
         seed_block = f"\n\nPre-mined verified facts (`{a.seed_facts.name}`):\n```json\n{a.seed_facts.read_text(encoding='utf-8')[:12000]}\n```"
 
-    shown = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in PACKAGE_FILES)
+    shown = "\n\n".join(f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in files_of)
     user_prompt = (
         f"The crate at `{a.crate_dir}` is scaffolded with one file per package (placeholders to replace):\n\n{shown}"
         f"{seed_block}\n\n"
-        "Research with `run_docmem`, write the skeleton of all four files with `write_files` (TBD values only) "
+        + ("Research with `run_docmem`, call `plan_product_line`, " if pl else "Research with `run_docmem`, ")
+        + "write the skeleton of all four files with `write_files` (TBD values only) "
         "until the check passes, fill in the values with sources, then call `finish`."
     )
 
+    a._current_files = lambda: "\n\n".join(
+        f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in files_of if (src_dir / f).exists())
     try:
         a.transcript_path = a.log_dir / "transcript.jsonl"
         _transcript(a, {"step": 0, "kind": "prompts", "system": system_prompt, "user": user_prompt,

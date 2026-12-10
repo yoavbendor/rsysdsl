@@ -259,3 +259,95 @@ pub struct PumpLineContext {
     pub selected: PumpPlatform,
 }
 ```
+
+## product_line
+
+A product line in layers: one file per layer package (`modules.rs`, `core.rs`, `features.rs`,
+`products.rs`). Modules are defined once; the core holds what every product has; a feature adds
+the optional modules some products have; a product is the core plus its features plus the module
+variants it picks, and declares no part of its own.
+
+- A part one product has: a feature only that product selects.
+- A part whose type or version differs per product: a module variant (`variant_of`) the product
+  picks with `adapt(usage = Variant)`.
+- A count that differs (4 vs 6 solar panels): the core has the smallest count, a feature adds the
+  rest as a second usage.
+- `adapt` works on a multiplicity usage too: `adapt(solar = SolarPanelV2)` swaps all four.
+- A feature reaches the core's ports as `core.<usage>.<port>` in `connect`.
+
+```rust
+// file: modules.rs (package layer = "modules")
+#[sysml::port]
+#[derive(Debug, Clone, Copy)]
+pub struct BusPort {}
+
+/// Flight computer every satellite has.
+#[sysml::module]
+#[derive(Debug, Clone, Copy)]
+pub struct FlightComputer {
+    #[sysml::attr(unit = "kg", tbd_value = "skeleton: mass")]
+    pub mass: Quantity<f64>,
+    #[sysml::port]
+    pub bus: Conjugated<BusPort>,
+}
+
+/// The newer flight computer one satellite flies: what differs is redefined.
+#[sysml::module(variant_of = FlightComputer)]
+#[derive(Debug, Clone, Copy)]
+pub struct FlightComputerV2 {
+    #[sysml::attr(redefines = "mass", unit = "kg", tbd_value = "skeleton: mass")]
+    pub mass: Quantity<f64>,
+}
+
+#[sysml::module]
+#[derive(Debug, Clone, Copy)]
+pub struct SolarPanel {
+    #[sysml::attr(unit = "W", tbd_value = "skeleton: power")]
+    pub power: Quantity<f64>,
+}
+
+#[sysml::module]
+#[derive(Debug, Clone, Copy)]
+pub struct ReactionWheel {
+    #[sysml::port]
+    pub bus: BusPort,
+}
+
+// file: core.rs (package layer = "core")
+/// What every satellite has.
+#[sysml::product_core]
+#[derive(Debug, Clone, Copy)]
+pub struct SatCore {
+    #[sysml::part]
+    pub computer: FlightComputer,
+    #[sysml::part]
+    pub solar: [SolarPanel; 4],
+}
+
+// file: features.rs (package layer = "features")
+/// Attitude control: the wheels only the larger satellites fly.
+#[sysml::feature(core = SatCore)]
+#[sysml::connect(from = wheels[0].bus, to = core.computer.bus)]
+#[derive(Debug, Clone, Copy)]
+pub struct AttitudeControl {
+    #[sysml::part]
+    pub wheels: [ReactionWheel; 4],
+}
+
+/// Two more solar panels on the 2U satellites (the core has four).
+#[sysml::feature(core = SatCore)]
+#[derive(Debug, Clone, Copy)]
+pub struct ExtraSolar {
+    #[sysml::part]
+    pub extra_solar: [SolarPanel; 2],
+}
+
+// file: products.rs (package layer = "products")
+#[sysml::product(core = SatCore)]
+#[derive(Debug, Clone, Copy)]
+pub struct SatSmall {}
+
+#[sysml::product(core = SatCore, features(AttitudeControl, ExtraSolar), adapt(computer = FlightComputerV2))]
+#[derive(Debug, Clone, Copy)]
+pub struct SatLarge {}
+```

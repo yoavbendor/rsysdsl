@@ -17,6 +17,6 @@ help: the trait `Specializes<pl::Core>` is implemented for `pl::Product`
 note: required by a bound in `assert_pl_adapt`
   --> $WORKSPACE/crates/sysml-core/src/product_line.rs
    |
-   | pub fn assert_pl_adapt<H, B: ?Sized, V: Specializes<B> + PlModule>(_get: fn(&H) -> &B) {}
-   |                                         ^^^^^^^^^^^^^^ required by this bound in `assert_pl_adapt`
+   | pub fn assert_pl_adapt<H, U: PlUsage + ?Sized, V: Specializes<U::Module> + PlModule>(_get: fn(&H) -> &U) {}
+   |                                                   ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_pl_adapt`
    = note: this error originates in the attribute macro `sysml::product` (in Nightly builds, run with -Z macro-backtrace for more info)
