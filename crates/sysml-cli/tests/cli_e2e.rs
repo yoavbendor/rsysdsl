@@ -565,6 +565,37 @@ fn cli_view_generates_standalone_html_for_files_and_builtin_models() {
 }
 
 #[test]
+fn cli_view_draws_the_files_packages_not_the_library_it_resolves_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("uses_std.sysml");
+    std::fs::write(
+        &path,
+        "package UsesStd {\n    private import SysmlStdPower::*;\n    part def Board;\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin_path())
+        .arg("view")
+        .arg(&path)
+        .arg("--json-snapshot")
+        .output()
+        .expect("run rsysdsl view --json-snapshot");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let snap: serde_json::Value = serde_json::from_slice(&out.stdout).expect("snapshot JSON");
+    let names: Vec<&str> = snap["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert_eq!(names, ["UsesStd"], "library packages drawn: {names:?}");
+}
+
+#[test]
 fn cli_lint_reports_metrics_and_smells() {
     // 1. Built-in embedded-flight-controller exits 0 and emits valid JSON with summary.total_parts > 0
     let fc_out = Command::new(bin_path())
