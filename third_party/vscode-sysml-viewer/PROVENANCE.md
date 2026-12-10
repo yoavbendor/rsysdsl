@@ -29,3 +29,16 @@ All vendored runtime dependencies are permissively licensed:
 | `vendor/cytoscape.min.js` | `media/vendor/cytoscape.min.js` |
 | `vendor/cytoscape-elk.js` | `media/vendor/cytoscape-elk.js` |
 | `vendor/cytoscape-svg.js` | `media/vendor/cytoscape-svg.js` |
+
+## Local patches
+
+`runtime.js` differs from the pinned upstream file in three places, each marked
+`// rsysdsl patch: product greying`. They add attributes only and change no drawing:
+
+- State Transition View: each transition path gets `data-source` / `data-target` (the state keys).
+- Action Flow View: each flow path gets `data-source` / `data-target` (the action ids), and each
+  action group gets `data-element-name`.
+
+`rsysdsl view`'s product buttons (`PRODUCT_DIM_JS` in `crates/sysml-emit/src/viewer.rs`) use them to
+grey out the transitions, flows and actions a product does not use. Re-apply them when updating the
+vendored runtime.

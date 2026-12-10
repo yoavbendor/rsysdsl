@@ -613,6 +613,16 @@ impl LifterCtx {
                                     continue;
                                 }
                             }
+                            // `ref part target : T;` is the subject the emitter writes.
+                            let named_target =
+                                u.declaration.id.name.as_ref().map(|n| n.value.as_str())
+                                    == Some("target");
+                            if u.kind == ast::UsageKind::Part && named_target {
+                                if let (Some(ty), _) = first_typed_by(&u.declaration) {
+                                    sd.subject_type = Some(ty);
+                                    continue;
+                                }
+                            }
                         }
                         self.lift_state_member(
                             file,

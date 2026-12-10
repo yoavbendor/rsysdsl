@@ -8,7 +8,7 @@
 //! Node.js, npm, Java, VS Code, or WASM dependencies.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sysml_ir::{
     ActionDef, ActionUsage, AnalysisDef, AnalysisUsage, AttributeDef, AttributeUsage, CalcDef,
     ConnectionDef, ConnectionKind, ConnectionUsage, DirectedItem, Direction, EnumDef, InterfaceDef,
@@ -972,6 +972,12 @@ impl SnapshotBuilder {
     fn convert_state_def(&mut self, s: &StateDef) -> ViewerElement {
         let mut el = make_element(&s.name, "state def");
         set_doc(&mut el, s.doc.as_deref());
+        if let Some(subject) = &s.subject_type {
+            el.attributes.insert(
+                "subject".to_string(),
+                serde_json::Value::String(simple_name(subject).to_string()),
+            );
+        }
         for sup in &s.specializes {
             self.push_rel("specialization", &s.name, simple_name(sup), None);
         }
@@ -1515,6 +1521,143 @@ fn escape_html_text(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// One product of a product-line model and the element names the full diagram draws that the
+/// product does not use (its `product_slice` draws none of them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductDimSet {
+    pub product: String,
+    pub dim: Vec<String>,
+}
+
+/// For each product, in product-matrix order, what to grey out when that product is picked in the
+/// diagram viewer. Empty for a model without products.
+pub fn product_dim_sets(model: &Model) -> Vec<ProductDimSet> {
+    let products = crate::product_line::product_matrix(model).products;
+    if products.is_empty() {
+        return Vec::new();
+    }
+    let full = build_viewer_snapshot(model, ViewerView::General);
+    let all = snapshot_names(&full);
+    products
+        .into_iter()
+        .filter_map(|product| {
+            let slice = crate::product_line::product_slice(model, &product).ok()?;
+            let kept = snapshot_names(&build_viewer_snapshot(&slice, ViewerView::General));
+            let mut dim: BTreeSet<String> = all.difference(&kept).cloned().collect();
+            dim_detached_behaviour(&full, &mut dim);
+            Some(ProductDimSet {
+                product,
+                dim: dim.into_iter().collect(),
+            })
+        })
+        .collect()
+}
+
+/// A product's slice keeps every definition that is not a part definition, so a state machine,
+/// action or item that only a greyed-out card performs, has as subject or types stays lit. Grey
+/// out every such definition whose attachments (the definitions it types something in, and the
+/// ones that type something in it) are all greyed out, until nothing changes; then the names
+/// inside it that occur nowhere still lit.
+fn dim_detached_behaviour(full: &ViewerSnapshot, dim: &mut BTreeSet<String>) {
+    let members: Vec<&ViewerElement> = full
+        .elements
+        .iter()
+        .flat_map(|p| p.children.iter())
+        .collect();
+    let typed_in = |el: &ViewerElement| {
+        let mut out = BTreeSet::new();
+        if let Some(serde_json::Value::String(subject)) = el.attributes.get("subject") {
+            out.insert(subject.clone());
+        }
+        fn walk(e: &ViewerElement, out: &mut BTreeSet<String>) {
+            out.extend(e.typing.iter().cloned());
+            out.extend(e.typings.iter().cloned());
+            e.children.iter().for_each(|c| walk(c, out));
+        }
+        el.children.iter().for_each(|c| walk(c, &mut out));
+        out
+    };
+    let uses: BTreeMap<&str, BTreeSet<String>> = members
+        .iter()
+        .map(|m| (m.name.as_str(), typed_in(m)))
+        .collect();
+    let attached = |name: &str| -> BTreeSet<&str> {
+        let mut out: BTreeSet<&str> = uses
+            .iter()
+            .filter(|(owner, types)| *owner != &name && types.contains(name))
+            .map(|(owner, _)| *owner)
+            .collect();
+        if let Some(types) = uses.get(name) {
+            out.extend(
+                types
+                    .iter()
+                    .filter_map(|t| uses.get_key_value(t.as_str()).map(|(k, _)| *k)),
+            );
+        }
+        out.remove(name);
+        out
+    };
+    let mut newly = Vec::new();
+    loop {
+        let before = newly.len();
+        for m in &members {
+            if m.kind == "part def" || dim.contains(&m.name) {
+                continue;
+            }
+            let att = attached(&m.name);
+            if !att.is_empty() && att.iter().all(|a| dim.contains(*a)) {
+                dim.insert(m.name.clone());
+                newly.push(*m);
+            }
+        }
+        if newly.len() == before {
+            break;
+        }
+    }
+    let mut lit = BTreeSet::new();
+    for m in members.iter().filter(|m| !dim.contains(&m.name)) {
+        lit.extend(snapshot_names(&ViewerSnapshot {
+            elements: m.children.clone(),
+            ..empty_snapshot()
+        }));
+    }
+    for m in newly {
+        for name in snapshot_names(&ViewerSnapshot {
+            elements: m.children.clone(),
+            ..empty_snapshot()
+        }) {
+            if !lit.contains(&name) {
+                dim.insert(name);
+            }
+        }
+    }
+}
+
+fn empty_snapshot() -> ViewerSnapshot {
+    ViewerSnapshot {
+        command: String::new(),
+        current_view: String::new(),
+        elements: Vec::new(),
+        relationships: Vec::new(),
+        sequence_diagrams: Vec::new(),
+        activity_diagrams: Vec::new(),
+    }
+}
+
+fn snapshot_names(snapshot: &ViewerSnapshot) -> BTreeSet<String> {
+    fn walk(el: &ViewerElement, out: &mut BTreeSet<String>) {
+        out.insert(el.name.clone());
+        for c in &el.children {
+            walk(c, out);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for el in &snapshot.elements {
+        walk(el, &mut out);
+    }
+    out
+}
+
 /// Render a completely self-contained, single-file offline HTML interactive SysML v2 viewer.
 ///
 /// The generated HTML contains all vendor JS libraries (D3, ELK, Cytoscape),
@@ -1634,6 +1777,15 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
 "#,
     );
 
+    let dim_sets = product_dim_sets(model);
+    if !dim_sets.is_empty() {
+        let json = serde_json::to_string(&dim_sets).expect("product dim sets serialize");
+        html.push_str("\n  const PRODUCT_DIM = ");
+        html.push_str(&escape_script_tag(&json));
+        html.push_str(";\n  window.__RSYSDSL_PRODUCT_DIM__ = PRODUCT_DIM;\n");
+        html.push_str(PRODUCT_DIM_JS);
+    }
+
     if let Some(raw_trace) = &options.trace_json {
         let safe_trace_json = escape_script_tag(raw_trace);
         html.push_str("\n  const SIM_TRACE = ");
@@ -1645,6 +1797,113 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
     html.push_str("})();\n</script>\n</body>\n</html>\n");
     html
 }
+
+/// Product buttons for a product-line model: picking a product greys out every box and line in
+/// the diagram that the product does not use. Boxes carry `data-element-name`, lines
+/// `data-source` / `data-target`; the runtime redraws the SVG on every view change, so the
+/// fading is applied again after each redraw.
+#[cfg(feature = "viewer")]
+const PRODUCT_DIM_JS: &str = r##"
+  (function mountProductFilter(sets) {
+    if (!Array.isArray(sets) || sets.length === 0) return;
+    const style = document.createElement('style');
+    style.textContent = `
+      #rsysdsl-products { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 20px;
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; font-size: 12px; }
+      #rsysdsl-products .rp-label { opacity: 0.75; margin-right: 4px; }
+      #rsysdsl-products button { padding: 3px 11px; border-radius: 999px; cursor: pointer; font: inherit;
+        border: 1px solid rgba(128,128,128,0.55); background: transparent; color: inherit; }
+      #rsysdsl-products button.rp-on { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+      #rsysdsl-products .rp-hint { opacity: 0.65; margin-left: 6px; }
+      .rsysdsl-dim { opacity: 0.12 !important; }
+    `;
+    document.head.appendChild(style);
+
+    const byProduct = new Map(sets.map(s => [s.product, new Set(s.dim)]));
+    let dim = null;
+    const bar = document.createElement('div');
+    bar.id = 'rsysdsl-products';
+    const label = document.createElement('span');
+    label.className = 'rp-label';
+    label.textContent = 'Product:';
+    bar.appendChild(label);
+    const hint = document.createElement('span');
+    hint.className = 'rp-hint';
+    const buttons = [];
+    function addButton(text, product) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.dataset.product = product || '';
+      b.addEventListener('click', () => select(product));
+      bar.appendChild(b);
+      buttons.push(b);
+    }
+    addButton('all', null);
+    sets.forEach(s => addButton(s.product, s.product));
+    bar.appendChild(hint);
+    const top = document.getElementById('rsysdsl-topbar');
+    if (top && top.parentNode) top.parentNode.insertBefore(bar, top.nextSibling);
+    else document.body.insertBefore(bar, document.body.firstChild);
+
+    // The name a drawn shape stands for, from its attributes or the data d3 bound to it.
+    const nameOf = x => x == null ? null
+      : typeof x === 'string' ? x
+      : (x.data && x.data.name) || x.name || null;
+    // A hierarchy node (tree, hierarchy views) is greyed out with any of its ancestors.
+    const nodeDim = x => {
+      if (x && typeof x.ancestors === 'function') {
+        return x.ancestors().some(a => dim.has(nameOf(a)));
+      }
+      return dim.has(nameOf(x));
+    };
+    function shouldDim(e) {
+      const attr = n => e.getAttribute(n);
+      if (dim.has(attr('data-element-name')) || dim.has(attr('data-state-key'))) return true;
+      if (e.hasAttribute('data-source') || e.hasAttribute('data-target')) {
+        return dim.has(attr('data-source')) || dim.has(attr('data-target'));
+      }
+      const d = e.__data__;
+      if (d == null || typeof d !== 'object') return false;
+      if (e.parentElement && e.parentElement.__data__ === d) return false; // only the outermost shape
+      if ('source' in d && 'target' in d) return nodeDim(d.source) || nodeDim(d.target);
+      return nodeDim(d);
+    }
+    function apply() {
+      document.querySelectorAll('.rsysdsl-dim').forEach(e => e.classList.remove('rsysdsl-dim'));
+      if (!dim) return;
+      // document order: a box comes before what it contains, so its contents are skipped
+      for (const e of document.querySelectorAll('svg *')) {
+        if (e.parentElement && e.parentElement.closest('.rsysdsl-dim')) continue;
+        if (!shouldDim(e)) continue;
+        e.classList.add('rsysdsl-dim');
+        if (e.hasAttribute('data-source') || (e.__data__ && 'source' in Object(e.__data__))) {
+          // a line's label (a background rect and its text) is drawn right after it
+          let n = e.nextElementSibling;
+          for (let i = 0; i < 2 && n && !n.hasAttribute('data-source') && /^(rect|text)$/i.test(n.tagName); i++) {
+            n.classList.add('rsysdsl-dim');
+            n = n.nextElementSibling;
+          }
+        }
+      }
+    }
+    function select(product) {
+      dim = product ? byProduct.get(product) || null : null;
+      buttons.forEach(b => b.classList.toggle('rp-on', (b.dataset.product || null) === (product || null)));
+      hint.textContent = product ? 'greyed out: not used by ' + product : '';
+      window.__RSYSDSL_PRODUCT__ = product || null;
+      apply();
+    }
+    let pending = false;
+    new MutationObserver(() => {
+      if (pending || !dim) return;
+      pending = true;
+      requestAnimationFrame(() => { pending = false; apply(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    const fromHash = decodeURIComponent((location.hash.match(/product=([^&]+)/) || [])[1] || '');
+    select(byProduct.has(fromHash) ? fromHash : null);
+  })(PRODUCT_DIM);
+"##;
 
 #[cfg(feature = "viewer")]
 const SIM_TRACE_PLAYBACK_JS: &str = r##"
