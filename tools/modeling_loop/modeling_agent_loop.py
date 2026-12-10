@@ -1333,6 +1333,43 @@ def _compact_messages(messages: list[dict], keep_last: int = 8) -> int:
     return n
 
 
+def _token_count(text: str) -> int:
+    """Parse a token budget: a number with an optional k/M suffix ("120k", "1.5M", "20M"); "none", "off",
+    "uncapped" or 0 mean no budget."""
+    t = str(text).strip().lower().replace("_", "")
+    if t in ("", "none", "off", "uncapped", "0"):
+        return 0
+    mult = {"k": 1_000, "m": 1_000_000}.get(t[-1], 1)
+    try:
+        n = float(t[:-1] if mult > 1 else t) * mult
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a token count: {text!r} (e.g. 120k, 2M, none)")
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"token count must not be negative: {text!r}")
+    return int(n)
+
+
+def _too_long(err_body: str) -> bool:
+    """The API refused the prompt for its length (it is over the model's context window)."""
+    t = err_body.lower()
+    return "prompt is too long" in t or ("context" in t and ("too long" in t or "exceed" in t))
+
+
+def _compact_to_fit(messages: list[dict], files) -> int:
+    """After the API refused a prompt as too long: shorten earlier turns, keeping fewer recent ones each time
+    until something was shortened, and append the current files to the last user turn. Returns blocks shortened."""
+    for keep in (8, 4, 2, 1):
+        n = _compact_messages(messages, keep_last=keep)
+        if n:
+            last = messages[-1]
+            if files and last.get("role") == "user" and isinstance(last.get("content"), list):
+                last["content"].append({"type": "text", "text": (
+                    "Context compacted: earlier tool outputs and file contents were shortened. The package files "
+                    "as they are now:\n\n" + files())})
+            return n
+    return 0
+
+
 def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
     import urllib.request
 
@@ -1376,7 +1413,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             body.pop("temperature", None)
             body["thinking"] = {"type": "adaptive", "display": "summarized"}
         data = None
-        for attempt in range(4):
+        for attempt in range(6):
             req = urllib.request.Request(
                 url,
                 data=json.dumps(body).encode("utf-8"),
@@ -1403,6 +1440,15 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                     body.pop("temperature")
                     send_temperature = False
                     continue
+                if _too_long(err_body):
+                    n = _compact_to_fit(messages, getattr(args, "_current_files", None))
+                    if n:
+                        print(f"[agent] Step {step}: prompt over the model's context window; compacted {n} blocks",
+                              flush=True)
+                        log_ev({"step": step, "event": "compacted", "blocks": n, "reason": "context_window"})
+                        continue
+                    print(f"  [error] prompt too long and nothing left to compact: {err_body[:300]}", flush=True)
+                    raise
                 if "529" in str(exc) or "503" in str(exc) or "429" in str(exc):
                     wait = 5 * (attempt + 1)
                     print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
@@ -1500,9 +1546,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--prices", default="1,5,1.25,0.1",
                     help="anthropic provider: $ per million tokens for input, output, cache write, cache read "
                          "(default Haiku), for --max-usd and progress.jsonl")
-    ap.add_argument("--context-budget", type=int, default=0,
-                    help="anthropic provider: when a prompt exceeds this many tokens, shorten earlier tool outputs "
-                         "and file contents and send the current files again (0 = never; long runs need it)")
+    ap.add_argument("--context-budget", type=_token_count, default=0,
+                    help="anthropic provider: when a prompt exceeds this many tokens (120k, 2M, 20M ...), shorten "
+                         "earlier tool outputs and file contents and send the current files again. Default none: "
+                         "the conversation grows until the model's context window refuses it, and only then is it "
+                         "compacted (and the step retried)")
     ap.add_argument("--cache", choices=("on", "off"), default="on",
                     help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
     ap.add_argument("--coverage", choices=("on", "off"), default="on",

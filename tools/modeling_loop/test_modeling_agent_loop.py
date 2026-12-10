@@ -2,6 +2,7 @@
 
 Run: `python3 -m pytest tools/modeling_loop` from the rsysdsl repo root (docmem need not be installed).
 """
+import argparse
 import importlib.util
 import json
 import os
@@ -493,6 +494,40 @@ def test_compact_messages_keeps_the_task_and_the_recent_turns():
     assert msgs[-1]["content"][0]["content"] == big and msgs[-2]["content"][0]["input"]["files"]["core.rs"] == big
     assert n == len(msgs) - 1 - 4  # one block in each compacted turn
     assert loop._compact_messages(msgs, keep_last=4) == 0  # idempotent
+
+
+def test_token_count_reads_suffixes_and_none():
+    assert loop._token_count("120000") == 120_000 and loop._token_count("120k") == 120_000
+    assert loop._token_count("1.5M") == 1_500_000 and loop._token_count("20M") == 20_000_000
+    assert loop._token_count("none") == loop._token_count("uncapped") == loop._token_count("0") == 0
+    for bad in ("lots", "-5k"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            loop._token_count(bad)
+
+
+def test_context_budget_defaults_to_none_and_takes_suffixes():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--context-budget", type=loop._token_count, default=0)
+    assert ap.parse_args([]).context_budget == 0
+    assert ap.parse_args(["--context-budget", "20M"]).context_budget == 20_000_000
+
+
+def test_too_long_recognizes_the_api_refusal():
+    assert loop._too_long('{"error":{"message":"prompt is too long: 215000 tokens > 200000 maximum"}}')
+    assert loop._too_long("input length and max_tokens exceed context limit: 199000 + 8192 > 200000")
+    assert not loop._too_long("Your credit balance is too low to access the Anthropic API.")
+
+
+def test_compact_to_fit_keeps_fewer_turns_until_something_shrinks_and_resends_files():
+    big = "x" * 5000
+    msgs = [{"role": "user", "content": "task"}]
+    for i in range(3):
+        msgs.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
+        msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": big}]})
+    # keep_last 8 and 4 would leave every turn whole; the fallback to fewer recent turns shrinks something
+    n = loop._compact_to_fit(msgs, lambda: "FILES NOW")
+    assert n > 0 and msgs[-1]["content"][-1]["text"].endswith("FILES NOW")
+    assert loop._compact_to_fit([{"role": "user", "content": "task"}], None) == 0
 
 
 def test_plan_product_line_reads_rows_sent_as_a_string_and_refuses_broken_ones():

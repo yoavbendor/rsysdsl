@@ -2,7 +2,7 @@
 # One run of the modeling loop on the OreSat KB (docmem docs/eval/2026-12-06-product-corpora/oresat_runs/build_kb.sh).
 # Usage: run.sh <run-id> <model> <product-line on|off> [scope]
 # Env: W (work dir, default /home/user/work), DOCMEM (docmem checkout, default /home/user/docmem),
-#      MAX_STEPS (default 40), EXTRA (more loop flags, e.g. "--context-budget 120000 --max-usd 20").
+#      MAX_STEPS (default 40), EXTRA (more loop flags, e.g. "--max-usd 20"; "--context-budget 2M" to compact before the model's window).
 set -u
 ID=$1; MODEL=$2; PL=$3; SCOPE=${4:-oresat}
 W=${W:-/home/user/work}; DOCMEM=${DOCMEM:-/home/user/docmem}; R=$(cd "$(dirname "$0")/../../.." && pwd)
