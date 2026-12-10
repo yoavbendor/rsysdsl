@@ -281,6 +281,8 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             )
         } else if let Some(camel) = snake_redefines_hint(&f.message) {
             camel
+        } else if let Some(hint) = redefines_type_hint(&f.message) {
+            hint
         } else if is_err {
             "fix: check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into()
         } else {
@@ -507,6 +509,36 @@ fn snake_redefines_hint(message: &str) -> Option<String> {
     Some(format!(
         "fix: `{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
     ))
+}
+
+/// Hint for "feature redefines `x` but none of its declared types conform to the target's type `T`":
+/// the new type must specialize the old one.
+fn redefines_type_hint(message: &str) -> Option<String> {
+    let rest = message.split("none of its declared types conform to the target's type `").nth(1)?;
+    let target = rest.split('`').next()?;
+    let feature = message
+        .split("redefines `")
+        .nth(1)
+        .and_then(|r| r.split('`').next())
+        .unwrap_or("it");
+    Some(format!(
+        "fix: a redefinition of `{feature}` must keep its type or narrow it: make the new type specialize `{target}` \
+         (`#[sysml::specializes({target})]`, or `#[sysml::module(variant_of = {target})]` in a product line), or type \
+         the original usage by an abstract base both specialize; otherwise declare a new usage instead of redefining."
+    ))
+}
+
+#[cfg(test)]
+mod redefines_type_hint_tests {
+    use super::redefines_type_hint;
+
+    #[test]
+    fn names_the_target_type() {
+        let m = "file.sysml:105:44: feature redefines `processor` but none of its declared types conform to the target's type `Stm32Processor`";
+        let h = redefines_type_hint(m).unwrap();
+        assert!(h.contains("specialize `Stm32Processor`") && h.contains("`processor`"), "{h}");
+        assert!(redefines_type_hint("unresolved reference `x`").is_none());
+    }
 }
 
 #[cfg(test)]
