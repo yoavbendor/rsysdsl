@@ -288,7 +288,7 @@ pub fn collect(scenarios: Vec<RegisteredScenario>, model: &Model) -> Vec<LiveSce
 }
 
 /// Samples kept per run on the page; the rest of a fine-step trace would only slow the browser.
-const MAX_SAMPLES: usize = 2000;
+const MAX_SAMPLES: usize = 20000;
 
 /// Keep every `k`-th sample (and the last one) so a run has at most about `max` samples.
 /// Events and verdicts are not sampled, so they are kept whole.
@@ -384,13 +384,14 @@ const TEMPLATE: &str = r##"<!DOCTYPE html>
   .grad { display:inline-block; width:120px; height:8px; border-radius:4px; background:linear-gradient(90deg,var(--line),var(--acc)); vertical-align:middle; }
   #diagram { height:440px; overflow:auto; }
   #diagram svg { display:block; margin:0 auto; }
-  .sig { display:grid; grid-template-columns:230px 1fr 140px; gap:10px; align-items:center; padding:3px 0; border-bottom:1px solid var(--line); }
+  .sig { display:grid; grid-template-columns:200px 7fr 3fr 120px; gap:10px; align-items:center; padding:3px 0; border-bottom:1px solid var(--line); }
   .sig .nm { color:var(--mut); font-size:12px; word-break:break-all; }
   .sig .val { text-align:right; font-variant-numeric:tabular-nums; }
-  .sig canvas { width:100%; height:44px; display:block; }
+  .sig canvas { width:100%; height:56px; display:block; }
+  .sig canvas.zoom { border-left:1px solid var(--line); }
   .grp { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin:10px 0 4px; }
   .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
-  @media (max-width: 900px) { .two { grid-template-columns:1fr; } .sig { grid-template-columns:150px 1fr 90px; } }
+  @media (max-width: 900px) { .two { grid-template-columns:1fr; } .sig { grid-template-columns:130px 7fr 3fr 90px; } }
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mut); font-weight:600; font-size:12px; }
@@ -426,7 +427,13 @@ const groupOf = name => { const i = name.indexOf('.'); return i > 0 ? name.slice
 const shortOf = name => { const i = name.indexOf('.'); return i > 0 ? name.slice(i + 1) : name; };
 const cssVar = n => getComputedStyle(document.body).getPropertyValue(n).trim();
 
-let sc = null, idx = 0, timer = null, speed = 1, zoom = 1, rows = [];
+let sc = null, idx = 0, timer = null, speed = 1, zoom = 1, rows = [], zrows = [];
+const UNITS = {ns:'ns', us:'µs', ms:'ms', s:'s', k:'K', w:'W', kw:'kW', db:'dB', kg:'kg', j:'J', bytes:'B', a:'A', v:'V', m:'m', hz:'Hz'};
+// Unit from the signal's name suffix (offset_from_gm_ns -> ns). No suffix in the table, no unit.
+const unitOf = name => { const s = shortOf(name); const i = s.lastIndexOf('_'); return i >= 0 ? (UNITS[s.slice(i + 1)] || '') : ''; };
+const withUnit = (v, u) => fmt(v) + (u ? ' ' + u : '');
+// Tick labels in the live window: the true value to five significant figures, never a rounded zero.
+const tickLabel = (v, u) => (Math.abs(v) < 1e-12 ? '0' : String(+v.toPrecision(5))) + (u ? ' ' + u : '');
 let dashPhase = 0;
 
 function animateFlows() {
@@ -475,7 +482,7 @@ function show(i) {
       <div class="grp">${esc(g)}</div>
       ${groups[g].map(k => `<div class="sig">
           <div class="nm">${esc(shortOf(tr.signals[k].name))}</div>
-          <canvas id="c${k}"></canvas>
+          <canvas id="c${k}"></canvas><canvas id="z${k}" class="zoom"></canvas>
           <div class="val" id="v${k}">–</div></div>`).join('')}`).join('');
 
   const ticks = (tr.events || []).map(e => {
@@ -510,6 +517,9 @@ function show(i) {
         <option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>fit</option>
         <option value="1.5">150%</option><option value="2">200%</option>
       </select></label>
+      <label class="mut">Live window <select id="win">
+        <option value="1">1 s</option><option value="2" selected>2 s</option><option value="3">3 s</option>
+      </select></label>
       <input id="scrub" type="range" min="0" max="${Math.max(0, n - 1)}" value="0">
       <span id="t" style="font-variant-numeric:tabular-nums;min-width:110px">0.00 s</span>
       <button id="theme">Light</button>
@@ -522,7 +532,7 @@ function show(i) {
           <span>· thick dashed = active now</span><span>· ● block (values inside)</span></div>
         <div id="diagram"></div></section>` : ''}
       <section class="panel">
-        <h2>Signals over time (each row: the run, with the cursor at the scrubber time)</h2>
+        <h2>Signals over time: left, the whole run; right, a live window before the scrubber, auto-scaled (its tick labels are the true values)</h2>
         ${n ? rowsHtml : '<div class="empty">This run recorded no signals.</div>'}
       </section>
       <div class="two">
@@ -548,7 +558,9 @@ function show(i) {
   document.querySelectorAll('.tl i').forEach(t => t.onclick = () => {
     stop(); seek(Math.round(parseFloat(t.style.left) / 100 * (n - 1))); });
 
-  rows = tr.signals.map((s, k) => setupCanvas(k, s.values));
+  rows = tr.signals.map((s, k) => setupCanvas('c' + k, s.values));
+  zrows = tr.signals.map((s, k) => setupCanvas('z' + k, s.values));
+  $('#win').onchange = () => seek(idx);
   seek(0);
 }
 
@@ -559,8 +571,8 @@ function nearest(t) {
   return lo;
 }
 
-function setupCanvas(k, values) {
-  const c = document.getElementById('c' + k);
+function setupCanvas(id, values) {
+  const c = document.getElementById(id);
   const dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth, h = c.clientHeight;
   c.width = Math.max(1, w * dpr); c.height = Math.max(1, h * dpr);
@@ -658,6 +670,47 @@ function diagramSVG(i) {
   return out + '</svg>';
 }
 
+// Live window: the last W seconds before the scrubber, auto-scaled to that window. The tick labels
+// are the true values in the window, with units, so the gain is visible and nothing is hidden.
+function drawZoom(d, at, k) {
+  const ctx = d.c.getContext('2d');
+  ctx.setTransform(d.dpr, 0, 0, d.dpr, 0, 0);
+  ctx.clearRect(0, 0, d.w, d.h);
+  const ts = sc.run.trace.time_s, v = d.values;
+  const W = +$('#win').value;
+  const t1 = ts[at], t0 = t1 - W;
+  let i0 = at;
+  while (i0 > 0 && ts[i0 - 1] >= t0) i0--;
+  let lo = Infinity, hi = -Infinity;
+  for (let i = i0; i <= at; i++) if (isFinite(v[i])) { if (v[i] < lo) lo = v[i]; if (v[i] > hi) hi = v[i]; }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const span = hi - lo || Math.max(Math.abs(hi), 1) * 1e-3;
+  lo -= 0.08 * span; hi += 0.08 * span;
+  const L = 66, R = d.w - 4, T = 4, B = d.h - 14;
+  const x = t => L + (t - t0) / W * (R - L);
+  const y = val => T + (hi - val) / (hi - lo) * (B - T);
+  const u = unitOf(sc.run.trace.signals[k].name);
+  ctx.font = '10px system-ui, sans-serif';
+  ctx.strokeStyle = cssVar('--line'); ctx.lineWidth = 1;
+  [hi, (hi + lo) / 2, lo].forEach(val => {
+    ctx.beginPath(); ctx.moveTo(L, y(val)); ctx.lineTo(R, y(val)); ctx.stroke();
+    ctx.fillStyle = cssVar('--mut'); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(tickLabel(val, u), L - 4, y(val));
+  });
+  ctx.fillStyle = cssVar('--mut'); ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left'; ctx.fillText('−' + W + ' s', L, d.h - 2);
+  ctx.textAlign = 'right'; ctx.fillText('now ' + fmt(t1) + ' s', R, d.h - 2);
+  ctx.strokeStyle = cssVar('--acc'); ctx.lineWidth = 1.5; ctx.beginPath();
+  let pen = false;
+  for (let i = i0; i <= at; i++) {
+    if (!isFinite(v[i])) { pen = false; continue; }
+    pen ? ctx.lineTo(x(ts[i]), y(v[i])) : ctx.moveTo(x(ts[i]), y(v[i]));
+    pen = true;
+  }
+  ctx.stroke();
+  ctx.strokeStyle = cssVar('--mut'); ctx.beginPath(); ctx.moveTo(R, T); ctx.lineTo(R, B); ctx.stroke();
+}
+
 function seek(i) {
   const n = sc.run.trace.time_s.length;
   if (!n) return;
@@ -666,11 +719,13 @@ function seek(i) {
   $('#t').textContent = fmt(sc.run.trace.time_s[idx]) + ' s';
   if ($('#diagram')) $('#diagram').innerHTML = diagramSVG(idx);
   sc.run.trace.signals.forEach((s, k) => {
+    const u = unitOf(s.name);
     const el = document.getElementById('v' + k);
-    if (el) el.textContent = fmt(s.values[idx]);
+    if (el) el.textContent = withUnit(s.values[idx], u);
     const tv = document.getElementById('tv' + k);
-    if (tv) tv.textContent = fmt(s.values[idx]);
+    if (tv) tv.textContent = withUnit(s.values[idx], u);
     if (rows[k]) drawSpark(rows[k], idx);
+    if (zrows[k]) drawZoom(zrows[k], idx, k);
   });
 }
 

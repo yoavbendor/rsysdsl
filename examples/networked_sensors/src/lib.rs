@@ -21,7 +21,7 @@ use sysml_sim::{
 pub const MODEL_NAME: &str = "NetworkedSensorsModel";
 pub const BASELINE_SCENARIO: &str = "networked_sensors_baseline8";
 /// Samples on the page per run (the browser does not need the simulator's full resolution).
-const SAMPLES: usize = 400;
+const SAMPLES: usize = 10_000;
 
 /// The model: `sysml-net`'s SysML text lifted to IR.
 pub fn model() -> Model {
