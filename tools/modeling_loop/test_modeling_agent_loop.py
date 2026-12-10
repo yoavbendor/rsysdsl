@@ -417,3 +417,25 @@ def test_coverage_sections_are_labelled_by_layer():
     assert "### Sat05 › Launch  [layer: product Sat05: its features and module variants]" in text
     assert "### Bus › Reaction wheel  [layer: feature AttitudeControl]" in text
     assert "### Bus › Power  [layer: no product named: probably a module or the core]" in text
+
+
+def test_plan_product_line_absorbs_a_weaker_models_table():
+    """Haiku 4.5 on OreSat: categories as group words, values in status cells, `adapted` for every product."""
+    rows = [
+        {"part": "C3", "products": {"A": "has", "B": "has", "C": "has"}, "group": "core"},
+        {"part": "ADCS card", "products": {"A": "has", "B": "has", "C": "has"}, "group": "adcs"},
+        {"part": "Reaction wheel", "products": {"A": "lacks", "B": "4", "C": "4"}, "group": "adcs"},
+        {"part": "Frame", "products": {"A": "1U", "B": "2U", "C": "2U"}},
+        {"part": "Solar processor", "products": {"A": 4, "B": 6, "C": 6},
+         "adapted": {"A": "stm32", "B": "stm32", "C": "mcxn"}},
+        {"part": "Battery processor", "products": {"A": "has", "B": "has", "C": "has"},
+         "adapted": {"A": "stm32", "B": "stm32", "C": "stm32"}},
+    ]
+    text, plan = loop._plan_product_line({"core": "Core", "products": ["A", "B", "C"], "rows": rows})
+    # "1U" / "2U" mean the product has the frame: core, and a note that it differs per product
+    assert "Frame" in plan["core"] and any(n.startswith("Frame: differs per product") for n in plan["notes"])
+    # "adcs" also labels a core part, so it is a category, not an option's name
+    assert "Adcs" not in plan["features"] and plan["features"]["ReactionWheelOption"]["products"] == ["B", "C"]
+    # only the processor that differs is a variant; one listed the same everywhere is not
+    assert [(v["part"], v["product"]) for v in plan["variants"]] == [("Solar processor", "C")]
+    assert "Values in your table that differ per product" in text
