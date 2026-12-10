@@ -493,3 +493,13 @@ def test_compact_messages_keeps_the_task_and_the_recent_turns():
     assert msgs[-1]["content"][0]["content"] == big and msgs[-2]["content"][0]["input"]["files"]["core.rs"] == big
     assert n == len(msgs) - 1 - 4  # one block in each compacted turn
     assert loop._compact_messages(msgs, keep_last=4) == 0  # idempotent
+
+
+def test_plan_product_line_reads_rows_sent_as_a_string_and_refuses_broken_ones():
+    rows = [{"part": "wheel", "products": {"A": "lacks", "B": "has"}}]
+    _, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": json.dumps(rows)})
+    assert "error" not in plan and plan["features"]["Wheel"]["products"] == ["B"]
+    text, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": json.dumps(rows) + "}"})
+    assert plan["error"].startswith("`rows` must be a list") and text.startswith("ERROR: nothing was planned")
+    text, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": []})
+    assert "no rows" in plan["error"]

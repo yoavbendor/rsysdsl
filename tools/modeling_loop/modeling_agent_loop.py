@@ -300,15 +300,33 @@ def _camel(name: str) -> str:
     return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", name) if w)
 
 
+def _plan_rows(raw) -> tuple[list, str]:
+    """The `rows` argument as a list. A weaker model sends it as a JSON string, sometimes malformed: parse
+    a valid one, and say what is wrong with a broken one (``("", error)``)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            return [], (f"`rows` must be a list of objects, not a string; the string you sent is not valid JSON "
+                        f"({exc}). Send `rows` as a JSON array of objects, each with `part` and `products`.")
+    if not isinstance(raw, list):
+        return [], "`rows` must be a list of objects, each with `part` and `products`."
+    return raw, ""
+
+
 def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
     """Place each component of a product line: core, a feature (grouped by which products have it), a module
     variant (adapted per product), or a core count plus a feature's extra usage. Deterministic, so a small
     model gets the layering from its own has / lacks table instead of having to work it out."""
     core_name = str(fn_args.get("core") or "the core").strip()
     products = [str(v).strip() for v in (fn_args.get("products") or []) if str(v).strip()]
-    rows = [r for r in (fn_args.get("rows") or []) if isinstance(r, dict) and str(r.get("part") or "").strip()]
+    raw_rows, err = _plan_rows(fn_args.get("rows") or [])
+    rows = [r for r in raw_rows if isinstance(r, dict) and str(r.get("part") or "").strip()]
     plan = {"core_name": core_name, "products": products, "core": [], "features": {}, "variants": [],
             "review": [], "placement": {}}
+    if err or (len(products) >= 2 and not rows):
+        plan["error"] = err or "no rows: list every component with `part` and `products`."
+        return "ERROR: nothing was planned. " + plan["error"] + " Then call `plan_product_line` again.", plan
     if len(products) < 2:
         return ("No product line (fewer than 2 products): nothing to place. Write the skeleton.", plan)
     groups: dict[tuple[str, ...], dict] = {}
@@ -1770,6 +1788,10 @@ def main(argv: list[str] | None = None) -> None:
 
         if name == "plan_product_line":
             text, plan = _plan_product_line(fn_args)
+            if plan.get("error"):
+                log_ev({"tool": "plan_product_line", "error": plan["error"]})
+                print(f"  [plan] refused: {plan['error'][:80]}", flush=True)
+                return False, text
             state["plan"] = plan
             log_ev({"tool": "plan_product_line", "input": fn_args, "placement": plan.get("placement"),
                     "features": plan.get("features"), "variants": plan.get("variants")})
