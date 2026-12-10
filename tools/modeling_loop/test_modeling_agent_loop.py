@@ -439,3 +439,32 @@ def test_plan_product_line_absorbs_a_weaker_models_table():
     # only the processor that differs is a variant; one listed the same everywhere is not
     assert [(v["part"], v["product"]) for v in plan["variants"]] == [("Solar processor", "C")]
     assert "Values in your table that differ per product" in text
+
+
+# --- friction a weaker model hit (Haiku 4.5, OreSat) ---
+
+def test_norm_file_strips_the_src_folder():
+    assert loop._norm_file("src/modules.rs") == "modules.rs"
+    assert loop._norm_file("./src/core.rs") == "core.rs"
+    assert loop._norm_file("products.rs") == "products.rs"
+
+
+def test_fuzzy_replace_ignores_indentation_but_needs_one_match():
+    cur = "pub mod m {\n    pub struct A {\n        pub x: f64,\n    }\n}\n"
+    out = loop._fuzzy_replace(cur, "pub struct A {\npub x: f64,", "pub struct A {\n    pub y: f64,")
+    assert out == "pub mod m {\n    pub struct A {\n        pub y: f64,\n    }\n}\n"
+    assert loop._fuzzy_replace(cur + cur, "pub x: f64,", "pub y: f64,") is None  # two matches
+    assert loop._fuzzy_replace(cur, "pub z: f64,", "x") is None
+
+
+def test_skeletonize_turns_numeric_values_into_tbds_and_keeps_the_text():
+    code = ('#[sysml::attr(default = 525.0 * KM, unit = "m")]\npub orbit: Quantity<f64>,\n'
+            '#[sysml::attr(dimensionless, default = 2.0)]\npub size_u: f64,\n'
+            '#[sysml::attr(default = Duty::Potable)]\npub duty: Duty,\n'
+            '#[sysml::attr(unit = "kg", tbd_value = "skeleton: mass")]\npub mass: Quantity<f64>,\n')
+    out, turned = loop._skeletonize(code)
+    assert turned == ["525.0 * KM", "2.0"]
+    assert '#[sysml::attr(tbd_value = "skeleton: value 525.0 * KM", unit = "m")]' in out
+    assert '#[sysml::attr(dimensionless, tbd_value = "skeleton: value 2.0")]' in out
+    assert "#[sysml::attr(default = Duty::Potable)]" in out  # an enum stays: the loop lists it instead
+    assert '#[sysml::attr(unit = "kg", tbd_value = "skeleton: mass")]' in out
