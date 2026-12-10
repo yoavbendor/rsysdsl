@@ -595,6 +595,96 @@ fn cli_view_draws_the_files_packages_not_the_library_it_resolves_against() {
     assert_eq!(names, ["UsesStd"], "library packages drawn: {names:?}");
 }
 
+/// The `const PRODUCT_DIM = [...]` a product-line page embeds, as (product, names to grey out).
+fn product_dim_of(html: &str) -> Option<Vec<(String, Vec<String>)>> {
+    let start = html.find("const PRODUCT_DIM = ")? + "const PRODUCT_DIM = ".len();
+    let end = start + html[start..].find(";\n")?;
+    let sets: serde_json::Value =
+        serde_json::from_str(&html[start..end]).expect("PRODUCT_DIM JSON");
+    Some(
+        sets.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let dim = s["dim"].as_array().unwrap().iter();
+                let dim = dim.map(|d| d.as_str().unwrap().to_string()).collect();
+                (s["product"].as_str().unwrap().to_string(), dim)
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn cli_view_greys_out_what_the_picked_product_does_not_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let html_path = dir.path().join("line.html");
+    let out = Command::new(bin_path())
+        .args(["view", "--model", "power-tools-line", "-o"])
+        .arg(&html_path)
+        .output()
+        .expect("run rsysdsl view");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(
+        html.contains("id = 'rsysdsl-products'"),
+        "no product buttons"
+    );
+    let sets = product_dim_of(&html).expect("a product line embeds PRODUCT_DIM");
+    let products: Vec<&str> = sets.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        products,
+        ["Drill", "HammerDrill", "ImpactDriver", "CircularSaw"]
+    );
+    for (product, dim) in &sets {
+        for other in &products {
+            assert_eq!(
+                dim.contains(&other.to_string()),
+                other != product,
+                "{product} vs {other}: {dim:?}"
+            );
+        }
+        for shared in ["CordlessPlatform", "BatteryPack", "BrushlessMotor"] {
+            assert!(
+                !dim.contains(&shared.to_string()),
+                "{product} greys out shared {shared}"
+            );
+        }
+    }
+    let drill = &sets[0].1;
+    for not_in_drill in [
+        "Hammer",
+        "HammerClutch",
+        "Impact",
+        "Cutting",
+        "BatteryPack5Ah",
+    ] {
+        assert!(
+            drill.contains(&not_in_drill.to_string()),
+            "Drill keeps {not_in_drill}: {drill:?}"
+        );
+    }
+    assert!(
+        !drill.contains(&"Drilling".to_string()),
+        "Drill greys out its own feature"
+    );
+
+    // A model without products gets neither the buttons nor the sets.
+    let plain_path = dir.path().join("plain.html");
+    let out = Command::new(bin_path())
+        .args(["view", "--model", "microwave", "-o"])
+        .arg(&plain_path)
+        .output()
+        .expect("run rsysdsl view");
+    assert_eq!(out.status.code(), Some(0));
+    let plain = std::fs::read_to_string(&plain_path).unwrap();
+    assert!(product_dim_of(&plain).is_none() && !plain.contains("rsysdsl-products"));
+}
+
 #[test]
 fn cli_lint_reports_metrics_and_smells() {
     // 1. Built-in embedded-flight-controller exits 0 and emits valid JSON with summary.total_parts > 0

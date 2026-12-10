@@ -8,7 +8,7 @@
 //! Node.js, npm, Java, VS Code, or WASM dependencies.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sysml_ir::{
     ActionDef, ActionUsage, AnalysisDef, AnalysisUsage, AttributeDef, AttributeUsage, CalcDef,
     ConnectionDef, ConnectionKind, ConnectionUsage, DirectedItem, Direction, EnumDef, InterfaceDef,
@@ -1522,6 +1522,47 @@ fn escape_html_text(s: &str) -> String {
 /// working SVG/PNG/JSON download export, and the model snapshot JSON. It opens
 /// directly in any modern browser over `file://` or `http://` with zero network access.
 #[cfg(feature = "viewer")]
+/// One product of a product-line model and the element names the full diagram draws that the
+/// product does not use (its `product_slice` draws none of them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProductDimSet {
+    pub product: String,
+    pub dim: Vec<String>,
+}
+
+/// For each product, in product-matrix order, what to grey out when that product is picked in the
+/// diagram viewer. Empty for a model without products.
+pub fn product_dim_sets(model: &Model) -> Vec<ProductDimSet> {
+    let products = crate::product_line::product_matrix(model).products;
+    if products.is_empty() {
+        return Vec::new();
+    }
+    let all = snapshot_names(&build_viewer_snapshot(model, ViewerView::General));
+    products
+        .into_iter()
+        .filter_map(|product| {
+            let slice = crate::product_line::product_slice(model, &product).ok()?;
+            let kept = snapshot_names(&build_viewer_snapshot(&slice, ViewerView::General));
+            let dim = all.difference(&kept).cloned().collect();
+            Some(ProductDimSet { product, dim })
+        })
+        .collect()
+}
+
+fn snapshot_names(snapshot: &ViewerSnapshot) -> BTreeSet<String> {
+    fn walk(el: &ViewerElement, out: &mut BTreeSet<String>) {
+        out.insert(el.name.clone());
+        for c in &el.children {
+            walk(c, out);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for el in &snapshot.elements {
+        walk(el, &mut out);
+    }
+    out
+}
+
 pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String {
     let snapshot = build_viewer_snapshot(model, options.initial_view);
     let snapshot_json =
@@ -1634,6 +1675,15 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
 "#,
     );
 
+    let dim_sets = product_dim_sets(model);
+    if !dim_sets.is_empty() {
+        let json = serde_json::to_string(&dim_sets).expect("product dim sets serialize");
+        html.push_str("\n  const PRODUCT_DIM = ");
+        html.push_str(&escape_script_tag(&json));
+        html.push_str(";\n  window.__RSYSDSL_PRODUCT_DIM__ = PRODUCT_DIM;\n");
+        html.push_str(PRODUCT_DIM_JS);
+    }
+
     if let Some(raw_trace) = &options.trace_json {
         let safe_trace_json = escape_script_tag(raw_trace);
         html.push_str("\n  const SIM_TRACE = ");
@@ -1645,6 +1695,89 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
     html.push_str("})();\n</script>\n</body>\n</html>\n");
     html
 }
+
+/// Product buttons for a product-line model: picking a product greys out every box and line in
+/// the diagram that the product does not use. Boxes carry `data-element-name`, lines
+/// `data-source` / `data-target`; the runtime redraws the SVG on every view change, so the
+/// fading is applied again after each redraw.
+#[cfg(feature = "viewer")]
+const PRODUCT_DIM_JS: &str = r##"
+  (function mountProductFilter(sets) {
+    if (!Array.isArray(sets) || sets.length === 0) return;
+    const style = document.createElement('style');
+    style.textContent = `
+      #rsysdsl-products { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 20px;
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; font-size: 12px; }
+      #rsysdsl-products .rp-label { opacity: 0.75; margin-right: 4px; }
+      #rsysdsl-products button { padding: 3px 11px; border-radius: 999px; cursor: pointer; font: inherit;
+        border: 1px solid rgba(128,128,128,0.55); background: transparent; color: inherit; }
+      #rsysdsl-products button.rp-on { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+      #rsysdsl-products .rp-hint { opacity: 0.65; margin-left: 6px; }
+      .rsysdsl-dim { opacity: 0.12 !important; }
+    `;
+    document.head.appendChild(style);
+
+    const byProduct = new Map(sets.map(s => [s.product, new Set(s.dim)]));
+    let dim = null;
+    const bar = document.createElement('div');
+    bar.id = 'rsysdsl-products';
+    const label = document.createElement('span');
+    label.className = 'rp-label';
+    label.textContent = 'Product:';
+    bar.appendChild(label);
+    const hint = document.createElement('span');
+    hint.className = 'rp-hint';
+    const buttons = [];
+    function addButton(text, product) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.dataset.product = product || '';
+      b.addEventListener('click', () => select(product));
+      bar.appendChild(b);
+      buttons.push(b);
+    }
+    addButton('all', null);
+    sets.forEach(s => addButton(s.product, s.product));
+    bar.appendChild(hint);
+    const top = document.getElementById('rsysdsl-topbar');
+    if (top && top.parentNode) top.parentNode.insertBefore(bar, top.nextSibling);
+    else document.body.insertBefore(bar, document.body.firstChild);
+
+    function apply() {
+      document.querySelectorAll('.rsysdsl-dim').forEach(e => e.classList.remove('rsysdsl-dim'));
+      if (!dim) return;
+      document.querySelectorAll('svg [data-element-name]').forEach(e => {
+        if (dim.has(e.getAttribute('data-element-name'))) e.classList.add('rsysdsl-dim');
+      });
+      document.querySelectorAll('svg [data-source][data-target]').forEach(e => {
+        if (!dim.has(e.getAttribute('data-source')) && !dim.has(e.getAttribute('data-target'))) return;
+        e.classList.add('rsysdsl-dim');
+        // a line's label (a background rect and its text) is drawn right after it
+        let n = e.nextElementSibling;
+        for (let i = 0; i < 2 && n && !n.hasAttribute('data-source') && /^(rect|text)$/i.test(n.tagName); i++) {
+          n.classList.add('rsysdsl-dim');
+          n = n.nextElementSibling;
+        }
+      });
+    }
+    function select(product) {
+      dim = product ? byProduct.get(product) || null : null;
+      buttons.forEach(b => b.classList.toggle('rp-on', (b.dataset.product || null) === (product || null)));
+      hint.textContent = product ? 'greyed out: not used by ' + product : '';
+      window.__RSYSDSL_PRODUCT__ = product || null;
+      apply();
+    }
+    let pending = false;
+    new MutationObserver(() => {
+      if (pending || !dim) return;
+      pending = true;
+      requestAnimationFrame(() => { pending = false; apply(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    const fromHash = decodeURIComponent((location.hash.match(/product=([^&]+)/) || [])[1] || '');
+    select(byProduct.has(fromHash) ? fromHash : null);
+  })(PRODUCT_DIM);
+"##;
 
 #[cfg(feature = "viewer")]
 const SIM_TRACE_PLAYBACK_JS: &str = r##"
