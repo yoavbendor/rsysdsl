@@ -607,3 +607,17 @@ mod tests {
             .any(|e| e.name == "floodFault"));
     }
 }
+
+/// Block diagram for the live page: the wash-cycle plant, drawn from its signals.
+pub fn diagram() -> sysml_sim::live::Diagram {
+    sysml_sim::live::Diagram::default()
+        .block("Mains", "Mains supply", 110.0, 200.0, &["mains_power_w"])
+        .block("WashHeater", "WashHeater", 400.0, 100.0, &["heater_on"])
+        .block("DoorSwitch", "Door", 400.0, 300.0, &["door_open"])
+        .block("WashTub", "WashTub", 700.0, 200.0, &["water_temp_k", "water_mass_kg"])
+        .block("Acoustic", "Acoustic", 900.0, 200.0, &["emitted_noise_db"])
+        .flow("Mains", "WashHeater", "mains_power_w", "power")
+        .flow("WashHeater", "WashTub", "heater_on", "heat")
+        .flow("DoorSwitch", "WashTub", "door_open", "door")
+        .flow("WashTub", "Acoustic", "emitted_noise_db", "noise")
+}

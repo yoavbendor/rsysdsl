@@ -614,3 +614,23 @@ pub fn verification_report() -> VerificationReport {
 
 #[cfg(test)]
 mod tests;
+
+/// Block diagram for the live page: door interlocks, HV relay, magnetron and the load.
+pub fn diagram() -> sysml_sim::live::Diagram {
+    sysml_sim::live::Diagram::default()
+        .block("DoorSwitch", "Door", 110.0, 200.0, &["door_open"])
+        .block(
+            "DoorInterlocks",
+            "Door interlocks",
+            360.0,
+            200.0,
+            &["primary_interlock_reports_open", "monitor_interlock_reports_open"],
+        )
+        .block("HvRelay", "HV relay", 600.0, 200.0, &["hv_relay_closed"])
+        .block("Magnetron", "Magnetron", 840.0, 200.0, &["rf_power_w"])
+        .block("Food", "Food load", 840.0, 340.0, &["absorbed_energy_j"])
+        .flow("DoorSwitch", "DoorInterlocks", "door_open", "door")
+        .flow("DoorInterlocks", "HvRelay", "hv_relay_closed", "permit")
+        .flow("HvRelay", "Magnetron", "hv_relay_closed", "HV")
+        .flow("Magnetron", "Food", "rf_power_w", "RF")
+}

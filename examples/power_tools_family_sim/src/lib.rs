@@ -431,3 +431,15 @@ mod tests {
             .any(|e| e.name == "thermalCutoff"));
     }
 }
+
+/// Block diagram for the live page: battery, inverter, motor and the heat path to ambient.
+pub fn diagram() -> sysml_sim::live::Diagram {
+    sysml_sim::live::Diagram::default()
+        .block("Battery", "Battery pack", 130.0, 200.0, &["battery_soc", "battery_energy_j"])
+        .block("Inverter", "Inverter", 400.0, 200.0, &["phase_current_a"])
+        .block("Motor", "Motor", 670.0, 200.0, &["motor_temp_k", "motor_temp_rise_k"])
+        .block("Ambient", "Ambient", 670.0, 350.0, &["runtime_s"])
+        .flow("Battery", "Inverter", "phase_current_a", "DC current")
+        .flow("Inverter", "Motor", "phase_current_a", "3-phase")
+        .flow("Motor", "Ambient", "motor_temp_rise_k", "heat")
+}

@@ -568,3 +568,22 @@ mod tests {
         assert_eq!(phases, Apollo11MissionPhases::Preparation);
     }
 }
+
+/// Block diagram for the live page: guidance commands the descent engine, which burns propellant
+/// and drives the vehicle.
+pub fn diagram() -> sysml_sim::live::Diagram {
+    sysml_sim::live::Diagram::default()
+        .block("Guidance", "Guidance", 150.0, 110.0, &["dps_throttle_fraction"])
+        .block("Propellant", "Descent propellant", 150.0, 300.0, &["descent_propellant_kg"])
+        .block("DPS", "Descent engine (DPS)", 500.0, 200.0, &["dps_throttle_fraction"])
+        .block(
+            "LunarModule",
+            "Lunar module",
+            850.0,
+            200.0,
+            &["altitude_m", "vertical_velocity_m_s"],
+        )
+        .flow("Guidance", "DPS", "dps_throttle_fraction", "command")
+        .flow("Propellant", "DPS", "descent_propellant_kg", "fuel")
+        .flow("DPS", "LunarModule", "dps_throttle_fraction", "thrust")
+}
