@@ -68,11 +68,11 @@ def main():
     codes = [f.get("code") for f in lint.get("findings", [])]
     out["lint_warnings"] = lint.get("summary", {}).get("warning_count")
     out["pl_findings"] = sorted(c for c in codes if str(c).startswith("PL"))
-    mx = subprocess.run([a.rsysdsl, "product-matrix", "--files", str(sysml)], capture_output=True, text=True)
+    mx = subprocess.run([a.rsysdsl, "product-matrix", "--format", "json", "--files", str(sysml)], capture_output=True, text=True)
     if mx.returncode == 0:
         m = json.loads(mx.stdout)
         out["products"] = m.get("products")
-        out["features"] = [f.get("name") if isinstance(f, dict) else f for f in m.get("features", [])]
+        out["features"] = [f.get("feature") if isinstance(f, dict) else f for f in m.get("features", [])]
     src = a.crate / "src"
     out["lines"] = {f.name: len(f.read_text().splitlines()) for f in sorted(src.glob("*.rs")) if f.name != "lib.rs"}
     text = "\n".join(f.read_text() for f in src.glob("*.rs"))

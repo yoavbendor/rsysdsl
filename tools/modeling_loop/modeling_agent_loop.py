@@ -223,11 +223,15 @@ PRODUCT_LINE_RULES = (
     "`#[sysml::product_core]`: the modules every product has, wired once), `src/features.rs` (each "
     "`#[sysml::feature(core = C)]` adds the optional modules some products have and wires them to the core with "
     "`#[sysml::connect(from = x.port, to = core.usage.port)]`) and `src/products.rs` (each product is "
-    "`#[sysml::product(core = C, features(F1, F2), adapt(usage = ModuleVariant))] pub struct P {}`, nothing else).\n"
+    "`#[sysml::product(core = C, features(F1, F2), adapt(usage = ModuleVariant))] pub struct P { .. }`, whose body "
+    "holds only that product's own attributes: size, orbit, launch date, mission values).\n"
     "- Before the first `write_files`, call `plan_product_line` once with the products and, per component, which "
     "products have it (`has` / `lacks` / `unstated`, or a number when the count differs) and how a product adapts "
     "it. It answers with the core, the features and the module variants; follow it.\n"
     "- Write all four files in the first `write_files`; they compile together.\n"
+    "- Values go where the source sentence puts them: a card's or module's value on its module (a variant "
+    "redefines it), a value of one product (its size, orbit, mission) as an attribute on that product. Declare "
+    "every attribute the goal asks for in the skeleton (TBD), then fill them.\n"
     "- A product never declares a part: a part only one product has goes in a feature that only that product "
     "selects. A part whose type or version differs per product is a module variant picked with `adapt`, not a "
     "second part. A count that differs per product: the core has the smallest count, a feature adds the rest as a "
@@ -241,6 +245,8 @@ PRODUCT_LINE_RUBRIC = (
     "7. Each optional part is in a feature selected by exactly the products the sources give it to.\n"
     "8. A part whose type, version or processor differs per product is a module variant (`variant_of`) picked with "
     "`adapt`, not a second part; a count that differs is a core count plus a feature's extra usage.\n"
+    "9. Every quantity the goal names that the passages you read state has a sourced value: module values on the "
+    "module, per-product values (size, orbit, launch) on the product.\n"
 )
 
 
@@ -356,7 +362,8 @@ def _product_line_text(plan: dict) -> str:
         adapt = [f"{_snake(v['part'])} = {v['variant']}" for v in plan["variants"] if v["product"] == p]
         what = f"features({', '.join(feats)})" if feats else "the core only (no `features(..)`)"
         sel.append(f"  - `{_camel(p)}`: {what}" + (f", adapt({', '.join(adapt)})" if adapt else ""))
-    out.append("- Products (`src/products.rs`, no parts of their own):\n" + "\n".join(sel))
+    out.append("- Products (`src/products.rs`; no parts of their own, but their own attributes such as size or "
+               "orbit):\n" + "\n".join(sel))
     out.append("Write all four files with this placement now. Use these names or better ones from the sources.")
     return "\n".join(out)
 
