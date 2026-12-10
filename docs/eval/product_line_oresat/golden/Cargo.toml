@@ -1,0 +1,19 @@
+[package]
+name = "oresat-bus"
+version = "0.1.0"
+edition = "2021"
+description = "Golden OreSat product-line model, hand-written from the eval sources"
+
+# Out-of-source standalone crate (kept separate from the rsysdsl repository's official examples/).
+[workspace]
+
+[[bin]]
+name = "emit-oresat-bus"
+path = "src/bin/emit.rs"
+
+# Path dependencies on this rsysdsl checkout.
+
+[dependencies]
+sysml-dsl = { path = "../../../../crates/sysml-dsl" }
+sysml-std = { path = "../../../../crates/sysml-std" }
+sysml-emit = { path = "../../../../crates/sysml-emit" }
