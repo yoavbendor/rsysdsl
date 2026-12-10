@@ -1752,6 +1752,19 @@ fn cmd_view_product_line(
     ExitCode::SUCCESS
 }
 
+/// The viewer draws the packages of the files it was given, not the library packages that
+/// `read_units_with_std` added only so that their names resolve.
+fn drop_added_library_packages(model: &mut sysml_ir::Model, units: &[(String, String)]) {
+    let declared_by_user = |name: &str| {
+        units.iter().any(|(path, text)| {
+            !path.starts_with('<') && text.contains(&format!("package {name}"))
+        })
+    };
+    model
+        .packages
+        .retain(|p| !p.name.starts_with("SysmlStd") || declared_by_user(&p.name));
+}
+
 fn cmd_view(
     files: &[PathBuf],
     model_name: &str,
@@ -1774,13 +1787,14 @@ fn cmd_view(
                 return ExitCode::from(2);
             }
         };
-        let lifted = lift_sysml_units(&units);
+        let mut lifted = lift_sysml_units(&units);
         if !lifted.parse_errors.is_empty() {
             for err in &lifted.parse_errors {
                 eprintln!("parse error: {err}");
             }
             return ExitCode::from(2);
         }
+        drop_added_library_packages(&mut lifted.model, &units);
         let first = &files[0];
         let stem = first
             .file_stem()
