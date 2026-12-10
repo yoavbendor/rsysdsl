@@ -272,6 +272,7 @@ variants it picks, and declares no part of its own.
   picks with `adapt(usage = Variant)`.
 - A count that differs (4 vs 6 solar panels): the core has the smallest count, a feature adds the
   rest as a second usage.
+- `adapt` works on a multiplicity usage too: `adapt(solar = SolarPanelV2)` swaps all four.
 - A feature reaches the core's ports as `core.<usage>.<port>` in `connect`.
 
 ```rust

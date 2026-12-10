@@ -38,9 +38,24 @@ pub const fn assert_pl_core<C: PlCore + ?Sized>() {}
 /// `rustc` error unless `F` is a product feature of the product core `C`.
 pub const fn assert_pl_feature_of<F: PlFeature<Core = C> + ?Sized, C: PlCore>() {}
 
-/// `rustc` error unless the module variant `V` specializes the type of the usage that `_get`
-/// reaches on `H` (the product core or a product feature).
-pub fn assert_pl_adapt<H, B: ?Sized, V: Specializes<B> + PlModule>(_get: fn(&H) -> &B) {}
+/// The module a part usage is typed by: the field's type, or the element type of a multiplicity
+/// usage (`pub solar: [SolarModule; 6]`), so `adapt(solar = SolarModuleV2)` works on both.
+pub trait PlUsage {
+    type Module: ?Sized;
+}
+
+impl<T: PlModule> PlUsage for T {
+    type Module = T;
+}
+
+impl<T: PlModule, const N: usize> PlUsage for [T; N] {
+    type Module = T;
+}
+
+/// `rustc` error unless the module variant `V` specializes the module of the usage that `_get`
+/// reaches on `H` (the product core or a product feature); a multiplicity usage counts as its
+/// element type.
+pub fn assert_pl_adapt<H, U: PlUsage + ?Sized, V: Specializes<U::Module> + PlModule>(_get: fn(&H) -> &U) {}
 
 /// A reference to an inherited element, for type-checking `core.x.y` / `feat_a.x` paths in
 /// `connect`. Only ever named inside closures that are type-checked and never called.
