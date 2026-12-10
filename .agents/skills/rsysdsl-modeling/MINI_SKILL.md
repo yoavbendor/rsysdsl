@@ -166,7 +166,7 @@ Never put every product in one model. Use four layer packages (PATTERNS Pattern 
 | `layer = "features"` | `#[sysml::feature(core = Core)] #[sysml::connect(from = mod_a.out, to = core.base_a.aux_in)] pub struct FeatA { #[sysml::part] pub mod_a: ModA }` |
 | `layer = "products"` | `#[sysml::product(core = Core, features(FeatA), adapt(base_a = BaseAVariantB))] pub struct ProductA {}` |
 
-Check with `rsysdsl product-matrix --files <f>.sysml --format markdown` and `rsysdsl lint` (PL001-PL008); `rsysdsl view --product-line <f>.sysml` draws the layers as a page.
+Check with `rsysdsl product-matrix --files <f>.sysml --format markdown` and `rsysdsl lint` (PL001-PL008); `rsysdsl view --product-line <f>.sysml` draws the layers as a page. To split an existing mixed model into layers, start from `rsysdsl layer --files <old>.sysml` (it proposes the core, module variants and feature candidates).
 
 ---
 

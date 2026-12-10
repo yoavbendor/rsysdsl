@@ -112,6 +112,30 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Product line migration: propose the layers (product core, module variants, product feature
+    /// candidates, product attributes) for a model whose products are still mixed in one place.
+    Layer {
+        /// `.sysml` files to lift (uses `--model` when empty).
+        #[arg(long)]
+        files: Vec<PathBuf>,
+
+        /// Built-in model name when `--files` is empty.
+        #[arg(long, default_value = "power-tools-family")]
+        model: String,
+
+        /// The products (part definitions), comma-separated; default: the variants of a `variation`.
+        #[arg(long, value_delimiter = ',')]
+        products: Vec<String>,
+
+        /// The `variation part def` that lists the products (default: the one whose variants have the most parts).
+        #[arg(long)]
+        variation: Option<String>,
+
+        /// Output format.
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: product_line_cmd::LayerFormat,
+    },
+
     /// Lift existing `.sysml` files into compilable Rust DSL (`#[sysml::*]`) source code.
     Lift {
         /// Input `.sysml` file paths.
@@ -946,6 +970,7 @@ fn command_name(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Emit { .. } => "emit",
         Commands::ProductMatrix { .. } => "product-matrix",
+        Commands::Layer { .. } => "layer",
         Commands::Lift { .. } => "lift",
         Commands::RoundtripCheck { .. } => "roundtrip-check",
         Commands::Verify { .. } => "verify",
@@ -1011,6 +1036,13 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             format,
             output,
         } => product_line_cmd::cmd_product_matrix(&model, &files, format, output, pretty),
+        Commands::Layer {
+            files,
+            model,
+            products,
+            variation,
+            format,
+        } => product_line_cmd::cmd_layer(&model, &files, &products, variation.as_deref(), format, pretty),
         Commands::Lift {
             files,
             output,

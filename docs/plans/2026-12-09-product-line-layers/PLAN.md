@@ -267,8 +267,9 @@ where the usage lives (core, feature, product). One `HardDisk` module may be use
 | P5 example + docs | `power_tools_line`, Pattern 11, AGENTS/ERRORS/MINI_SKILL, `rsysdsl new --product-line`. | `cargo test --workspace` and the snippet checks pass. |
 | P6 loop | `plan_product_line`, layered skeleton, coverage labels, rubric, eval. | The eval shows the new loop puts at least as many components in the right place as the key, with PL lint clean. |
 
-**Progress (2026-12-09):** P0, P1, P2, P3 done. P4 done except `layer` (`view --product-line/--product`
-added 2026-12-10: `product_line_view.rs`, one offline HTML page from the product matrix). P5 done (`rsysdsl new --product-line` included); `power_tools_line` is a fresh layered model
+**Progress (2026-12-09):** P0, P1, P2, P3 done. P4 done (2026-12-10: `view --product-line/--product`,
+`product_line_view.rs`, one offline HTML page from the product matrix; `rsysdsl layer`, `layer_proposal.rs`,
+products from `--products` or the largest `variation part def`). P5 done (`rsysdsl new --product-line` included); `power_tools_line` is a fresh layered model
 (own modules and ports), so its `--as-variation` test checks that the view validates rather than
 comparing answers with `power_tools_family`. P6 not started.
 

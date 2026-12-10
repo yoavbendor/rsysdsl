@@ -1739,3 +1739,42 @@ fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
     let m: serde_json::Value = serde_json::from_slice(&matrix.stdout).unwrap();
     assert_eq!(m["products"], serde_json::json!(["PlDemoBasic", "PlDemoPlus"]));
 }
+
+/// `rsysdsl layer` on a mixed `.sysml` model with no `variation`: products from `--products`; a
+/// usage every product has is core, and where one product swaps its type it is a module variant.
+#[test]
+fn cli_layer_proposes_core_variants_and_features_from_listed_products() {
+    let dir = std::env::temp_dir().join(format!("rsysdsl-layer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("pumps.sysml");
+    std::fs::write(
+        &f,
+        "package Pumps {\n  part def Ctrl;\n  part def CtrlFast :> Ctrl;\n  part def Body;\n  part def Heater;\n\
+         abstract part def PumpBase { part ctrl : Ctrl; part body : Body; }\n\
+         part def PumpA :> PumpBase;\n\
+         part def PumpB :> PumpBase { part :>> ctrl : CtrlFast; part heater : Heater; }\n\
+         part def PumpC :> PumpBase { part heater : Heater; }\n}\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--pretty", "layer", "--files", f.to_str().unwrap(), "--format", "json"];
+        args.extend_from_slice(extra);
+        Command::new(bin_path()).args(&args).output().unwrap()
+    };
+    let out = run(&["--products", "PumpA,PumpB,PumpC"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["source"], "--products");
+    let core: Vec<String> = v["core"].as_array().unwrap().iter().map(|c| format!("{}: {}", c["usage"].as_str().unwrap(), c["module"].as_str().unwrap())).collect();
+    assert_eq!(core, ["body: Body", "ctrl: Ctrl"]);
+    assert_eq!(v["module_variants"][0]["usage"], "ctrl");
+    assert_eq!(v["module_variants"][0]["by_product"]["PumpB"], "CtrlFast");
+    assert_eq!(v["features"][0]["products"], serde_json::json!(["PumpB", "PumpC"]));
+    assert_eq!(v["features"][0]["parts"], serde_json::json!(["heater: Heater"]));
+    assert_eq!(v["features"][0]["name"], "FeatHeater");
+    // Without --products there is no variation to take them from: a clear error, exit 2.
+    let none = run(&[]);
+    assert_eq!(none.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("pass them with --products"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
