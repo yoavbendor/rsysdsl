@@ -954,8 +954,10 @@ fn enum_literal_value(path: Option<Path>) -> Option<String> {
     let ty = path.segments[n - 2].ident.to_string();
     let var = path.segments[n - 1].ident.to_string();
     let upper = |x: &str| x.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-    // `Type::Variant` only (not a `module::CONST` path).
-    if !upper(&ty) || !upper(&var) || var.chars().all(|c| !c.is_ascii_lowercase()) {
+    // `Type::Variant` only: not a `module::CONST` path, nor an associated `Type::MAX_X` constant (a
+    // single capital letter, `MissionType::C`, is a variant).
+    let is_const = var.len() > 1 && var.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if !upper(&ty) || !upper(&var) || is_const {
         return None;
     }
     let lit = snake_to_camel(&path.segments[n - 1].ident.to_string().to_lowercase());

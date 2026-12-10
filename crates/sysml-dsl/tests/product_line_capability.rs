@@ -18,6 +18,8 @@ pub mod mission_modules {
         EarthOrbit,
         LunarOrbit,
         LunarSurface,
+        /// A one-letter variant is a variant, not a constant.
+        L,
     }
 
     #[sysml::module]
@@ -107,6 +109,14 @@ pub mod mission_products {
         #[sysml::attr(default = Destination::LunarSurface)]
         pub destination: Destination,
     }
+
+    /// Same hardware as MissionD, told apart by a one-letter enum value.
+    #[sysml::product(core = Spacecraft, features(LanderFeature))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct MissionL {
+        #[sysml::attr(default = Destination::L)]
+        pub destination: Destination,
+    }
 }
 
 fn model() -> Model {
@@ -132,6 +142,7 @@ fn same_hardware_products_differ_by_attributes_and_capability_features_need_no_m
     // The enum default reaches SysML as a literal.
     let sysml = sysml_emit::emit_model(&model);
     assert!(sysml.contains("Destination::lunarorbit"), "{sysml}");
+    assert!(sysml.contains("default Destination::l;"), "{sysml}");
     let audit = sysml_emit::audit_model_with_stdlib("missions", &model, None, None, true);
     assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{}", sysml_emit::emit_model(&model));
 }

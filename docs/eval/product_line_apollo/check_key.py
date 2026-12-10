@@ -56,6 +56,13 @@ def hardware(matrix, product):
         for hw, rx in HW.items():
             if re.search(rx, key):
                 found.add(hw)
+    # a whole launch vehicle stands for its stages (a model at launch-vehicle level is not wrong)
+    for n in names:
+        key = re.sub(r"[^a-z0-9]", "", n.lower())
+        if re.search(r"saturnv(?!.*(first|second|third|stage))", key):
+            found |= {"S-IC", "S-II"}
+        if re.search(r"saturnib(?!.*(first|second|stage))", key):
+            found.add("S-IB")
     # a J-class LM is also an LM
     if "J-class LM" in found:
         found.add("LM")
