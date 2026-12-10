@@ -1,0 +1,1 @@
+wrote /tmp/claude-0/haiku-step0/probe_model/target/probe_model.sysml (4862 bytes)

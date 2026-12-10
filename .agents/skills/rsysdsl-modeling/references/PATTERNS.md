@@ -8,6 +8,8 @@ Every pattern below compiles with `rustc` and emits OMG-valid SysML v2 (0 errors
 
 Use **one top-level context `#[sysml::part]`** composing all boxes and wiring every arrow with `#[sysml::connect]` so VS Code `sysml-reactflow` renders a connected Internal Block Diagram.
 
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
 ```rust
 use sysml_dsl::prelude::*;
 
@@ -141,6 +143,8 @@ pub struct Appliance {
 
 Record document provenance in `#[sysml::rationale("Source: ...")]` (requires `#[sysml::import("ModelingMetadata::*")]`) and express quantitative bounds in `#[sysml::require_constraint(...)]` (compiles into both SysML `require constraint` and Rust `EvaluableRequirement::evaluate(&self)`).
 
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
 ```rust
 #[sysml::package(name = "PowerRequirements")]
 #[sysml::import("ScalarValues::*")]
@@ -181,6 +185,8 @@ pub mod requirements {
 - **SysML side: no import needed.** The emitter writes the qualified name (`satisfy requirement : PowerRequirements::MinimumPowerOutput;`); an extra `#[sysml::import("PowerRequirements::*")]` is harmless.
 - **Rust side: a `use` IS needed** in the satisfying module, or `req = MinimumPowerOutput` does not resolve (`cannot find type`). Either `use super::requirements::*;` or a path `req = super::requirements::MinimumPowerOutput`.
 
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
 ```rust
 #[sysml::package(name = "PowerSubsystems")]
 pub mod subsystems {
@@ -200,6 +206,8 @@ pub mod subsystems {
 ---
 
 ## Pattern 3: Functional Actions & `perform action` Allocation
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::action]
@@ -222,9 +230,18 @@ pub struct ControlModule {
 
 ## Pattern 4: Executable Guarded State Machine
 
+**When to use it:** the source describes modes, timeouts, fallbacks or "if X, then the system does Y".
+- Model this as states and transitions, not only as requirement text.
+- *Example source:* "no range data for longer than 0.5 s → velocity setpoints forced to zero; after 5 s without data → HOLD mode".
+- *How to model it:* three states, with two transitions triggered by a data-timeout event. The guards compare the elapsed time with the two limits.
+- Every trigger, guard value or target the source does not give gets `tbd = "..."` on the transition. Never invent the missing step.
+- Branches such as "arming is not allowed / the mode cannot be selected / failsafe is triggered" are guards on the transitions out of one state. No decision node is needed.
+
 Guards reference `event.<field>` (from the `on = EventItem` struct) and `subject.<field>` (from the `subject = Part` struct). The exact same guard emits SysML `if ...` AND runs in `mode.step_with(&event, &subject)`.
 
 > **Ignored events are not errors in SysML — but `step_with` returns `Err` for them.** An event that matches no transition from the current state (wrong trigger, or every guard false) leaves the state unchanged. Use **`mode.dispatch_with(&event, &subject)`** (or `dispatch_event(&event)` for a machine without `subject`), which returns `StepOutcome::Moved(new_state)` or `StepOutcome::Ignored`. Use `step_with` / `step_event` (`Result<State, _>`, `Err` = no transition matched) only when an unmatched event should fail the test. `StepOutcome` is in `sysml_dsl::prelude`.
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::item]
@@ -281,6 +298,8 @@ fn plant_shuts_down_on_overtemp() {
 **Field-less events** are fine for pure triggers (button presses, timeouts): declare
 `pub struct ResetPressed {}` with `#[sysml::item]` + `#[derive(Debug, Clone, Copy, Default)]`, use it as
 `on = ResetPressed` with or without a `subject.*` guard, and dispatch it as `mode.dispatch_with(&ResetPressed {}, &subject)`.
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::item]
@@ -344,6 +363,8 @@ pub fn power_margin_w(available_w: f64, required_w: f64) -> f64 {
 ## Pattern 6: ISO 26262 Safety Goals, FMEA & ASIL Decomposition
 
 When using ISO 26262 annotations, include `sysml_emit::iso26262_metadata_package()` in `Model::new(...)` and `#[sysml::import("ISO26262Metadata::*")]` on the package so OMG stdlib validation passes with 0 warnings.
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::requirement(id = "SG-001")]
@@ -422,6 +443,8 @@ When the source leaves something open, write a **TBD with a reason** instead of 
 | Element itself open (part, port, item, interface, requirement, state, field) | `#[sysml::tbd(reason = "...", owner = "...", resolve_by = "preliminary")]` |
 | "Some link between A and B, protocol TBD" | `#[sysml::connect(tbd = "reason", name = "...", from = a.p, to = b.q)]` (no `interface`) |
 | Transition trigger / target open | `#[sysml::transition(on = Evt, to = Next, tbd = "reason")]` |
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::package(name = "GradualDesign")]
@@ -526,6 +549,8 @@ The design-space operators evaluate **your own** `require_constraint`s, so tell 
 | A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
 | A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]` |
 | A measured operand | `#[sysml::attr(unit = "...", evidence)]`, no default: bound -> evaluated from the design; unbound -> `unknown` and listed as `unbound` (never counts as satisfied). |
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::package(name = "KitModel")]
@@ -649,6 +674,8 @@ Software/hardware execution architecture is authored with macros on the `SysmlSt
 | Fallback | exhibit a state machine with a state named after the goal's `safe_state` |
 
 `rsysdsl lint` then checks (on macro-authored and lifted models alike): `E003` (error) `wcet > deadline`, `deadline > period`, compute-node utilization `sum(wcet/period) > maxUtilization * cores`; `E004` (error) an AI or QM partition feeding an ASIL C/D partition with no `SafetyGuardrail` partition in between and no fallback; `W001` (warning) an ASIL A..D partition not allocated to any compute node. Errors fail `rsysdsl lint` even without `--strict`. Broken connections and dangling `satisfy` (`E001`/`E002` of the old builder) are `rustc` errors here. Complete two-stage example: [`examples/automotive_aeb/`](../../../../examples/automotive_aeb/).
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
 
 ```rust
 #[sysml::package(name = "SwExecution")]

@@ -13,6 +13,7 @@ PORTAL_PAGES = [
     "trace-matrix.html",
     "safety-report.html",
     "verification-dial.html",
+    "simulation-ladder.html",
 ]
 
 VIEWER_PAGES = [
@@ -103,6 +104,22 @@ def main() -> int:
                     if lvl1 != "LEVEL 1 / 10" or lvl10 != "LEVEL 10 / 10" or "Stage 4" not in stage4:
                         page_errors.append(
                             f"dial interaction mismatch: lvl1={lvl1!r}, lvl10={lvl10!r}, stage4={stage4!r}"
+                        )
+                    metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
+                elif rel == "simulation-ladder.html":
+                    first = page.locator("#step-badge").inner_text()
+                    page.locator("#step-buttons button").nth(8).click()
+                    last = page.locator("#step-badge").inner_text()
+                    fig_visible = page.locator("#fig-scale").is_visible()
+                    bars = page.locator("#fig-scale path.bar").count()
+                    rows = page.locator("#matrix-body tr").count()
+                    page.locator("#step-buttons button").nth(7).click()
+                    viewer = page.locator("#viewer-link").get_attribute("href")
+                    if (first != "STEP 1 / 9" or last != "STEP 9 / 9" or not fig_visible
+                            or bars != 6 or rows != 4 or viewer != "net-baseline8.html"):
+                        page_errors.append(
+                            f"ladder interaction mismatch: first={first!r}, last={last!r}, "
+                            f"figure={fig_visible}, bars={bars}, rows={rows}, viewer={viewer!r}"
                         )
                     metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
                 else:

@@ -1,0 +1,145 @@
+use sysml_dsl::prelude::*;
+
+#[sysml::package(name = "UnitsProbe")]
+pub mod units_probe {
+    use super::*;
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U0Item {
+        #[sysml::attr(default = 1.0, unit = "ohm")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U1Item {
+        #[sysml::attr(default = 1.0, unit = "Ω")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U2Item {
+        #[sysml::attr(default = 1.0, unit = "MHz")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U3Item {
+        #[sysml::attr(default = 1.0, unit = "kHz")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U4Item {
+        #[sysml::attr(default = 1.0, unit = "degC")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U5Item {
+        #[sysml::attr(default = 1.0, unit = "K")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U6Item {
+        #[sysml::attr(default = 1.0, unit = "mm")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U7Item {
+        #[sysml::attr(default = 1.0, unit = "B")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U8Item {
+        #[sysml::attr(default = 1.0, unit = "bit")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U9Item {
+        #[sysml::attr(default = 1.0, unit = "byte")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U10Item {
+        #[sysml::attr(default = 1.0, unit = "kB")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U11Item {
+        #[sysml::attr(default = 1.0, unit = "MB")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U12Item {
+        #[sysml::attr(default = 1.0, unit = "MiB")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U13Item {
+        #[sysml::attr(default = 1.0, unit = "Mbit")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U14Item {
+        #[sysml::attr(default = 1.0, unit = "mA")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U15Item {
+        #[sysml::attr(default = 1.0, unit = "V")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U16Item {
+        #[sysml::attr(default = 1.0, unit = "W")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U17Item {
+        #[sysml::attr(default = 1.0, unit = "s")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U18Item {
+        #[sysml::attr(default = 1.0, unit = "ms")]
+        pub v: Quantity<f64>,
+    }
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct U19Item {
+        #[sysml::attr(default = 1.0, unit = "GHz")]
+        pub v: Quantity<f64>,
+    }
+}

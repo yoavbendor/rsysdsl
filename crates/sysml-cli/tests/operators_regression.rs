@@ -3,9 +3,10 @@
 //!
 //! These tests are written against the D2/D3 JSON contract from
 //! `docs/SPRINT_CONSOLIDATE_PLAN.md` ("JSON contract for C1 / C1-T (fixed)"):
-//! - `budget`: each domain has `status` (`pass | fail | incomplete`) and
+//! - `budget`: each domain has `status` (`pass | fail | incomplete | not_applicable`) and
 //!   `untracked` (`[{element, attribute, unit, value}]`); top-level `ok` is false
-//!   unless every limited domain is `pass`; `--strict` exits 1 when `ok` is false.
+//!   unless every limited domain is `pass`, and false when every domain is `not_applicable`;
+//!   `--strict` exits 1 when `ok` is false.
 //! - `refute`: top-level `status` (`feasible | refuted | not_applicable`);
 //!   `feasible` is `null` when `not_applicable`.
 //! - `trade-study`: top-level `status` (`ok | not_applicable`).
