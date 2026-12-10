@@ -301,9 +301,9 @@ def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
                     f"{p} has {counts[p]}" for p in more) + ")")
                 plan["placement"][part] = f"core x{low} + feature extra"
         elif has and lacks:
-            g = groups.setdefault(tuple(has), {"parts": [], "products": has, "word": word})
+            # same products and the same word in the sources: one feature; a different word, another one
+            g = groups.setdefault((tuple(has), word.lower()), {"parts": [], "products": has, "word": word})
             g["parts"].append(part)
-            g["word"] = g["word"] or word
             plan["placement"][part] = "feature"
         elif has:
             plan["review"].append(f"{part}: stated for {', '.join(has)}, unstated for the others. If the sources call "
@@ -315,6 +315,12 @@ def _plan_product_line(fn_args: dict) -> tuple[str, dict]:
         for p, how in adapted.items():
             plan["variants"].append({"part": part, "product": p, "how": how,
                                      "variant": _camel(f"{part} {p}") or f"{part}Variant"})
+    # a part without a word joins the one named group with the same products (parts that come together
+    # are one feature); with several named groups for those products it stays on its own
+    for key in [k for k in groups if k[0] != "extra" and not k[1]]:
+        named = [k for k in groups if k[0] == key[0] and k[1]]
+        if len(named) == 1:
+            groups[named[0]]["parts"].extend(groups.pop(key)["parts"])
     for key, g in groups.items():
         if key and key[0] == "extra":
             name = f"Extra{_camel(g['extra_of'])}"
