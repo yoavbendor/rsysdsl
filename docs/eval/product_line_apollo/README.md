@@ -6,8 +6,11 @@ configurations), build a correct layered product line (Pattern 11)?
 - `SOURCE.md`: the source text the model gets.
 - `BRIEF.md`: the instructions it gets.
 - `BRIEF_DOCMEM.md`: the same task with a docmem knowledge base as the only source.
-- `check_key.py <model.sysml> --rsysdsl <bin>`: scores the emitted model against the hand key
+- `check_key.py <model.sysml> --rsysdsl <bin> [--sources]`: scores the emitted model against the hand key
   (which mission type has which hardware, lint clean). Products must be named `Mission<Type>`.
+  Scored apart from the key: the rules (the rover feature requires an LM feature; the Saturn IB and
+  Saturn V stage features exclude each other; n/a when that hardware is not in features) and, with
+  `--sources`, that every attribute with a value cites a `Source:` or is a TBD.
 
 Results (Haiku, 2026-12-09):
 

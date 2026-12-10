@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Score an Apollo product-line model (emitted .sysml) against the hand key.
 
-Usage: check_key.py <model.sysml> [--rsysdsl <bin>]
+Usage: check_key.py <model.sysml> [--rsysdsl <bin>] [--sources]
 
 The key is structural, so it holds whatever names the modeler chose for modules: each
 mission type must (or must not) carry hardware whose module or variant name matches a
 keyword. Products must be named Mission<Type> (MissionC, MissionCPrime, ... MissionJ).
-Also requires: lint clean with no PL errors/warnings. Exit 0 when every check passes.
+Also requires: lint clean with no PL errors/warnings.
+
+Rules (scored apart from the key, so older scores stay comparable): a feature that brings the
+rover requires one that brings the LM, and the Saturn IB and Saturn V stage features exclude
+each other. A rule is n/a when the model keeps that hardware out of features (a product-specific
+rover, launch vehicles as module variants), since then there is no feature to state it on.
+With --sources: every attribute with a value has a doc with "Source:" or "TBD".
+Exit 0 when every check passes.
 """
 import json
 import re
@@ -40,6 +47,73 @@ def run(cmd):
     return json.loads(out.stdout) if out.stdout.strip() else {}
 
 
+def hw_of(names):
+    """Hardware keywords for a set of module/variant names."""
+    found = set()
+    for n in names:
+        key = re.sub(r"[^a-z0-9]", "", n.split(":")[-1].lower())
+        found |= {hw for hw, rx in HW.items() if re.search(rx, key)}
+        if re.search(r"saturnv(?!.*(first|second|third|stage))", key):
+            found |= {"S-IC", "S-II"}
+        if re.search(r"saturnib(?!.*(first|second|stage))", key):
+            found.add("S-IB")
+    if "J-class LM" in found:
+        found.add("LM")
+    return found
+
+
+def rules(matrix):
+    """(ok or None for n/a, description) per product-line rule."""
+    feats = {f["feature"]: f for f in matrix.get("features", [])}
+    hw = {name: hw_of(f["modules"]) for name, f in feats.items()}
+
+    def closure(name):
+        seen, todo = set(), [name]
+        while todo:
+            f = feats.get(todo.pop())
+            if not f or f["feature"] in seen:
+                continue
+            seen.add(f["feature"])
+            todo += f.get("requires", []) + ([f["variant_of"]] if f.get("variant_of") else [])
+        return seen
+
+    out = []
+    rover = [n for n, h in hw.items() if "LRV" in h]
+    if not rover:
+        out.append((None, "rover feature requires the LM (n/a: no feature brings the rover)"))
+    for n in rover:
+        ok = any("LM" in hw.get(m, set()) for m in closure(n))
+        out.append((ok, f"{n} (rover) requires an LM feature"))
+    sib = [n for n, h in hw.items() if "S-IB" in h]
+    sv = [n for n, h in hw.items() if h & {"S-IC", "S-II"}]
+    if not sib or not sv:
+        out.append((None, "Saturn IB and Saturn V features exclude each other (n/a: not both features)"))
+    for a in sib:
+        for b in sv:
+            ok = b in feats[a].get("excludes", []) or a in feats[b].get("excludes", [])
+            out.append((ok, f"{a} (S-IB) and {b} (S-IC/S-II) exclude each other"))
+    return out
+
+
+ATTR = re.compile(r"^\s*attribute\b[^;{]*?(?:\bdefault\b|=)[^;{]*([;{])", re.M)
+
+
+def sources(text):
+    """(ok, attribute line) for each attribute with a value: its body has Source: or TBD."""
+    out = []
+    for m in ATTR.finditer(text):
+        line = m.group(0).strip()
+        body = ""
+        if m.group(1) == "{":
+            depth, i = 1, m.end()
+            while depth and i < len(text):
+                depth += {"{": 1, "}": -1}.get(text[i], 0)
+                i += 1
+            body = text[m.end():i]
+        out.append(("Source:" in body or "TBD" in body, line.rstrip("{; ")))
+    return out
+
+
 def hardware(matrix, product):
     i = matrix["products"].index(product)
     names = set()
@@ -50,23 +124,7 @@ def hardware(matrix, product):
         names.add(row["module"])
         if "->" in cell:
             names.add(cell.split("->")[1].strip())
-    found = set()
-    for n in names:
-        key = re.sub(r"[^a-z0-9]", "", n.lower())
-        for hw, rx in HW.items():
-            if re.search(rx, key):
-                found.add(hw)
-    # a whole launch vehicle stands for its stages (a model at launch-vehicle level is not wrong)
-    for n in names:
-        key = re.sub(r"[^a-z0-9]", "", n.lower())
-        if re.search(r"saturnv(?!.*(first|second|third|stage))", key):
-            found |= {"S-IC", "S-II"}
-        if re.search(r"saturnib(?!.*(first|second|stage))", key):
-            found.add("S-IB")
-    # a J-class LM is also an LM
-    if "J-class LM" in found:
-        found.add("LM")
-    return found
+    return hw_of(names)
 
 
 def main():
@@ -95,8 +153,20 @@ def main():
     for ok, what in checks:
         print(("PASS " if ok else "FAIL ") + what)
     passed = sum(ok for ok, _ in checks)
-    print(f"\n{passed}/{len(checks)} checks pass; PL info: {info}")
-    sys.exit(0 if passed == len(checks) else 1)
+    rule = rules(matrix)
+    for ok, what in rule:
+        print({True: "PASS ", False: "FAIL ", None: "N/A  "}[ok] + "rule: " + what)
+    scored = [ok for ok, _ in rule if ok is not None]
+    src = sources(open(sysml, encoding="utf-8").read()) if "--sources" in args else []
+    for ok, what in src:
+        if not ok:
+            print("FAIL source: " + what)
+    print(f"\n{passed}/{len(checks)} key checks pass; PL info: {info}")
+    print(f"rules: {sum(scored)}/{len(scored)} ({len(rule) - len(scored)} n/a)")
+    if "--sources" in args:
+        print(f"sources: {sum(ok for ok, _ in src)}/{len(src)} attributes with a value cite a source or TBD")
+    all_ok = passed == len(checks) and all(scored) and all(ok for ok, _ in src)
+    sys.exit(0 if all_ok else 1)
 
 
 if __name__ == "__main__":
