@@ -90,9 +90,19 @@ def rules(matrix):
     sv = [n for n, h in hw.items() if h & {"S-IC", "S-II"}]
     if not sib or not sv:
         out.append((None, "Saturn IB and Saturn V features exclude each other (n/a: not both features)"))
+    def line(name):  # a feature and the features it is a variant of (an exclusion covers variants)
+        out = []
+        while name in feats and name not in out:
+            out.append(name)
+            name = feats[name].get("variant_of")
+        return out
+
+    def excl(x, y):
+        return any(b in feats[a].get("excludes", []) for a in line(x) for b in line(y))
+
     for a in sib:
         for b in sv:
-            ok = b in feats[a].get("excludes", []) or a in feats[b].get("excludes", [])
+            ok = excl(a, b) or excl(b, a)
             out.append((ok, f"{a} (S-IB) and {b} (S-IC/S-II) exclude each other"))
     return out
 

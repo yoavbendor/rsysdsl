@@ -22,6 +22,22 @@ Results (Haiku, 2026-12-09):
 | 4 (docmem) | Clean notes; source = docmem KB of Wikipedia "Apollo program" + 421 linked articles (wikiplain/2) | 1 | 46/48 | Model at launch-vehicle level (Saturn IB / Saturn V as module variants), LM / J-class LM as feature + variant, masses converted with `* LB`, every value with a `/// Source:` quote. Missed the LRV and the SIM bay (both in the KB). Found: one-letter enum defaults (`MissionLetter::C`) were dropped (fixed); docmem's wikiplain/2 drops wiki tables, so the crewed-flight table (LV/CSM/LM per flight) was unsearchable (wikiplain/3 added in docmem); exact IDs (`SA-503`) find nothing then. |
 | 5 (docmem) | As run 4; KB re-indexed with wikiplain/3 (tables kept as rows) | 4 | 47/48 | Read the crewed-flight table (LV, CSM and LM per flight; SA-503 etc.) and found the LRV (210 kg, J only, `requires` the LM). Still missed the SIM bay. S-IVB in the core, MissionC adapts it to a Saturn IB variant; J-class LM as a feature variant; D/F/G/H told apart by a `purpose` enum; 14 docmem calls; one honest TBD (LM stay time). Found: a `String`/`&'static str` attribute `default = "..."` was emitted unquoted (audit failed, Rust compiled), now quoted (`crates/sysml-dsl/tests/string_attr_default.rs`). |
 
+Repeats (Haiku, 2026-12-10), scored with the rule and source checks (`--sources`; the static brief
+does not ask for `Source:` lines, so its source column is shown for information only):
+
+| Run | Brief | Docs | Fix rounds | Key | Rules | Sourced values | Notes |
+|---|---|---|---|---|---|---|---|
+| 8 | static | 2e6e264 | 1 | 48/48 | 2/2 | 6/13 | `objective` enum to tell G/H apart; asked how to require one variant (now in ERRORS.md). |
+| 9 | static | 2e6e264 | 3 | 48/48 | 2/2 | 7/16 | duplicate_part_shape -> abstract stage base worked out from rustc (ERRORS.md row now links the `port(redefines)` row). |
+| 10 | static | 2e6e264 | 2 | 48/48 | 2/2 | 21/21 | Count as `f64` + `dimensionless` drew `missing_physical_unit` (ERRORS.md: counts are `i64`). |
+| 6 | docmem | 2e6e264, own KB copy | 3 | 45/48 | 1/1 (1 n/a) | 39/39 | Launch vehicles as whole modules; no J-class LM, rover or SIM bay. Product `adapt` cannot reach a feature usage (now in ERRORS.md); `String` broke `Copy` (now in ERRORS.md). |
+| 7 | docmem | 2e6e264, own KB copy | 1 | 46/48 | n/a (2) | 20/20 | Chose to leave the extended LM and rover out of scope; `String` broke `Copy`. |
+
+Static brief: 3/3 runs at 48/48 with both rules. Docmem brief (runs 5-7): 47, 45, 46 of 48; every
+run misses J-class hardware the KB has (SIM bay 3/3, rover 2/3, extended LM 2/3), and the sourcing
+is complete. The gap is the brief, not search: unlike SOURCE.md, nothing tells the modeler which
+hardware each mission type differs by, so it stops at the launch vehicle and the LM.
+
 This folder lives under `docs/` on purpose: the `no_eval_domain_terms` guard keeps eval subjects out of
 what the modeling agent reads (the skill, `tools/`, the library), so the eval measures the docs, not
 recall of its own answers. Re-run run 2 against the neutral notes before trusting its numbers.
