@@ -17,7 +17,7 @@ rnanoarrow = { workspace = true }
 
 [features]
 # Parquet run output (`net-sim --out <dir> --format parquet`): compiles the vendored C++
-# nanoarrow2parquet writer through rnanoarrow. Needs a C++23 compiler: GCC >= 12 or clang >= 17
+# nanoarrow2parquet writer through rnanoarrow. Needs a C++23 compiler: GCC >= 12 or clang >= 16
 # (an older default, e.g. GCC 11 on Ubuntu 22.04: `CXX=g++-13 cargo build --features parquet`).
 parquet = ["rnanoarrow/parquet"]
 
