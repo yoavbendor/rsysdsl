@@ -166,6 +166,11 @@ impl<'a> RoleIndex<'a> {
         Self { defs }
     }
 
+    /// Every part definition of the model, by name.
+    pub fn defs(&self) -> impl Iterator<Item = &'a PartDef> + '_ {
+        self.defs.values().copied()
+    }
+
     pub fn get(&self, name: &str) -> Option<&'a PartDef> {
         self.defs.get(simple(name)).copied()
     }

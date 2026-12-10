@@ -70,3 +70,47 @@ pub(crate) fn cmd_product_matrix(
     }
     ExitCode::SUCCESS
 }
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum LayerFormat {
+    Json,
+    Markdown,
+}
+
+/// `rsysdsl layer`: a layering proposal (core, module variants, product feature candidates,
+/// product attributes) for a model whose products are still mixed in one place.
+pub(crate) fn cmd_layer(
+    model_name: &str,
+    files: &[PathBuf],
+    products: &[String],
+    variation: Option<&str>,
+    format: LayerFormat,
+    pretty: bool,
+) -> ExitCode {
+    let model = match crate::load_files_or_builtin(files, model_name) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if sysml_emit::product_line::PlIndex::new(&model).is_product_line() {
+        eprintln!("note: this model is already layered: see `rsysdsl product-matrix`");
+    }
+    let (products, source) = match sysml_emit::layer_proposal::find_products(&model, products, variation) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let proposal = sysml_emit::layer_proposal::propose_layers(&model, &products, &source);
+    match format {
+        LayerFormat::Markdown => print!("{}", sysml_emit::layer_proposal::layer_proposal_markdown(&proposal)),
+        LayerFormat::Json => {
+            let r = if pretty { serde_json::to_string_pretty(&proposal) } else { serde_json::to_string(&proposal) };
+            println!("{}", r.unwrap_or_default());
+        }
+    }
+    ExitCode::SUCCESS
+}

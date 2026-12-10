@@ -708,6 +708,33 @@ mod tests {
     use super::*;
     use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
 
+    /// `rsysdsl layer` on this mixed family: the layers `examples/power_tools_line` was built with.
+    #[test]
+    fn layer_proposal_finds_core_battery_variants_and_one_feature_per_tool() {
+        use sysml_emit::layer_proposal::{find_products, propose_layers};
+        let model = build_model();
+        let (products, source) = find_products(&model, &[], None).unwrap();
+        assert_eq!(source, "variation PowerToolVariant");
+        assert_eq!(products, ["CordlessDrill", "ImpactDriver", "CircularSaw"]);
+        let p = propose_layers(&model, &products, &source);
+        let core: Vec<String> = p.core.iter().map(|c| format!("{}: {}", c.usage, c.module)).collect();
+        assert_eq!(
+            core,
+            ["battery: Battery18VBase", "inverter: MotorInverterStage", "mcu: ToolControllerMcu", "motor: SpindleMotor", "tempSensor: MotorTempSensor", "trigger: TriggerHmi"]
+        );
+        assert_eq!(p.module_variants.len(), 1);
+        assert_eq!(p.module_variants[0].from_variation, ["Battery18V2Ah", "Battery18V5Ah"]);
+        // The saw's arbor and guard always come together: one candidate, not two.
+        let saw = p.features.iter().find(|f| f.products == ["CircularSaw"]).unwrap();
+        assert_eq!(saw.parts, ["bladeArbor: CircularBladeArbor", "guardInterlock: BladeGuardInterlock"]);
+        assert_eq!(p.features.len(), 3);
+        assert!(p.features.iter().all(|f| f.single_product));
+        // The products' own attributes are what the layered model keeps on each product.
+        assert_eq!(p.product_attributes["CordlessDrill"], ["ratedPower", "maxNoiseDb", "mass", "maxTorqueNm"]);
+        // The reference each tool holds to its own base is not a part to layer.
+        assert!(p.features.iter().all(|f| f.parts.iter().all(|x| !x.starts_with("base:"))));
+    }
+
     #[test]
     fn model_audits_zero_errors_zero_warnings_zero_orphans() {
         let model = build_model();

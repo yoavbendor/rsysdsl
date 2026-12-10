@@ -112,6 +112,30 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Product line migration: propose the layers (product core, module variants, product feature
+    /// candidates, product attributes) for a model whose products are still mixed in one place.
+    Layer {
+        /// `.sysml` files to lift (uses `--model` when empty).
+        #[arg(long)]
+        files: Vec<PathBuf>,
+
+        /// Built-in model name when `--files` is empty.
+        #[arg(long, default_value = "power-tools-family")]
+        model: String,
+
+        /// The products (part definitions), comma-separated; default: the variants of a `variation`.
+        #[arg(long, value_delimiter = ',')]
+        products: Vec<String>,
+
+        /// The `variation part def` that lists the products (default: the one whose variants have the most parts).
+        #[arg(long)]
+        variation: Option<String>,
+
+        /// Output format.
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: product_line_cmd::LayerFormat,
+    },
+
     /// Lift existing `.sysml` files into compilable Rust DSL (`#[sysml::*]`) source code.
     Lift {
         /// Input `.sysml` file paths.
@@ -413,6 +437,15 @@ enum Commands {
         /// TCP port for `--serve`.
         #[arg(long, default_value_t = 8080)]
         port: u16,
+
+        /// Product line page instead of the diagram viewer: modules at the bottom, core and product
+        /// features in the middle, products on top; pick a product to highlight its path.
+        #[arg(long)]
+        product_line: bool,
+
+        /// Product line page with this product's path highlighted (implies `--product-line`).
+        #[arg(long)]
+        product: Option<String>,
     },
 
     /// Scaffold a new compiling model crate (defaults to an out-of-source standalone crate in ~/my_sys/<name>).
@@ -937,6 +970,7 @@ fn command_name(cmd: &Commands) -> &'static str {
     match cmd {
         Commands::Emit { .. } => "emit",
         Commands::ProductMatrix { .. } => "product-matrix",
+        Commands::Layer { .. } => "layer",
         Commands::Lift { .. } => "lift",
         Commands::RoundtripCheck { .. } => "roundtrip-check",
         Commands::Verify { .. } => "verify",
@@ -1002,6 +1036,13 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             format,
             output,
         } => product_line_cmd::cmd_product_matrix(&model, &files, format, output, pretty),
+        Commands::Layer {
+            files,
+            model,
+            products,
+            variation,
+            format,
+        } => product_line_cmd::cmd_layer(&model, &files, &products, variation.as_deref(), format, pretty),
         Commands::Lift {
             files,
             output,
@@ -1128,6 +1169,25 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             trace,
             aspect,
             port,
+            product_line,
+            product,
+        } if product_line || product.is_some() => {
+            let _ = (view, theme, json_snapshot, serve, trace, aspect, port);
+            cmd_view_product_line(&files, &model, output, title, product.as_deref())
+        }
+        Commands::View {
+            files,
+            model,
+            output,
+            view,
+            theme,
+            title,
+            json_snapshot,
+            serve,
+            trace,
+            aspect,
+            port,
+            ..
         } => cmd_view(
             &files,
             &model,
@@ -1620,6 +1680,61 @@ fn cmd_budget(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// `rsysdsl view --product-line [--product P]`: the product line page (`product_line_view`).
+fn cmd_view_product_line(
+    files: &[PathBuf],
+    model_name: &str,
+    output: Option<PathBuf>,
+    title: Option<String>,
+    product: Option<&str>,
+) -> ExitCode {
+    let (model, stem, dir) = if files.is_empty() {
+        match resolve_builtin_model(model_name) {
+            Ok(m) => (m, model_name.to_string(), PathBuf::new()),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        let units = match read_units_with_std(files) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let lifted = lift_sysml_units(&units);
+        if !lifted.parse_errors.is_empty() {
+            lifted.parse_errors.iter().for_each(|e| eprintln!("parse error: {e}"));
+            return ExitCode::from(2);
+        }
+        let stem = files[0].file_stem().and_then(|s| s.to_str()).unwrap_or("product_line").to_string();
+        let dir = files[0].parent().map(PathBuf::from).unwrap_or_default();
+        (lifted.model, stem, dir)
+    };
+    let matrix = sysml_emit::product_line::product_matrix(&model);
+    if matrix.products.is_empty() {
+        eprintln!("error: no products: `view --product-line` needs a model with #[sysml::product] parts");
+        return ExitCode::from(2);
+    }
+    if let Some(p) = product {
+        if !matrix.products.iter().any(|x| x == p) {
+            eprintln!("error: unknown product `{p}`; products: {}", matrix.products.join(", "));
+            return ExitCode::from(2);
+        }
+    }
+    let title = title.unwrap_or_else(|| format!("{stem}: product line"));
+    let html = sysml_emit::product_line_view::product_line_html(&matrix, &title, product);
+    let out = output.unwrap_or_else(|| dir.join(format!("{stem}.product-line.html")));
+    if let Err(e) = std::fs::write(&out, html) {
+        eprintln!("error: cannot write {}: {e}", out.display());
+        return ExitCode::from(2);
+    }
+    println!("{}", out.display());
+    ExitCode::SUCCESS
+}
+
 fn cmd_view(
     files: &[PathBuf],
     model_name: &str,
