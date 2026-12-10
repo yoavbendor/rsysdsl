@@ -1,5 +1,6 @@
-//! Run every PowerTools scenario and write one live HTML page: block diagram, data flow, events, verdicts.
-//! Usage: cargo run -p power-tools-family-sim --example live [OUTPUT_DIR]   (default: target/sim-live)
+//! Run every PowerTools scenario and write one live HTML page: block diagram derived from the model,
+//! data flow, events and verdicts. Usage: cargo run -p power-tools-family-sim --example live [OUTPUT_DIR]
+//! (default: target/sim-live)
 
 use std::path::Path;
 
@@ -10,7 +11,7 @@ fn main() -> std::io::Result<()> {
     let page = sysml_sim::live::write_page(
         "PowerTools",
         power_tools_family_sim::scenarios(),
-        Some(&power_tools_family_sim::diagram()),
+        &power_tools_family::build_model(),
         Path::new(&out),
     )?;
     println!("{}", page.display());

@@ -9,8 +9,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
 use serde_json::json;
+use sysml_ir::{ConnectionUsage, Model, PackageMember, PartUsage};
 
 use crate::{RegisteredScenario, RunResult};
 
@@ -19,8 +22,40 @@ use crate::{RegisteredScenario, RunResult};
 /// Block ids are the model's part names, so the diagram can be matched to the SysML model.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Diagram {
+    pub width: f64,
+    pub height: f64,
     pub blocks: Vec<DiagramBlock>,
     pub flows: Vec<DiagramFlow>,
+}
+
+fn collect_part(p: &PartUsage, names: &mut BTreeSet<String>, conns: &mut Vec<ConnectionUsage>) {
+    if let Some(n) = &p.name {
+        names.insert(n.clone());
+    }
+    conns.extend(p.connections.iter().cloned());
+    for c in &p.nested_parts {
+        collect_part(c, names, conns);
+    }
+}
+
+fn collect_members(
+    members: &[PackageMember],
+    names: &mut BTreeSet<String>,
+    conns: &mut Vec<ConnectionUsage>,
+) {
+    for m in members {
+        match m {
+            PackageMember::Package(p) => collect_members(&p.members, names, conns),
+            PackageMember::PartDef(d) => {
+                conns.extend(d.connections.iter().cloned());
+                for p in &d.parts {
+                    collect_part(p, names, conns);
+                }
+            }
+            PackageMember::PartUsage(p) => collect_part(p, names, conns),
+            _ => {}
+        }
+    }
 }
 
 /// One block; `(x, y)` is its centre on a 1000 x 400 canvas.
@@ -43,6 +78,131 @@ pub struct DiagramFlow {
 }
 
 impl Diagram {
+    /// Derive the diagram from the model, with no per-model code. Each part instance that has
+    /// signals is a block (signals are named `<instance>.<attribute>`). Each connection whose two
+    /// ends belong to blocks is a flow; the end's owner is the path segment before its port.
+    /// The flow carries the source block's first signal, and is labelled by the link type.
+    /// Blocks are laid out in columns by flow depth.
+    pub fn from_model(model: &Model, run: &RunResult) -> Diagram {
+        let mut instances = BTreeSet::new();
+        let mut conns: Vec<ConnectionUsage> = Vec::new();
+        for m in &model.packages {
+            collect_members(&m.members, &mut instances, &mut conns);
+        }
+        let owner = |path: &str| -> Option<String> {
+            let segs: Vec<&str> = path.split('.').collect();
+            (segs.len() >= 2).then(|| segs[segs.len() - 2].to_string())
+        };
+        let mut flows: Vec<(String, String, String)> = Vec::new();
+        for c in &conns {
+            let (Some(from), Some(to)) = (&c.from, &c.to) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (owner(from), owner(to)) else {
+                continue;
+            };
+            if a == b || !instances.contains(&a) || !instances.contains(&b) {
+                continue;
+            }
+            let label = c
+                .type_name
+                .as_deref()
+                .map(|t| {
+                    t.trim_end_matches("Link")
+                        .trim_end_matches("Channel")
+                        .to_lowercase()
+                })
+                .or_else(|| c.name.clone())
+                .unwrap_or_default();
+            flows.push((a, b, label));
+        }
+        let signals_of = |inst: &str| -> Vec<String> {
+            run.trace
+                .signals
+                .iter()
+                .filter(|s| s.name.split_once('.').is_some_and(|(p, _)| p == inst))
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let mut nodes: BTreeSet<String> = BTreeSet::new();
+        for (a, b, _) in &flows {
+            nodes.insert(a.clone());
+            nodes.insert(b.clone());
+        }
+        for inst in &instances {
+            if !signals_of(inst).is_empty() {
+                nodes.insert(inst.clone());
+            }
+        }
+        // Column = breadth-first distance from the nodes nothing flows into. Breadth-first
+        // search terminates on cycles, so every node gets its shortest distance.
+        let mut indeg: BTreeMap<&str, usize> = nodes.iter().map(|n| (n.as_str(), 0)).collect();
+        for (_, b, _) in &flows {
+            *indeg.get_mut(b.as_str()).unwrap() += 1;
+        }
+        let mut depth: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut starts: Vec<&str> = indeg
+            .iter()
+            .filter(|(_, d)| **d == 0)
+            .map(|(n, _)| *n)
+            .collect();
+        starts.extend(nodes.iter().map(|n| n.as_str())); // cycles with no source
+        for start in starts {
+            if depth.contains_key(start) {
+                continue;
+            }
+            depth.insert(start, 0);
+            let mut queue = std::collections::VecDeque::from([start]);
+            while let Some(u) = queue.pop_front() {
+                let du = depth[u];
+                for (a, b, _) in &flows {
+                    if a == u && !depth.contains_key(b.as_str()) {
+                        depth.insert(b.as_str(), du + 1);
+                        queue.push_back(b.as_str());
+                    }
+                }
+            }
+        }
+        let max_depth = depth.values().copied().max().unwrap_or(0);
+        let mut per_column: BTreeMap<usize, usize> = BTreeMap::new();
+        for d in depth.values() {
+            *per_column.entry(*d).or_default() += 1;
+        }
+        let max_rows = per_column.values().copied().max().unwrap_or(1);
+        let mut seen: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut diagram = Diagram {
+            width: 180.0 + 190.0 * max_depth as f64,
+            height: 140.0 + 120.0 * max_rows as f64,
+            ..Diagram::default()
+        };
+        for n in &nodes {
+            let d = depth[n.as_str()];
+            let row = *seen.entry(d).or_default();
+            *seen.get_mut(&d).unwrap() += 1;
+            diagram.blocks.push(DiagramBlock {
+                id: n.clone(),
+                label: n.clone(),
+                x: 90.0 + 190.0 * d as f64,
+                y: 70.0 + 120.0 * row as f64,
+                signals: signals_of(n),
+            });
+        }
+        for (a, b, label) in flows {
+            let signal = signals_of(&a)
+                .into_iter()
+                .chain(signals_of(&b))
+                .next()
+                .unwrap_or_default();
+            diagram.flows.push(DiagramFlow {
+                from: a,
+                to: b,
+                signal,
+                label,
+            });
+        }
+        diagram
+    }
+
     pub fn block(mut self, id: &str, label: &str, x: f64, y: f64, signals: &[&str]) -> Self {
         self.blocks.push(DiagramBlock {
             id: id.into(),
@@ -104,20 +264,23 @@ pub struct LiveScenario {
     pub name: String,
     pub description: String,
     pub expect_pass: bool,
+    pub diagram: Diagram,
     pub run: RunResult,
 }
 
 /// Run every registered scenario and keep its trace.
-pub fn collect(scenarios: Vec<RegisteredScenario>) -> Vec<LiveScenario> {
+pub fn collect(scenarios: Vec<RegisteredScenario>, model: &Model) -> Vec<LiveScenario> {
     scenarios
         .into_iter()
         .map(|s| {
             let outcome = (s.run)();
+            let diagram = Diagram::from_model(model, &outcome.run);
             LiveScenario {
                 key: s.key.to_string(),
                 name: s.name.to_string(),
                 description: s.description.to_string(),
                 expect_pass: s.expect_pass,
+                diagram,
                 run: decimate(outcome.run, MAX_SAMPLES),
             }
         })
@@ -147,8 +310,8 @@ fn decimate(mut run: RunResult, max: usize) -> RunResult {
 }
 
 /// Build the page for `title` (a model or crate name) from already-run scenarios.
-pub fn live_html(title: &str, scenarios: &[LiveScenario], diagram: Option<&Diagram>) -> String {
-    let payload = json!({ "title": title, "scenarios": scenarios, "diagram": diagram });
+pub fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
+    let payload = json!({ "title": title, "scenarios": scenarios });
     // A `</script>` inside the data would end the script block early.
     let data = serde_json::to_string(&payload)
         .expect("scenarios serialize")
@@ -162,17 +325,10 @@ pub fn live_html(title: &str, scenarios: &[LiveScenario], diagram: Option<&Diagr
 pub fn write_page(
     title: &str,
     scenarios: Vec<RegisteredScenario>,
-    diagram: Option<&Diagram>,
+    model: &Model,
     out_dir: &Path,
 ) -> io::Result<PathBuf> {
-    let runs = collect(scenarios);
-    if let Some(d) = diagram {
-        for run in &runs {
-            for p in d.problems(&run.run) {
-                eprintln!("warning: {} ({}): {p}", title, run.name);
-            }
-        }
-    }
+    let runs = collect(scenarios, model);
     fs::create_dir_all(out_dir)?;
     let slug: String = title
         .chars()
@@ -185,7 +341,7 @@ pub fn write_page(
         })
         .collect();
     let path = out_dir.join(format!("{slug}.html"));
-    fs::write(&path, live_html(title, &runs, diagram))?;
+    fs::write(&path, live_html(title, &runs))?;
     Ok(path)
 }
 
@@ -242,7 +398,7 @@ const TEMPLATE: &str = r##"<!DOCTYPE html>
   .desc { color:var(--mut); max-width:900px; }
   .empty { color:var(--mut); font-style:italic; }
   #diagram { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px; }
-  #diagram svg { width:100%; height:auto; max-height:440px; display:block; }
+  #diagram svg { width:100%; height:auto; display:block; }
 </style>
 </head>
 <body>
@@ -335,7 +491,7 @@ function show(i) {
       <span id="t" style="font-variant-numeric:tabular-nums;min-width:110px">0.00 s</span>
     </div>
     <div class="tl">${ticks}</div>
-    ${PAGE.diagram ? '<h2>Block diagram</h2><div id="diagram"></div>' : ''}
+    ${sc.diagram.blocks.length ? '<h2>Block diagram</h2><div id="diagram"></div>' : ''}
     <h2>Data flow</h2>
     ${n ? groupHtml : '<div class="empty">This run recorded no signals.</div>'}
     <h2>Events</h2>
@@ -367,8 +523,8 @@ function animateFlows() {
 requestAnimationFrame(animateFlows);
 
 function diagramSVG(idx) {
-  const D = PAGE.diagram;
-  if (!D || !sc) return '';
+  const D = sc && sc.diagram;
+  if (!D || !D.blocks.length) return '';
   const tr = sc.run.trace;
   const now = {}, norm = {};
   tr.signals.forEach(s => {
@@ -380,6 +536,7 @@ function diagramSVG(idx) {
   });
   const B = {};
   const HW = 85;
+  const W = D.width || 1000, H = D.height || 400;
   D.blocks.forEach(b => {
     const h = 30 + 17 * Math.max(1, b.signals.length);
     const act = Math.max(0, ...b.signals.map(s => norm[s] || 0));
@@ -391,7 +548,7 @@ function diagramSVG(idx) {
     const ty = Math.abs(uy) > 1e-9 ? (b.h / 2) / Math.abs(uy) : Infinity;
     return Math.min(tx, ty) + 4;
   };
-  let out = `<svg viewBox="0 0 1000 400" role="img" aria-label="block diagram">
+  let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="block diagram">
     <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" style="fill:var(--mut)"/></marker></defs>`;
   D.flows.forEach(f => {
@@ -421,7 +578,8 @@ function diagramSVG(idx) {
     out += `<text x="${x + 10}" y="${y + 19}" font-size="14" font-weight="600" style="fill:var(--fg)">${esc(b.label)}</text>`;
     b.signals.forEach((s, i) => {
       const yy = y + 38 + 17 * i;
-      out += `<text x="${x + 10}" y="${yy}" font-size="12" style="fill:var(--mut)">${esc(s)}</text>
+      const short = s.indexOf('.') > 0 ? s.slice(s.indexOf('.') + 1) : s;
+      out += `<text x="${x + 10}" y="${yy}" font-size="12" style="fill:var(--mut)">${esc(short)}</text>
         <text x="${x + 2 * HW - 10}" y="${yy}" font-size="12" text-anchor="end" style="fill:var(--fg)">${esc(fmt(now[s]))}</text>`;
     });
   });

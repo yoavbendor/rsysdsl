@@ -1,5 +1,6 @@
-//! Run every Apollo11 scenario and write one live HTML page: block diagram, data flow, events, verdicts.
-//! Usage: cargo run -p apollo11-sim --example live [OUTPUT_DIR]   (default: target/sim-live)
+//! Run every Apollo11 scenario and write one live HTML page: block diagram derived from the model,
+//! data flow, events and verdicts. Usage: cargo run -p apollo11-sim --example live [OUTPUT_DIR]
+//! (default: target/sim-live)
 
 use std::path::Path;
 
@@ -10,7 +11,7 @@ fn main() -> std::io::Result<()> {
     let page = sysml_sim::live::write_page(
         "Apollo11",
         apollo11_sim::scenarios(),
-        Some(&apollo11_sim::diagram()),
+        &apollo11_model::build_apollo11_model(),
         Path::new(&out),
     )?;
     println!("{}", page.display());

@@ -1,5 +1,6 @@
-//! Run every Microwave scenario and write one live HTML page: block diagram, data flow, events, verdicts.
-//! Usage: cargo run -p microwave-sim --example live [OUTPUT_DIR]   (default: target/sim-live)
+//! Run every Microwave scenario and write one live HTML page: block diagram derived from the model,
+//! data flow, events and verdicts. Usage: cargo run -p microwave-sim --example live [OUTPUT_DIR]
+//! (default: target/sim-live)
 
 use std::path::Path;
 
@@ -10,7 +11,7 @@ fn main() -> std::io::Result<()> {
     let page = sysml_sim::live::write_page(
         "Microwave",
         microwave_sim::scenarios(),
-        Some(&microwave_sim::diagram()),
+        &microwave::build_model(),
         Path::new(&out),
     )?;
     println!("{}", page.display());

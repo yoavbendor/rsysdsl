@@ -233,12 +233,12 @@ impl Scenario for ToolDutyScenario {
             0.0
         };
         vec![
-            ("battery_soc", soc),
-            ("battery_energy_j", self.battery_energy_j),
-            ("motor_temp_k", self.motor_temp_k),
-            ("motor_temp_rise_k", self.motor_temp_k - self.t_amb()),
-            ("phase_current_a", self.phase_current_a),
-            ("runtime_s", self.runtime_s),
+            ("battery.battery_soc", soc),
+            ("battery.battery_energy_j", self.battery_energy_j),
+            ("motor.motor_temp_k", self.motor_temp_k),
+            ("motor.motor_temp_rise_k", self.motor_temp_k - self.t_amb()),
+            ("inverter.phase_current_a", self.phase_current_a),
+            ("tool.runtime_s", self.runtime_s),
         ]
     }
 
@@ -430,16 +430,4 @@ mod tests {
             .iter()
             .any(|e| e.name == "thermalCutoff"));
     }
-}
-
-/// Block diagram for the live page: battery, inverter, motor and the heat path to ambient.
-pub fn diagram() -> sysml_sim::live::Diagram {
-    sysml_sim::live::Diagram::default()
-        .block("Battery", "Battery pack", 130.0, 200.0, &["battery_soc", "battery_energy_j"])
-        .block("Inverter", "Inverter", 400.0, 200.0, &["phase_current_a"])
-        .block("Motor", "Motor", 670.0, 200.0, &["motor_temp_k", "motor_temp_rise_k"])
-        .block("Ambient", "Ambient", 670.0, 350.0, &["runtime_s"])
-        .flow("Battery", "Inverter", "phase_current_a", "DC current")
-        .flow("Inverter", "Motor", "phase_current_a", "3-phase")
-        .flow("Motor", "Ambient", "motor_temp_rise_k", "heat")
 }
