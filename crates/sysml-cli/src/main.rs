@@ -1948,6 +1948,7 @@ fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model, String> {
         "power-tools-family" => Ok(power_tools_family::build_model()),
         "power-tools-line" => Ok(power_tools_line::build_model()),
         "ptp-switch" => Ok(ptp_switch::build_model()),
+        "networked-sensors" => Ok(networked_sensors::model()),
         other => Err(format!(
             "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family, power-tools-line, ptp-switch)"
         )),
@@ -2764,6 +2765,7 @@ fn verify_registry() -> sysml_sim::Registry {
     registry.extend(dishwasher_sim::scenarios());
     registry.extend(power_tools_family_sim::scenarios());
     registry.extend(ptp_switch_sim::scenarios());
+    registry.extend(networked_sensors::scenarios());
     registry
 }
 
@@ -2792,6 +2794,7 @@ fn cmd_sim_view(model: &str, out: Option<PathBuf>, pretty: bool) -> ExitCode {
         "apollo11-model" => "Apollo11PoweredDescentModel",
         "power-tools-family" => "PowerToolsFamily",
         "ptp-switch" => "PtpSwitchModel",
+        "networked-sensors" => "NetworkedSensorsModel",
         other => {
             eprintln!("no registered simulation for model `{other}`");
             return ExitCode::from(2);
