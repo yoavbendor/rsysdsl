@@ -23,6 +23,7 @@ docs/eval/product_line_oresat/progress_report.py <log_dir> --crate <crate> --sco
 | h45pl3 | Haiku 4.5 | product line | yes | 0.967 | 7 | 11 | 1 | 33 | $0.47 |
 | h45long1 | Haiku 4.5 | product line, 1000-step budget | stopped at step 34 (API credit) | 0.932 | 11 | 23 | - | 34 | $0.48 |
 | h45long2 | Haiku 4.5 | product line, 1000-step budget, 120k context budget | yes, step 53 | 0.62 (0.83 if `OreSat` is read as OreSat1) | 14 | 43 | 3 | 53 | $1.02 |
+| h45long3 | Haiku 4.5 | product line, 1000-step budget, no context budget | yes, step 49 | 0.989 | 7 | 16 | 1 | 49 | $0.69 |
 
 Every product-line run is PL-lint clean with 0 lint warnings.
 
@@ -44,3 +45,6 @@ Every product-line run is PL-lint clean with 0 lint warnings.
   gates pass, not when it runs out of ideas. Its last write was identical to an earlier one (one return, no loop).
   The gates passed a weaker model: no ADCS card in the core, DxWiFi only on OreSat1, 8 solar modules on OreSat0.5
   (6 in cards.csv), no CFC on OreSat1, no diode test, and OreSat1 named `OreSat`, as the sources call it.
+- h45long3, the same setup with no context budget, also finished by itself (step 49, peak prompt 108k tokens, never
+  compacted) and scored 0.989: only OreSat0.5's diode test is missing. Two long runs of the same model scored 0.62
+  and 0.989, so one run of a weak model says little; the spread comes from the plan it writes at the start.
