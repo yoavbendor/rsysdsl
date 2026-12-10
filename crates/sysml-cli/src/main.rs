@@ -162,6 +162,17 @@ enum Commands {
         reemitted_out: Option<PathBuf>,
     },
 
+    /// Run a model's registered simulations and write one live HTML page: block diagram derived
+    /// from the model, data flow, events and verdicts (open it in a browser; works offline).
+    SimView {
+        /// Built-in model name (`dishwasher`, `microwave`, `apollo11-model`, `power-tools-family`, `ptp-switch`).
+        #[arg(long)]
+        model: String,
+        /// Output directory (default: `target/sim-live`); the file is `<model>.html`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
     /// Execute registered closed-loop verification scenarios (sysml-sim) and emit JSON verdicts.
     Verify {
         /// Scenario name or alias (see `--list`); `all` runs every registered scenario.
@@ -974,6 +985,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Lift { .. } => "lift",
         Commands::RoundtripCheck { .. } => "roundtrip-check",
         Commands::Verify { .. } => "verify",
+        Commands::SimView { .. } => "sim-view",
         Commands::ModelCheck { .. } => "model-check",
         Commands::Audit { .. } => "audit",
         Commands::Tbd { .. } => "tbd",
@@ -1052,6 +1064,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             files,
             reemitted_out,
         } => cmd_roundtrip_check(&files, reemitted_out, pretty),
+        Commands::SimView { model, out } => cmd_sim_view(&model, out, pretty),
         Commands::Verify {
             scenario,
             list,
@@ -2769,6 +2782,50 @@ impl Serialize for AllVerifyOutput {
             map.serialize_entry(key, report)?;
         }
         map.end()
+    }
+}
+
+fn cmd_sim_view(model: &str, out: Option<PathBuf>, pretty: bool) -> ExitCode {
+    let sim_model = match model {
+        "dishwasher" => "DishwasherModel",
+        "microwave" => "MicrowaveModel",
+        "apollo11-model" => "Apollo11PoweredDescentModel",
+        "power-tools-family" => "PowerToolsFamily",
+        "ptp-switch" => "PtpSwitchModel",
+        other => {
+            eprintln!("no registered simulation for model `{other}`");
+            return ExitCode::from(2);
+        }
+    };
+    let ir = match resolve_builtin_model(model) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let scenarios: Vec<_> = verify_registry()
+        .iter()
+        .filter(|s| s.model == sim_model)
+        .cloned()
+        .collect();
+    if scenarios.is_empty() {
+        eprintln!("no scenarios registered for {sim_model}");
+        return ExitCode::from(2);
+    }
+    let dir = out.unwrap_or_else(|| PathBuf::from("target/sim-live"));
+    match sysml_sim::live::write_page(model, scenarios, &ir, &dir) {
+        Ok(path) => {
+            print_json(
+                &serde_json::json!({ "ok": true, "output": path.display().to_string() }),
+                pretty,
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sim-view: {e}");
+            ExitCode::from(2)
+        }
     }
 }
 

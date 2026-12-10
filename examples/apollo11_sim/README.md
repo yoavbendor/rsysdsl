@@ -1,11 +1,9 @@
-# Apollo 11 powered descent simulation
+# apollo11_sim — live simulation page
 
-Builds the simulation, runs every scenario, and writes one live HTML page with the data flow, events and requirement results.
+Runs this model's simulations and writes one live HTML page: a block diagram derived from the model, the data flow, events and requirement results.
 
 ```bash
-cargo run -p apollo11-sim --example live
+cargo run -q -p sysml-cli -- sim-view --model apollo11-model
 ```
 
-Then open `target/sim-live/apollo11.html` in a browser. It works offline. Use **Play** or the scrubber to move through the recorded run, pick a scenario tab at the top, and click an event to jump to it.
-
-Scenarios: nominal landing and the stuck DPS throttle fault (the requirements are expected to fail).
+Open `target/sim-live/apollo11-model.html` in a browser; it works offline. Use **Play** or the scrubber to move through the recorded run. The connectors move only while the sim is playing. Choose a scenario tab at the top, and use the zoom menu to scale the diagram (it opens fitted to the area, and scrolls when zoomed in).

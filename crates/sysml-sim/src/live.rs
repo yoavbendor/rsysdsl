@@ -397,8 +397,8 @@ const TEMPLATE: &str = r##"<!DOCTYPE html>
   td.num { font-variant-numeric:tabular-nums; white-space:nowrap; }
   .desc { color:var(--mut); max-width:900px; }
   .empty { color:var(--mut); font-style:italic; }
-  #diagram { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px; }
-  #diagram svg { width:100%; height:auto; display:block; }
+  #diagram { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px; height:460px; overflow:auto; }
+  #diagram svg { display:block; margin:0 auto; }
 </style>
 </head>
 <body>
@@ -420,7 +420,7 @@ const fmt = x => {
 };
 const groupOf = name => { const i = name.indexOf('.'); return i > 0 ? name.slice(0, i) : 'signals'; };
 
-let sc = null, idx = 0, timer = null, speed = 1, drawn = [];
+let sc = null, idx = 0, timer = null, speed = 1, drawn = [], zoom = 1;
 
 function renderTabs(active) {
   $('#tabs').innerHTML = PAGE.scenarios.map((s, i) =>
@@ -483,6 +483,10 @@ function show(i) {
     <div class="ctl">
       <button id="play">Play</button>
       <button id="reset">Reset</button>
+      <label>Diagram zoom <select id="zoom">
+        <option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>fit</option>
+        <option value="1.5">150%</option><option value="2">200%</option>
+      </select></label>
       <select id="speed">
         <option value="0.5">0.5×</option><option value="1" selected>1×</option>
         <option value="2">2×</option><option value="4">4×</option><option value="8">8×</option>
@@ -502,6 +506,7 @@ function show(i) {
   $('#play').onclick = () => (timer ? stop() : play());
   $('#reset').onclick = () => { stop(); seek(0); };
   $('#speed').onchange = e => { speed = +e.target.value; };
+  $('#zoom').onchange = e => { zoom = +e.target.value; seek(idx); };
   $('#scrub').oninput = e => { stop(); seek(+e.target.value); };
   document.querySelectorAll('.events button').forEach(b =>
     b.onclick = () => { stop(); seek(nearest(+b.dataset.t)); });
@@ -516,8 +521,11 @@ function show(i) {
 // active. The dash phase is driven by one animation loop, so the arrows keep moving when paused.
 let dashPhase = 0;
 function animateFlows() {
-  dashPhase = (dashPhase + 0.5) % 32;
-  document.querySelectorAll('#diagram .flow').forEach(e => e.setAttribute('stroke-dashoffset', -dashPhase));
+  // Motion only while the sim is playing: not before it starts, and not after it ends or on pause.
+  if (timer) {
+    dashPhase = (dashPhase + 0.5) % 32;
+    document.querySelectorAll('#diagram .flow').forEach(e => e.setAttribute('stroke-dashoffset', -dashPhase));
+  }
   requestAnimationFrame(animateFlows);
 }
 requestAnimationFrame(animateFlows);
@@ -548,7 +556,9 @@ function diagramSVG(idx) {
     const ty = Math.abs(uy) > 1e-9 ? (b.h / 2) / Math.abs(uy) : Infinity;
     return Math.min(tx, ty) + 4;
   };
-  let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="block diagram">
+  const area = document.getElementById('diagram');
+  const fit = Math.min(((area && area.clientWidth) || 900) / W, 420 / H) * zoom;
+  let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="block diagram" style="width:${(W * fit).toFixed(0)}px;height:${(H * fit).toFixed(0)}px">
     <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" style="fill:var(--mut)"/></marker></defs>`;
   D.flows.forEach(f => {
@@ -567,8 +577,13 @@ function diagramSVG(idx) {
         stroke-dasharray="6 10"/>`;
     }
     const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 8;
-    out += `<text x="${mx}" y="${my}" text-anchor="middle" font-size="13" style="fill:var(--fg);stroke:var(--card);stroke-width:5px;paint-order:stroke">
-      ${esc(f.label)}: ${esc(fmt(val))}</text>`;
+    const tip = `${f.from} → ${f.to}: ${f.label} (${f.signal || 'no signal'} = ${fmt(val)})`;
+    if (mag > 0.01) {
+      out += `<text x="${mx}" y="${my}" text-anchor="middle" font-size="12" style="fill:var(--fg);stroke:var(--card);stroke-width:4px;paint-order:stroke">
+        ${esc(f.label)}: ${esc(fmt(val))}<title>${esc(tip)}</title></text>`;
+    } else {
+      out += `<line x1="${mx}" y1="${my}" x2="${mx}" y2="${my}"><title>${esc(tip)}</title></line>`;
+    }
   });
   Object.values(B).forEach(b => {
     const x = b.x - HW, y = b.y - b.h / 2;

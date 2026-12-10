@@ -1,11 +1,9 @@
-# PTP switch (gPTP and QoS) simulation
+# ptp_switch_sim — live simulation page
 
-Builds the simulation, runs every scenario, and writes one live HTML page with the data flow, events and requirement results.
+Runs this model's simulations and writes one live HTML page: a block diagram derived from the model, the data flow, events and requirement results.
 
 ```bash
-cargo run -p ptp-switch-sim --example live
+cargo run -q -p sysml-cli -- sim-view --model ptp-switch
 ```
 
-Then open `target/sim-live/ptp.html` in a browser. It works offline. Use **Play** or the scrubber to move through the recorded run, pick a scenario tab at the top, and click an event to jump to it.
-
-Scenarios: gPTP convergence, QoS protected and unprotected. Note: the unprotected case is expected to fail.
+Open `target/sim-live/ptp-switch.html` in a browser; it works offline. Use **Play** or the scrubber to move through the recorded run. The connectors move only while the sim is playing. Choose a scenario tab at the top, and use the zoom menu to scale the diagram (it opens fitted to the area, and scrolls when zoomed in).
