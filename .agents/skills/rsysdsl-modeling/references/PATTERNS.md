@@ -795,6 +795,65 @@ A module may be used many times under different names (three `HardDisk` usages o
 
 `rustc` checks R1 (core/feature parts are modules), R2 (`adapt` picks a variant of that usage's module), R3 (a product's features share its core), R4 (`requires` / `excludes`), R6 (layer discipline) and every `core.x.y` path. `rsysdsl lint` adds `PL001` unused module, `PL002` feature without modules / never selected, `PL003` usage name collision, `PL004` (info) product-specific parts, `PL005` product edits a module in place, `PL006` variant changes nothing, `PL007` requires/excludes/other core on lifted models, `PL008` two identical products. Outputs: `rsysdsl product-matrix` (JSON / `--format markdown` / `csv`), `rsysdsl emit --product P` (one product's slice), `--split DIR` (one file per layer package), `--as-variation` (a SysML `variation` over the products), `rsysdsl view --product-line` (one HTML page: modules, core and product features, products; `--product P` highlights one product's path; the diagram viewer, plain `view`, gets product buttons that grey out what the picked product does not use), `--product P` on `budget`, `trade-study`, `what-if`, `refute`, and `rsysdsl layer --files old.sysml [--products A,B,C]` (migration: proposes the core, module variants and feature candidates of a model that keeps every product in one package). Complete example: [`examples/power_tools_line/`](../../../../examples/power_tools_line/).
 
+### Deriving the layers from the sources
+
+Do this before writing any Rust; it is where product lines go wrong, and the compiler cannot catch it (a model with a part left out of the core compiles). Work from a table, not from memory.
+
+**1. Products.** List every product the sources describe, by the name the sources give it. If a source uses a short name for one product ("the Pro" for "Mixer Pro"), use one full, distinct name per product and note the alias. Do not invent products, and do not merge two products that the sources tell apart.
+
+**2. The product x component table.** One row per component (a part usage: a board, a motor, a panel, a software module), one column per product. Write it in `PRODUCT_TABLE.md` next to `Cargo.toml`, with the source of each cell:
+
+| Component | Mixer Basic | Mixer Plus | Mixer Pro | Source |
+|---|---|---|---|---|
+| motor | has | has | has (`MotorHighTorque`) | datasheet §2 |
+| bowl | has | has | has | datasheet §2 |
+| speed control | has | has | has | datasheet §3 |
+| beaters | 2 | 2 | 3 | datasheet §2 |
+| scale display | lacks | has | has | brochure p.4 |
+| scale | lacks | has | has | brochure p.4 |
+| heater | lacks | lacks | has | brochure p.5 |
+| splash guard | unstated | has | has | manual §1 |
+
+A cell is `has`, `lacks`, `unstated` (the sources say nothing), a **count** when the number differs, or the **type** when the product has a different version of it. Fill every cell from a source; `unstated` is an honest answer, a guess is not.
+
+**3. Place each row** with the first rule that fits:
+
+| The row says | Place it |
+|---|---|
+| every product has it, same type | **core** (`#[sysml::product_core]`), declared once |
+| every product has it, some have another type | **core** with the type most products have; each other type is a **module variant** (`#[sysml::module(variant_of = M)]`) the product picks with `adapt(usage = Variant)`. The common type is the base, never a variant. |
+| every product has it, counts differ | **core** with the smallest count; a feature `Extra<Part>` adds the difference (`extra_beaters: [Beater; 1]`), selected by the products with more. Never core 2 + feature 3. |
+| some products have it, others lack it | a **product feature** (`#[sysml::feature(core = C)]`) selected by exactly the products that have it |
+| several such rows, same products, and the sources describe them as one capability | **one** feature holding all of them (scale + scale display = `Weighing`). Same products but different capabilities: separate features. |
+| a feature that some product has with one module swapped | a **feature variant** (`#[sysml::feature(variant_of = F, adapt(..))]`) |
+| stated for some products, `unstated` for the rest | do not guess: if the sources call it standard or common to the line, **core**; otherwise a feature for the stated products, with `#[sysml::tbd(reason = "...")]` on the feature stating the open question |
+| no product is stated to have it | leave it out |
+| only a **value** differs (capacity, orbit, color, duty), not the part | an **attribute** on the product (or the variant redefines it on the module), not a variant |
+| one product has something that is not a module (a label, an approval mark) | a product-specific part on that product (lint `PL004`, info); anything that is a module goes in a feature, even for one product |
+
+`requires(..)` / `excludes(..)` only when the sources say an option needs or rules out another.
+
+**4. Values.** A value of a module (its power, mass, processor) goes on the module; a variant redefines what differs. A value of one product (its size, capacity, launch date, mission) goes on that product. Every value keeps its `/// Source:` line.
+
+**5. Write and check.** `rsysdsl new <name> --product-line` scaffolds the four layer files; write all four before the first build (they compile together). Then:
+
+```bash
+rsysdsl product-matrix --files target/<snake>.sysml --format markdown   # must reproduce PRODUCT_TABLE.md
+rsysdsl lint --files target/<snake>.sysml --format markdown            # no PL0xx
+rsysdsl view --product-line target/<snake>.sysml                        # layers page, one product at a time
+```
+
+Compare the `Products x usages` table with `PRODUCT_TABLE.md` row by row: `core` where every product has it, the feature's name where some do, `-` where a product lacks it, `core -> Variant` where a product has another type. A count row shows as two rows: the core usage (`beaters`, `core` for every product) and the feature's extra usage (`extraBeaters`, the feature's name for the products with more). A cell that differs is a modeling error, not a formatting one: fix the model (or the table, if a source says otherwise).
+
+Mistakes seen in agent runs, all of which compile:
+
+- a component every product has is missing from the core (only some products got it, through a feature);
+- a product named by a source's short name, so two products share a name or one is missing;
+- a count doubled (core 4 + feature 4 for a product that has 6);
+- a variant for every product, including the base type (only the products whose type differs get one);
+- a variant for a value difference (a different capacity is an attribute, not a new module);
+- an optional component given to a product the sources do not give it to.
+
 Decisions that come up:
 
 - **Same hardware, different use** (two pump products with the same modules, one sold for drinking water and one for irrigation): give each product its own attributes, e.g. `#[sysml::attr(default = Duty::Irrigation)] pub duty: Duty` with `#[sysml::enum_def] #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum Duty { #[default] Potable, Irrigation }` in the modules package (the enum needs `Default`; a flag is `#[sysml::attr(dimensionless, default = true)] pub x: bool`), and the requirements it satisfies. `PL008` compares parts, attribute values and satisfied requirements. Do not invent empty "profile" parts to tell products apart.

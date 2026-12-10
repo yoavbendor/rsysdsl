@@ -267,6 +267,18 @@ A product line in layers: one file per layer package (`modules.rs`, `core.rs`, `
 the optional modules some products have; a product is the core plus its features plus the module
 variants it picks, and declares no part of its own.
 
+Place each component from the product x component table (which products have it, lack it, or
+the sources do not say):
+
+- Every product has it: the core. Some have another type: the common type in the core, a module
+  variant for each other type.
+- Some products have it, others lack it: a feature selected by exactly those products. Parts that
+  the same products have and the sources describe as one capability: one feature.
+- Stated for some products, unstated for others: the core only if the sources call it standard;
+  otherwise a feature for the stated products, with a TBD note.
+- Only a value differs (capacity, size, orbit): an attribute on the product, not a variant.
+- Check: `rsysdsl product-matrix --format markdown` reproduces the table cell by cell.
+
 - A part one product has: a feature only that product selects.
 - A part whose type or version differs per product: a module variant (`variant_of`) the product
   picks with `adapt(usage = Variant)`.

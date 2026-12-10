@@ -21,10 +21,24 @@ Use this skill to incrementally build and validate **System as Code** models in 
    - Pattern 5: Pure Modeled Calculations (`#[sysml::calc]`)
    - Pattern 6: ISO 26262 Safety Goals, FMEA & ASIL Decomposition
    - Pattern 7: Bare-Metal Ferrocene `#![no_std]` Models
+   - Pattern 8: Gradual Design with TBDs (never invent, never hide)
+   - Pattern 9: Requirement <-> Design Binding, Variations & Ranges
+   - Pattern 10: SW Partitions, Tasks & Allocation
+   - **Pattern 11: Product Lines in Layers** (several products from shared modules), including **Deriving the layers from the sources**
 2. **Hit a `rustc` or `rsysdsl audit` error/warning?** -> Read [`references/ERRORS.md`](references/ERRORS.md)
    - Direct diagnostic -> 1-line fix table + allowed OMG SI unit cheat sheet.
 
 ## Phase Checklists (Crystallizing a System Model)
+
+### Phase 0: One Product or a Product Line?
+- [ ] Do the sources describe **two or more products** (models, editions, versions, missions, configurations) built from shared parts? Then it is a **product line**: never one model with every product mixed in, never one copy of the model per product. A single product (or several products that share nothing): go to Phase 1.
+- [ ] Product line: before writing Rust, follow PATTERNS Pattern 11 **Deriving the layers from the sources**:
+  1. list the products by the names the sources give them;
+  2. write the **product x component table** (`PRODUCT_TABLE.md` in the crate: has / lacks / unstated / a count / the type that differs, each cell with its source);
+  3. place every row with the placement rules (core, feature, module variant, core count + extra feature, product attribute);
+  4. scaffold with `rsysdsl new <name> --product-line` and write the four layer files;
+  5. check: `rsysdsl product-matrix --files <out>.sysml --format markdown` must reproduce your table cell by cell, and `rsysdsl lint` must report no `PL0xx`.
+- [ ] Phases 1-4 then apply per layer: modules carry the module values and ports, products carry only their own values.
 
 ### Phase 1: Visio Diagram -> Compiling Architecture Draft
 - [ ] **Out-of-source only:** Scaffold a standalone user crate with `rsysdsl new <name>` (defaults to `~/my_sys/<name>`, or pass `--dir <path-outside-rsysdsl>`). **NEVER** create user models inside `rsysdsl/examples/`.
