@@ -685,6 +685,116 @@ fn cli_view_greys_out_what_the_picked_product_does_not_use() {
     assert!(product_dim_of(&plain).is_none() && !plain.contains("rsysdsl-products"));
 }
 
+/// A line whose spraying module performs an action and has a state machine: a product
+/// without the module greys out the module's behaviour too, and keeps the shared one.
+const MOWER_LINE: &str = r#"package MowerModules {
+    item def Go {
+        attribute on : ScalarValues::Real;
+    }
+    action def Spray {
+        first start;
+        then action openValve;
+        then action closeValve;
+        then done;
+    }
+    action def Cut {
+        first start;
+        then action spinUp;
+        then done;
+    }
+    state def SprayMode {
+        ref part target : Sprayer;
+        entry;
+        then idle;
+        state idle;
+        state spraying;
+        transition first idle accept payload : Go if payload.on > 0.5 then spraying;
+        transition first spraying accept payload : Go if payload.on <= 0.5 then idle;
+    }
+    part def Blade {
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        perform action cut : Cut;
+    }
+    part def Sprayer {
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        perform action spray : Spray;
+    }
+}
+package MowerCore {
+    private import MowerModules::*;
+    abstract part def MowerCore {
+        @SysmlStdProductLine::PlElement { role = "core"; }
+        part blade : Blade;
+    }
+}
+package MowerFeatures {
+    private import MowerModules::*;
+    private import MowerCore::*;
+    abstract part def Spraying :> MowerCore {
+        @SysmlStdProductLine::PlElement { role = "feature"; }
+        part sprayer : Sprayer;
+    }
+}
+package MowerProducts {
+    private import MowerCore::*;
+    private import MowerFeatures::*;
+    part def BasicMower :> MowerCore {
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+    part def ProMower :> MowerCore, Spraying {
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+}
+"#;
+
+#[test]
+fn cli_view_greys_out_the_behaviour_of_modules_a_product_does_not_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("line.sysml");
+    std::fs::write(&model, MOWER_LINE).unwrap();
+    let html_path = dir.path().join("line.html");
+    let out = Command::new(bin_path())
+        .arg("view")
+        .arg(&model)
+        .arg("-o")
+        .arg(&html_path)
+        .output()
+        .expect("run rsysdsl view");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    let sets = product_dim_of(&html).expect("a product line embeds PRODUCT_DIM");
+    let basic = &sets.iter().find(|(p, _)| p == "BasicMower").unwrap().1;
+    // the module, its action with its steps, its state machine with its states
+    for name in [
+        "Sprayer",
+        "Spray",
+        "openValve",
+        "closeValve",
+        "SprayMode",
+        "idle",
+        "spraying",
+    ] {
+        assert!(
+            basic.contains(&name.to_string()),
+            "BasicMower keeps {name}: {basic:?}"
+        );
+    }
+    // the shared blade's behaviour stays
+    for name in ["Blade", "Cut", "spinUp"] {
+        assert!(
+            !basic.contains(&name.to_string()),
+            "BasicMower greys out {name}"
+        );
+    }
+    let pro = &sets.iter().find(|(p, _)| p == "ProMower").unwrap().1;
+    assert_eq!(pro, &["BasicMower".to_string()]);
+}
+
 #[test]
 fn cli_lint_reports_metrics_and_smells() {
     // 1. Built-in embedded-flight-controller exits 0 and emits valid JSON with summary.total_parts > 0
