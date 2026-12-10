@@ -32,7 +32,9 @@ Every product-line run is PL-lint clean with 0 lint warnings.
   plan tables with free text (`5fc5793`), `flat_god_assembly` on a wide core (`5870dff`), `src/` paths,
   whitespace-different edits and values in skeletons (`2c4bb4f`), the plan's rows sent as a JSON string
   (`9dae1c4`). After them Haiku 4.5 finishes, missing CFC on OreSat1 and the diode test on OreSat0.5.
-- Long runs: `--max-usd`, `--context-budget` (compacts old turns, re-sends current files) and per-write
+- Long runs: `--max-usd`, `--context-budget` (none by default: the conversation grows until the model's context
+  window refuses it, then old turns are compacted, the current files re-sent and the step retried; `120k`, `2M`,
+  `20M` compact earlier) and per-write
   snapshots (`<log>/snapshots/NNNN/`, `progress.jsonl`). `progress_report.py` reports when metrics last
   changed, the longest flat stretch, returns to an earlier file state, and a verdict
   (ADVANCING / PLATEAU / LOOPING). h45long1 was ADVANCING (valued attrs 0 → 11, TBDs 31 → 19 over 9 writes)
