@@ -331,6 +331,8 @@ SAT_ROWS = [
     {"part": "reaction wheel", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"},
      "group": "attitude control"},
     {"part": "star tracker", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"}},
+    {"part": "cloud camera", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"}, "group": "CFC"},
+    {"part": "heater", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"}},
     {"part": "diode test card", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "lacks"}},
     {"part": "camera", "products": {"Sat1": "has"}},
 ]
@@ -341,8 +343,12 @@ def test_plan_product_line_places_core_features_variants_and_extra_counts():
     assert plan["core"] == ["flight computer", "solar module", "battery card"]
     # parts with the same set of products form one feature, named from the sources' word
     assert plan["features"]["AttitudeControl"] == {"products": ["Sat05", "Sat1"],
-                                                   "parts": ["reaction wheel", "star tracker"]}
+                                                   "parts": ["reaction wheel"]}
+    assert plan["features"]["StarTrackerOption"]["parts"] == ["star tracker", "heater"]
     assert plan["features"]["DiodeTestCard"]["products"] == ["Sat05"]
+    # parts with no word stay apart from named groups when two named groups have the same products
+    # same products but another word in the sources: a feature of its own
+    assert plan["features"]["CFC"] == {"products": ["Sat05", "Sat1"], "parts": ["cloud camera"]}
     # a count that differs: the core has the smallest, a feature adds the rest for the larger products
     extra = plan["features"]["ExtraSolarModule"]
     assert extra["products"] == ["Sat05", "Sat1"] and "the core has 4" in extra["parts"][0]
@@ -351,8 +357,15 @@ def test_plan_product_line_places_core_features_variants_and_extra_counts():
                                  "how": "MCX-N processor instead of STM32", "variant": "FlightComputerSat1"}]
     # stated for one product, unstated for the others: the model decides (unstated is not absent)
     assert plan["placement"]["camera"] == "review"
-    assert "`Sat1`: features(ExtraSolarModule, AttitudeControl), adapt(flight_computer = FlightComputerSat1)" in text
+    assert "`Sat1`: features(ExtraSolarModule, AttitudeControl, StarTrackerOption, CFC), adapt(flight_computer = FlightComputerSat1)" in text
     assert "`Sat0`: the core only" in text
+
+
+def test_plan_product_line_unnamed_part_joins_the_one_named_group():
+    rows = [{"part": "wheel", "products": {"A": "lacks", "B": "has"}, "group": "attitude kit"},
+            {"part": "gyro", "products": {"A": "lacks", "B": "has"}}]
+    _, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": rows})
+    assert plan["features"] == {"AttitudeKit": {"products": ["B"], "parts": ["wheel", "gyro"]}}
 
 
 def test_plan_product_line_needs_two_products():
