@@ -545,6 +545,77 @@ RUBRIC = (
 )
 
 
+def _norm_file(name: str) -> str:
+    """`src/modules.rs`, `./modules.rs` -> `modules.rs` (weaker models add the folder)."""
+    n = str(name or "").strip().replace("\\", "/")
+    while n.startswith(("./", "src/")):
+        n = n[2:] if n.startswith("./") else n[4:]
+    return n
+
+
+def _fuzzy_replace(cur: str, old: str, new: str) -> str | None:
+    """Replace ``old`` when it matches exactly one window of lines in ``cur`` with each line's leading and
+    trailing whitespace ignored (a model that re-indents its copy). None when there is no unique match."""
+    want = [l.strip() for l in old.strip("\n").splitlines()]
+    want = [l for l in want if l] or [""]
+    lines = cur.splitlines(keepends=True)
+    keyed = [(i, l.strip()) for i, l in enumerate(lines) if l.strip()]
+    hits = []
+    for k in range(len(keyed) - len(want) + 1):
+        if [t for _, t in keyed[k:k + len(want)]] == want:
+            hits.append((keyed[k][0], keyed[k + len(want) - 1][0]))
+    if len(hits) != 1 or want == [""]:
+        return None
+    a, b = hits[0]
+    indent = lines[a][: len(lines[a]) - len(lines[a].lstrip())]
+    body = new.strip("\n").splitlines()
+    if body and not body[0].startswith((" ", "\t")):
+        body = [indent + l if l.strip() else l for l in body]
+    return "".join(lines[:a]) + "\n".join(body) + ("\n" if body else "") + "".join(lines[b + 1:])
+
+
+def _attr_value_span(args: str) -> tuple[int, int, str] | None:
+    """(start, end, expression) of `default = EXPR` / `value = EXPR` inside an attr's argument text."""
+    m = re.search(r"\b(default|value)\s*=\s*", args)
+    if not m:
+        return None
+    i, depth, quote = m.end(), 0, False
+    while i < len(args):
+        c = args[i]
+        if c == '"' and (i == 0 or args[i - 1] != "\\"):
+            quote = not quote
+        elif not quote and c in "([{":
+            depth += 1
+        elif not quote and c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif not quote and c == "," and depth == 0:
+            break
+        i += 1
+    return m.start(), i, args[m.end():i].strip()
+
+
+def _skeletonize(code: str) -> tuple[str, list[str]]:
+    """Turn the values of numeric attributes (`unit =` or `dimensionless`) into skeleton TBDs that keep the
+    value text, so a skeleton written with values is accepted. Returns the new code and what was turned."""
+    turned: list[str] = []
+
+    def fix(m: re.Match) -> str:
+        args = m.group(1)
+        if "tbd_value" in args or not re.search(r"\bunit\s*=|\bdimensionless\b", args):
+            return m.group(0)
+        span = _attr_value_span(args)
+        if not span:
+            return m.group(0)
+        a, b, expr = span
+        turned.append(expr)
+        tbd = 'tbd_value = "skeleton: value ' + expr.replace('"', "'") + '"'
+        return "#[sysml::attr(" + args[:a] + tbd + args[b:] + ")]"
+
+    return re.sub(r"#\[sysml::attr\(((?:[^()\]]|\([^()]*\))*)\)\]", fix, code), turned
+
+
 def _rubric(product_line: bool) -> str:
     """The rubric, with the layering items for a product line before its closing line."""
     if not product_line:
@@ -1508,17 +1579,31 @@ def main(argv: list[str] | None = None) -> None:
         if not pl and state["phase"] == "skeleton" and a.variant_plan == "on" and state["plan"] is None:
             return ("REFUSED: call `plan_variants` first (base, variants, and for each component has / lacks / unstated "
                     "per variant), then write the skeleton with the placement it returns. Nothing was written.")
+        note = ""
         if state["phase"] == "skeleton":
+            turned_all = []
+            for f in list(changed):
+                changed[f], turned = _skeletonize(changed[f])
+                turned_all += turned
+            if turned_all:
+                note = (f"\n\nNOTE (skeleton phase): {len(turned_all)} attribute value(s) became "
+                        "`tbd_value = \"skeleton: value ...\"` (the value text is kept there); put them back with their "
+                        "`/// Source:` lines in the fill phase.")
+                log_ev({"event": "skeletonized", "count": len(turned_all)})
             valued = [f for f, c in changed.items() if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", c)]
             if valued:
-                return ("REFUSED (skeleton phase): " + ", ".join(valued) + " state values (`default =` / `value =`). "
-                        "Write the architecture with `tbd_value = \"skeleton: ...\"` first; values come in the fill phase. "
-                        "Nothing was written.")
+                lines = [f"{f}:{i}: {l.strip()}" for f in valued for i, l in enumerate(changed[f].splitlines(), 1)
+                         if re.search(r"sysml::attr\([^)]*\b(default|value)\s*=", l)]
+                return ("REFUSED (skeleton phase): these attributes state values (`default =` / `value =`) that "
+                        "cannot be a TBD here (an enum, a flag or a string):\n- " + "\n- ".join(lines[:12]) +
+                        "\nRemove the value for now (an enum or flag needs its `Default` in the skeleton: drop the "
+                        "`default =`); values come in the fill phase. Nothing was written.")
         for f, c in changed.items():
             (src_dir / f).write_text(c if c.endswith("\n") else c + "\n", encoding="utf-8")
         state["clean_code_hash"] = None
         state["reviewed_code_hash"] = None
         ok, text = run_checks(run_tests=False)
+        text += note
         if ok and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
                 log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
@@ -1603,7 +1688,7 @@ def main(argv: list[str] | None = None) -> None:
             return False, out
 
         if name == "write_files":
-            files = fn_args.get("files") or {}
+            files = {_norm_file(f): c for f, c in (fn_args.get("files") or {}).items()}
             bad = [f for f in files if f not in files_of]
             if bad or not files:
                 return False, f"ERROR: write_files takes only {', '.join(files_of)} (got {', '.join(bad) or 'nothing'})."
@@ -1612,13 +1697,17 @@ def main(argv: list[str] | None = None) -> None:
             return False, after_write(changed)
 
         if name == "edit_file":
-            f = str(fn_args.get("file", ""))
+            f = _norm_file(str(fn_args.get("file", "")))
             if f not in files_of:
                 return False, f"ERROR: edit_file takes one of {', '.join(files_of)}."
             cur = (src_dir / f).read_text(encoding="utf-8")
             old, new = str(fn_args.get("old", "")), str(fn_args.get("new", ""))
             n = cur.count(old) if old else 0
-            log_ev({"tool": "edit_file", "file": f, "old_chars": len(old), "new_chars": len(new), "matches": n})
+            fuzzy = _fuzzy_replace(cur, old, new) if n == 0 and old.strip() else None
+            log_ev({"tool": "edit_file", "file": f, "old_chars": len(old), "new_chars": len(new), "matches": n,
+                    "fuzzy": fuzzy is not None})
+            if fuzzy is not None:
+                return False, after_write({f: fuzzy})
             if n != 1:
                 return False, (f"ERROR: `old` occurs {n} times in {f}; it must occur exactly once. Copy it exactly "
                                "(whitespace included) and add surrounding lines to make it unique. Nothing was changed.")
