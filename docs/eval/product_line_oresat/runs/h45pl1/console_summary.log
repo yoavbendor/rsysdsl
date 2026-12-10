@@ -1,0 +1,8 @@
+  [plan] core 12, features 6, variants 6
+  [check] phase=skeleton rsysdsl check rc=1 (36.08s)
+  [check] phase=skeleton rsysdsl check rc=1 (45.18s)
+  [check] phase=skeleton rsysdsl check rc=1 (4.46s)
+  [check] phase=skeleton rsysdsl check rc=1 (3.75s)
+  [check] phase=skeleton rsysdsl check rc=1 (4.38s)
+  [check] phase=skeleton rsysdsl check rc=1 (4.12s)
+EXIT 0

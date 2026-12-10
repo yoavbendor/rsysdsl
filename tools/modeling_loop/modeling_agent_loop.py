@@ -1272,6 +1272,49 @@ def _transcript(args, record: dict) -> None:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def _usage_usd(usage: dict, prices: tuple[float, float, float, float]) -> float:
+    """Dollars for one response: input, output, cache write, cache read (prices per million tokens)."""
+    return (usage.get("input_tokens", 0) * prices[0] + usage.get("output_tokens", 0) * prices[1]
+            + (usage.get("cache_creation_input_tokens") or 0) * prices[2]
+            + (usage.get("cache_read_input_tokens") or 0) * prices[3]) / 1e6
+
+
+def _prompt_tokens(usage: dict) -> int:
+    return (usage.get("input_tokens", 0) + (usage.get("cache_creation_input_tokens") or 0)
+            + (usage.get("cache_read_input_tokens") or 0))
+
+
+_STUB = "[earlier output removed to keep the context small; run the tool again if you need it]"
+
+
+def _compact_messages(messages: list[dict], keep_last: int = 8) -> int:
+    """Shorten every turn but the first (the task) and the last ``keep_last``: tool results longer than a few
+    hundred characters become a stub, and the file contents in earlier `write_files` / `edit_file` calls are
+    elided (the current files are sent again after a compaction). Returns how many blocks were shortened."""
+    n = 0
+    for msg in messages[1:max(1, len(messages) - keep_last)]:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if b.get("type") == "tool_result" and isinstance(b.get("content"), str) and len(b["content"]) > 400:
+                b["content"] = b["content"][:200] + "\n" + _STUB
+                n += 1
+            elif b.get("type") == "text" and msg["role"] == "user" and len(b.get("text", "")) > 2000:
+                b["text"] = b["text"][:200] + "\n" + _STUB
+                n += 1
+            elif b.get("type") == "tool_use" and b.get("name") in ("write_files", "edit_file"):
+                inp = b.get("input") or {}
+                if isinstance(inp.get("files"), dict) and any(v != "[file content elided]" for v in inp["files"].values()):
+                    inp["files"] = {f: "[file content elided]" for f in inp["files"]}
+                    n += 1
+                for k in ("old", "new"):
+                    if isinstance(inp.get(k), str) and len(inp[k]) > 300:
+                        inp[k] = inp[k][:120] + " [elided]"
+                        n += 1
+    return n
+
+
 def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
     import urllib.request
 
@@ -1284,7 +1327,15 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
     send_temperature = True
 
+    prices = tuple(float(x) for x in str(getattr(args, "prices", "1,5,1.25,0.1")).split(","))
+    spent = 0.0
     for step in range(1, args.max_steps + 1):
+        args._step = step
+        max_usd = getattr(args, "max_usd", None)
+        if max_usd and spent >= max_usd:
+            print(f"[agent] stopping: spent ${spent:.2f} >= --max-usd {max_usd}", flush=True)
+            log_ev({"step": step, "event": "max_usd", "usd": round(spent, 3)})
+            break
         print(f"[agent] Step {step}/{args.max_steps}: calling Anthropic {args.model}...", flush=True)
         t0 = time.perf_counter()
         body = {
@@ -1349,6 +1400,8 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         blocks = data.get("content") or []
         tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
         usage = data.get("usage") or {}
+        spent += _usage_usd(usage, prices)
+        args._usd = spent
         print(f"[agent] Step {step}: {dt}s | usage={usage} | tools={[b['name'] for b in tool_uses]}", flush=True)
         log_ev({"step": step, "provider": "anthropic", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [b["name"] for b in tool_uses]})
         _transcript(args, {"step": step, "kind": "response", "stop_reason": data.get("stop_reason"), "content": blocks, "usage": usage})
@@ -1389,6 +1442,17 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             if done:
                 return
             tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "content": result})
+        budget = getattr(args, "context_budget", 0) or 0
+        if budget and _prompt_tokens(usage) > budget:
+            n = _compact_messages(messages)
+            files = getattr(args, "_current_files", None)
+            if n and files:
+                tool_results.append({"type": "text", "text": (
+                    "Context compacted: earlier tool outputs and file contents were shortened. The package files "
+                    "as they are now:\n\n" + files())})
+            print(f"[agent] Step {step}: prompt {_prompt_tokens(usage)} tokens > {budget}; compacted {n} blocks",
+                  flush=True)
+            log_ev({"step": step, "event": "compacted", "blocks": n, "prompt_tokens": _prompt_tokens(usage)})
         messages.append({"role": "user", "content": tool_results})
         _transcript(args, {"step": step, "kind": "tool_results", "content": tool_results})
 
@@ -1413,6 +1477,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--max-usd", type=float, default=None,
+                    help="anthropic provider: stop once the run's estimated cost reaches this many dollars")
+    ap.add_argument("--prices", default="1,5,1.25,0.1",
+                    help="anthropic provider: $ per million tokens for input, output, cache write, cache read "
+                         "(default Haiku), for --max-usd and progress.jsonl")
+    ap.add_argument("--context-budget", type=int, default=0,
+                    help="anthropic provider: when a prompt exceeds this many tokens, shorten earlier tool outputs "
+                         "and file contents and send the current files again (0 = never; long runs need it)")
     ap.add_argument("--cache", choices=("on", "off"), default="on",
                     help="anthropic provider: prompt caching of the system prompt and the growing conversation (default on)")
     ap.add_argument("--coverage", choices=("on", "off"), default="on",
@@ -1566,6 +1638,28 @@ def main(argv: list[str] | None = None) -> None:
             return []
         return json.loads(proc.stdout).get("sections") or []
 
+    def _snapshot(ok: bool) -> None:
+        """Copy the package files after each write and log a progress line (`progress.jsonl`): the run's
+        advance over time, to tell a loop (a file state seen before) from a plateau (metrics flat)."""
+        state["writes"] = state.get("writes", 0) + 1
+        code = package_code()
+        h = hashlib.sha256(code.encode("utf-8")).hexdigest()[:12]
+        snap = a.log_dir / "snapshots" / f"{state['writes']:04d}"
+        snap.mkdir(parents=True, exist_ok=True)
+        for f in files_of:
+            if (src_dir / f).exists():
+                (snap / f).write_text((src_dir / f).read_text(encoding="utf-8"), encoding="utf-8")
+        seen = state.setdefault("hashes", {})
+        rec = {"write": state["writes"], "step": getattr(a, "_step", None), "usd": round(getattr(a, "_usd", 0.0), 3),
+               "phase": state["phase"], "check_ok": ok, "hash": h, "seen_at_write": seen.get(h),
+               "valued": len(re.findall(r"sysml::attr\([^)]*\b(default|value)\s*=", code)),
+               "tbds": len(re.findall(r"tbd_value\s*=", code)), "sources": code.count("/// Source:"),
+               "parts": len(re.findall(r"#\[sysml::part", code)), "chars": len(code),
+               "coverage_rounds": state["coverage_rounds"], "seen_paths": len(state["seen_paths"])}
+        seen.setdefault(h, state["writes"])
+        with (a.log_dir / "progress.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
     def after_write(changed: dict[str, str]) -> str:
         if pl and state["plan"] is None:
             return ("REFUSED: call `plan_product_line` first (the products, and for each component has / lacks / "
@@ -1604,6 +1698,7 @@ def main(argv: list[str] | None = None) -> None:
         state["reviewed_code_hash"] = None
         ok, text = run_checks(run_tests=False)
         text += note
+        _snapshot(ok)
         if ok and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
                 log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
@@ -1812,6 +1907,8 @@ def main(argv: list[str] | None = None) -> None:
         "until the check passes, fill in the values with sources, then call `finish`."
     )
 
+    a._current_files = lambda: "\n\n".join(
+        f"`src/{f}`:\n```rust\n{(src_dir / f).read_text(encoding='utf-8')}```" for f in files_of if (src_dir / f).exists())
     try:
         a.transcript_path = a.log_dir / "transcript.jsonl"
         _transcript(a, {"step": 0, "kind": "prompts", "system": system_prompt, "user": user_prompt,

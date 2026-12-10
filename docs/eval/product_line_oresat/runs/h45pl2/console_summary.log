@@ -1,0 +1,26 @@
+  [plan] core 11, features 3, variants 4
+  [check] phase=skeleton rsysdsl check rc=1 (98.1s)
+  [check] phase=skeleton rsysdsl check rc=0 (5.82s)
+  [check] phase=fill rsysdsl check rc=0 (5.11s)
+  [check] phase=fill rsysdsl check rc=0 (4.25s)
+  [check] phase=fill rsysdsl check rc=0 (4.45s)
+  [check] phase=fill rsysdsl check rc=0 (4.51s)
+  [check] phase=fill rsysdsl check rc=0 (0.0s)
+  [review] rsysdsl review verdict=PASS actionable=0 (3.3s)
+  [coverage] round 1: 13/39 relevant sections unread; showing 4
+  [check] phase=fill rsysdsl check rc=0 (0.0s)
+  [coverage] round 2: 9/39 relevant sections unread; showing 9
+  [check] phase=fill rsysdsl check rc=0 (0.0s)
+  [review] code review: findings
+  [check] phase=fill rsysdsl check rc=1 (0.14s)
+  [check] phase=fill rsysdsl check rc=1 (5.41s)
+  [check] phase=fill rsysdsl check rc=1 (0.26s)
+  [check] phase=fill rsysdsl check rc=0 (5.01s)
+  [check] phase=fill rsysdsl check rc=0 (5.18s)
+  [check] phase=fill rsysdsl check rc=0 (4.17s)
+  [check] phase=fill rsysdsl check rc=0 (0.0s)
+  [review] rsysdsl review verdict=PASS actionable=0 (4.02s)
+  [review] rubric self-review requested
+  [check] phase=fill rsysdsl check rc=0 (5.11s)
+  [review] 2 issue(s); asking for a revision
+EXIT 0

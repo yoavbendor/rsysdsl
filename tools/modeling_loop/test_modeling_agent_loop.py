@@ -468,3 +468,28 @@ def test_skeletonize_turns_numeric_values_into_tbds_and_keeps_the_text():
     assert '#[sysml::attr(dimensionless, tbd_value = "skeleton: value 2.0")]' in out
     assert "#[sysml::attr(default = Duty::Potable)]" in out  # an enum stays: the loop lists it instead
     assert '#[sysml::attr(unit = "kg", tbd_value = "skeleton: mass")]' in out
+
+
+# --- long runs: cost cap and context compaction ---
+
+def test_usage_usd_prices_each_token_kind():
+    u = {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000,
+         "cache_read_input_tokens": 1_000_000}
+    assert loop._usage_usd(u, (1.0, 5.0, 1.25, 0.1)) == 7.35
+    assert loop._prompt_tokens(u) == 3_000_000
+
+
+def test_compact_messages_keeps_the_task_and_the_recent_turns():
+    big = "x" * 5000
+    msgs = [{"role": "user", "content": "the task " + big}]
+    for i in range(12):
+        msgs.append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": f"t{i}", "name": "write_files", "input": {"files": {"core.rs": big}}}]})
+        msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": big}]})
+    n = loop._compact_messages(msgs, keep_last=4)
+    assert msgs[0]["content"].endswith(big)  # the task is kept whole
+    assert msgs[1]["content"][0]["input"]["files"] == {"core.rs": "[file content elided]"}
+    assert loop._STUB in msgs[2]["content"][0]["content"] and len(msgs[2]["content"][0]["content"]) < 400
+    assert msgs[-1]["content"][0]["content"] == big and msgs[-2]["content"][0]["input"]["files"]["core.rs"] == big
+    assert n == len(msgs) - 1 - 4  # one block in each compacted turn
+    assert loop._compact_messages(msgs, keep_last=4) == 0  # idempotent
