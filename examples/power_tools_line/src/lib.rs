@@ -410,6 +410,51 @@ mod tests {
         assert_eq!(row("fleetFirmware"), ["-", "-", "specific", "-"]);
     }
 
+    /// `view --product-line`: picking a product highlights exactly the modules the matrix gives it
+    /// (a module variant in place of its module), the core and its own product features.
+    #[test]
+    fn product_line_page_highlights_each_products_path() {
+        let m = product_matrix(&build_model());
+        let html = sysml_emit::product_line_view::product_line_html(&m, "power tools", Some("HammerDrill"));
+        // (kind, name, products) of every box on the page.
+        let nodes: Vec<(String, String, String)> = html
+            .split("<g class=\"node ")
+            .skip(1)
+            .map(|g| {
+                let kind = g.split('"').next().unwrap().to_string();
+                let attr = |a: &str| g.split(&format!("{a}=\"")).nth(1).unwrap().split('"').next().unwrap().to_string();
+                (kind, attr("data-name"), attr("data-p"))
+            })
+            .collect();
+        let lit = |p: &str, kinds: &[&str]| -> Vec<String> {
+            let mut v: Vec<String> = nodes
+                .iter()
+                .filter(|(k, _, ps)| kinds.contains(&k.as_str()) && ps.contains(&format!("|{p}|")))
+                .map(|(_, n, _)| n.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        for (i, p) in m.products.iter().enumerate() {
+            let mut want: Vec<String> = m
+                .rows
+                .iter()
+                .filter(|r| r.cells[i] != "-")
+                .map(|r| r.cells[i].split("->").nth(1).map(|v| v.trim().to_string()).unwrap_or_else(|| r.module.clone()))
+                .collect();
+            want.sort();
+            want.dedup();
+            assert_eq!(lit(p, &["module", "module-variant"]), want, "{p}");
+        }
+        assert_eq!(lit("HammerDrill", &["feature", "feature-variant"]), ["Drilling", "DrillingHeavyDuty", "Hammer", "WorkLight"]);
+        assert_eq!(lit("CircularSaw", &["feature", "feature-variant"]), ["Cutting"]);
+        assert!(lit("HammerDrill", &["module-variant"]).contains(&"PlanetaryGearboxMetal".to_string()));
+        assert!(!lit("HammerDrill", &["module"]).contains(&"PlanetaryGearbox".to_string()));
+        // The product-specific part hangs from its product; the page opens on the asked product.
+        assert!(html.contains("class=\"edge\" data-p=\"|ImpactDriver|\""));
+        assert!(html.contains("pick('HammerDrill');"));
+    }
+
     /// Each product's slice and the variation view are valid SysML on their own.
     #[test]
     fn product_slices_and_variation_view_audit_strict() {

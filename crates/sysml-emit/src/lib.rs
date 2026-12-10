@@ -12,6 +12,7 @@ pub mod expr_eval;
 pub mod ir_validate;
 pub mod lint;
 pub mod product_line;
+pub mod product_line_view;
 pub mod reconcile;
 pub mod refactor;
 pub mod refute;
