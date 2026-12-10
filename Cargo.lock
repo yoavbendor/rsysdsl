@@ -532,7 +532,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "rnanoarrow"
 version = "0.1.0"
-source = "git+https://github.com/yoavbendor/rnanoarrow?rev=909c57b7b250197c04d88e4a894754c97dfd08e4#909c57b7b250197c04d88e4a894754c97dfd08e4"
+source = "git+https://github.com/yoavbendor/rnanoarrow?rev=2b09ad0c928a7fe8ac2c2db1fa062349765516db#2b09ad0c928a7fe8ac2c2db1fa062349765516db"
 dependencies = [
  "cc",
  "zstd-sys",
