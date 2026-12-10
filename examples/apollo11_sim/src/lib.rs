@@ -281,10 +281,10 @@ impl Scenario for PoweredDescentScenario {
 
     fn signals(&self) -> Vec<(&'static str, f64)> {
         vec![
-            ("altitude_m", self.altitude_m),
-            ("vertical_velocity_m_s", self.vy_m_s),
-            ("descent_propellant_kg", self.prop_remaining_kg),
-            ("dps_throttle_fraction", self.throttle_frac),
+            ("lunarModule.altitude_m", self.altitude_m),
+            ("lunarModule.vertical_velocity_m_s", self.vy_m_s),
+            ("lunarModuleDescentStage.descent_propellant_kg", self.prop_remaining_kg),
+            ("lunarModuleDescentStage.dps_throttle_fraction", self.throttle_frac),
         ]
     }
 

@@ -16,6 +16,7 @@ pub mod des;
 mod integrate;
 mod monitor;
 mod registry;
+pub mod live;
 
 pub use integrate::{rk4_step, Crossing, ZeroCrossing};
 pub use monitor::{Monitor, Sampling, Verdict};

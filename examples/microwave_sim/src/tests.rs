@@ -36,7 +36,7 @@ fn nominal_reheat_passes_and_completes_cycle() {
     let mw1 = o.run.verdict("MW-001").unwrap();
     assert_eq!(mw1.min_margin, Some(100.0));
     // 900 W x 0.98 x 0.88 absorbed for 120 s.
-    let e = o.run.trace.signal("absorbed_energy_j").unwrap();
+    let e = o.run.trace.signal("cavity.absorbed_energy_j").unwrap();
     assert!((e.last().unwrap() - 900.0 * 0.98 * 0.88 * 120.0).abs() < 1e-6);
 }
 
@@ -52,10 +52,10 @@ fn door_open_mid_cook_reaches_safe_state_within_limit() {
     assert_eq!(v.evidence["final_state"], "doorOpenCutoff");
     assert_eq!(v.evidence["final_rf_power_w"], 0.0);
     assert!((v.min_margin.unwrap() - 0.007).abs() < 1e-12);
-    let rf = o.run.trace.signal("rf_power_w").unwrap();
+    let rf = o.run.trace.signal("magnetron.rf_power_w").unwrap();
     assert_eq!(*rf.last().unwrap(), 0.0);
     // Absorbed energy stops growing after the cutoff.
-    let e = o.run.trace.signal("absorbed_energy_j").unwrap();
+    let e = o.run.trace.signal("cavity.absorbed_energy_j").unwrap();
     assert!(*e.last().unwrap() < 900.0 * 0.98 * 0.88 * 45.1);
 }
 

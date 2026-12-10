@@ -233,12 +233,12 @@ impl Scenario for ToolDutyScenario {
             0.0
         };
         vec![
-            ("battery_soc", soc),
-            ("battery_energy_j", self.battery_energy_j),
-            ("motor_temp_k", self.motor_temp_k),
-            ("motor_temp_rise_k", self.motor_temp_k - self.t_amb()),
-            ("phase_current_a", self.phase_current_a),
-            ("runtime_s", self.runtime_s),
+            ("battery.battery_soc", soc),
+            ("battery.battery_energy_j", self.battery_energy_j),
+            ("motor.motor_temp_k", self.motor_temp_k),
+            ("motor.motor_temp_rise_k", self.motor_temp_k - self.t_amb()),
+            ("inverter.phase_current_a", self.phase_current_a),
+            ("tool.runtime_s", self.runtime_s),
         ]
     }
 

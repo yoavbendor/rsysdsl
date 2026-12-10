@@ -365,12 +365,12 @@ impl Scenario for WashCycleScenario {
 
     fn signals(&self) -> Vec<(&'static str, f64)> {
         vec![
-            ("water_mass_kg", self.water_mass_kg),
-            ("water_temp_k", self.water_temp_k),
-            ("mains_power_w", self.mains_power_w),
-            ("emitted_noise_db", self.emitted_noise_db),
-            ("heater_on", if self.heater_on { 1.0 } else { 0.0 }),
-            ("door_open", if self.door_open { 1.0 } else { 0.0 }),
+            ("washTub.water_mass_kg", self.water_mass_kg),
+            ("washTub.water_temp_k", self.water_temp_k),
+            ("mainsSupply.mains_power_w", self.mains_power_w),
+            ("fluidicMech.emitted_noise_db", self.emitted_noise_db),
+            ("washHeater.heater_on", if self.heater_on { 1.0 } else { 0.0 }),
+            ("doorInterlock.door_open", if self.door_open { 1.0 } else { 0.0 }),
         ]
     }
 

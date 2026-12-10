@@ -408,19 +408,19 @@ impl Scenario for ReheatScenario {
     fn signals(&self) -> Vec<(&'static str, f64)> {
         let b = |v: bool| if v { 1.0 } else { 0.0 };
         vec![
-            ("door_open", b(self.door_open)),
+            ("primaryInterlock.door_open", b(self.door_open)),
             (
-                "primary_interlock_reports_open",
+                "primaryInterlock.reports_open",
                 b(self.primary_reports_open),
             ),
             (
-                "monitor_interlock_reports_open",
+                "monitorInterlock.reports_open",
                 b(self.monitor_reports_open),
             ),
-            ("hv_relay_closed", b(self.relay_closed)),
-            ("rf_power_w", self.rf_power_w),
-            ("absorbed_energy_j", self.absorbed_energy_j),
-            ("cutoff_latency_s", self.cutoff_latency_s()),
+            ("hvRelay.closed", b(self.relay_closed)),
+            ("magnetron.rf_power_w", self.rf_power_w),
+            ("cavity.absorbed_energy_j", self.absorbed_energy_j),
+            ("controlSafety.cutoff_latency_s", self.cutoff_latency_s()),
         ]
     }
 

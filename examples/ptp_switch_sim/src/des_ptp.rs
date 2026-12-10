@@ -571,15 +571,15 @@ impl DesScenario for PtpNetworkScenario {
 
     fn signals(&self) -> Vec<(&'static str, f64)> {
         vec![
-            ("bridge_offset_us", self.bridge_clock.last_offset_s * 1e6),
-            ("sink_offset_us", self.client_clocks[0].last_offset_s * 1e6),
+            ("swCore.bridge_offset_us", self.bridge_clock.last_offset_s * 1e6),
+            ("sink.sink_offset_us", self.client_clocks[0].last_offset_s * 1e6),
             (
-                "sink_peak_offset_us",
+                "sink.sink_peak_offset_us",
                 self.client_clocks[0].peak_abs_offset_s * 1e6,
             ),
-            ("ptp_drops", self.congested_egress.ptp_dropped as f64),
-            ("q0_drops", self.congested_egress.dropped[0] as f64),
-            ("q1_drops", self.congested_egress.dropped[1] as f64),
+            ("sink.ptp_drops", self.congested_egress.ptp_dropped as f64),
+            ("swCore.q0_drops", self.congested_egress.dropped[0] as f64),
+            ("swCore.q1_drops", self.congested_egress.dropped[1] as f64),
         ]
     }
 

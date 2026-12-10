@@ -162,6 +162,21 @@ enum Commands {
         reemitted_out: Option<PathBuf>,
     },
 
+    /// Run a showcase model's simulation and write a live HTML page: block diagram derived from
+    /// the model, data flow, events and verdicts (open it in a browser; works offline).
+    SimView {
+        /// Showcase model name (`apollo11-model`, `microwave`, `dishwasher`, `power-tools-family`,
+        /// `ptp-switch`, `networked-sensors`). Required unless `--all`.
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        model: Option<String>,
+        /// Render every showcase model and an `index.html` listing them.
+        #[arg(long)]
+        all: bool,
+        /// Output directory (default: `target/sim-live`); each page is `<model>.html`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
     /// Execute registered closed-loop verification scenarios (sysml-sim) and emit JSON verdicts.
     Verify {
         /// Scenario name or alias (see `--list`); `all` runs every registered scenario.
@@ -974,6 +989,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Lift { .. } => "lift",
         Commands::RoundtripCheck { .. } => "roundtrip-check",
         Commands::Verify { .. } => "verify",
+        Commands::SimView { .. } => "sim-view",
         Commands::ModelCheck { .. } => "model-check",
         Commands::Audit { .. } => "audit",
         Commands::Tbd { .. } => "tbd",
@@ -1052,6 +1068,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             files,
             reemitted_out,
         } => cmd_roundtrip_check(&files, reemitted_out, pretty),
+        Commands::SimView { model, all, out } => cmd_sim_view(model.as_deref(), all, out, pretty),
         Commands::Verify {
             scenario,
             list,
@@ -1935,6 +1952,7 @@ fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model, String> {
         "power-tools-family" => Ok(power_tools_family::build_model()),
         "power-tools-line" => Ok(power_tools_line::build_model()),
         "ptp-switch" => Ok(ptp_switch::build_model()),
+        "networked-sensors" => Ok(networked_sensors::model()),
         other => Err(format!(
             "unknown model '{other}' (available: apollo11-model, embedded-flight-controller, microwave, dishwasher, power-tools-family, power-tools-line, ptp-switch)"
         )),
@@ -2743,15 +2761,9 @@ fn cmd_roundtrip_check(
     }
 }
 
-/// Every scenario `rsysdsl verify` can run. Runner crates register here.
+/// Every scenario `rsysdsl verify` can run: the showcase registry.
 fn verify_registry() -> sysml_sim::Registry {
-    let mut registry = sysml_sim::Registry::new();
-    registry.extend(apollo11_sim::scenarios());
-    registry.extend(microwave_sim::scenarios());
-    registry.extend(dishwasher_sim::scenarios());
-    registry.extend(power_tools_family_sim::scenarios());
-    registry.extend(ptp_switch_sim::scenarios());
-    registry
+    showcase::registry()
 }
 
 /// `--scenario all` output: `{"ok": .., "<key>": report, ...}` in registration order.
@@ -2770,6 +2782,72 @@ impl Serialize for AllVerifyOutput {
         }
         map.end()
     }
+}
+
+fn cmd_sim_view(model: Option<&str>, all: bool, out: Option<PathBuf>, pretty: bool) -> ExitCode {
+    let dir = out.unwrap_or_else(|| PathBuf::from("target/sim-live"));
+    let showcase = showcase::models();
+    let selected: Vec<&showcase::ShowcaseModel> = if all {
+        showcase.iter().collect()
+    } else {
+        let name = model.unwrap_or_default();
+        match showcase.iter().find(|m| m.name == name) {
+            Some(m) => vec![m],
+            None => {
+                let names: Vec<_> = showcase.iter().map(|m| m.name).collect();
+                eprintln!(
+                    "no showcase simulation for model `{name}` (available: {})",
+                    names.join(", ")
+                );
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let mut pages = Vec::new();
+    for m in selected {
+        let ir = (m.ir)();
+        let scenarios: Vec<_> = (m.scenarios)();
+        match sysml_sim::live::write_page(m.name, m.title, scenarios, &ir, &dir) {
+            Ok(path) => pages.push((path, m.title)),
+            Err(e) => {
+                eprintln!("sim-view: {}: {e}", m.name);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let index = if all {
+        let rows: Vec<(String, String)> = pages
+            .iter()
+            .map(|(p, t)| {
+                (
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    t.to_string(),
+                )
+            })
+            .collect();
+        match sysml_sim::live::write_index(&rows, &dir) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("sim-view: index: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    let outputs: Vec<String> = pages
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .chain(index.map(|p| p.display().to_string()))
+        .collect();
+    print_json(
+        &serde_json::json!({ "ok": true, "output": outputs }),
+        pretty,
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) -> ExitCode {

@@ -1,0 +1,26 @@
+[package]
+name = "showcase"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Showcase registry: every example model with its live simulation, read by `rsysdsl verify` and `rsysdsl sim-view`"
+
+[dependencies]
+sysml-ir = { workspace = true }
+sysml-sim = { workspace = true }
+apollo11-model = { workspace = true }
+apollo11-sim = { workspace = true }
+microwave = { workspace = true }
+microwave-sim = { workspace = true }
+dishwasher = { workspace = true }
+dishwasher-sim = { workspace = true }
+power-tools-family = { workspace = true }
+power-tools-family-sim = { workspace = true }
+ptp-switch = { workspace = true }
+ptp-switch-sim = { workspace = true }
+networked-sensors = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
