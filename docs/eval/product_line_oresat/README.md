@@ -22,6 +22,7 @@ docs/eval/product_line_oresat/progress_report.py <log_dir> --crate <crate> --sco
 | h45pl2 | Haiku 4.5 | product line | no (steps) | 0.967 | 9 | - | 7 | 40 | $0.60 |
 | h45pl3 | Haiku 4.5 | product line | yes | 0.967 | 7 | 11 | 1 | 33 | $0.47 |
 | h45long1 | Haiku 4.5 | product line, 1000-step budget | stopped at step 34 (API credit) | 0.932 | 11 | 23 | - | 34 | $0.48 |
+| h45long2 | Haiku 4.5 | product line, 1000-step budget, 120k context budget | yes, step 53 | 0.62 (0.83 if `OreSat` is read as OreSat1) | 14 | 43 | 3 | 53 | $1.02 |
 
 Every product-line run is PL-lint clean with 0 lint warnings.
 
@@ -39,3 +40,7 @@ Every product-line run is PL-lint clean with 0 lint warnings.
   changed, the longest flat stretch, returns to an earlier file state, and a verdict
   (ADVANCING / PLATEAU / LOOPING). h45long1 was ADVANCING (valued attrs 0 → 11, TBDs 31 → 19 over 9 writes)
   when the eval key ran out of credit; the 1000-step question is still open.
+- h45long2 finished by itself at step 53 of 1000, so on this task Haiku 4.5 does not run long: it stops when the
+  gates pass, not when it runs out of ideas. Its last write was identical to an earlier one (one return, no loop).
+  The gates passed a weaker model: no ADCS card in the core, DxWiFi only on OreSat1, 8 solar modules on OreSat0.5
+  (6 in cards.csv), no CFC on OreSat1, no diode test, and OreSat1 named `OreSat`, as the sources call it.
