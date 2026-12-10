@@ -7,7 +7,7 @@ ID=$1; MODEL=$2; PL=$3; SCOPE=${4:-oresat}
 W=${W:-/home/user/work}; DOCMEM=${DOCMEM:-/home/user/docmem}; R=$(cd "$(dirname "$0")/../../.." && pwd)
 mkdir -p "$W/runs/$ID"
 cd "$DOCMEM"
-ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY" DOCMEM_TOOL_TIMEOUT=600 \
+ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY" DOCMEM_TOOL_TIMEOUT=600 CARGO_PROFILE_DEV_DEBUG=0 \
 "$DOCMEM/.venv/bin/python" "$R/tools/modeling_loop/modeling_agent_loop.py" --provider anthropic \
   --api-base https://api.anthropic.com --model "$MODEL" --max-steps 40 --coverage on --cache on \
   --product-line "$PL" --kb "$W/oresat/kb" --scope "$SCOPE" --crate-dir "$W/models/$ID" --crate-name oresat_bus \
