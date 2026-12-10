@@ -384,6 +384,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "networked-sensors"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sysml-ir",
+ "sysml-lift",
+ "sysml-net",
+ "sysml-sim",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -686,6 +697,7 @@ dependencies = [
  "embedded-flight-controller",
  "microwave",
  "microwave-sim",
+ "networked-sensors",
  "power-tools-family",
  "power-tools-family-sim",
  "power-tools-line",
