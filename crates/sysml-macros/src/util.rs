@@ -183,6 +183,11 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, St
         let upper = quote!(#len).to_string();
         return (inner_name, conj, Some((None, upper)));
     }
+    if let Type::Reference(r) = ty {
+        if matches!(&*r.elem, Type::Path(tp) if tp.path.is_ident("str")) {
+            return ("String".to_string(), false, None);
+        }
+    }
     (quote!(#ty).to_string(), false, None)
 }
 
@@ -682,6 +687,8 @@ pub fn build_attr_usage_tokens(
 
     let (rust_ty_name, _, rust_mult) = analyze_rust_type(field_ty);
     let explicit_ty = kv.get_str("ty").or_else(|| kv.get_str("type"));
+    let is_text = matches!(explicit_ty.as_deref(), Some("String" | "ScalarValues::String"))
+        || (explicit_ty.is_none() && rust_ty_name == "String");
     let type_name: Option<String> = if let Some(t) = explicit_ty {
         if t.is_empty() { None } else { Some(t) }
     } else if !subsets.is_empty() || !redefines.is_empty() || is_keywordless {
@@ -714,7 +721,8 @@ pub fn build_attr_usage_tokens(
         .get_str("value")
         .or_else(|| kv.get_str("default"))
         .or_else(|| kv.get_str("expr"))
-        .or_else(|| enum_literal_value(kv.get_path("value").or_else(|| kv.get_path("default"))));
+        .or_else(|| enum_literal_value(kv.get_path("value").or_else(|| kv.get_path("default"))))
+        .map(|v| if is_text { string_literal(&v) } else { v });
     let unit = kv.get_str("unit");
     crate::units_check::validate_unit_kv(&kv)?;
     for (k, expected_si, cname, sp) in &kv.conv_units {
@@ -945,6 +953,15 @@ fn is_prim_ident(ty: &Type, name: &str) -> bool {
 
 /// `default = Destination::EarthOrbit` (an `#[sysml::enum_def]` variant) as the SysML literal
 /// `Destination::earthorbit`, named the way `#[sysml::enum_def]` names its literals.
+/// A `String` attribute's value as a SysML string literal: `"Flight 7"` -> `"\"Flight 7\""`.
+/// A value already in double quotes is kept, so `default = "\"x\""` still works.
+fn string_literal(v: &str) -> String {
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        return v.to_string();
+    }
+    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 fn enum_literal_value(path: Option<Path>) -> Option<String> {
     let path = path?;
     let n = path.segments.len();
