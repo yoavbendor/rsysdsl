@@ -99,6 +99,9 @@ jobs:
           python3 -m playwright install chromium
           python3 scripts/smoke-test-pages.py _site
 
+      - name: Check live simulation pages (headless, every scenario tab)
+        run: python3 scripts/check-sim-pages.py _site/sims
+
       - name: Upload showcase artifact for review
         uses: actions/upload-artifact@v4
         with:

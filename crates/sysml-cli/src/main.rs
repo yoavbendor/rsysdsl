@@ -162,13 +162,17 @@ enum Commands {
         reemitted_out: Option<PathBuf>,
     },
 
-    /// Run a model's registered simulations and write one live HTML page: block diagram derived
-    /// from the model, data flow, events and verdicts (open it in a browser; works offline).
+    /// Run a showcase model's simulation and write a live HTML page: block diagram derived from
+    /// the model, data flow, events and verdicts (open it in a browser; works offline).
     SimView {
-        /// Built-in model name (`dishwasher`, `microwave`, `apollo11-model`, `power-tools-family`, `ptp-switch`).
+        /// Showcase model name (`apollo11-model`, `microwave`, `dishwasher`, `power-tools-family`,
+        /// `ptp-switch`, `networked-sensors`). Required unless `--all`.
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        model: Option<String>,
+        /// Render every showcase model and an `index.html` listing them.
         #[arg(long)]
-        model: String,
-        /// Output directory (default: `target/sim-live`); the file is `<model>.html`.
+        all: bool,
+        /// Output directory (default: `target/sim-live`); each page is `<model>.html`.
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -1064,7 +1068,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             files,
             reemitted_out,
         } => cmd_roundtrip_check(&files, reemitted_out, pretty),
-        Commands::SimView { model, out } => cmd_sim_view(&model, out, pretty),
+        Commands::SimView { model, all, out } => cmd_sim_view(model.as_deref(), all, out, pretty),
         Commands::Verify {
             scenario,
             list,
@@ -2757,16 +2761,9 @@ fn cmd_roundtrip_check(
     }
 }
 
-/// Every scenario `rsysdsl verify` can run. Runner crates register here.
+/// Every scenario `rsysdsl verify` can run: the showcase registry.
 fn verify_registry() -> sysml_sim::Registry {
-    let mut registry = sysml_sim::Registry::new();
-    registry.extend(apollo11_sim::scenarios());
-    registry.extend(microwave_sim::scenarios());
-    registry.extend(dishwasher_sim::scenarios());
-    registry.extend(power_tools_family_sim::scenarios());
-    registry.extend(ptp_switch_sim::scenarios());
-    registry.extend(networked_sensors::scenarios());
-    registry
+    showcase::registry()
 }
 
 /// `--scenario all` output: `{"ok": .., "<key>": report, ...}` in registration order.
@@ -2787,49 +2784,70 @@ impl Serialize for AllVerifyOutput {
     }
 }
 
-fn cmd_sim_view(model: &str, out: Option<PathBuf>, pretty: bool) -> ExitCode {
-    let sim_model = match model {
-        "dishwasher" => "DishwasherModel",
-        "microwave" => "MicrowaveModel",
-        "apollo11-model" => "Apollo11PoweredDescentModel",
-        "power-tools-family" => "PowerToolsFamily",
-        "ptp-switch" => "PtpSwitchModel",
-        "networked-sensors" => "NetworkedSensorsModel",
-        other => {
-            eprintln!("no registered simulation for model `{other}`");
-            return ExitCode::from(2);
-        }
-    };
-    let ir = match resolve_builtin_model(model) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(2);
-        }
-    };
-    let scenarios: Vec<_> = verify_registry()
-        .iter()
-        .filter(|s| s.model == sim_model)
-        .cloned()
-        .collect();
-    if scenarios.is_empty() {
-        eprintln!("no scenarios registered for {sim_model}");
-        return ExitCode::from(2);
-    }
+fn cmd_sim_view(model: Option<&str>, all: bool, out: Option<PathBuf>, pretty: bool) -> ExitCode {
     let dir = out.unwrap_or_else(|| PathBuf::from("target/sim-live"));
-    match sysml_sim::live::write_page(model, scenarios, &ir, &dir) {
-        Ok(path) => {
-            print_json(
-                &serde_json::json!({ "ok": true, "output": path.display().to_string() }),
-                pretty,
-            );
-            ExitCode::SUCCESS
+    let showcase = showcase::models();
+    let selected: Vec<&showcase::ShowcaseModel> = if all {
+        showcase.iter().collect()
+    } else {
+        let name = model.unwrap_or_default();
+        match showcase.iter().find(|m| m.name == name) {
+            Some(m) => vec![m],
+            None => {
+                let names: Vec<_> = showcase.iter().map(|m| m.name).collect();
+                eprintln!(
+                    "no showcase simulation for model `{name}` (available: {})",
+                    names.join(", ")
+                );
+                return ExitCode::from(2);
+            }
         }
-        Err(e) => {
-            eprintln!("sim-view: {e}");
-            ExitCode::from(2)
+    };
+    let mut pages = Vec::new();
+    for m in selected {
+        let ir = (m.ir)();
+        let scenarios: Vec<_> = (m.scenarios)();
+        match sysml_sim::live::write_page(m.name, m.title, scenarios, &ir, &dir) {
+            Ok(path) => pages.push((path, m.title)),
+            Err(e) => {
+                eprintln!("sim-view: {}: {e}", m.name);
+                return ExitCode::from(2);
+            }
         }
     }
+    let index = if all {
+        let rows: Vec<(String, String)> = pages
+            .iter()
+            .map(|(p, t)| {
+                (
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    t.to_string(),
+                )
+            })
+            .collect();
+        match sysml_sim::live::write_index(&rows, &dir) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("sim-view: index: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    let outputs: Vec<String> = pages
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .chain(index.map(|p| p.display().to_string()))
+        .collect();
+    print_json(
+        &serde_json::json!({ "ok": true, "output": outputs }),
+        pretty,
+    );
+    ExitCode::SUCCESS
 }
 
 fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) -> ExitCode {

@@ -21,6 +21,7 @@ apollo11-sim = { workspace = true }
 sysml-sim = { workspace = true }
 sysml-net = { workspace = true }
 networked-sensors = { workspace = true }
+showcase = { workspace = true }
 embedded-flight-controller = { workspace = true }
 microwave = { workspace = true }
 microwave-sim = { workspace = true }

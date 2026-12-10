@@ -105,6 +105,9 @@ NET_RUN="$(mktemp -d)"
 "$RSYSDSL" net-view "$NET_RUN/run" -o "$OUT_DIR/net-baseline8.html" 2> /dev/null
 rm -rf "$NET_RUN"
 
+# Live simulation pages: every showcase model's simulation, one page each, plus an index.
+"$RSYSDSL" sim-view --all --out "$OUT_DIR/sims" > /dev/null
+
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
@@ -424,6 +427,7 @@ cards = [
         ],
         "links": [
             ("Run Viewer", "net-baseline8.html", True),
+            ("Live simulations (all models)", "sims/index.html", True),
             ("Summary JSON", "data/net-baseline8-summary.json", False),
         ],
     },

@@ -323,6 +323,7 @@ pub fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
 
 /// Run the scenarios and write `<out_dir>/<slug>.html`. Returns the file path.
 pub fn write_page(
+    stem: &str,
     title: &str,
     scenarios: Vec<RegisteredScenario>,
     model: &Model,
@@ -330,18 +331,34 @@ pub fn write_page(
 ) -> io::Result<PathBuf> {
     let runs = collect(scenarios, model);
     fs::create_dir_all(out_dir)?;
-    let slug: String = title
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
+    let path = out_dir.join(format!("{stem}.html"));
+    fs::write(&path, live_html(title, &runs))?;
+    Ok(path)
+}
+
+/// Write `index.html`: a list of pages (`(file name, title)`) so one folder opens as a gallery.
+pub fn write_index(pages: &[(String, String)], out_dir: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(out_dir)?;
+    let items: String = pages
+        .iter()
+        .map(|(file, title)| {
+            format!(
+                "<li><a href=\"{}\">{}</a></li>\n",
+                html_escape(file),
+                html_escape(title)
+            )
         })
         .collect();
-    let path = out_dir.join(format!("{slug}.html"));
-    fs::write(&path, live_html(title, &runs))?;
+    let html = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>rsysdsl simulations</title>\n\
+         <style>body{{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}}\
+         li{{margin:.5rem 0}}</style>\n</head>\n<body>\n<h1>rsysdsl simulations</h1>\n\
+         <p>Each page is a self-contained live simulation: open it in any browser, offline.</p>\n\
+         <ul>\n{items}</ul>\n</body>\n</html>\n"
+    );
+    let path = out_dir.join("index.html");
+    fs::write(&path, html)?;
     Ok(path)
 }
 
