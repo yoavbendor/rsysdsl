@@ -98,6 +98,6 @@ pub use validate::{
 #[cfg(feature = "viewer")]
 pub use viewer::render_standalone_html;
 pub use viewer::{
-    build_viewer_snapshot, ViewerElement, ViewerOptions, ViewerRelationship, ViewerSnapshot,
-    ViewerTheme, ViewerView,
+    build_viewer_snapshot, product_dim_sets, ProductDimSet, ViewerElement, ViewerOptions,
+    ViewerRelationship, ViewerSnapshot, ViewerTheme, ViewerView,
 };

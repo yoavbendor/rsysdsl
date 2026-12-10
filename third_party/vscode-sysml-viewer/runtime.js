@@ -11705,6 +11705,8 @@ globalThis.SysMLDiagramRuntime = { mount(window, document, d3, acquireVsCodeApi,
 
                 flowGroup.append('path')
                     .attr('d', pathData)
+                    .attr('data-source', flow.from) // rsysdsl patch: product greying
+                    .attr('data-target', flow.to)
                     .style('fill', 'none')
                     .style('stroke', 'var(--vscode-charts-blue)')
                     .style('stroke-width', '2px')
@@ -11807,6 +11809,7 @@ globalThis.SysMLDiagramRuntime = { mount(window, document, d3, acquireVsCodeApi,
 
                 const actionElement = actionGroup.append('g')
                     .attr('class', 'activity-action')
+                    .attr('data-element-name', actionName) // rsysdsl patch: product greying
                     .attr('transform', 'translate(' + pos.x + ',' + pos.y + ')')
                     .style('cursor', 'pointer')
                     .on('click', function(event) {
@@ -12620,6 +12623,8 @@ globalThis.SysMLDiagramRuntime = { mount(window, document, d3, acquireVsCodeApi,
                         transitionGroup.append('path')
                             .attr('d', edgeData.path)
                             .attr('class', 'transition-path')
+                            .attr('data-source', transition.source) // rsysdsl patch: product greying
+                            .attr('data-target', transition.target)
                             .style('fill', 'none')
                             .style('stroke', 'var(--vscode-charts-purple)')
                             .style('stroke-width', '2px')
