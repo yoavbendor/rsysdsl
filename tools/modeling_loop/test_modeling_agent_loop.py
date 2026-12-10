@@ -319,3 +319,88 @@ def test_rsysdsl_bin_is_pinned_not_chosen_by_mtime(tmp_path):
     assert loop._rsysdsl_bin(empty, env={}) == "rsysdsl"
     with pytest.raises(SystemExit, match="not found"):
         loop._rsysdsl_bin(repo, str(tmp_path / "nope"), env={})
+
+
+# --- product line in layers (`--product-line on`) ---
+
+SAT_ROWS = [
+    {"part": "flight computer", "products": {"Sat0": "has", "Sat05": "has", "Sat1": "has"},
+     "adapted": {"Sat1": "MCX-N processor instead of STM32"}},
+    {"part": "solar module", "products": {"Sat0": 4, "Sat05": 6, "Sat1": "6"}},
+    {"part": "battery card", "platform": True, "products": {"Sat0": "has", "Sat05": "unstated", "Sat1": "unstated"}},
+    {"part": "reaction wheel", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"},
+     "group": "attitude control"},
+    {"part": "star tracker", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "has"}},
+    {"part": "diode test card", "products": {"Sat0": "lacks", "Sat05": "has", "Sat1": "lacks"}},
+    {"part": "camera", "products": {"Sat1": "has"}},
+]
+
+
+def test_plan_product_line_places_core_features_variants_and_extra_counts():
+    text, plan = loop._plan_product_line({"core": "SatCore", "products": ["Sat0", "Sat05", "Sat1"], "rows": SAT_ROWS})
+    assert plan["core"] == ["flight computer", "solar module", "battery card"]
+    # parts with the same set of products form one feature, named from the sources' word
+    assert plan["features"]["AttitudeControl"] == {"products": ["Sat05", "Sat1"],
+                                                   "parts": ["reaction wheel", "star tracker"]}
+    assert plan["features"]["DiodeTestCard"]["products"] == ["Sat05"]
+    # a count that differs: the core has the smallest, a feature adds the rest for the larger products
+    extra = plan["features"]["ExtraSolarModule"]
+    assert extra["products"] == ["Sat05", "Sat1"] and "the core has 4" in extra["parts"][0]
+    assert plan["placement"]["solar module"] == "core x4 + feature extra"
+    assert plan["variants"] == [{"part": "flight computer", "product": "Sat1",
+                                 "how": "MCX-N processor instead of STM32", "variant": "FlightComputerSat1"}]
+    # stated for one product, unstated for the others: the model decides (unstated is not absent)
+    assert plan["placement"]["camera"] == "review"
+    assert "`Sat1`: features(ExtraSolarModule, AttitudeControl), adapt(flight_computer = FlightComputerSat1)" in text
+    assert "`Sat0`: the core only" in text
+
+
+def test_plan_product_line_needs_two_products():
+    text, plan = loop._plan_product_line({"core": "C", "products": ["Only"], "rows": SAT_ROWS})
+    assert "fewer than 2 products" in text and plan["features"] == {}
+
+
+def test_product_parts_finds_parts_in_a_products_file():
+    ok = "#[sysml::product(core = C, features(F))]\n#[derive(Debug, Clone, Copy)]\npub struct P {}\n"
+    assert loop._product_parts(ok) == []
+    bad = ok.replace("pub struct P {}", "pub struct P {\n    #[sysml::part]\n    /// the camera\n    pub cam: Camera,\n}")
+    assert loop._product_parts(bad) == ["cam"]
+
+
+def test_product_line_tools_prompt_and_rubric():
+    class A:
+        product_line = "on"
+        variant_plan = "on"
+    tools = loop._tools(A, anthropic=False)
+    names = [t["function"]["name"] for t in tools]
+    assert "plan_product_line" in names and "plan_variants" not in names
+    edit = next(t for t in tools if t["function"]["name"] == "edit_file")
+    assert edit["function"]["parameters"]["properties"]["file"]["enum"] == list(loop.PRODUCT_LINE_FILES)
+    write = next(t for t in tools if t["function"]["name"] == "write_files")
+    assert "modules.rs, core.rs, features.rs, products.rs" in write["function"]["description"]
+    # the default tools are unchanged
+    A.product_line = "off"
+    edit = next(t for t in loop._tools(A, anthropic=False) if t["function"]["name"] == "edit_file")
+    assert edit["function"]["parameters"]["properties"]["file"]["enum"] == list(loop.PACKAGE_FILES)
+
+    sp = loop._build_system_prompt(Path("/kb"), "s", "goal", "", None, variant_plan=True, product_line=True)
+    assert "`src/modules.rs`, `src/core.rs`, `src/features.rs`, `src/products.rs`" in sp
+    assert "plan_product_line" in sp and "call `plan_variants` once" not in sp
+    plain = loop._build_system_prompt(Path("/kb"), "s", "goal", "", None)
+    assert "`src/types.rs`, `src/requirements.rs`" in plain and "plan_product_line" not in plain
+
+    rubric = loop._rubric(True)
+    assert rubric.index("5. A TBD") < rubric.index("6. Every part all products") < rubric.index("Then call `finish`")
+    assert loop._rubric(False) == loop.RUBRIC
+
+
+def test_coverage_sections_are_labelled_by_layer():
+    pytest.importorskip("docmem")  # variant_tag comes from docmem.facts
+    _, plan = loop._plan_product_line({"core": "SatCore", "products": ["Sat0", "Sat05", "Sat1"], "rows": SAT_ROWS})
+    secs = [{"path": "Sat05 › Launch", "doc_title": "Sat05", "passages": [{"line": 3, "text": "x"}]},
+            {"path": "Bus › Reaction wheel", "doc_title": "Bus", "passages": [{"line": 4, "text": "y"}]},
+            {"path": "Bus › Power", "doc_title": "Bus", "passages": [{"line": 5, "text": "z"}]}]
+    _, text = loop._coverage_batch(secs, 10000, label=lambda s: loop._layer_label(s, plan))
+    assert "### Sat05 › Launch  [layer: product Sat05: its features and module variants]" in text
+    assert "### Bus › Reaction wheel  [layer: feature AttitudeControl]" in text
+    assert "### Bus › Power  [layer: no product named: probably a module or the core]" in text
