@@ -47,4 +47,5 @@ Every product-line run is PL-lint clean with 0 lint warnings.
   (6 in cards.csv), no CFC on OreSat1, no diode test, and OreSat1 named `OreSat`, as the sources call it.
 - h45long3, the same setup with no context budget, also finished by itself (step 49, peak prompt 108k tokens, never
   compacted) and scored 0.989: only OreSat0.5's diode test is missing. Two long runs of the same model scored 0.62
-  and 0.989, so one run of a weak model says little; the spread comes from the plan it writes at the start.
+  and 0.989, so one run of a weak model says little. h45long2's plan table already had 8 solar modules on OreSat0.5 and no ADCS card, so the
+  spread looks like it starts there.
