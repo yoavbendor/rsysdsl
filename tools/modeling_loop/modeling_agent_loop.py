@@ -616,6 +616,19 @@ def _attr_value_span(args: str) -> tuple[int, int, str] | None:
     return m.start(), i, args[m.end():i].strip()
 
 
+_CHECK_ISSUE = re.compile(r"^\d+\. \[[^\]]+\]", re.M)
+
+
+def _only_values_tell_apart(check_text: str) -> int:
+    """The number of check issues when every one is lint PL008 (products with the same parts and attribute
+    values), else 0. In the skeleton phase values are TBDs, so products that share all their hardware and differ
+    only by values (a destination, a count) are always identical: PL008 there cannot be fixed until the fill phase."""
+    lines = [ln for ln in check_text.splitlines() if _CHECK_ISSUE.match(ln)]
+    if not lines or "stage `lint`" not in check_text:
+        return 0
+    return len(lines) if all("[PL008]" in ln for ln in lines) else 0
+
+
 def _skeletonize(code: str) -> tuple[str, list[str]]:
     """Turn the values of numeric attributes (`unit =` or `dimensionless`) into skeleton TBDs that keep the
     value text, so a skeleton written with values is accepted. Returns the new code and what was turned."""
@@ -1790,7 +1803,15 @@ def main(argv: list[str] | None = None) -> None:
         ok, text = run_checks(run_tests=False)
         text += note
         _snapshot(ok)
-        if ok and state["phase"] == "skeleton":
+        pl008 = 0 if ok or state["phase"] != "skeleton" else _only_values_tell_apart(text)
+        if pl008:
+            log_ev({"event": "skeleton_accepted_with_pl008", "count": pl008})
+            text += (f"\n\nThe {pl008} PL008 warning(s) above are about products that differ only by values, which the "
+                     "skeleton cannot hold. The skeleton is accepted with them; in the fill phase give each such product "
+                     "the attribute values that tell it apart (its own `#[sysml::attr]`, e.g. a destination enum with "
+                     "its `default`, or a count), with sources. The check reports PL008 until they differ, and "
+                     "`finish` needs a clean check.")
+        if (ok or pl008) and state["phase"] == "skeleton":
             if _cargo_cache_store(cargo_cache, a.crate_dir):
                 log_ev({"event": "cargo_cache_stored", "dir": str(cargo_cache)})
             state["phase"] = "fill"

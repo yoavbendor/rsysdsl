@@ -584,3 +584,21 @@ def test_wiki_mode_tools_and_prompt_drop_docmem():
     assert "plan_product_line" in names and "finish" in names
     text = wiki_kb.prompt_rules(loop.V2_RULES + loop.V3_RULES)
     assert "run_docmem" not in text and "next-fact" not in text and "as docmem print" not in text
+
+
+PL008_CHECK = """rsysdsl check rc=1
+FAIL `rsysdsl check` at stage `lint` (2 issue(s)):
+
+1. [lint warning] `lint` — [PL008] MissionF: products `MissionD` and `MissionF` have the same parts, attribute values and satisfied requirements
+   fix: Merge them, or model what tells them apart: a product feature, a module variant, ...
+2. [lint warning] `lint` — [PL008] MissionG: products `MissionD` and `MissionG` have the same parts, attribute values and satisfied requirements
+"""
+
+
+def test_skeleton_pl008_only_is_accepted_other_failures_are_not():
+    assert loop._only_values_tell_apart(PL008_CHECK) == 2
+    mixed = PL008_CHECK + "3. [lint warning] `lint` — [PL004] Profile: empty part\n"
+    assert loop._only_values_tell_apart(mixed) == 0
+    compile_fail = "rsysdsl check rc=1\nFAIL `rsysdsl check` at stage `rustc` (1 issue(s)):\n\n1. [error] `rustc` — [PL008] x\n"
+    assert loop._only_values_tell_apart(compile_fail) == 0
+    assert loop._only_values_tell_apart("rsysdsl check rc=0\nPASS") == 0
