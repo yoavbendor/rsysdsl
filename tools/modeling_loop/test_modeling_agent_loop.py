@@ -538,3 +538,49 @@ def test_plan_product_line_reads_rows_sent_as_a_string_and_refuses_broken_ones()
     assert plan["error"].startswith("`rows` must be a list") and text.startswith("ERROR: nothing was planned")
     text, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": []})
     assert "no rows" in plan["error"]
+
+
+# ---------------------------------------------------------------- --kb-mode wiki
+
+def _wiki(tmp_path):
+    root = tmp_path / "wiki" / "scope"
+    (root / "_index").mkdir(parents=True)
+    (root / "Pump.md").write_text(
+        "---\ntitle: Pump\n---\n\n> [!info] Source\n> [Open original](x)\n\n# Pump\n\nThe pump is rated 5.5 kW.\n"
+        "It runs at 50 Hz.\n\nRelated: [[Motor#Ratings|Motor › Ratings]] (0.81)\n\n## Seals\n\nTwo seals.\n")
+    (root / "Motor.md").write_text("# Motor\n\n## Ratings\n\nThe motor gives 6 kW.\n")
+    (root / "_index" / "scope topics.md").write_text("# Topics\n\n- [[Pump]] 5 kW\n")
+    return root
+
+
+def test_wiki_read_resolves_link_targets_and_numbers_lines(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    out, rel, lines = w.read("Motor#Ratings")
+    assert rel == "Motor.md" and out.splitlines()[1] == "    3| ## Ratings" and "The motor gives 6 kW." in lines
+    out, rel, _ = w.read("[[Pump]]", start=10, end=10)
+    assert rel == "Pump.md" and "   10| The pump is rated 5.5 kW." in out and "[more:" in out
+    assert w.read("Nope")[0].startswith("ERROR") and w.read("../../etc/passwd")[0].startswith("ERROR")
+    assert w.list("..").startswith("ERROR") and "Pump.md" in w.list("")
+
+
+def test_wiki_grep_and_coverage_sections(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    out, hits = w.grep(r"\d+(\.\d+)? kW")
+    assert "Pump.md:10: The pump is rated 5.5 kW." in out and ("Motor.md", "The motor gives 6 kW.") in hits
+    secs = w.sections()  # index pages and Related lines are not sections
+    assert [(s["path"], s["heading"]) for s in secs] == [("Motor.md", "Ratings"), ("Pump.md", "Pump"), ("Pump.md", "Seals")]
+    assert secs[1]["passages"] == [{"line": 10, "text": "The pump is rated 5.5 kW. It runs at 50 Hz."}]
+    assert w.grep("(")[0].startswith("ERROR")
+
+
+def test_wiki_mode_tools_and_prompt_drop_docmem():
+    import types
+    import wiki_kb
+    a = types.SimpleNamespace(kb_mode="wiki", product_line="on", variant_plan="off")
+    names = [t["name"] for t in loop._tools(a, anthropic=True)]
+    assert names[:3] == ["wiki_list", "wiki_read", "wiki_grep"] and "run_docmem" not in names
+    assert "plan_product_line" in names and "finish" in names
+    text = wiki_kb.prompt_rules(loop.V2_RULES + loop.V3_RULES)
+    assert "run_docmem" not in text and "next-fact" not in text and "as docmem print" not in text

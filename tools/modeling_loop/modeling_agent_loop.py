@@ -37,6 +37,8 @@ import time
 
 # This file lives in rsysdsl (tools/modeling_loop/); the rsysdsl checkout is two levels up.
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wiki_kb  # noqa: E402  (`--kb-mode wiki`)
 
 
 def _docmem_repo() -> Path | None:
@@ -841,18 +843,21 @@ def _coverage_batch(unseen: list[dict], max_chars: int, variants=None, label=Non
 
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
                          rsysdsl_repo: Path | None = None, variant_plan: bool = False,
-                         variation: bool = False, product_line: bool = False) -> str:
-    mini_skill = _docmem_mini_skill()
+                         variation: bool = False, product_line: bool = False, wiki_root: Path | None = None) -> str:
+    mini_skill = wiki_kb.WIKI_GUIDE.replace("@ROOT@", str(wiki_root)) if wiki_root else _docmem_mini_skill()
     if rsysdsl_repo is not None:
         mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
     excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
-    return (
+    access = (f"You have `wiki_list`, `wiki_read` and `wiki_grep` to read the knowledge base, a wiki folder at `{wiki_root}`.\n"
+              if wiki_root else
+              f"You have `run_docmem` to query the knowledge base at `{kb}` (scope: `{scope}`).\n")
+    text = (
         "You are an expert Rust + SysML v2 systems engineer authoring an `rsysdsl` model crate.\n"
-        f"You have `run_docmem` to query the knowledge base at `{kb}` (scope: `{scope}`).\n"
+        f"{access}"
         "Follow `MINI_SKILL.md` strictly:\n\n"
         f"{mini_skill}\n\n"
         "### Modeling Rules (MUST follow)\n"
-        f"- **Always pass `--db {kb}`** to `run_docmem`, and **`--scope {scope}`** on every `find` call.\n"
+        + ("" if wiki_root else f"- **Always pass `--db {kb}`** to `run_docmem`, and **`--scope {scope}`** on every `find` call.\n") +
         "- **Verify before modeling:** never cite or model a fact you have not read with `[status: ok]` "
         "(via `read H1 H2 ...` or `next-fact --scope`).\n"
         "- **Preserve the scaffold contract:** keep the exact 4 package names and module names; `src/lib.rs` is fixed.\n"
@@ -876,6 +881,7 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
         "Loop: research with `run_docmem` -> skeleton via `write_files` until the check passes -> fill with "
         "`edit_file` / `write_files` -> call `finish`."
     )
+    return wiki_kb.prompt_rules(text) if wiki_root else text
 
 
 _RUN_DOCMEM_TOOL = {
@@ -1041,6 +1047,14 @@ TOOLS_ANTHROPIC_V3_PLAN = _anthropic_tools(TOOLS_OPENAI_V3_PLAN)
 
 
 def _tools(args, anthropic: bool) -> list[dict]:
+    if getattr(args, "kb_mode", "docmem") == "wiki":
+        base = _tools_docmem(args, anthropic=False)
+        tools = wiki_kb.WIKI_TOOLS + [t for t in base if t["function"]["name"] != "run_docmem"]
+        return _anthropic_tools(tools) if anthropic else tools
+    return _tools_docmem(args, anthropic)
+
+
+def _tools_docmem(args, anthropic: bool) -> list[dict]:
     if getattr(args, "product_line", "off") == "on":
         return _anthropic_tools(TOOLS_OPENAI_V3_PL) if anthropic else TOOLS_OPENAI_V3_PL
     plan = getattr(args, "variant_plan", "off") == "on"
@@ -1587,6 +1601,10 @@ def main(argv: list[str] | None = None) -> None:
                          "copy and compile only the model crate")
     ap.add_argument("--trace-thinking", action="store_true",
                     help="Anthropic adaptive-thinking models: request summarized thinking so transcript.jsonl records the reasoning")
+    ap.add_argument("--kb-mode", choices=("docmem", "wiki"), default="docmem",
+                    help="docmem: the `run_docmem` tool on --kb; wiki: read-only file tools on --wiki-dir "
+                         "(a `docmem vault` folder), citations as <file> (line N)")
+    ap.add_argument("--wiki-dir", type=Path, default=None, help="the wiki folder for --kb-mode wiki")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
     if a.rsysdsl_repo is None:
@@ -1599,6 +1617,11 @@ def main(argv: list[str] | None = None) -> None:
             ap.error("pass --goal or --product")
         a.goal = GOAL_TEMPLATE.format(product=a.product)
     a.rsysdsl_exe = _rsysdsl_bin(a.rsysdsl_repo, a.rsysdsl_bin)
+    wiki = None
+    if a.kb_mode == "wiki":
+        if not a.wiki_dir or not a.wiki_dir.is_dir():
+            ap.error("--kb-mode wiki needs --wiki-dir, an existing folder")
+        wiki = wiki_kb.Wiki(a.wiki_dir)
 
     a.log_dir.mkdir(parents=True, exist_ok=True)
     docmem_trace = a.log_dir / "docmem_trace.jsonl"
@@ -1607,7 +1630,7 @@ def main(argv: list[str] | None = None) -> None:
 
     system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.rsysdsl_repo,
                                          variant_plan=a.variant_plan == "on", variation=a.variation == "on",
-                                         product_line=a.product_line == "on")
+                                         product_line=a.product_line == "on", wiki_root=wiki.root if wiki else None)
     pl = a.product_line == "on"
     files_of = PRODUCT_LINE_FILES if pl else PACKAGE_FILES
     if a.dry_run:
@@ -1697,6 +1720,8 @@ def main(argv: list[str] | None = None) -> None:
         return ok, text
 
     def load_scope_sections() -> list[dict]:
+        if wiki is not None:
+            return wiki.sections()
         proc = subprocess.run([str(docmem_bin), "scope", "--db", str(a.kb), "sections", a.scope],
                               text=True, capture_output=True, timeout=600)
         if proc.returncode != 0:
@@ -1783,7 +1808,35 @@ def main(argv: list[str] | None = None) -> None:
     # unique per invocation: a rerun into the same log dir must not inherit "(already read)" marks
     session_name = f"{a.log_dir.name}-{int(time.time())}"
 
+    def coverage_label(sec: dict) -> str:
+        head = f"  § {sec['heading']}" if wiki is not None and sec.get("heading") else ""
+        return head + (_layer_label(sec, state["plan"]) if pl else "" if wiki is not None else
+                       _variant_label(sec, (state["plan"] or {}).get("variants") or None))
+
+    def wiki_tool(name: str, fn_args: dict) -> str:
+        t0 = time.perf_counter()
+        if name == "wiki_list":
+            out = wiki.list(str(fn_args.get("path") or ""))
+        elif name == "wiki_read":
+            out, rel, lines = wiki.read(str(fn_args.get("path") or ""), fn_args.get("start"), fn_args.get("end"))
+            if rel:
+                state["seen_paths"].add(rel)
+                state["read_text"].append("\n".join(lines))
+        else:
+            out, hits = wiki.grep(str(fn_args.get("pattern") or ""), str(fn_args.get("path") or ""))
+            for rel, line in hits:
+                state["seen_paths"].add(rel)
+                state["read_text"].append(line)
+        dt = round(time.perf_counter() - t0, 3)
+        log_ev({"tool": name, "args": fn_args, "seconds": dt, "out_chars": len(out)})
+        with docmem_trace.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"tool": name, "args": fn_args, "seconds": dt, "out_chars": len(out)}) + "\n")
+        print(f"  [wiki] {name} {json.dumps(fn_args, ensure_ascii=False)[:120]} ({len(out)} chars)", flush=True)
+        return out
+
     def exec_tool(name: str, fn_args: dict) -> tuple[bool, str]:
+        if wiki is not None and name in wiki_kb.WIKI_TOOL_NAMES:
+            return False, wiki_tool(name, fn_args)
         if name == "run_docmem":
             env = dict(os.environ)
             env["DOCMEM_TRACE"] = "3"
@@ -1907,11 +1960,12 @@ def main(argv: list[str] | None = None) -> None:
             if a.coverage == "on" and state["coverage_rounds"] < a.coverage_rounds:
                 if state["relevant"] is None:
                     state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
-                unseen = _unseen_sections(state["relevant"], state["seen_paths"], "\n".join(state["read_text"]))
+                unseen = _unseen_sections(state["relevant"], set() if wiki else state["seen_paths"],
+                                          "\n".join(state["read_text"]))
                 if unseen:
                     shown, text = _coverage_batch(unseen, a.coverage_chars,
                                                   None if pl else (state["plan"] or {}).get("variants") or None,
-                                                  label=(lambda sec: _layer_label(sec, state["plan"])) if pl else None)
+                                                  label=coverage_label)
                     state["coverage_rounds"] += 1
                     for sec in shown:
                         state["seen_paths"].add(sec["path"])
@@ -1972,7 +2026,8 @@ def main(argv: list[str] | None = None) -> None:
     user_prompt = (
         f"The crate at `{a.crate_dir}` is scaffolded with one file per package (placeholders to replace):\n\n{shown}"
         f"{seed_block}\n\n"
-        + ("Research with `run_docmem`, call `plan_product_line`, " if pl else "Research with `run_docmem`, ")
+        + ((f"Research with `{'wiki_read` / `wiki_grep' if wiki else 'run_docmem'}`, call `plan_product_line`, ") if pl
+           else f"Research with `{'wiki_read` / `wiki_grep' if wiki else 'run_docmem'}`, ")
         + "write the skeleton of all four files with `write_files` (TBD values only) "
         "until the check passes, fill in the values with sources, then call `finish`."
     )
