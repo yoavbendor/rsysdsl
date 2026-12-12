@@ -840,6 +840,14 @@ def _variant_label(sec: dict, variants) -> str:
     return f"  [variant: {tag}]" if tag else "  [variant: not named; may be shared]"
 
 
+def _related_first(wiki, sections: list[dict], reads: dict, unseen: list[dict], read_text: str) -> list[dict]:
+    """Coverage order in wiki mode: first the unread sections the `Related:` links of the read sections point to
+    (most similar first; the loop follows the links the model did not), then the other unseen sections."""
+    linked = _unseen_sections(wiki.related_queue(sections, reads), set(), read_text)
+    keys = {(s["path"], s["heading"]) for s in linked}
+    return linked + [s for s in unseen if (s["path"], s.get("heading")) not in keys]
+
+
 def _coverage_batch(unseen: list[dict], max_chars: int, variants=None, label=None) -> tuple[list[dict], str]:
     """The next sections to show (at least one), as text with the exact Source path and line numbers. With
     ``variants`` (from `plan_variants`), each header says which variant the structure ties the section to."""
@@ -1620,8 +1628,9 @@ def main(argv: list[str] | None = None) -> None:
                     help="docmem: the `run_docmem` tool on --kb; wiki: read-only file tools on --wiki-dir "
                          "(a `docmem vault` folder), citations as <file> (line N)")
     ap.add_argument("--wiki-dir", type=Path, default=None, help="the wiki folder for --kb-mode wiki")
-    ap.add_argument("--wiki-related", choices=("off", "on"), default="off",
-                    help="with --kb-mode wiki: tell the model to follow the pages' `Related:` links (a research pass)")
+    ap.add_argument("--wiki-related", choices=("off", "on"), default="on",
+                    help="with --kb-mode wiki: a Related pass in the research steps, and coverage rounds that show "
+                         "first the sections the `Related:` links of what was read point to (default on)")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
     if a.rsysdsl_repo is None:
@@ -1692,7 +1701,7 @@ def main(argv: list[str] | None = None) -> None:
 
     state = {"phase": "skeleton", "seen_paths": set(), "read_text": [], "finish_tries": 0, "dossier_tries": 0,
              "error_tries": 0, "rubric_done": False, "coverage_rounds": 0, "relevant": None, "plan": None,
-             "review_done": False, "clean_code_hash": None, "reviewed_code_hash": None}
+             "review_done": False, "clean_code_hash": None, "reviewed_code_hash": None, "wiki_reads": {}}
     src_dir = a.crate_dir / "src"
 
     def package_code() -> str:
@@ -1836,6 +1845,8 @@ def main(argv: list[str] | None = None) -> None:
 
     def coverage_label(sec: dict) -> str:
         head = f"  § {sec['heading']}" if wiki is not None and sec.get("heading") else ""
+        if sec.get("via"):
+            head += f"  [Related from {sec['via'][0]} ({sec['via'][1]:.2f})]"
         return head + (_layer_label(sec, state["plan"]) if pl else "" if wiki is not None else
                        _variant_label(sec, (state["plan"] or {}).get("variants") or None))
 
@@ -1848,11 +1859,16 @@ def main(argv: list[str] | None = None) -> None:
             if rel:
                 state["seen_paths"].add(rel)
                 state["read_text"].append("\n".join(lines))
+                m = re.search(r"\(lines (\d+)-(\d+) of", out.splitlines()[0])
+                if m:
+                    state["wiki_reads"].setdefault(rel, []).append((int(m.group(1)), int(m.group(2))))
         else:
             out, hits = wiki.grep(str(fn_args.get("pattern") or ""), str(fn_args.get("path") or ""))
             for rel, line in hits:
                 state["seen_paths"].add(rel)
                 state["read_text"].append(line)
+            for m in re.finditer(r"^(.+?):(\d+): ", out, re.M):
+                state["wiki_reads"].setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(2))))
         dt = round(time.perf_counter() - t0, 3)
         log_ev({"tool": name, "args": fn_args, "seconds": dt, "out_chars": len(out)})
         with docmem_trace.open("a", encoding="utf-8") as fh:
@@ -1988,6 +2004,9 @@ def main(argv: list[str] | None = None) -> None:
                     state["relevant"] = _rank_sections(_relevant_sections(load_scope_sections(), a.exclude_note), a.goal)
                 unseen = _unseen_sections(state["relevant"], set() if wiki else state["seen_paths"],
                                           "\n".join(state["read_text"]))
+                if wiki is not None and a.wiki_related == "on":
+                    unseen = _related_first(wiki, load_scope_sections(), state["wiki_reads"], unseen,
+                                            "\n".join(state["read_text"]))
                 if unseen:
                     shown, text = _coverage_batch(unseen, a.coverage_chars,
                                                   None if pl else (state["plan"] or {}).get("variants") or None,

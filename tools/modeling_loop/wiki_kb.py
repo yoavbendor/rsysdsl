@@ -62,6 +62,7 @@ WIKI_TOOLS = [{"type": "function", "function": {
 WIKI_TOOL_NAMES = {n for n, *_ in _TOOL_DEFS}
 
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+RELATED_LINK = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\] \((\d\.\d+)\)")
 
 
 def prompt_rules(text: str) -> str:
@@ -170,9 +171,13 @@ class Wiki:
         return out[:OUTPUT_CHARS], [(r, ln) for r, _, ln in hits]
 
     def sections(self) -> list[dict]:
-        """Every page section with text, as the coverage check takes them: path (the page file), title, and
-        passages (paragraphs with their line numbers). Index pages and `Related:` lines are left out."""
-        out = []
+        """Every page section with text, as the coverage check takes them: path (the page file), title, heading,
+        passages (paragraphs with their line numbers), its line range, and its `Related:` links as
+        [(link target, similarity)]. Index pages are left out, and `Related:` lines are not passages. The folder
+        does not change during a run, so the result is kept."""
+        if getattr(self, "_sections", None) is not None:
+            return self._sections
+        out = self._sections = []
         for p in self.pages:
             rel = self.rel(p)
             if "/_index/" in f"/{rel}" or rel.endswith((" index.md", " coverage.md")):
@@ -181,31 +186,67 @@ class Wiki:
             i = 0
             if lines and lines[0] == "---":
                 i = next((k for k in range(1, len(lines)) if lines[k] == "---"), 0) + 1
-            heading, passages, para, para_line = p.stem, [], [], 0
+            cur = {"heading": p.stem, "start": i + 1, "passages": [], "related": []}
+            para, para_line = [], 0
 
             def flush_para():
                 if para:
-                    passages.append({"line": para_line, "text": " ".join(para)})
+                    cur["passages"].append({"line": para_line, "text": " ".join(para)})
                 para.clear()
 
-            def flush_section():
+            def flush_section(end):
                 flush_para()
-                if passages:
-                    out.append({"path": rel, "title": p.stem, "doc_title": p.stem, "heading": heading,
-                                "text": "\n".join(x["text"] for x in passages), "passages": list(passages)})
-                passages.clear()
+                if cur["passages"]:
+                    out.append({"path": rel, "title": p.stem, "doc_title": p.stem, "heading": cur["heading"],
+                                "text": "\n".join(x["text"] for x in cur["passages"]),
+                                "passages": list(cur["passages"]), "lines": (cur["start"], end),
+                                "related": list(cur["related"])})
 
             for k in range(i, len(lines)):
                 ln = lines[k]
                 m = HEADING.match(ln)
                 if m:
-                    flush_section()
-                    heading = m.group(2)
-                elif not ln.strip() or ln.startswith(("Related: ", ">")):  # callouts: source box, link lists
+                    flush_section(k)
+                    cur = {"heading": m.group(2), "start": k + 1, "passages": [], "related": []}
+                elif ln.startswith("Related: "):
+                    flush_para()
+                    cur["related"] += [(t, float(sc)) for t, sc in RELATED_LINK.findall(ln)]
+                elif not ln.strip() or ln.startswith(">"):  # callouts: source box, link lists
                     flush_para()
                 else:
                     if not para:
                         para_line = k + 1
                     para.append(ln.strip())
-            flush_section()
+            flush_section(len(lines))
         return out
+
+    def related_queue(self, sections: list[dict], reads: dict[str, list[tuple[int, int]]]) -> list[dict]:
+        """The sections the `Related:` links of the read sections point to, not read themselves, most similar
+        first, each once (its best link). ``reads``: {page path: [(first line, last line) shown]}. Each returned
+        section is a copy with ``via`` = (the read section's "page › heading", similarity)."""
+        def was_read(sec):
+            a, b = sec["lines"]
+            return any(s <= b and e >= a for s, e in reads.get(sec["path"], []))
+
+        by_key = {}
+        first = {}
+        for sec in sections:
+            by_key.setdefault((sec["path"], sec["heading"].strip().casefold()), sec)
+            first.setdefault(sec["path"], sec)
+        best = {}
+        for sec in sections:
+            if not sec.get("related") or not was_read(sec):
+                continue
+            for target, score in sec["related"]:
+                f, heading = self.resolve(target)
+                if f is None:
+                    continue
+                rel = self.rel(f)
+                dst = (by_key.get((rel, heading.split("#")[-1].strip().casefold())) if heading else None) or first.get(rel)
+                if dst is None or was_read(dst):
+                    continue
+                k = (dst["path"], dst["heading"])
+                if k not in best or score > best[k][1]:
+                    best[k] = (dst, score, f"{sec['path'][:-3]} › {sec['heading']}")
+        ranked = sorted(best.values(), key=lambda x: -x[1])
+        return [{**dst, "via": (src, score)} for dst, score, src in ranked]

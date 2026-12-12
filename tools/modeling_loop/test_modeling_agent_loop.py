@@ -602,3 +602,30 @@ def test_skeleton_pl008_only_is_accepted_other_failures_are_not():
     compile_fail = "rsysdsl check rc=1\nFAIL `rsysdsl check` at stage `rustc` (1 issue(s)):\n\n1. [error] `rustc` — [PL008] x\n"
     assert loop._only_values_tell_apart(compile_fail) == 0
     assert loop._only_values_tell_apart("rsysdsl check rc=0\nPASS") == 0
+
+
+def test_wiki_sections_carry_line_ranges_and_related_links(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    pump = next(s for s in w.sections() if s["path"] == "Pump.md" and s["heading"] == "Pump")
+    assert pump["lines"] == (8, 14) and pump["related"] == [("Motor#Ratings", 0.81)]
+
+
+def test_related_queue_follows_the_links_of_read_sections_only(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    secs = w.sections()
+    assert w.related_queue(secs, {}) == []  # nothing read: nothing to follow
+    q = w.related_queue(secs, {"Pump.md": [(10, 10)]})
+    assert [(s["path"], s["heading"], s["via"]) for s in q] == [("Motor.md", "Ratings", ("Pump › Pump", 0.81))]
+    assert w.related_queue(secs, {"Pump.md": [(10, 10)], "Motor.md": [(1, 5)]}) == []  # target already read
+
+
+def test_coverage_puts_related_targets_first(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    secs = w.sections()
+    seals = next(s for s in secs if s["heading"] == "Seals")
+    order = loop._related_first(w, secs, {"Pump.md": [(10, 10)]}, [seals], "")
+    assert [(s["path"], s["heading"]) for s in order] == [("Motor.md", "Ratings"), ("Pump.md", "Seals")]
+    assert order[0]["via"][1] == 0.81
