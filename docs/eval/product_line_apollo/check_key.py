@@ -107,7 +107,8 @@ def rules(matrix):
     return out
 
 
-ATTR = re.compile(r"^\s*attribute\b[^;{]*?(?:\bdefault\b|=)[^;{]*([;{])", re.M)
+# a quoted string may hold ; or { (a default "A; B"), so skip strings as a whole
+ATTR = re.compile(r'^\s*attribute\b(?:[^;{"]|"[^"]*")*?(?:\bdefault\b|=)(?:[^;{"]|"[^"]*")*([;{])', re.M)
 
 
 def sources(text):

@@ -142,8 +142,17 @@ issue; fixed afterwards (see above).
   (`Apollo 1[56].md`); both return an error and the model moves on.
 - Total cost of this comparison: about $9 (12 runs and a 4-step smoke run).
 
+## The Related pass in a brief, Haiku in Claude Code (2026-12-13)
+
+Same corpus, no API: two Haiku agents in Claude Code followed `product_line_apollo/BRIEF_WIKI.md` (the docmem
+brief with the wiki folder as the only source and a required Related pass), with list/read/grep as their only
+tools. Both scored **48/48** key checks, both rules, every value sourced (43/43 and 21/21), against 47, 45, 46 for
+the docmem brief. 17 of 38 and about 25 of 40 reads came from `Related:` labels, and both reached the extended LM,
+the rover and the SIM bay through them, the J-class hardware every docmem-brief run missed at least part of.
+(The loop runs with the Related pass on, ap_rq1-3 and os_rq1-2, failed at start on a full disk and were not rerun.)
+
 ## Verdict
 
 On the product-line task, the wiki is at least as good as docmem's CLI: better on OreSat (complete OreSat1 variants
 in every run, more sourced values), equal on Apollo, for about 20-40 % more tokens. The gain comes from plain file
-reading and `grep`, not from the links: with 3 runs a mode this is a direction, not a measurement.
+reading and `grep`; the links pay off only when the model is told to follow them (see the Related pass above): with 3 runs a mode this is a direction, not a measurement.

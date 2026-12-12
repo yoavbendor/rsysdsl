@@ -38,6 +38,21 @@ run misses J-class hardware the KB has (SIM bay 3/3, rover 2/3, extended LM 2/3)
 is complete. The gap is the brief, not search: unlike SOURCE.md, nothing tells the modeler which
 hardware each mission type differs by, so it stops at the launch vehicle and the LM.
 
+Wiki brief (Haiku in Claude Code, 2026-12-13): `BRIEF_WIKI.md`, the docmem brief with a `docmem vault` wiki
+folder of the same 401 articles as the only source (`Related:` 3 links at cosine 0.8 or above; the brief
+requires a Related pass), scored with `--sources`:
+
+| Run | Brief | Fix rounds | Key | Rules | Sourced values | Notes |
+|---|---|---|---|---|---|---|
+| 11 | wiki | 3 | 48/48 | 2/2 | 43/43 | About 40 reads and searches, about 25 from a `Related:` label or an in-section link. CSM Block II in the core, a J variant with the SIM bay chosen by `adapt`; ELM as a feature variant; rover and ALSEP as features; per-flight serials as product strings. Flagged wiki contradictions (Apollo 8 "LM: LTA-B" vs "lacking a lunar module"; SA vs AS numbers; LRV 460 vs 462 lb; ELM 36200 vs 36000 lb). |
+| 12 | wiki | 2 | 48/48 | 2/2 | 21/21 | 38 reads and searches, 17 from `Related:` links (CSM development, Apollo (spacecraft), LM production flights / extended J-class). SIM bay as its own J feature, EASEP for G, ALSEP for H and J; D and F told apart by a `MissionProfile` enum. Three TBDs (ALSEP, EASEP and SIM bay masses are not in the wiki). |
+
+Wiki brief: 2/2 runs at 48/48 with both rules and full sourcing, against 47, 45, 46 for the docmem brief (runs
+5-7): both found the J-class hardware (extended LM, rover, SIM bay), each through `Related:` links. Two runs are a
+direction, not a measurement, and these were Claude Code agents with file tools, not the modeling loop.
+`check_key.py --sources` used to end an attribute at a `;` inside a quoted default (`"A; B"`), failing a sourced
+value in run 11; it now skips quoted strings.
+
 This folder lives under `docs/` on purpose: the `no_eval_domain_terms` guard keeps eval subjects out of
 what the modeling agent reads (the skill, `tools/`, the library), so the eval measures the docs, not
 recall of its own answers. Re-run run 2 against the neutral notes before trusting its numbers.
