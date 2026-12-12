@@ -74,13 +74,67 @@ corpora, the dense linking costs prompt tokens (each `Related:` line is part of 
 measurable. What helped on OreSat is reading whole pages (all CSV rows at once) and exact `grep`; neither needs the
 links.
 
+## Do the `Related:` links help? (2026-12-12/13)
+
+Three measurements (`related_eval.py`, `related_judge.py`, and runs with `--wiki-related on`, which adds a
+"Related pass" to the wiki guide).
+
+**1. Reach, from what each run read** (sections shown by its own `wiki_read` / `wiki_grep`, 65-78 sections in
+4-5 pages per Apollo run). Targets = sections stating hardware every run missed (SIM bay 30 sections, LRV 211,
+extended LM 16, of 43,858):
+
+| from the sections read | new sections | in pages not opened | SIM bay / LRV / ext. LM reached | target share |
+|---|---|---|---|---|
+| Related, 1 hop | 171-180 | 94-97 % | 2-5 / 10-15 / 0-3 | 9-10 % |
+| Related, 2 hops | 398-439 (2nd hop adds 227-259) | 94-97 % | 4-9 / 26-34 / 3-4 | 9 % |
+| authored links, 1 hop | 151-154 | 97-100 % | 0-1 / 6-7 / 1 | 5-6 % |
+| authored links, 2 hops | 238-243 (2nd hop adds 87-89) | 97-100 % | 0-1 / 7-9 / 1 | 4 % |
+
+The base rate of target sections is 0.6 %: Related links lead to them 15 times more often than chance and
+1.6 times more often than the links in the text. Every run had already read 1-2 SIM-bay and 3-7 LRV sections
+without modeling them: part of the miss is attention, not reach.
+
+On OreSat (9 documents) every section stating a missed golden value (30 % cell efficiency, 16 GB eMMC, 7.2 V)
+was already read in every run, and Related adds 1-3 sections: there, links cannot help; the gap is extraction.
+
+**2. Precision.** A judge (Haiku 5.5) rated 60 sampled link targets of each kind, from the sections the Apollo
+runs read, as useful for the goal or not: **Related 47 %, authored 32 %** (about one standard error apart).
+Authored links from the mission tables mostly go to astronauts and landing sites.
+
+**3. Behaviour.** Unprompted, no run followed a Related link (0 of 10 wiki runs). With `--wiki-related on`
+(2 Apollo runs):
+
+| runs | key /48 | SIM bay | LRV | extended LM |
+|---|---|---|---|---|
+| docmem, 5 runs (ap_dm1-5) | 45, 42, 45, 43, 44 (43.8) | 3/5 | 0/5 | 1/5 |
+| wiki, 5 runs (ap_wk1-5) | 45, 44, 42, 42, 44 (43.4) | 0/5 | 2/5 | 1/5 |
+| wiki + Related pass (ap_wr1-2) | 44, 46 (45.0) | 0/2 | 2/2 | 1/2 |
+
+ap_wr2 followed a two-hop Related chain: `List of Apollo missions › Crewed missions` → `Apollo program › Mission
+summary` (0.92) → `Apollo Lunar Module › Production flights`, the table of the extended J-mission LMs, and modeled
+the J-class LM; its 46/48 is the best Apollo run here. ap_wr1 used the pass the other way, from the hardware pages
+to the mission pages (Apollo 7-17 infoboxes). Two runs: a direction, not a measurement.
+
+**Breadth or depth?** Related links are a breadth tool: 94-97 % of what they open is in pages the run never
+opened, and each hop opens more than the last (171 → 227-259), where the authored links close in on a fixed
+neighbourhood (152 → 87). They never link inside a page (by design), so they do not deepen a page; the models
+already do that themselves by reading pages whole and grepping. What they add is depth *on an entity across
+documents*: from a mission table to the hardware article's section, or back. They help when the miss is "a page
+I did not know to open" (Apollo's J-class hardware), not when it is "a value I read and did not use" (OreSat).
+
+## PL008 skeleton fix, verified (2026-12-13)
+
+After `6fa5362` (a skeleton failing on PL008 alone is accepted; PL008 still blocks the fill check and `finish`),
+all four new Apollo runs (ap_dm4, ap_dm5, ap_wk4, ap_wk5) hit the PL008-only skeleton, and all four finished
+with a clean check (key 43, 44, 42, 44).
+
 ## The stuck runs (both modes, one each)
 
 ap_dm2 and ap_wk3 ended the conversation at step 19/21 without finishing: during the skeleton phase values are
 refused, so D/F/G/H/J (same hardware, different flight counts) are identical products, and lint `PL008` refuses
 identical products, so the skeleton can never pass. The model said so and stopped. This is a loop/lint conflict
 (the PL008 fix hint suggests product attributes, which the skeleton gate turns into TBDs), not a knowledge-base
-issue; not fixed here, to keep the comparison on one loop version.
+issue; fixed afterwards (see above).
 
 ## Small things seen
 
