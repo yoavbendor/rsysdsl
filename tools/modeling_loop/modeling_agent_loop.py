@@ -856,8 +856,10 @@ def _coverage_batch(unseen: list[dict], max_chars: int, variants=None, label=Non
 
 def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
                          rsysdsl_repo: Path | None = None, variant_plan: bool = False,
-                         variation: bool = False, product_line: bool = False, wiki_root: Path | None = None) -> str:
-    mini_skill = wiki_kb.WIKI_GUIDE.replace("@ROOT@", str(wiki_root)) if wiki_root else _docmem_mini_skill()
+                         variation: bool = False, product_line: bool = False, wiki_root: Path | None = None,
+                         wiki_related: bool = False) -> str:
+    mini_skill = (wiki_kb.WIKI_GUIDE.replace("@ROOT@", str(wiki_root)) + (wiki_kb.RELATED_PASS if wiki_related else "")
+                  if wiki_root else _docmem_mini_skill())
     if rsysdsl_repo is not None:
         mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
     excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
@@ -1618,6 +1620,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="docmem: the `run_docmem` tool on --kb; wiki: read-only file tools on --wiki-dir "
                          "(a `docmem vault` folder), citations as <file> (line N)")
     ap.add_argument("--wiki-dir", type=Path, default=None, help="the wiki folder for --kb-mode wiki")
+    ap.add_argument("--wiki-related", choices=("off", "on"), default="off",
+                    help="with --kb-mode wiki: tell the model to follow the pages' `Related:` links (a research pass)")
     ap.add_argument("--dry-run", action="store_true", help="print resolved config and system prompt, then exit")
     a = ap.parse_args(argv)
     if a.rsysdsl_repo is None:
@@ -1643,7 +1647,8 @@ def main(argv: list[str] | None = None) -> None:
 
     system_prompt = _build_system_prompt(a.kb, a.scope, a.goal, a.exclude_note, a.rsysdsl_repo,
                                          variant_plan=a.variant_plan == "on", variation=a.variation == "on",
-                                         product_line=a.product_line == "on", wiki_root=wiki.root if wiki else None)
+                                         product_line=a.product_line == "on", wiki_root=wiki.root if wiki else None,
+                                         wiki_related=a.wiki_related == "on")
     pl = a.product_line == "on"
     files_of = PRODUCT_LINE_FILES if pl else PACKAGE_FILES
     if a.dry_run:

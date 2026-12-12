@@ -38,6 +38,13 @@ Cite a fact as `/// Source: <file path relative to the root> (line N): "<verbati
 line number exactly as `wiki_read` or `wiki_grep` printed them, and only from lines you have read.
 """
 
+RELATED_PASS = """
+**Related pass (required):** the `Related:` lines are how this wiki shows what other pages say about the same
+thing. After your first reads, and again before `plan_product_line`, follow the `Related:` links of the sections
+you are modeling from whose labels name a part, a variant, a product or a mission you have not read yet:
+`wiki_read("<link target>")`, one hop. Model what they add (a part a product has, a variant, a count, a value).
+"""
+
 _TOOL_DEFS = [
     ("wiki_list", "List the files and folders under a path of the knowledge-base wiki (\"\" is the root).",
      {"path": {"type": "string"}}, []),
