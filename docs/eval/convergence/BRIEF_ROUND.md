@@ -1,0 +1,53 @@
+# Brief: one improvement round on a model (given to the modeler, once per round)
+
+Replace `<PROJ>` with the project directory, `<N>` with the round number, `<WIKI>` with the wiki folder,
+`<RSYSDSL>` with the rsysdsl checkout, `<BIN>` with the crate's emit binary and `<K>` with the item budget.
+
+You improve an rsysdsl model of the wiki `<WIKI>` (one markdown page per source document; `[[Page#Heading]]` links
+to `Page.md` and that heading). The model is the crate `<PROJ>/crate`. Your only source of facts is the wiki. Work
+alone. A ratchet checks your round when you finish: it keeps the round only if the crate builds, lint is clean, no
+value you add or change is missing from its cited line, and no fact the model stated before is gone without a
+recorded reason. Otherwise your whole round is thrown away.
+
+Read only: the pages under `<WIKI>`, the crate (`src/`, `PRODUCT_TABLE.md`), `<PROJ>/disputes.jsonl`,
+`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
+`references/ERRORS.md`. You may *run* the tools below but not read their code or anything else of the checkout. No
+web. Write only inside `<PROJ>/crate` and `<PROJ>/rounds/r<N>/`.
+
+Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
+
+- emit: in `<PROJ>/crate`, `CARGO_TARGET_DIR=<PROJ>/target cargo run -q --offline --bin <BIN> -- -o $M --omit-std`
+- test: `CARGO_TARGET_DIR=<PROJ>/target cargo test -q --offline`; lint: `<RSYSDSL>/target/release/rsysdsl lint --files $M --strict --format markdown`
+- `python3 $T/coverage.py $M --open 40`: the questions the model leaves open, by element (structure, values,
+  interfaces, behaviour, requirements)
+- `python3 $T/behaviour_finder.py $M <WIKI> --top 15`: passages that describe what happens (order, states,
+  triggers, flows, control) and name the model's elements
+- `python3 $T/truth.py $M <WIKI>`: values not on their cited line
+- `python3 $T/gap_report.py $M <WIKI> --top 15`: values and names the wiki states that the model lacks
+- `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
+  replace a fact, record why (`ledger.py facts $M` lists facts; the id is in `ledger.jsonl`)
+
+The round:
+
+1. Emit and run coverage, truth, behaviour_finder and gap_report once. Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>`
+   items you will do, in this order of priority:
+   a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
+      supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.
+   b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
+      or retract.
+   c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:
+      the behaviour_finder passages).
+   d. gap_report values.
+   Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state.
+2. Do the items. Every value gets `/// Source: <page>.md (line N): "<verbatim quote>"`; the quote must contain the
+   value (as written) and be on that line. Every new part, port, action, state machine or requirement gets a doc
+   with a `Source:` line too. Behaviour in rsysdsl: actions and `perform` (Pattern 3), state machines with
+   transitions, triggers and guards (Pattern 4); an order of phases is a state machine whose states are the phases
+   and whose transitions name what ends each phase; links between parts are ports and `connect` (Pattern 1). Keep
+   the product-line structure (Pattern 11); do not rename or remove elements to make room.
+3. Test, emit, lint, truth: all clean, every value you added verified. Fix what breaks.
+4. Write `<PROJ>/rounds/r<N>/notes.md`: each item, what you changed (element, attribute or construct), the source
+   line, and the items you skipped and why.
+
+Report: items done and skipped, facts added (values, structure, behaviour), disputes fixed or retracted, test /
+lint / truth results, and anything in the tools or the wiki that misled you.
