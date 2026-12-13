@@ -118,15 +118,10 @@ def parse_model(text: str) -> dict:
     elements, quotes, stack = {}, [], []
     for raw in masked.splitlines():
         line = raw.strip()
-        for d in re.findall(r"/\*#(\d+)\*/", line):
-            body = docs[int(d)]
-            quotes += [(f, int(n), q) for f, n, q in SOURCE.findall(body)]
-            owner = next((s for s in reversed(stack) if s.get("attr") or s.get("element")), None)
-            if owner is not None:
-                owner.setdefault("docs", []).append(body)
         m = DEF.match(line)
         a = ATTR.match(line)
         frame = {"head": line}
+        same_line = None  # an attribute whose doc is on its own line: `attribute x ... { doc /* ... */ }`
         if m and line.endswith("{"):
             frame["element"] = elements.setdefault(m.group(2), {
                 "kind": m.group(1), "role": "", "supers": [s.strip() for s in (m.group(3) or "").split(",") if s.strip()],
@@ -138,6 +133,16 @@ def parse_model(text: str) -> dict:
                 value = unstr(a.group(3).strip()) if a.group(3) else ""
                 frame["attr"] = el["attrs"].setdefault(a.group(1), {"value": value, "docs": [], "tbd": ""})
                 frame["docs"] = frame["attr"]["docs"]
+                same_line = frame["attr"]
+        for d in re.findall(r"/\*#(\d+)\*/", line):
+            body = docs[int(d)]
+            quotes += [(f, int(n), q) for f, n, q in SOURCE.findall(body)]
+            if same_line is not None and line.count("{") <= line.count("}"):
+                same_line["docs"].append(body)
+                continue
+            owner = next((s for s in reversed(stack) if s.get("attr") or s.get("element")), None)
+            if owner is not None:
+                owner.setdefault("docs", []).append(body)
         if "role" in line and stack:
             r = re.search(r'role\s*=\s*"#(\d+)"', line)
             el = next((s["element"] for s in reversed(stack) if s.get("element")), None)

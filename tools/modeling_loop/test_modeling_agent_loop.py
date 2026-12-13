@@ -875,3 +875,57 @@ def test_coverage_asks_the_languages_questions_of_every_element():
     plain = coverage.coverage(model_index.index(GAP_MODEL))
     assert plain["aspect_pct"]["behaviour"] == 0 and plain["aspect_pct"]["product_line"] is not None
     assert plain["score"] < cov["score"]
+
+
+TRUTH_MODEL = '''package Line {
+    part def Pump {
+        attribute mass : Real default 0.9071847 [kg] { doc /* Source: Parts.md (line 3): "The pump weighs 2 lb" */ }
+        attribute stages : Integer default 3 { doc /* Source: Parts.md (line 5): "a three-stage pump" */ }
+        attribute heads : Integer default 3 { doc /* Source: Parts.md (line 7): "heads A, B and C" */ }
+        attribute flow : Real default 9.0 [L/s] { doc /* Source: Parts.md (line 3): "The pump weighs 2 lb" */ }
+        attribute power : Real default 40.0 [W] { doc /* Source: Parts.md (line 1): "draws 40 W" */ }
+        attribute duty : Real default 5.0 [h] { doc /* Source: Parts.md (line 7): "runs 6 h a day" */ }
+        attribute guess : Real default 5.0 [h];
+    }
+}
+'''
+
+
+def test_truth_check_reads_each_value_on_its_cited_line(tmp_path):
+    import truth
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Parts.md").write_text("# Parts\n\nThe pump weighs 2 lb and is a [three-stage](x) pump.\n\n"
+                                   "Ours is a three-stage pump.\n\nIt has heads A, B and C.\n\nIt draws 40 W.\n",
+                                   encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text(TRUTH_MODEL, encoding="utf-8")
+    st = {r["subject"].split(".")[1]: r["status"] for r in truth.check(m, wiki)["rows"]}
+    assert st == {"mass": "verified",          # 2 lb = 0.907 kg
+                  "stages": "verified",        # "three"
+                  "heads": "derived_count",    # A, B and C
+                  "flow": "value_not_in_quote",
+                  "power": "quote_moved",      # the page changed: the quote is on line 9 now
+                  "duty": "quote_not_on_line",
+                  "guess": "no_source"}
+
+
+def test_ledger_reports_new_lost_changed_and_renamed_facts(tmp_path):
+    import ledger
+    import model_index
+    led = tmp_path / "ledger.jsonl"
+    m = tmp_path / "m.sysml"
+    m.write_text(GAP_MODEL, encoding="utf-8")
+    d = ledger.update(led, m, 0)
+    assert d["new"] and not d["lost"]
+    n0 = len(ledger.read(led))
+    # rename Pump -> FeedPump (same value and source), change the lander's mass, drop the valve's TBD
+    m.write_text(GAP_MODEL.replace("part def Pump", "part def FeedPump").replace("15000.0 [kg]", "14000.0 [kg]")
+                 .replace('@TbdMetadata::TBD { category = "value"; reason = "no valve flow in the wiki; a; b {c}"; }',
+                          ""), encoding="utf-8")
+    d = ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))
+    assert [(o["subject"], f["subject"]) for o, f in d["renamed"]] == [("Pump.mass", "FeedPump.mass")]
+    assert [f["value"] for _, f in d["changed"]] == ["14000.0 [kg]"]
+    assert [r["subject"] for r in d["lost"]] == ["Valve.flow"]
+    ledger.retract(led, "tbd|Valve.flow|", "the flow is stated after all")
+    assert ledger.read(led)["tbd|Valve.flow|"]["status"] == "retracted" and len(ledger.read(led)) == n0
