@@ -856,3 +856,22 @@ def test_decide_checks_the_reason_against_the_model_and_wiki(tmp_path):
     assert not ok("contradicted", "15000 kg", m, wiki, source="Lander.md:1")
     (wiki / "Other.md").write_text("# Other\n\nThe lander weighs 14000 kg.\n", encoding="utf-8")
     assert ok("contradicted", "15000 kg", m, wiki, source="Other.md:3")
+
+
+def test_coverage_asks_the_languages_questions_of_every_element():
+    import coverage
+    import model_index
+    gh = Path(__file__).resolve().parents[2] / "tests/fixtures/haiku_t3/greenhouse_r2.sysml"
+    ix = model_index.load(gh)
+    mode = ix["elements"]["ClimateMode"]
+    assert mode["kind"] == "state" and len(mode["states"]) == 5 and mode["refs"] == [("part", "target", "ClimateController")]
+    assert {"from": "normal", "trigger": "SensorDropout", "guard": "", "to": "sensorFault"} in mode["transitions"]
+    assert ("airSensor.readingOut", "controller.tempIn", "interface") in ix["elements"]["GreenhouseR2System"]["connects"]
+    cov = coverage.coverage(ix)
+    states = {r["element"]: r["state"] for r in cov["rows"] if r["question"] == "states"}
+    assert states["ClimateController"] == "filled" and states["ElectricHeater"] == "open"
+    assert cov["aspect_pct"]["interfaces"] > 0.8 and cov["aspects"]["behaviour"]["filled"] >= 5
+    # a model of parts and values only: behaviour, interfaces and requirements are asked and all open
+    plain = coverage.coverage(model_index.index(GAP_MODEL))
+    assert plain["aspect_pct"]["behaviour"] == 0 and plain["aspect_pct"]["product_line"] is not None
+    assert plain["score"] < cov["score"]
