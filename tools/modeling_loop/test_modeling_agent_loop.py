@@ -1107,3 +1107,264 @@ def test_restore_makes_cargo_rebuild(tmp_path):
     ratchet.restore(tmp_path, r0)
     lib = tmp_path / "crate" / "src" / "lib.rs"
     assert lib.read_text() == "// r0\n" and lib.stat().st_mtime > time.time() - 60
+
+
+# --- review remarks: unit-aware truth check -----------------------------------------------------------------
+
+def _truth():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import truth
+    return truth
+
+
+@pytest.mark.parametrize("value,quote", [
+    ("298.15 [K]", "an operating temperature of 25 °C"),
+    ("233.15 [K]", "rated down to -40 °C"),
+    ("250000.0 [Pa]", "a tank pressure of 2.5 bar"),
+    ("16777216.0", "16 MiB of flash"),
+    ("0.005 [s]", "a 5 ms control loop"),
+    ("50.0 [Hz]", "spins at 3000 rpm"),
+    ("0.0033 [A]", "draws 3.3 mA"),
+    ("120000.0 [N]", "27,000 lbf of thrust"),  # 27000 lbf = 120102 N
+    ("0.0254 [m]", "a 1 in gap"),
+])
+def test_truth_accepts_unit_conversions(value, quote):
+    t = _truth()
+    assert t.value_in_quote(value, quote), (value, quote)
+
+
+@pytest.mark.parametrize("value,quote", [
+    ("40.0 [K]", "rated down to -40 °C"),            # sign and offset lost
+    ("-40.0", "rated to 40 °C"),                     # a sign the quote does not state... as a temperature
+    ("328.08 [m]", "a dry mass of 100 kg"),          # ft factor applied to a mass
+    ("3600.0 [kg]", "a burn of 1 h"),                # time factor applied to a mass
+    ("101325.0 [m]", "a hull of 1 m"),               # atm factor applied to a length
+    ("2.5 [Pa]", "a tank pressure of 2.5 bar"),      # the number as written, in the wrong unit
+])
+def test_truth_rejects_wrong_dimension_or_sign(value, quote):
+    t = _truth()
+    assert not t.value_in_quote(value, quote), (value, quote)
+
+
+def test_truth_keeps_plain_numbers_and_unknown_units():
+    t = _truth()
+    assert t.value_in_quote("3", "three engines")
+    assert t.value_in_quote("650.0 [CustomUnitMetadata::ft3]", "| Cargo | 650 ft3 |")
+    assert t.value_in_quote("18.4 [m^3]", "| Cargo | 650 ft3 |")                 # 650 ft3 = 18.41 m3
+    assert t.value_in_quote("5556.5 [kg]", "a mass of 12,250 lb")
+    assert t.value_in_quote("17.81 [m]", "a length of 58 ft 5 in")              # the sum of two stated parts
+    assert t.value_in_quote("121430.0 [N]", "91.63-121.43 kN")                   # the upper end of a range
+
+
+# --- review remarks: finders ----------------------------------------------------------------------------------
+
+def _corpus(tmp_path, pages: dict, model_text: str):
+    import gap_report
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    for name, text in pages.items():
+        (wiki / name).write_text(text, encoding="utf-8")
+    model = gap_report.parse_model(model_text)
+    return gap_report, gap_report.Corpus(gap_report.wiki_kb.Wiki(wiki), model, set())
+
+
+@pytest.mark.parametrize("text,found", [
+    ("a 5 ms loop", "5 ms"), ("rated to -40 °C", "-40 °C"), ("at 2.5 bar", "2.5 bar"), ("16 MiB of flash", "16 MiB"),
+    ("draws 3.3 mA", "3.3 mA"), ("a 12 mm bolt", "12 mm"), ("at 3000 rpm", "3000 rpm"), ("a 50 Ω load", "50 Ω"),
+    ("120 dBm", "120 dBm"), ("1 Gbps link", "1 Gbps"), ("25 Nm of torque", "25 Nm"), ("9 kPa", "9 kPa"),
+])
+def test_quantity_finds_engineering_units(text, found):
+    import gap_report
+    assert found in [x.strip() for x in gap_report.QUANTITY.findall(text)], text
+
+
+def test_named_value_does_not_count_a_number_held_in_another_dimension(tmp_path):
+    gr, c = _corpus(tmp_path, {"Pump.md": "# Pump\n\n## Booster pump\n\nPressure: 4.5359237 bar\n"}, '''package P {
+    part def BoosterPump {
+        attribute mass : Real default 4.5359237 [kg] { doc /* Source: Other.md (line 1): "10 lb" */ }
+    }
+}
+''')
+    hits = [q for g in gr.named_value(c) for q in g["quantities"]]
+    assert hits == ["4.5359237 bar"]  # a mass of the same number does not hold a pressure
+
+
+def test_pipe_table_values_of_unread_pages_are_listed(tmp_path):
+    gr, c = _corpus(tmp_path, {"Pumps.md": "# Pumps\n\n## Specifications\n\n| | Booster pump | Main pump |\n|---|---|---|\n"
+                               "| Mass | 12 kg | 40 kg |\n| Flow | 3 kg/s | 9 kg/s |\n| Vendor | Acme | Acme |\n"},
+                    '''package P {
+    part def BoosterPump {
+        attribute mass : Real default 12.0 [kg] { doc /* Source: Other.md (line 1): "12 kg" */ }
+    }
+    part def MainPump {
+        doc /* The main pump. */
+    }
+}
+''')
+    gaps = [g for g in gr.pipe_table_values(c)]
+    got = {(g["element"], q) for g in gaps for q in g["quantities"]}
+    assert ("BoosterPump", "3 kg/s") in got and ("MainPump", "40 kg") in got and ("MainPump", "9 kg/s") in got
+    assert not any(q == "12 kg" for _, q in got)  # already modeled
+    assert all(g["evidence"][0]["path"] == "Pumps.md" for g in gaps)
+    assert "pipe_table" in gr.VALUE_KINDS
+
+
+def test_conflict_finder_lists_another_page_stating_another_value(tmp_path):
+    gr, c = _corpus(tmp_path, {
+        "Spec.md": "# Spec\n\nThe booster pump has a mass of 12 kg.\n",
+        "Thermal ICD.md": "# Thermal ICD\n\nBooster pump mass: 14 kg, dissipation 45 W.\n",
+        "Other.md": "# Other\n\nThe main pump has a mass of 14 kg.\n"}, '''package P {
+    part def BoosterPump {
+        attribute mass : Real default 12.0 [kg] { doc /* Source: Spec.md (line 3): "a mass of 12 kg" */ }
+    }
+}
+''')
+    cs = gr.conflicts(c)
+    assert len(cs) == 1, cs
+    g = cs[0]
+    assert g["kind"] == "conflict" and g["element"] == "BoosterPump" and "mass" in g["what"]
+    assert g["evidence"][0]["path"] == "Thermal ICD.md" and "14 kg" in g["what"] and "Spec.md" in g["what"]
+
+
+def test_model_terms_keep_two_letter_acronyms(tmp_path):
+    import gap_report
+    model = gap_report.parse_model('''package P {
+    part def RfAmplifier {
+        doc /* The radio frequency (RF) amplifier. */
+    }
+    part def HvBus {
+        doc /* The bus. */
+    }
+    part def Io {
+        doc /* In and out. */
+    }
+}
+''')
+    terms = gap_report.model_terms(model)
+    assert "rf" in terms["RfAmplifier"] and "hv bus" in terms["HvBus"]
+    assert "rf" not in terms.get("Io", []) and terms.get("Io") == []  # one short word alone names nothing
+
+
+def test_conflict_finder_ignores_other_elements_far_values_and_rounding(tmp_path):
+    gr, c = _corpus(tmp_path, {
+        "Spec.md": "# Spec\n\nThe booster pump has a mass of 12.2 kg.\n",
+        "A.md": "# A\n\nThe booster pump and the main pump differ: the main pump mass is 40 kg.\n",
+        "B.md": "# B\n\nThe booster pump mass grew over the years, and a new hall of 900 kg cranes was built.\n",
+        "C.md": "# C\n\nThe booster pump has a mass of about 12 kg.\n"}, '''package P {
+    part def BoosterPump {
+        attribute mass : Real default 12.2 [kg] { doc /* Source: Spec.md (line 3): "a mass of 12.2 kg" */ }
+    }
+    part def MainPump {
+        doc /* The main pump. */
+    }
+}
+''')
+    assert gr.conflicts(c) == []
+
+
+def test_pipe_table_keeps_a_duration_whole(tmp_path):
+    gr, c = _corpus(tmp_path, {"Flights.md": "# Flights\n\n| Flight | Duration |\n|---|---|\n| Booster pump test | 04 h, 36 m, 24 s |\n"},
+                    '''package P {
+    part def BoosterPump {
+        doc /* The booster pump. */
+    }
+}
+''')
+    assert [g["quantities"] for g in gr.pipe_table_values(c)] == [["04 h, 36 m, 24 s"]]
+
+
+# --- review remarks: judge coverage and wide rows -----------------------------------------------------------
+
+def _judge_proj(tmp_path, values: int):
+    import ledger
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    (wiki / "P.md").write_text("# P\n\n" + "".join(f"Pump {k} has a mass of {k + 10} kg.\n" for k in range(8)))
+    proj = tmp_path / "proj"
+    (proj / "rounds").mkdir(parents=True, exist_ok=True)
+    (proj / "config.json").write_text(json.dumps({"wiki": str(wiki), "bin": "x"}))
+    attrs = "".join(f'        attribute mass{k} : Real default {k + 10}.0 [kg] {{ doc /* Source: P.md (line {k + 3}): '
+                    f'"Pump {k} has a mass of {k + 10} kg" */ }}\n' for k in range(values))
+    return proj, ledger, f"package Q {{\n    part def Pump {{\n        doc /* The pump. */\n{attrs}    }}\n}}\n"
+
+
+def test_judge_drains_facts_no_earlier_batch_judged(tmp_path):
+    import judge
+    proj, ledger, m0 = _judge_proj(tmp_path, 5)
+    r0 = proj / "rounds" / "r00"
+    r0.mkdir()
+    (r0 / "model.sysml").write_text(m0)
+    ledger.update(proj / "ledger.jsonl", r0 / "model.sysml", 0)
+    b0 = judge.prepare(proj, 0, sample=3)
+    assert len(b0) == 3
+    _, _, m1 = _judge_proj(tmp_path, 6)
+    r1 = proj / "rounds" / "r01"
+    r1.mkdir()
+    (r1 / "model.sysml").write_text(m1)
+    ledger.update(proj / "ledger.jsonl", r1 / "model.sysml", 1)
+    b1 = judge.prepare(proj, 1, sample=3)
+    keys0 = {b["key"] for b in b0}
+    keys1 = [b["key"] for b in b1]
+    assert "Pump.mass5|" in keys1[0]                   # this round's new fact first
+    assert len(keys1) == 3 and not keys0 & set(keys1)    # then the backlog: round-0 facts no batch judged
+    b2 = judge.prepare(proj, 1, sample=20)
+    judged = keys0 | {b["key"] for b in b2}
+    assert len(judged) == 6                               # every fact judged once across the two batches
+    assert "backlog" in (r1 / "judge_batch.md").read_text()
+
+
+def test_judge_passage_pairs_a_wide_rows_cells_with_their_headers(tmp_path):
+    import judge
+    head = "| Variant | " + " | ".join(f"V{k}" for k in range(20)) + " |"
+    row = "| Mass | " + " | ".join(f"{1000 + k * 37},500 lb ({k * 11 + 500} kg) extra words here" for k in range(20)) + " |"
+    (tmp_path / "W.md").write_text(f"# W\n\n## Specs\n\n{head}\n|---|\n{row}\n")
+    out = judge.passage(tmp_path, {"path": "W.md", "line": 7})
+    assert "V18: 1666,500 lb (698 kg)" in out  # the 18th column, past any 400-character cut, with its header
+
+
+def test_wiki_grep_shows_the_match_in_a_long_line(tmp_path):
+    import wiki_kb
+    (tmp_path / "L.md").write_text("# L\n\n" + "x " * 400 + "the needle value 42 kg" + " y" * 100 + "\n")
+    out, _ = wiki_kb.Wiki(tmp_path).grep("needle")
+    assert "needle value 42 kg" in out
+
+
+# --- review remarks: a re-exported wiki moves lines -----------------------------------------------------------
+
+def test_rebase_moves_line_numbers_of_unchanged_quotes_and_reports_gone_ones(tmp_path):
+    import rebase
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    crate = tmp_path / "crate" / "src"
+    crate.mkdir(parents=True)
+    (crate / "lib.rs").write_text(
+        '/// Source: P.md (line 3): "a mass of 12 kg"\n'
+        '/// Source: P.md (line 5): "a flow of 3 kg/s"\n'
+        '#[sysml::rationale("Source: P.md (line 7): \\"a thrust of 9 kN\\"")]\n'
+        '/// Source: Q.md (line 2): "unchanged"\n')
+    # the re-export added two lines at the top of P.md and dropped the flow sentence
+    (wiki / "P.md").write_text("# P\nRelated: [[X]]\n\nnew line\nThe pump has a mass of 12 kg.\n\n\n"
+                               "x\nThe engine has a thrust of 9 kN.\n")
+    (wiki / "Q.md").write_text("# Q\nunchanged\n")
+    res = rebase.rebase(tmp_path / "crate", wiki, write=True)
+    text = (crate / "lib.rs").read_text()
+    assert '(line 5): "a mass of 12 kg"' in text and '(line 9): \\"a thrust of 9 kN' in text
+    assert '(line 2): "unchanged"' in text
+    assert res["moved"] == 2 and [g["quote"] for g in res["gone"]] == ["a flow of 3 kg/s"]
+
+
+def test_stop_rule_checks_a_lists_used_up_claim_against_the_value_finders(tmp_path):
+    nx = _next()
+    proj = tmp_path / "p"
+    (proj / "crate").mkdir(parents=True)
+    (proj / "config.json").write_text(json.dumps({"wiki": "W", "bin": "emit-x"}))
+    _round(proj, 0, "baseline")
+    _round(proj, 1, "accepted", ["true values 1 -> 2"], "Skipped: Pump.md (line 7): not stated\nLists used up: yes")
+    _round(proj, 2, "accepted", ["true values 2 -> 3"], "Lists used up: yes")
+    left = [{"kind": "named_value", "score": 0.9, "evidence": [{"path": "Pump.md", "line": 7}]},
+            {"kind": "pipe_table", "score": 0.8, "evidence": [{"path": "Spec.md", "line": 12}]}]
+    rule = nx.stop_rule(proj, value_gaps=lambda d: left)
+    assert not rule["stop"] and "Spec.md (line 12)" in rule["why"]  # r02 never addressed it
+    rule = nx.stop_rule(proj, value_gaps=lambda d: left[:1] if d.name == "r01" else [])
+    assert rule["stop"]

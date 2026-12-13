@@ -70,6 +70,10 @@ def statement(f: dict, els: dict) -> str:
     }.get(rel, f"{subj} {rel} {obj}")
 
 
+def _cells(line: str) -> list[str]:
+    return [x.strip() for x in gr.prose(line).strip().strip("|").split("|")]
+
+
 def passage(wiki: Path, src: dict, around: int = 2) -> str:
     f = wiki / src["path"]
     if not f.is_file():
@@ -79,6 +83,7 @@ def passage(wiki: Path, src: dict, around: int = 2) -> str:
     head = next((lines[k].lstrip("# ") for k in range(min(n, len(lines)) - 1, -1, -1) if lines[k].startswith("#")), "")
     lo, hi = max(1, n - around), min(len(lines), n + around)
     rows = list(range(lo, hi + 1))
+    top = n
     is_row = lambda k: 1 <= k <= len(lines) and lines[k - 1].lstrip().startswith("|")  # noqa: E731
     if is_row(n):  # a table row: show the table's header row too, or the judge cannot tell whose column it is
         top = n
@@ -86,8 +91,28 @@ def passage(wiki: Path, src: dict, around: int = 2) -> str:
             top -= 1
         if top < lo:
             rows = [top] + rows
-    body = "\n".join(f"{k:>5}| {gr.prose(lines[k - 1])[:400]}" for k in rows if lines[k - 1].strip())
+    def show(k: int) -> str:
+        if k == n and is_row(n) and top < n:  # the cited row's cells with their column headers, never cut
+            heads, cells = _cells(lines[top - 1]), _cells(lines[n - 1])
+            if len(heads) == len(cells) and len(heads) > 2:
+                return f"{cells[0]} -- " + "; ".join(f"{h}: {c}" for h, c in zip(heads[1:], cells[1:]))
+            return gr.prose(lines[k - 1])
+        return gr.prose(lines[k - 1])[:400]
+    body = "\n".join(f"{k:>5}| {show(k)}" for k in rows if lines[k - 1].strip())
     return f"{src['path']} § {head}\n{body}"
+
+
+BACKLOG_ORDER = {"has_value": 0, "satisfies": 1, "connects": 2, "part_of": 3}
+
+
+def judged_keys(proj: Path, n: int) -> set[str]:
+    """Keys of the facts an earlier round's batch already put before a judge."""
+    out = set()
+    for d in (proj / "rounds").glob("r[0-9][0-9]"):
+        b = d / "judge_batch.jsonl"
+        if int(d.name[1:]) < n and b.exists():
+            out |= {json.loads(x)["key"] for x in b.read_text().splitlines() if x.strip()}
+    return out
 
 
 def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
@@ -103,18 +128,25 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     if dp.exists():
         refix = {json.loads(x)["key"] for x in dp.read_text().splitlines()
                  if x.strip() and json.loads(x).get("status") == "fixed" and json.loads(x).get("fixed_round") == n}
-    fresh = [r for r in led.values() if (r.get("round") == n or r["key"] in refix)
-             and r.get("status", "active") == "active" and r["relation"] not in DESIGN]
-    fresh.sort(key=lambda r: r["key"] not in refix)  # re-checks of fixed disputes first
+    judged = judged_keys(proj, n)
+    fresh = [r for r in led.values() if (r.get("round") == n or r["key"] in refix or r["key"] not in judged)
+             and r.get("status", "active") == "active" and r["relation"] not in DESIGN and r["key"] in now]
     sourced = []
     for r in fresh:
         srcs = lg.cited(now.get(r["key"], r), els)
         if srcs:
             sourced.append((r, srcs[:2]))
+    rng = random.Random(seed)
     rechecks = [x for x in sourced if x[0]["key"] in refix]
-    rest = [x for x in sourced if x[0]["key"] not in refix]
-    random.Random(seed).shuffle(rest)
-    sourced = rechecks + rest
+    this = [x for x in sourced if x[0]["key"] not in refix and x[0].get("round") == n]
+    backlog = [x for x in sourced if x[0]["key"] not in refix and x[0].get("round") != n]
+    rng.shuffle(this)
+    rng.shuffle(backlog)
+    backlog.sort(key=lambda x: BACKLOG_ORDER.get(x[0]["relation"], len(BACKLOG_ORDER)))  # values first
+    # re-checks of fixed disputes, then this round's facts, then facts no earlier batch judged (a round's batch is
+    # a sample: without the backlog most facts of a large first model are never read by a judge)
+    sourced = rechecks + this + backlog
+    n_backlog = sum(1 for x in sourced[:sample] if x in backlog)
     batch = []
     for r, srcs in sourced[:sample]:
         names = {r["subject"].split(".")[0]} | ({r["object"].split("->")[0]} if r["object"] else set())
@@ -123,7 +155,8 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
                       "elements": {k: describe(els[k]) for k in names if k in els},
                       "passages": [passage(wiki, s) for s in srcs]})
     (rdir / "judge_batch.jsonl").write_text("".join(json.dumps(b) + "\n" for b in batch))
-    md = [f"# Judge batch, round {n}: {len(batch)} of {len(sourced)} new sourced facts\n",
+    md = [f"# Judge batch, round {n}: {len(batch)} of {len(sourced)} unjudged sourced facts "
+          f"({n_backlog} from the backlog of earlier rounds)\n",
           "For each fact: does the passage state it, about this element? Answer one line of JSON per fact in "
           f"`{rdir / 'judge_verdicts.jsonl'}`:\n",
           '    {"id": "<id>", "verdict": "supported|wrong_element|wrong_value|not_stated|unclear", "note": "<why>"}\n']

@@ -47,6 +47,10 @@ The round:
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:
       the behaviour_finder passages). When the wiki states nothing more for that aspect, take the next lowest.
    d. gap_report values and part_finder candidates (a part the passage says an element has, with its values).
+      A `conflict` (another page states another value for an attribute the model has) is one item: read both
+      passages; if they are about the same thing, make the attribute a TBD whose reason cites both
+      (`tbd_value = "Conflict: A.md (line 40) states 45 W, B.md (line 88) states 52 W"`, after a
+      `ledger.py retract` of the old value); if one is about something else, keep the value and say why in notes.md.
    Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state,
    and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
    notes.md with what you checked.

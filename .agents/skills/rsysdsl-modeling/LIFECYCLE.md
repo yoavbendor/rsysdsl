@@ -86,7 +86,9 @@ round 0. It refuses a model that fails the gates.
    added or changed is on its cited line, and no fact is gone without `ledger.py retract` and a reason; otherwise
    it restores the crate and the round is lost. A kept round with nothing new is `stalled`.
 3. **Judge**: `judge.py prepare <PROJ> N`, the judge agent on the batch, `judge.py apply <PROJ> N`. Facts the
-   judge finds unsupported become open disputes; the next modeler must fix or retract them.
+   judge finds unsupported become open disputes; the next modeler must fix or retract them. A batch holds the
+   round's new facts first, then facts no earlier batch judged (values first), so the first model's facts are all
+   read by a judge over the rounds. `judge.json`'s `unclear_share` says when passages were too short to judge.
 4. **Reviewer**: when `next.py` says disputes need a ruling (one fixed and disputed again, or open two rounds),
    read the passage and rule: `review.py rule <PROJ> <ID> uphold|overrule --note "<why>" --round N`. Uphold when
    the judge is right (the modeler must fix it), overrule when the passage does state the fact.
@@ -108,5 +110,16 @@ another round.
 ## When the wiki is not markdown
 
 Convert it first: docmem's `wiki export` writes one markdown page per document with the `Related` links. The
-tools need only `.md` files whose lines do not move between rounds
-(a Source line is a page and a line number).
+tools need only `.md` files.
+
+## When the wiki changes
+
+A Source line is a page and a line number, so a re-export (an updated document, a new page, moved `Related:`
+lines) shifts lines. Before the next round:
+
+```bash
+python3 <RSYSDSL>/tools/modeling_loop/rebase.py <PROJ>/crate <WIKI> --write --proj <PROJ> --round <last round>
+```
+
+It moves the line number of every quote still on its page, and opens a `source_changed` dispute for each value
+whose quote is gone, so the next round re-checks only what changed.

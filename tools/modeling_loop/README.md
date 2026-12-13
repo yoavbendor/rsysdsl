@@ -6,7 +6,7 @@ Phases, tools and guarantees: [`docs/PIPELINE.md`](../../docs/PIPELINE.md).
 
 **From a markdown wiki to the best model it supports, the default process:**
 [`LIFECYCLE.md`](../../.agents/skills/rsysdsl-modeling/LIFECYCLE.md). `next.py PROJ --wiki WIKI` prints the stage and
-the next command; the round tools are `ratchet.py`, `judge.py`, `review.py`, `ledger.py`, `truth.py`, `coverage.py`
+the next command; the round tools are `ratchet.py`, `judge.py`, `review.py`, `ledger.py`, `truth.py`, `coverage.py`, `rebase.py` (after a re-export)
 and the finders `gap_report.py`, `part_finder.py`, `behaviour_finder.py`. The agent loop below is another way to a
 first model.
 
