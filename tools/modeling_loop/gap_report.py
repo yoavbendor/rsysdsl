@@ -51,7 +51,7 @@ module feature product mission feat def part core attribute value""".split())
 
 
 NAME = re.compile(r"\b(?:(?!(?:The|A|An|In|On|At|By|For|From|With|During|After|Before|Each|Every|All|Only|Up|About|Over|Its)\s)[A-Z][a-z]+(?:\s+(?:of\s+)?[A-Z][a-z]+){1,3}|[A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)*|"
-                  r"[A-Z][A-Za-z]*-?\d+[A-Za-z0-9-]*|[A-Z][a-z]+ \d{1,4}[A-Za-z]?)\b")  # names, acronyms, ids, "Apollo 15"
+                  r"[A-Z][A-Za-z]*-?\d+[A-Za-z0-9-]*|[A-Z][a-z]+ \d{1,4}[A-Za-z]?)\b")  # names, acronyms, ids, "Flight 15"
 
 
 def plain(text: str) -> str:
@@ -175,9 +175,9 @@ def model_terms(model: dict) -> dict[str, list[str]]:
         doc = re.sub(r"Source:.*", "", el.get("doc", ""))  # the element's own words, not its quotes
         for acr in re.findall(r"\(([A-Z][A-Za-z0-9-]{1,10})\)", doc):
             terms.add(norm(acr))
-        for name_ in NAME.findall(doc):  # what the doc names: "Apollo 15", "Saturn V", "LRV"
+        for name_ in NAME.findall(doc):  # what the doc names: "Flight 15", "Hopper X", "SRU"
             terms.add(norm(name_))
-        for n in re.findall(r"\b([A-Z][a-z]+) (\d{1,4})((?:,? (?:and )?\d{1,4})+)", doc):  # "Apollo 15, 16 and 17"
+        for n in re.findall(r"\b([A-Z][a-z]+) (\d{1,4})((?:,? (?:and )?\d{1,4})+)", doc):  # "Flight 15, 16 and 17"
             terms |= {f"{n[0].lower()} {k}" for k in re.findall(r"\d+", n[2])}
         out[name] = sorted(t for t in terms if len(t) > 2)
     return out
@@ -325,7 +325,7 @@ NOT_COLUMNS = {"source", "sources", "note", "notes", "ref", "refs", "remarks", "
 
 def table_values(c: Corpus) -> list[dict]:
     """Categorical table columns the model draws on (it names the column or one of its values) whose other values
-    are not in the model: a part, a variant or a setting it has not got (OreSat1's `processor: mcxn`)."""
+    are not in the model: a part, a variant or a setting it has not got (a board's `processor: m4`)."""
     cols = defaultdict(lambda: defaultdict(list))
     for sec in c.sections:
         for ps in sec["passages"]:
@@ -389,7 +389,7 @@ TERM = NAME
 
 
 def unmodeled_terms(c: Corpus) -> list[dict]:
-    about = {t for ts in c.terms.values() for t in ts}  # pages titled by a model term: "Apollo 15.md"
+    about = {t for ts in c.terms.values() for t in ts}  # pages titled by a model term: "Flight 15.md"
     relevant = [s for s in c.sections if s["cited"] or norm(s["title"]) in about]
     keys = {id(s) for s in relevant}
     for s in list(relevant):
@@ -428,9 +428,9 @@ def unmodeled_terms(c: Corpus) -> list[dict]:
 
 
 def product_contrast(c: Corpus) -> list[dict]:
-    """Names on most pages about one product's members (pages titled by its doc's names: MissionJ's "Apollo 15",
-    "Apollo 16", "Apollo 17") and on few pages of the other products, that the model lacks: what sets that
-    product apart and is not modeled yet (the rover, the SIM bay)."""
+    """Names on most pages about one product's members (pages titled by its doc's names: LongTrip's "Flight 15",
+    "Flight 16", "Flight 17") and on few pages of the other products, that the model lacks: what sets that
+    product apart and is not modeled yet (a surface rover unit, an instrument bay)."""
     pages = defaultdict(list)  # page path -> its sections
     for sec in c.sections:
         pages[sec["path"]].append(sec)

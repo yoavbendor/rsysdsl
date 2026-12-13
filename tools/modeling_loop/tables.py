@@ -4,7 +4,7 @@ A table row is one entity and each cell a fact about it (row, column, value). A 
 once ("per-flight launch dates are not in a mission-type model"), so the harvest asks one question per column:
 
   distinguishing  the same within each product's rows, different between products: what sets products apart
-                  (Apollo `LV`: SA-205 on MissionC, SA-5xx on the others; OreSat `processor`)
+                  (a `Rocket` column: Hopper on the short trips, Leaper on the long ones; a board's `processor`)
   constant        one value on every mapped row: a core value
   per_row         differs within one product's rows (dates, crews, serials): out of scope for a type-level model,
                   so it is left out, unless a model attribute already names the column
@@ -12,7 +12,7 @@ once ("per-flight launch dates are not in a mission-type model"), so the harvest
 
 Row formats read: `Key: value; Key: value` lines (Wikipedia tables), JSON cell rows (`"value": ..., "header": ...`,
 CSV files) and markdown pipe tables (`| a | b |`, header row first). Rows map to elements through the model's terms
-(an element whose doc names "Apollo 15" gets the "Apollo 15" row), columns to attributes through their words.
+(an element whose doc names "Flight 15" gets the "Flight 15" row), columns to attributes through their words.
 """
 
 from __future__ import annotations
