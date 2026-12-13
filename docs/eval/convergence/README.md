@@ -42,14 +42,18 @@ Steps 2 and 3 are what the loop *measures*. Step 5 is what a reader *gets*.
 | apollo | 3 | accepted | 29 | 123 | 0.53 | 0.16 | 0.33 | 0.062 | 2/31 / 2/33 / 2/32 | better | 0.85 |
 | apollo | 4 | accepted | 29 | 120 | 0.55 | 0.16 | 0.00 | 0.062 | 2/31 / 2/33 / 2/32 | same | 0.70 |
 | apollo | 5 | accepted | 29 | 132 | 0.53 | 0.32 | 0.88 | 0.073 | 2/31 / 2/33 / 3/32 | better | 0.85 |
+| apollo | 6 | accepted | 34 | 141 | 0.53 | 0.34 | 0.82 | 0.083 | 3/31 / 2/33 / 3/32 | better | 0.85 |
 | oresat | 0 | baseline | 10 | 86 | 0.49 | 0.00 | 0.62 | 0.196 | 8/19 / 2/20 / 0/12 | – | 0.65 |
 | oresat | 1 | accepted | 13 | 86 | 0.49 | 0.00 | 1.00 | 0.196 | 8/19 / 2/20 / 0/12 | same | 0.75 |
 | oresat | 2 | accepted | 13 | 94 | 0.51 | 0.14 | 0.00 | 0.196 | 8/19 / 2/20 / 0/12 | better | 0.75 |
 | oresat | 3 | accepted | 13 | 96 | 0.53 | 0.23 | 0.67 | 0.216 | 8/19 / 2/20 / 1/12 | better | 0.80 |
 | oresat | 4 | accepted | 13 | 96 | 0.52 | 0.21 | 1.00 | 0.216 | 8/19 / 2/20 / 1/12 | same | 0.80 |
 | oresat | 5 | accepted | 15 | 107 | 0.51 | 0.26 | 0.91 | **0.314** | 12/19 / 3/20 / 1/12 | better | 0.90 |
+| oresat | 6 | accepted | 17 | 123 | 0.49 | 0.27 | 1.00 | **0.353** | 12/19 / 4/20 / 2/12 | better | 0.85 |
 
-Over five rounds held-out recall rose for both models: Apollo from 5.2% to 7.3%, OreSat from 19.6% to 31.4%. Truth was 100% from round 1 on, and no round was rejected.
+Over five rounds held-out recall rose for both models: Apollo from 5.2% to 7.3%, OreSat from 19.6% to 31.4%. Truth was 100% from round 1 on, and no round was rejected. Round 6 (below) took them to 8.3% and 35.3%.
+
+Round 6 rows were scored after a second scorer fix: a subject alias also matches without its generic words, so "the descent propulsion system has a thrust of ..." is credited to `LunarModule.descentPropulsionThrust`. This changed no earlier round.
 
 ## Findings
 
@@ -129,3 +133,30 @@ Each was fixed when found. Rounds after the fix use it; earlier rounds were re-s
   - give values their own slot per round, so the values that a reader of a spec sheet expects are not starved by the aspect priority;
   - rank `gap_report` so value gaps are not buried;
   - add a reviewer step for disputes that stall.
+
+## Round 6: the three changes from the findings
+
+Round 6 ran with three changes, all domain-free:
+
+1. **A value slot.** Two of the K items are always values from `gap_report --values`, whatever the other priorities hold.
+2. **Value gaps ranked first.** A new `named_value` finder lists quantities in passages anywhere in the wiki that name a model element. It reads the passage, its heading and its page title, and skips quantities the model already holds in any unit. Spec-sheet lines and cited pages rank first, by the most specific name. `--values` lists only value gaps, ahead of TBDs and sibling hints. Term matching also got faster: 55 s to 12 s on the Apollo wiki.
+3. **A reviewer step.** `review.py` lists disputes the judge raised again after a fix, or that stayed open two rounds, and records a ruling: overrule or uphold. The brief tells the modeler how to treat both.
+
+| | Apollo r6 | OreSat r6 |
+|---|---|---|
+| items done | 8 of 8 | 7 of 8 (the eighth declined with a reason) |
+| values added | descent engine thrust and specific impulse; ascent-stage 28 V DC, 115 V AC at 400 Hz | 4 frames, 3 accelerometers, 3 gyroscopes, orbital speed |
+| behaviour added | 4 actions (2 with attribution slips the judge caught) | OreSat0 mission state machine (beaconing, quiet after the comms time-out, beaconing again); first data beacon |
+| disputes | both r05 disputes fixed and confirmed on re-check | the r05 dispute fixed |
+| judge precision | 0.82 | 1.00 |
+| held-out | 0.073 → 0.083 (values 2 → 3 of 31) | 0.314 → 0.353 (structure 3 → 4, behaviour 1 → 2) |
+| my verdict | better | better |
+
+Apollo's true values rose for the first time since round 0: 29 → 34. Its held-out value recall moved too, from 2 to 3 of 31. The rest of its held-out values belong to elements the model does not have yet: the launch escape system, the Saturn stages, the fuel cells. At two value items a round, closing them takes more rounds.
+
+The reviewer step had nothing to rule on in round 6: every dispute was fixed within a round. It matters when fixes stall, as the C3 port disputes did in OreSat rounds 2-3.
+
+Two more tool fixes came out of round 6:
+
+- **The ratchet missed fixes that keep a fact's key.** Rewording an element's doc or changing a port's direction leaves the key alone, so the ratchet did not count it as a fix. It now also compares the emitted definition of the fact's subject. Both Apollo r6 fixes were marked by hand, then re-checked by the judge and confirmed.
+- **`--values` listed open TBDs as high as stated values.** Stated values now come first.

@@ -47,6 +47,16 @@ def covers(alias: str, text: str) -> bool:
     return len(a) >= 2 and (_within(a, t) or (len(t) >= 4 and _within(t, a)))
 
 
+GENERIC = {"system", "subsystem", "assembly", "unit", "the", "a", "an"}
+
+
+def _core(alias: str) -> str:
+    """An alias without its generic words: a value the model keeps on the parent part, named after the sub-part
+    (`LunarModule.descentPropulsionThrust` for "the descent propulsion system has a thrust of ...")."""
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", alias) if w.lower() not in GENERIC]
+    return " ".join(words) if len(words) >= 2 else ""
+
+
 DIMS = {
     "mass": r"^(kg|g|t|lb|lbs|ton|tons|tonnes?|pounds?|kilograms?)$",
     "length": r"^(m|km|cm|mm|ft|feet|in|inch|inches|mi|miles?|nmi|meters?|metres?|u)$",
@@ -145,7 +155,7 @@ def score_value(ix: Index, f: dict) -> tuple[str, str]:
             if not words & set(lg.gr.camel_words(attr)) and not any(covers(x, attr) for x in f.get("attribute", [])):
                 continue
         where = ix.label.get(el, el) + " " + " ".join(lg.gr.camel_words(attr))
-        subj_ok = any(covers(a, where) for a in f.get("subject", []))
+        subj_ok = any(covers(a, where) or covers(_core(a), where) for a in f.get("subject", []))
         hits.append(("found" if subj_ok else "value_elsewhere", f"{fact['subject']} = {fact['value']}"))
     if not dim(f.get("unit")):  # a count can be a multiplicity: `part wheels[4] : Wheel`
         named = set(ix.named(f.get("subject", [])))

@@ -644,8 +644,9 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     gaps = report(a.model, a.wiki, a.seen, a.log, a.since)
-    if a.values:
-        gaps = [g for g in gaps if g["kind"] in VALUE_KINDS]
+    if a.values:  # values the wiki states first; open TBDs and sibling hints after them
+        gaps = sorted((g for g in gaps if g["kind"] in VALUE_KINDS),
+                      key=lambda g: (g["kind"] in ("sibling", "open_tbd"), -g["score"], g["rank_in_kind"]))
     if a.json:
         print(json.dumps(gaps[:a.top] if a.top else gaps, indent=1))
         return

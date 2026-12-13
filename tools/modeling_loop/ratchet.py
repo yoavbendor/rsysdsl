@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import shutil
 import signal
@@ -175,7 +176,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]
         cur = {f["key"]: f for f in lg.facts(mi.load(rdir / "model.sysml"))}
         fixed = [k for k in open_disputes if k not in cur or any(o["key"] == k for o, _ in d["changed"])
-                 or _cited(cur[k], rdir) != disputes[k].get("sources", _cited(cur[k], rdir))]
+                 or _cited(cur[k], rdir) != disputes[k].get("sources", _cited(cur[k], rdir))
+                 or _block(prev_dir, cur[k]["subject"]) != _block(rdir, cur[k]["subject"])]
         dec["fixed_disputes"] = fixed
         dec["disputes"] = {"open_before": len(open_disputes), "resolved": len(fixed)}
         # progress
@@ -214,6 +216,21 @@ def _cited(f: dict, rdir: Path) -> list[dict]:
     as judge.py shows them."""
     els = {} if f.get("sources") else mi.load(rdir / "model.sysml")["elements"]
     return [{"path": s["path"], "line": s["line"]} for s in lg.cited(f, els)[:2]]
+
+
+def _block(rdir: Path, subject: str) -> str:
+    """The emitted definition of a fact's subject element, as text: a fix that rewords its doc or changes a port's
+    direction leaves the fact's key alone but changes this."""
+    name = subject.split(".")[0]
+    text = (rdir / "model.sysml").read_text(encoding="utf-8") if (rdir / "model.sysml").exists() else ""
+    m = re.search(rf"\bdef\s+(?:<'[^']*'>\s*)?{re.escape(name)}\b[^{{;]*\{{", text)
+    if not m:
+        return ""
+    depth, i = 1, m.end()
+    while depth and i < len(text):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    return text[m.start():i]
 
 
 def _resolve(proj: Path, fixed: list[str], n: int) -> None:
