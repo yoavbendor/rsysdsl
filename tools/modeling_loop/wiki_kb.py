@@ -10,6 +10,8 @@ Nothing here writes to the folder. Paths outside it are refused.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 READ_LINES = 400        # lines one wiki_read returns at most
@@ -158,6 +160,7 @@ class Wiki:
         if base is None or not base.exists():
             return f"ERROR: no file or folder `{path}` in the wiki.", []
         files = [base] if base.is_file() else [p for p in self.pages if base == self.root or base in p.parents]
+        files = self._rg_files(pattern, base, files)
         hits, total = [], 0
         for p in files:
             for i, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
@@ -169,6 +172,25 @@ class Wiki:
         if total > len(hits):
             out += f"\n[{total} matches; first {len(hits)} shown: narrow the pattern or the path]"
         return out[:OUTPUT_CHARS], [(r, ln) for r, _, ln in hits]
+
+    def _rg_files(self, pattern: str, base: Path, files: list[Path]) -> list[Path]:
+        """The files of `files` that ripgrep says match, when `rg` is installed and takes the pattern; else all of
+        them. ripgrep only picks the files: the lines are still numbered here exactly as `read` numbers them, so a
+        citation from a grep hit is the line `wiki_read` shows. Patterns ripgrep's regex dialect refuses
+        (look-around, backreferences) fall back to Python's search of every file."""
+        rg = shutil.which("rg")
+        if not rg or len(files) < 2:
+            return files
+        cmd = [rg, "--files-with-matches", "--ignore-case", "--no-config", "--no-ignore", "--hidden",
+               "--glob", "*.md", "--regexp", pattern, "--", str(base)]
+        try:
+            run = subprocess.run(cmd, capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return files
+        if run.returncode not in (0, 1):  # 2: ripgrep refused the pattern (or failed): search in Python
+            return files
+        found = {Path(ln).resolve() for ln in run.stdout.decode("utf-8", "replace").splitlines() if ln}
+        return [p for p in files if p in found]
 
     def sections(self) -> list[dict]:
         """Every page section with text, as the coverage check takes them: path (the page file), title, heading,

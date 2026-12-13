@@ -575,6 +575,21 @@ def test_wiki_grep_and_coverage_sections(tmp_path):
     assert w.grep("(")[0].startswith("ERROR")
 
 
+def test_wiki_grep_same_hits_with_and_without_ripgrep(tmp_path, monkeypatch):
+    import shutil
+    import wiki_kb
+    have_rg = shutil.which("rg") is not None
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    patterns = [r"\d+(\.\d+)? kW", "PUMP", r"(?<=rated )5\.5", "no such text"]  # look-behind: rg refuses it
+    with_rg = [w.grep(p) for p in patterns]
+    monkeypatch.setattr(wiki_kb.shutil, "which", lambda _: None)
+    assert [w.grep(p) for p in patterns] == with_rg
+    assert "Pump.md:10:" in with_rg[2][0] and with_rg[3][0] == "(no match)"
+    if not have_rg:
+        import pytest
+        pytest.skip("ripgrep not installed: only the Python search was compared")
+
+
 def test_wiki_mode_tools_and_prompt_drop_docmem():
     import types
     import wiki_kb
