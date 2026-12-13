@@ -246,6 +246,9 @@ class Corpus:
         self.quotes = [norm(q) for _, _, q in model["quotes"] if len(norm(q)) >= 8]
         self.model_norm = norm(model["text"])
         self.model_compact = re.sub(r"[\s,]", "", model["text"].lower())
+        # values written with a unit constant (`37.0 * WH`) read as the quantity they state (`37wh`)
+        self.model_compact += " " + " ".join(f"{float(n):g}{u}" for n, u in re.findall(
+            r"(\d+(?:\.\d+)?)\*([a-z%]+)\b", self.model_compact))
         for sec in self.sections:
             sec["key"] = (sec["path"], sec["heading"].strip().casefold())
             for ps in sec["passages"]:
@@ -567,6 +570,8 @@ def report(model_path: Path, wiki_dir: Path, seen: list[Path], log: Path | None 
 
 
 def main():
+    import signal
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head` ends the output quietly
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("model", type=Path)
     ap.add_argument("wiki", type=Path)

@@ -94,10 +94,11 @@ def pick_passages(c: gr.Corpus, given: list[str], since: dict | None, related: b
                             ), None) if line.isdigit() else None
             if hit:
                 chosen.append((*hit, "given"))
-    elif since is not None:
-        old = [gr.norm(q) for _, _, q in since["quotes"] if len(gr.norm(q)) >= 8]
+    elif since is not None:  # passages a quote added since points to, even if an older quote cites them too
+        old = {gr.norm(q) for _, _, q in since["quotes"]}
+        new = [q for q in c.quotes if q not in old]
         for s, p in where.values():
-            if p["cited"] and not any(q in p["norm"] for q in old):
+            if any(q in p["norm"] for q in new):
                 chosen.append((s, p, "newly cited"))
     else:
         for s, p in where.values():

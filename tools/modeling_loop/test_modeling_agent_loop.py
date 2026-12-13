@@ -772,3 +772,17 @@ def test_gap_report_drops_decided_items_and_puts_fill_harvest_first(tmp_path):
     old.write_text(GAP_MODEL.replace("The lander weighs 15000 kg", "nothing"), encoding="utf-8")
     gaps = gap_report.report(model, wiki, [seen], since=old)
     assert gaps[0]["kind"] == "harvest" and gaps[0]["evidence"][0]["path"] == "Lander.md"
+
+
+def test_harvest_since_counts_a_new_quote_on_an_already_cited_passage(tmp_path):
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL, encoding="utf-8")
+    new = tmp_path / "new.sysml"  # a fill quotes another sentence of the paragraph the model already cited
+    new.write_text(GAP_MODEL.replace('attribute mass : Real default 15000.0 [kg] {',
+                                     'attribute stay : Real default 34.0 * H {\n doc /* Source: Lander.md (line 3): '
+                                     '"stays 34 hours" */ }\n        attribute mass : Real default 15000.0 [kg] {'),
+                   encoding="utf-8")
+    items = {it["item"] for it in harvest.harvest(new, wiki, since=old)}
+    assert {"7.2 V", "37 Wh"} <= items and "34 hours" not in items  # 34 hours is modeled now (`34.0 * H`)
