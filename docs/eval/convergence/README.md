@@ -18,6 +18,7 @@ Each round has five steps:
    - wiki values and parts the model lacks.
 2. **Ratchet**: `tools/modeling_loop/ratchet.py round` builds, lints, checks every value against its cited line, and checks that no fact was lost without a recorded reason. It then accepts the round, calls it stalled, or rejects it and restores the model.
 3. **Judge**: `judge.py prepare`, then a separate Haiku judge working from [BRIEF_JUDGE.md](BRIEF_JUDGE.md), then `judge.py apply`. The judge reads the round's new facts against the cited passage and re-checks fixed disputes. Version and option relations are left out of judging; they are design choices.
+3b. **Reviewer** (from round 6): `tools/modeling_loop/review.py list PROJ` lists the disputes the loop keeps meeting: disputed again after a fix, or open for 2 rounds. The reviewer rules on each with `review.py rule`: `overrule` (the fact stands) or `uphold` (the modeler must fix or retract it).
 4. **My assessment**: I read the diff and the cited passages, and write `assessment.md` (better / same / worse, and my precision estimate) *before* the held-out score is computed.
 5. **Held-out score**: `round_report.py record` scores recall against fact sets that two other Haiku agents wrote from the wiki ([heldout/](heldout/)). The modeler never sees these sets: 105 Apollo facts and 60 OreSat facts, covering values, structure and behaviour.
 

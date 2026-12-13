@@ -23,7 +23,8 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 - `python3 $T/behaviour_finder.py $M <WIKI> --top 15`: passages that describe what happens (order, states,
   triggers, flows, control) and name the model's elements
 - `python3 $T/truth.py $M <WIKI>`: values not on their cited line
-- `python3 $T/gap_report.py $M <WIKI> --top 15`: values and names the wiki states that the model lacks
+- `python3 $T/gap_report.py $M <WIKI> --top 15`: values and names the wiki states that the model lacks;
+  `--values --top 20` lists only the values (spec lines of the pages the model cites first)
 - `python3 $T/part_finder.py $M <WIKI> --top 15`: what passages about the model's elements say they have (parts,
   components, the values that come with them) that the model lacks; candidates, read the passage
 - `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
@@ -31,12 +32,16 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 
 The round:
 
-1. Emit and run coverage, truth, behaviour_finder, gap_report and part_finder once. Write
-   `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do, in this order of priority:
+1. Emit and run coverage, truth, behaviour_finder, gap_report (with and without `--values`) and part_finder once.
+   Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do. Two of them are always values from
+   `gap_report --values`, whatever a-c below hold: the values a reader of a spec sheet expects (masses, thrusts,
+   sizes, capacities, counts) on the elements they belong to. The rest, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.
       Disputes with one cause (the same missing element, the same wrong passage) are one item: fix the cause,
-      for example add the element the passages name, rather than moving each fact to another place.
+      for example add the element the passages name, rather than moving each fact to another place. A dispute
+      marked `"review": "uphold"` was ruled on by the reviewer: the judge is right, fix or retract it. One marked
+      `overruled` is settled; leave it.
    b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
       or retract.
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:

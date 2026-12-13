@@ -970,3 +970,38 @@ def test_part_finder_lists_what_a_passage_says_an_element_has(tmp_path):
     hits = part_finder.find(m, wiki)
     assert len(hits) == 1 and hits[0]["line"] == 3
     assert hits[0]["new"] == ["a carbide bit", "a dust shield"]  # the torque sensor is modeled; the team is not about an element
+
+
+def test_named_value_finds_spec_lines_under_a_heading_that_names_an_element(tmp_path):
+    import gap_report
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Pump.md").write_text(
+        "# Pump\n\n## Booster pump\n\nMass: 2 lb\n\nThrust: 300 lbf\n\n## Team\n\nThe team met 4 h a day.\n", encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text('''package P {
+    part def BoosterPump {
+        attribute mass : Real default 0.90718474 [kg] { doc /* Source: Other.md (line 1): "2 lb" */ }
+    }
+}
+''', encoding="utf-8")
+    model = gap_report.parse_model(m.read_text())
+    c = gap_report.Corpus(gap_report.wiki_kb.Wiki(wiki), model, set())
+    hits = {g["evidence"][0]["line"]: g["quantities"] for g in gap_report.named_value(c)}
+    assert hits == {7: ["300 lbf"]}  # 2 lb is modeled (in kg); the team section names no element
+
+
+def test_review_lists_redisputed_and_stale_disputes_and_records_a_ruling(tmp_path):
+    import review
+    (tmp_path / "rounds" / "r04").mkdir(parents=True)
+    rows = [{"id": "a", "key": "k1", "round": 1, "status": "fixed", "fixed_round": 2},
+            {"id": "a", "key": "k1", "round": 3, "status": "open"},   # disputed again after its fix
+            {"id": "b", "key": "k2", "round": 1, "status": "open"},   # open three rounds
+            {"id": "c", "key": "k3", "round": 4, "status": "open"}]   # new: the modeler's turn first
+    review.write(tmp_path, rows)
+    assert {r["id"]: r["why"][0].split(":")[0] for r in review.pending(tmp_path)} == {"a": "redisputed", "b": "stale"}
+    review.rule(tmp_path, "a", "overrule", "a fair reading", 4)
+    review.rule(tmp_path, "b", "uphold", "the judge is right", 4)
+    st = {(r["id"], r["status"], r.get("review")) for r in review.read(tmp_path)}
+    assert ("a", "overruled", "overrule") in st and ("b", "open", "uphold") in st
+    assert review.pending(tmp_path) == []

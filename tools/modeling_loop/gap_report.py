@@ -3,7 +3,7 @@
 
 Usage: gap_report.py <model.sysml> <wiki dir> [--seen transcript.jsonl ...] [--top N] [--json]
 
-No model calls. Seven finders, each giving gaps of one kind:
+No model calls. Eight finders, each giving gaps of one kind:
 
   read_unused     a passage the modeler saw (in `--seen` tool results) with a quantity, near a model element's
                   name or on a page the model cites, that no `Source:` quote comes from
@@ -11,6 +11,8 @@ No model calls. Seven finders, each giving gaps of one kind:
                   model elements, ranked by link similarity and name hits
   unmodeled_term  a name or identifier frequent in the pages the model cites (and their `Related:` targets)
                   that appears nowhere in the model
+  named_value     a passage nobody read that names a model element and states a quantity the model holds nowhere
+                  (not as a value in any unit, not outside a `Source:` quote)
   table_value     a value of a table column the model draws on (it names the column or another of its values)
                   that the model lacks
   product_contrast a name on most pages about one product's members and few of the other products' pages that
@@ -27,6 +29,7 @@ section counts as unread.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import json
 import math
 import re
@@ -245,7 +248,7 @@ class Corpus:
         for name, ts in self.terms.items():
             keep = []
             for t in ts:
-                df = sum(1 for x in texts if re.search(rf"\b{re.escape(t)}\b", x))
+                df = sum(1 for x in texts if t in x and _word(t).search(x))
                 if 0 < df <= max(self.GENERIC * n, 15):
                     keep.append(t)
                     self.idf[t] = math.log(n / df)
@@ -285,12 +288,17 @@ class Corpus:
         return self._name_df
 
     def term_hits(self, ntext: str) -> list[str]:
-        return sorted({name for name, ts in self.terms.items() for t in ts if re.search(rf"\b{re.escape(t)}\b", ntext)})
+        return sorted({name for name, ts in self.terms.items() for t in ts if t in ntext and _word(t).search(ntext)})
 
     def specificity(self, ntext: str, names=None) -> float:
         """Sum of the idf of the model terms in the text (of the given elements only, if named)."""
         return sum(self.idf[t] for name, ts in self.terms.items() if names is None or name in names
-                   for t in ts if re.search(rf"\b{re.escape(t)}\b", ntext))
+                   for t in ts if t in ntext and _word(t).search(ntext))
+
+
+@lru_cache(maxsize=None)
+def _word(t: str) -> re.Pattern:
+    return re.compile(rf"\b{re.escape(t)}\b")
 
 
 def ev(sec, ps=None) -> dict:
@@ -320,6 +328,48 @@ def read_unused(c: Corpus) -> list[dict]:
             how = "cited for another value" if ps["cited"] else "seen, not cited"
             out.append({"kind": "read_unused", "score": score, "element": ", ".join(names[:3]), "quantities": sorted(q),
                         "what": f"{how}; not in the model: {', '.join(sorted(q)[:5])}", "evidence": [ev(sec, ps)]})
+    return out
+
+
+SPEC_LINE = re.compile(r"^\s*[A-Za-z][\w ,()/.-]{1,40}:\s*[-~\d]")
+
+
+def named_value(c: Corpus) -> list[dict]:
+    """Passages anywhere in the wiki that name a model element (in the passage, its heading or its page title) and
+    state a quantity the model holds nowhere: not as an attribute value (in any unit the truth check converts) and
+    not as written outside a `Source:` quote. The value gaps of pages the model never read, which read_unused
+    (seen passages only) cannot list. Spec-sheet lines (`Thrust: 3,500 lbf`) and pages the model cites rank first;
+    a passage ranks by its most specific name, not by how many generic names it holds."""
+    import truth
+    held = [v for el in c.model["elements"].values() for at in el.get("attrs", {}).values()
+            if (v := truth.value_number(str(at.get("value") or ""))) is not None]
+    bare = re.sub(r"[\s,]", "", re.sub(r'Source:[^"\n]*"[^"]*"', "", c.model["text"]).lower())
+
+    def modeled(q: str) -> bool:
+        n = truth.quote_numbers(q)
+        if re.sub(r"[\s,]", "", q.lower()) in bare or not n:
+            return True
+        return any(truth.close(v, n[0] * f) for v in held for f in (1.0, *truth.FACTORS))
+    out = []
+    for sec in c.sections:
+        for ps in sec["passages"]:
+            text = prose(ps["text"])
+            if ps["seen"] or ps["cited"] or text.count("|") > 3 or '"header"' in ps["text"]:
+                continue  # read_unused and table_value list those
+            ctx = f"{norm(sec['path'][:-3])} {norm(sec['heading'])} {ps['norm']}"  # a spec line names its heading
+            names = c.term_hits(ctx)
+            if not names:
+                continue
+            q = sorted({x.strip() for x in QUANTITY.findall(text) if not modeled(x.strip())})
+            if not q:
+                continue
+            best = max((c.idf.get(t, 0) for n in names for t in c.terms[n] if t in ctx and _word(t).search(ctx)),
+                       default=0)
+            spec = len(text) < 160 and SPEC_LINE.match(text)  # `Thrust: 3,500 lbf`, a spec sheet's line
+            score = min(len(q), 3) * (1 + best) * (2 if sec["cited_page"] else 1) * (2 if spec else 1)
+            out.append({"kind": "named_value", "score": score, "element": ", ".join(names[:3]), "quantities": q,
+                        "what": f"names {', '.join(names[:3])}; not in the model: {', '.join(q[:5])}",
+                        "evidence": [ev(sec, ps)]})
     return out
 
 
@@ -524,7 +574,7 @@ def siblings(c: Corpus) -> list[dict]:
     return out
 
 
-FINDERS = (read_unused, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
+FINDERS = (read_unused, named_value, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
 
 
 def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
@@ -576,6 +626,9 @@ def report(model_path: Path, wiki_dir: Path, seen: list[Path], log: Path | None 
     return (harvest_first(model_path, wiki_dir, since, log) if since else []) + gaps
 
 
+VALUE_KINDS = ("read_unused", "named_value", "table_value", "sibling", "open_tbd", "harvest")
+
+
 def main():
     import signal
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `| head` ends the output quietly
@@ -586,9 +639,13 @@ def main():
     ap.add_argument("--top", type=int, default=30)
     ap.add_argument("--log", type=Path, help="outcome log (harvest.py decide): decided items are left out")
     ap.add_argument("--since", type=Path, help="the model before the last fill: its new citations' items go first")
+    ap.add_argument("--values", action="store_true", help="value gaps only (read_unused, named_value, table_value, "
+                    "sibling, open_tbd)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     gaps = report(a.model, a.wiki, a.seen, a.log, a.since)
+    if a.values:
+        gaps = [g for g in gaps if g["kind"] in VALUE_KINDS]
     if a.json:
         print(json.dumps(gaps[:a.top] if a.top else gaps, indent=1))
         return
