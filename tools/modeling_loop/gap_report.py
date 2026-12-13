@@ -46,10 +46,10 @@ LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]")
 # a number and its unit; not part of a clock time (`12:00 m`), a longer word (`31 minutes` is not `31 mi`) or an
 # id (`39A`: one-letter units need a space, except U, V, W as in `1U`, `7.2V`)
 QUANTITY = re.compile(
-    r"(?<![\d:.])(?:-(?=\d))?\b\d[\d,]*(?:\.\d+)?(?:\s?(?:%|percent|°\s?[CF]|°|[kMG]?(?:Wh|Ah|Hz|bps|B|W|V)|"
+    r"(?<![\w:.])(?<![A-Za-z]-)(?:-(?=\d))?\b\d[\d,]*(?:\.\d+)?(?:\s?(?:%|percent|°\s?[CF]|°|[kMG]?(?:Wh|Ah|Hz|bps|B|W|V)|"
     r"(?:kg|lb|m|km|ft|L|m\^?3)/(?:s|h|min)|m/s|km/h|ft/s|mAh|KiB|MiB|GiB|TB|km|kg|lbf|lb|ft|mi|deg|kN|MN|mm|cm|µm|um|nm|mg|mA|µA|uA|mV|kV|mW|"
     r"ms|µs|us|ns|Pa|kPa|MPa|GPa|bar|mbar|psi|atm|Nm|N·m|rpm|ppm|dBm|dBi|dB|[kM]?Ω|ohms?|mph|knots|kn|hp|"
-    r"kJ|MJ|kWh|J|L|gal|GB|MB|kB|min|hours?|days?|U)|\s(?-i:A|t|m|s|h|N|K|g))(?![A-Za-z])", re.I)
+    r"kJ|MJ|kWh|J|L|gal|GB|MB|kB|min|hours?|days?|U)|\s(?-i:A|t|m|s|h|N|K|g))(?![A-Za-z]|-\w)", re.I)
 STOP = set("""a an the of and or to in on for by with from at as is are was were be been it its this that these
 those into over under than then there their which who what when where how not no yes also can may one two three
 module feature product mission feat def part core attribute value""".split())
@@ -396,12 +396,17 @@ def pipe_table_values(c: Corpus) -> list[dict]:
             continue
         header = _cells(rows[0]["text"])
         col_el = [(c.term_hits(norm(h)) or [None])[0] for h in header]
+        interface = any(INTERFACE_COLUMN.search(h) for h in header)
         page_ctx = norm(f"{sec['path'][:-3]} {sec['heading']}")
         for ps in rows[1:]:
             if ps["cited"] or set(prose(ps["text"])) <= set("|-: "):
                 continue
             cells = _cells(ps["text"])
-            row_el = (c.term_hits(norm(cells[0])) or c.term_hits(page_ctx) or [None])[0] if cells else None
+            # the row label names the element, else (an interface table: `| Signal | From | To | Rate |`) the first
+            # word cell that names one, else the heading or page
+            named = [c.term_hits(norm(x)) for x in cells if x and not QUANTITY.search(x)] if interface else []
+            row_el = (c.term_hits(norm(cells[0])) or next((h for h in named if h), None)
+                      or c.term_hits(page_ctx) or [None])[0] if cells else None
             for k, cell in enumerate(cells[1:], 1):
                 el = (col_el[k] if k < len(col_el) else None) or row_el
                 if not el:
@@ -413,13 +418,17 @@ def pipe_table_values(c: Corpus) -> list[dict]:
                 if not new:
                     continue
                 label = cells[0] or "value"
+                column = header[k] if k < len(header) and header[k] else ""  # the variant, or the quantity's name
+                where = f"table row '{label}'" + (f", column '{column}'," if column else "")
                 out.append({"kind": "pipe_table", "score": (2 if sec["cited_page"] else 1) * (1 + len(new) / 2),
                             "element": el, "quantities": new,
-                            "what": f"table row '{label}' gives {el}: {', '.join(new)}; not in the model",
+                            "what": f"{where} gives {el}: {', '.join(new)}; not in the model",
                             "evidence": [ev(sec, ps)]})
     return out
 
 
+# the columns of an interface table (an ICD's signal list): its rows name their elements in cells
+INTERFACE_COLUMN = re.compile(r"\b(from|to|source|destination|sender|receiver|producer|consumer|transmitter)\b", re.I)
 DURATION = re.compile(r"\d+\s*(?:h|hr|d)\b[ ,]*\d+\s*(?:m|min)\b(?:[ ,]*\d+\s*s\b)?")
 GENERIC_ATTR = {"min", "max", "nominal", "total", "value", "rated", "typical"}
 

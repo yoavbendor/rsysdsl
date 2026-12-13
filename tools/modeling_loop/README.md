@@ -35,3 +35,7 @@ $DM/.venv/bin/python tools/modeling_loop/model_from_docs.py --docs ~/specs/pumps
 
 Keep examples in these files on invented products: `crates/sysml-cli/tests/no_eval_domain_terms.rs` fails on
 eval-corpus names in this folder (test files excepted).
+
+`fixtures/corporate_wiki/` is docmem's vault of its corporate-shaped corpus (docmem `tools/corporate_corpus.py`:
+revisions, variant folders, a PDF and HTML copy, a value two documents state differently, ICD workbooks). The
+`test_corporate_*` tests run the finders and the unit check on it; the shapes not handled yet are strict xfails.

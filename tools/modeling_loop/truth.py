@@ -66,6 +66,8 @@ _U = {
     "rate": {"bps": 1, "kbps": 1e3, "Mbps": 1e6, "Gbps": 1e9, "bit/s": 1},
     "torque": {"N*m": 1, "Nm": 1, "N·m": 1, "lbf*ft": 1.3558179483, "lb-ft": 1.3558179483, "ft-lb": 1.3558179483},
     "flow": {"kg/s": 1, "lb/s": 0.45359237},
+    "volume flow": {"m^3/s": 1, "m3/s": 1, "m^3/h": 1 / 3600, "m3/h": 1 / 3600, "L/s": 1e-3, "l/s": 1e-3,
+                    "L/min": 1 / 60000, "l/min": 1 / 60000, "lpm": 1 / 60000, "gpm": 3.785411784e-3 / 60},
     "ratio": {"%": 0.01, "percent": 0.01, "ppm": 1e-6},
 }
 UNITS = {u: (dim, float(f), 0.0) for dim, us in _U.items() for u, f in us.items()}

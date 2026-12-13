@@ -1368,3 +1368,95 @@ def test_stop_rule_checks_a_lists_used_up_claim_against_the_value_finders(tmp_pa
     assert not rule["stop"] and "Spec.md (line 12)" in rule["why"]  # r02 never addressed it
     rule = nx.stop_rule(proj, value_gaps=lambda d: left[:1] if d.name == "r01" else [])
     assert rule["stop"]
+
+
+# --- the corporate-shaped wiki: docmem's vault of tools/corporate_corpus.py (docmem), copied as a fixture -------
+
+CORPORATE = Path(__file__).resolve().parent / "fixtures" / "corporate_wiki"
+CORPORATE_MODEL = '''package CoolantSkid {
+    part def PumpController {
+        doc /* The pump controller commands the coolant pump speed over the control bus. */
+        attribute power : Real default 45.0 [W] {
+            doc /* Source: Engineering - System Specification.md (line 45): "The pump controller power is 45 W at 24 V" */
+        }
+    }
+    part def PressureSensor {
+        doc /* The pressure sensor measures outlet pressure. */
+    }
+    part def CoolantPump {
+        doc /* The coolant pump. */
+    }
+}
+'''
+
+
+def _corporate():
+    import gap_report
+    return gap_report, gap_report.Corpus(gap_report.wiki_kb.Wiki(CORPORATE), gap_report.parse_model(CORPORATE_MODEL),
+                                         set())
+
+
+def test_corporate_conflict_finds_the_thermal_icd():
+    gr, c = _corporate()
+    paths = {g["evidence"][0]["path"] for g in gr.conflicts(c)}
+    assert "Thermal ICD.md" in paths
+
+
+@pytest.mark.xfail(strict=True, reason="revisions: an Archive/ or Drafts/ page is read as a current document")
+def test_corporate_conflict_skips_superseded_and_draft_revisions():
+    gr, c = _corporate()
+    paths = {g["evidence"][0]["path"] for g in gr.conflicts(c)}
+    assert not {"Archive - System Specification.md", "Drafts - System Specification.md"} & paths
+
+
+@pytest.mark.xfail(strict=True, reason="one document saved as PDF and HTML gives two pages, so two conflict items")
+def test_corporate_conflict_lists_one_document_once():
+    gr, c = _corporate()
+    assert sum(g["evidence"][0]["path"].startswith("Thermal ICD") for g in gr.conflicts(c)) == 1
+
+
+@pytest.mark.parametrize("value,quote", [
+    ("253.15 [K]", "Operating temperature: -20 °C to 50 °C"), ("323.15 [K]", "-20 °C to 50 °C"),
+    ("400000.0 [Pa]", "at least 120 L/min at 4 bar"), ("0.002 [m^3/s]", "deliver at least 120 L/min"),
+    ("500000.0 [bit/s]", "| CAN | 500 kbps |"), ("0.2 [s]", "within 200 ms"), ("2.5 [A]", "| 2.5 A |"),
+])
+def test_corporate_units_match_across_scales(value, quote):
+    import truth
+    assert truth.value_in_quote(value, quote)
+
+
+def test_corporate_variant_table_names_the_variant_column():
+    gr, c = _corporate()
+    whats = [g["what"] for g in gr.pipe_table_values(c) if g["evidence"][0]["path"].startswith("Engineering")]
+    assert any("SKID-B0" in w and "3.0 kW" in w for w in whats), whats
+    assert any("SKID-B1" in w and "4.0 kW" in w for w in whats), whats
+
+
+def test_corporate_icd_rows_go_to_the_element_a_cell_names():
+    """An ICD row (`| PumpSpeedCmd | Pump controller | Coolant pump | CAN | 500 kbps |`) names its elements in cells,
+    not in the row label or the header."""
+    gr, c = _corporate()
+    got = [g for g in gr.pipe_table_values(c) if g["evidence"][0]["path"] == "SKID-B1-ICD.md"]
+    assert any(g["element"] == "PumpController" and "1 Mbps" in g["quantities"] and "Rate" in g["what"] for g in got), got
+
+
+@pytest.mark.parametrize("text", ["Kennedy, LC-37B", "H-1b x8", "pad 39B-2"])
+def test_quantity_skips_identifiers_with_a_dash(text):
+    import gap_report
+    assert gap_report.QUANTITY.findall(text) == [], text
+
+
+def test_quantity_keeps_the_upper_end_of_a_range():
+    import gap_report
+    assert [q.strip() for q in gap_report.QUANTITY.findall("a 4-20 mA loop")] == ["20 mA"]
+
+
+def test_cell_named_elements_are_read_from_interface_tables_only(tmp_path):
+    gr, c = _corpus(tmp_path, {"Missions.md": "# Missions\n\n## Flights\n\n| Year | Vehicle | Payload |\n|---|---|---|\n"
+                               "| 1966 | Booster pump | 340 kg |\n"}, '''package P {
+    part def BoosterPump {
+        doc /* The booster pump. */
+    }
+}
+''')
+    assert gr.pipe_table_values(c) == []
