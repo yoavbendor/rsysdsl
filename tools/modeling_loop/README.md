@@ -6,7 +6,7 @@ Phases, tools and guarantees: [`docs/PIPELINE.md`](../../docs/PIPELINE.md).
 
 **From a markdown wiki to the best model it supports, the default process:**
 [`LIFECYCLE.md`](../../.agents/skills/rsysdsl-modeling/LIFECYCLE.md). `next.py PROJ --wiki WIKI` prints the stage and
-the next command; the round tools are `ratchet.py`, `judge.py`, `review.py`, `ledger.py`, `truth.py`, `coverage.py`
+the next command; the round tools are `ratchet.py`, `judge.py`, `review.py`, `ledger.py`, `truth.py`, `coverage.py`, `rebase.py` (after a re-export)
 and the finders `gap_report.py`, `part_finder.py`, `behaviour_finder.py`. The agent loop below is another way to a
 first model.
 
@@ -35,3 +35,7 @@ $DM/.venv/bin/python tools/modeling_loop/model_from_docs.py --docs ~/specs/pumps
 
 Keep examples in these files on invented products: `crates/sysml-cli/tests/no_eval_domain_terms.rs` fails on
 eval-corpus names in this folder (test files excepted).
+
+`fixtures/corporate_wiki/` is docmem's vault of its corporate-shaped corpus (docmem `tools/corporate_corpus.py`:
+revisions, variant folders, a PDF and HTML copy, a value two documents state differently, ICD workbooks). The
+`test_corporate_*` tests run the finders and the unit check on it; the shapes not handled yet are strict xfails.

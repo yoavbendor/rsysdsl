@@ -46,8 +46,10 @@ LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]")
 # a number and its unit; not part of a clock time (`12:00 m`), a longer word (`31 minutes` is not `31 mi`) or an
 # id (`39A`: one-letter units need a space, except U, V, W as in `1U`, `7.2V`)
 QUANTITY = re.compile(
-    r"(?<![\d:.])\b\d[\d,]*(?:\.\d+)?(?:\s?(?:%|percent|°|[kMG]?(?:Wh|Ah|Hz|bps|B|W|V)|km|kg|lbf|lb|ft|mi|deg|kN|MN|"
-    r"GB|MB|kB|min|hours?|days?|U)|\s(?-i:A|t|m|s|h|N))(?![A-Za-z])", re.I)
+    r"(?<![\w:.])(?<![A-Za-z]-)(?:-(?=\d))?\b\d[\d,]*(?:\.\d+)?(?:\s?(?:%|percent|°\s?[CF]|°|[kMG]?(?:Wh|Ah|Hz|bps|B|W|V)|"
+    r"(?:kg|lb|m|km|ft|L|m\^?3)/(?:s|h|min)|m/s|km/h|ft/s|mAh|KiB|MiB|GiB|TB|km|kg|lbf|lb|ft|mi|deg|kN|MN|mm|cm|µm|um|nm|mg|mA|µA|uA|mV|kV|mW|"
+    r"ms|µs|us|ns|Pa|kPa|MPa|GPa|bar|mbar|psi|atm|Nm|N·m|rpm|ppm|dBm|dBi|dB|[kM]?Ω|ohms?|mph|knots|kn|hp|"
+    r"kJ|MJ|kWh|J|L|gal|GB|MB|kB|min|hours?|days?|U)|\s(?-i:A|t|m|s|h|N|K|g))(?![A-Za-z]|-\w)", re.I)
 STOP = set("""a an the of and or to in on for by with from at as is are was were be been it its this that these
 those into over under than then there their which who what when where how not no yes also can may one two three
 module feature product mission feat def part core attribute value""".split())
@@ -181,13 +183,13 @@ def model_terms(model: dict) -> dict[str, list[str]]:
         if len(words) > 1:
             terms.add(" ".join(words[-2:]))
         doc = re.sub(r"Source:.*", "", el.get("doc", ""))  # the element's own words, not its quotes
-        for acr in re.findall(r"\(([A-Z][A-Za-z0-9-]{1,10})\)", doc):
-            terms.add(norm(acr))
+        acronyms = {norm(a) for a in re.findall(r"\(([A-Z][A-Za-z0-9-]{1,10})\)", doc)}
+        terms |= acronyms
         for name_ in NAME.findall(doc):  # what the doc names: "Flight 15", "Hopper X", "SRU"
             terms.add(norm(name_))
         for n in re.findall(r"\b([A-Z][a-z]+) (\d{1,4})((?:,? (?:and )?\d{1,4})+)", doc):  # "Flight 15, 16 and 17"
             terms |= {f"{n[0].lower()} {k}" for k in re.findall(r"\d+", n[2])}
-        out[name] = sorted(t for t in terms if len(t) > 2)
+        out[name] = sorted(t for t in terms if len(t) > 2 or t in acronyms)  # "rf": the doc's own acronym
     return out
 
 
@@ -341,15 +343,13 @@ def named_value(c: Corpus) -> list[dict]:
     (seen passages only) cannot list. Spec-sheet lines (`Thrust: 3,500 lbf`) and pages the model cites rank first;
     a passage ranks by its most specific name, not by how many generic names it holds."""
     import truth
-    held = [v for el in c.model["elements"].values() for at in el.get("attrs", {}).values()
-            if (v := truth.value_number(str(at.get("value") or ""))) is not None]
+    held = held_values(c)
     bare = re.sub(r"[\s,]", "", re.sub(r'Source:[^"\n]*"[^"]*"', "", c.model["text"]).lower())
 
     def modeled(q: str) -> bool:
-        n = truth.quote_numbers(q)
-        if re.sub(r"[\s,]", "", q.lower()) in bare or not n:
+        if re.sub(r"[\s,]", "", q.lower()) in bare or not truth.quantities(q):
             return True
-        return any(truth.close(v, n[0] * f) for v in held for f in (1.0, *truth.FACTORS))
+        return any(truth.value_in_quote(v, q) for v in held)  # in a unit of the same dimension only
     out = []
     for sec in c.sections:
         for ps in sec["passages"]:
@@ -370,6 +370,126 @@ def named_value(c: Corpus) -> list[dict]:
             out.append({"kind": "named_value", "score": score, "element": ", ".join(names[:3]), "quantities": q,
                         "what": f"names {', '.join(names[:3])}; not in the model: {', '.join(q[:5])}",
                         "evidence": [ev(sec, ps)]})
+    return out
+
+
+def held_values(c: Corpus, element: str | None = None) -> list[str]:
+    """The model's attribute values as written (`12.0 [kg]`), of one element or all."""
+    els = [c.model["elements"][element]] if element else c.model["elements"].values()
+    return [str(at["value"]) for el in els for at in el.get("attrs", {}).values() if at.get("value")]
+
+
+def _cells(text: str) -> list[str]:
+    return [x.strip() for x in prose(text).strip().strip("|").split("|")]
+
+
+def pipe_table_values(c: Corpus) -> list[dict]:
+    """Numeric cells of markdown tables (`| Mass | 12 kg | 40 kg |`) the model holds nowhere, on the element a column
+    header names (a product, a part), else the one the row label, heading or page names. named_value skips table
+    lines and table_value reads categorical columns only: without this, a spec table on a page the model never cited
+    is invisible."""
+    import truth
+    out = []
+    for sec in c.sections:
+        rows = [ps for ps in sorted(sec["passages"], key=lambda p: p["line"]) if prose(ps["text"]).lstrip().startswith("|")]
+        if len(rows) < 2:
+            continue
+        header = _cells(rows[0]["text"])
+        col_el = [(c.term_hits(norm(h)) or [None])[0] for h in header]
+        interface = any(INTERFACE_COLUMN.search(h) for h in header)
+        page_ctx = norm(f"{sec['path'][:-3]} {sec['heading']}")
+        for ps in rows[1:]:
+            if ps["cited"] or set(prose(ps["text"])) <= set("|-: "):
+                continue
+            cells = _cells(ps["text"])
+            # the row label names the element, else (an interface table: `| Signal | From | To | Rate |`) the first
+            # word cell that names one, else the heading or page
+            named = [c.term_hits(norm(x)) for x in cells if x and not QUANTITY.search(x)] if interface else []
+            row_el = (c.term_hits(norm(cells[0])) or next((h for h in named if h), None)
+                      or c.term_hits(page_ctx) or [None])[0] if cells else None
+            for k, cell in enumerate(cells[1:], 1):
+                el = (col_el[k] if k < len(col_el) else None) or row_el
+                if not el:
+                    continue
+                dur = DURATION.search(cell)  # `04 h, 36 m, 24 s` is one time, not hours plus metres
+                qs = [dur.group(0)] if dur else [x.strip() for x in QUANTITY.findall(cell)]
+                held = held_values(c)
+                new = [q for q in qs if not any(truth.value_in_quote(v, q) for v in held)]
+                if not new:
+                    continue
+                label = cells[0] or "value"
+                column = header[k] if k < len(header) and header[k] else ""  # the variant, or the quantity's name
+                where = f"table row '{label}'" + (f", column '{column}'," if column else "")
+                out.append({"kind": "pipe_table", "score": (2 if sec["cited_page"] else 1) * (1 + len(new) / 2),
+                            "element": el, "quantities": new,
+                            "what": f"{where} gives {el}: {', '.join(new)}; not in the model",
+                            "evidence": [ev(sec, ps)]})
+    return out
+
+
+# the columns of an interface table (an ICD's signal list): its rows name their elements in cells
+INTERFACE_COLUMN = re.compile(r"\b(from|to|source|destination|sender|receiver|producer|consumer|transmitter)\b", re.I)
+DURATION = re.compile(r"\d+\s*(?:h|hr|d)\b[ ,]*\d+\s*(?:m|min)\b(?:[ ,]*\d+\s*s\b)?")
+GENERIC_ATTR = {"min", "max", "nominal", "total", "value", "rated", "typical"}
+
+
+def _attr_source(at: dict) -> tuple[str, int] | None:
+    m = re.search(r"Source:\s*([^\n(]+?\.md)\s*\(line (\d+)\)", at.get("doc", "") or "")
+    return (m.group(1).strip(), int(m.group(2))) if m else None
+
+
+def _rounded(model_si: float, q_si: float, q_text: str) -> bool:
+    """A quote that states the model's value rounded (`about 12 kg` for 12.2 kg, `1.5 m` for 1.524 m)."""
+    digits = len(re.sub(r"\D", "", re.match(r"-?[\d,.]+", q_text.strip()).group(0).rstrip("0").replace(".", "")))
+    return digits <= 2 and abs(model_si - q_si) <= 0.05 * abs(model_si)
+
+
+def conflicts(c: Corpus) -> list[dict]:
+    """A sentence that names an element and one of its attributes, names no other element, and states close after
+    the attribute a value of the same dimension that is not the model's (nor the model's rounded): two sources
+    disagree (a spec and an ICD). The model should hold the conflict as a TBD citing both, not silently keep one
+    value or add a second attribute."""
+    import truth
+    out = []
+    for name, el in c.model["elements"].items():
+        for attr, at in el.get("attrs", {}).items():
+            value, src = str(at.get("value") or ""), _attr_source(at)
+            vu, v = truth.model_unit(value), truth.value_number(value)
+            words = [w for w in camel_words(attr) if len(w) > 2 and w not in GENERIC_ATTR and w not in STOP]
+            if not vu or v is None or not src or not words:
+                continue
+            for sec in c.sections:
+                for ps in sec["passages"]:
+                    if (sec["path"], ps["line"]) == src or name not in c.term_hits(ps["norm"]):
+                        continue
+                    hit = _conflict_in(c, name, words, value, truth._si(v, vu), vu, prose(ps["text"]))
+                    if hit:
+                        out.append({"kind": "conflict", "score": 3.0, "element": name, "quantities": hit,
+                                    "what": f"{name}.{attr} is {value} from {src[0]} (line {src[1]}); this passage "
+                                            f"says {', '.join(hit)}: hold both as a TBD citing both, or show why one "
+                                            "is about something else",
+                                    "evidence": [ev(sec, ps)]})
+    return out
+
+
+def _conflict_in(c: Corpus, name: str, words: list[str], value: str, v_si: float, vu: tuple, text: str) -> list[str]:
+    import truth
+    out = []
+    for sent in re.split(r"(?<=[.;!?])\s+", text):
+        ns = norm(sent)
+        if c.term_hits(ns) != [name] or not all(_word(w).search(ns) for w in words):
+            continue
+        low = sent.lower()
+        at = max(low.rfind(w) for w in words)  # values stated close after the attribute's word
+        for m in QUANTITY.finditer(sent):
+            if not 0 <= m.start() - at <= 25:  # `mass of 12 kg`, `mass: 14 kg`; not a later clause
+                continue
+            q = m.group(0).strip()
+            qs = truth.quantities(q)
+            if not qs or not qs[0][1] or qs[0][1][0] != vu[0] or truth.value_in_quote(value, q):
+                continue
+            if not _rounded(v_si, truth._si(qs[0][0], qs[0][1]), q):
+                out.append(q)
     return out
 
 
@@ -574,7 +694,7 @@ def siblings(c: Corpus) -> list[dict]:
     return out
 
 
-FINDERS = (read_unused, named_value, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
+FINDERS = (conflicts, read_unused, named_value, pipe_table_values, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
 
 
 def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
@@ -626,7 +746,7 @@ def report(model_path: Path, wiki_dir: Path, seen: list[Path], log: Path | None 
     return (harvest_first(model_path, wiki_dir, since, log) if since else []) + gaps
 
 
-VALUE_KINDS = ("read_unused", "named_value", "table_value", "sibling", "open_tbd", "harvest")
+VALUE_KINDS = ("conflict", "read_unused", "named_value", "pipe_table", "table_value", "sibling", "open_tbd", "harvest")
 
 
 def main():

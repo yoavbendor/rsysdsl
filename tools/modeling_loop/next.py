@@ -65,14 +65,40 @@ def grew(dec: dict | None) -> bool:
     return any(p.startswith(GROWTH) for p in dec.get("progress", []))
 
 
-def stop_rule(proj: Path) -> dict:
+CHECKED_KINDS = ("conflict", "read_unused", "named_value", "pipe_table")
+
+
+def finder_values(rdir: Path) -> list[dict]:
+    """The value gaps the finders list for a round's model (gap_report.py --values, the kinds a modeler can act on)."""
+    import gap_report as gr  # noqa: PLC0415
+    if not (rdir / "model.sysml").exists():
+        return []
+    cfg = json.loads((rdir.parents[1] / "config.json").read_text())
+    return [g for g in gr.report(rdir / "model.sysml", Path(cfg["wiki"]), []) if g["kind"] in CHECKED_KINDS]
+
+
+def unaddressed(rdir: Path, gaps: list[dict], top: int = 10, min_score: float = 0.5) -> list[str]:
+    """The finders' strongest value gaps that the round's plan and notes never mention (`Page.md (line N)`)."""
+    text = "".join((rdir / f).read_text() for f in ("plan.md", "notes.md") if (rdir / f).exists())
+    out = []
+    for g in sorted(gaps, key=lambda g: -g["score"])[:top]:
+        e = g["evidence"][0]
+        if g["score"] >= min_score and not re.search(rf"{re.escape(e['path'])}\W{{0,4}}line\s*{e['line']}\b", text):
+            out.append(f"{e['path']} (line {e['line']})")
+    return out
+
+
+def stop_rule(proj: Path, value_gaps=finder_values) -> dict:
     """Stop when, over the last two improvement rounds, either the modeler found every finder list used up both
     times, or nothing new and true was added and no dispute is open. Coverage is not a stop signal: it is a ratio
     and falls as elements are added."""
     done = [d for d in rounds(proj) if d.name != "r00" and decision(d)]
     last2 = done[-2:]
     open_disputes = [r for r in rv.read(proj) if r.get("status", "open") == "open"]
-    used_up = [d.name for d in last2 if (d / "notes.md").exists() and USED_UP.search((d / "notes.md").read_text())]
+    claimed = [d for d in last2 if (d / "notes.md").exists() and USED_UP.search((d / "notes.md").read_text())]
+    # a claim holds only if the round's notes or plan address the finders' strongest value gaps
+    left = {d.name: unaddressed(d, value_gaps(d)) for d in claimed} if len(claimed) == 2 else {}
+    used_up = [d.name for d in claimed if not left.get(d.name)]
     no_growth = [d.name for d in last2 if not grew(decision(d))]
     res = {"rounds_checked": [d.name for d in last2], "lists_used_up": used_up, "no_growth": no_growth,
            "open_disputes": len(open_disputes), "stop": False, "why": ""}
@@ -83,6 +109,9 @@ def stop_rule(proj: Path) -> dict:
     elif len(no_growth) == 2 and not open_disputes:
         res.update(stop=True, why=f"{no_growth[0]} and {no_growth[1]} added no true value and no structure or "
                                   "behaviour fact, and no dispute is open")
+    elif any(left.values()):
+        res["why"] = "'Lists used up' was claimed, but the finders still list " + "; ".join(
+            f"{k}: {', '.join(v[:3])}" for k, v in left.items() if v)
     else:
         res["why"] = "the last two rounds still found or added something"
     return res

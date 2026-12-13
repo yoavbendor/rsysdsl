@@ -82,6 +82,15 @@ def prompt_rules(text: str) -> str:
     return text
 
 
+def _around(line: str, rx: re.Pattern, width: int = 400) -> str:
+    """A long line (a wide table row) cut around its match, not at its start."""
+    if len(line) <= width:
+        return line
+    m = rx.search(line)
+    lo = max(0, (m.start() if m else 0) - width // 3)
+    return ("…" if lo else "") + line[lo:lo + width] + ("…" if lo + width < len(line) else "")
+
+
 class Wiki:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
@@ -168,7 +177,7 @@ class Wiki:
                     total += 1
                     if len(hits) < GREP_HITS:
                         hits.append((self.rel(p), i, ln))
-        out = "\n".join(f"{r}:{i}: {ln[:400]}" for r, i, ln in hits) or "(no match)"
+        out = "\n".join(f"{r}:{i}: {_around(ln, rx)}" for r, i, ln in hits) or "(no match)"
         if total > len(hits):
             out += f"\n[{total} matches; first {len(hits)} shown: narrow the pattern or the path]"
         return out[:OUTPUT_CHARS], [(r, ln) for r, _, ln in hits]
