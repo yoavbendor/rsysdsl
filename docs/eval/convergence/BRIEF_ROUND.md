@@ -24,21 +24,25 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   triggers, flows, control) and name the model's elements
 - `python3 $T/truth.py $M <WIKI>`: values not on their cited line
 - `python3 $T/gap_report.py $M <WIKI> --top 15`: values and names the wiki states that the model lacks
+- `python3 $T/part_finder.py $M <WIKI> --top 15`: what passages about the model's elements say they have (parts,
+  components, the values that come with them) that the model lacks; candidates, read the passage
 - `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
   replace a fact, record why (`ledger.py facts $M` lists facts; the id is in `ledger.jsonl`)
 
 The round:
 
-1. Emit and run coverage, truth, behaviour_finder and gap_report once. Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>`
-   items you will do, in this order of priority:
+1. Emit and run coverage, truth, behaviour_finder, gap_report and part_finder once. Write
+   `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.
    b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
       or retract.
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:
-      the behaviour_finder passages).
-   d. gap_report values.
-   Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state.
+      the behaviour_finder passages). When the wiki states nothing more for that aspect, take the next lowest.
+   d. gap_report values and part_finder candidates (a part the passage says an element has, with its values).
+   Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state,
+   and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
+   notes.md with what you checked.
 2. Do the items. Every value gets `/// Source: <page>.md (line N): "<verbatim quote>"`; the quote must contain the
    value (as written) and be on that line. Every new part, port, action, state machine or requirement gets a doc
    with a `Source:` line too. Behaviour in rsysdsl: actions and `perform` (Pattern 3), state machines with

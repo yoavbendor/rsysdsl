@@ -949,3 +949,24 @@ def test_a_port_fact_cites_the_ports_own_source():
     ports = {f["object"]: f["sources"] for f in lg.facts(mi.index(text)) if f["relation"] == "has_port"}
     assert ports["RfPort"] == [{"path": "page.md", "line": 7, "quote": "UHF radio"}]
     assert ports["CanPort"] == []
+
+
+def test_part_finder_lists_what_a_passage_says_an_element_has(tmp_path):
+    import part_finder
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Rover.md").write_text(
+        "# Rover\n\nThe drill unit has a carbide bit, a torque sensor and a dust shield.\n\n"
+        "Our team has many friends.\n", encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text('''package P {
+    part def DrillUnit {
+        doc /* Source: Rover.md (line 3): "The drill unit" */
+        part sensor : TorqueSensor;
+    }
+    part def TorqueSensor;
+}
+''', encoding="utf-8")
+    hits = part_finder.find(m, wiki)
+    assert len(hits) == 1 and hits[0]["line"] == 3
+    assert hits[0]["new"] == ["a carbide bit", "a dust shield"]  # the torque sensor is modeled; the team is not about an element
