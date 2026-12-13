@@ -53,7 +53,7 @@ sysml-std = { path = "crates/sysml-std" }
 sysml-emit = { path = "crates/sysml-emit" }
 sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
-rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "63e89087edd08abb6beac86b26c863be29245c2f" }
+rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d77034a50490ef40fdc14a156d70c6535" }
 sysml-net = { path = "crates/sysml-net" }
 networked-sensors = { path = "examples/networked_sensors" }
 showcase = { path = "examples/showcase" }
