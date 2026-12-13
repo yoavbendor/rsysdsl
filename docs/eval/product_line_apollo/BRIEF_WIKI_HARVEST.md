@@ -23,7 +23,7 @@ hold, and then the item is still yours to decide:
     $D --decision not_a_value  --what <date|time|id|count|range|rank>
     $D --decision out_of_scope --about '<what the value is about>'   # refused when that is something you model
 
-Run `cargo run`/`cargo test` before `--decision modeled`, so the emitted model the tool checks holds your new
+`--element` takes the names of the emitted `apollo_line.sysml` (`SaturnV.lunarPayload`), not the wiki's. Run `cargo run`/`cargo test` before `--decision modeled`, so the emitted model the tool checks holds your new
 attribute. A logged item is not listed again. Stop harvesting when a list is empty or every listed item is decided.
 Add to the report: how many items were listed, modeled, and declined by decision, and every refused decision with
 what you did instead.

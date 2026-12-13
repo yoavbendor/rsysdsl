@@ -111,6 +111,15 @@ What it shows:
   that names something the model has ("ALSEP deployment distance" with an ALSEP element). `not_found` and the
   bare `other_element` are gone. A false `--about` still passes; it is in the log for review.
 
+Round 3, first pass on Apollo (`BRIEF_WIKI_HARVEST.md`, two Haiku runs; `../product_line_apollo/README.md` runs
+14-15): 11 and 15 items listed (150 in round 1), 11 and 14 modeled, 1 duplicate, 0 declined. 8 `out_of_scope`
+declines of Saturn values were refused and the values modeled instead. Valued attributes: 35 and 38 (23 in round
+1), all sourced. Key checks: 46 and 45 of 48 (46 in round 1, 48 for the wiki brief without harvest). Both miss
+MissionC's stages (Saturn IB modeled as a Saturn V variant), and one misses the rover; neither is a value the
+harvest could list. Two tool fixes came out of the runs: `--item` pasted as a whole list line skipped the "number
+is in the model" check (now cut to the item), and agents pass wiki names to `--element` until a refusal tells
+them to use the emitted attribute names (`BRIEF_WIKI_HARVEST.md` now says so).
+
 ## Next
 
 1. A fill mode in the loop: take the top N gaps, one short task each (the gap, its evidence, the elements it

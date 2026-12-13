@@ -53,6 +53,25 @@ direction, not a measurement, and these were Claude Code agents with file tools,
 `check_key.py --sources` used to end an attribute at a `;` inside a quoted default (`"A; B"`), failing a sourced
 value in run 11; it now skips quoted strings.
 
+Wiki brief with a harvest step (`BRIEF_WIKI_HARVEST.md`, Haiku, 2026-12-13): after each verify round the modeler
+runs `harvest.py list`, the values of the passages it cites that the model lacks, and decides each one. Run 13
+used the first harvest tools (every cell of a cited table an item, any decline accepted); runs 14-15 the third
+round (tables judged by column, per-flight columns left out; a decline needs a reason the tool checks):
+
+| Run | Harvest tools | Key | Rules | Sourced values | Listed | Modeled | Declined | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 13 | round 1 | 46/48 | 1/1 | 18/23 | 150 | 5 | 145 | Saturn IB as a variant of Saturn V (MissionC "has" S-IC and S-II). Values sourced on the element, not the attribute. |
+| 14 | round 3 | 46/48 | 1/1 | 35/35 | 11 | 11 | 0 | Saturn IB as a variant of Saturn V. 5 `out_of_scope` declines refused (Saturn values, the model has both rockets); modeled instead. 32 reads, 19 from `Related:`. |
+| 15 | round 3 | 45/48 | 0/0 | 38/38 | 15 | 14 | 1 duplicate | Saturn IB as a variant; no rover (Related pass partial: 6 pages opened). 3 `out_of_scope` refused, modeled instead; 5 `modeled` refused for wiki names in place of the emitted attribute names. One stray `create_session` call, denied. |
+
+Harvest, round 3 against round 1: the list went from 150 items to 11 and 15, and every item was modeled or
+recorded as a duplicate, where round 1 declined 145. Each decision was rechecked against the final model, and
+all hold. Valued attributes: 35 and 38, against 23 in run 13 and 21-43 in runs 11-12. The checked declines did
+what they were for: 8 refused "out of scope" declines turned into 8 modeled values. Key checks did not rise (46
+and 45 against 48 for runs 11-12): the misses are a modeling choice (Saturn IB as a variant of Saturn V, in all
+three harvest runs) and a thin Related pass (run 15), which the harvest step does not reach. It adds values to
+the elements a model has; it does not find hardware the model lacks.
+
 This folder lives under `docs/` on purpose: the `no_eval_domain_terms` guard keeps eval subjects out of
 what the modeling agent reads (the skill, `tools/`, the library), so the eval measures the docs, not
 recall of its own answers. Re-run run 2 against the neutral notes before trusting its numbers.
