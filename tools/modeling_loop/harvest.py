@@ -4,7 +4,7 @@ decided about each, so one read or one filled gap yields every fact it holds, an
 
   harvest.py list <model.sysml> <wiki> [--since OLD.sysml] [--seen transcript.jsonl ...] [--log outcomes.jsonl]
                   [--passage "Page.md:LINE" ...] [--related] [--top N] [--json]
-  harvest.py decide --log outcomes.jsonl --id ID --decision D [--element E] [--note TEXT]
+  harvest.py decide --log outcomes.jsonl --model M.sysml --id ID --item ITEM --decision D [reason, see below]
 
 `list` takes passages and reports their unmodeled items:
   - the passages given with --passage; else the passages cited for the first time since --since (the passages a
@@ -15,9 +15,16 @@ decided about each, so one read or one filled gap yields every fact it holds, an
 An item is a quantity (`7.2 V`, `30%`) or a name (`MCX-N`, `Lunar Roving Vehicle`) of the passage that is not in
 the model (quotes included) and not decided in the log. Each has a stable id (page, line, item).
 
-`decide` appends one decision to the log: modeled, other_element (it belongs to another element: say which),
-out_of_scope, not_a_value (a date, a count of something unmodeled), duplicate, not_found (not stated after all).
+`decide` appends one decision to the log, after checking its reason against the model and the wiki:
+  modeled       --element E.attr that exists and holds it
+  duplicate     --element E.attr that exists and has a value (the same fact, written otherwise)
+  contradicted  --source page.md:LINE that states another value in the same unit
+  not_a_value   --what date|time|id|count|range|rank
+  out_of_scope  --about "<what it is about>", refused when that names something the model has
 A decided item is never listed again; `gap_report.py --log` drops it too.
+
+Table rows are not split into cells: each table gives one item per column worth a decision (tables.py), and
+per-row columns (dates, crews, serial numbers) are left out unless a model attribute names them.
 """
 
 from __future__ import annotations
@@ -25,15 +32,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import signal
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gap_report as gr  # noqa: E402
+import tables  # noqa: E402
 import wiki_kb  # noqa: E402
 
-DECISIONS = ("modeled", "other_element", "out_of_scope", "not_a_value", "duplicate", "not_found")
+DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope")
+NOT_A_VALUE = ("date", "time", "id", "count", "range", "rank")
 WHY_WEIGHT = {"given": 3.0, "newly cited": 3.0, "cited": 2.0, "seen": 1.5, "same section": 1.0, "related": 0.5}
 
 
@@ -131,8 +141,14 @@ def harvest(model_path: Path, wiki_dir: Path, *, since: Path | None = None, seen
     c.generic = {t for t, df in c.name_df().items() if df > max(gr.Corpus.GENERIC * len(c.sections), 15)}
     old = gr.parse_model(since.read_text(encoding="utf-8")) if since else None
     decided = read_log(log)
-    out, shown = [], {}
+    out, shown, done_tables, seen_cols = [], {}, set(), set()
     for sec, ps, why in pick_passages(c, list(passages), old, related):
+        table = tables.table_of(c, sec["path"], ps["line"])
+        if table is not None:  # a row: its cells are decided by column, once per table
+            if id(table) not in done_tables:
+                done_tables.add(id(table))
+                out += column_entries(c, table, why, decided, seen_cols)
+            continue
         for typ, item in passage_items(c, ps["text"], names):
             iid = item_id(sec["path"], ps["line"], item)
             if iid in decided or (typ == "name" and "name:" + gr.norm(item) in decided):
@@ -151,10 +167,68 @@ def harvest(model_path: Path, wiki_dir: Path, *, since: Path | None = None, seen
     return sorted(out, key=lambda x: (-x["priority"], x["path"], x["line"]))
 
 
-def decide(log: Path, iid: str, decision: str, element: str = "", note: str = "", known: dict | None = None):
-    if decision not in DECISIONS:
-        raise SystemExit(f"decision must be one of {', '.join(DECISIONS)}")
+def column_entries(c: gr.Corpus, table: dict, why: str, decided: dict, seen_cols: set) -> list[dict]:
+    out = []
+    for col in tables.column_items(c, table):
+        if (col["path"], col["item"]) in seen_cols:   # the same table in two formats on one page
+            continue
+        seen_cols.add((col["path"], col["item"]))
+        iid = item_id(col["path"], table["rows"][0]["line"], "column:" + col["item"])
+        if iid in decided:
+            continue
+        weight = {"distinguishing": 2.0, "constant": 1.2, "per_row": 0.8}[col["class"]]
+        out.append(dict(col, id=iid, why=why, names=[], also=0, priority=round(WHY_WEIGHT[why] * weight, 2)))
+    return out
+
+
+def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element: str = "", source: str = "",
+          what: str = "", about: str = "") -> str:
+    """'' if the reason holds, else why not. Each decision states something the next pass can check."""
+    els = model["elements"]
+    if decision in ("modeled", "duplicate"):
+        el, _, attr = element.partition(".")
+        at = els.get(el, {}).get("attrs", {}).get(attr)
+        if at is None:
+            return f"--element must be Element.attribute of the model; `{element}` is not one"
+        if not at.get("value"):
+            return f"`{element}` has no value"
+        compact = re.sub(r"[\s,]", "", model["text"].lower())
+        if decision == "modeled" and gr.QUANTITY.fullmatch(item.strip()) and \
+                re.sub(r"[\s,]", "", item.lower()) not in compact and not gr.numbers(item) & gr.numbers(model["text"]):
+            return f"`{item}` is not in the model (as written or as a number)"
+        return ""
+    if decision == "contradicted":
+        path, _, line = source.rpartition(":")
+        f = (wiki_dir / path) if wiki_dir and path else None
+        if not (f and f.is_file() and line.isdigit()):
+            return "--source must be <page>.md:<line> of the wiki"
+        lines = f.read_text(encoding="utf-8").splitlines()
+        if not 0 < int(line) <= len(lines):
+            return f"{path} has no line {line}"
+        unit = re.sub(r"[\d\s.,]", "", item).lower()
+        other = [q for q in gr.QUANTITY.findall(gr.prose(lines[int(line) - 1]))
+                 if re.sub(r"[\d\s.,]", "", q).lower() == unit and gr.numbers(q) != gr.numbers(item)]
+        return "" if other else f"{source} states no other value in `{unit or item}`"
+    if decision == "not_a_value":
+        return "" if what in NOT_A_VALUE else f"--what must be one of {', '.join(NOT_A_VALUE)}"
+    if decision == "out_of_scope":
+        a = gr.norm(about)
+        if len(a) < 3:
+            return "--about must say what the item is about (\"ground station dish\", \"launch date\")"
+        names = {w for n in els for w in gr.camel_words(n) if len(w) > 2 and w not in gr.STOP}
+        terms = {t for ts in gr.model_terms(model).values() for t in ts}
+        hit = sorted(w for w in names | terms if re.search(rf"\b{re.escape(w)}\b", a))
+        if hit:
+            return (f"the model has {', '.join(hit[:3])}: a value about it is in scope; model it (modeled), or say it "
+                    f"is already there (duplicate) or contradicted")
+        return ""
+    return f"decision must be one of {', '.join(DECISIONS)}"
+
+
+def decide(log: Path, iid: str, decision: str, element: str = "", note: str = "", known: dict | None = None,
+           **reason):
     rec = {"id": iid, "decision": decision, "element": element, "note": note}
+    rec.update({k: v for k, v in reason.items() if v})
     if known:
         rec.update({k: known[k] for k in ("type", "item", "path", "line") if k in known})
     with log.open("a", encoding="utf-8") as f:
@@ -162,6 +236,7 @@ def decide(log: Path, iid: str, decision: str, element: str = "", note: str = ""
 
 
 def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     ls = sub.add_parser("list")
@@ -179,12 +254,22 @@ def main():
     dc.add_argument("--log", type=Path, required=True)
     dc.add_argument("--id", required=True)
     dc.add_argument("--decision", required=True, choices=DECISIONS)
-    dc.add_argument("--element", default="")
+    dc.add_argument("--item", required=True, help="the item as listed (`7.2 V`, or a column's header)")
+    dc.add_argument("--model", type=Path, required=True, help="the emitted model, to check the reason against")
+    dc.add_argument("--wiki", type=Path, help="the wiki (for contradicted)")
+    dc.add_argument("--element", default="", help="modeled / duplicate: Element.attribute that holds it")
+    dc.add_argument("--source", default="", help="contradicted: <page>.md:<line> stating another value")
+    dc.add_argument("--what", default="", help=f"not_a_value: one of {', '.join(NOT_A_VALUE)}")
+    dc.add_argument("--about", default="", help="out_of_scope: what the item is about (not something modeled)")
     dc.add_argument("--note", default="")
-    dc.add_argument("--item", default="", help="the item text, recorded for reading the log")
     a = ap.parse_args()
     if a.cmd == "decide":
-        decide(a.log, a.id, a.decision, a.element, a.note, {"item": a.item} if a.item else None)
+        model = gr.parse_model(a.model.read_text(encoding="utf-8"))
+        why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about)
+        if why_not:
+            raise SystemExit(f"not logged: {why_not}")
+        decide(a.log, a.id, a.decision, a.element, a.note, {"item": a.item}, source=a.source, what=a.what,
+               about=a.about)
         print(f"logged {a.id}: {a.decision}")
         return
     items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related,
@@ -194,6 +279,11 @@ def main():
         return
     print(f"{len(items)} unmodeled items" + (f", first {a.top}" if len(items) > a.top else "") + ":")
     for it in items[:a.top]:
+        if it["type"] == "column":
+            print(f"[{it['id']}] column `{it['item']}`  ({it['class']}, {it['rows']} rows mapped"
+                  + (f", like {it['attribute']}" if it["attribute"] else "") + f") {it['path']} (line {it['line']}) "
+                  f"§ {it['heading']}\n    {it['context'][:300]}")
+            continue
         print(f"[{it['id']}] {it['item']}  ({it['type']}, {it['why']}) {it['path']} (line {it['line']}) "
               f"§ {it['heading']}" + (f" (and {it['also']} more passages)" if it["also"] else "")
               + f"\n    \"{it['context'][:220]}\"")

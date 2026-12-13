@@ -786,3 +786,73 @@ def test_harvest_since_counts_a_new_quote_on_an_already_cited_passage(tmp_path):
                    encoding="utf-8")
     items = {it["item"] for it in harvest.harvest(new, wiki, since=old)}
     assert {"7.2 V", "37 Wh"} <= items and "34 hours" not in items  # 34 hours is modeled now (`34.0 * H`)
+
+
+TABLE_MODEL = GAP_MODEL.replace('''        doc /* Short trips: Flight 1 and 2. */''', '''        doc /* Short trips: Flight 1 and 2. */
+        attribute launchDate : String { doc /* Source: Trips.md (line 3): "Flight: Flight 1" */ }''')
+
+
+def _table_wiki(tmp_path):
+    wiki = _gap_wiki(tmp_path)
+    (wiki / "Trips.md").write_text(
+        "# Trips\n\n"
+        "Flight: Flight 1; Rocket: Hopper; Crew: Ann, Bo; Launch date: 1 May; Seats: 3\n\n"
+        "Flight: Flight 2; Rocket: Hopper; Crew: Cy, Di; Launch date: 9 June; Seats: 3\n\n"
+        "Flight: Flight 3; Rocket: Leaper; Crew: Ed, Flo; Launch date: 2 July; Seats: 3\n\n"
+        "Flight: Flight 4; Rocket: Leaper; Crew: Gus, Hal; Launch date: 4 Aug; Seats: 3\n\n"
+        "| Part | Mass |\n| --- | --- |\n| [[Pump]] | 2 kg |\n| [[Valve]] | 1 kg |\n", encoding="utf-8")
+    return wiki
+
+
+def test_tables_judge_columns_not_cells(tmp_path):
+    import gap_report
+    import tables
+    import wiki_kb
+    wiki = _table_wiki(tmp_path)
+    c = gap_report.Corpus(wiki_kb.Wiki(wiki), gap_report.parse_model(TABLE_MODEL), gap_report.seen_shingles([]))
+    assert tables.parse_row("1; Portrait: x; Name: Ann; Mission: Apollo 11; LM, Eagle") == \
+        {"#": "1", "Portrait": "x", "Name": "Ann", "Mission": "Apollo 11; LM, Eagle"}
+    flights = tables.table_of(c, "Trips.md", 3)
+    assert flights and len(flights["rows"]) == 4 and tables.key_column(flights) == "Flight"
+    assert set(tables.row_elements(c, flights).values()) == {"ShortTrip", "LongTrip"}
+    cols = {x["item"]: x for x in tables.column_items(c, flights)}
+    # Rocket sets the products apart, Seats is the same on all: both asked once; Crew differs per flight and no
+    # attribute names it: left out; Launch date differs per flight but ShortTrip.launchDate names it: asked
+    assert cols["Rocket"]["class"] == "distinguishing" and "LongTrip = Leaper" in cols["Rocket"]["context"]
+    assert cols["Seats"]["class"] == "constant"
+    assert "Crew" not in cols and cols["Launch date"]["attribute"] == "ShortTrip.launchDate"
+    parts = tables.table_of(c, "Trips.md", 13)
+    assert parts and tables.row_elements(c, parts) == {13: "Pump", 14: "Valve"}
+
+
+def test_harvest_lists_a_cited_tables_columns_once(tmp_path):
+    import harvest
+    wiki = _table_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(TABLE_MODEL, encoding="utf-8")
+    items = [it for it in harvest.harvest(model, wiki) if it["path"] == "Trips.md"]
+    # no cells, no Crew; Mass: the parts table gives the pump 2 kg, the model 1 kg
+    assert sorted(it["item"] for it in items) == ["Launch date", "Mass", "Rocket", "Seats"]
+    log = tmp_path / "outcomes.jsonl"
+    rocket = next(it for it in items if it["item"] == "Rocket")
+    harvest.decide(log, rocket["id"], "modeled", "LongTrip", known=rocket)
+    assert "Rocket" not in {it["item"] for it in harvest.harvest(model, wiki, log=log)}
+
+
+def test_decide_checks_the_reason_against_the_model_and_wiki(tmp_path):
+    import gap_report
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    m = gap_report.parse_model(GAP_MODEL)
+    ok = lambda *a, **k: harvest.check(*a, **k) == ""  # noqa: E731
+    assert ok("modeled", "15000 kg", m, wiki, element="Lander.mass")
+    assert not ok("modeled", "7.2 V", m, wiki, element="Lander.mass")       # not in the model
+    assert not ok("modeled", "7.2 V", m, wiki, element="Lander.voltage")    # no such attribute
+    assert not ok("duplicate", "1 kg", m, wiki, element="Valve.flow")       # attribute has no value
+    assert ok("duplicate", "1 kg", m, wiki, element="Pump.mass")
+    assert ok("not_a_value", "1966", m, wiki, what="date") and not ok("not_a_value", "x", m, wiki, what="mine")
+    assert not ok("out_of_scope", "7.2 V", m, wiki, about="the lander battery")   # the model has a lander
+    assert ok("out_of_scope", "7.2 V", m, wiki, about="ground station dish")
+    assert not ok("contradicted", "15000 kg", m, wiki, source="Lander.md:1")
+    (wiki / "Other.md").write_text("# Other\n\nThe lander weighs 14000 kg.\n", encoding="utf-8")
+    assert ok("contradicted", "15000 kg", m, wiki, source="Other.md:3")
