@@ -679,7 +679,7 @@ fn reachable(idx: &PlIndex<'_>, root: &str) -> BTreeSet<String> {
 
 /// The model with only what `product` uses: the part definitions of the product line's
 /// packages that `product` does not reach are dropped (other products, unselected product
-/// features, unused modules and variants), packages left empty are dropped with the imports
+/// features, unused modules and variants) with the state machines whose subject they are, packages left empty are dropped with the imports
 /// of them. Other packages (libraries, sysml-std) are kept whole.
 pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
     let idx = PlIndex::new(model);
@@ -704,6 +704,12 @@ pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
         let mut p = pkg.clone();
         p.members.retain(|m| match m {
             PackageMember::PartDef(d) => keep.contains(&d.name),
+            // A state machine goes with its subject: one on a module the product lacks is dropped.
+            PackageMember::StateDef(s) => s
+                .subject_type
+                .as_deref()
+                .map(simple)
+                .is_none_or(|t| keep.contains(t) || idx.get(t).is_none_or(|d| d.pl.is_none())),
             _ => true,
         });
         let had_parts = pkg.members.iter().any(|m| matches!(m, PackageMember::PartDef(_)));

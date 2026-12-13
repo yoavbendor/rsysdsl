@@ -22,8 +22,8 @@ import sys
 
 # keyword -> regex on the lower-cased alphanumeric module/variant name
 HW = {
-    "S-IB": r"sib(?!.*sivb)|s1b|saturnib",
-    "S-IC": r"sic|s1c|saturnic|saturnvfirst|saturnv1st",
+    "S-IB": r"sib(?!.*sivb)|s1b|saturnib|s1stageib|firststageib",
+    "S-IC": r"sic|s1c|saturnic|saturnvfirst|saturnv1st|s1stagev|firststagev",
     "S-II": r"sii(?!b)|s2(?!b)|saturnii(?!b)|saturnvsecond|saturnv2nd",
     "LM": r"lunarmodule|lunarlander|^lm|lm$",
     "J-class LM": r"extended|jclass",
@@ -107,7 +107,8 @@ def rules(matrix):
     return out
 
 
-ATTR = re.compile(r"^\s*attribute\b[^;{]*?(?:\bdefault\b|=)[^;{]*([;{])", re.M)
+# a quoted string may hold ; or { (a default "A; B"), so skip strings as a whole
+ATTR = re.compile(r'^\s*attribute\b(?:[^;{"]|"[^"]*")*?(?:\bdefault\b|=)(?:[^;{"]|"[^"]*")*([;{])', re.M)
 
 
 def sources(text):

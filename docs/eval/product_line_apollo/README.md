@@ -38,6 +38,57 @@ run misses J-class hardware the KB has (SIM bay 3/3, rover 2/3, extended LM 2/3)
 is complete. The gap is the brief, not search: unlike SOURCE.md, nothing tells the modeler which
 hardware each mission type differs by, so it stops at the launch vehicle and the LM.
 
+Wiki brief (Haiku in Claude Code, 2026-12-13): `BRIEF_WIKI.md`, the docmem brief with a `docmem vault` wiki
+folder of the same 401 articles as the only source (`Related:` 3 links at cosine 0.8 or above; the brief
+requires a Related pass), scored with `--sources`:
+
+| Run | Brief | Fix rounds | Key | Rules | Sourced values | Notes |
+|---|---|---|---|---|---|---|
+| 11 | wiki | 3 | 48/48 | 2/2 | 43/43 | About 40 reads and searches, about 25 from a `Related:` label or an in-section link. CSM Block II in the core, a J variant with the SIM bay chosen by `adapt`; ELM as a feature variant; rover and ALSEP as features; per-flight serials as product strings. Flagged wiki contradictions (Apollo 8 "LM: LTA-B" vs "lacking a lunar module"; SA vs AS numbers; LRV 460 vs 462 lb; ELM 36200 vs 36000 lb). |
+| 12 | wiki | 2 | 48/48 | 2/2 | 21/21 | 38 reads and searches, 17 from `Related:` links (CSM development, Apollo (spacecraft), LM production flights / extended J-class). SIM bay as its own J feature, EASEP for G, ALSEP for H and J; D and F told apart by a `MissionProfile` enum. Three TBDs (ALSEP, EASEP and SIM bay masses are not in the wiki). |
+
+Wiki brief: 2/2 runs at 48/48 with both rules and full sourcing, against 47, 45, 46 for the docmem brief (runs
+5-7): both found the J-class hardware (extended LM, rover, SIM bay), each through `Related:` links. Two runs are a
+direction, not a measurement, and these were Claude Code agents with file tools, not the modeling loop.
+`check_key.py --sources` used to end an attribute at a `;` inside a quoted default (`"A; B"`), failing a sourced
+value in run 11; it now skips quoted strings.
+
+Wiki brief with a harvest step (`BRIEF_WIKI_HARVEST.md`, Haiku, 2026-12-13): after each verify round the modeler
+runs `harvest.py list`, the values of the passages it cites that the model lacks, and decides each one. Run 13
+used the first harvest tools (every cell of a cited table an item, any decline accepted); runs 14-15 the third
+round (tables judged by column, per-flight columns left out; a decline needs a reason the tool checks):
+
+| Run | Harvest tools | Key | Rules | Sourced values | Listed | Modeled | Declined | Notes |
+|---|---|---|---|---|---|---|---|---|
+| 13 | round 1 | 46/48 | 1/1 | 18/23 | 150 | 5 | 145 | Saturn IB as a variant of Saturn V (MissionC "has" S-IC and S-II). Values sourced on the element, not the attribute. |
+| 14 | round 3 | 46/48 | 1/1 | 35/35 | 11 | 11 | 0 | Saturn IB as a variant of Saturn V. 5 `out_of_scope` declines refused (Saturn values, the model has both rockets); modeled instead. 32 reads, 19 from `Related:`. |
+| 15 | round 3 | 45/48 | 0/0 | 38/38 | 15 | 14 | 1 duplicate | Saturn IB as a variant; no rover (Related pass partial: 6 pages opened). 3 `out_of_scope` refused, modeled instead; 5 `modeled` refused for wiki names in place of the emitted attribute names. One stray `create_session` call, denied. |
+| 16 | round 3, skill fix | 48/48 | 1/2 | 32/32 | 7 | 6 | 1 not_a_value | Saturn IB and Saturn V as two exclusive features. Rover feature lacks `requires` on the LM (rule fails). Thin Related pass (about 3 pages). |
+| 17 | round 3, skill fix | 48/48 | 2/2 | 61/61 | 15 | 6 | 1 duplicate, 1 not_a_value, 7 out_of_scope | Exclusive launch-vehicle features; rover requires the extended LM. 8 `out_of_scope` refusals, each then reworded until accepted (below). |
+
+Harvest, round 3 against round 1: the list went from 150 items to 11 and 15, and every item was modeled or
+recorded as a duplicate, where round 1 declined 145. Each decision was rechecked against the final model, and
+all hold. Valued attributes: 35 and 38, against 23 in run 13 and 21-43 in runs 11-12. The checked declines did
+what they were for: 8 refused "out of scope" declines turned into 8 modeled values. Key checks did not rise in runs 14-15 (46
+and 45 against 48 for runs 11-12): the misses are a modeling choice (Saturn IB as a variant of Saturn V, in all
+three harvest runs) and a thin Related pass (run 15), which the harvest step does not reach. It adds values to
+the elements a model has; it does not find hardware the model lacks.
+
+**Skill fix (runs 16-17).** Runs 13-15 all made Saturn IB a module variant of Saturn V, because Pattern 11 said
+"every product has it, some have another type: core with the common type, the others are module variants". A
+variant inherits every part of its base, so MissionC got the S-IC and S-II. Pattern 11, MINI_SKILL and ERRORS now
+tell a modified version (same parts, values changed or parts added: a variant) from a different design (one lacks
+parts of the other: one feature per design, excluding each other, each product selecting one), with a neutral
+example (motor vs hand-crank drive). Both runs after the fix model the two vehicles as exclusive features and score
+48/48. `check_key.py` learned two more stage spellings (`S1StageIb`, `S1StageV`; run 17 first scored 41/48
+on names alone); every earlier run scores the same with it.
+
+**Out of scope, reworded.** Run 17 shows the limit of the `out_of_scope` check: the tool refuses an `--about`
+that names a model element, and the agent reworded until it passed. The LM descent batteries (135 lb, 32 V,
+415 Ah) went out as "silver-zinc cells" though the descent stage is modeled; run 16 modeled the same two values
+of that list. The check only reads the words of `--about`; a reason chosen to pass it is in the log
+(`outcomes.jsonl`) for review, not caught.
+
 This folder lives under `docs/` on purpose: the `no_eval_domain_terms` guard keeps eval subjects out of
 what the modeling agent reads (the skill, `tools/`, the library), so the eval measures the docs, not
 recall of its own answers. Re-run run 2 against the neutral notes before trusting its numbers.

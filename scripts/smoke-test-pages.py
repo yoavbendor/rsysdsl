@@ -14,6 +14,7 @@ PORTAL_PAGES = [
     "safety-report.html",
     "verification-dial.html",
     "simulation-ladder.html",
+    "wiki-to-model.html",
 ]
 
 VIEWER_PAGES = [
@@ -105,6 +106,14 @@ def main() -> int:
                         page_errors.append(
                             f"dial interaction mismatch: lvl1={lvl1!r}, lvl10={lvl10!r}, stage4={stage4!r}"
                         )
+                    metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
+                elif rel == "wiki-to-model.html":
+                    first = page.locator("#stage-badge").inner_text()
+                    page.locator("#stage-buttons button").nth(2).click()
+                    third = page.locator("#stage-badge").inner_text()
+                    cmd = page.locator("#stage-cmd").inner_text()
+                    if first != "STAGE 1 / 4" or third != "STAGE 3 / 4" or "ratchet.py round" not in cmd:
+                        page_errors.append(f"wiki-to-model mismatch: first={first!r}, third={third!r}, cmd={cmd[:60]!r}")
                     metrics = {"svgCount": 0, "shapeCount": 0, "textCount": 0}
                 elif rel == "simulation-ladder.html":
                     first = page.locator("#step-badge").inner_text()

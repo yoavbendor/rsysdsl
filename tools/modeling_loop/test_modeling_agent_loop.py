@@ -538,3 +538,572 @@ def test_plan_product_line_reads_rows_sent_as_a_string_and_refuses_broken_ones()
     assert plan["error"].startswith("`rows` must be a list") and text.startswith("ERROR: nothing was planned")
     text, plan = loop._plan_product_line({"core": "C", "products": ["A", "B"], "rows": []})
     assert "no rows" in plan["error"]
+
+
+# ---------------------------------------------------------------- --kb-mode wiki
+
+def _wiki(tmp_path):
+    root = tmp_path / "wiki" / "scope"
+    (root / "_index").mkdir(parents=True)
+    (root / "Pump.md").write_text(
+        "---\ntitle: Pump\n---\n\n> [!info] Source\n> [Open original](x)\n\n# Pump\n\nThe pump is rated 5.5 kW.\n"
+        "It runs at 50 Hz.\n\nRelated: [[Motor#Ratings|Motor › Ratings]] (0.81)\n\n## Seals\n\nTwo seals.\n")
+    (root / "Motor.md").write_text("# Motor\n\n## Ratings\n\nThe motor gives 6 kW.\n")
+    (root / "_index" / "scope topics.md").write_text("# Topics\n\n- [[Pump]] 5 kW\n")
+    return root
+
+
+def test_wiki_read_resolves_link_targets_and_numbers_lines(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    out, rel, lines = w.read("Motor#Ratings")
+    assert rel == "Motor.md" and out.splitlines()[1] == "    3| ## Ratings" and "The motor gives 6 kW." in lines
+    out, rel, _ = w.read("[[Pump]]", start=10, end=10)
+    assert rel == "Pump.md" and "   10| The pump is rated 5.5 kW." in out and "[more:" in out
+    assert w.read("Nope")[0].startswith("ERROR") and w.read("../../etc/passwd")[0].startswith("ERROR")
+    assert w.list("..").startswith("ERROR") and "Pump.md" in w.list("")
+
+
+def test_wiki_grep_and_coverage_sections(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    out, hits = w.grep(r"\d+(\.\d+)? kW")
+    assert "Pump.md:10: The pump is rated 5.5 kW." in out and ("Motor.md", "The motor gives 6 kW.") in hits
+    secs = w.sections()  # index pages and Related lines are not sections
+    assert [(s["path"], s["heading"]) for s in secs] == [("Motor.md", "Ratings"), ("Pump.md", "Pump"), ("Pump.md", "Seals")]
+    assert secs[1]["passages"] == [{"line": 10, "text": "The pump is rated 5.5 kW. It runs at 50 Hz."}]
+    assert w.grep("(")[0].startswith("ERROR")
+
+
+def test_wiki_grep_same_hits_with_and_without_ripgrep(tmp_path, monkeypatch):
+    import shutil
+    import wiki_kb
+    have_rg = shutil.which("rg") is not None
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    patterns = [r"\d+(\.\d+)? kW", "PUMP", r"(?<=rated )5\.5", "no such text"]  # look-behind: rg refuses it
+    with_rg = [w.grep(p) for p in patterns]
+    monkeypatch.setattr(wiki_kb.shutil, "which", lambda _: None)
+    assert [w.grep(p) for p in patterns] == with_rg
+    assert "Pump.md:10:" in with_rg[2][0] and with_rg[3][0] == "(no match)"
+    if not have_rg:
+        import pytest
+        pytest.skip("ripgrep not installed: only the Python search was compared")
+
+
+def test_wiki_mode_tools_and_prompt_drop_docmem():
+    import types
+    import wiki_kb
+    a = types.SimpleNamespace(kb_mode="wiki", product_line="on", variant_plan="off")
+    names = [t["name"] for t in loop._tools(a, anthropic=True)]
+    assert names[:3] == ["wiki_list", "wiki_read", "wiki_grep"] and "run_docmem" not in names
+    assert "plan_product_line" in names and "finish" in names
+    text = wiki_kb.prompt_rules(loop.V2_RULES + loop.V3_RULES)
+    assert "run_docmem" not in text and "next-fact" not in text and "as docmem print" not in text
+
+
+PL008_CHECK = """rsysdsl check rc=1
+FAIL `rsysdsl check` at stage `lint` (2 issue(s)):
+
+1. [lint warning] `lint` — [PL008] MissionF: products `MissionD` and `MissionF` have the same parts, attribute values and satisfied requirements
+   fix: Merge them, or model what tells them apart: a product feature, a module variant, ...
+2. [lint warning] `lint` — [PL008] MissionG: products `MissionD` and `MissionG` have the same parts, attribute values and satisfied requirements
+"""
+
+
+def test_skeleton_pl008_only_is_accepted_other_failures_are_not():
+    assert loop._only_values_tell_apart(PL008_CHECK) == 2
+    mixed = PL008_CHECK + "3. [lint warning] `lint` — [PL004] Profile: empty part\n"
+    assert loop._only_values_tell_apart(mixed) == 0
+    compile_fail = "rsysdsl check rc=1\nFAIL `rsysdsl check` at stage `rustc` (1 issue(s)):\n\n1. [error] `rustc` — [PL008] x\n"
+    assert loop._only_values_tell_apart(compile_fail) == 0
+    assert loop._only_values_tell_apart("rsysdsl check rc=0\nPASS") == 0
+
+
+def test_wiki_sections_carry_line_ranges_and_related_links(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    pump = next(s for s in w.sections() if s["path"] == "Pump.md" and s["heading"] == "Pump")
+    assert pump["lines"] == (8, 14) and pump["related"] == [("Motor#Ratings", 0.81)]
+
+
+def test_related_queue_follows_the_links_of_read_sections_only(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    secs = w.sections()
+    assert w.related_queue(secs, {}) == []  # nothing read: nothing to follow
+    q = w.related_queue(secs, {"Pump.md": [(10, 10)]})
+    assert [(s["path"], s["heading"], s["via"]) for s in q] == [("Motor.md", "Ratings", ("Pump › Pump", 0.81))]
+    assert w.related_queue(secs, {"Pump.md": [(10, 10)], "Motor.md": [(1, 5)]}) == []  # target already read
+
+
+def test_coverage_puts_related_targets_first(tmp_path):
+    import wiki_kb
+    w = wiki_kb.Wiki(_wiki(tmp_path))
+    secs = w.sections()
+    seals = next(s for s in secs if s["heading"] == "Seals")
+    order = loop._related_first(w, secs, {"Pump.md": [(10, 10)]}, [seals], "")
+    assert [(s["path"], s["heading"]) for s in order] == [("Motor.md", "Ratings"), ("Pump.md", "Seals")]
+    assert order[0]["via"][1] == 0.81
+
+
+def _gap_wiki(tmp_path):
+    """A product line's wiki: two member pages per product; the J pages share a rover the model lacks."""
+    root = tmp_path / "gwiki"
+    root.mkdir()
+    pages = {
+        "Flight 1.md": "# Flight 1\n\nFlight 1 flew the basic lander to the surface and back with the crew of three.\n",
+        "Flight 2.md": "# Flight 2\n\nFlight 2 flew the basic lander to the surface and back with the crew of three.\n",
+        "Flight 3.md": "# Flight 3\n\nFlight 3 carried the Surface Rover Unit and the lander to the surface for long stays.\n",
+        "Flight 4.md": "# Flight 4\n\nFlight 4 carried the Surface Rover Unit and the lander to the surface for long stays.\n",
+        "Lander.md": "# Lander\n\nThe lander weighs 15000 kg and stays 34 hours. Its cells give 7.2 V at 5.2 Ah = 37 Wh.\n\n"
+                     "Related: [[Flight 3#Flight 3|Flight 3]] (0.91)\n",
+        "Parts.md": "# Parts\n\n" + "\n".join(f"Name: part{i}; Kind: {'pump' if i % 2 else 'valve'}; Mass: {i} kg"
+                                         for i in range(6)) + "\n",
+    }
+    for name, text in pages.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+GAP_MODEL = '''package Line {
+    part def Lander {
+        doc /* The lander. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute mass : Real default 15000.0 [kg] {
+            doc /* Source: Lander.md (line 3): "The lander weighs 15000 kg" */
+        }
+    }
+    part def Pump {
+        doc /* A pump. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute mass : Real default 1.0 [kg] { doc /* Source: Parts.md (line 4): "Kind: pump" */ }
+    }
+    part def Valve {
+        doc /* A valve, used in Parts. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute flow : Real {
+            doc /* Not found. */
+            @TbdMetadata::TBD { category = "value"; reason = "no valve flow in the wiki; a; b {c}"; }
+        }
+    }
+    part def ShortTrip {
+        doc /* Short trips: Flight 1 and 2. */
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+    part def LongTrip {
+        doc /* Long trips: Flight 3 and 4. */
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+}
+'''
+
+
+def test_gap_report_parses_roles_values_sources_and_tbds():
+    import gap_report
+    m = gap_report.parse_model(GAP_MODEL)
+    els = m["elements"]
+    assert els["Lander"]["role"] == "module" and els["LongTrip"]["role"] == "product"
+    assert els["Lander"]["attrs"]["mass"]["value"].startswith("15000.0")
+    assert els["Valve"]["attrs"]["flow"]["tbd"] == "no valve flow in the wiki; a; b {c}"
+    assert ("Lander.md", 3, "The lander weighs 15000 kg") in m["quotes"]
+    terms = gap_report.model_terms(m)
+    assert "flight 3" in terms["LongTrip"] and "flight 4" in terms["LongTrip"]  # "Flight 3 and 4"
+
+
+def test_gap_report_finds_unused_values_contrast_tbds_and_siblings(tmp_path):
+    import gap_report
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    seen = tmp_path / "seen.txt"  # the modeler read the lander page only
+    seen.write_text((wiki / "Lander.md").read_text(encoding="utf-8"), encoding="utf-8")
+    gaps = gap_report.report(model, wiki, [seen])
+    by = {}
+    for g in gaps:
+        by.setdefault(g["kind"], []).append(g)
+    unused = by["read_unused"][0]  # the cited paragraph's other values
+    assert unused["what"].startswith("cited for another value") and "7.2 V" in unused["what"] and "15000" not in unused["what"]
+    assert any("`Surface Rover Unit`" in g["what"] and g["element"] == "LongTrip" for g in by["product_contrast"])
+    assert any("Valve.flow" in g["what"] for g in by["open_tbd"])
+    assert any(g["element"] == "Valve" and "`mass`" in g["what"] for g in by["sibling"])  # 2 of 3 modules have one
+    assert all(0 <= g["score"] <= 1 for g in gaps)
+
+
+def test_harvest_lists_a_cited_passages_other_values_and_respects_the_log(tmp_path):
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    items = harvest.harvest(model, wiki)
+    got = {(it["item"], it["why"]) for it in items}
+    assert ("7.2 V", "cited") in got and ("37 Wh", "cited") in got and ("15000 kg", "cited") not in got
+    assert ("34 hours", "cited") in got  # same passage as the cited mass
+    first = next(it for it in items if it["item"] == "7.2 V")
+    assert first["context"].startswith("Its cells give 7.2 V") and first["line"] == 3
+    log = tmp_path / "outcomes.jsonl"
+    harvest.decide(log, first["id"], "modeled", "Lander", known=first)
+    assert all(it["item"] != "7.2 V" for it in harvest.harvest(model, wiki, log=log))
+    # since: only what the new model cites for the first time (a fill), with its section's neighbours
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL, encoding="utf-8")
+    new = tmp_path / "new.sysml"
+    new.write_text(GAP_MODEL.replace('Source: Parts.md (line 4): "Kind: pump"',
+                                     'Source: Flight 3.md (line 3): "carried the Surface Rover Unit"'), encoding="utf-8")
+    fresh = harvest.harvest(new, wiki, since=old, names=True)
+    # the quote is on both long-trip pages, so both passages are newly cited; nothing from the rest of the wiki
+    assert fresh and {it["path"] for it in fresh} <= {"Flight 3.md", "Flight 4.md"} and fresh[0]["why"] == "newly cited"
+
+
+def test_gap_report_drops_decided_items_and_puts_fill_harvest_first(tmp_path):
+    import gap_report
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    seen = tmp_path / "seen.txt"
+    seen.write_text((wiki / "Lander.md").read_text(encoding="utf-8"), encoding="utf-8")
+    log = tmp_path / "outcomes.jsonl"
+    for it in harvest.harvest(model, wiki):
+        if it["path"] == "Lander.md":
+            harvest.decide(log, it["id"], "out_of_scope", known=it)
+    assert not [g for g in gap_report.report(model, wiki, [seen], log)
+                if g["kind"] == "read_unused" and g["evidence"][0]["path"] == "Lander.md"]
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL.replace("The lander weighs 15000 kg", "nothing"), encoding="utf-8")
+    gaps = gap_report.report(model, wiki, [seen], since=old)
+    assert gaps[0]["kind"] == "harvest" and gaps[0]["evidence"][0]["path"] == "Lander.md"
+
+
+def test_harvest_since_counts_a_new_quote_on_an_already_cited_passage(tmp_path):
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL, encoding="utf-8")
+    new = tmp_path / "new.sysml"  # a fill quotes another sentence of the paragraph the model already cited
+    new.write_text(GAP_MODEL.replace('attribute mass : Real default 15000.0 [kg] {',
+                                     'attribute stay : Real default 34.0 * H {\n doc /* Source: Lander.md (line 3): '
+                                     '"stays 34 hours" */ }\n        attribute mass : Real default 15000.0 [kg] {'),
+                   encoding="utf-8")
+    items = {it["item"] for it in harvest.harvest(new, wiki, since=old)}
+    assert {"7.2 V", "37 Wh"} <= items and "34 hours" not in items  # 34 hours is modeled now (`34.0 * H`)
+
+
+TABLE_MODEL = GAP_MODEL.replace('''        doc /* Short trips: Flight 1 and 2. */''', '''        doc /* Short trips: Flight 1 and 2. */
+        attribute launchDate : String { doc /* Source: Trips.md (line 3): "Flight: Flight 1" */ }''')
+
+
+def _table_wiki(tmp_path):
+    wiki = _gap_wiki(tmp_path)
+    (wiki / "Trips.md").write_text(
+        "# Trips\n\n"
+        "Flight: Flight 1; Rocket: Hopper; Crew: Ann, Bo; Launch date: 1 May; Seats: 3\n\n"
+        "Flight: Flight 2; Rocket: Hopper; Crew: Cy, Di; Launch date: 9 June; Seats: 3\n\n"
+        "Flight: Flight 3; Rocket: Leaper; Crew: Ed, Flo; Launch date: 2 July; Seats: 3\n\n"
+        "Flight: Flight 4; Rocket: Leaper; Crew: Gus, Hal; Launch date: 4 Aug; Seats: 3\n\n"
+        "| Part | Mass |\n| --- | --- |\n| [[Pump]] | 2 kg |\n| [[Valve]] | 1 kg |\n", encoding="utf-8")
+    return wiki
+
+
+def test_tables_judge_columns_not_cells(tmp_path):
+    import gap_report
+    import tables
+    import wiki_kb
+    wiki = _table_wiki(tmp_path)
+    c = gap_report.Corpus(wiki_kb.Wiki(wiki), gap_report.parse_model(TABLE_MODEL), gap_report.seen_shingles([]))
+    assert tables.parse_row("1; Portrait: x; Name: Ann; Mission: Apollo 11; LM, Eagle") == \
+        {"#": "1", "Portrait": "x", "Name": "Ann", "Mission": "Apollo 11; LM, Eagle"}
+    flights = tables.table_of(c, "Trips.md", 3)
+    assert flights and len(flights["rows"]) == 4 and tables.key_column(flights) == "Flight"
+    assert set(tables.row_elements(c, flights).values()) == {"ShortTrip", "LongTrip"}
+    cols = {x["item"]: x for x in tables.column_items(c, flights)}
+    # Rocket sets the products apart, Seats is the same on all: both asked once; Crew differs per flight and no
+    # attribute names it: left out; Launch date differs per flight but ShortTrip.launchDate names it: asked
+    assert cols["Rocket"]["class"] == "distinguishing" and "LongTrip = Leaper" in cols["Rocket"]["context"]
+    assert cols["Seats"]["class"] == "constant"
+    assert "Crew" not in cols and cols["Launch date"]["attribute"] == "ShortTrip.launchDate"
+    parts = tables.table_of(c, "Trips.md", 13)
+    assert parts and tables.row_elements(c, parts) == {13: "Pump", 14: "Valve"}
+
+
+def test_harvest_lists_a_cited_tables_columns_once(tmp_path):
+    import harvest
+    wiki = _table_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(TABLE_MODEL, encoding="utf-8")
+    items = [it for it in harvest.harvest(model, wiki) if it["path"] == "Trips.md"]
+    # no cells, no Crew; Mass: the parts table gives the pump 2 kg, the model 1 kg
+    assert sorted(it["item"] for it in items) == ["Launch date", "Mass", "Rocket", "Seats"]
+    log = tmp_path / "outcomes.jsonl"
+    rocket = next(it for it in items if it["item"] == "Rocket")
+    harvest.decide(log, rocket["id"], "modeled", "LongTrip", known=rocket)
+    assert "Rocket" not in {it["item"] for it in harvest.harvest(model, wiki, log=log)}
+
+
+def test_decide_checks_the_reason_against_the_model_and_wiki(tmp_path):
+    import gap_report
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    m = gap_report.parse_model(GAP_MODEL)
+    ok = lambda *a, **k: harvest.check(*a, **k) == ""  # noqa: E731
+    assert ok("modeled", "15000 kg", m, wiki, element="Lander.mass")
+    assert not ok("modeled", "7.2 V", m, wiki, element="Lander.mass")       # not in the model
+    assert not ok("modeled", "7.2 V", m, wiki, element="Lander.voltage")    # no such attribute
+    assert not ok("duplicate", "1 kg", m, wiki, element="Valve.flow")       # attribute has no value
+    assert ok("duplicate", "1 kg", m, wiki, element="Pump.mass")
+    assert ok("not_a_value", "1966", m, wiki, what="date") and not ok("not_a_value", "x", m, wiki, what="mine")
+    assert not ok("out_of_scope", "7.2 V", m, wiki, about="the lander battery")   # the model has a lander
+    assert ok("out_of_scope", "7.2 V", m, wiki, about="ground station dish")
+    assert not ok("contradicted", "15000 kg", m, wiki, source="Lander.md:1")
+    (wiki / "Other.md").write_text("# Other\n\nThe lander weighs 14000 kg.\n", encoding="utf-8")
+    assert ok("contradicted", "15000 kg", m, wiki, source="Other.md:3")
+
+
+def test_coverage_asks_the_languages_questions_of_every_element():
+    import coverage
+    import model_index
+    gh = Path(__file__).resolve().parents[2] / "tests/fixtures/haiku_t3/greenhouse_r2.sysml"
+    ix = model_index.load(gh)
+    mode = ix["elements"]["ClimateMode"]
+    assert mode["kind"] == "state" and len(mode["states"]) == 5 and mode["refs"] == [("part", "target", "ClimateController")]
+    assert {"from": "normal", "trigger": "SensorDropout", "guard": "", "to": "sensorFault"} in mode["transitions"]
+    assert ("airSensor.readingOut", "controller.tempIn", "interface") in ix["elements"]["GreenhouseR2System"]["connects"]
+    cov = coverage.coverage(ix)
+    states = {r["element"]: r["state"] for r in cov["rows"] if r["question"] == "states"}
+    assert states["ClimateController"] == "filled" and states["ElectricHeater"] == "open"
+    assert cov["aspect_pct"]["interfaces"] > 0.8 and cov["aspects"]["behaviour"]["filled"] >= 5
+    # a model of parts and values only: behaviour, interfaces and requirements are asked and all open
+    plain = coverage.coverage(model_index.index(GAP_MODEL))
+    assert plain["aspect_pct"]["behaviour"] == 0 and plain["aspect_pct"]["product_line"] is not None
+    assert plain["score"] < cov["score"]
+
+
+TRUTH_MODEL = '''package Line {
+    part def Pump {
+        attribute mass : Real default 0.9071847 [kg] { doc /* Source: Parts.md (line 3): "The pump weighs 2 lb" */ }
+        attribute stages : Integer default 3 { doc /* Source: Parts.md (line 5): "a three-stage pump" */ }
+        attribute heads : Integer default 3 { doc /* Source: Parts.md (line 7): "heads A, B and C" */ }
+        attribute flow : Real default 9.0 [L/s] { doc /* Source: Parts.md (line 3): "The pump weighs 2 lb" */ }
+        attribute power : Real default 40.0 [W] { doc /* Source: Parts.md (line 1): "draws 40 W" */ }
+        attribute duty : Real default 5.0 [h] { doc /* Source: Parts.md (line 7): "runs 6 h a day" */ }
+        attribute guess : Real default 5.0 [h];
+    }
+}
+'''
+
+
+def test_truth_check_reads_each_value_on_its_cited_line(tmp_path):
+    import truth
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Parts.md").write_text("# Parts\n\nThe pump weighs 2 lb and is a [three-stage](x) pump.\n\n"
+                                   "Ours is a three-stage pump.\n\nIt has heads A, B and C.\n\nIt draws 40 W.\n",
+                                   encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text(TRUTH_MODEL, encoding="utf-8")
+    st = {r["subject"].split(".")[1]: r["status"] for r in truth.check(m, wiki)["rows"]}
+    assert st == {"mass": "verified",          # 2 lb = 0.907 kg
+                  "stages": "verified",        # "three"
+                  "heads": "derived_count",    # A, B and C
+                  "flow": "value_not_in_quote",
+                  "power": "quote_moved",      # the page changed: the quote is on line 9 now
+                  "duty": "quote_not_on_line",
+                  "guess": "no_source"}
+
+
+def test_ledger_reports_new_lost_changed_and_renamed_facts(tmp_path):
+    import ledger
+    import model_index
+    led = tmp_path / "ledger.jsonl"
+    m = tmp_path / "m.sysml"
+    m.write_text(GAP_MODEL, encoding="utf-8")
+    d = ledger.update(led, m, 0)
+    assert d["new"] and not d["lost"]
+    n0 = len(ledger.read(led))
+    # rename Pump -> FeedPump (same value and source), change the lander's mass, drop the valve's TBD
+    m.write_text(GAP_MODEL.replace("part def Pump", "part def FeedPump").replace("15000.0 [kg]", "14000.0 [kg]")
+                 .replace('@TbdMetadata::TBD { category = "value"; reason = "no valve flow in the wiki; a; b {c}"; }',
+                          ""), encoding="utf-8")
+    d = ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))
+    assert [(o["subject"], f["subject"]) for o, f in d["renamed"]] == [("Pump.mass", "FeedPump.mass")]
+    assert [f["value"] for _, f in d["changed"]] == ["14000.0 [kg]"]
+    assert [r["subject"] for r in d["lost"]] == ["Valve.flow"]
+    ledger.retract(led, "tbd|Valve.flow|", "the flow is stated after all")
+    assert ledger.read(led)["tbd|Valve.flow|"]["status"] == "retracted" and len(ledger.read(led)) == n0
+
+
+def test_a_port_fact_cites_the_ports_own_source():
+    import ledger as lg
+    import model_index as mi
+    text = """package P {
+    part def Board {
+        doc /* A board. */
+        port rf : ~RfPort {
+            doc /* Source: page.md (line 7): "UHF radio" */
+        }
+        port can : CanPort;
+    }
+    port def RfPort;
+    port def CanPort;
+}
+"""
+    ports = {f["object"]: f["sources"] for f in lg.facts(mi.index(text)) if f["relation"] == "has_port"}
+    assert ports["RfPort"] == [{"path": "page.md", "line": 7, "quote": "UHF radio"}]
+    assert ports["CanPort"] == []
+
+
+def test_part_finder_lists_what_a_passage_says_an_element_has(tmp_path):
+    import part_finder
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Rover.md").write_text(
+        "# Rover\n\nThe drill unit has a carbide bit, a torque sensor and a dust shield.\n\n"
+        "Our team has many friends.\n", encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text('''package P {
+    part def DrillUnit {
+        doc /* Source: Rover.md (line 3): "The drill unit" */
+        part sensor : TorqueSensor;
+    }
+    part def TorqueSensor;
+}
+''', encoding="utf-8")
+    hits = part_finder.find(m, wiki)
+    assert len(hits) == 1 and hits[0]["line"] == 3
+    assert hits[0]["new"] == ["a carbide bit", "a dust shield"]  # the torque sensor is modeled; the team is not about an element
+
+
+def test_named_value_finds_spec_lines_under_a_heading_that_names_an_element(tmp_path):
+    import gap_report
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Pump.md").write_text(
+        "# Pump\n\n## Booster pump\n\nMass: 2 lb\n\nThrust: 300 lbf\n\n## Team\n\nThe team met 4 h a day.\n", encoding="utf-8")
+    m = tmp_path / "m.sysml"
+    m.write_text('''package P {
+    part def BoosterPump {
+        attribute mass : Real default 0.90718474 [kg] { doc /* Source: Other.md (line 1): "2 lb" */ }
+    }
+}
+''', encoding="utf-8")
+    model = gap_report.parse_model(m.read_text())
+    c = gap_report.Corpus(gap_report.wiki_kb.Wiki(wiki), model, set())
+    hits = {g["evidence"][0]["line"]: g["quantities"] for g in gap_report.named_value(c)}
+    assert hits == {7: ["300 lbf"]}  # 2 lb is modeled (in kg); the team section names no element
+
+
+def test_review_lists_redisputed_and_stale_disputes_and_records_a_ruling(tmp_path):
+    import review
+    (tmp_path / "rounds" / "r04").mkdir(parents=True)
+    rows = [{"id": "a", "key": "k1", "round": 1, "status": "fixed", "fixed_round": 2},
+            {"id": "a", "key": "k1", "round": 3, "status": "open"},   # disputed again after its fix
+            {"id": "b", "key": "k2", "round": 1, "status": "open"},   # open three rounds
+            {"id": "c", "key": "k3", "round": 4, "status": "open"}]   # new: the modeler's turn first
+    review.write(tmp_path, rows)
+    assert {r["id"]: r["why"][0].split(":")[0] for r in review.pending(tmp_path)} == {"a": "redisputed", "b": "stale"}
+    review.rule(tmp_path, "a", "overrule", "a fair reading", 4)
+    review.rule(tmp_path, "b", "uphold", "the judge is right", 4)
+    st = {(r["id"], r["status"], r.get("review")) for r in review.read(tmp_path)}
+    assert ("a", "overruled", "overrule") in st and ("b", "open", "uphold") in st
+    assert review.pending(tmp_path) == []
+
+
+def _next():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import next as nx
+    return nx
+
+
+def _round(proj, n, decision=None, progress=(), notes=None, judged=True):
+    d = proj / "rounds" / f"r{n:02d}"
+    d.mkdir(parents=True, exist_ok=True)
+    if notes is not None:
+        (d / "notes.md").write_text(notes)
+    if decision:
+        (d / "decision.json").write_text(json.dumps({"round": n, "decision": decision, "progress": list(progress)}))
+    if judged:
+        for f in ("judge_batch.md", "judge_verdicts.jsonl", "judge.json"):
+            (d / f).write_text("{}")
+    return d
+
+
+def test_next_walks_the_stages_and_the_round_steps(tmp_path):
+    nx = _next()
+    proj = tmp_path / "p"
+    assert nx.where(proj, "W")["stage"] == "1"
+    (proj / "crate").mkdir(parents=True)
+    (proj / "crate" / "Cargo.toml").write_text('[package]\nname="x"\n[[bin]]\nname = "emit-x"\npath = "src/bin/emit.rs"\n')
+    st = nx.where(proj, "W", build=False)
+    assert st["stage"] == "2" and "--bin emit-x --wiki W" in st["next"][0]
+    (proj / "config.json").write_text(json.dumps({"wiki": "W", "bin": "emit-x"}))
+    _round(proj, 0, "baseline")
+    st = nx.where(proj)
+    assert st["title"] == "improve: round 1, modeler" and "BRIEF_ROUND.md" in st["next"][0]
+    d = _round(proj, 1, notes="# notes", judged=False)
+    assert nx.where(proj)["next"][0].endswith("ratchet.py round " + str(proj) + " 1")
+    (d / "decision.json").write_text(json.dumps({"decision": "accepted", "progress": ["true values 1 -> 2"]}))
+    assert "judge.py prepare" in nx.where(proj)["next"][0]
+    (d / "judge_batch.md").write_text("x")
+    assert "BRIEF_JUDGE.md" in nx.where(proj)["next"][0]
+    (d / "judge_verdicts.jsonl").write_text("")
+    assert "judge.py apply" in nx.where(proj)["next"][0]
+    (d / "judge.json").write_text("{}")
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 1, "status": "fixed",
+                                                     "fixed_round": 1}) + "\n"
+                                         + json.dumps({"id": "a", "key": "k", "round": 1, "status": "open"}) + "\n")
+    st = nx.where(proj)
+    assert st["title"] == "improve: round 1, reviewer" and "review.py list" in st["next"][0]
+
+
+def test_next_stop_rule(tmp_path):
+    nx = _next()
+    proj = tmp_path / "p"
+    (proj / "crate").mkdir(parents=True)
+    (proj / "config.json").write_text(json.dumps({"wiki": "W", "bin": "emit-x"}))
+    _round(proj, 0, "baseline")
+    _round(proj, 1, "accepted", ["true values 1 -> 2"], "Lists used up: no")
+    _round(proj, 2, "accepted", ["coverage 40% -> 41%"], "Lists used up: no")
+    assert nx.where(proj)["title"] == "improve: round 3, modeler"  # r1 grew the model
+    _round(proj, 3, "stalled", [], "Lists used up: no")
+    st = nx.where(proj)
+    assert st["stage"] == "4" and "added no true value" in st["stop"]["why"]
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 3, "status": "open"}) + "\n")
+    assert nx.where(proj)["stage"] == "3"  # an open dispute keeps the loop going
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 3, "status": "fixed"}) + "\n")
+    _round(proj, 4, "accepted", ["true values 2 -> 3"], "notes\nLists used up: yes\n")
+    _round(proj, 5, "accepted", ["true values 3 -> 4"], "Lists used up: yes")
+    st = nx.where(proj)
+    assert st["stage"] == "4" and "used up in r04 and r05" in st["stop"]["why"]
+
+
+def test_judge_passage_shows_the_table_header_of_a_cited_row(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import judge
+    rows = ["# Variants", "", "| | A-1 | A-2 |", "|---|---|---|", "| Seats | 100 | 120 |", "| Span | 28 m | 29 m |",
+            "| Mass | 50 t | 55 t |", "| Range | 2 km | 3 km |", "", "Prose after."]
+    (tmp_path / "P.md").write_text("\n".join(rows) + "\n")
+    out = judge.passage(tmp_path, {"path": "P.md", "line": 7})
+    assert "    3| " in out and "A-2" in out and "55 t" in out  # header row 3 shown though the window is 5-9
+    prose = judge.passage(tmp_path, {"path": "P.md", "line": 10})
+    assert "    3| " not in prose
+
+
+def test_restore_makes_cargo_rebuild(tmp_path):
+    import sys, tarfile, time
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ratchet
+    crate = tmp_path / "crate" / "src"
+    crate.mkdir(parents=True)
+    (crate / "lib.rs").write_text("// r0\n")
+    r0 = tmp_path / "rounds" / "r00"
+    r0.mkdir(parents=True)
+    ratchet.snapshot(tmp_path, r0)
+    old = time.time() - 3600
+    with tarfile.open(r0 / "src.tar") as t:  # the archived member keeps the old mtime
+        assert t.getmember("src/lib.rs").mtime <= time.time()
+    (crate / "lib.rs").write_text("// r1, rejected\n")
+    os.utime(crate / "lib.rs", (old, old))
+    ratchet.restore(tmp_path, r0)
+    lib = tmp_path / "crate" / "src" / "lib.rs"
+    assert lib.read_text() == "// r0\n" and lib.stat().st_mtime > time.time() - 60

@@ -1,0 +1,341 @@
+"""The ratchet: a round of model improvement is kept only if it makes the model fuller without making it less true.
+
+A project directory holds the live crate, the fact ledger and one folder per round:
+
+    PROJ/config.json        crate, emit binary, wiki, coverage profile
+    PROJ/crate/             the model crate the rounds edit
+    PROJ/ledger.jsonl       ledger.py's facts, across rounds
+    PROJ/rounds/rNN/        model.sysml, src.tar (snapshot), metrics.json, decision.json
+    PROJ/disputes.jsonl     facts a judge found wrong (judge.py): the next round must fix them
+
+`ratchet.py round PROJ N` measures the crate as the round left it and compares it with the last accepted round:
+
+  gates (all must hold, else the round is rejected and the crate restored):
+    build        `cargo test` passes and the model emits
+    lint         `rsysdsl lint --strict` is clean
+    truth        no more false values than before (truth.py: a value not on its cited line), and every value the
+                 round added or changed is true
+    no loss      every active ledger fact is still stated, moved under a new name, or retracted with a reason
+  progress (else the round is accepted as `stalled`):
+    more true values, more structure or behaviour facts, higher coverage, a false value fixed or a dispute
+    resolved
+
+    ratchet.py init PROJ [--crate SRC] --bin BIN --wiki WIKI [--profile balanced]
+    ratchet.py round PROJ N [--dry]
+    ratchet.py status PROJ
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coverage as cv  # noqa: E402
+import ledger as lg  # noqa: E402
+import model_index as mi  # noqa: E402
+import truth as tr  # noqa: E402
+
+RSYSDSL = Path(os.environ.get("RSYSDSL_BIN", Path(__file__).resolve().parents[2] / "target/release/rsysdsl"))
+BAD = ("value_not_in_quote", "quote_not_on_line", "no_source")
+
+
+def _run(cmd: list[str], cwd: Path, env: dict | None = None, timeout: int = 1800) -> tuple[int, str]:
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=timeout)
+    return p.returncode, (p.stdout + p.stderr)[-4000:]
+
+
+def _cargo(proj: Path, args: list[str]) -> tuple[int, str]:
+    env = dict(os.environ, CARGO_TARGET_DIR=str(proj / "target"))
+    code, out = _run(["cargo", *args[:1], "-q", "--offline", *args[1:]], proj / "crate", env)
+    if code and "--offline" in out:
+        code, out = _run(["cargo", *args[:1], "-q", *args[1:]], proj / "crate", env)
+    return code, out
+
+
+def config(proj: Path) -> dict:
+    return json.loads((proj / "config.json").read_text())
+
+
+def snapshot(proj: Path, rdir: Path) -> None:
+    with tarfile.open(rdir / "src.tar", "w") as t:
+        for name in ("src", "Cargo.toml", "Cargo.lock", "PRODUCT_TABLE.md"):
+            if (proj / "crate" / name).exists():
+                t.add(proj / "crate" / name, arcname=name)
+
+
+def restore(proj: Path, rdir: Path) -> None:
+    shutil.rmtree(proj / "crate" / "src", ignore_errors=True)
+    with tarfile.open(rdir / "src.tar") as t:
+        t.extractall(proj / "crate", filter="data")
+    # extracted files keep their old mtimes, which cargo reads as "unchanged": it would keep the rejected
+    # round's build. Touch them so the next build compiles the restored source.
+    for f in (proj / "crate").rglob("*"):
+        if f.is_file() and "target" not in f.relative_to(proj / "crate").parts:
+            os.utime(f)
+
+
+def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
+    """Build, emit, lint, and measure the crate as it is now. Writes rdir/model.sysml and metrics.json."""
+    cfg = cfg or config(proj)
+    rdir.mkdir(parents=True, exist_ok=True)
+    m: dict = {"gates": {}}
+    code, out = _cargo(proj, ["test"])
+    m["gates"]["build"] = code == 0
+    model = rdir / "model.sysml"
+    if code == 0:
+        code, out2 = _cargo(proj, ["run", "--bin", cfg["bin"], "--", "-o", str(model), "--omit-std"])
+        m["gates"]["build"] = code == 0 and model.exists()
+        out += out2
+    if not m["gates"]["build"]:
+        m["build_log"] = out
+        return m
+    code, out = _run([str(RSYSDSL), "lint", "--files", str(model), "--strict", "--format", "markdown"], proj)
+    m["gates"]["lint"] = code == 0
+    if code:
+        m["lint_log"] = out[-1500:]
+    ix = mi.load(model)
+    t = tr.check(model, Path(cfg["wiki"]))
+    m["truth"] = {k: t[k] for k in ("values", "verified", "truth", "by_status")}
+    m["truth"]["misplaced_quotes"] = t["quotes"]["misplaced"]
+    m["truth_rows"] = {r["key"]: r["status"] for r in t["rows"]}
+    c = cv.coverage(ix, cfg.get("profile", "balanced"))
+    m["coverage"] = {"score": c["score"], "aspect_pct": c["aspect_pct"], "kinds": c["kinds"]}
+    fs = lg.facts(ix)
+    by: dict[str, int] = {}
+    for f in fs:
+        by[f["relation"]] = by.get(f["relation"], 0) + 1
+    m["facts"] = by
+    m["n_facts"] = len(fs)
+    (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
+    return m
+
+
+def last_accepted(proj: Path, before: int) -> Path | None:
+    for k in range(before - 1, -1, -1):
+        d = proj / "rounds" / f"r{k:02d}"
+        dec = d / "decision.json"
+        if dec.exists() and json.loads(dec.read_text())["decision"] in ("accepted", "stalled", "baseline"):
+            return d
+    return None
+
+
+def _bad(m: dict) -> int:
+    return sum(v for k, v in m.get("truth", {}).get("by_status", {}).items() if k in BAD)
+
+
+def _disputes(proj: Path) -> dict[str, dict]:
+    p = proj / "disputes.jsonl"
+    out = {}
+    if p.exists():
+        for line in p.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                out[r["key"]] = r
+    return out
+
+
+def decide(proj: Path, n: int, dry: bool = False) -> dict:
+    rdir = proj / "rounds" / f"r{n:02d}"
+    prev_dir = last_accepted(proj, n)
+    prev = json.loads((prev_dir / "metrics.json").read_text())
+    m = measure(proj, rdir)
+    dec = {"round": n, "against": prev_dir.name, "reasons": [], "progress": []}
+    if not m["gates"].get("build"):
+        dec["reasons"].append("build or emit failed")
+    elif not m["gates"].get("lint"):
+        dec["reasons"].append("lint --strict not clean")
+    if m["gates"].get("build"):
+        led_path = proj / "ledger.jsonl"
+        d = lg.diff(lg.read(led_path), lg.facts(mi.load(rdir / "model.sysml")))
+        rows = m["truth_rows"]
+        touched = [f["key"] for f in d["new"] if f["relation"] == "has_value"] + [f["key"] for _, f in d["changed"]]
+        false_new = [k for k in touched if rows.get(k) in BAD]
+        if false_new:
+            dec["reasons"].append(f"{len(false_new)} added or changed values not on their cited line: "
+                                  + ", ".join(k.split("|")[1] for k in false_new[:6]))
+        if _bad(m) > _bad(prev):
+            dec["reasons"].append(f"false values rose from {_bad(prev)} to {_bad(m)}")
+        mq, pq = m["truth"]["misplaced_quotes"], prev.get("truth", {}).get("misplaced_quotes", 10 ** 6)
+        if mq > pq:
+            dec["reasons"].append(f"Source quotes not on their cited line rose from {pq} to {mq}")
+        lost = [r for r in d["lost"]]
+        changed_true = [(o, f) for o, f in d["changed"] if prev.get("truth_rows", {}).get(o["key"]) in tr.GOOD
+                        and rows.get(f["key"]) not in tr.GOOD]
+        if lost:
+            dec["reasons"].append(f"{len(lost)} facts lost without a retraction: "
+                                  + ", ".join(f"{r['relation']} {r['subject']} {r['object']}".strip() for r in lost[:6]))
+        if changed_true:
+            dec["reasons"].append(f"{len(changed_true)} true values replaced by unverified ones")
+        dec["ledger"] = {"new": len(d["new"]) - len(d["renamed"]), "changed": len(d["changed"]),
+                         "renamed": len(d["renamed"]), "lost": len(lost)}
+        disputes = _disputes(proj)
+        open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]
+        cur = {f["key"]: f for f in lg.facts(mi.load(rdir / "model.sysml"))}
+        fixed = [k for k in open_disputes if k not in cur or any(o["key"] == k for o, _ in d["changed"])
+                 or _cited(cur[k], rdir) != disputes[k].get("sources", _cited(cur[k], rdir))
+                 or _block(prev_dir, cur[k]["subject"]) != _block(rdir, cur[k]["subject"])]
+        dec["fixed_disputes"] = fixed
+        dec["disputes"] = {"open_before": len(open_disputes), "resolved": len(fixed)}
+        # progress
+        pv, mv = prev.get("truth", {}).get("verified", 0), m["truth"]["verified"]
+        if mv > pv:
+            dec["progress"].append(f"true values {pv} -> {mv}")
+        struct = lambda x: sum(v for k, v in x.get("facts", {}).items() if k not in ("has_value", "tbd"))  # noqa: E731
+        if struct(m) > struct(prev):
+            dec["progress"].append(f"structure and behaviour facts {struct(prev)} -> {struct(m)}")
+        if m["coverage"]["score"] > prev["coverage"]["score"]:
+            dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
+        if _bad(m) < _bad(prev):
+            dec["progress"].append(f"false values {_bad(prev)} -> {_bad(m)}")
+        if mq < pq:
+            dec["progress"].append(f"misplaced Source quotes {pq} -> {mq}")
+        if fixed:
+            dec["progress"].append(f"{len(fixed)} disputes resolved")
+    dec["decision"] = "rejected" if dec["reasons"] else ("accepted" if dec["progress"] else "stalled")
+    dec["metrics"] = {"truth": m.get("truth", {}).get("truth"), "verified": m.get("truth", {}).get("verified"),
+                      "bad": _bad(m) if m["gates"].get("build") else None, "facts": m.get("n_facts"),
+                      "coverage": m.get("coverage", {}).get("score")}
+    if not dry:
+        if dec["decision"] == "rejected":
+            restore(proj, prev_dir)
+        else:
+            snapshot(proj, rdir)
+            lg.update(proj / "ledger.jsonl", rdir / "model.sysml", n)
+            if dec.get("fixed_disputes"):
+                _resolve(proj, dec["fixed_disputes"], n)
+        (rdir / "decision.json").write_text(json.dumps(dec, indent=1))
+    return dec
+
+
+def _cited(f: dict, rdir: Path) -> list[dict]:
+    """What a fact cites: its own sources, or (a structure fact) the Source lines of the elements it names --
+    as judge.py shows them."""
+    els = {} if f.get("sources") else mi.load(rdir / "model.sysml")["elements"]
+    return [{"path": s["path"], "line": s["line"]} for s in lg.cited(f, els)[:2]]
+
+
+def _block(rdir: Path, subject: str) -> str:
+    """The emitted definition of a fact's subject element, as text: a fix that rewords its doc or changes a port's
+    direction leaves the fact's key alone but changes this."""
+    name = subject.split(".")[0]
+    text = (rdir / "model.sysml").read_text(encoding="utf-8") if (rdir / "model.sysml").exists() else ""
+    m = re.search(rf"\bdef\s+(?:<'[^']*'>\s*)?{re.escape(name)}\b[^{{;]*\{{", text)
+    if not m:
+        return ""
+    depth, i = 1, m.end()
+    while depth and i < len(text):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    return text[m.start():i]
+
+
+def _resolve(proj: Path, fixed: list[str], n: int) -> None:
+    """Fixed disputes (the fact changed its value or sources, or is gone) are marked `fixed`; judge.py re-checks
+    the ones still stated in the next batch."""
+    p = proj / "disputes.jsonl"
+    recs = [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+    for r in recs:
+        if r.get("status", "open") == "open" and r["key"] in fixed:
+            r["status"], r["fixed_round"] = "fixed", n
+    p.write_text("".join(json.dumps(r) + "\n" for r in recs))
+
+
+def placeholders(crate: Path) -> int:
+    """Lines of the `rsysdsl new` scaffold still in the crate (its placeholder docs and TBD reasons)."""
+    return sum(len(re.findall(r"\b[Pp]laceholder\b", f.read_text(encoding="utf-8")))
+               for f in (crate / "src").rglob("*.rs"))
+
+
+def first_model_blockers(m: dict, crate: Path | None = None) -> list[str]:
+    """What keeps a first model from becoming round 0: the gates every later round must also pass, and no
+    scaffold placeholder left."""
+    out = []
+    if crate is not None and placeholders(crate):
+        out.append(f"{placeholders(crate)} scaffold placeholders left in {crate}/src (replace or delete them)")
+    if not m["gates"].get("build"):
+        return out + ["cargo test or emit fails (build_log in the metrics)"]
+    if not m["gates"].get("lint"):
+        out.append("rsysdsl lint --strict is not clean")
+    if _bad(m):
+        out.append(f"{_bad(m)} values are not on their cited line (truth.py lists them)")
+    if m["truth"].get("misplaced_quotes"):
+        out.append(f"{m['truth']['misplaced_quotes']} Source quotes are not on their cited line")
+    if not m["truth"].get("values"):
+        out.append("the model states no sourced values yet")
+    return out
+
+
+def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) -> dict:
+    """Make the crate round 0. With no --crate, the crate already in PROJ/crate is used in place."""
+    proj.mkdir(parents=True, exist_ok=True)
+    if crate is not None and crate.resolve() != (proj / "crate").resolve():
+        if (proj / "crate").exists():
+            raise SystemExit(f"{proj}/crate exists")
+        shutil.copytree(crate, proj / "crate", ignore=shutil.ignore_patterns("target", "*.sysml"))
+    elif not (proj / "crate" / "Cargo.toml").exists():
+        raise SystemExit(f"no crate in {proj}/crate: pass --crate or scaffold one there")
+    cfg = {"crate_from": str(crate or proj / "crate"), "bin": binary, "wiki": str(wiki), "profile": profile}
+    rdir = proj / "rounds" / "r00"
+    m = measure(proj, rdir, cfg)
+    if not m["gates"].get("build"):
+        raise SystemExit("baseline does not build:\n" + m.get("build_log", ""))
+    blockers = first_model_blockers(m, proj / "crate")
+    if blockers:
+        raise SystemExit("not a first model yet:\n  " + "\n  ".join(blockers) + "\n" + m.get("lint_log", ""))
+    (proj / "config.json").write_text(json.dumps(cfg, indent=1))
+    snapshot(proj, rdir)
+    lg.update(proj / "ledger.jsonl", rdir / "model.sysml", 0)
+    dec = {"round": 0, "decision": "baseline", "metrics": {"truth": m["truth"]["truth"], "verified": m["truth"]["verified"],
+           "bad": _bad(m), "facts": m["n_facts"], "coverage": m["coverage"]["score"]}, "lint": m["gates"]["lint"]}
+    (rdir / "decision.json").write_text(json.dumps(dec, indent=1))
+    return dec
+
+
+def status(proj: Path) -> list[dict]:
+    out = []
+    for d in sorted((proj / "rounds").glob("r*")):
+        if (d / "decision.json").exists():
+            out.append(json.loads((d / "decision.json").read_text()))
+    return out
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("init")
+    i.add_argument("proj", type=Path)
+    i.add_argument("--crate", type=Path, help="copy this crate in; default: PROJ/crate in place")
+    i.add_argument("--bin", required=True)
+    i.add_argument("--wiki", type=Path, required=True)
+    i.add_argument("--profile", default="balanced", choices=sorted(cv.PROFILES))
+    r = sub.add_parser("round")
+    r.add_argument("proj", type=Path)
+    r.add_argument("n", type=int)
+    r.add_argument("--dry", action="store_true")
+    s = sub.add_parser("status")
+    s.add_argument("proj", type=Path)
+    a = ap.parse_args()
+    if a.cmd == "init":
+        print(json.dumps(init(a.proj, a.crate, a.bin, a.wiki, a.profile), indent=1))
+    elif a.cmd == "round":
+        print(json.dumps(decide(a.proj, a.n, a.dry), indent=1))
+    else:
+        for d in status(a.proj):
+            mt = d.get("metrics", {})
+            print(f"r{d['round']:02d} {d['decision']:<9} truth {mt.get('truth')} true {mt.get('verified')} "
+                  f"false {mt.get('bad')} facts {mt.get('facts')} coverage {mt.get('coverage')}  "
+                  + "; ".join(d.get("reasons", []) or d.get("progress", [])))
+
+
+if __name__ == "__main__":
+    main()

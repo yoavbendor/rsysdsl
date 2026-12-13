@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rsysdsl: from a markdown wiki to a checked SysML model</title>
+  <style>
+    :root {
+      --bg: #0b1020; --surface: #121a2f; --surface-2: #18233f; --border: #253459;
+      --text: #e6edf7; --muted: #93a4c7; --accent: #60a5fa; --accent-2: #a78bfa;
+      --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --code-bg: #090e1c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; color: var(--text); font-family: var(--sans); line-height: 1.5; -webkit-font-smoothing: antialiased;
+      background: radial-gradient(1200px 600px at 15% -10%, #162347 0%, var(--bg) 55%);
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1140px; margin: 0 auto; padding: 24px 20px 56px; display: flex; flex-direction: column; gap: 18px; }
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); }
+    .back-link {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+      font-family: var(--mono); font-size: 12px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .back-link:hover { border-color: var(--accent); text-decoration: none; }
+    .hero {
+      background: linear-gradient(135deg, rgba(24,35,63,0.92), rgba(14,21,40,0.95));
+      border: 1px solid var(--border); border-radius: 16px; padding: 22px 24px;
+      box-shadow: 0 18px 40px rgba(0,0,0,0.35); display: flex; flex-direction: column; gap: 12px;
+    }
+    .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+    h3 { margin: 0 0 6px; font-size: 14px; }
+    .sub { margin: 0; font-size: 13px; color: var(--muted); max-width: 86ch; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+    pre, code { font-family: var(--mono); }
+    pre { margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--code-bg); border: 1px solid var(--border); font-size: 12px; overflow-x: auto; color: #cfe0ff; }
+    .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 780px) { .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr !important; } }
+    .stage-btn {
+      text-align: left; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+      padding: 10px 12px; color: var(--muted); cursor: pointer; font: inherit; opacity: 0.75; transition: all 0.15s;
+    }
+    .stage-btn:hover { color: var(--text); border-color: var(--accent); }
+    .stage-btn.active { border-color: var(--accent); background: var(--surface-2); color: var(--text); opacity: 1; box-shadow: 0 0 0 1px rgba(96,165,250,0.25); }
+    .stage-num { font-family: var(--mono); font-size: 11px; color: var(--accent); }
+    .stage-title { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+    .stage-sub { font-size: 11px; margin-top: 2px; }
+    .pill { display: inline-flex; padding: 4px 11px; border-radius: 999px; font-family: var(--mono); font-size: 12px; font-weight: 600;
+      background: rgba(96,165,250,0.14); border: 1px solid rgba(96,165,250,0.4); color: var(--accent); width: fit-content; }
+    .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    ul.tight { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+    ul.tight li { margin: 3px 0; }
+    ul.tight strong, ul.tight code { color: var(--text); }
+    .exit { border-left: 3px solid var(--ok); padding: 8px 12px; background: rgba(16,185,129,0.08); border-radius: 0 8px 8px 0; font-size: 13px; }
+    .exit b { color: var(--ok); font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+    th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--accent); vertical-align: middle; margin-left: 6px; }
+    .roles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 780px) { .roles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .role { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--muted); }
+    .role .who { font-family: var(--mono); color: var(--accent-2); font-size: 11px; }
+    .role .name { color: var(--text); font-weight: 600; font-size: 13px; }
+    svg text { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <a class="back-link" href="index.html">← all models</a>
+    <span>process guide · <code>.agents/skills/rsysdsl-modeling/LIFECYCLE.md</code></span>
+  </div>
+
+  <section class="hero">
+    <div>
+      <div class="eyebrow">Media-wiki → rsysdsl model</div>
+      <h1>From a markdown wiki to the best model it supports</h1>
+    </div>
+    <p class="sub">An agent turns a folder of wiki pages (one markdown page per source document) into a typed Rust model
+      that compiles to SysML v2. Every value quotes the wiki line it came from. The work has four stages. One command
+      says which stage a project is in and what to run next. After the first model, each improvement round is kept only
+      if the model is no less true than before.</p>
+    <pre>python3 tools/modeling_loop/next.py &lt;PROJ&gt; --wiki &lt;WIKI&gt;
+# stage 3 -- improve: round 7, modeler
+# stop rule: not yet (the last two rounds still found or added something)
+# next:
+#   give a modeler .agents/skills/rsysdsl-modeling/lifecycle/BRIEF_ROUND.md with &lt;PROJ&gt;=... &lt;N&gt;=7 ...</pre>
+  </section>
+
+  <section class="card">
+    <h2>The four stages</h2>
+    <div class="flow" id="stage-buttons">
+      <button class="stage-btn active" data-i="0"><div class="stage-num">STAGE 1</div><div class="stage-title">Start</div><div class="stage-sub">one product or a product line?</div></button>
+      <button class="stage-btn" data-i="1"><div class="stage-num">STAGE 2</div><div class="stage-title">First model</div><div class="stage-sub">skeleton → fill → check</div></button>
+      <button class="stage-btn" data-i="2"><div class="stage-num">STAGE 3</div><div class="stage-title">Improve</div><div class="stage-sub">rounds: modeler, ratchet, judge, reviewer</div></button>
+      <button class="stage-btn" data-i="3"><div class="stage-num">STAGE 4</div><div class="stage-title">Done</div><div class="stage-sub">the stop rule holds</div></button>
+    </div>
+    <span class="pill" id="stage-badge">STAGE 1 / 4</span>
+    <div class="split">
+      <div><h3 id="stage-head"></h3><ul class="tight" id="stage-steps"></ul></div>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <pre id="stage-cmd"></pre>
+        <div class="exit"><b>exit</b><div id="stage-exit"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>One improvement round</h2>
+    <svg viewBox="0 0 1080 190" width="100%" role="img" aria-label="round loop">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#60a5fa"/></marker></defs>
+      <g font-size="13" fill="#e6edf7">
+        <rect x="10" y="40" width="210" height="80" rx="10" fill="#18233f" stroke="#60a5fa"/>
+        <text x="115" y="68" text-anchor="middle" font-weight="700">modeler</text>
+        <text x="115" y="88" text-anchor="middle" fill="#93a4c7" font-size="11">8 items: disputes first,</text>
+        <text x="115" y="104" text-anchor="middle" fill="#93a4c7" font-size="11">then values and finders</text>
+        <rect x="290" y="40" width="210" height="80" rx="10" fill="#18233f" stroke="#60a5fa"/>
+        <text x="395" y="68" text-anchor="middle" font-weight="700">ratchet</text>
+        <text x="395" y="88" text-anchor="middle" fill="#93a4c7" font-size="11">builds, lint clean, true,</text>
+        <text x="395" y="104" text-anchor="middle" fill="#93a4c7" font-size="11">nothing lost, or restore</text>
+        <rect x="570" y="40" width="210" height="80" rx="10" fill="#18233f" stroke="#60a5fa"/>
+        <text x="675" y="68" text-anchor="middle" font-weight="700">judge (2nd reader)</text>
+        <text x="675" y="88" text-anchor="middle" fill="#93a4c7" font-size="11">fact vs. its passage only:</text>
+        <text x="675" y="104" text-anchor="middle" fill="#93a4c7" font-size="11">unsupported → open dispute</text>
+        <rect x="850" y="40" width="220" height="80" rx="10" fill="#18233f" stroke="#60a5fa"/>
+        <text x="960" y="68" text-anchor="middle" font-weight="700">reviewer</text>
+        <text x="960" y="88" text-anchor="middle" fill="#93a4c7" font-size="11">rules on disputes the loop</text>
+        <text x="960" y="104" text-anchor="middle" fill="#93a4c7" font-size="11">keeps meeting</text>
+      </g>
+      <g stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#ar)">
+        <path d="M220,80 L288,80"/><path d="M500,80 L568,80"/><path d="M780,80 L848,80"/>
+        <path d="M960,120 C960,175 115,175 115,124"/>
+      </g>
+      <text x="540" y="182" text-anchor="middle" fill="#93a4c7" font-size="12">next round: open disputes come first</text>
+      <text x="395" y="26" text-anchor="middle" fill="#34d399" font-size="12">accepted · stalled · rejected</text>
+    </svg>
+    <div class="roles">
+      <div class="role"><div class="who">finder</div><div class="name">gap_report.py --values</div>values the wiki states that the model lacks, from the spec lines of the pages it cites first</div>
+      <div class="role"><div class="who">finder</div><div class="name">part_finder.py</div>parts a passage says one of the model's elements has</div>
+      <div class="role"><div class="who">finder</div><div class="name">behaviour_finder.py</div>passages about order, states, triggers and flows that name the model's elements</div>
+      <div class="role"><div class="who">check</div><div class="name">truth.py · ledger.py</div>every value on its cited line; every fact kept, or retracted with a reason</div>
+    </div>
+  </section>
+
+  <section class="split">
+    <div class="card">
+      <h2>What a value looks like</h2>
+      <pre>/// Source: Propulsion.md (line 42): "a dry mass of 120 kg"
+#[sysml::attr(default = 120.0, unit = "kg")]
+pub dry_mass: Quantity&lt;f64&gt;,</pre>
+      <ul class="tight">
+        <li>The quote is copied from that line and contains the value as written. <code>truth.py</code> checks both.</li>
+        <li>A value the wiki does not give is a <strong>TBD with a reason</strong>, never a guess.</li>
+        <li><code>rustc</code> checks ports, units, product-line layers and state targets. <code>rsysdsl lint --strict</code> checks the rest.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>The stop rule</h2>
+      <ul class="tight">
+        <li>Over the last two rounds, the modeler found <strong>every finder list used up</strong> both times, <em>or</em></li>
+        <li>neither round added <strong>a true value or a structure / behaviour fact</strong>, and <strong>no dispute is open</strong>.</li>
+        <li>Coverage is not a stop signal. It is a ratio, and it falls as a fuller model adds elements.</li>
+        <li>New wiki pages or a new finder are reasons to run another round.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Measured: six rounds on two wikis</h2>
+    <p class="sub">Held-out recall is the share of a fact set that was written from the wiki and never shown to the loop.
+      It is for evaluation only. It rose most once the tools pointed the modeler at content the model lacked (rounds 5–6).
+      Judge precision is the share of a round's sampled facts that a second reader found supported by their passage.</p>
+    <table>
+      <thead><tr><th>wiki</th><th>pages</th><th>r0</th><th>r2</th><th>r4</th><th>r6</th><th>judge precision r6</th></tr></thead>
+      <tbody>
+        <tr><td>space program (product line)</td><td>404</td><td>0.052</td><td>0.052</td><td>0.062</td><td>0.083<span class="bar" style="width:33px"></span></td><td>0.82</td></tr>
+        <tr><td>small satellite (product line)</td><td>12</td><td>0.196</td><td>0.196</td><td>0.216</td><td>0.353<span class="bar" style="width:141px"></span></td><td>1.00</td></tr>
+      </tbody>
+    </table>
+    <p class="sub">Details: <code>docs/eval/convergence/README.md</code>.</p>
+  </section>
+</div>
+<script>
+const STAGES = [
+  { head: "Stage 1: start",
+    steps: ["Read the wiki's main pages (the ones most pages link to) and list the products and their major parts in <code>survey.md</code>.",
+            "Two or more products built from shared parts (versions, editions, missions) make a <strong>product line</strong>. Write <code>PRODUCT_TABLE.md</code> first, with every cell sourced.",
+            "Scaffold the crate inside the project folder."],
+    cmd: "rsysdsl new my_line --product-line --dir PROJ/crate\n# one product:\nrsysdsl new my_system --dir PROJ/crate",
+    exit: "the crate builds; next.py moves to Stage 2" },
+  { head: "Stage 2: the first model",
+    steps: ["<strong>Skeleton</strong>: every product, module, part and link the wiki names. Values start as TBDs with reasons.",
+            "<strong>Fill</strong>: values from spec lines and tables, each with a <code>/// Source:</code> quote.",
+            "Then behaviour (phases as state machines, functions as actions) and requirements the wiki states.",
+            "<strong>Check</strong>: <code>cargo test</code>, emit, <code>lint --strict</code>, <code>truth.py</code>."],
+    cmd: "python3 tools/modeling_loop/next.py PROJ --wiki WIKI\n# ready? then make it round 0:\npython3 tools/modeling_loop/ratchet.py init PROJ --bin emit-my-line --wiki WIKI",
+    exit: "lint clean, no value off its cited line, no scaffold placeholder, product matrix = PRODUCT_TABLE; ratchet init accepts it as round 0" },
+  { head: "Stage 3: improve, one round at a time",
+    steps: ["<strong>Modeler</strong> (BRIEF_ROUND.md) plans 8 items: open disputes, then false values, then the aspect with the least coverage, then the finders. Two items are always values.",
+            "<strong>Ratchet</strong> keeps the round only if it builds, lint is clean, every new value is on its line and no fact is lost without a reason.",
+            "<strong>Judge</strong>: a second reader checks a sample of facts against their passages. Unsupported facts become disputes.",
+            "<strong>Reviewer</strong> rules on disputes that come back or stay open for two rounds."],
+    cmd: "python3 tools/modeling_loop/ratchet.py round PROJ 7\npython3 tools/modeling_loop/judge.py prepare PROJ 7\n#   ... judge agent writes judge_verdicts.jsonl\npython3 tools/modeling_loop/judge.py apply PROJ 7\npython3 tools/modeling_loop/review.py list PROJ",
+    exit: "the round is accepted (more true values, structure or behaviour facts, or disputes resolved), stalled, or rejected and restored" },
+  { head: "Stage 4: done",
+    steps: ["The stop rule holds: two rounds with every finder list used up, or two rounds that added nothing new and true with no dispute open.",
+            "Open TBDs remain as the wiki's real gaps, each with its reason.",
+            "Run another round when the wiki grows."],
+    cmd: "python3 tools/modeling_loop/next.py PROJ\n# stage 4 -- done: the stop rule holds",
+    exit: "the model is as full as the wiki and the tools allow" },
+];
+const btns = document.querySelectorAll('#stage-buttons .stage-btn');
+function show(i) {
+  const s = STAGES[i];
+  btns.forEach((b, k) => b.classList.toggle('active', k === i));
+  document.getElementById('stage-badge').textContent = `STAGE ${i + 1} / 4`;
+  document.getElementById('stage-head').textContent = s.head;
+  document.getElementById('stage-steps').innerHTML = s.steps.map(x => `<li>${x}</li>`).join('');
+  document.getElementById('stage-cmd').textContent = s.cmd;
+  document.getElementById('stage-exit').textContent = s.exit;
+}
+btns.forEach(b => b.addEventListener('click', () => show(+b.dataset.i)));
+show(0);
+</script>
+</body>
+</html>

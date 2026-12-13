@@ -4,6 +4,12 @@ A model (Claude Haiku, or any OpenAI-compatible model) researches a docmem knowl
 rsysdsl model crate; every write is checked with `rsysdsl check` (rustc + strict OMG audit + lint).
 Phases, tools and guarantees: [`docs/PIPELINE.md`](../../docs/PIPELINE.md).
 
+**From a markdown wiki to the best model it supports, the default process:**
+[`LIFECYCLE.md`](../../.agents/skills/rsysdsl-modeling/LIFECYCLE.md). `next.py PROJ --wiki WIKI` prints the stage and
+the next command; the round tools are `ratchet.py`, `judge.py`, `review.py`, `ledger.py`, `truth.py`, `coverage.py`
+and the finders `gap_report.py`, `part_finder.py`, `behaviour_finder.py`. The agent loop below is another way to a
+first model.
+
 | File | What |
 |---|---|
 | `modeling_agent_loop.py` | The loop: skeleton -> fill (loop v3), `plan_variants`, coverage rounds, structural review, LLM code review, rubric, prompt cache, `--cargo-cache`, `--variation` |

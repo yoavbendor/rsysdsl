@@ -168,7 +168,8 @@ Never put every product in one model. Use four layer packages (PATTERNS Pattern 
 
 **Before writing Rust, write `PRODUCT_TABLE.md`:** one row per component, one column per product (named as the sources name them), each cell `has` / `lacks` / `unstated` / a count / the other type, with its source. Then place each row (PATTERNS Pattern 11, "Deriving the layers"):
 
-- every product has it -> core; some have another type -> module variant + `adapt` (the common type is the base, not a variant);
+- every product has it -> core; some have a *modified version* of it (same parts, values changed or parts added) -> module variant + `adapt` (the common type is the base, not a variant);
+- every product has *one of several different designs* (one lacks parts the other has, or the sources describe them as separate products) -> no variant: one feature per design, each `excludes` the others, every product selects exactly one. A variant inherits every part and value of its base and cannot remove one, so a different design made a variant still "has" the base's parts;
 - every product has it, counts differ -> core gets the smallest count, a feature adds the rest;
 - some have it, others lack it -> a feature selected by exactly those products; rows with the same products that the sources call one capability -> one feature;
 - `unstated` for some -> core only if the sources call it standard, else a feature for the stated products + a TBD note;

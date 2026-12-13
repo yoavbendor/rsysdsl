@@ -22,7 +22,7 @@ MCXN = ("battery", "solar", "adcs")
 
 def mission(product: str):
     t = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", "_", product).lower()
-    if re.search(r"0_?5|0point5|zero_?five", t):
+    if re.search(r"0[._]?5|0point5|zero_?five", t):  # OreSat05, OreSat0_5, OreSat0.5
         return "oresat0_5"
     if re.search(r"0(?!\d)", t):
         return "oresat0"
