@@ -96,12 +96,14 @@ def facts(ix: dict) -> list[dict]:
         if el.get("tbd") and not any(at.get("tbd") == el["tbd"] for at in el["attrs"].values()):
             add("tbd", name, "", value=el["tbd"])
         el_src = _sources(el.get("doc", ""))
+        own = el.get("usage_docs", {})
         for usage, typ, mult in el["parts"]:
             if typ:
-                add("part_of", _base(typ), name, sources=el_src, extra={"usage": usage, "mult": mult})
-        for _, typ, _ in el["ports"]:
+                add("part_of", _base(typ), name, sources=_sources(own.get(usage, "")) or el_src,
+                    extra={"usage": usage, "mult": mult})
+        for usage, typ, _ in el["ports"]:
             if typ:
-                add("has_port", name, _base(typ))
+                add("has_port", name, _base(typ), sources=_sources(own.get(usage, "")))
         for a, b, how in el["connects"]:
             add("connects", name, f"{a}->{b}", extra={"how": how})
         for a in el["performs"]:

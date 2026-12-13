@@ -929,3 +929,23 @@ def test_ledger_reports_new_lost_changed_and_renamed_facts(tmp_path):
     assert [r["subject"] for r in d["lost"]] == ["Valve.flow"]
     ledger.retract(led, "tbd|Valve.flow|", "the flow is stated after all")
     assert ledger.read(led)["tbd|Valve.flow|"]["status"] == "retracted" and len(ledger.read(led)) == n0
+
+
+def test_a_port_fact_cites_the_ports_own_source():
+    import ledger as lg
+    import model_index as mi
+    text = """package P {
+    part def Board {
+        doc /* A board. */
+        port rf : ~RfPort {
+            doc /* Source: page.md (line 7): "UHF radio" */
+        }
+        port can : CanPort;
+    }
+    port def RfPort;
+    port def CanPort;
+}
+"""
+    ports = {f["object"]: f["sources"] for f in lg.facts(mi.index(text)) if f["relation"] == "has_port"}
+    assert ports["RfPort"] == [{"path": "page.md", "line": 7, "quote": "UHF radio"}]
+    assert ports["CanPort"] == []

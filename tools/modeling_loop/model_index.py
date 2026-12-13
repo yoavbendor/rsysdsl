@@ -70,7 +70,12 @@ def index(text: str) -> dict:
             _blank(el)
             frame["el"] = el
         elif owner is not None:
-            _usage(owner, line, stack)
+            d = re.match(r"^\s*doc\s*/\*#(\d+)\*/", raw)
+            sub = stack[-1].get("sub") if stack else None
+            if d and sub and (u := USAGE.match(sub)) and u.group(2):  # a usage's own doc: `port rf : P { doc /* */ }`
+                owner.setdefault("usage_docs", {})[u.group(2)] = _docs[int(d.group(1))]
+            else:
+                _usage(owner, line, stack)
         opens, closes = line.count("{"), line.count("}")
         if opens > closes:
             if frame["el"] is None and owner is not None:
