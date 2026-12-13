@@ -13,6 +13,9 @@ never sees the modeler's notes -- reads each fact in plain words next to its pas
     judge.py prepare PROJ N [--sample 20] [--seed 0]   -> rounds/rNN/judge_batch.md (+ .jsonl)
     judge.py apply PROJ N                              <- rounds/rNN/judge_verdicts.jsonl; disputes.jsonl
 
+Version and option relations (variant_of, selects) are modeling choices the sources do not state as such; they are
+not judged (the product matrix and its checks cover them).
+
 `apply` turns wrong_element / wrong_value / not_stated into open disputes, which the next round must fix (change
 or retract the fact); ratchet.py counts the ones resolved. The share of `supported` among judged facts is the
 loop's estimate of its precision.
@@ -33,6 +36,7 @@ import gap_report as gr  # noqa: E402
 import ledger as lg  # noqa: E402
 import model_index as mi  # noqa: E402
 
+DESIGN = ("variant_of", "selects", "tbd")  # modeling choices, not statements: the product matrix checks them
 VERDICTS = ("supported", "wrong_element", "wrong_value", "not_stated", "unclear")
 DISPUTE = ("wrong_element", "wrong_value", "not_stated")
 
@@ -86,7 +90,7 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     els = ix["elements"]
     led = lg.read(proj / "ledger.jsonl")
     fresh = [r for r in led.values() if r.get("round") == n and r.get("status", "active") == "active"
-             and r["relation"] != "tbd"]
+             and r["relation"] not in DESIGN]
     sourced = []
     for r in fresh:
         srcs = r.get("sources") or []
@@ -128,6 +132,8 @@ def apply(proj: Path, n: int) -> dict:
     for v in verdicts:
         if v.get("id") not in batch or v.get("verdict") not in VERDICTS:
             continue
+        if batch[v["id"]]["key"].split("|")[0] in DESIGN:
+            continue  # judged before design relations were left out of batches
         counts[v["verdict"]] += 1
         if v["verdict"] in DISPUTE:
             b = batch[v["id"]]
