@@ -99,6 +99,7 @@ def measure(proj: Path, rdir: Path) -> dict:
     ix = mi.load(model)
     t = tr.check(model, Path(cfg["wiki"]))
     m["truth"] = {k: t[k] for k in ("values", "verified", "truth", "by_status")}
+    m["truth"]["misplaced_quotes"] = t["quotes"]["misplaced"]
     m["truth_rows"] = {r["key"]: r["status"] for r in t["rows"]}
     c = cv.coverage(ix, cfg.get("profile", "balanced"))
     m["coverage"] = {"score": c["score"], "aspect_pct": c["aspect_pct"], "kinds": c["kinds"]}
@@ -157,6 +158,9 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                                   + ", ".join(k.split("|")[1] for k in false_new[:6]))
         if _bad(m) > _bad(prev):
             dec["reasons"].append(f"false values rose from {_bad(prev)} to {_bad(m)}")
+        mq, pq = m["truth"]["misplaced_quotes"], prev.get("truth", {}).get("misplaced_quotes", 10 ** 6)
+        if mq > pq:
+            dec["reasons"].append(f"Source quotes not on their cited line rose from {pq} to {mq}")
         lost = [r for r in d["lost"]]
         changed_true = [(o, f) for o, f in d["changed"] if prev.get("truth_rows", {}).get(o["key"]) in tr.GOOD
                         and rows.get(f["key"]) not in tr.GOOD]
@@ -169,7 +173,10 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                          "renamed": len(d["renamed"]), "lost": len(lost)}
         disputes = _disputes(proj)
         open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]
-        fixed = [k for k in open_disputes if k not in rows or any(o["key"] == k for o, _ in d["changed"])]
+        cur = {f["key"]: f for f in lg.facts(mi.load(rdir / "model.sysml"))}
+        fixed = [k for k in open_disputes if k not in cur or any(o["key"] == k for o, _ in d["changed"])
+                 or _cited(cur[k], rdir) != disputes[k].get("sources", _cited(cur[k], rdir))]
+        dec["fixed_disputes"] = fixed
         dec["disputes"] = {"open_before": len(open_disputes), "resolved": len(fixed)}
         # progress
         pv, mv = prev.get("truth", {}).get("verified", 0), m["truth"]["verified"]
@@ -182,6 +189,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
         if _bad(m) < _bad(prev):
             dec["progress"].append(f"false values {_bad(prev)} -> {_bad(m)}")
+        if mq < pq:
+            dec["progress"].append(f"misplaced Source quotes {pq} -> {mq}")
         if fixed:
             dec["progress"].append(f"{len(fixed)} disputes resolved")
     dec["decision"] = "rejected" if dec["reasons"] else ("accepted" if dec["progress"] else "stalled")
@@ -194,18 +203,33 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         else:
             snapshot(proj, rdir)
             lg.update(proj / "ledger.jsonl", rdir / "model.sysml", n)
-            if dec.get("disputes", {}).get("resolved"):
-                _resolve(proj, rows=m["truth_rows"], n=n)
+            if dec.get("fixed_disputes"):
+                _resolve(proj, dec["fixed_disputes"], n)
         (rdir / "decision.json").write_text(json.dumps(dec, indent=1))
     return dec
 
 
-def _resolve(proj: Path, rows: dict, n: int) -> None:
+def _cited(f: dict, rdir: Path) -> list[dict]:
+    """What a fact cites: its own sources, or (a structure fact) the Source lines of the elements it names --
+    as judge.py shows them."""
+    if f.get("sources"):
+        return [{"path": s["path"], "line": s["line"]} for s in f["sources"][:2]]
+    els = mi.load(rdir / "model.sysml")["elements"]
+    for name in (f["subject"].split(".")[0], f["object"].split("->")[0].split(".")[0]):
+        srcs = lg._sources(els.get(name, {}).get("doc", ""))
+        if srcs:
+            return [{"path": s["path"], "line": s["line"]} for s in srcs[:2]]
+    return []
+
+
+def _resolve(proj: Path, fixed: list[str], n: int) -> None:
+    """Fixed disputes (the fact changed its value or sources, or is gone) are marked `fixed`; judge.py re-checks
+    the ones still stated in the next batch."""
     p = proj / "disputes.jsonl"
     recs = [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
     for r in recs:
-        if r.get("status", "open") == "open" and r["key"] not in rows:
-            r["status"], r["resolved_round"] = "resolved", n
+        if r.get("status", "open") == "open" and r["key"] in fixed:
+            r["status"], r["fixed_round"] = "fixed", n
     p.write_text("".join(json.dumps(r) + "\n" for r in recs))
 
 

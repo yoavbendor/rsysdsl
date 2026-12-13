@@ -13,6 +13,7 @@ For every value fact (ledger.py `has_value`) with a `Source: page.md (line N): "
   value_not_in_quote  the quote is there, the value is not
   no_source           a value with no source
 
+It also checks every other `Source:` quote of the model (parts, features, behaviour): is it on its cited line.
 It checks that the sources *state* the value; not that the value belongs to this element (that is the judge's
 question, judge.py). Domain-free.
 
@@ -159,8 +160,22 @@ def check(model: Path, wiki: Path) -> dict:
     for r in rows:
         by[r["status"]] = by.get(r["status"], 0) + 1
     good = sum(by.get(s, 0) for s in GOOD)
+    quotes = check_quotes(model, wiki)
     return {"values": len(rows), "verified": good, "truth": round(good / len(rows), 3) if rows else 1.0,
-            "by_status": by, "rows": rows}
+            "by_status": by, "rows": rows, "quotes": quotes}
+
+
+def check_quotes(model: Path, wiki: Path) -> dict:
+    """Every `Source:` quote of the model (values, parts, features, behaviour): is it on its cited line?"""
+    ix = mi.load(model)
+    by: dict[str, int] = {}
+    bad = []
+    for path, line, quote in sorted(set(ix["quotes"])):
+        where, _ = find_quote(wiki, {"path": path, "line": line, "quote": quote})
+        by[where] = by.get(where, 0) + 1
+        if where not in ("on_line",):
+            bad.append({"path": path, "line": line, "quote": quote, "status": where})
+    return {"n": sum(by.values()), "by_status": by, "misplaced": len(bad), "bad": bad}
 
 
 def main():
@@ -177,6 +192,12 @@ def main():
         return
     print(f"truth: {res['verified']}/{res['values']} values stated on their cited line ({res['truth']:.0%}); "
           + ", ".join(f"{k} {v}" for k, v in sorted(res["by_status"].items())))
+    q = res["quotes"]
+    print(f"quotes: {q['n'] - q['misplaced']}/{q['n']} Source quotes on their cited line"
+          + (f"; misplaced {q['misplaced']}" if q["misplaced"] else ""))
+    if a.show != "none":
+        for b in q["bad"]:
+            print(f"  quote {b['status']:<18} {b['path']}:{b['line']} \"{b['quote'][:90]}\"")
     for r in res["rows"]:
         if a.show == "all" or (a.show == "bad" and r["status"] not in GOOD):
             s = r.get("source") or {}

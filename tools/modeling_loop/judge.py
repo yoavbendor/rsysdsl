@@ -89,8 +89,14 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     ix = mi.load(rdir / "model.sysml")
     els = ix["elements"]
     led = lg.read(proj / "ledger.jsonl")
-    fresh = [r for r in led.values() if r.get("round") == n and r.get("status", "active") == "active"
-             and r["relation"] not in DESIGN]
+    refix = set()
+    dp = proj / "disputes.jsonl"
+    if dp.exists():
+        refix = {json.loads(x)["key"] for x in dp.read_text().splitlines()
+                 if x.strip() and json.loads(x).get("status") == "fixed" and json.loads(x).get("fixed_round") == n}
+    fresh = [r for r in led.values() if (r.get("round") == n or r["key"] in refix)
+             and r.get("status", "active") == "active" and r["relation"] not in DESIGN]
+    fresh.sort(key=lambda r: r["key"] not in refix)  # re-checks of fixed disputes first
     sourced = []
     for r in fresh:
         srcs = r.get("sources") or []
@@ -99,11 +105,15 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
                 srcs = srcs or lg._sources(els.get(name, {}).get("doc", ""))
         if srcs:
             sourced.append((r, srcs[:2]))
-    random.Random(seed).shuffle(sourced)
+    rechecks = [x for x in sourced if x[0]["key"] in refix]
+    rest = [x for x in sourced if x[0]["key"] not in refix]
+    random.Random(seed).shuffle(rest)
+    sourced = rechecks + rest
     batch = []
     for r, srcs in sourced[:sample]:
         names = {r["subject"].split(".")[0]} | ({r["object"].split("->")[0]} if r["object"] else set())
         batch.append({"id": r["id"], "key": r["key"], "statement": statement(r, els),
+                      "sources": [{"path": x["path"], "line": x["line"]} for x in srcs],
                       "elements": {k: describe(els[k]) for k in names if k in els},
                       "passages": [passage(wiki, s) for s in srcs]})
     (rdir / "judge_batch.jsonl").write_text("".join(json.dumps(b) + "\n" for b in batch))
@@ -138,6 +148,7 @@ def apply(proj: Path, n: int) -> dict:
         if v["verdict"] in DISPUTE:
             b = batch[v["id"]]
             new.append({"key": b["key"], "id": b["id"], "statement": b["statement"], "verdict": v["verdict"],
+                        "sources": b.get("sources", []),
                         "note": v.get("note", ""), "round": n, "status": "open"})
     if new:
         with (proj / "disputes.jsonl").open("a", encoding="utf-8") as fh:

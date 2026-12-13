@@ -2,7 +2,8 @@
 
 The coverage report says which behaviour questions a model leaves open (what does it do, which states, what
 order, what triggers what); this finds the passages that could answer them. A passage counts when it names at
-least one model element (its terms, as gap_report finds them) and has behaviour wording:
+least one model element (its terms, as gap_report finds them, plural too) and has behaviour wording of one kind
+or more:
 
   sequence    after, then, before, followed by, once, until, first ... then, prior to, subsequently
   state       mode, state, phase, enters, exits, switches to, safe mode, standby, idle, armed, nominal
@@ -53,10 +54,10 @@ def find(model_path: Path, wiki_dir: Path, top: int = 15, kind: str | None = Non
                 continue  # table rows hold values, not behaviour
             kinds = {k: len(re.findall(p, text, re.I)) for k, p in CUES.items()}
             kinds = {k: v for k, v in kinds.items() if v}
-            if kind and kind not in kinds or len(kinds) < 2:
+            if kind and kind not in kinds or not kinds:
                 continue
             names = sorted({el for el, ts in c.terms.items() for t in ts
-                            if re.search(rf"\b{re.escape(t)}\b", ps["norm"])})
+                            if re.search(rf"\b{re.escape(t)}(?:s|es)?\b", ps["norm"])})
             if not names:
                 continue
             score = len(kinds) + 0.5 * min(len(names), 4) + (1.0 if ps["cited"] else 0) + 0.1 * sum(kinds.values())
