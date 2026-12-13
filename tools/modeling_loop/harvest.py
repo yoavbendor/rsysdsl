@@ -265,6 +265,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "decide":
         model = gr.parse_model(a.model.read_text(encoding="utf-8"))
+        a.item = re.split(r"\s{2,}\(", a.item.strip())[0].strip("`")  # a whole list line pasted: keep the item
         why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about)
         if why_not:
             raise SystemExit(f"not logged: {why_not}")
