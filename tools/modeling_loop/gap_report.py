@@ -48,7 +48,7 @@ those into over under than then there their which who what when where how not no
 module feature product mission feat def part core attribute value""".split())
 
 
-NAME = re.compile(r"\b(?:(?!(?:The|A|An|In|On|At|By|For|From|With|During|After|Before)\s)[A-Z][a-z]+(?:\s+(?:of\s+)?[A-Z][a-z]+){1,3}|[A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)*|"
+NAME = re.compile(r"\b(?:(?!(?:The|A|An|In|On|At|By|For|From|With|During|After|Before|Each|Every|All|Only|Up|About|Over|Its)\s)[A-Z][a-z]+(?:\s+(?:of\s+)?[A-Z][a-z]+){1,3}|[A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)*|"
                   r"[A-Z][A-Za-z]*-?\d+[A-Za-z0-9-]*|[A-Z][a-z]+ \d{1,4}[A-Za-z]?)\b")  # names, acronyms, ids, "Apollo 15"
 
 
@@ -267,6 +267,13 @@ class Corpus:
         heading = heading.split("#")[-1].strip().casefold()
         return self.by_key.get((page + ".md", heading)) or self.by_key.get((page + ".md", ""))
 
+    def name_df(self) -> Counter:
+        """Number of sections each name (as NAME finds them, normalised) appears in; kept."""
+        if getattr(self, "_name_df", None) is None:
+            self._name_df = Counter(t for sec in self.sections for t in {
+                norm(n) for ps in sec["passages"] for n in NAME.findall(prose(ps["text"]))})
+        return self._name_df
+
     def term_hits(self, ntext: str) -> list[str]:
         return sorted({name for name, ts in self.terms.items() for t in ts if re.search(rf"\b{re.escape(t)}\b", ntext)})
 
@@ -301,7 +308,7 @@ def read_unused(c: Corpus) -> list[dict]:
             score = min(len(q), 4) * (1 + c.specificity(ps["norm"])) * (1.5 if sec["cited_page"] else 1) \
                 * (1.5 if ps["cited"] else 1)
             how = "cited for another value" if ps["cited"] else "seen, not cited"
-            out.append({"kind": "read_unused", "score": score, "element": ", ".join(names[:3]),
+            out.append({"kind": "read_unused", "score": score, "element": ", ".join(names[:3]), "quantities": sorted(q),
                         "what": f"{how}; not in the model: {', '.join(sorted(q)[:5])}", "evidence": [ev(sec, ps)]})
     return out
 
@@ -338,7 +345,7 @@ def table_values(c: Corpus) -> list[dict]:
             if v in has or len(norm(v)) < 3 or (words and all(re.search(rf"\b{w}\b", c.model_norm) for w in words)):
                 continue
             sec, ps = where[0]
-            out.append({"kind": "table_value", "score": len(where) * (2 if has else 1), "element": "",
+            out.append({"kind": "table_value", "score": len(where) * (2 if has else 1), "element": "", "item": v,
                         "what": f"`{header}` = `{v}` in {len(where)} rows of {path}; the model has "
                                 f"{', '.join(has[:3]) or 'the column'} but not this value",
                         "evidence": [ev(sec, ps)]})
@@ -410,7 +417,7 @@ def unmodeled_terms(c: Corpus) -> list[dict]:
         if score <= 0:
             continue
         sec, ps = where[term]
-        out.append({"kind": "unmodeled_term", "score": score, "element": "", "what": f"`{term}`: in {k} "
+        out.append({"kind": "unmodeled_term", "score": score, "element": "", "item": term, "what": f"`{term}`: in {k} "
                     f"sections of cited, related or named pages, {df[term]} sections overall, not in the model", "evidence": [ev(sec, ps)]})
     return out
 
@@ -452,6 +459,7 @@ def product_contrast(c: Corpus) -> list[dict]:
             sec, x = next((sec, x) for p in ps for sec in pages[p] for x in sec["passages"]
                           if term in prose(x["text"]) and len(prose(x["text"]).split()) >= 8)
             out.append({"kind": "product_contrast", "score": (share - other) * (1 + share * len(ps)), "element": prod,
+                        "item": term,
                         "what": f"`{term}` on {k} of {len(ps)} pages about {prod} and {other:.0%} of the other "
                                 f"products' pages; not in the model", "evidence": [ev(sec, x)]})
     return out
@@ -509,19 +517,53 @@ def siblings(c: Corpus) -> list[dict]:
 FINDERS = (read_unused, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
 
 
-def report(model_path: Path, wiki_dir: Path, seen: list[Path]) -> list[dict]:
+def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
+    """Leave out what the outcome log (harvest.py decide) settled: a quantity of a passage, or a name anywhere."""
+    import harvest
+    decided = harvest.read_log(log)
+    if not decided:
+        return gaps
+    out = []
+    for g in gaps:
+        e = g["evidence"][0] if g["evidence"] else None
+        if g["kind"] == "read_unused" and e:
+            left = [q for q in g["quantities"] if harvest.item_id(e["path"], e["line"], q) not in decided]
+            if not left:
+                continue
+            g["what"] = re.sub(r"not in the model: .*", "not in the model: " + ", ".join(left[:5]), g["what"])
+        if g["kind"] in ("unmodeled_term", "product_contrast", "table_value") and "name:" + norm(g["item"]) in decided:
+            continue
+        out.append(g)
+    return out
+
+
+def harvest_first(model_path: Path, wiki_dir: Path, since: Path, log: Path | None) -> list[dict]:
+    """The items of the passages a fill just cited (and their sections), as gaps ahead of the rest: the cheapest
+    facts there are, read a moment ago."""
+    import harvest
+    items = harvest.harvest(model_path, wiki_dir, since=since, log=log)
+    return [{"kind": "harvest", "score": 1.0 + it["priority"] / 10, "rank_in_kind": i + 1, "element": ", ".join(it["names"]),
+             "item": it["item"], "id": it["id"],
+             "what": f"from the fill: `{it['item']}` ({it['type']}, {it['why']}) not in the model",
+             "evidence": [{"path": it["path"], "heading": it["heading"], "line": it["line"], "text": it["context"]}]}
+            for i, it in enumerate(items)]
+
+
+def report(model_path: Path, wiki_dir: Path, seen: list[Path], log: Path | None = None,
+           since: Path | None = None) -> list[dict]:
     model = parse_model(model_path.read_text(encoding="utf-8"))
     c = Corpus(wiki_kb.Wiki(wiki_dir), model, seen_shingles(seen))
     gaps = []
     for finder in FINDERS:
-        found = sorted(finder(c), key=lambda g: -g["score"])
+        found = sorted(drop_decided(finder(c), log), key=lambda g: -g["score"])
         top = found[0]["score"] if found else 1
         for rank, g in enumerate(found):
             g["rank_in_kind"] = rank + 1
             g["score"] = round(g["score"] / top, 3)
         gaps += found
     # merge: interleave the kinds by their scaled score, so no finder's long tail buries another's head
-    return sorted(gaps, key=lambda g: (-g["score"], g["rank_in_kind"]))
+    gaps = sorted(gaps, key=lambda g: (-g["score"], g["rank_in_kind"]))
+    return (harvest_first(model_path, wiki_dir, since, log) if since else []) + gaps
 
 
 def main():
@@ -530,9 +572,11 @@ def main():
     ap.add_argument("wiki", type=Path)
     ap.add_argument("--seen", type=Path, nargs="*", default=[])
     ap.add_argument("--top", type=int, default=30)
+    ap.add_argument("--log", type=Path, help="outcome log (harvest.py decide): decided items are left out")
+    ap.add_argument("--since", type=Path, help="the model before the last fill: its new citations' items go first")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
-    gaps = report(a.model, a.wiki, a.seen)
+    gaps = report(a.model, a.wiki, a.seen, a.log, a.since)
     if a.json:
         print(json.dumps(gaps[:a.top] if a.top else gaps, indent=1))
         return

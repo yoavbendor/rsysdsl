@@ -727,3 +727,48 @@ def test_gap_report_finds_unused_values_contrast_tbds_and_siblings(tmp_path):
     assert any("Valve.flow" in g["what"] for g in by["open_tbd"])
     assert any(g["element"] == "Valve" and "`mass`" in g["what"] for g in by["sibling"])  # 2 of 3 modules have one
     assert all(0 <= g["score"] <= 1 for g in gaps)
+
+
+def test_harvest_lists_a_cited_passages_other_values_and_respects_the_log(tmp_path):
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    items = harvest.harvest(model, wiki)
+    got = {(it["item"], it["why"]) for it in items}
+    assert ("7.2 V", "cited") in got and ("37 Wh", "cited") in got and ("15000 kg", "cited") not in got
+    assert ("34 hours", "cited") in got  # same passage as the cited mass
+    first = next(it for it in items if it["item"] == "7.2 V")
+    assert first["context"].startswith("Its cells give 7.2 V") and first["line"] == 3
+    log = tmp_path / "outcomes.jsonl"
+    harvest.decide(log, first["id"], "modeled", "Lander", known=first)
+    assert all(it["item"] != "7.2 V" for it in harvest.harvest(model, wiki, log=log))
+    # since: only what the new model cites for the first time (a fill), with its section's neighbours
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL, encoding="utf-8")
+    new = tmp_path / "new.sysml"
+    new.write_text(GAP_MODEL.replace('Source: Parts.md (line 4): "Kind: pump"',
+                                     'Source: Flight 3.md (line 3): "carried the Surface Rover Unit"'), encoding="utf-8")
+    fresh = harvest.harvest(new, wiki, since=old)
+    # the quote is on both long-trip pages, so both passages are newly cited; nothing from the rest of the wiki
+    assert fresh and {it["path"] for it in fresh} <= {"Flight 3.md", "Flight 4.md"} and fresh[0]["why"] == "newly cited"
+
+
+def test_gap_report_drops_decided_items_and_puts_fill_harvest_first(tmp_path):
+    import gap_report
+    import harvest
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    seen = tmp_path / "seen.txt"
+    seen.write_text((wiki / "Lander.md").read_text(encoding="utf-8"), encoding="utf-8")
+    log = tmp_path / "outcomes.jsonl"
+    for it in harvest.harvest(model, wiki):
+        if it["path"] == "Lander.md":
+            harvest.decide(log, it["id"], "out_of_scope", known=it)
+    assert not [g for g in gap_report.report(model, wiki, [seen], log)
+                if g["kind"] == "read_unused" and g["evidence"][0]["path"] == "Lander.md"]
+    old = tmp_path / "old.sysml"
+    old.write_text(GAP_MODEL.replace("The lander weighs 15000 kg", "nothing"), encoding="utf-8")
+    gaps = gap_report.report(model, wiki, [seen], since=old)
+    assert gaps[0]["kind"] == "harvest" and gaps[0]["evidence"][0]["path"] == "Lander.md"
