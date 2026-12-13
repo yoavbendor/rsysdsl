@@ -89,6 +89,7 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     ix = mi.load(rdir / "model.sysml")
     els = ix["elements"]
     led = lg.read(proj / "ledger.jsonl")
+    now = {f["key"]: f for f in lg.facts(ix)}  # a fact's sources as this round's model cites them
     refix = set()
     dp = proj / "disputes.jsonl"
     if dp.exists():
@@ -99,7 +100,7 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     fresh.sort(key=lambda r: r["key"] not in refix)  # re-checks of fixed disputes first
     sourced = []
     for r in fresh:
-        srcs = r.get("sources") or []
+        srcs = now.get(r["key"], r).get("sources") or []
         if not srcs:  # a structure or behaviour fact: the sources of the elements it names
             for name in (r["subject"].split(".")[0], r["object"].split("->")[0].split(".")[0]):
                 srcs = srcs or lg._sources(els.get(name, {}).get("doc", ""))
