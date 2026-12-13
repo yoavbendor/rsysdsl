@@ -29,6 +29,8 @@ not count). Results in `results.jsonl`.
 | OreSat | 18 | 8 | 16 | 16 | 16 |
 | all | 44 | 12 | **28 (64%)** | 31 | 36 |
 
+(After the harvest work, which narrowed names and units: 30 of 44 in the top 30.)
+
 - OreSat: 16 of 18 in the top 30, all by `read_unused`: the values were in passages the model had read, and
   often cited for another value (the 30% cells, the 7.2 V packs, 16 GB eMMC). The two left are the MCX-N
   processor in os_dm1/dm2, where no column of the cards table is in the model.
@@ -44,6 +46,50 @@ not count). Results in `results.jsonl`.
 A bug found on the way: emitting all crates through one shared cargo target dir reused the first crate's
 binary (the crates share a package and bin name), so every run looked alike; `emit_models.sh` builds each
 crate on its own.
+
+## Harvest: a passage's other values, at citation and after a fill (2026-12-13)
+
+`harvest.py list` gives the values (and with `--names`, the names) of the passages a model cites, or of the passages
+a fill just cited (`--since <model before the fill>`), and their sections' passages that name a model element, each
+once; `harvest.py decide` logs a decision per item (`modeled`, `out_of_scope`, ...), and a decided item is not
+listed again, by `harvest.py` or by `gap_report.py --log`. `gap_report.py --since` puts the fill's items first.
+
+Tested with Haiku agents in Claude Code (no API): `BRIEF_FILL.md`, one round of 8 gaps on an earlier run's model,
+arm `plain` or `harvest` (after each fill, decide every item the fill's passages hold), scored by `compare.py`.
+
+| round | start | arm | golden values /8 | valued attrs | notes |
+|---|---|---|---|---|---|
+| 1 | os_dm2 (4, 9) | plain | **7** | **18** | counted only filled gaps toward 8, so it worked 22 gaps |
+| 1 | os_dm2 | harvest (`--since` bug: no items) | 6 | 13 | in effect plain |
+| 1 | os_dm2 | harvest | 6 | 11 | 15 items after the first fill, 14 declined (16 GB, ARM, `3U` x4 ...) |
+| 1 | os_wk1 (6, 12) | harvest (`--since` bug) | 7 | 20 | in effect plain |
+| 1 | os_wk1 | harvest | 7 | 13 | 14 items, all declined (16 GB, 5.2 Ah among them) |
+| 2 | os_dm2 | plain | 6 | 12 | 7.2 V, 5.2 Ah, 30% |
+| 2 | os_dm2 | harvest | 6 | 12 | the same three, the 30% from a harvested item; 3 items listed |
+| 2 | os_wk1 | plain | 7 | 14 | |
+| 2 | os_wk1 | harvest | 7 | 13 | 3 items, all declined (37 Wh modeled, 5.2 Ah "same as 37 Wh", 3U) |
+
+Apollo: one round on ap_dm2 (harvest arm, round 1 tools) went from 42 to 44/48 key checks, the SIM bay and the
+rover both from `product_contrast` gaps; its one harvest list (36 items of the CSM construction section) was
+declined whole. One first pass with `BRIEF_WIKI_HARVEST.md` (round 1 tools): 46/48 (Saturn IB as a variant of
+Saturn V costs MissionC two checks), 150 items listed, 5 modeled (ELM 75 h stay, Apollo 8's 20 h in lunar orbit, the
+rover's 230 kg payload, EASEP, the SLA), 145 declined.
+
+What it shows:
+- **Round 1 tools hurt.** Lists of 14-150 items, mostly noise (names; `3U` four times; `00 m` from clock times,
+  `31 mi` from "31 minutes", `39A`), were declined whole, real values with them, and deciding them used the budget.
+  A `--since` bug (a new quote on an already cited paragraph listed nothing) hid the items from two runs. Fixed:
+  values only by default, each item once, neighbours only where they name the model, units that need a space
+  and case, a 10-item list, the bug.
+- **Round 2: a tie.** With an 8-gap budget the harvest arm found the same values as the plain arm, because the gap
+  list already points at the same paragraphs (`read_unused`, "cited for another value"): on a gap-filling round the
+  harvest step duplicates the gap report. Where it should pay is the first pass, before any gap report, and on
+  fills of gaps that do not come from a value passage (a TBD, a product contrast), whose passages hold other
+  values; the Apollo first pass is the case to rerun with the round 2 tools.
+- **Agents decline values that belong.** 5.2 Ah was declined as "the same as 37 Wh", 16 GB as out of scope; with
+  `outcomes.jsonl` they are not asked again. A decline needs a reason the next pass can check (another element
+  named, a page that contradicts it), not just a label.
+- Sizes: 2 to 5 runs a cell, one agent each; a direction, not a measurement.
 
 ## Next
 
