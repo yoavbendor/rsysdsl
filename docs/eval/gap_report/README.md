@@ -91,6 +91,26 @@ What it shows:
   named, a page that contradicts it), not just a label.
 - Sizes: 2 to 5 runs a cell, one agent each; a direction, not a measurement.
 
+### Round 3: tables by column, checked declines, harvest in the first pass only
+
+- **Gap filling drops the harvest arm** (`BRIEF_FILL.md` is one arm again); harvesting stays in the first pass.
+- **Tables are judged by column, not by cell** (`tables.py`). A table row is an entity and each cell a fact; a
+  modeler decides a whole column at once. Rows (`Key: value;` lines, CSV JSON rows, pipe tables) map to model
+  elements through the model's terms ("Apollo 15" -> the element whose doc names it), columns to attributes
+  through their words, and each column is classed: *distinguishing* (one value per product, different between
+  them), *constant* (the same on all), *per-row* (differs within one product: dates, crews, serials, durations).
+  A cited table gives one item per distinguishing or constant column the model lacks; per-row columns are left
+  out unless an attribute already names them. On the Apollo first-pass model the list goes from 89 items to 31
+  (the per-flight cells of the mission, astronaut and EVA tables); every Apollo flight table's columns are
+  per-row, because the J missions differ flight by flight. On OreSat the `processor` column of `cards.csv` comes
+  out distinguishing (stm32 / octavo / mcxn / none by card).
+- **A decline must carry a reason the tool checks** (`harvest.py decide --model`): `modeled` and `duplicate`
+  name the `Element.attribute` that holds the value (it must exist, with a value, and for `modeled` the number
+  must be in the model); `contradicted` names a wiki line with another value in the same unit; `not_a_value` says
+  which kind (date, time, id, count, range, rank); `out_of_scope` says what the value is about and is refused when
+  that names something the model has ("ALSEP deployment distance" with an ALSEP element). `not_found` and the
+  bare `other_element` are gone. A false `--about` still passes; it is in the log for review.
+
 ## Next
 
 1. A fill mode in the loop: take the top N gaps, one short task each (the gap, its evidence, the elements it
