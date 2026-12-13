@@ -7,7 +7,7 @@ indexed_uri: file:///corpus/Shared%20Documents/BOM/Skid%20BOM.xlsx
 source_type: excel
 status: ok
 sections: 1
-doc_sha256: d8fa8912194ac13610517309192cce6a0fcff8f98f9a1f295035fd56ace14ab0
+doc_sha256: ed225005c6317de13c753abdb46584e7a2f27aff154d43292871d1c3178d54a1
 tags:
 - docmem
 - docmem/status/ok

@@ -237,6 +237,22 @@ def find_quote(wiki: Path, src: dict) -> tuple[str, str]:
     return "quote_not_on_line", ""
 
 
+@lru_cache(maxsize=8)
+def _vision_ranges(wiki: str) -> dict[str, list[tuple[int, int]]]:
+    """{page: [(first line, last line)]} of the sections docmem flags as a model's description of a figure."""
+    import wiki_kb
+    out: dict[str, list[tuple[int, int]]] = {}
+    for sec in wiki_kb.Wiki(Path(wiki)).sections():
+        if sec.get("vision"):
+            out.setdefault(sec["path"], []).append(sec["lines"])
+    return out
+
+
+def _in_vision(wiki: Path, src: dict) -> bool:
+    line = int(src.get("line") or 0)
+    return any(a <= line <= b for a, b in _vision_ranges(str(wiki)).get(src["path"], []))
+
+
 def check_fact(f: dict, wiki: Path) -> dict:
     if not f.get("sources"):
         return {"status": "no_source"}
@@ -247,7 +263,9 @@ def check_fact(f: dict, wiki: Path) -> dict:
         if where == "quote_not_on_line":
             best = best or {"status": where, "source": src}
             continue
-        if f["value"].strip().lower() in ("true", "false"):
+        if _in_vision(wiki, src):
+            st = "vision_text"  # a model's description of a figure: check the figure, then cite it
+        elif f["value"].strip().lower() in ("true", "false"):
             st = "flag_quoted"  # a flag's only support is the line that states the thing it flags
         elif v is None:
             literal = f["value"].split("::")[-1].strip('"')

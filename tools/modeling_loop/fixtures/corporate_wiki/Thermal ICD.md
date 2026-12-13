@@ -12,10 +12,15 @@ tags:
 - docmem
 - docmem/status/ok
 - docmem/source/pdf
+same_as:
+- '[[Thermal ICD (2)]]'
 ---
 
 > [!info] Source
 > [Open original ↗](file:///corpus/Shared%20Documents/Thermal/Thermal%20ICD.pdf) · status `ok`
+
+> [!info] Same document
+> [[Thermal ICD (2)]] (the same document in another format)
 
 # Thermal ICD
 

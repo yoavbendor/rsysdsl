@@ -1399,17 +1399,15 @@ def _corporate():
 def test_corporate_conflict_finds_the_thermal_icd():
     gr, c = _corporate()
     paths = {g["evidence"][0]["path"] for g in gr.conflicts(c)}
-    assert "Thermal ICD.md" in paths
+    assert any(p.startswith("Thermal ICD") for p in paths), paths  # either copy of the document
 
 
-@pytest.mark.xfail(strict=True, reason="revisions: an Archive/ or Drafts/ page is read as a current document")
 def test_corporate_conflict_skips_superseded_and_draft_revisions():
     gr, c = _corporate()
     paths = {g["evidence"][0]["path"] for g in gr.conflicts(c)}
     assert not {"Archive - System Specification.md", "Drafts - System Specification.md"} & paths
 
 
-@pytest.mark.xfail(strict=True, reason="one document saved as PDF and HTML gives two pages, so two conflict items")
 def test_corporate_conflict_lists_one_document_once():
     gr, c = _corporate()
     assert sum(g["evidence"][0]["path"].startswith("Thermal ICD") for g in gr.conflicts(c)) == 1
@@ -1460,3 +1458,100 @@ def test_cell_named_elements_are_read_from_interface_tables_only(tmp_path):
 }
 ''')
     assert gr.pipe_table_values(c) == []
+
+
+# --- review of the corporate fixture: four bugs ----------------------------------------------------------------
+
+def test_corporate_bom_rows_reach_the_part_a_description_names():
+    """docmem's worksheet tables start with a `Row` number column, and a BOM names its part in a description cell
+    that also carries a rating ("Pump controller, 24 V")."""
+    gr, c = _corporate()
+    got = [g for g in gr.pipe_table_values(c) if g["evidence"][0]["path"] == "BOM-Skid BOM.md"]
+    assert any(g["element"] == "PumpController" and "1.8 kg" in g["quantities"] and "Mass" in g["what"] for g in got), got
+    assert any(g["element"] == "CoolantPump" and "38 kg" in g["quantities"] for g in got), got
+    assert not any(g["element"] == "PumpController" and "38 kg" in g["quantities"] for g in got)
+
+
+def test_a_value_held_by_one_part_is_still_listed_for_another(tmp_path):
+    gr, c = _corpus(tmp_path, {"Power.md": "# Power\n\n## Sensor\n\nThe pressure sensor is supplied with 24 V.\n"},
+                    '''package P {
+    part def PumpController {
+        attribute supply : Real default 24.0 [V] { doc /* Source: Other.md (line 1): "24 V" */ }
+    }
+    part def PressureSensor {
+        doc /* The pressure sensor. */
+    }
+}
+''')
+    got = {(g["element"], q) for g in gr.named_value(c) for q in g["quantities"]}
+    assert ("PressureSensor", "24 V") in got, got
+
+
+def test_each_table_of_a_section_keeps_its_own_header(tmp_path):
+    gr, c = _corpus(tmp_path, {"P.md": "# P\n\n## Specs\n\n| | Booster pump |\n|---|---|\n| Mass | 12 kg |\n\nTiming:\n\n"
+                                       "| Signal | Period |\n|---|---|\n| Booster pump | 5 ms |\n"},
+                    "package P {\n    part def BoosterPump {\n        doc /* x */\n    }\n}\n")
+    whats = [g["what"] for g in gr.pipe_table_values(c)]
+    assert any("5 ms" in w and "column 'Period'" in w for w in whats), whats
+    assert not any("'Signal'" in w and "column 'Booster pump'" in w for w in whats), whats
+
+
+def test_rebase_dispute_of_a_structural_fact_does_not_crash(tmp_path):
+    import rebase
+    proj = tmp_path / "proj"
+    rd = proj / "rounds" / "r01"
+    rd.mkdir(parents=True)
+    (rd / "model.sysml").write_text('''package P {
+    part def Skid {
+        part pump : Pump { doc /* Source: Spec.md (line 3): "the skid holds one pump" */ }
+    }
+    part def Pump {
+        doc /* The pump. */
+    }
+}
+''', encoding="utf-8")
+    n = rebase.open_disputes(proj, [{"path": "Spec.md", "quote": "the skid holds one pump"}], 1)
+    rows = [json.loads(x) for x in (proj / "disputes.jsonl").read_text().splitlines()]
+    assert n == len(rows) >= 1 and all(r["verdict"] == "source_changed" for r in rows)
+    assert "Pump" in rows[0]["statement"]
+
+
+VISION_PAGE = ("# Pump\n\n## Overview\n\nThe booster pump is rated 4 kW.\n\n## AI-generated description: Figure 2\n\n"
+               "> [!warning] AI-generated description: not from the source. A model described a figure; check the figure "
+               "before citing anything below.\n\nThe figure shows the booster pump at 7 kW.\n")
+
+
+def test_ai_generated_sections_are_marked_and_not_verified(tmp_path):
+    import truth
+    import wiki_kb
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Pump.md").write_text(VISION_PAGE, encoding="utf-8")
+    secs = {s["heading"]: s for s in wiki_kb.Wiki(wiki).sections()}
+    assert secs["AI-generated description: Figure 2"].get("vision") and not secs["Overview"].get("vision")
+    fig = {"value": "7000.0 [W]", "sources": [{"path": "Pump.md", "line": 11, "quote": "the booster pump at 7 kW"}]}
+    txt = {"value": "4000.0 [W]", "sources": [{"path": "Pump.md", "line": 5, "quote": "The booster pump is rated 4 kW"}]}
+    assert truth.check_fact(fig, wiki)["status"] == "vision_text"
+    assert truth.check_fact(txt, wiki)["status"] == "verified"
+    gr, c = _corpus(tmp_path, {"Pump.md": VISION_PAGE}, "package P {\n    part def BoosterPump {\n        doc /* x */\n    }\n}\n")
+    vis = [g for g in gr.named_value(c) if "7 kW" in g["quantities"]]
+    assert vis and all("AI-generated" in g["what"] for g in vis), vis
+
+
+def test_corporate_wiki_sections_read_revision_status_and_copies():
+    import wiki_kb
+    secs = wiki_kb.Wiki(CORPORATE).sections()
+    status = {s["path"]: s.get("revision") for s in secs}
+    assert status["Archive-ICD.md"] == "superseded" and status["Drafts - System Specification.md"] == "draft"
+    assert status["SKID-B0-ICD.md"] is None and status["Engineering - System Specification.md"] is None
+    same = {s["path"]: s.get("same_as") for s in secs}
+    assert same["Thermal ICD.md"] == ["Thermal ICD (2).md"] and same["Thermal ICD (2).md"] == ["Thermal ICD.md"]
+
+
+def test_corporate_old_revision_values_rank_below_current_ones():
+    gr, c = _corporate()
+    items = gr.pipe_table_values(c)
+    old = [g for g in items if g["evidence"][0]["path"] == "Archive-ICD.md"]
+    cur = [g for g in items if g["evidence"][0]["path"] == "SKID-B0-ICD.md"]
+    assert old and cur and all("superseded revision" in g["what"] for g in old)
+    assert max(g["score"] for g in old) < min(g["score"] for g in cur)

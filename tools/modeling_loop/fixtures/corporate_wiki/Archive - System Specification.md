@@ -12,10 +12,15 @@ tags:
 - docmem
 - docmem/status/ok
 - docmem/source/other
+- docmem/revision/superseded
+revision_status: superseded
 ---
 
 > [!info] Source
 > [Open original ↗](file:///corpus/Shared%20Documents/Engineering/Archive/System%20Specification.html) · status `ok`
+
+> [!caution] Superseded revision
+> The folder or the document's own status line marks this as a superseded revision: a value here may not be the current one.
 
 # System Specification
 
