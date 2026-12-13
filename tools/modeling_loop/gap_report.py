@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Gap report: what an incomplete model is missing, as one ranked queue, from the model and the wiki alone.
+
+Usage: gap_report.py <model.sysml> <wiki dir> [--seen transcript.jsonl ...] [--top N] [--json]
+
+No model calls. Seven finders, each giving gaps of one kind:
+
+  read_unused     a passage the modeler saw (in `--seen` tool results) with a quantity, near a model element's
+                  name or on a page the model cites, that no `Source:` quote comes from
+  unread_related  a section nobody read that the `Related:` links of cited sections point to, or that names
+                  model elements, ranked by link similarity and name hits
+  unmodeled_term  a name or identifier frequent in the pages the model cites (and their `Related:` targets)
+                  that appears nowhere in the model
+  table_value     a value of a table column the model draws on (it names the column or another of its values)
+                  that the model lacks
+  product_contrast a name on most pages about one product's members and few of the other products' pages that
+                  the model lacks: what sets that product apart (product lines)
+  open_tbd        a TBD in the model, with the unseen passages most likely to resolve it
+  sibling         an attribute kind (the last word of the name: cmMass, roverMass -> mass) most siblings of one
+                  role carry with a value, missing on one sibling
+
+Every gap is {kind, score, element, what, evidence: [{path, line, text}]}; scores are comparable within a kind
+and scaled to 0..1 across kinds so the queue can be merged. Without `--seen`, read_unused is empty and every
+section counts as unread.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wiki_kb  # noqa: E402
+
+# ---------------------------------------------------------------- text normalisation
+
+LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]")
+QUANTITY = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?\s?(?:%|percent|[kMG]?(?:W|Wh|V|A|Ah|Hz|bps|B)\b|km|kg|lb|lbf|t\b|m\b|ft|mi|"
+    r"s\b|min|h\b|hours?|days?|°|deg|N\b|kN|MN|GB|MB|kB|U\b)", re.I)
+STOP = set("""a an the of and or to in on for by with from at as is are was were be been it its this that these
+those into over under than then there their which who what when where how not no yes also can may one two three
+module feature product mission feat def part core attribute value""".split())
+
+
+NAME = re.compile(r"\b(?:(?!(?:The|A|An|In|On|At|By|For|From|With|During|After|Before)\s)[A-Z][a-z]+(?:\s+(?:of\s+)?[A-Z][a-z]+){1,3}|[A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)*|"
+                  r"[A-Z][A-Za-z]*-?\d+[A-Za-z0-9-]*|[A-Z][a-z]+ \d{1,4}[A-Za-z]?)\b")  # names, acronyms, ids, "Apollo 15"
+
+
+def plain(text: str) -> str:
+    """Markdown link targets to their labels, markup dropped: what a reader sees."""
+    return LINK.sub(lambda m: m.group(2) or m.group(1).split("#")[-1], text).replace("**", "").replace("`", "")
+
+
+def prose(text: str) -> str:
+    """Plain text without URLs and images, for finding quantities and names (a URL holds `3A`, `2Ft`)."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", plain(text))
+    return re.sub(r"https?://\S+", " ", text)
+
+
+def numbers(text: str) -> set[str]:
+    return {n.replace(",", "").rstrip("0").rstrip(".") if "." in n else n.replace(",", "")
+            for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+
+
+def norm(text: str) -> str:
+    """Lower case, letters and digits only, single spaces; line-number gutters (`  12| `) removed."""
+    text = re.sub(r"(?m)^\s*\d+\|\s?", " ", plain(text))
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def shingles(words: list[str], n: int = 6) -> set[str]:
+    return {" ".join(words[i:i + n]) for i in range(max(1, len(words) - n + 1))}
+
+
+def camel_words(name: str) -> list[str]:
+    parts = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_", " ", name).split()
+    return [p.lower() for p in parts if p]
+
+
+# ---------------------------------------------------------------- the model
+
+def _mask(text: str):
+    """Doc comments and strings out of the way of the brace scanner: (masked text, docs, strings)."""
+    docs, strs = [], []
+
+    def doc(m):
+        docs.append(m.group(1))
+        return f"/*#{len(docs) - 1}*/"
+
+    def string(m):
+        strs.append(m.group(1))
+        return f'"#{len(strs) - 1}"'
+    text = re.sub(r"/\*(.*?)\*/", doc, text, flags=re.S)
+    text = re.sub(r'"((?:[^"\\]|\\.)*)"', string, text)
+    return text, docs, strs
+
+
+DEF = re.compile(r"^\s*(?:abstract\s+)?(part|item|port|enum|requirement|action|attribute|occurrence)\s+def\s+(\w+)"
+                 r"(?:\s*:>\s*([\w:, ]+))?")
+ATTR = re.compile(r"^\s*attribute\s+(?::>>\s*)?(\w+)\s*(?::\s*[\w:~]+)?\s*(?:(default|=)\s*([^{;]+))?")
+SOURCE = re.compile(r"Source:\s*(.+?)\s*\(line (\d+)\):\s*\"([^\"]+)\"")
+
+
+def parse_model(text: str) -> dict:
+    """Elements of an emitted model: {name: {kind, role, supers, doc, attrs: {name: {value, sources, tbd}}}}, and
+    every `Source:` quote."""
+    masked, docs, strs = _mask(text)
+    unstr = lambda s: re.sub(r'"#(\d+)"', lambda m: '"' + strs[int(m.group(1))] + '"', s)  # noqa: E731
+    undoc = lambda s: re.sub(r"/\*#(\d+)\*/", lambda m: docs[int(m.group(1))], s)  # noqa: E731
+    elements, quotes, stack = {}, [], []
+    for raw in masked.splitlines():
+        line = raw.strip()
+        for d in re.findall(r"/\*#(\d+)\*/", line):
+            body = docs[int(d)]
+            quotes += [(f, int(n), q) for f, n, q in SOURCE.findall(body)]
+            owner = next((s for s in reversed(stack) if s.get("attr") or s.get("element")), None)
+            if owner is not None:
+                owner.setdefault("docs", []).append(body)
+        m = DEF.match(line)
+        a = ATTR.match(line)
+        frame = {"head": line}
+        if m and line.endswith("{"):
+            frame["element"] = elements.setdefault(m.group(2), {
+                "kind": m.group(1), "role": "", "supers": [s.strip() for s in (m.group(3) or "").split(",") if s.strip()],
+                "attrs": {}, "docs": []})
+            frame["docs"] = frame["element"]["docs"]
+        elif a and not m:
+            el = next((s["element"] for s in reversed(stack) if s.get("element")), None)
+            if el is not None:
+                value = unstr(a.group(3).strip()) if a.group(3) else ""
+                frame["attr"] = el["attrs"].setdefault(a.group(1), {"value": value, "docs": [], "tbd": ""})
+                frame["docs"] = frame["attr"]["docs"]
+        if "role" in line and stack:
+            r = re.search(r'role\s*=\s*"#(\d+)"', line)
+            el = next((s["element"] for s in reversed(stack) if s.get("element")), None)
+            if r and el is not None and not el["role"]:
+                el["role"] = strs[int(r.group(1))]
+        if "reason" in line:
+            r = re.search(r'reason\s*=\s*"#(\d+)"', line)
+            tgt = next((s for s in reversed(stack) if s.get("attr") or s.get("element")), None)
+            if r and tgt is not None:
+                (tgt.get("attr") or tgt["element"]).setdefault("tbd", strs[int(r.group(1))])
+                if tgt.get("attr"):
+                    tgt["attr"]["tbd"] = strs[int(r.group(1))]
+        opens, closes = line.count("{"), line.count("}")
+        if opens > closes:
+            stack.append(frame)
+        for _ in range(closes - opens):
+            if stack:
+                stack.pop()
+    for el in elements.values():
+        el["doc"] = " ".join(undoc(d) for d in el.pop("docs", []))
+        for at in el["attrs"].values():
+            at["doc"] = " ".join(at.pop("docs", []))
+    return {"elements": elements, "quotes": quotes, "text": undoc(unstr(masked))}
+
+
+def model_terms(model: dict) -> dict[str, list[str]]:
+    """Element name -> the phrases that name it in prose: its split name, acronyms and parenthesised names in its
+    doc. Generic words alone are not terms."""
+    out = {}
+    for name, el in model["elements"].items():
+        words = [w for w in camel_words(name) if w not in STOP and not w.isdigit()]
+        terms = {" ".join(words)} if words else set()
+        if len(words) > 1:
+            terms.add(" ".join(words[-2:]))
+        doc = re.sub(r"Source:.*", "", el.get("doc", ""))  # the element's own words, not its quotes
+        for acr in re.findall(r"\(([A-Z][A-Za-z0-9-]{1,10})\)", doc):
+            terms.add(norm(acr))
+        for name_ in NAME.findall(doc):  # what the doc names: "Apollo 15", "Saturn V", "LRV"
+            terms.add(norm(name_))
+        for n in re.findall(r"\b([A-Z][a-z]+) (\d{1,4})((?:,? (?:and )?\d{1,4})+)", doc):  # "Apollo 15, 16 and 17"
+            terms |= {f"{n[0].lower()} {k}" for k in re.findall(r"\d+", n[2])}
+        out[name] = sorted(t for t in terms if len(t) > 2)
+    return out
+
+
+# ---------------------------------------------------------------- the wiki and what was seen
+
+def seen_shingles(paths: list[Path]) -> set[str]:
+    """6-word shingles of every tool result the modeler got (the loop's transcript.jsonl, or plain text files)."""
+    out = set()
+    for p in paths:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if p.suffix == ".jsonl":
+            parts = []
+            for ln in text.splitlines():
+                try:
+                    row = json.loads(ln)
+                except ValueError:
+                    continue
+                if row.get("kind") == "tool_results":
+                    parts.append(str(row.get("content", "")))
+            text = "\n".join(parts).replace("\\n", "\n")
+        out |= shingles(norm(text).split())
+    return out
+
+
+def passage_seen(text: str, seen: set[str]) -> bool:
+    sh = shingles(norm(text).split())
+    return bool(seen) and sum(s in seen for s in sh) >= max(1, len(sh) // 2)
+
+
+def line_passages(wiki: wiki_kb.Wiki) -> list[dict]:
+    """The wiki's sections with every passage of several source lines (a table, a list) cut into its lines, so a
+    table row is one passage, as a citation quotes it."""
+    out, cache = [], {}
+    for sec in wiki.sections():
+        lines = cache.setdefault(sec["path"], (wiki.root / sec["path"]).read_text(encoding="utf-8").splitlines())
+        ps = []
+        for p in sec["passages"]:
+            k, rows = p["line"] - 1, []
+            while k < len(lines) and lines[k].strip() and not lines[k].startswith(("Related: ", ">", "#")):
+                if not re.fullmatch(r"[|:\- ]+", lines[k].strip()):
+                    rows.append({"line": k + 1, "text": lines[k].strip()})
+                k += 1
+            ps += rows if len(rows) > 1 else [p]
+        out.append(dict(sec, passages=ps))
+    return out
+
+
+class Corpus:
+    GENERIC = 0.05  # a model term in more than this share of sections (and more than 15) names nothing in particular
+
+    def __init__(self, wiki: wiki_kb.Wiki, model: dict, seen: set[str]):
+        self.sections = line_passages(wiki)
+        self.model, self.seen = model, seen
+        self.terms = model_terms(model)
+        texts = [norm(sec["heading"] + " " + sec["text"]) for sec in self.sections]
+        n = max(1, len(texts))
+        self.idf = {}
+        for name, ts in self.terms.items():
+            keep = []
+            for t in ts:
+                df = sum(1 for x in texts if re.search(rf"\b{re.escape(t)}\b", x))
+                if 0 < df <= max(self.GENERIC * n, 15):
+                    keep.append(t)
+                    self.idf[t] = math.log(n / df)
+            self.terms[name] = keep
+        self.quotes = [norm(q) for _, _, q in model["quotes"] if len(norm(q)) >= 8]
+        self.model_norm = norm(model["text"])
+        self.model_compact = re.sub(r"[\s,]", "", model["text"].lower())
+        for sec in self.sections:
+            sec["key"] = (sec["path"], sec["heading"].strip().casefold())
+            for ps in sec["passages"]:
+                ps["norm"] = norm(ps["text"])
+                ps["cited"] = any(q in ps["norm"] for q in self.quotes)
+                ps["seen"] = ps["cited"] or passage_seen(ps["text"], seen)
+            sec["cited"] = any(ps["cited"] for ps in sec["passages"])
+            sec["seen"] = any(ps["seen"] for ps in sec["passages"])
+        cited_pages = {sec["path"] for sec in self.sections if sec["cited"]}  # quotes, not titles: docmem names differ
+        for sec in self.sections:
+            sec["cited_page"] = sec["path"] in cited_pages
+        self.by_key = {}
+        for sec in self.sections:
+            self.by_key.setdefault(sec["key"], sec)
+            self.by_key.setdefault((sec["path"], ""), sec)
+
+    def resolve(self, target: str):
+        page, _, heading = target.partition("#")
+        heading = heading.split("#")[-1].strip().casefold()
+        return self.by_key.get((page + ".md", heading)) or self.by_key.get((page + ".md", ""))
+
+    def term_hits(self, ntext: str) -> list[str]:
+        return sorted({name for name, ts in self.terms.items() for t in ts if re.search(rf"\b{re.escape(t)}\b", ntext)})
+
+    def specificity(self, ntext: str, names=None) -> float:
+        """Sum of the idf of the model terms in the text (of the given elements only, if named)."""
+        return sum(self.idf[t] for name, ts in self.terms.items() if names is None or name in names
+                   for t in ts if re.search(rf"\b{re.escape(t)}\b", ntext))
+
+
+def ev(sec, ps=None) -> dict:
+    ps = ps or sec["passages"][0]
+    return {"path": sec["path"], "heading": sec["heading"], "line": ps["line"], "text": plain(ps["text"])[:300]}
+
+
+# ---------------------------------------------------------------- the finders
+
+def read_unused(c: Corpus) -> list[dict]:
+    """Seen passages with quantities whose numbers are nowhere in the model; a cited passage counts too (a
+    paragraph cited for one value often holds the next one, the miss that read-and-cited hides)."""
+    out = []
+    for sec in c.sections:
+        for ps in sec["passages"]:
+            if not ps["seen"]:
+                continue
+            q = {x.strip() for x in QUANTITY.findall(prose(ps["text"]))
+                 if re.sub(r"[\s,]", "", x.lower()) not in c.model_compact}
+            if not q:
+                continue
+            names = c.term_hits(ps["norm"])
+            if not names and not sec["cited_page"]:
+                continue
+            score = min(len(q), 4) * (1 + c.specificity(ps["norm"])) * (1.5 if sec["cited_page"] else 1) \
+                * (1.5 if ps["cited"] else 1)
+            how = "cited for another value" if ps["cited"] else "seen, not cited"
+            out.append({"kind": "read_unused", "score": score, "element": ", ".join(names[:3]),
+                        "what": f"{how}; not in the model: {', '.join(sorted(q)[:5])}", "evidence": [ev(sec, ps)]})
+    return out
+
+
+CELL = re.compile(r'"value":\s*"([^"]*)",\s*"header":\s*"([^"]*)"|(?:^|;\s*)([A-Za-z][\w .()/-]{0,30}):\s*([^;|]{1,60})')
+ROW = re.compile(r'"header":|^[^;]{1,80}:[^;]+;[^;]{1,80}:')  # a JSON row, or a `Key: value; Key: value` row
+NOT_COLUMNS = {"source", "sources", "note", "notes", "ref", "refs", "remarks", "see also", "references"}
+
+
+def table_values(c: Corpus) -> list[dict]:
+    """Categorical table columns the model draws on (it names the column or one of its values) whose other values
+    are not in the model: a part, a variant or a setting it has not got (OreSat1's `processor: mcxn`)."""
+    cols = defaultdict(lambda: defaultdict(list))
+    for sec in c.sections:
+        for ps in sec["passages"]:
+            if not ROW.search(ps["text"]):
+                continue
+            for m in CELL.finditer(ps["text"]):
+                value, header = (m.group(1), m.group(2)) if m.group(2) is not None else (m.group(4), m.group(3))
+                value = plain(value).strip()
+                if value and not re.fullmatch(r"[\d\s.,:%x+-]+|0x[0-9a-f]+|true|false|none|-", value, re.I):
+                    cols[(sec["path"], header.strip().lower())][value].append((sec, ps))
+    out = []
+    for (path, header), vals in cols.items():
+        rows = sum(len(w) for w in vals.values())
+        if not 2 <= len(vals) <= 20 or header in NOT_COLUMNS or len(vals) > 0.6 * rows:  # ids repeat nothing
+            continue
+        has = [v for v in vals if norm(v) and re.search(rf"\b{re.escape(norm(v))}\b", c.model_norm)]
+        named = re.search(rf"\b{re.escape(norm(header))}\b", c.model_norm) if norm(header) else None
+        if not has and not named:
+            continue
+        for v, where in vals.items():
+            words = {w for w in norm(v).split() if not w.isdigit()}
+            if v in has or len(norm(v)) < 3 or (words and all(re.search(rf"\b{w}\b", c.model_norm) for w in words)):
+                continue
+            sec, ps = where[0]
+            out.append({"kind": "table_value", "score": len(where) * (2 if has else 1), "element": "",
+                        "what": f"`{header}` = `{v}` in {len(where)} rows of {path}; the model has "
+                                f"{', '.join(has[:3]) or 'the column'} but not this value",
+                        "evidence": [ev(sec, ps)]})
+    return out
+
+
+def unread_related(c: Corpus) -> list[dict]:
+    via = {}
+    for sec in c.sections:
+        if not (sec["cited"] or sec["seen"]):
+            continue
+        for target, sim in sec["related"]:
+            t = c.resolve(target)
+            if t is not None and not t["seen"]:
+                w = sim * (1.0 if sec["cited"] else 0.7)
+                if w > via.get(id(t), (0,))[0]:
+                    via[id(t)] = (w, f'{sec["title"]} › {sec["heading"]}')
+    out = []
+    for sec in c.sections:
+        if sec["seen"]:
+            continue
+        ntext = norm(sec["heading"] + " " + sec["text"])
+        names = c.term_hits(ntext)
+        link, src = via.get(id(sec), (0.0, ""))
+        if not link and len(names) < 2:
+            continue
+        score = 4 * link + 0.2 * min(c.specificity(ntext), 15) + (0.5 if sec["cited_page"] else 0)
+        what = (f"unread; Related from {src} ({link:.2f})" if link else "unread") + (
+            f"; names {', '.join(names[:4])}" if names else "")
+        out.append({"kind": "unread_related", "score": score, "element": ", ".join(names[:3]), "what": what,
+                    "evidence": [ev(sec)]})
+    return out
+
+
+TERM = NAME
+
+
+def unmodeled_terms(c: Corpus) -> list[dict]:
+    about = {t for ts in c.terms.values() for t in ts}  # pages titled by a model term: "Apollo 15.md"
+    relevant = [s for s in c.sections if s["cited"] or norm(s["title"]) in about]
+    keys = {id(s) for s in relevant}
+    for s in list(relevant):
+        for target, _ in s["related"]:
+            t = c.resolve(target)
+            if t is not None and id(t) not in keys:
+                keys.add(id(t))
+                relevant.append(t)
+    # names in sentences only: menus and link lists repeat on every page of a site and name nothing modeled
+    terms_of = lambda sec: {t for ps in sec["passages"] if len(prose(ps["text"]).split()) >= 8  # noqa: E731
+                            for t in TERM.findall(prose(ps["text"]))}
+    tf, where = Counter(), {}
+    for sec in relevant:
+        for term in terms_of(sec):
+            tf[term] += 1
+            where.setdefault(term, (sec, next(ps for ps in sec["passages"] if term in prose(ps["text"])
+                                             and len(prose(ps["text"]).split()) >= 8)))
+    df = Counter()
+    for sec in c.sections:
+        for term in terms_of(sec) & set(tf):
+            df[term] += 1
+    n = max(1, len(c.sections))
+    out = []
+    for term, k in tf.items():
+        t = norm(term)
+        if k < 2 or len(t) < 3 or t in STOP or df[term] > max(Corpus.GENERIC * n, 15) \
+                or re.search(rf"\b{re.escape(t)}\b", c.model_norm):
+            continue
+        score = k * math.log(n / max(1, df[term]))
+        if score <= 0:
+            continue
+        sec, ps = where[term]
+        out.append({"kind": "unmodeled_term", "score": score, "element": "", "what": f"`{term}`: in {k} "
+                    f"sections of cited, related or named pages, {df[term]} sections overall, not in the model", "evidence": [ev(sec, ps)]})
+    return out
+
+
+def product_contrast(c: Corpus) -> list[dict]:
+    """Names on most pages about one product's members (pages titled by its doc's names: MissionJ's "Apollo 15",
+    "Apollo 16", "Apollo 17") and on few pages of the other products, that the model lacks: what sets that
+    product apart and is not modeled yet (the rover, the SIM bay)."""
+    pages = defaultdict(list)  # page path -> its sections
+    for sec in c.sections:
+        pages[sec["path"]].append(sec)
+    title = {p: norm(secs[0]["title"]) for p, secs in pages.items()}
+    members = {}
+    for name, el in c.model["elements"].items():
+        if el["role"] == "product":
+            ps = [p for p in pages if title[p] in c.terms.get(name, [])]
+            if ps:  # a product with one member page can show nothing shared, only that page's own trivia
+                members[name] = ps
+    if len(members) < 2:
+        return []
+    names_on = {}
+    for ps in members.values():
+        for p in ps:
+            names_on[p] = {t for sec in pages[p] for x in sec["passages"] if len(prose(x["text"]).split()) >= 8
+                           for t in NAME.findall(prose(x["text"]))}
+    out = []
+    for prod, ps in members.items():
+        if len(ps) < 2:
+            continue
+        others = [p for o, ops in members.items() if o != prod for p in ops if p not in ps]
+        cand = Counter(t for p in ps for t in names_on[p])
+        for term, k in cand.items():
+            t = norm(term)
+            share = k / len(ps)
+            other = sum(term in names_on[p] for p in others) / max(1, len(others))
+            if share < 0.6 or other > 0.34 or len(t) < 3 or t in STOP or title.get(t) or any(
+                    t == norm(x) for x in c.terms.get(prod, [])) or re.search(rf"\b{re.escape(t)}\b", c.model_norm):
+                continue
+            sec, x = next((sec, x) for p in ps for sec in pages[p] for x in sec["passages"]
+                          if term in prose(x["text"]) and len(prose(x["text"]).split()) >= 8)
+            out.append({"kind": "product_contrast", "score": (share - other) * (1 + share * len(ps)), "element": prod,
+                        "what": f"`{term}` on {k} of {len(ps)} pages about {prod} and {other:.0%} of the other "
+                                f"products' pages; not in the model", "evidence": [ev(sec, x)]})
+    return out
+
+
+def open_tbds(c: Corpus) -> list[dict]:
+    out = []
+    for name, el in c.model["elements"].items():
+        if el["kind"] != "part" and not el["role"]:
+            continue
+        items = [(a, at) for a, at in el["attrs"].items() if at.get("tbd")]
+        if el.get("tbd"):
+            items.append(("", {"tbd": el["tbd"]}))
+        for attr, at in items:
+            want = [w for w in camel_words(attr) if w not in STOP]
+            cands = []
+            for sec in c.sections:
+                for ps in sec["passages"]:
+                    if ps["cited"]:
+                        continue
+                    spec = c.specificity(ps["norm"], {name})
+                    if spec and (not want or any(w in ps["norm"] for w in want)) and QUANTITY.search(prose(ps["text"])):
+                        short = 1.0 if len(ps["text"]) < 600 else 0.5
+                        cands.append((spec * short + (0.5 if sec["cited_page"] else 0), sec, ps))
+            cands.sort(key=lambda x: -x[0])
+            out.append({"kind": "open_tbd", "score": 1.0 + 0.2 * min(len(cands), 5), "element": name,
+                        "what": f"TBD {name}.{attr or '(element)'}: {at['tbd']}",
+                        "evidence": [ev(s, p) for _, s, p in cands[:3]]})
+    return out
+
+
+def siblings(c: Corpus) -> list[dict]:
+    groups = defaultdict(list)
+    for name, el in c.model["elements"].items():
+        if el["kind"] == "part" and el["role"] in ("module", "product", "feature"):
+            groups[el["role"]].append(name)
+    out = []
+    for role, names in groups.items():
+        if len(names) < 3:
+            continue
+        kinds = {n: {camel_words(a)[-1] for a, at in c.model["elements"][n]["attrs"].items() if at["value"]}
+                 for n in names}
+        count = Counter(k for ks in kinds.values() for k in ks)
+        for k, have in count.items():
+            if have < 2 or have / len(names) < 0.5 or have == len(names):
+                continue
+            for n in names:
+                if k not in kinds[n]:
+                    out.append({"kind": "sibling", "score": have / len(names), "element": n,
+                                "what": f"{have} of {len(names)} {role}s carry a `{k}` value; {n} does not",
+                                "evidence": []})
+    return out
+
+
+FINDERS = (read_unused, table_values, product_contrast, unread_related, unmodeled_terms, open_tbds, siblings)
+
+
+def report(model_path: Path, wiki_dir: Path, seen: list[Path]) -> list[dict]:
+    model = parse_model(model_path.read_text(encoding="utf-8"))
+    c = Corpus(wiki_kb.Wiki(wiki_dir), model, seen_shingles(seen))
+    gaps = []
+    for finder in FINDERS:
+        found = sorted(finder(c), key=lambda g: -g["score"])
+        top = found[0]["score"] if found else 1
+        for rank, g in enumerate(found):
+            g["rank_in_kind"] = rank + 1
+            g["score"] = round(g["score"] / top, 3)
+        gaps += found
+    # merge: interleave the kinds by their scaled score, so no finder's long tail buries another's head
+    return sorted(gaps, key=lambda g: (-g["score"], g["rank_in_kind"]))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("model", type=Path)
+    ap.add_argument("wiki", type=Path)
+    ap.add_argument("--seen", type=Path, nargs="*", default=[])
+    ap.add_argument("--top", type=int, default=30)
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    gaps = report(a.model, a.wiki, a.seen)
+    if a.json:
+        print(json.dumps(gaps[:a.top] if a.top else gaps, indent=1))
+        return
+    by = Counter(g["kind"] for g in gaps)
+    print(f"{len(gaps)} gaps: " + ", ".join(f"{k} {v}" for k, v in by.items()) + "\n")
+    for g in gaps[:a.top]:
+        print(f"[{g['kind']} {g['score']:.2f}] {g['what']}" + (f"  ({g['element']})" if g["element"] else ""))
+        for e in g["evidence"][:1]:
+            print(f"    {e['path']} (line {e['line']}) § {e['heading']}: {e['text'][:160]}")
+
+
+if __name__ == "__main__":
+    main()

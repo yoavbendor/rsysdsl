@@ -644,3 +644,86 @@ def test_coverage_puts_related_targets_first(tmp_path):
     order = loop._related_first(w, secs, {"Pump.md": [(10, 10)]}, [seals], "")
     assert [(s["path"], s["heading"]) for s in order] == [("Motor.md", "Ratings"), ("Pump.md", "Seals")]
     assert order[0]["via"][1] == 0.81
+
+
+def _gap_wiki(tmp_path):
+    """A product line's wiki: two member pages per product; the J pages share a rover the model lacks."""
+    root = tmp_path / "gwiki"
+    root.mkdir()
+    pages = {
+        "Flight 1.md": "# Flight 1\n\nFlight 1 flew the basic lander to the surface and back with the crew of three.\n",
+        "Flight 2.md": "# Flight 2\n\nFlight 2 flew the basic lander to the surface and back with the crew of three.\n",
+        "Flight 3.md": "# Flight 3\n\nFlight 3 carried the Surface Rover Unit and the lander to the surface for long stays.\n",
+        "Flight 4.md": "# Flight 4\n\nFlight 4 carried the Surface Rover Unit and the lander to the surface for long stays.\n",
+        "Lander.md": "# Lander\n\nThe lander weighs 15000 kg and stays 34 hours. Its cells give 7.2 V at 5.2 Ah = 37 Wh.\n\n"
+                     "Related: [[Flight 3#Flight 3|Flight 3]] (0.91)\n",
+        "Parts.md": "# Parts\n\n" + "\n".join(f"Name: part{i}; Kind: {'pump' if i % 2 else 'valve'}; Mass: {i} kg"
+                                         for i in range(6)) + "\n",
+    }
+    for name, text in pages.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+GAP_MODEL = '''package Line {
+    part def Lander {
+        doc /* The lander. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute mass : Real default 15000.0 [kg] {
+            doc /* Source: Lander.md (line 3): "The lander weighs 15000 kg" */
+        }
+    }
+    part def Pump {
+        doc /* A pump. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute mass : Real default 1.0 [kg] { doc /* Source: Parts.md (line 4): "Kind: pump" */ }
+    }
+    part def Valve {
+        doc /* A valve, used in Parts. */
+        @SysmlStdProductLine::PlElement { role = "module"; }
+        attribute flow : Real {
+            doc /* Not found. */
+            @TbdMetadata::TBD { category = "value"; reason = "no valve flow in the wiki; a; b {c}"; }
+        }
+    }
+    part def ShortTrip {
+        doc /* Short trips: Flight 1 and 2. */
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+    part def LongTrip {
+        doc /* Long trips: Flight 3 and 4. */
+        @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+}
+'''
+
+
+def test_gap_report_parses_roles_values_sources_and_tbds():
+    import gap_report
+    m = gap_report.parse_model(GAP_MODEL)
+    els = m["elements"]
+    assert els["Lander"]["role"] == "module" and els["LongTrip"]["role"] == "product"
+    assert els["Lander"]["attrs"]["mass"]["value"].startswith("15000.0")
+    assert els["Valve"]["attrs"]["flow"]["tbd"] == "no valve flow in the wiki; a; b {c}"
+    assert ("Lander.md", 3, "The lander weighs 15000 kg") in m["quotes"]
+    terms = gap_report.model_terms(m)
+    assert "flight 3" in terms["LongTrip"] and "flight 4" in terms["LongTrip"]  # "Flight 3 and 4"
+
+
+def test_gap_report_finds_unused_values_contrast_tbds_and_siblings(tmp_path):
+    import gap_report
+    wiki = _gap_wiki(tmp_path)
+    model = tmp_path / "m.sysml"
+    model.write_text(GAP_MODEL, encoding="utf-8")
+    seen = tmp_path / "seen.txt"  # the modeler read the lander page only
+    seen.write_text((wiki / "Lander.md").read_text(encoding="utf-8"), encoding="utf-8")
+    gaps = gap_report.report(model, wiki, [seen])
+    by = {}
+    for g in gaps:
+        by.setdefault(g["kind"], []).append(g)
+    unused = by["read_unused"][0]  # the cited paragraph's other values
+    assert unused["what"].startswith("cited for another value") and "7.2 V" in unused["what"] and "15000" not in unused["what"]
+    assert any("`Surface Rover Unit`" in g["what"] and g["element"] == "LongTrip" for g in by["product_contrast"])
+    assert any("Valve.flow" in g["what"] for g in by["open_tbd"])
+    assert any(g["element"] == "Valve" and "`mass`" in g["what"] for g in by["sibling"])  # 2 of 3 modules have one
+    assert all(0 <= g["score"] <= 1 for g in gaps)
