@@ -12,10 +12,15 @@ tags:
 - docmem
 - docmem/status/ok
 - docmem/source/other
+- docmem/revision/draft
+revision_status: draft
 ---
 
 > [!info] Source
 > [Open original ↗](file:///corpus/Shared%20Documents/Engineering/Drafts/System%20Specification.html) · status `ok`
+
+> [!caution] Draft revision
+> The folder or the document's own status line marks this as a draft revision: a value here may not be the current one.
 
 # System Specification
 

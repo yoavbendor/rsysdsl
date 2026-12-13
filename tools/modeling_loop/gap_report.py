@@ -343,13 +343,14 @@ def named_value(c: Corpus) -> list[dict]:
     (seen passages only) cannot list. Spec-sheet lines (`Thrust: 3,500 lbf`) and pages the model cites rank first;
     a passage ranks by its most specific name, not by how many generic names it holds."""
     import truth
-    held = held_values(c)
     bare = re.sub(r"[\s,]", "", re.sub(r'Source:[^"\n]*"[^"]*"', "", c.model["text"]).lower())
 
-    def modeled(q: str) -> bool:
+    def modeled(q: str, held: list[str]) -> bool:
+        """Held by one of the passage's elements (another part's 24 V is not this part's), in a unit of the same
+        dimension; or written as is in the model outside a quote."""
         if re.sub(r"[\s,]", "", q.lower()) in bare or not truth.quantities(q):
             return True
-        return any(truth.value_in_quote(v, q) for v in held)  # in a unit of the same dimension only
+        return any(truth.value_in_quote(v, q) for v in held)
     out = []
     for sec in c.sections:
         for ps in sec["passages"]:
@@ -360,17 +361,21 @@ def named_value(c: Corpus) -> list[dict]:
             names = c.term_hits(ctx)
             if not names:
                 continue
-            q = sorted({x.strip() for x in QUANTITY.findall(text) if not modeled(x.strip())})
+            held = [v for n in names for v in held_for(c, n)]
+            q = sorted({x.strip() for x in QUANTITY.findall(text) if not modeled(x.strip(), held)})
             if not q:
                 continue
             best = max((c.idf.get(t, 0) for n in names for t in c.terms[n] if t in ctx and _word(t).search(ctx)),
                        default=0)
             spec = len(text) < 160 and SPEC_LINE.match(text)  # `Thrust: 3,500 lbf`, a spec sheet's line
             score = min(len(q), 3) * (1 + best) * (2 if sec["cited_page"] else 1) * (2 if spec else 1)
-            out.append({"kind": "named_value", "score": score, "element": ", ".join(names[:3]), "quantities": q,
-                        "what": f"names {', '.join(names[:3])}; not in the model: {', '.join(q[:5])}",
-                        "evidence": [ev(sec, ps)]})
-    return out
+            vision = " (AI-generated description of a figure: check the figure, or hold it as a TBD)" \
+                if sec.get("vision") else ""
+            out.append(old_revision({"kind": "named_value", "score": score / (2 if vision else 1),
+                        "element": ", ".join(names[:3]), "quantities": q,
+                        "what": f"names {', '.join(names[:3])}; not in the model: {', '.join(q[:5])}{vision}",
+                        "evidence": [ev(sec, ps)]}, sec))
+    return one_copy(c, out)
 
 
 def held_values(c: Corpus, element: str | None = None) -> list[str]:
@@ -387,47 +392,103 @@ def pipe_table_values(c: Corpus) -> list[dict]:
     """Numeric cells of markdown tables (`| Mass | 12 kg | 40 kg |`) the model holds nowhere, on the element a column
     header names (a product, a part), else the one the row label, heading or page names. named_value skips table
     lines and table_value reads categorical columns only: without this, a spec table on a page the model never cited
-    is invisible."""
-    import truth
+    is invisible. Each table of a section (a run of consecutive table lines) is read with its own header."""
     out = []
     for sec in c.sections:
         rows = [ps for ps in sorted(sec["passages"], key=lambda p: p["line"]) if prose(ps["text"]).lstrip().startswith("|")]
-        if len(rows) < 2:
+        tables, run = [], []
+        for ps in rows:
+            gap = 2 if len(run) == 1 else 1  # the `|---|` line under a header is not a passage
+            if run and ps["line"] - run[-1]["line"] > gap:
+                tables.append(run)
+                run = []
+            run.append(ps)
+        tables.append(run)
+        for table in tables:
+            if len(table) >= 2:
+                out += _table_values(c, sec, table)
+    return one_copy(c, out)
+
+
+INDEX_HEADER = re.compile(r"^(?:[A-Z]{1,2} — )?(?:row|#|no\.?|nr\.?|pos\.?|item)$", re.I)
+
+
+def _index_columns(header: list[str], body: list[list[str]]) -> set[int]:
+    """Columns that only number the rows: docmem's `Row`, a BOM's `Item`, `#`."""
+    out = set()
+    for k, h in enumerate(header):
+        vals = [r[k] for r in body if k < len(r) and r[k]]
+        if INDEX_HEADER.match(h.strip()) and all(re.fullmatch(r"\d+", v) for v in vals):
+            out.add(k)
+    return out
+
+
+def _row_element(c: Corpus, cells: list[str], label_k: int, naming: list[int], page_ctx: str) -> str | None:
+    """The row label's element, else the first naming cell's (its rating stripped: `Pump controller, 24 V`), else
+    the heading's or page's."""
+    hits = c.term_hits(norm(cells[label_k])) if label_k < len(cells) else []
+    for k in naming:
+        if hits:
+            break
+        if k < len(cells) and cells[k]:
+            hits = c.term_hits(norm(QUANTITY.sub(" ", cells[k])))
+    return (hits or c.term_hits(page_ctx) or [None])[0]
+
+
+def held_for(c: Corpus, el: str) -> list[str]:
+    """The values the element and its specialisation ancestors hold."""
+    out, todo, seen = [], [el], set()
+    while todo:
+        e = todo.pop()
+        if e in seen or e not in c.model["elements"]:
             continue
-        header = _cells(rows[0]["text"])
-        col_el = [(c.term_hits(norm(h)) or [None])[0] for h in header]
-        interface = any(INTERFACE_COLUMN.search(h) for h in header)
-        page_ctx = norm(f"{sec['path'][:-3]} {sec['heading']}")
-        for ps in rows[1:]:
-            if ps["cited"] or set(prose(ps["text"])) <= set("|-: "):
+        seen.add(e)
+        out += held_values(c, e)
+        todo += [s.split("::")[-1] for s in c.model["elements"][e].get("supers", [])]
+    return out
+
+
+def _table_values(c: Corpus, sec: dict, table: list[dict]) -> list[dict]:
+    import truth
+    header = _cells(table[0]["text"])
+    body = [(ps, _cells(ps["text"])) for ps in table[1:] if not set(prose(ps["text"])) <= set("|-: ")]
+    index = _index_columns(header, [cells for _, cells in body])
+    label_k = next((k for k in range(len(header)) if k not in index), 0)
+    col_el = [(c.term_hits(norm(h)) or [None])[0] for h in header]
+    # an interface table (`| Signal | From | To | Rate |`) or a parts list (`| Item | Description | Mass |`) names
+    # its rows' elements in cells
+    naming = [k for k, h in enumerate(header) if k not in index and k != label_k
+              and (INTERFACE_COLUMN.search(h) or PART_COLUMN.search(h))]
+    if any(INTERFACE_COLUMN.search(h) for h in header):
+        naming = [k for k in range(len(header)) if k not in index and k != label_k]
+    page_ctx = norm(f"{sec['path'][:-3]} {sec['heading']}")
+    out = []
+    for ps, cells in body:
+        if ps["cited"] or not cells:
+            continue
+        row_el = _row_element(c, cells, label_k, naming, page_ctx)
+        for k, cell in enumerate(cells):
+            el = (col_el[k] if k < len(col_el) else None) or row_el
+            if k in index or k == label_k or not el:
                 continue
-            cells = _cells(ps["text"])
-            # the row label names the element, else (an interface table: `| Signal | From | To | Rate |`) the first
-            # word cell that names one, else the heading or page
-            named = [c.term_hits(norm(x)) for x in cells if x and not QUANTITY.search(x)] if interface else []
-            row_el = (c.term_hits(norm(cells[0])) or next((h for h in named if h), None)
-                      or c.term_hits(page_ctx) or [None])[0] if cells else None
-            for k, cell in enumerate(cells[1:], 1):
-                el = (col_el[k] if k < len(col_el) else None) or row_el
-                if not el:
-                    continue
-                dur = DURATION.search(cell)  # `04 h, 36 m, 24 s` is one time, not hours plus metres
-                qs = [dur.group(0)] if dur else [x.strip() for x in QUANTITY.findall(cell)]
-                held = held_values(c)
-                new = [q for q in qs if not any(truth.value_in_quote(v, q) for v in held)]
-                if not new:
-                    continue
-                label = cells[0] or "value"
-                column = header[k] if k < len(header) and header[k] else ""  # the variant, or the quantity's name
-                where = f"table row '{label}'" + (f", column '{column}'," if column else "")
-                out.append({"kind": "pipe_table", "score": (2 if sec["cited_page"] else 1) * (1 + len(new) / 2),
-                            "element": el, "quantities": new,
-                            "what": f"{where} gives {el}: {', '.join(new)}; not in the model",
-                            "evidence": [ev(sec, ps)]})
+            dur = DURATION.search(cell)  # `04 h, 36 m, 24 s` is one time, not hours plus metres
+            qs = [dur.group(0)] if dur else [x.strip() for x in QUANTITY.findall(cell)]
+            held = held_for(c, el)
+            new = [q for q in qs if not any(truth.value_in_quote(v, q) for v in held)]
+            if not new:
+                continue
+            label = cells[label_k] if label_k < len(cells) and cells[label_k] else "value"
+            column = header[k] if k < len(header) and header[k] else ""  # the variant, or the quantity's name
+            where = f"table row '{label}'" + (f", column '{column}'," if column else "")
+            out.append(old_revision({"kind": "pipe_table", "score": (2 if sec["cited_page"] else 1) * (1 + len(new) / 2),
+                                     "element": el, "quantities": new,
+                                     "what": f"{where} gives {el}: {', '.join(new)}; not in the model",
+                                     "evidence": [ev(sec, ps)]}, sec))
     return out
 
 
 # the columns of an interface table (an ICD's signal list): its rows name their elements in cells
+PART_COLUMN = re.compile(r"\b(description|part|component|equipment|device|unit name|name)\b", re.I)
 INTERFACE_COLUMN = re.compile(r"\b(from|to|source|destination|sender|receiver|producer|consumer|transmitter)\b", re.I)
 DURATION = re.compile(r"\d+\s*(?:h|hr|d)\b[ ,]*\d+\s*(?:m|min)\b(?:[ ,]*\d+\s*s\b)?")
 GENERIC_ATTR = {"min", "max", "nominal", "total", "value", "rated", "typical"}
@@ -459,6 +520,8 @@ def conflicts(c: Corpus) -> list[dict]:
             if not vu or v is None or not src or not words:
                 continue
             for sec in c.sections:
+                if sec.get("revision"):  # a superseded or draft revision disagrees with the current one by design
+                    continue
                 for ps in sec["passages"]:
                     if (sec["path"], ps["line"]) == src or name not in c.term_hits(ps["norm"]):
                         continue
@@ -469,7 +532,34 @@ def conflicts(c: Corpus) -> list[dict]:
                                             f"says {', '.join(hit)}: hold both as a TBD citing both, or show why one "
                                             "is about something else",
                                     "evidence": [ev(sec, ps)]})
+    return one_copy(c, out)
+
+
+def copy_group(c: Corpus) -> dict[str, str]:
+    """{page: the first page of its document}: docmem's `same_as` pages (one document as PDF and HTML) are one."""
+    out = {}
+    for sec in c.sections:
+        out.setdefault(sec["path"], min([sec["path"], *sec.get("same_as", [])]))
     return out
+
+
+def one_copy(c: Corpus, items: list[dict]) -> list[dict]:
+    """The items of one document saved in several formats, once: the first copy's."""
+    group, first, out = copy_group(c), {}, []
+    for g in items:
+        path = g["evidence"][0]["path"]
+        key = (group.get(path, path), g["kind"], g["element"], tuple(g.get("quantities") or ()))
+        if first.setdefault(key, path) == path:  # another copy's item is dropped; one page's repeats are kept
+            out.append(g)
+    return out
+
+
+def old_revision(g: dict, sec: dict) -> dict:
+    """An item from a superseded or draft revision ranks below the current documents' and says so."""
+    if sec.get("revision"):
+        g["score"] /= 4
+        g["what"] += f" (from a {sec['revision']} revision: check the current document)"
+    return g
 
 
 def _conflict_in(c: Corpus, name: str, words: list[str], value: str, v_si: float, vu: tuple, text: str) -> list[str]:

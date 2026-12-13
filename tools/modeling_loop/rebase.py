@@ -57,7 +57,8 @@ def rebase(crate: Path, wiki: Path, write: bool = False) -> dict:
 
 
 def open_disputes(proj: Path, gone: list[dict], rnd: int) -> int:
-    """A quote no longer on its page: the value facts citing it become open disputes (`source_changed`)."""
+    """A quote no longer on its page: the facts citing it (values, parts, ports) become open disputes
+    (`source_changed`)."""
     import ledger as lg
     import model_index as mi
     model = proj / "rounds" / f"r{rnd:02d}" / "model.sysml"
@@ -65,10 +66,13 @@ def open_disputes(proj: Path, gone: list[dict], rnd: int) -> int:
         return 0
     lost = {(g["path"], g["quote"]) for g in gone}
     rows = []
-    for fct in lg.facts(mi.load(model)):
+    import judge
+    idx = mi.load(model)
+    els = idx["elements"]
+    for fct in lg.facts(idx):
         for s in fct.get("sources", []):
             if (s["path"], s["quote"]) in lost:
-                rows.append({"key": fct["key"], "id": fct["id"], "statement": f"{fct['subject']} = {fct['value']}",
+                rows.append({"key": fct["key"], "id": fct["id"], "statement": judge.statement(fct, els),
                              "verdict": "source_changed", "sources": [{"path": s["path"], "line": s["line"]}],
                              "note": "the quote is no longer on its page after a re-export", "round": rnd,
                              "status": "open"})

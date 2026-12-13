@@ -43,7 +43,9 @@ The round:
       marked `"review": "uphold"` was ruled on by the reviewer: the judge is right, fix or retract it. One marked
       `overruled` is settled; leave it.
    b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
-      or retract.
+      or retract. `vision_text` means the quote is a model's description of a figure (the page marks it
+      "AI-generated description"), not the source's text: cite a text passage that states the value, or make the
+      attribute a TBD.
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:
       the behaviour_finder passages). When the wiki states nothing more for that aspect, take the next lowest.
    d. gap_report values and part_finder candidates (a part the passage says an element has, with its values).
@@ -51,6 +53,9 @@ The round:
       passages; if they are about the same thing, make the attribute a TBD whose reason cites both
       (`tbd_value = "Conflict: A.md (line 40) states 45 W, B.md (line 88) states 52 W"`, after a
       `ledger.py retract` of the old value); if one is about something else, keep the value and say why in notes.md.
+      An item marked `from a superseded revision` or `from a draft revision` comes from an old or unfinished copy of a
+      document (its `Archive/` or `Drafts/` folder, or its own status line): model the current document's value
+      instead, and cite the old one only to record what changed.
    Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state,
    and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
    notes.md with what you checked.

@@ -91,6 +91,9 @@ def _around(line: str, rx: re.Pattern, width: int = 400) -> str:
     return ("…" if lo else "") + line[lo:lo + width] + ("…" if lo + width < len(line) else "")
 
 
+VISION_CALLOUT = re.compile(r">\s*\[!warning\]\s*AI-generated description", re.I)
+
+
 class Wiki:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
@@ -201,6 +204,22 @@ class Wiki:
         found = {Path(ln).resolve() for ln in run.stdout.decode("utf-8", "replace").splitlines() if ln}
         return [p for p in files if p in found]
 
+    def _front_matter(self, meta: list[str]) -> tuple[str | None, list[str]]:
+        """docmem's note header: `revision_status` (superseded, draft) and `same_as` (the same document in another
+        format), as page paths."""
+        revision, same, in_same = None, [], False
+        for ln in meta:
+            m = re.match(r"revision_status:\s*(\S+)", ln)
+            if m:
+                revision = m.group(1).strip("'\"")
+            in_same = ln.startswith("same_as:") or (in_same and ln.startswith("- "))
+            link = re.search(r"\[\[([^\]|#]+)", ln) if in_same else None
+            if link:
+                f, _ = self.resolve(link.group(1))
+                if f is not None:
+                    same.append(self.rel(f))
+        return revision, same
+
     def sections(self) -> list[dict]:
         """Every page section with text, as the coverage check takes them: path (the page file), title, heading,
         passages (paragraphs with their line numbers), its line range, and its `Related:` links as
@@ -217,6 +236,7 @@ class Wiki:
             i = 0
             if lines and lines[0] == "---":
                 i = next((k for k in range(1, len(lines)) if lines[k] == "---"), 0) + 1
+            revision, same_as = self._front_matter(lines[1:max(i - 1, 1)])
             cur = {"heading": p.stem, "start": i + 1, "passages": [], "related": []}
             para, para_line = [], 0
 
@@ -231,7 +251,8 @@ class Wiki:
                     out.append({"path": rel, "title": p.stem, "doc_title": p.stem, "heading": cur["heading"],
                                 "text": "\n".join(x["text"] for x in cur["passages"]),
                                 "passages": list(cur["passages"]), "lines": (cur["start"], end),
-                                "related": list(cur["related"])})
+                                "related": list(cur["related"]), "vision": cur.get("vision", False),
+                                "revision": revision, "same_as": same_as})
 
             for k in range(i, len(lines)):
                 ln = lines[k]
@@ -244,6 +265,8 @@ class Wiki:
                     cur["related"] += [(t, float(sc)) for t, sc in RELATED_LINK.findall(ln)]
                 elif not ln.strip() or ln.startswith(">"):  # callouts: source box, link lists
                     flush_para()
+                    if VISION_CALLOUT.match(ln):  # docmem's flag: a model described a figure; not source text
+                        cur["vision"] = True
                 else:
                     if not para:
                         para_line = k + 1
