@@ -147,6 +147,13 @@ def score_value(ix: Index, f: dict) -> tuple[str, str]:
         where = ix.label.get(el, el) + " " + " ".join(lg.gr.camel_words(attr))
         subj_ok = any(covers(a, where) for a in f.get("subject", []))
         hits.append(("found" if subj_ok else "value_elsewhere", f"{fact['subject']} = {fact['value']}"))
+    if not dim(f.get("unit")):  # a count can be a multiplicity: `part wheels[4] : Wheel`
+        named = set(ix.named(f.get("subject", [])))
+        for fact in ix.facts:
+            if fact["relation"] == "part_of" and str(fact.get("mult", "")).strip() == f"{want:g}" and (
+                    fact["subject"] in named or any(covers(a, " ".join(lg.gr.camel_words(fact.get("usage", ""))))
+                                                    for a in f.get("subject", []))):
+                hits.append(("found", f"{fact['object']}.{fact.get('usage', '')}[{fact['mult']}] : {fact['subject']}"))
     hits.sort(key=lambda h: h[0] != "found")
     return hits[0] if hits else ("missing", "")
 
