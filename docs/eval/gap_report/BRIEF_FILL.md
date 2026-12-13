@@ -28,7 +28,8 @@ most siblings have).
 
 1. Emit, then `cp <WORK>/model.sysml <WORK>/model_0.sysml` and `cp <WORK>/model.sysml <WORK>/model_prev.sysml`.
    Run `cargo test -q --offline` once to see it passes.
-2. Run *gaps*. Take the gaps in order. **Fill at most 8 gaps** from this list (one at a time):
+2. Run *gaps*. **Work through the first 8 gaps of this first list, in its order** (one at a time; each counts,
+   whether you fill it or decline it; the list's order changes as you work, so keep to the first one):
    - read the passage (and its section) in the wiki;
    - if the model should have it: add or change the attribute, part, variant or feature, every value with a
      `/// Source: <page file> (line N): "verbatim quote"` from a line you read; an open TBD it resolves goes;
@@ -37,7 +38,7 @@ most siblings have).
    - `cargo test -q --offline`, emit; fix what breaks.
    **Arm `harvest`, after each filled gap:** run *after a fill*. For every `from the fill:` line (items of the
    passages you just cited, and of their sections): model it with a source, or decide it, and log each one with
-   *decide* (`modeled` for what you modeled). These items do not count toward the 8. Then
+   *decide* (`modeled` for what you modeled; the id is in brackets). These items do not count toward the 8. Then
    `cp <WORK>/model.sysml <WORK>/model_prev.sysml` and go on with the next gap of the first list.
    **Arm `plain`:** no harvest step; just go on with the next gap.
 3. At the end: `cargo test -q --offline`, emit,

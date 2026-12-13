@@ -549,7 +549,7 @@ def harvest_first(model_path: Path, wiki_dir: Path, since: Path, log: Path | Non
     items = harvest.harvest(model_path, wiki_dir, since=since, log=log)
     return [{"kind": "harvest", "score": 1.0 + it["priority"] / 10, "rank_in_kind": i + 1, "element": ", ".join(it["names"]),
              "item": it["item"], "id": it["id"],
-             "what": f"from the fill: `{it['item']}` ({it['type']}, {it['why']}) not in the model",
+             "what": f"from the fill: [{it['id']}] `{it['item']}` ({it['type']}, {it['why']}) not in the model",
              "evidence": [{"path": it["path"], "heading": it["heading"], "line": it["line"], "text": it["context"]}]}
             for i, it in enumerate(items)]
 
