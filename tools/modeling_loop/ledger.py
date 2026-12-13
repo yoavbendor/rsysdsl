@@ -218,6 +218,11 @@ def cited(f: dict, els: dict) -> list[dict]:
             return src
     if f["relation"] == "has_state" and (src := _sources(own.get(f["object"], ""))):
         return src
+    if f["relation"] in ("satisfies", "verifies"):  # what the requirement says, then where the part is
+        req = _sources(els.get(f["object"].split(".")[0], {}).get("doc", ""))
+        part = _sources(els.get(subj, {}).get("doc", ""))
+        if req or part:
+            return req[:1] + part[:1] if req and part else req or part
     for name in (subj, f["object"].split("->")[0].split(".")[0]):
         if src := _sources(els.get(name, {}).get("doc", "")):
             return src

@@ -35,6 +35,8 @@ The round:
    `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.
+      Disputes with one cause (the same missing element, the same wrong passage) are one item: fix the cause,
+      for example add the element the passages name, rather than moving each fact to another place.
    b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
       or retract.
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:

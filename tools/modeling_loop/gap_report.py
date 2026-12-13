@@ -103,7 +103,7 @@ def _mask(text: str):
     return text, docs, strs
 
 
-DEF = re.compile(r"^\s*(?:abstract\s+)?(part|item|port|enum|requirement|action|attribute|occurrence)\s+def\s+(\w+)"
+DEF = re.compile(r"^\s*(?:abstract\s+)?(part|item|port|enum|requirement|action|attribute|occurrence)\s+def\s+(?:<'[^']*'>\s*)?(\w+)"
                  r"(?:\s*:>\s*([\w:, ]+))?")
 ATTR = re.compile(r"^\s*attribute\s+(?::>>\s*)?(\w+)\s*(?::\s*[\w:~]+)?\s*(?:(default|=)\s*([^{;]+))?")
 SOURCE = re.compile(r"Source:\s*(.+?)\s*\(line (\d+)\):\s*\"([^\"]+)\"")
