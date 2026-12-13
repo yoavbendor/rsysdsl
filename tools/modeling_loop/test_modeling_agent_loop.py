@@ -749,7 +749,7 @@ def test_harvest_lists_a_cited_passages_other_values_and_respects_the_log(tmp_pa
     new = tmp_path / "new.sysml"
     new.write_text(GAP_MODEL.replace('Source: Parts.md (line 4): "Kind: pump"',
                                      'Source: Flight 3.md (line 3): "carried the Surface Rover Unit"'), encoding="utf-8")
-    fresh = harvest.harvest(new, wiki, since=old)
+    fresh = harvest.harvest(new, wiki, since=old, names=True)
     # the quote is on both long-trip pages, so both passages are newly cited; nothing from the rest of the wiki
     assert fresh and {it["path"] for it in fresh} <= {"Flight 3.md", "Flight 4.md"} and fresh[0]["why"] == "newly cited"
 

@@ -40,9 +40,11 @@ import wiki_kb  # noqa: E402
 # ---------------------------------------------------------------- text normalisation
 
 LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]")
+# a number and its unit; not part of a clock time (`12:00 m`), a longer word (`31 minutes` is not `31 mi`) or an
+# id (`39A`: one-letter units need a space, except U, V, W as in `1U`, `7.2V`)
 QUANTITY = re.compile(
-    r"\b\d[\d,]*(?:\.\d+)?\s?(?:%|percent|[kMG]?(?:W|Wh|V|A|Ah|Hz|bps|B)\b|km|kg|lb|lbf|t\b|m\b|ft|mi|"
-    r"s\b|min|h\b|hours?|days?|°|deg|N\b|kN|MN|GB|MB|kB|U\b)", re.I)
+    r"(?<![\d:.])\b\d[\d,]*(?:\.\d+)?(?:\s?(?:%|percent|°|[kMG]?(?:Wh|Ah|Hz|bps|B|W|V)|km|kg|lbf|lb|ft|mi|deg|kN|MN|"
+    r"GB|MB|kB|min|hours?|days?|U)|\s(?-i:A|t|m|s|h|N))(?![A-Za-z])", re.I)
 STOP = set("""a an the of and or to in on for by with from at as is are was were be been it its this that these
 those into over under than then there their which who what when where how not no yes also can may one two three
 module feature product mission feat def part core attribute value""".split())

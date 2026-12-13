@@ -66,13 +66,13 @@ def sentence(text: str, item: str) -> str:
     return text[a:(b + 1 if 0 <= b < i + 200 else i + 200)].strip()
 
 
-def passage_items(c: gr.Corpus, text: str) -> list[tuple[str, str]]:
-    """(type, item) for each quantity and specific name of the text the model lacks."""
+def passage_items(c: gr.Corpus, text: str, names: bool = False) -> list[tuple[str, str]]:
+    """(type, item) for each quantity (and, with names, each specific name) of the text the model lacks."""
     out, prose = [], gr.prose(text)
     for q in sorted({x.strip() for x in gr.QUANTITY.findall(prose)}):
         if re.sub(r"[\s,]", "", q.lower()) not in c.model_compact:
             out.append(("quantity", q))
-    if len(prose.split()) >= 8:  # names in sentences, not in menus
+    if names and len(prose.split()) >= 8:  # names in sentences, not in menus
         for n in sorted(set(gr.NAME.findall(prose))):
             t = gr.norm(n)
             if len(t) >= 3 and t not in gr.STOP and t not in c.generic and not re.search(rf"\b{re.escape(t)}\b",
@@ -109,8 +109,8 @@ def pick_passages(c: gr.Corpus, given: list[str], since: dict | None, related: b
     picked = {(s["path"], p["line"]) for s, p, _ in chosen}
     more = []
     for s, p, _ in list(chosen):
-        for q in s["passages"]:
-            if (s["path"], q["line"]) not in picked:
+        for q in s["passages"]:  # neighbours only where they name something the model has
+            if (s["path"], q["line"]) not in picked and c.term_hits(q["norm"]):
                 picked.add((s["path"], q["line"]))
                 more.append((s, q, "same section"))
         if related:
@@ -124,22 +124,30 @@ def pick_passages(c: gr.Corpus, given: list[str], since: dict | None, related: b
 
 
 def harvest(model_path: Path, wiki_dir: Path, *, since: Path | None = None, seen: list[Path] = (),
-            log: Path | None = None, passages: list[str] = (), related: bool = False) -> list[dict]:
+            log: Path | None = None, passages: list[str] = (), related: bool = False,
+            names: bool = False) -> list[dict]:
     model = gr.parse_model(model_path.read_text(encoding="utf-8"))
     c = gr.Corpus(wiki_kb.Wiki(wiki_dir), model, gr.seen_shingles(list(seen)))
     c.generic = {t for t, df in c.name_df().items() if df > max(gr.Corpus.GENERIC * len(c.sections), 15)}
     old = gr.parse_model(since.read_text(encoding="utf-8")) if since else None
     decided = read_log(log)
-    out = []
+    out, shown = [], {}
     for sec, ps, why in pick_passages(c, list(passages), old, related):
-        for typ, item in passage_items(c, ps["text"]):
+        for typ, item in passage_items(c, ps["text"], names):
             iid = item_id(sec["path"], ps["line"], item)
             if iid in decided or (typ == "name" and "name:" + gr.norm(item) in decided):
+                continue
+            key = re.sub(r"\s", "", item.lower())  # one item once: `3U` in four passages is one decision
+            if key in shown:
+                shown[key]["also"] += 1
                 continue
             out.append({"id": iid, "type": typ, "item": item, "path": sec["path"], "line": ps["line"],
                         "heading": sec["heading"], "why": why, "context": sentence(ps["text"], item),
                         "names": c.term_hits(ps["norm"])[:3],
-                        "priority": round(WHY_WEIGHT[why] * (1.5 if typ == "quantity" else 1.0), 2)})
+                        "also": 0,
+                        "priority": round(WHY_WEIGHT[why] * (1.5 if typ == "quantity" else 1.0)
+                                          * (1.3 if c.term_hits(ps["norm"]) else 1.0), 2)})
+            shown[key] = out[-1]
     return sorted(out, key=lambda x: (-x["priority"], x["path"], x["line"]))
 
 
@@ -164,7 +172,8 @@ def main():
     ls.add_argument("--log", type=Path)
     ls.add_argument("--passage", action="append", default=[])
     ls.add_argument("--related", action="store_true")
-    ls.add_argument("--top", type=int, default=40)
+    ls.add_argument("--names", action="store_true", help="also names (MCX-N, Lunar Roving Vehicle), not only values")
+    ls.add_argument("--top", type=int, default=10)
     ls.add_argument("--json", action="store_true")
     dc = sub.add_parser("decide")
     dc.add_argument("--log", type=Path, required=True)
@@ -178,14 +187,16 @@ def main():
         decide(a.log, a.id, a.decision, a.element, a.note, {"item": a.item} if a.item else None)
         print(f"logged {a.id}: {a.decision}")
         return
-    items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related)
+    items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related,
+                    names=a.names)
     if a.json:
         print(json.dumps(items[:a.top] if a.top else items, indent=1))
         return
     print(f"{len(items)} unmodeled items" + (f", first {a.top}" if len(items) > a.top else "") + ":")
     for it in items[:a.top]:
         print(f"[{it['id']}] {it['item']}  ({it['type']}, {it['why']}) {it['path']} (line {it['line']}) "
-              f"§ {it['heading']}\n    \"{it['context'][:220]}\"")
+              f"§ {it['heading']}" + (f" (and {it['also']} more passages)" if it["also"] else "")
+              + f"\n    \"{it['context'][:220]}\"")
 
 
 if __name__ == "__main__":
