@@ -1,4 +1,4 @@
-# Brief: judge a batch of model facts against their passages (given to a judge, never to the modeler)
+# Brief: judge a batch of model facts against their passages (Stage 3 of [LIFECYCLE.md](../LIFECYCLE.md), given to a judge, never to the modeler)
 
 Replace `<BATCH>` with the batch file (`rounds/rNN/judge_batch.md`) and `<OUT>` with the verdict file it names.
 

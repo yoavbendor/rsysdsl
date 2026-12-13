@@ -195,6 +195,7 @@ Use these IR operators (they run on emitted/lifted `.sysml` in milliseconds — 
      ```bash
      rsysdsl note "Wiring CAN bus ports between PDU and ECU" --phase phase-2 --model my_model
      ```
-- **Documents -> model agent loop:** [`tools/modeling_loop/`](tools/modeling_loop/) drives a model (Haiku, any OpenAI-compatible model) over a docmem knowledge base to write and check an rsysdsl model; the pipeline is in [`docs/PIPELINE.md`](docs/PIPELINE.md).
+- **Wiki / documents -> model, start to finish (the default):** [`.agents/skills/rsysdsl-modeling/LIFECYCLE.md`](.agents/skills/rsysdsl-modeling/LIFECYCLE.md) (start, first model, improvement rounds with ratchet / judge / reviewer, stop rule); `python3 tools/modeling_loop/next.py <PROJ> --wiki <WIKI>` says the stage and the next command.
+- **Documents -> model agent loop (an alternative way to a first model):** [`tools/modeling_loop/`](tools/modeling_loop/) drives a model (Haiku, any OpenAI-compatible model) over a docmem knowledge base to write and check an rsysdsl model; the pipeline is in [`docs/PIPELINE.md`](docs/PIPELINE.md).
 - **Architecture & Benchmark Docs:** [`docs/BRAINSTORMING_COMPILER_PLAN.md`](docs/BRAINSTORMING_COMPILER_PLAN.md), [`docs/CORPUS_TO_MODEL_PLAN.md`](docs/CORPUS_TO_MODEL_PLAN.md), [`docs/FAILURE_SPEED_AND_ERRORS.md`](docs/FAILURE_SPEED_AND_ERRORS.md), [`docs/BROWNFIELD_AB_RESULTS.md`](docs/BROWNFIELD_AB_RESULTS.md).
 

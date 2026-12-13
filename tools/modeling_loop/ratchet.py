@@ -20,7 +20,7 @@ A project directory holds the live crate, the fact ledger and one folder per rou
     more true values, more structure or behaviour facts, higher coverage, a false value fixed or a dispute
     resolved
 
-    ratchet.py init PROJ --crate SRC --bin BIN --wiki WIKI [--profile balanced]
+    ratchet.py init PROJ [--crate SRC] --bin BIN --wiki WIKI [--profile balanced]
     ratchet.py round PROJ N [--dry]
     ratchet.py status PROJ
 """
@@ -78,9 +78,9 @@ def restore(proj: Path, rdir: Path) -> None:
         t.extractall(proj / "crate", filter="data")
 
 
-def measure(proj: Path, rdir: Path) -> dict:
+def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     """Build, emit, lint, and measure the crate as it is now. Writes rdir/model.sysml and metrics.json."""
-    cfg = config(proj)
+    cfg = cfg or config(proj)
     rdir.mkdir(parents=True, exist_ok=True)
     m: dict = {"gates": {}}
     code, out = _cargo(proj, ["test"])
@@ -244,17 +244,49 @@ def _resolve(proj: Path, fixed: list[str], n: int) -> None:
     p.write_text("".join(json.dumps(r) + "\n" for r in recs))
 
 
-def init(proj: Path, crate: Path, binary: str, wiki: Path, profile: str) -> dict:
+def placeholders(crate: Path) -> int:
+    """Lines of the `rsysdsl new` scaffold still in the crate (its placeholder docs and TBD reasons)."""
+    return sum(len(re.findall(r"\b[Pp]laceholder\b", f.read_text(encoding="utf-8")))
+               for f in (crate / "src").rglob("*.rs"))
+
+
+def first_model_blockers(m: dict, crate: Path | None = None) -> list[str]:
+    """What keeps a first model from becoming round 0: the gates every later round must also pass, and no
+    scaffold placeholder left."""
+    out = []
+    if crate is not None and placeholders(crate):
+        out.append(f"{placeholders(crate)} scaffold placeholders left in {crate}/src (replace or delete them)")
+    if not m["gates"].get("build"):
+        return out + ["cargo test or emit fails (build_log in the metrics)"]
+    if not m["gates"].get("lint"):
+        out.append("rsysdsl lint --strict is not clean")
+    if _bad(m):
+        out.append(f"{_bad(m)} values are not on their cited line (truth.py lists them)")
+    if m["truth"].get("misplaced_quotes"):
+        out.append(f"{m['truth']['misplaced_quotes']} Source quotes are not on their cited line")
+    if not m["truth"].get("values"):
+        out.append("the model states no sourced values yet")
+    return out
+
+
+def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) -> dict:
+    """Make the crate round 0. With no --crate, the crate already in PROJ/crate is used in place."""
     proj.mkdir(parents=True, exist_ok=True)
-    if (proj / "crate").exists():
-        raise SystemExit(f"{proj}/crate exists")
-    shutil.copytree(crate, proj / "crate", ignore=shutil.ignore_patterns("target", "*.sysml"))
-    (proj / "config.json").write_text(json.dumps({"crate_from": str(crate), "bin": binary, "wiki": str(wiki),
-                                                  "profile": profile}, indent=1))
+    if crate is not None and crate.resolve() != (proj / "crate").resolve():
+        if (proj / "crate").exists():
+            raise SystemExit(f"{proj}/crate exists")
+        shutil.copytree(crate, proj / "crate", ignore=shutil.ignore_patterns("target", "*.sysml"))
+    elif not (proj / "crate" / "Cargo.toml").exists():
+        raise SystemExit(f"no crate in {proj}/crate: pass --crate or scaffold one there")
+    cfg = {"crate_from": str(crate or proj / "crate"), "bin": binary, "wiki": str(wiki), "profile": profile}
     rdir = proj / "rounds" / "r00"
-    m = measure(proj, rdir)
+    m = measure(proj, rdir, cfg)
     if not m["gates"].get("build"):
         raise SystemExit("baseline does not build:\n" + m.get("build_log", ""))
+    blockers = first_model_blockers(m, proj / "crate")
+    if blockers:
+        raise SystemExit("not a first model yet:\n  " + "\n  ".join(blockers) + "\n" + m.get("lint_log", ""))
+    (proj / "config.json").write_text(json.dumps(cfg, indent=1))
     snapshot(proj, rdir)
     lg.update(proj / "ledger.jsonl", rdir / "model.sysml", 0)
     dec = {"round": 0, "decision": "baseline", "metrics": {"truth": m["truth"]["truth"], "verified": m["truth"]["verified"],
@@ -277,7 +309,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")
     i.add_argument("proj", type=Path)
-    i.add_argument("--crate", type=Path, required=True)
+    i.add_argument("--crate", type=Path, help="copy this crate in; default: PROJ/crate in place")
     i.add_argument("--bin", required=True)
     i.add_argument("--wiki", type=Path, required=True)
     i.add_argument("--profile", default="balanced", choices=sorted(cv.PROFILES))

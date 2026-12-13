@@ -486,6 +486,7 @@ index_html = f"""<!doctype html>
         <span class="badge">built {esc(build_utc)}</span>
         <a class="badge" href="trace-matrix.html">ASPICE Traceability Matrix</a>
         <a class="badge" href="safety-report.html">ISO 26262 Safety Report</a>
+        <a class="badge ok" href="wiki-to-model.html">Media-wiki → rsysdsl model: the process →</a>
         <a class="badge ok" href="verification-dial.html">Interactive Verification Dial →</a>
         <a class="badge ok" href="simulation-ladder.html">Simulation Ladder: RK4 → BFS → ns Networks →</a>
         <a class="badge ok" href="sims/index.html">Live Simulations: every model, animated →</a>
@@ -681,5 +682,6 @@ safety_html = f"""<!doctype html>
 PYEOF
 
 cp "$ROOT_DIR/scripts/pages/verification-dial.html" "$OUT_DIR/verification-dial.html"
+cp "$ROOT_DIR/scripts/pages/wiki-to-model.html" "$OUT_DIR/wiki-to-model.html"
 cp "$ROOT_DIR/scripts/pages/simulation-ladder.html" "$OUT_DIR/simulation-ladder.html"
 echo "Pages showcase generated cleanly under $OUT_DIR" >&2

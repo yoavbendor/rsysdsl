@@ -1,4 +1,4 @@
-# Brief: one improvement round on a model (given to the modeler, once per round)
+# Brief: one improvement round on a model (Stage 3 of [LIFECYCLE.md](../LIFECYCLE.md), given to the modeler once per round)
 
 Replace `<PROJ>` with the project directory, `<N>` with the round number, `<WIKI>` with the wiki folder,
 `<RSYSDSL>` with the rsysdsl checkout, `<BIN>` with the crate's emit binary and `<K>` with the item budget.
@@ -58,7 +58,9 @@ The round:
    the product-line structure (Pattern 11); do not rename or remove elements to make room.
 3. Test, emit, lint, truth: all clean, every value you added verified. Fix what breaks.
 4. Write `<PROJ>/rounds/r<N>/notes.md`: each item, what you changed (element, attribute or construct), the source
-   line, and the items you skipped and why.
+   line, and the items you skipped and why. End it with one line, `Lists used up: yes` when every list of step 1
+   had nothing left the wiki states (you planned fewer than `<K>` items for that reason), else `Lists used up: no`.
+   `next.py` reads that line for the stop rule.
 
 Report: items done and skipped, facts added (values, structure, behaviour), disputes fixed or retracted, test /
 lint / truth results, and anything in the tools or the wiki that misled you.

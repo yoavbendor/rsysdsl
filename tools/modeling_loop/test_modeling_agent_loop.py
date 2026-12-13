@@ -1005,3 +1005,72 @@ def test_review_lists_redisputed_and_stale_disputes_and_records_a_ruling(tmp_pat
     st = {(r["id"], r["status"], r.get("review")) for r in review.read(tmp_path)}
     assert ("a", "overruled", "overrule") in st and ("b", "open", "uphold") in st
     assert review.pending(tmp_path) == []
+
+
+def _next():
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import next as nx
+    return nx
+
+
+def _round(proj, n, decision=None, progress=(), notes=None, judged=True):
+    d = proj / "rounds" / f"r{n:02d}"
+    d.mkdir(parents=True, exist_ok=True)
+    if notes is not None:
+        (d / "notes.md").write_text(notes)
+    if decision:
+        (d / "decision.json").write_text(json.dumps({"round": n, "decision": decision, "progress": list(progress)}))
+    if judged:
+        for f in ("judge_batch.md", "judge_verdicts.jsonl", "judge.json"):
+            (d / f).write_text("{}")
+    return d
+
+
+def test_next_walks_the_stages_and_the_round_steps(tmp_path):
+    nx = _next()
+    proj = tmp_path / "p"
+    assert nx.where(proj, "W")["stage"] == "1"
+    (proj / "crate").mkdir(parents=True)
+    (proj / "crate" / "Cargo.toml").write_text('[package]\nname="x"\n[[bin]]\nname = "emit-x"\npath = "src/bin/emit.rs"\n')
+    st = nx.where(proj, "W", build=False)
+    assert st["stage"] == "2" and "--bin emit-x --wiki W" in st["next"][0]
+    (proj / "config.json").write_text(json.dumps({"wiki": "W", "bin": "emit-x"}))
+    _round(proj, 0, "baseline")
+    st = nx.where(proj)
+    assert st["title"] == "improve: round 1, modeler" and "BRIEF_ROUND.md" in st["next"][0]
+    d = _round(proj, 1, notes="# notes", judged=False)
+    assert nx.where(proj)["next"][0].endswith("ratchet.py round " + str(proj) + " 1")
+    (d / "decision.json").write_text(json.dumps({"decision": "accepted", "progress": ["true values 1 -> 2"]}))
+    assert "judge.py prepare" in nx.where(proj)["next"][0]
+    (d / "judge_batch.md").write_text("x")
+    assert "BRIEF_JUDGE.md" in nx.where(proj)["next"][0]
+    (d / "judge_verdicts.jsonl").write_text("")
+    assert "judge.py apply" in nx.where(proj)["next"][0]
+    (d / "judge.json").write_text("{}")
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 1, "status": "fixed",
+                                                     "fixed_round": 1}) + "\n"
+                                         + json.dumps({"id": "a", "key": "k", "round": 1, "status": "open"}) + "\n")
+    st = nx.where(proj)
+    assert st["title"] == "improve: round 1, reviewer" and "review.py list" in st["next"][0]
+
+
+def test_next_stop_rule(tmp_path):
+    nx = _next()
+    proj = tmp_path / "p"
+    (proj / "crate").mkdir(parents=True)
+    (proj / "config.json").write_text(json.dumps({"wiki": "W", "bin": "emit-x"}))
+    _round(proj, 0, "baseline")
+    _round(proj, 1, "accepted", ["true values 1 -> 2"], "Lists used up: no")
+    _round(proj, 2, "accepted", ["coverage 40% -> 41%"], "Lists used up: no")
+    assert nx.where(proj)["title"] == "improve: round 3, modeler"  # r1 grew the model
+    _round(proj, 3, "stalled", [], "Lists used up: no")
+    st = nx.where(proj)
+    assert st["stage"] == "4" and "added no true value" in st["stop"]["why"]
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 3, "status": "open"}) + "\n")
+    assert nx.where(proj)["stage"] == "3"  # an open dispute keeps the loop going
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "a", "key": "k", "round": 3, "status": "fixed"}) + "\n")
+    _round(proj, 4, "accepted", ["true values 2 -> 3"], "notes\nLists used up: yes\n")
+    _round(proj, 5, "accepted", ["true values 3 -> 4"], "Lists used up: yes")
+    st = nx.where(proj)
+    assert st["stage"] == "4" and "used up in r04 and r05" in st["stop"]["why"]

@@ -1,5 +1,10 @@
 # From documents to a SysML model: the pipeline on one page
 
+> The default process, from a markdown wiki to the best model it supports (first model, then improvement rounds
+> until a stop rule holds), is [`.agents/skills/rsysdsl-modeling/LIFECYCLE.md`](../.agents/skills/rsysdsl-modeling/LIFECYCLE.md);
+> `tools/modeling_loop/next.py` prints the next step. The docmem agent loop below is one way to write the first
+> model; its output enters the lifecycle at Stage 2.
+
 docmem turns source documents into a verified knowledge base (KB). rsysdsl's modeling loop
 (`tools/modeling_loop/modeling_agent_loop.py`) lets a model (Claude Haiku, Gemma, any OpenAI-compatible model) read
 that KB and write an `rsysdsl` model: Rust structs with `#[sysml::...]` attributes that `rustc` checks
