@@ -9,7 +9,7 @@ alone. A ratchet checks your round when you finish: it keeps the round only if t
 value you add or change is missing from its cited line, and no fact the model stated before is gone without a
 recorded reason. Otherwise your whole round is thrown away.
 
-Read only: the pages under `<WIKI>`, the crate (`src/`, `PRODUCT_TABLE.md`), `<PROJ>/disputes.jsonl`,
+Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
 `references/ERRORS.md`. You may *run* the tools below but not read their code or anything else of the checkout. No
 web. Write only inside `<PROJ>/crate` and `<PROJ>/rounds/r<N>/`.

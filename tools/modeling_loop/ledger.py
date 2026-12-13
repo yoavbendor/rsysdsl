@@ -205,6 +205,25 @@ def retract(path: Path, key_or_id: str, reason: str, rnd: int = 0) -> dict:
     return rec
 
 
+def cited(f: dict, els: dict) -> list[dict]:
+    """The Source lines a fact rests on: its own; for a transition, the trigger's and then the source state's; for a
+    state, the state's own doc; else those of the elements it names (what a judge reads, what a dispute cites)."""
+    if f.get("sources"):
+        return f["sources"]
+    subj = f["subject"].split(".")[0]
+    own = els.get(subj, {}).get("usage_docs", {})
+    if f["relation"] == "transition":
+        src = _sources(els.get(f.get("trigger", ""), {}).get("doc", "")) or _sources(own.get(f["object"].split("->")[0], ""))
+        if src:
+            return src
+    if f["relation"] == "has_state" and (src := _sources(own.get(f["object"], ""))):
+        return src
+    for name in (subj, f["object"].split("->")[0].split(".")[0]):
+        if src := _sources(els.get(name, {}).get("doc", "")):
+            return src
+    return []
+
+
 def summary(led: dict[str, dict]) -> dict:
     by = {}
     for r in led.values():

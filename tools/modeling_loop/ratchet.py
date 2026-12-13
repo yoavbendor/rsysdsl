@@ -212,14 +212,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
 def _cited(f: dict, rdir: Path) -> list[dict]:
     """What a fact cites: its own sources, or (a structure fact) the Source lines of the elements it names --
     as judge.py shows them."""
-    if f.get("sources"):
-        return [{"path": s["path"], "line": s["line"]} for s in f["sources"][:2]]
-    els = mi.load(rdir / "model.sysml")["elements"]
-    for name in (f["subject"].split(".")[0], f["object"].split("->")[0].split(".")[0]):
-        srcs = lg._sources(els.get(name, {}).get("doc", ""))
-        if srcs:
-            return [{"path": s["path"], "line": s["line"]} for s in srcs[:2]]
-    return []
+    els = {} if f.get("sources") else mi.load(rdir / "model.sysml")["elements"]
+    return [{"path": s["path"], "line": s["line"]} for s in lg.cited(f, els)[:2]]
 
 
 def _resolve(proj: Path, fixed: list[str], n: int) -> None:

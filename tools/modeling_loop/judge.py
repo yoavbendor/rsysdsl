@@ -100,10 +100,7 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     fresh.sort(key=lambda r: r["key"] not in refix)  # re-checks of fixed disputes first
     sourced = []
     for r in fresh:
-        srcs = now.get(r["key"], r).get("sources") or []
-        if not srcs:  # a structure or behaviour fact: the sources of the elements it names
-            for name in (r["subject"].split(".")[0], r["object"].split("->")[0].split(".")[0]):
-                srcs = srcs or lg._sources(els.get(name, {}).get("doc", ""))
+        srcs = lg.cited(now.get(r["key"], r), els)
         if srcs:
             sourced.append((r, srcs[:2]))
     rechecks = [x for x in sourced if x[0]["key"] in refix]
