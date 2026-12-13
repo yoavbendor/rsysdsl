@@ -1074,3 +1074,36 @@ def test_next_stop_rule(tmp_path):
     _round(proj, 5, "accepted", ["true values 3 -> 4"], "Lists used up: yes")
     st = nx.where(proj)
     assert st["stage"] == "4" and "used up in r04 and r05" in st["stop"]["why"]
+
+
+def test_judge_passage_shows_the_table_header_of_a_cited_row(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import judge
+    rows = ["# Variants", "", "| | A-1 | A-2 |", "|---|---|---|", "| Seats | 100 | 120 |", "| Span | 28 m | 29 m |",
+            "| Mass | 50 t | 55 t |", "| Range | 2 km | 3 km |", "", "Prose after."]
+    (tmp_path / "P.md").write_text("\n".join(rows) + "\n")
+    out = judge.passage(tmp_path, {"path": "P.md", "line": 7})
+    assert "    3| " in out and "A-2" in out and "55 t" in out  # header row 3 shown though the window is 5-9
+    prose = judge.passage(tmp_path, {"path": "P.md", "line": 10})
+    assert "    3| " not in prose
+
+
+def test_restore_makes_cargo_rebuild(tmp_path):
+    import sys, tarfile, time
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ratchet
+    crate = tmp_path / "crate" / "src"
+    crate.mkdir(parents=True)
+    (crate / "lib.rs").write_text("// r0\n")
+    r0 = tmp_path / "rounds" / "r00"
+    r0.mkdir(parents=True)
+    ratchet.snapshot(tmp_path, r0)
+    old = time.time() - 3600
+    with tarfile.open(r0 / "src.tar") as t:  # the archived member keeps the old mtime
+        assert t.getmember("src/lib.rs").mtime <= time.time()
+    (crate / "lib.rs").write_text("// r1, rejected\n")
+    os.utime(crate / "lib.rs", (old, old))
+    ratchet.restore(tmp_path, r0)
+    lib = tmp_path / "crate" / "src" / "lib.rs"
+    assert lib.read_text() == "// r0\n" and lib.stat().st_mtime > time.time() - 60

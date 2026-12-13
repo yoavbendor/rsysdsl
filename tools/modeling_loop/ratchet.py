@@ -76,6 +76,11 @@ def restore(proj: Path, rdir: Path) -> None:
     shutil.rmtree(proj / "crate" / "src", ignore_errors=True)
     with tarfile.open(rdir / "src.tar") as t:
         t.extractall(proj / "crate", filter="data")
+    # extracted files keep their old mtimes, which cargo reads as "unchanged": it would keep the rejected
+    # round's build. Touch them so the next build compiles the restored source.
+    for f in (proj / "crate").rglob("*"):
+        if f.is_file() and "target" not in f.relative_to(proj / "crate").parts:
+            os.utime(f)
 
 
 def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:

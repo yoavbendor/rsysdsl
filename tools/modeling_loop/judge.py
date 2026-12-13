@@ -78,7 +78,15 @@ def passage(wiki: Path, src: dict, around: int = 2) -> str:
     n = src.get("found_line") or src["line"]
     head = next((lines[k].lstrip("# ") for k in range(min(n, len(lines)) - 1, -1, -1) if lines[k].startswith("#")), "")
     lo, hi = max(1, n - around), min(len(lines), n + around)
-    body = "\n".join(f"{k:>5}| {gr.prose(lines[k - 1])[:400]}" for k in range(lo, hi + 1) if lines[k - 1].strip())
+    rows = list(range(lo, hi + 1))
+    is_row = lambda k: 1 <= k <= len(lines) and lines[k - 1].lstrip().startswith("|")  # noqa: E731
+    if is_row(n):  # a table row: show the table's header row too, or the judge cannot tell whose column it is
+        top = n
+        while is_row(top - 1):
+            top -= 1
+        if top < lo:
+            rows = [top] + rows
+    body = "\n".join(f"{k:>5}| {gr.prose(lines[k - 1])[:400]}" for k in rows if lines[k - 1].strip())
     return f"{src['path']} § {head}\n{body}"
 
 
@@ -154,7 +162,9 @@ def apply(proj: Path, n: int) -> dict:
                 fh.write(json.dumps(d) + "\n")
     judged = sum(counts[k] for k in VERDICTS if k != "unclear")
     res = {"round": n, "judged": sum(counts.values()), "counts": counts,
-           "precision": round(counts["supported"] / judged, 3) if judged else None, "disputes": len(new)}
+           "precision": round(counts["supported"] / judged, 3) if judged else None, "disputes": len(new),
+           # precision leaves `unclear` out: a high share means the batch's passages are too short to judge by
+           "unclear_share": round(counts["unclear"] / sum(counts.values()), 3) if sum(counts.values()) else None}
     (rdir / "judge.json").write_text(json.dumps(res, indent=1))
     return res
 
