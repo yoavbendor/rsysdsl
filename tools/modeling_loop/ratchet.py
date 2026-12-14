@@ -45,7 +45,7 @@ import model_index as mi  # noqa: E402
 import truth as tr  # noqa: E402
 
 RSYSDSL = Path(os.environ.get("RSYSDSL_BIN", Path(__file__).resolve().parents[2] / "target/release/rsysdsl"))
-BAD = ("value_not_in_quote", "quote_not_on_line", "no_source")
+BAD = ("value_not_in_quote", "quote_not_on_line", "no_source", "vision_text")  # vision_text: a figure description
 
 
 def _run(cmd: list[str], cwd: Path, env: dict | None = None, timeout: int = 1800) -> tuple[int, str]:
@@ -160,7 +160,7 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         touched = [f["key"] for f in d["new"] if f["relation"] == "has_value"] + [f["key"] for _, f in d["changed"]]
         false_new = [k for k in touched if rows.get(k) in BAD]
         if false_new:
-            dec["reasons"].append(f"{len(false_new)} added or changed values not on their cited line: "
+            dec["reasons"].append(f"{len(false_new)} added or changed values their cited line does not support (not on it, or a figure description): "
                                   + ", ".join(k.split("|")[1] for k in false_new[:6]))
         if _bad(m) > _bad(prev):
             dec["reasons"].append(f"false values rose from {_bad(prev)} to {_bad(m)}")
@@ -266,7 +266,7 @@ def first_model_blockers(m: dict, crate: Path | None = None) -> list[str]:
     if not m["gates"].get("lint"):
         out.append("rsysdsl lint --strict is not clean")
     if _bad(m):
-        out.append(f"{_bad(m)} values are not on their cited line (truth.py lists them)")
+        out.append(f"{_bad(m)} values are not supported by their cited line (truth.py lists them)")
     if m["truth"].get("misplaced_quotes"):
         out.append(f"{m['truth']['misplaced_quotes']} Source quotes are not on their cited line")
     if not m["truth"].get("values"):
