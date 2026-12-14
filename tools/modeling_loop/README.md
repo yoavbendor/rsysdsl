@@ -14,6 +14,8 @@ first model.
 |---|---|
 | `modeling_agent_loop.py` | The loop: skeleton -> fill (loop v3), `plan_variants`, coverage rounds, structural review, LLM code review, rubric, prompt cache, `--cargo-cache`, `--variation` |
 | `modeling_agent_loop.sh` | Wrapper that picks docmem's venv Python |
+| `lifecycle_run.py`, `lifecycle_run.sh` | Runs the whole LIFECYCLE.md loop unattended: `next.py` says the step, the driver runs the tools and hands agent steps to `$AGENT_CMD` (prompt on stdin); see `docs/HANDOFF_LIFECYCLE.md` |
+| `harvest.py` | `decide`: record a finder item checked and not modeled in `PROJ/gap_decisions.jsonl` (the reason is checked; the ratchet reopens decisions a later model no longer supports) |
 | `model_from_docs.py` | One command: build the KB with docmem (`scan`, `index`, `scope save`), run the loop, write check/lint/tbd reports |
 | `test_modeling_agent_loop.py` | Unit tests (no LLM, no cargo): `python3 -m pytest tools/modeling_loop` |
 

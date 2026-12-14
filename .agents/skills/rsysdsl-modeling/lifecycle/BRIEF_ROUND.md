@@ -23,8 +23,16 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 - `python3 $T/behaviour_finder.py $M <WIKI> --top 15`: passages that describe what happens (order, states,
   triggers, flows, control) and name the model's elements
 - `python3 $T/truth.py $M <WIKI>`: values not on their cited line
-- `python3 $T/gap_report.py $M <WIKI> --top 15`: values and names the wiki states that the model lacks;
-  `--values --top 20` lists only the values (spec lines of the pages the model cites first)
+- `python3 $T/gap_report.py $M <WIKI> --log <PROJ>/gap_decisions.jsonl --top 15`: values and names the wiki states
+  that the model lacks; `--values --top 20` lists only the values (spec lines of the pages the model cites first).
+  `--log` leaves out the items an earlier round already decided
+- `python3 $T/harvest.py decide --log <PROJ>/gap_decisions.jsonl --model $M --wiki <WIKI> --path <page>.md --line <N>
+  --item "<value as gap_report prints it>" --decision <D> ...`: record a finder item you checked and will not model,
+  so no later round reads it again. `<D>` and what it needs: `duplicate --element <Element.attr>` (the model has it),
+  `contradicted --source <page>.md:<line>` (another passage states another value), `not_a_value --what
+  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`.
+  The tool checks each against the model and the wiki and refuses one that does not hold; after every kept round
+  the ratchet re-checks them and reopens those the model no longer supports
 - `python3 $T/part_finder.py $M <WIKI> --top 15`: what passages about the model's elements say they have (parts,
   components, the values that come with them) that the model lacks; candidates, read the passage
 - `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
@@ -57,7 +65,7 @@ The round:
       document (its `Archive/` or `Drafts/` folder, or its own status line): model the current document's value
       instead, and cite the old one only to record what changed.
    Each item names the passage (`page.md (line N)`) you will model it from. Skip an item the wiki does not state,
-   and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
+   record the finder items you skip with `harvest.py decide`, and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
    notes.md with what you checked.
 2. Do the items. Every value gets `/// Source: <page>.md (line N): "<verbatim quote>"`; the quote must contain the
    value (as written) and be on that line. Every new part, port, action, state machine or requirement gets a doc

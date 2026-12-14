@@ -9,7 +9,7 @@ python3 <RSYSDSL>/tools/modeling_loop/next.py <PROJ> --wiki <WIKI>     # --wiki 
 ```
 
 `<PROJ>` is a project folder you choose, outside the rsysdsl checkout. It holds the crate (`<PROJ>/crate`) and the
-loop's records (`config.json`, `ledger.jsonl`, `disputes.jsonl`, `rounds/rNN/`). Run `next.py` after every step and
+loop's records (`config.json`, `ledger.jsonl`, `disputes.jsonl`, `gap_decisions.jsonl`, `rounds/rNN/`). Run `next.py` after every step and
 do what it prints; this page says why.
 
 ```
@@ -81,16 +81,22 @@ round 0. It refuses a model that fails the gates.
    false values, then the aspect with the least coverage, then what the finders list. Two items are always values
    (`gap_report.py --values`). The finders: `gap_report.py` (values and names the wiki states and the model lacks),
    `part_finder.py` (parts a passage says an element has), `behaviour_finder.py` (passages about order, states,
-   triggers, flows), `coverage.py --open` (the questions the model leaves open).
+   triggers, flows), `coverage.py --open` (the questions the model leaves open). A finder item the modeler
+   checks and does not model (already there, contradicted, not a value, out of scope) goes into
+   `<PROJ>/gap_decisions.jsonl` with `harvest.py decide`, which checks the reason; `gap_report.py --log` and the
+   stop rule then count it as addressed, so no later round reads it again. The file is the project's one list of
+   decided gaps: it lives across rounds and is never rewritten, only appended to.
 2. **Ratchet**: `ratchet.py round <PROJ> N`. It keeps the round only if it builds, lint is clean, every value
    added or changed is on its cited line, and no fact is gone without `ledger.py retract` and a reason; otherwise
-   it restores the crate and the round is lost. A kept round with nothing new is `stalled`.
+   it restores the crate and the round is lost. A kept round with nothing new is `stalled`. After a kept round it
+   re-checks every decision in `gap_decisions.jsonl` against the new model and reopens those it no longer
+   supports (`decision.json`'s `reopened_gap_decisions`): they are back in the finders' lists.
 3. **Judge**: `judge.py prepare <PROJ> N`, the judge agent on the batch, `judge.py apply <PROJ> N`. Facts the
    judge finds unsupported become open disputes; the next modeler must fix or retract them. A batch holds the
    round's new facts first, then facts no earlier batch judged (values first), so the first model's facts are all
    read by a judge over the rounds. `judge.json`'s `unclear_share` says when passages were too short to judge.
 4. **Reviewer**: when `next.py` says disputes need a ruling (one fixed and disputed again, or open two rounds),
-   read the passage and rule: `review.py rule <PROJ> <ID> uphold|overrule --note "<why>" --round N`. Uphold when
+   read the passage and rule: `review.py rule <PROJ> --id <ID> --ruling uphold|overrule --note "<why>" --round N`. Uphold when
    the judge is right (the modeler must fix it), overrule when the passage does state the fact.
 
 Measure progress by what the ratchet reports (true values, structure and behaviour facts, disputes resolved),
@@ -106,6 +112,14 @@ not by coverage: coverage is a ratio and falls when you add elements, as a fulle
 A rejected round counts as adding nothing. Coverage below 100% is not a reason to continue, and open TBDs are
 not either: a TBD is a gap the wiki leaves, with its reason. New wiki pages, or a new finder, are reasons to run
 another round.
+
+## Running the lifecycle unattended
+
+`lifecycle_run.py <PROJ> --wiki <WIKI>` (or `lifecycle_run.sh`) runs the whole loop: it asks `next.py` what is
+next, runs the deterministic steps itself (ratchet, judge prepare and apply) and hands each agent step (first
+model, modeler, judge, and the reviewer unless `--review human`) to the command in `AGENT_CMD`, the prompt on
+stdin. It keeps no state of its own, so it resumes where `next.py` says the project is; prompts, outputs and
+timings go to `<PROJ>/run/`. The run checklist: `docs/HANDOFF_LIFECYCLE.md` in the rsysdsl checkout.
 
 ## When the wiki is not markdown
 

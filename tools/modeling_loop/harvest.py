@@ -59,9 +59,33 @@ def read_log(path: Path | None) -> dict[str, dict]:
         for ln in path.read_text(encoding="utf-8").splitlines():
             if ln.strip():
                 d = json.loads(ln)
+                if d["decision"] == "reopened":  # recheck: the reason no longer holds, the item is open again
+                    old = out.pop(d["id"], None)
+                    if old and old.get("type") == "name":
+                        out.pop("name:" + gr.norm(old["item"]), None)
+                    continue
                 out[d["id"]] = d
                 if d.get("type") == "name" and d["decision"] != "modeled":
                     out["name:" + gr.norm(d["item"])] = d
+    return out
+
+
+def recheck(log: Path, model_path: Path, wiki_dir: Path | None) -> list[dict]:
+    """Check every standing decision against the current model and wiki; reopen (append `reopened`) those whose
+    reason no longer holds, e.g. `modeled` by an attribute since removed. Returns the reopened records."""
+    model = gr.parse_model(model_path.read_text(encoding="utf-8"))
+    out = []
+    for iid, d in read_log(log).items():
+        if iid.startswith("name:") or not d.get("item"):
+            continue
+        why = check(d["decision"], d["item"], model, wiki_dir, d.get("element", ""), d.get("source", ""),
+                    d.get("what", ""), d.get("about", ""))
+        if why:
+            out.append({"id": iid, "decision": "reopened", "item": d["item"], "note": why,
+                        **{k: d[k] for k in ("path", "line", "type") if k in d}})
+    if out:
+        with log.open("a", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in out)
     return out
 
 
@@ -252,7 +276,9 @@ def main():
     ls.add_argument("--json", action="store_true")
     dc = sub.add_parser("decide")
     dc.add_argument("--log", type=Path, required=True)
-    dc.add_argument("--id", required=True)
+    dc.add_argument("--id", help="the item's id as harvest.py list prints it; or give --path and --line")
+    dc.add_argument("--path", default="", help="the page of the item, as gap_report prints it (`Spec.md`)")
+    dc.add_argument("--line", type=int, default=0, help="the item's line on that page")
     dc.add_argument("--decision", required=True, choices=DECISIONS)
     dc.add_argument("--item", required=True, help="the item as listed (`7.2 V`, or a column's header)")
     dc.add_argument("--model", type=Path, required=True, help="the emitted model, to check the reason against")
@@ -266,11 +292,14 @@ def main():
     if a.cmd == "decide":
         model = gr.parse_model(a.model.read_text(encoding="utf-8"))
         a.item = re.split(r"\s{2,}\(", a.item.strip())[0].strip("`")  # a whole list line pasted: keep the item
+        if not a.id and not (a.path and a.line):
+            raise SystemExit("not logged: give --id, or --path and --line of the item")
         why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about)
         if why_not:
             raise SystemExit(f"not logged: {why_not}")
-        decide(a.log, a.id, a.decision, a.element, a.note, {"item": a.item}, source=a.source, what=a.what,
-               about=a.about)
+        a.id = a.id or item_id(a.path, a.line, a.item)
+        known = {"item": a.item, **({"path": a.path, "line": a.line} if a.path else {})}
+        decide(a.log, a.id, a.decision, a.element, a.note, known, source=a.source, what=a.what, about=a.about)
         print(f"logged {a.id}: {a.decision}")
         return
     items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related,

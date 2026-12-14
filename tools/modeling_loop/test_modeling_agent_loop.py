@@ -1561,3 +1561,107 @@ def test_ratchet_counts_a_value_backed_only_by_a_figure_description_as_false():
     """truth.py's `vision_text`: the value is not in the source's text, so the ratchet treats it as false."""
     import ratchet
     assert ratchet._bad({"truth": {"by_status": {"vision_text": 2, "verified": 5}}}) == 2
+
+
+# --- decided gaps: one file per project, kept across rounds ---------------------------------------------------
+
+DECIDE_MODEL = '''package P {
+    part def PumpController {
+        doc /* The pump controller. */
+        attribute power : Real default 45.0 [W] {
+            doc /* Source: Spec.md (line 3): "The pump controller power is 45 W" */
+        }
+    }
+}
+'''
+DECIDE_PAGES = {"Spec.md": "# Spec\n\nThe pump controller power is 45 W.\n\n"
+                           "The pump controller was released on 12 May with 3 boards.\n",
+                "Log.md": "# Log\n\n| | Pump controller |\n|---|---|\n| Weight | 1.8 kg |\n"}
+
+
+def _decide_proj(tmp_path):
+    import ratchet
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for k, v in DECIDE_PAGES.items():
+        (wiki / k).write_text(v, encoding="utf-8")
+    proj = tmp_path / "proj"
+    rd = proj / "rounds" / "r01"
+    rd.mkdir(parents=True)
+    (rd / "model.sysml").write_text(DECIDE_MODEL, encoding="utf-8")
+    (proj / "config.json").write_text(json.dumps({"wiki": str(wiki), "bin": "emit-p"}), encoding="utf-8")
+    return proj, wiki, rd, ratchet.gap_log(proj)
+
+
+def test_gap_log_is_one_file_in_the_project(tmp_path):
+    import ratchet
+    p = ratchet.gap_log(tmp_path)
+    assert p == tmp_path / "gap_decisions.jsonl" and p.exists() and p.read_text() == ""
+    p.write_text('{"id": "x", "decision": "not_a_value"}\n')
+    assert ratchet.gap_log(tmp_path).read_text() != ""  # never truncated
+
+
+def test_decide_takes_page_line_and_item_as_the_finders_print_them(tmp_path):
+    import subprocess
+    proj, wiki, rd, log = _decide_proj(tmp_path)
+    T = Path(__file__).resolve().parent
+    run = subprocess.run(["python3", str(T / "harvest.py"), "decide", "--log", str(log), "--model",
+                          str(rd / "model.sysml"), "--path", "Log.md", "--line", "5", "--item", "1.8 kg",
+                          "--decision", "out_of_scope", "--about", "a spare board in the store"],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    import harvest
+    assert harvest.item_id("Log.md", 5, "1.8 kg") in harvest.read_log(log)
+
+
+def test_decided_value_gaps_leave_every_finder_list(tmp_path):
+    import gap_report as gr
+    import harvest
+    proj, wiki, rd, log = _decide_proj(tmp_path)
+    before = [g for g in gr.report(rd / "model.sysml", wiki, [], log) if g["kind"] in ("pipe_table", "named_value")]
+    assert any("1.8 kg" in g["quantities"] for g in before), before
+    harvest.decide(log, harvest.item_id("Log.md", 5, "1.8 kg"), "out_of_scope", about="a spare board",
+                   known={"item": "1.8 kg", "path": "Log.md", "line": 5})
+    after = [g for g in gr.report(rd / "model.sysml", wiki, [], log) if g["kind"] in ("pipe_table", "named_value")]
+    assert not any("1.8 kg" in g["quantities"] for g in after), after
+
+
+def test_stop_rule_counts_a_decided_gap_as_addressed(tmp_path):
+    import harvest
+    import next as nx
+    proj, wiki, rd, log = _decide_proj(tmp_path)
+    (rd / "notes.md").write_text("Nothing left.\nLists used up: yes\n")
+    assert any("Log.md" in u for u in nx.unaddressed(rd, nx.finder_values(rd)))
+    harvest.decide(log, harvest.item_id("Log.md", 5, "1.8 kg"), "out_of_scope", about="a spare board",
+                   known={"item": "1.8 kg", "path": "Log.md", "line": 5})
+    assert not any("Log.md" in u for u in nx.unaddressed(rd, nx.finder_values(rd)))
+
+
+def test_a_decision_that_no_longer_holds_is_reopened(tmp_path):
+    import gap_report as gr
+    import harvest
+    proj, wiki, rd, log = _decide_proj(tmp_path)
+    harvest.decide(log, harvest.item_id("Spec.md", 3, "45 W"), "modeled", element="PumpController.power",
+                   known={"item": "45 W", "path": "Spec.md", "line": 3})
+    harvest.decide(log, harvest.item_id("Spec.md", 5, "3 boards"), "not_a_value", what="count",
+                   known={"item": "3 boards", "path": "Spec.md", "line": 5})
+    assert harvest.recheck(log, rd / "model.sysml", wiki) == []
+    gone = rd / "gone.sysml"
+    gone.write_text(DECIDE_MODEL.replace("attribute power", "attribute rating"), encoding="utf-8")
+    reopened = harvest.recheck(log, gone, wiki)
+    assert [r["id"] for r in reopened] == [harvest.item_id("Spec.md", 3, "45 W")]
+    decided = harvest.read_log(log)
+    assert harvest.item_id("Spec.md", 3, "45 W") not in decided  # open again
+    assert harvest.item_id("Spec.md", 5, "3 boards") in decided
+    assert harvest.recheck(log, gone, wiki) == []  # reopened once
+
+
+def test_ratchet_rechecks_decided_gaps_against_the_kept_model(tmp_path):
+    import harvest
+    import ratchet
+    proj, wiki, rd, log = _decide_proj(tmp_path)
+    harvest.decide(log, harvest.item_id("Spec.md", 3, "45 W"), "modeled", element="PumpController.power",
+                   known={"item": "45 W", "path": "Spec.md", "line": 3})
+    assert ratchet.recheck_gaps(proj, rd) == []
+    (rd / "model.sysml").write_text(DECIDE_MODEL.replace("attribute power", "attribute rating"), encoding="utf-8")
+    assert ratchet.recheck_gaps(proj, rd) == [harvest.item_id("Spec.md", 3, "45 W")]

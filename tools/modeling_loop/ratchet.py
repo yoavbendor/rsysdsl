@@ -61,6 +61,22 @@ def _cargo(proj: Path, args: list[str]) -> tuple[int, str]:
     return code, out
 
 
+def gap_log(proj: Path) -> Path:
+    """The project's decided gaps (harvest.py decide --log): what the modeler settled about a finder item, kept
+    across rounds so it is not listed again. Created empty, never truncated."""
+    p = proj / "gap_decisions.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch()
+    return p
+
+
+def recheck_gaps(proj: Path, rdir: Path) -> list[str]:
+    """Reopen the decided gaps whose reason the kept model no longer supports (harvest.recheck); their ids."""
+    import harvest  # noqa: PLC0415
+    wiki = config(proj).get("wiki")
+    return [r["id"] for r in harvest.recheck(gap_log(proj), rdir / "model.sysml", Path(wiki) if wiki else None)]
+
+
 def config(proj: Path) -> dict:
     return json.loads((proj / "config.json").read_text())
 
@@ -212,6 +228,7 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             lg.update(proj / "ledger.jsonl", rdir / "model.sysml", n)
             if dec.get("fixed_disputes"):
                 _resolve(proj, dec["fixed_disputes"], n)
+            dec["reopened_gap_decisions"] = recheck_gaps(proj, rdir)
         (rdir / "decision.json").write_text(json.dumps(dec, indent=1))
     return dec
 
@@ -292,6 +309,7 @@ def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) 
     if blockers:
         raise SystemExit("not a first model yet:\n  " + "\n  ".join(blockers) + "\n" + m.get("lint_log", ""))
     (proj / "config.json").write_text(json.dumps(cfg, indent=1))
+    gap_log(proj)
     snapshot(proj, rdir)
     lg.update(proj / "ledger.jsonl", rdir / "model.sysml", 0)
     dec = {"round": 0, "decision": "baseline", "metrics": {"truth": m["truth"]["truth"], "verified": m["truth"]["verified"],
