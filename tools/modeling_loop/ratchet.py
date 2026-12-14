@@ -191,7 +191,9 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                                   + ", ".join(f"{r['relation']} {r['subject']} {r['object']}".strip() for r in lost[:6]))
         if changed_true:
             dec["reasons"].append(f"{len(changed_true)} true values replaced by unverified ones")
-        dec["ledger"] = {"new": len(d["new"]) - len(d["renamed"]), "changed": len(d["changed"]),
+        if d["filled"]:
+            dec["progress"].append(f"{len(d['filled'])} TBDs filled: " + ", ".join(o["subject"] for o, _ in d["filled"][:6]))
+        dec["ledger"] = {"new": len(d["new"]) - len(d["renamed"]), "changed": len(d["changed"]), "filled": len(d["filled"]),
                          "renamed": len(d["renamed"]), "lost": len(lost)}
         disputes = _disputes(proj)
         open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]

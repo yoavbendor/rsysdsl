@@ -151,13 +151,17 @@ def _num(v: str) -> str:
 
 def diff(led: dict[str, dict], now: list[dict]) -> dict:
     """new / changed (a value fact with another value) / lost (an active fact the model no longer states) /
-    renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
+    filled (a TBD whose attribute now has a value) / renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
     active = {k: r for k, r in led.items() if r.get("status", "active") == "active"}
     cur = {f["key"]: f for f in now}
     new = [f for k, f in cur.items() if k not in led]
     changed = [(active[k], f) for k, f in cur.items() if k in active and "value" in f
                and _num(active[k].get("value", "")) != _num(f["value"])]
     lost = [r for k, r in active.items() if k not in cur]
+    # a TBD whose attribute now has a value is filled, not lost (the value itself is checked like any new value)
+    values = {f["subject"]: f for f in now if f["relation"] == "has_value"}
+    filled = [(r, values[r["subject"]]) for r in lost if r["relation"] == "tbd" and r["subject"] in values]
+    lost = [r for r in lost if not any(r is o for o, _ in filled)]
     renamed = []
     for r in list(lost):
         sig = (r["relation"], r["object"], _num(r.get("value", "")), json.dumps(r.get("sources", []), sort_keys=True))
@@ -167,7 +171,7 @@ def diff(led: dict[str, dict], now: list[dict]) -> dict:
         if twin:
             renamed.append((r, twin))
             lost.remove(r)
-    return {"new": new, "changed": changed, "lost": lost, "renamed": renamed}
+    return {"new": new, "changed": changed, "lost": lost, "renamed": renamed, "filled": filled}
 
 
 def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
@@ -184,6 +188,8 @@ def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
         recs.append(dict(f, status="active", round=rnd))
     for old, f in d["changed"]:
         recs.append(dict(f, status="active", round=rnd, was_value=old.get("value"), history=old.get("history", 0) + 1))
+    for old, f in d["filled"]:
+        recs.append(dict(old, status="filled", filled_by=f["key"], round=rnd))
     for old, f in d["renamed"]:
         recs.append(dict(old, status="moved", moved_to=f["key"], round=rnd))
         recs.append(dict(f, status="active", round=rnd, was=old["key"]))

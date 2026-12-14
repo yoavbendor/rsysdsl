@@ -1665,3 +1665,26 @@ def test_ratchet_rechecks_decided_gaps_against_the_kept_model(tmp_path):
     assert ratchet.recheck_gaps(proj, rd) == []
     (rd / "model.sysml").write_text(DECIDE_MODEL.replace("attribute power", "attribute rating"), encoding="utf-8")
     assert ratchet.recheck_gaps(proj, rd) == [harvest.item_id("Spec.md", 3, "45 W")]
+
+
+def test_a_tbd_that_gets_its_value_is_filled_not_lost(tmp_path):
+    import ledger
+    import model_index
+    led = tmp_path / "ledger.jsonl"
+    m = tmp_path / "m.sysml"
+    m.write_text(GAP_MODEL, encoding="utf-8")
+    ledger.update(led, m, 0)
+    filled = GAP_MODEL.replace(
+        '''        attribute flow : Real {
+            doc /* Not found. */
+            @TbdMetadata::TBD { category = "value"; reason = "no valve flow in the wiki; a; b {c}"; }
+        }''', '''        attribute flow : Real default 3.0 [L/s] { doc /* Source: Parts.md (line 4): "3 L/s" */ }''')
+    assert filled != GAP_MODEL
+    m.write_text(filled, encoding="utf-8")
+    d = ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))
+    assert not d["lost"]
+    assert [(o["subject"], f["subject"]) for o, f in d["filled"]] == [("Valve.flow", "Valve.flow")]
+    ledger.update(led, m, 1)
+    assert ledger.read(led)["tbd|Valve.flow|"]["status"] == "filled"
+    m.write_text(filled.replace("default 3.0 [L/s]", "default 4.0 [L/s]"), encoding="utf-8")
+    assert not ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))["lost"]  # stays filled
