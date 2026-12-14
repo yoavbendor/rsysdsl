@@ -1555,3 +1555,9 @@ def test_corporate_old_revision_values_rank_below_current_ones():
     cur = [g for g in items if g["evidence"][0]["path"] == "SKID-B0-ICD.md"]
     assert old and cur and all("superseded revision" in g["what"] for g in old)
     assert max(g["score"] for g in old) < min(g["score"] for g in cur)
+
+
+def test_ratchet_counts_a_value_backed_only_by_a_figure_description_as_false():
+    """truth.py's `vision_text`: the value is not in the source's text, so the ratchet treats it as false."""
+    import ratchet
+    assert ratchet._bad({"truth": {"by_status": {"vision_text": 2, "verified": 5}}}) == 2
