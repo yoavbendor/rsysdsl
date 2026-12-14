@@ -15,6 +15,13 @@ model, and you need nothing but the batch. Judge each fact by its passage alone:
   elsewhere).
 - `unclear`: you cannot tell from the passage.
 
+Element names are the model's, not the wiki's. A model groups parts into elements of its own: a core that every
+product shares, a feature or option, a set of like parts. The passage does not have to use such a name; judge by
+the element's description in the batch. "SharedCore contains Backplane", with SharedCore described as the bus that
+every product shares, is `supported` when the passage says the backplane is part of that bus; it is `not_stated`
+only when the passage does not put the part in what the description says the group is. A table row given as
+`row N -- header: value; ...` is one row of the page's table, whole.
+
 Be strict about the element: the whole question is whether the fact is attributed to the right thing. Write one
 JSON line per fact to `<OUT>`, in batch order:
 

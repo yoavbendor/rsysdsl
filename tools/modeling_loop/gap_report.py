@@ -794,6 +794,9 @@ def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
     decided = harvest.read_log(log)
     if not decided:
         return gaps
+    # a name or a column decided with `decide --item "<as gap_report prints it>"` (no `type`), wherever it appears
+    named = {norm(d["item"]) for d in decided.values() if d.get("item") and d.get("decision") != "modeled"
+             and not QUANTITY.fullmatch(d["item"].strip())}
     out = []
     for g in gaps:
         e = g["evidence"][0] if g["evidence"] else None
@@ -804,7 +807,9 @@ def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
             if len(left) < len(g["quantities"]):
                 g["what"] = re.sub(r"not in the model: .*", "not in the model: " + ", ".join(left[:5]), g["what"])
                 g["quantities"] = left
-        if g["kind"] in ("unmodeled_term", "product_contrast", "table_value") and "name:" + norm(g["item"]) in decided:
+        if g["kind"] in ("unmodeled_term", "product_contrast", "table_value") and (
+                "name:" + norm(g["item"]) in decided or norm(g["item"]) in named
+                or (e and harvest.item_id(e["path"], e["line"], g["item"]) in decided)):
             continue
         out.append(g)
     return out

@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gap_report as gr  # noqa: E402
 import model_index as mi  # noqa: E402
 
-SRC = re.compile(r"Source:\s*(.+?)\s*\(line (\d+)\):\s*\"([^\"]+)\"")
+SRC = re.compile(r"Source:\s*(.+?)\s*\(lines? (\d+)(?:\s*[-\u2013]\s*(\d+))?\):\s*\"([^\"]+)\"")
 
 
 def _base(t: str) -> str:
@@ -58,7 +58,9 @@ def fid(key: str) -> str:
 
 
 def _sources(doc: str) -> list[dict]:
-    return [{"path": p, "line": int(n), "quote": q} for p, n, q in SRC.findall(doc or "")]
+    """`Source: page.md (line N): "quote"`; a range `(lines N-M)` keeps its last line in `to`."""
+    return [{"path": p, "line": int(n), "quote": q, **({"to": int(m)} if m and int(m) > int(n) else {})}
+            for p, n, m, q in SRC.findall(doc or "")]
 
 
 def facts(ix: dict) -> list[dict]:

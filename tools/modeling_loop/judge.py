@@ -74,6 +74,18 @@ def _cells(line: str) -> list[str]:
     return [x.strip() for x in gr.prose(line).strip().strip("|").split("|")]
 
 
+def _json_row(line: str) -> str | None:
+    """A table row the wiki stores as JSON (`{"row": 18, "cells": [{"header": "name", "value": ...}]}`) in words."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("cells"), list):
+        return None
+    cells = "; ".join(f"{c.get('header') or c.get('column')}: {c.get('value')}" for c in d["cells"] if isinstance(c, dict))
+    return f"row {d.get('row', '?')} -- {cells}"
+
+
 def passage(wiki: Path, src: dict, around: int = 2) -> str:
     f = wiki / src["path"]
     if not f.is_file():
@@ -97,7 +109,8 @@ def passage(wiki: Path, src: dict, around: int = 2) -> str:
             if len(heads) == len(cells) and len(heads) > 2:
                 return f"{cells[0]} -- " + "; ".join(f"{h}: {c}" for h, c in zip(heads[1:], cells[1:]))
             return gr.prose(lines[k - 1])
-        return gr.prose(lines[k - 1])[:400]
+        text = _json_row(lines[k - 1].strip()) or gr.prose(lines[k - 1])
+        return text if k == n else text[:400]  # the cited line whole; the lines around it cut
     body = "\n".join(f"{k:>5}| {show(k)}" for k in rows if lines[k - 1].strip())
     return f"{src['path']} § {head}\n{body}"
 

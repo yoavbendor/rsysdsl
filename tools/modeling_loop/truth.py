@@ -46,7 +46,7 @@ _U = {
     "force": {"N": 1, "kN": 1e3, "MN": 1e6, "lbf": 4.4482216, "kgf": 9.80665},
     "time": {"s": 1, "sec": 1, "seconds": 1, "second": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9,
              "min": 60, "minutes": 60, "minute": 60, "h": 3600, "hr": 3600, "hrs": 3600, "hours": 3600,
-             "hour": 3600, "days": 86400, "day": 86400},
+             "hour": 3600, "days": 86400, "day": 86400, "week": 604800, "weeks": 604800},
     "temperature": {"K": 1, "°C": 1, "°F": 5 / 9, "C": 1, "F": 5 / 9},
     "pressure": {"Pa": 1, "kPa": 1e3, "MPa": 1e6, "GPa": 1e9, "bar": 1e5, "mbar": 100, "psi": 6894.757,
                  "atm": 101325.0},
@@ -151,7 +151,12 @@ def quantities(text: str) -> list[tuple[float, tuple | None, str]]:
         if raw[i][1] is None and raw[i + 1][1] is not None and RANGE.match(text[raw[i][4]:raw[i + 1][3]]):
             raw[i][1], raw[i][2] = raw[i + 1][1], raw[i + 1][2]
     out = [(v, u, sym) for v, u, sym, _, _ in raw]
-    out += [(float(WORDS[w]), None, "") for w in re.findall(r"[a-z]+", text.lower()) if w in WORDS]
+    for w, nxt in re.findall(r"\b([a-z]+)\b(?=(?:[\s-]+([a-z]+))?)", text.lower()):  # "two weeks", "four"
+        if w in WORDS:
+            u = unit_of(nxt) if nxt else None
+            out.append((float(WORDS[w]), u, nxt if u else ""))
+    # a version or revision label states its number: "v13", "rev. 2", "Version 1.1"
+    out += [(float(m), None, "") for m in re.findall(r"(?i)\b(?:v|rev\.?\s*|version\s+)(\d+(?:\.\d+)?)\b", text)]
     return out
 
 
@@ -182,7 +187,7 @@ def value_in_quote(value: str, quote: str) -> bool:
             if qu[0] == vu[0] and sym in ALT and close(_si(v, vu), q * ALT[sym]):
                 return True
         elif qu is not None:  # a dimensionless model value: the number as written or in SI units
-            if close(v, _si(q, qu)) or (sym in ALT and close(v, q * ALT[sym])):
+            if close(v, q) or close(v, _si(q, qu)) or (sym in ALT and close(v, q * ALT[sym])):
                 return True
         elif vu is not None:  # a bare number in the quote: a unit of the model value's dimension
             if any(close(_si(v, vu), _si(q, u)) for u in UNITS.values() if u[0] == vu[0]):
@@ -225,8 +230,9 @@ def find_quote(wiki: Path, src: dict) -> tuple[str, str]:
     lines = _lines(str(f))
     q = _canon(src["quote"])
     n = src["line"]
-    if 0 < n <= len(lines) and q in _canon(lines[n - 1]):
-        return "on_line", lines[n - 1]
+    for k in range(n, min(src.get("to", n), n + 20) + 1):  # the cited line, or any line of a cited range
+        if 0 < k <= len(lines) and q in _canon(lines[k - 1]):
+            return "on_line", lines[k - 1]
     for k in range(max(1, n - 3), min(len(lines), n + 3) + 1):
         if q in _canon(lines[k - 1]):
             return "quote_near_line", lines[k - 1]

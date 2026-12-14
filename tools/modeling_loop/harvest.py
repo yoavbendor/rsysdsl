@@ -20,7 +20,9 @@ the model (quotes included) and not decided in the log. Each has a stable id (pa
   duplicate     --element E.attr that exists and has a value (the same fact, written otherwise)
   contradicted  --source page.md:LINE that states another value in the same unit
   not_a_value   --what date|time|id|count|range|rank
-  out_of_scope  --about "<what it is about>", refused when that names something the model has
+  out_of_scope  --about "<what it is about>", refused when that names an element of the model (its name or a
+                phrase its doc gives it; a single generic word such as "card" alone is not a name)
+  tbd           --element E.attr that exists and is a TBD with its reason (the wiki does not state the value)
 A decided item is never listed again; `gap_report.py --log` drops it too.
 
 Table rows are not split into cells: each table gives one item per column worth a decision (tables.py), and
@@ -42,7 +44,9 @@ import gap_report as gr  # noqa: E402
 import tables  # noqa: E402
 import wiki_kb  # noqa: E402
 
-DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope")
+DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope", "tbd")
+GENERIC = {"card", "module", "part", "unit", "system", "board", "processor", "subsystem", "assembly", "component",
+           "device", "sensor", "controller", "structure", "mission", "product", "core", "bus", "payload", "set"}
 NOT_A_VALUE = ("date", "time", "id", "count", "range", "rank")
 WHY_WEIGHT = {"given": 3.0, "newly cited": 3.0, "cited": 2.0, "seen": 1.5, "same section": 1.0, "related": 0.5}
 
@@ -239,13 +243,19 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
         a = gr.norm(about)
         if len(a) < 3:
             return "--about must say what the item is about (\"ground station dish\", \"launch date\")"
-        names = {w for n in els for w in gr.camel_words(n) if len(w) > 2 and w not in gr.STOP}
-        terms = {t for ts in gr.model_terms(model).values() for t in ts}
-        hit = sorted(w for w in names | terms if re.search(rf"\b{re.escape(w)}\b", a))
+        # the phrases that name an element (`battery card`, `C3`), not single generic words of its name (`card`)
+        terms = {t for ts in gr.model_terms(model).values() for t in ts if " " in t or t not in GENERIC}
+        hit = sorted(w for w in terms if len(w) > 1 and re.search(rf"\b{re.escape(w)}\b", a))
         if hit:
             return (f"the model has {', '.join(hit[:3])}: a value about it is in scope; model it (modeled), or say it "
                     f"is already there (duplicate) or contradicted")
         return ""
+    if decision == "tbd":
+        el, _, attr = element.partition(".")
+        at = els.get(el, {}).get("attrs", {}).get(attr)
+        if at is None:
+            return f"--element must be Element.attribute of the model; `{element}` is not one"
+        return "" if at.get("tbd") and not at.get("value") else f"`{element}` is not a TBD with a reason"
     return f"decision must be one of {', '.join(DECISIONS)}"
 
 
@@ -283,7 +293,7 @@ def main():
     dc.add_argument("--item", required=True, help="the item as listed (`7.2 V`, or a column's header)")
     dc.add_argument("--model", type=Path, required=True, help="the emitted model, to check the reason against")
     dc.add_argument("--wiki", type=Path, help="the wiki (for contradicted)")
-    dc.add_argument("--element", default="", help="modeled / duplicate: Element.attribute that holds it")
+    dc.add_argument("--element", default="", help="modeled / duplicate / tbd: the Element.attribute that holds it (or holds the TBD)")
     dc.add_argument("--source", default="", help="contradicted: <page>.md:<line> stating another value")
     dc.add_argument("--what", default="", help=f"not_a_value: one of {', '.join(NOT_A_VALUE)}")
     dc.add_argument("--about", default="", help="out_of_scope: what the item is about (not something modeled)")

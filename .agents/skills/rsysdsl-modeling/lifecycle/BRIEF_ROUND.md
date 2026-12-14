@@ -30,7 +30,8 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   --item "<value as gap_report prints it>" --decision <D> ...`: record a finder item you checked and will not model,
   so no later round reads it again. `<D>` and what it needs: `duplicate --element <Element.attr>` (the model has it),
   `contradicted --source <page>.md:<line>` (another passage states another value), `not_a_value --what
-  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`.
+  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr>`
+  (the wiki does not state the value; the attribute is a TBD with that reason).
   The tool checks each against the model and the wiki and refuses one that does not hold; after every kept round
   the ratchet re-checks them and reopens those the model no longer supports
 - `python3 $T/part_finder.py $M <WIKI> --top 15`: what passages about the model's elements say they have (parts,
@@ -68,7 +69,7 @@ The round:
    record the finder items you skip with `harvest.py decide`, and take the next one: plan `<K>` items. Plan fewer only when every list above is used up, and say so in
    notes.md with what you checked.
 2. Do the items. Every value gets `/// Source: <page>.md (line N): "<verbatim quote>"`; the quote must contain the
-   value (as written) and be on that line. Every new part, port, action, state machine or requirement gets a doc
+   value (as written) and be on that line (`(lines N-M)` when the passage spans lines: the quote is on one of them). Every new part, port, action, state machine or requirement gets a doc
    with a `Source:` line too. Behaviour in rsysdsl: actions and `perform` (Pattern 3), state machines with
    transitions, triggers and guards (Pattern 4); an order of phases is a state machine whose states are the phases
    and whose transitions name what ends each phase; links between parts are ports and `connect` (Pattern 1). Keep

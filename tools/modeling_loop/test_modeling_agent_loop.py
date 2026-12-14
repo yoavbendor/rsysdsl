@@ -1688,3 +1688,97 @@ def test_a_tbd_that_gets_its_value_is_filled_not_lost(tmp_path):
     assert ledger.read(led)["tbd|Valve.flow|"]["status"] == "filled"
     m.write_text(filled.replace("default 3.0 [L/s]", "default 4.0 [L/s]"), encoding="utf-8")
     assert not ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))["lost"]  # stays filled
+
+
+# --- what the first lifecycle_run with a small model hit ---
+
+SCOPE_MODEL = '''package P {
+    part def BatteryCard {
+        doc /* The battery card. */
+        attribute capacity : Real {
+            doc /* Not stated. */
+            @TbdMetadata::TBD { category = "value"; reason = "the wiki gives no capacity"; }
+        }
+    }
+    part def Backplane {
+        doc /* The backplane. */
+    }
+}
+'''
+
+
+def test_out_of_scope_is_refused_for_an_element_name_not_for_a_generic_word():
+    import harvest
+    import model_index
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        m = Path(d) / "m.sysml"
+        m.write_text(SCOPE_MODEL, encoding="utf-8")
+        model = harvest.load_model(m) if hasattr(harvest, "load_model") else model_index.load(m)
+    chk = lambda about: harvest.check("out_of_scope", "AR9271", model, None, about=about)  # noqa: E731
+    assert chk("the radio card's wifi chip part number") == ""       # "card" alone names nothing
+    assert chk("the camera card processor") == ""
+    assert chk("the battery card charger") != ""                      # names BatteryCard
+    assert chk("a backplane connector") != ""                         # names Backplane
+
+
+def test_a_value_the_wiki_does_not_state_is_decided_as_a_tbd():
+    import harvest
+    import model_index
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        m = Path(d) / "m.sysml"
+        m.write_text(SCOPE_MODEL, encoding="utf-8")
+        model = model_index.load(m)
+    assert harvest.check("tbd", "capacity", model, None, element="BatteryCard.capacity") == ""
+    assert harvest.check("tbd", "capacity", model, None, element="BatteryCard.mass") != ""
+    filled = SCOPE_MODEL.replace('''attribute capacity : Real {
+            doc /* Not stated. */
+            @TbdMetadata::TBD { category = "value"; reason = "the wiki gives no capacity"; }
+        }''', 'attribute capacity : Real default 5.2;')
+    with tempfile.TemporaryDirectory() as d:
+        m = Path(d) / "m.sysml"
+        m.write_text(filled, encoding="utf-8")
+        assert harvest.check("tbd", "capacity", model_index.load(m), None, element="BatteryCard.capacity") != ""
+
+
+def test_truth_reads_version_labels_word_numbers_with_units_and_line_ranges(tmp_path):
+    import ledger
+    import truth
+    assert truth.value_in_quote("13", "compliant to the [Developer Specification](https://x.org) v13 and later")
+    assert truth.value_in_quote("2", "Version 2 of the board")
+    assert truth.value_in_quote("14 [day]", "built for two week missions")
+    assert truth.value_in_quote("2", "built for two week missions")
+    assert not truth.value_in_quote("3", "built for two week missions")
+    assert not truth.value_in_quote("13", "the card v12 and v14")
+    src = ledger._sources('Source: Spec.md (lines 3-5): "the third line"')
+    assert src == [{"path": "Spec.md", "line": 3, "quote": "the third line", "to": 5}]
+    (tmp_path / "Spec.md").write_text("a\nb\nfirst line\nsecond line\nthe third line\n", encoding="utf-8")
+    assert truth.find_quote(tmp_path, dict(src[0]))[0] == "on_line"
+    assert truth.find_quote(tmp_path, {"path": "Spec.md", "line": 3, "quote": "the third line"})[0] == "quote_near_line"
+
+
+def test_a_decided_table_column_leaves_the_list_by_the_item_gap_report_prints(tmp_path):
+    import gap_report as gr
+    import harvest
+    log = tmp_path / "gap_decisions.jsonl"
+    g = {"kind": "table_value", "score": 2, "element": "", "item": "opd_always_on", "what": "column opd_always_on",
+         "evidence": [{"path": "cards.csv.md", "line": 5}]}
+    assert gr.drop_decided([dict(g)], log) == [g]
+    harvest.decide(log, harvest.item_id("cards.csv.md", 5, "opd_always_on"), "out_of_scope",
+                   about="a power-switch flag", known={"item": "opd_always_on", "path": "cards.csv.md", "line": 5})
+    assert gr.drop_decided([dict(g)], log) == []
+    g2 = dict(g, evidence=[{"path": "other.csv.md", "line": 9}])
+    assert gr.drop_decided([g2], log) == []  # a column decided once is decided wherever it appears
+
+
+def test_the_judge_sees_the_cited_row_whole_and_json_rows_as_cells(tmp_path):
+    import judge
+    cells = [{"column": k, "value": f"value{k}", "header": f"h{k}"} for k in range(1, 12)]
+    row = json.dumps({"row": 18, "cells": cells})
+    (tmp_path / "t.md").write_text("# Rows\n\n" + row + "\n\n" + row + "\n", encoding="utf-8")
+    text = judge.passage(tmp_path, {"path": "t.md", "line": 3})
+    assert "row 18 -- h1: value1;" in text and "h11: value11" in text
+    long = "x " * 400 + "the value 42 W"
+    (tmp_path / "p.md").write_text(f"# P\n\n{long}\n", encoding="utf-8")
+    assert "42 W" in judge.passage(tmp_path, {"path": "p.md", "line": 3})
