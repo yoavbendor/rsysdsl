@@ -1,0 +1,97 @@
+error: logic contradiction: this requirement (R2) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_bodies.rs:14:28
+   |
+14 |     #[sysml::require_logic("fits(b, a)")]
+   |                            ^^^^^^^^^^^^
+
+error: logic contradiction: this requirement (R3) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_bodies.rs:19:28
+   |
+19 |     #[sysml::require_logic("fits_with_room(a, b)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this fact (kind) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_bodies.rs:8:34
+  |
+8 | #[sysml::logic_fact(id = "kind", "rigid_convex(a)")]
+  |                                  ^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this fact (kind_b) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_bodies.rs:9:36
+  |
+9 | #[sysml::logic_fact(id = "kind_b", "rigid_convex(b)")]
+  |                                    ^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (antisym) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_bodies.rs:5:37
+  |
+5 | #[sysml::logic_rule(id = "antisym", "rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)")]
+  |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (room) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_bodies.rs:6:34
+  |
+6 | #[sysml::logic_rule(id = "room", "fits_with_room(P, Q) => fits(P, Q)")]
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (room_not_congruent) is one of 7 statements that cannot all hold:
+         - requirement R2: fits(b, a)
+         - requirement R3: fits_with_room(a, b)
+         - fact kind: rigid_convex(a)
+         - fact kind_b: rigid_convex(b)
+         - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
+         - rule room: fits_with_room(P, Q) => fits(P, Q)
+         - rule room_not_congruent: fits_with_room(P, Q) && congruent(P, Q) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_bodies.rs:7:48
+  |
+7 | #[sysml::logic_rule(id = "room_not_congruent", "fits_with_room(P, Q) && congruent(P, Q) => false")]
+  |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

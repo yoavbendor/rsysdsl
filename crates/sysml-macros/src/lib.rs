@@ -21,6 +21,9 @@
 //! - `#[sysml::verify(...)]`
 //! - `#[sysml::connect(...)]`
 //! - `#[sysml::tbd(reason = "...", owner = "...", resolve_by = "...")]` (S7 TBD marker)
+//! - `#[sysml::require_logic("...")]` on a requirement, `#[sysml::logic_rule(id = "...", "...")]` and
+//!   `#[sysml::logic_fact(id = "...", "...")]` on a package: statements checked for contradiction when the
+//!   package expands (`logic.rs`, docs/LOGIC_REQUIREMENTS.md)
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -30,6 +33,7 @@ mod analysis;
 mod behavior;
 mod calc;
 mod expr_transpile;
+mod logic;
 mod package;
 mod part;
 mod port;

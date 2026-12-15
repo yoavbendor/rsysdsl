@@ -1,0 +1,59 @@
+error: logic contradiction: this requirement (R1) is one of 5 statements that cannot all hold:
+         - requirement R1: before(dog, window)
+         - requirement R2: before(window, cat)
+         - fact F1: before(cat, dog)
+         - rule irrefl: before(X, X) => false
+         - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_cycle.rs:13:28
+   |
+13 |     #[sysml::require_logic("before(dog, window)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this requirement (R2) is one of 5 statements that cannot all hold:
+         - requirement R1: before(dog, window)
+         - requirement R2: before(window, cat)
+         - fact F1: before(cat, dog)
+         - rule irrefl: before(X, X) => false
+         - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_cycle.rs:19:28
+   |
+19 |     #[sysml::require_logic("before(window, cat)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this fact (F1) is one of 5 statements that cannot all hold:
+         - requirement R1: before(dog, window)
+         - requirement R2: before(window, cat)
+         - fact F1: before(cat, dog)
+         - rule irrefl: before(X, X) => false
+         - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_cycle.rs:7:32
+  |
+7 | #[sysml::logic_fact(id = "F1", "before(cat, dog)")]
+  |                                ^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (irrefl) is one of 5 statements that cannot all hold:
+         - requirement R1: before(dog, window)
+         - requirement R2: before(window, cat)
+         - fact F1: before(cat, dog)
+         - rule irrefl: before(X, X) => false
+         - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_cycle.rs:6:36
+  |
+6 | #[sysml::logic_rule(id = "irrefl", "before(X, X) => false")]
+  |                                    ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (trans) is one of 5 statements that cannot all hold:
+         - requirement R1: before(dog, window)
+         - requirement R2: before(window, cat)
+         - fact F1: before(cat, dog)
+         - rule irrefl: before(X, X) => false
+         - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_cycle.rs:5:35
+  |
+5 | #[sysml::logic_rule(id = "trans", "before(X, Y) && before(Y, Z) => before(X, Z)")]
+  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

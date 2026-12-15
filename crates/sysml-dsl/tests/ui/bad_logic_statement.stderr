@@ -1,0 +1,11 @@
+error: in rule `loose`: variable `Z` is not bound: it must appear in a relation before `=>` (for "every X", add a condition such as `audience(X)`)
+ --> tests/ui/bad_logic_statement.rs:6:35
+  |
+6 | #[sysml::logic_rule(id = "loose", "before(X, Y) => before(X, Z)")]
+  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: no statement concludes `befor`, so this condition can never hold (misspelled, or a missing fact?)
+ --> tests/ui/bad_logic_statement.rs:5:36
+  |
+5 | #[sysml::logic_rule(id = "irrefl", "befor(X, X) => false")]
+  |                                    ^^^^^^^^^^^^^^^^^^^^^^

@@ -6,6 +6,8 @@
 //!   - `#[sysml::import("...")] const ...;`
 //!   - `struct`/`enum`/`mod` annotated with a primary `#[sysml::*]` attribute
 //!   - `fn` annotated with `#[sysml::calc]`
+//! - Logic statements (`#[sysml::logic_rule]`, `#[sysml::logic_fact]` on the module,
+//!   `#[sysml::require_logic]` on requirements) are checked for contradiction (`logic.rs`).
 //! - **Hard compile error:** raw `fn`, `impl`, `static`, `trait`, `macro_rules!`,
 //!   unannotated `struct`/`enum`/`mod`/`const`, `type`, or `extern crate`.
 
@@ -156,6 +158,12 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     let source_errors = match (&item.content, kv.has_flag("require_source")) {
         (Some((_, items)), true) => check_sources(items).err().map(|e| e.to_compile_error()),
         _ => None,
+    };
+
+    // statements of relations, named values and concepts: a contradiction fails the build here
+    let logic_errors = match &item.content {
+        Some((_, items)) => crate::logic::package_errors(&item.attrs, items),
+        None => None,
     };
 
     let mut member_tokens = Vec::new();
@@ -378,5 +386,5 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
 
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
-    Ok(quote!(#source_errors #item))
+    Ok(quote!(#source_errors #logic_errors #item))
 }

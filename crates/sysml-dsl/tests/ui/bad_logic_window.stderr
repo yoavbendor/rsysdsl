@@ -1,0 +1,29 @@
+error: logic contradiction: this requirement (R1) is one of 3 statements that cannot all hold:
+         - requirement R1: optics(pane, opaque)
+         - requirement R2: optics(pane, transparent)
+         - rule one_value: optics(W, A) && optics(W, B) && A != B => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_window.rs:10:28
+   |
+10 |     #[sysml::require_logic("optics(pane, opaque)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this requirement (R2) is one of 3 statements that cannot all hold:
+         - requirement R1: optics(pane, opaque)
+         - requirement R2: optics(pane, transparent)
+         - rule one_value: optics(W, A) && optics(W, B) && A != B => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_window.rs:15:28
+   |
+15 |     #[sysml::require_logic("optics(pane, transparent)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (one_value) is one of 3 statements that cannot all hold:
+         - requirement R1: optics(pane, opaque)
+         - requirement R2: optics(pane, transparent)
+         - rule one_value: optics(W, A) && optics(W, B) && A != B => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_window.rs:5:39
+  |
+5 | #[sysml::logic_rule(id = "one_value", "optics(W, A) && optics(W, B) && A != B => false")]
+  |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

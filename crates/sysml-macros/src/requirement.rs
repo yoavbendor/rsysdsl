@@ -24,7 +24,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     };
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
-    let doc = extract_doc(&item.attrs);
+    let doc = with_logic_lines(extract_doc(&item.attrs), &item.attrs)?;
     let is_abstract = kv.has_flag("abstract");
     let short_name = kv.get_str("id").or_else(|| kv.get_str("short_name"));
     let sysml_name = extract_sysml_name_override(&item.attrs)?
@@ -647,4 +647,22 @@ pub fn has_compiled_constraint(attrs: &[syn::Attribute]) -> bool {
                 })) | Err(_)
             )
     })
+}
+
+/// `#[sysml::require_logic("...")]` statements, shown in the requirement's doc as `Logic: ...`
+/// lines so the emitted SysML still says what was checked (the check itself runs in
+/// `#[sysml::package]`, see `logic.rs`).
+fn with_logic_lines(doc: Option<String>, attrs: &[syn::Attribute]) -> syn::Result<Option<String>> {
+    let mut lines = Vec::new();
+    for a in attrs.iter().filter(|a| is_sysml_attr(a, "require_logic")) {
+        lines.push(format!("Logic: {}", a.parse_args::<LitStr>()?.value()));
+    }
+    if lines.is_empty() {
+        return Ok(doc);
+    }
+    let extra = lines.join("\n");
+    Ok(Some(match doc {
+        Some(d) => format!("{d}\n{extra}"),
+        None => extra,
+    }))
 }
