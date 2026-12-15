@@ -102,6 +102,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                         n.value == TBD_METADATA_PACKAGE
                             || n.value == CUSTOM_UNIT_METADATA_PACKAGE
                             || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
+                            || n.value == sysml_ir::UNITS_METADATA_PACKAGE
                             || n.value == sysml_ir::PRODUCT_LINE_PACKAGE
                     }) => {}
                 ast::MemberKind::Package(pkg) => {
@@ -2258,7 +2259,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
         value_kind,
         value,
-        unit,
+        unit: unit.or_else(|| body_unit_meta(u)),
         doc,
         is_keywordless: false,
         nested_attributes,
@@ -2267,6 +2268,23 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         budget_role: body_budget_role(u),
         budget_aggregate: body_budget_aggregate(u),
     }
+}
+
+/// Lift the `symbol` of `@SysmlStdUnits::Unit { symbol = "kg"; }`: the unit of an attribute
+/// written without a value.
+fn body_unit_meta(u: &ast::Usage) -> Option<String> {
+    let body = u.body.as_ref()?;
+    body.iter().find_map(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
+            let (ty, _) = first_typed_by(&sub.declaration);
+            let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+            if simple != sysml_ir::UNIT_DEF {
+                return None;
+            }
+            extract_metadata_fields(sub).get("symbol").cloned()
+        }
+        _ => None,
+    })
 }
 
 /// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
@@ -2311,10 +2329,12 @@ fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
-    s.strip_prefix('\'')
-        .and_then(|inner| inner.strip_suffix('\''))
-        .unwrap_or(s)
-        .to_string()
+    match s.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+        // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
+        Some(inner) => inner.to_string(),
+        // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
+        None => s.chars().filter(|c| !c.is_whitespace()).collect(),
+    }
 }
 
 fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {

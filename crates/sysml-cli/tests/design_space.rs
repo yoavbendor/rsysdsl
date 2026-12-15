@@ -143,3 +143,34 @@ fn variations_survive_emit_and_lift_so_refute_on_files_matches_the_model() {
     assert_eq!(b.witness_variants, a.witness_variants);
     assert_eq!(b.witness_variants, ["pro5Ah + drill", "pro5Ah + impact"]);
 }
+
+/// An attribute with a unit and no value yet (`attribute energyCapacity : Real` in J) has no
+/// `[unit]` suffix; its unit travels as `@SysmlStdUnits::Unit` metadata and must lift back.
+#[test]
+fn units_of_attributes_without_values_survive_emit_and_lift() {
+    fn units(m: &sysml_ir::Model) -> Vec<(String, Option<String>, Option<String>)> {
+        let mut out = Vec::new();
+        for pk in &m.packages {
+            for x in &pk.members {
+                if let sysml_ir::PackageMember::PartDef(d) = x {
+                    for a in &d.attributes {
+                        let n = a.name.clone().or(a.redefines.first().cloned()).unwrap_or_default();
+                        out.push((format!("{}.{n}", d.name), a.value.clone(), a.unit.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+    let model = power_tools_family::build_model();
+    let text = sysml_emit::emit_model(&model);
+    assert!(text.contains("@SysmlStdUnits::Unit { symbol = \"J\"; }"), "no unit metadata");
+    assert!(text.contains("library package SysmlStdUnits"), "metadata package not attached");
+    let lifted = sysml_lift::lift_sysml_units(&[("pt.sysml".to_string(), text.clone())]);
+    let before = units(&model);
+    let unit_only = before.iter().filter(|(_, v, u)| v.is_none() && u.is_some()).count();
+    assert!(unit_only > 0, "the fixture must have attributes with a unit and no value");
+    assert_eq!(units(&lifted.model), before);
+    let report = sysml_emit::validate_sysml_source_with_stdlib("pt.sysml", &text, None);
+    assert!(report.valid, "{report:#?}");
+}

@@ -954,6 +954,12 @@ pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, Stri
         {
             std_pkgs.push(sysml_ir::product_line_metadata_package());
         }
+        if units
+            .iter()
+            .any(|(_, t)| t.contains(sysml_ir::UNITS_METADATA_PACKAGE))
+        {
+            std_pkgs.push(sysml_emit::units_metadata_package());
+        }
         let std_model = sysml_ir::Model::new(std_pkgs);
         units.push((
             SYSML_STD_UNIT.to_string(),

@@ -42,7 +42,7 @@ pub use budget::{
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use emit::{
-    budget_metadata_package, emit_model, emit_package, escape_sysml_name,
+    budget_metadata_package, units_metadata_package, emit_model, emit_package, escape_sysml_name,
     iso26262_metadata_package, model_has_budget_roles, model_has_pl_roles, emit_packages_separately, tbd_metadata_package,
 };
 pub use emit_cli::{emit_model_split_std, is_sysml_std_package};
