@@ -1,5 +1,7 @@
 # Handoff — state of work and next steps
 
+> **Running the modeling lifecycle on a corpus (December 2026):** see [HANDOFF_LIFECYCLE.md](HANDOFF_LIFECYCLE.md).
+
 > **Newer state (December 2026):** documents are turned into models by the docmem modeling loop
 > (`docmem/tools/modeling_agent_loop.py`: plan variants, skeleton, fill, coverage, code review). The whole
 > pipeline is on one page in the docmem repository: `docs/PIPELINE.md`. Eval results live in docmem

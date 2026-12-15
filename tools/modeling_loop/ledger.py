@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gap_report as gr  # noqa: E402
 import model_index as mi  # noqa: E402
 
-SRC = re.compile(r"Source:\s*(.+?)\s*\(line (\d+)\):\s*\"([^\"]+)\"")
+SRC = re.compile(r"Source:\s*(.+?)\s*\(lines? (\d+)(?:\s*[-\u2013]\s*(\d+))?\):\s*\"([^\"]+)\"")
 
 
 def _base(t: str) -> str:
@@ -58,7 +58,9 @@ def fid(key: str) -> str:
 
 
 def _sources(doc: str) -> list[dict]:
-    return [{"path": p, "line": int(n), "quote": q} for p, n, q in SRC.findall(doc or "")]
+    """`Source: page.md (line N): "quote"`; a range `(lines N-M)` keeps its last line in `to`."""
+    return [{"path": p, "line": int(n), "quote": q, **({"to": int(m)} if m and int(m) > int(n) else {})}
+            for p, n, m, q in SRC.findall(doc or "")]
 
 
 def facts(ix: dict) -> list[dict]:
@@ -151,13 +153,17 @@ def _num(v: str) -> str:
 
 def diff(led: dict[str, dict], now: list[dict]) -> dict:
     """new / changed (a value fact with another value) / lost (an active fact the model no longer states) /
-    renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
+    filled (a TBD whose attribute now has a value) / renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
     active = {k: r for k, r in led.items() if r.get("status", "active") == "active"}
     cur = {f["key"]: f for f in now}
     new = [f for k, f in cur.items() if k not in led]
     changed = [(active[k], f) for k, f in cur.items() if k in active and "value" in f
                and _num(active[k].get("value", "")) != _num(f["value"])]
     lost = [r for k, r in active.items() if k not in cur]
+    # a TBD whose attribute now has a value is filled, not lost (the value itself is checked like any new value)
+    values = {f["subject"]: f for f in now if f["relation"] == "has_value"}
+    filled = [(r, values[r["subject"]]) for r in lost if r["relation"] == "tbd" and r["subject"] in values]
+    lost = [r for r in lost if not any(r is o for o, _ in filled)]
     renamed = []
     for r in list(lost):
         sig = (r["relation"], r["object"], _num(r.get("value", "")), json.dumps(r.get("sources", []), sort_keys=True))
@@ -167,7 +173,7 @@ def diff(led: dict[str, dict], now: list[dict]) -> dict:
         if twin:
             renamed.append((r, twin))
             lost.remove(r)
-    return {"new": new, "changed": changed, "lost": lost, "renamed": renamed}
+    return {"new": new, "changed": changed, "lost": lost, "renamed": renamed, "filled": filled}
 
 
 def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
@@ -184,6 +190,8 @@ def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
         recs.append(dict(f, status="active", round=rnd))
     for old, f in d["changed"]:
         recs.append(dict(f, status="active", round=rnd, was_value=old.get("value"), history=old.get("history", 0) + 1))
+    for old, f in d["filled"]:
+        recs.append(dict(old, status="filled", filled_by=f["key"], round=rnd))
     for old, f in d["renamed"]:
         recs.append(dict(old, status="moved", moved_to=f["key"], round=rnd))
         recs.append(dict(f, status="active", round=rnd, was=old["key"]))

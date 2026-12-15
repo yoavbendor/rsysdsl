@@ -73,8 +73,11 @@ def finder_values(rdir: Path) -> list[dict]:
     import gap_report as gr  # noqa: PLC0415
     if not (rdir / "model.sysml").exists():
         return []
-    cfg = json.loads((rdir.parents[1] / "config.json").read_text())
-    return [g for g in gr.report(rdir / "model.sysml", Path(cfg["wiki"]), []) if g["kind"] in CHECKED_KINDS]
+    proj = rdir.parents[1]
+    cfg = json.loads((proj / "config.json").read_text())
+    log = proj / "gap_decisions.jsonl"  # decided gaps (harvest.py decide) are addressed, whichever round decided them
+    return [g for g in gr.report(rdir / "model.sysml", Path(cfg["wiki"]), [], log if log.exists() else None)
+            if g["kind"] in CHECKED_KINDS]
 
 
 def unaddressed(rdir: Path, gaps: list[dict], top: int = 10, min_score: float = 0.5) -> list[str]:
@@ -123,7 +126,7 @@ def _state(stage: str, title: str, blockers: list[str], commands: list[str], **e
 
 def stage_start(proj: Path, wiki: str) -> dict:
     name = re.sub(r"\W+", "_", proj.resolve().name).strip("_").lower() or "model"
-    return _state("1", "start: no crate yet", [f"{proj}/crate does not exist"], [
+    return _state("1", "start: no crate yet", [f"{proj}/crate does not exist"], step="start", commands=[
         f"read {LIFECYCLE} (Stage 1); a modeler doing Stages 1-2 works from {SKILL}/lifecycle/BRIEF_FIRST.md",
         f"read the wiki's main pages under {wiki} and write {proj}/survey.md",
         "several products sharing parts (versions, variants, missions)? then a product line:",
@@ -138,7 +141,7 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
     init = f"python3 {T}/ratchet.py init {proj} --bin {binary} --wiki {wiki}"
     if not build:
         return _state("2", "first model: build the whole model once", ["not checked (--no-build)"],
-                      [f"follow {LIFECYCLE} (Stage 2), then: {init}"])
+                      [f"follow {LIFECYCLE} (Stage 2), then: {init}"], step="first", init=init)
     import ratchet as rt  # noqa: PLC0415 (cargo and lint only when asked)
     m = rt.measure(proj, proj / "first", {"bin": binary, "wiki": wiki, "profile": "balanced"})
     blockers = rt.first_model_blockers(m, proj / "crate")
@@ -149,16 +152,17 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
             f"fix them in {proj}/crate (Stage 2 of {LIFECYCLE}); the checks:",
             f"  python3 {T}/truth.py {mm} {wiki}",
             f"  {rt.RSYSDSL} lint --files {mm} --strict --format markdown",
-            f"python3 {T}/next.py {proj} --wiki {wiki}"], log=log[-1200:])
+            f"python3 {T}/next.py {proj} --wiki {wiki}"], log=log[-1200:], step="first", init=init)
     return _state("2", "first model: ready to become round 0", [], [
         "check the Stage 2 exit list in LIFECYCLE.md (every product and major part of the wiki is in the skeleton), then:",
-        init], metrics={"values": m["truth"]["values"], "facts": m["n_facts"]})
+        init], metrics={"values": m["truth"]["values"], "facts": m["n_facts"]}, step="first_ready", init=init)
 
 
 def _round_cmds(proj: Path, n: int, cfg: dict) -> list[str]:
     brief = SKILL / "lifecycle/BRIEF_ROUND.md"
     return [f"give a modeler {brief} with <PROJ>={proj} <N>={n} <WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} "
-            f"<BIN>={cfg['bin']} <K>=8; it writes rounds/r{n:02d}/plan.md and notes.md",
+            f"<BIN>={cfg['bin']} <K>=8; it writes rounds/r{n:02d}/plan.md and notes.md, and records the finder "
+            f"items it decides not to model in {proj}/gap_decisions.jsonl (harvest.py decide)",
             f"python3 {T}/next.py {proj}"]
 
 
@@ -168,25 +172,29 @@ def stage_round(proj: Path, rdir: Path, cfg: dict) -> dict | None:
     dec = decision(rdir)
     if dec is None:
         if not (rdir / "notes.md").exists():
-            return _state("3", f"improve: round {n}, modeler", [], _round_cmds(proj, n, cfg))
-        return _state("3", f"improve: round {n}, ratchet", [], [f"python3 {T}/ratchet.py round {proj} {n}"])
+            return _state("3", f"improve: round {n}, modeler", [], _round_cmds(proj, n, cfg), step="modeler", round=n)
+        return _state("3", f"improve: round {n}, ratchet", [], [f"python3 {T}/ratchet.py round {proj} {n}"],
+                      step="ratchet", round=n)
     if dec["decision"] == "rejected":
         return None
     batch, verdicts = rdir / "judge_batch.md", rdir / "judge_verdicts.jsonl"
     if not batch.exists():
-        return _state("3", f"improve: round {n}, judge (prepare)", [], [f"python3 {T}/judge.py prepare {proj} {n}"])
+        return _state("3", f"improve: round {n}, judge (prepare)", [], [f"python3 {T}/judge.py prepare {proj} {n}"],
+                      step="judge_prepare", round=n)
     if not verdicts.exists():
         return _state("3", f"improve: round {n}, judge", [], [
             f"give a second reader (not the modeler) {SKILL}/lifecycle/BRIEF_JUDGE.md with <BATCH>={batch} "
-            f"<OUT>={verdicts}", f"python3 {T}/next.py {proj}"])
+            f"<OUT>={verdicts}", f"python3 {T}/next.py {proj}"], step="judge", round=n, batch=str(batch),
+            out=str(verdicts))
     if not (rdir / "judge.json").exists():
-        return _state("3", f"improve: round {n}, judge (apply)", [], [f"python3 {T}/judge.py apply {proj} {n}"])
+        return _state("3", f"improve: round {n}, judge (apply)", [], [f"python3 {T}/judge.py apply {proj} {n}"],
+                      step="judge_apply", round=n)
     pend = rv.pending(proj, n)
     if pend:
         return _state("3", f"improve: round {n}, reviewer", [f"{len(pend)} disputes need a ruling"], [
             f"python3 {T}/review.py list {proj}",
-            f"per dispute, read its passage: python3 {T}/review.py rule {proj} <ID> overrule|uphold "
-            f"--note \"<why>\" --round {n}"])
+            f"per dispute, read its passage: python3 {T}/review.py rule {proj} --id <ID> --ruling overrule|uphold "
+            f"--note \"<why>\" --round {n}"], step="reviewer", round=n, disputes=[d.get("id") for d in pend])
     return None
 
 
@@ -209,9 +217,9 @@ def where(proj: Path, wiki: str | None = None, build: bool = True) -> dict:
         return _state("4", "done: the stop rule holds", [], [
             f"the model is as full as the wiki and the tools allow ({rule['why']})",
             "new pages in the wiki, or a new finder: run another round",
-            f"  python3 {T}/next.py {proj}   # after adding rounds/r{n:02d}/"], stop=rule)
+            f"  python3 {T}/next.py {proj}   # after adding rounds/r{n:02d}/"], stop=rule, step="done")
     (proj / "rounds" / f"r{n:02d}").mkdir(parents=True, exist_ok=True)
-    return dict(_state("3", f"improve: round {n}, modeler", [], _round_cmds(proj, n, cfg)), stop=rule)
+    return _state("3", f"improve: round {n}, modeler", [], _round_cmds(proj, n, cfg), stop=rule, step="modeler", round=n)
 
 
 def render(st: dict) -> str:

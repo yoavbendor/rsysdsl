@@ -1,0 +1,213 @@
+"""lifecycle_run.py with a fake agent: a script that plays modeler, judge and reviewer from the prompt it gets.
+
+The deterministic tools (ratchet, judge prepare / apply) are faked too where they would need cargo; next.py is real
+from round 0 on, so the driver follows the real state machine and the real stop rule.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lifecycle_run as lr  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+# The fake agent: reads the prompt on stdin and writes what each role writes. FAKE_MODE (in the prompt's project
+# folder, file fake_mode) can make it do nothing, to test the driver's stop on a step that never progresses.
+FAKE_AGENT = r'''
+import json, os, re, sys
+from pathlib import Path
+prompt = sys.stdin.read()
+proj = Path.cwd()
+mode = (proj / "fake_mode").read_text().strip() if (proj / "fake_mode").exists() else "work"
+if mode == "idle":
+    print("did nothing"); sys.exit(0)
+if prompt.startswith("# Brief: one improvement round"):
+    rdir = re.search(r"Write `([^`]+)/plan\.md`", prompt).group(1)
+    Path(rdir).mkdir(parents=True, exist_ok=True)
+    Path(rdir, "plan.md").write_text("1. nothing left\n")
+    Path(rdir, "notes.md").write_text("Checked every list.\nLists used up: no\n")
+    print("modeler done")
+elif prompt.startswith("# Brief: judge"):
+    batch = re.search(r"verdict file it names\.", prompt) and None
+    out = re.search(r"to `(/[^`]+judge_verdicts\.jsonl)`", prompt).group(1)
+    Path(out).write_text(json.dumps({"id": "f1", "verdict": "supported", "note": "ok"}) + "\n")
+    print("judge done")
+elif prompt.startswith("You are the reviewer"):
+    print("reviewer done")
+else:
+    print("unknown prompt"); sys.exit(1)
+'''
+
+
+def fake_agent(tmp: Path) -> str:
+    p = tmp / "fake_agent.py"
+    p.write_text(FAKE_AGENT)
+    return f"{sys.executable} {p}"
+
+
+class FakeTools(lr.Run):
+    """The ratchet and the judge tools without cargo: they write the files the real ones write."""
+
+    def run_tool(self, argv):
+        tool, what = Path(argv[1]).name, argv[2]
+        if tool == "review.py":
+            return 0, "1 disputes for the reviewer\n[d1] fake dispute\n"
+        n = int(argv[4])
+        rdir = self.proj / "rounds" / f"r{n:02d}"
+        if tool == "ratchet.py":
+            (rdir / "decision.json").write_text(json.dumps({"decision": "stalled", "progress": []}))
+        elif what == "prepare":
+            (rdir / "judge_batch.md").write_text("## [f1] fact\n")
+        elif what == "apply":
+            (rdir / "judge.json").write_text(json.dumps({"verdicts": 1}))
+        return 0, f"{tool} {what} ok"
+
+
+def round0(tmp: Path) -> Path:
+    proj, wiki = tmp / "proj", tmp / "wiki"
+    wiki.mkdir()
+    (wiki / "Spec.md").write_text("# Spec\n\nNothing here.\n")
+    r0 = proj / "rounds" / "r00"
+    r0.mkdir(parents=True)
+    (r0 / "decision.json").write_text(json.dumps({"decision": "accepted", "progress": []}))
+    for f in ("judge_batch.md", "judge_verdicts.jsonl", "judge.json"):  # round 0 judged
+        (r0 / f).write_text("{}\n")
+    (proj / "config.json").write_text(json.dumps({"wiki": str(wiki), "bin": "emit-x", "profile": "balanced"}))
+    return proj
+
+
+def steps(proj: Path) -> list[tuple]:
+    return [(r["step"], r["round"]) for r in map(json.loads, (proj / "run/log.jsonl").read_text().splitlines())]
+
+
+def test_the_driver_runs_rounds_until_the_stop_rule_holds(tmp_path):
+    proj = round0(tmp_path)
+    run = FakeTools(proj, None, fake_agent(tmp_path))
+    assert run.go() == 0
+    one = ["modeler", "ratchet", "judge_prepare", "judge", "judge_apply"]
+    assert steps(proj) == [(s, 1) for s in one] + [(s, 2) for s in one]
+    assert run.where()["step"] == "done"
+
+
+def test_the_prompts_are_the_briefs_filled_for_the_round(tmp_path):
+    proj = round0(tmp_path)
+    FakeTools(proj, None, fake_agent(tmp_path)).go()
+    modeler = (proj / "run/001-modeler-r01.prompt.md").read_text()
+    assert modeler.startswith("# Brief: one improvement round")
+    assert f"{proj}/rounds/r01/plan.md" in modeler and "gap_decisions.jsonl" in modeler
+    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|BIN|K)>", modeler)
+    judge = (proj / "run/004-judge-r01.prompt.md").read_text()
+    assert f"{proj}/rounds/r01/judge_batch.md" in judge and "<BATCH>" not in judge and "<OUT>" not in judge
+    assert str(tmp_path / "wiki") not in judge  # the judge sees only the batch
+
+
+def test_the_judge_gets_its_own_command(tmp_path):
+    proj = round0(tmp_path)
+    FakeTools(proj, None, fake_agent(tmp_path), judge_cmd=fake_agent(tmp_path) + " --as-judge").go()
+    rows = [json.loads(x) for x in (proj / "run/log.jsonl").read_text().splitlines()]
+    assert {r["cmd"].endswith("--as-judge") for r in rows if r["step"] == "judge"} == {True}
+    assert not any(r["cmd"].endswith("--as-judge") for r in rows if r["step"] == "modeler")
+
+
+def test_a_step_that_never_progresses_stops_the_run(tmp_path):
+    proj = round0(tmp_path)
+    (proj / "fake_mode").write_text("idle")
+    assert FakeTools(proj, None, fake_agent(tmp_path)).go() == 3
+    assert steps(proj) == [("modeler", 1), ("modeler", 1)]
+
+
+def test_a_stopped_run_resumes_where_the_project_is(tmp_path):
+    proj = round0(tmp_path)
+    (proj / "fake_mode").write_text("idle")
+    FakeTools(proj, None, fake_agent(tmp_path)).go()
+    (proj / "fake_mode").write_text("work")
+    assert FakeTools(proj, None, fake_agent(tmp_path)).go() == 0
+    assert steps(proj)[2:4] == [("modeler", 1), ("ratchet", 1)]
+
+
+def test_max_rounds_ends_the_run(tmp_path):
+    proj = round0(tmp_path)
+    assert FakeTools(proj, None, fake_agent(tmp_path), max_rounds=1).go() == 0
+    assert {r for _, r in steps(proj)} == {1}
+
+
+def scripted(states):
+    it = iter(states)
+    return lambda: next(it)
+
+
+def test_a_human_reviewer_pauses_the_run(tmp_path, capsys):
+    proj = round0(tmp_path)
+    run = FakeTools(proj, None, fake_agent(tmp_path), review="human")
+    run.where = scripted([lr.nx._state("3", "improve: round 1, reviewer", ["1 disputes need a ruling"],
+                                       ["python3 review.py list"], step="reviewer", round=1)])
+    assert run.go() == 4
+    assert "waiting for a human reviewer" in capsys.readouterr().out
+
+
+def test_an_agent_reviewer_gets_the_disputes_and_the_rule_command(tmp_path):
+    proj = round0(tmp_path)
+    run = FakeTools(proj, None, fake_agent(tmp_path))
+    st = lr.nx._state("3", "improve: round 1, reviewer", [], [], step="reviewer", round=1)
+    run.where = scripted([st, lr.nx._state("4", "done", [], [], step="done")])
+    assert run.go() == 0
+    prompt = (proj / "run/001-reviewer-r01.prompt.md").read_text()
+    assert "[d1] fake dispute" in prompt and f"review.py rule {proj} --id <ID> --ruling uphold|overrule" in prompt
+
+
+def test_the_first_model_gets_the_blockers_and_stops_after_its_attempts(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "crate").mkdir(parents=True)
+    run = FakeTools(proj, str(tmp_path / "wiki"), fake_agent(tmp_path), max_first_attempts=2)
+    blocked = lr.nx._state("2", "first model", ["3 values not on their cited line"], [], step="first",
+                           init="python3 ratchet.py init", log="error[E0425]: cannot find value")
+    run.where = lambda: blocked
+    assert run.go() == 2
+    first, second = (proj / "run/001-first.prompt.md").read_text(), (proj / "run/002-first.prompt.md").read_text()
+    assert first.startswith("# Brief: the first model") and "attempt" not in first
+    assert "3 values not on their cited line" in second and "E0425" in second
+    assert not (proj / "run/003-first.prompt.md").exists()
+
+
+def test_round_zero_runs_the_init_command_next_prints(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    seen = []
+    run = FakeTools(proj, str(tmp_path / "wiki"), fake_agent(tmp_path))
+    run.run_tool = lambda argv: (seen.append(argv), (0, "ok"))[1]
+    run.where = scripted([lr.nx._state("2", "ready", [], [], step="first_ready",
+                                       init=f"python3 /t/ratchet.py init {proj} --bin emit-x --wiki /w"),
+                          lr.nx._state("4", "done", [], [], step="done")])
+    assert run.go() == 0
+    assert seen == [["python3", "/t/ratchet.py", "init", str(proj), "--bin", "emit-x", "--wiki", "/w"]]
+
+
+def test_every_state_next_prints_names_a_step_the_driver_knows(tmp_path):
+    proj = round0(tmp_path)
+    st = lr.nx.where(proj)
+    assert st["step"] == "modeler" and st["round"] == 1
+    src = (HERE / "next.py").read_text()
+    named = set(re.findall(r'step="(\w+)"', src))
+    assert named == set(lr.TOOL_STEPS + lr.AGENT_STEPS + ("done",))
+
+
+def test_the_cli_needs_an_agent_command(tmp_path):
+    p = subprocess.run([sys.executable, str(HERE / "lifecycle_run.py"), str(tmp_path / "p")], capture_output=True,
+                       text=True, env={"PATH": "/usr/bin:/bin"})
+    assert p.returncode == 5 and "AGENT_CMD" in p.stdout
+
+
+def test_the_cli_runs_a_project_with_a_fake_agent_command(tmp_path):
+    """The real CLI and real tools from round 0, as far as they go without cargo: the modeler writes its notes,
+    and the real ratchet then needs the crate; the record shows each call."""
+    proj = round0(tmp_path)
+    p = subprocess.run([sys.executable, str(HERE / "lifecycle_run.py"), str(proj), "--agent-cmd",
+                        fake_agent(tmp_path), "--max-rounds", "1"], capture_output=True, text=True, timeout=120)
+    assert steps(proj)[:2] == [("modeler", 1), ("ratchet", 1)], p.stdout + p.stderr
+    assert (proj / "rounds/r01/notes.md").exists()

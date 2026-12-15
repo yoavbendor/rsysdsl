@@ -788,20 +788,28 @@ FINDERS = (conflicts, read_unused, named_value, pipe_table_values, table_values,
 
 
 def drop_decided(gaps: list[dict], log: Path | None) -> list[dict]:
-    """Leave out what the outcome log (harvest.py decide) settled: a quantity of a passage, or a name anywhere."""
+    """Leave out what the outcome log (harvest.py decide; the project's gap_decisions.jsonl) settled: a quantity of
+    a passage (any value finder), or a name anywhere."""
     import harvest
     decided = harvest.read_log(log)
     if not decided:
         return gaps
+    # a name or a column decided with `decide --item "<as gap_report prints it>"` (no `type`), wherever it appears
+    named = {norm(d["item"]) for d in decided.values() if d.get("item") and d.get("decision") != "modeled"
+             and not QUANTITY.fullmatch(d["item"].strip())}
     out = []
     for g in gaps:
         e = g["evidence"][0] if g["evidence"] else None
-        if g["kind"] == "read_unused" and e:
+        if g["kind"] in ("read_unused", "named_value", "pipe_table", "conflict") and e and g.get("quantities"):
             left = [q for q in g["quantities"] if harvest.item_id(e["path"], e["line"], q) not in decided]
             if not left:
                 continue
-            g["what"] = re.sub(r"not in the model: .*", "not in the model: " + ", ".join(left[:5]), g["what"])
-        if g["kind"] in ("unmodeled_term", "product_contrast", "table_value") and "name:" + norm(g["item"]) in decided:
+            if len(left) < len(g["quantities"]):
+                g["what"] = re.sub(r"not in the model: .*", "not in the model: " + ", ".join(left[:5]), g["what"])
+                g["quantities"] = left
+        if g["kind"] in ("unmodeled_term", "product_contrast", "table_value") and (
+                "name:" + norm(g["item"]) in decided or norm(g["item"]) in named
+                or (e and harvest.item_id(e["path"], e["line"], g["item"]) in decided)):
             continue
         out.append(g)
     return out

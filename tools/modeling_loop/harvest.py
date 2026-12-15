@@ -20,7 +20,9 @@ the model (quotes included) and not decided in the log. Each has a stable id (pa
   duplicate     --element E.attr that exists and has a value (the same fact, written otherwise)
   contradicted  --source page.md:LINE that states another value in the same unit
   not_a_value   --what date|time|id|count|range|rank
-  out_of_scope  --about "<what it is about>", refused when that names something the model has
+  out_of_scope  --about "<what it is about>", refused when that names an element of the model (its name or a
+                phrase its doc gives it; a single generic word such as "card" alone is not a name)
+  tbd           --element E.attr that exists and is a TBD with its reason (the wiki does not state the value)
 A decided item is never listed again; `gap_report.py --log` drops it too.
 
 Table rows are not split into cells: each table gives one item per column worth a decision (tables.py), and
@@ -42,7 +44,9 @@ import gap_report as gr  # noqa: E402
 import tables  # noqa: E402
 import wiki_kb  # noqa: E402
 
-DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope")
+DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope", "tbd")
+GENERIC = {"card", "module", "part", "unit", "system", "board", "processor", "subsystem", "assembly", "component",
+           "device", "sensor", "controller", "structure", "mission", "product", "core", "bus", "payload", "set"}
 NOT_A_VALUE = ("date", "time", "id", "count", "range", "rank")
 WHY_WEIGHT = {"given": 3.0, "newly cited": 3.0, "cited": 2.0, "seen": 1.5, "same section": 1.0, "related": 0.5}
 
@@ -59,9 +63,33 @@ def read_log(path: Path | None) -> dict[str, dict]:
         for ln in path.read_text(encoding="utf-8").splitlines():
             if ln.strip():
                 d = json.loads(ln)
+                if d["decision"] == "reopened":  # recheck: the reason no longer holds, the item is open again
+                    old = out.pop(d["id"], None)
+                    if old and old.get("type") == "name":
+                        out.pop("name:" + gr.norm(old["item"]), None)
+                    continue
                 out[d["id"]] = d
                 if d.get("type") == "name" and d["decision"] != "modeled":
                     out["name:" + gr.norm(d["item"])] = d
+    return out
+
+
+def recheck(log: Path, model_path: Path, wiki_dir: Path | None) -> list[dict]:
+    """Check every standing decision against the current model and wiki; reopen (append `reopened`) those whose
+    reason no longer holds, e.g. `modeled` by an attribute since removed. Returns the reopened records."""
+    model = gr.parse_model(model_path.read_text(encoding="utf-8"))
+    out = []
+    for iid, d in read_log(log).items():
+        if iid.startswith("name:") or not d.get("item"):
+            continue
+        why = check(d["decision"], d["item"], model, wiki_dir, d.get("element", ""), d.get("source", ""),
+                    d.get("what", ""), d.get("about", ""))
+        if why:
+            out.append({"id": iid, "decision": "reopened", "item": d["item"], "note": why,
+                        **{k: d[k] for k in ("path", "line", "type") if k in d}})
+    if out:
+        with log.open("a", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in out)
     return out
 
 
@@ -215,13 +243,19 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
         a = gr.norm(about)
         if len(a) < 3:
             return "--about must say what the item is about (\"ground station dish\", \"launch date\")"
-        names = {w for n in els for w in gr.camel_words(n) if len(w) > 2 and w not in gr.STOP}
-        terms = {t for ts in gr.model_terms(model).values() for t in ts}
-        hit = sorted(w for w in names | terms if re.search(rf"\b{re.escape(w)}\b", a))
+        # the phrases that name an element (`battery card`, `C3`), not single generic words of its name (`card`)
+        terms = {t for ts in gr.model_terms(model).values() for t in ts if " " in t or t not in GENERIC}
+        hit = sorted(w for w in terms if len(w) > 1 and re.search(rf"\b{re.escape(w)}\b", a))
         if hit:
             return (f"the model has {', '.join(hit[:3])}: a value about it is in scope; model it (modeled), or say it "
                     f"is already there (duplicate) or contradicted")
         return ""
+    if decision == "tbd":
+        el, _, attr = element.partition(".")
+        at = els.get(el, {}).get("attrs", {}).get(attr)
+        if at is None:
+            return f"--element must be Element.attribute of the model; `{element}` is not one"
+        return "" if at.get("tbd") and not at.get("value") else f"`{element}` is not a TBD with a reason"
     return f"decision must be one of {', '.join(DECISIONS)}"
 
 
@@ -252,12 +286,14 @@ def main():
     ls.add_argument("--json", action="store_true")
     dc = sub.add_parser("decide")
     dc.add_argument("--log", type=Path, required=True)
-    dc.add_argument("--id", required=True)
+    dc.add_argument("--id", help="the item's id as harvest.py list prints it; or give --path and --line")
+    dc.add_argument("--path", default="", help="the page of the item, as gap_report prints it (`Spec.md`)")
+    dc.add_argument("--line", type=int, default=0, help="the item's line on that page")
     dc.add_argument("--decision", required=True, choices=DECISIONS)
     dc.add_argument("--item", required=True, help="the item as listed (`7.2 V`, or a column's header)")
     dc.add_argument("--model", type=Path, required=True, help="the emitted model, to check the reason against")
     dc.add_argument("--wiki", type=Path, help="the wiki (for contradicted)")
-    dc.add_argument("--element", default="", help="modeled / duplicate: Element.attribute that holds it")
+    dc.add_argument("--element", default="", help="modeled / duplicate / tbd: the Element.attribute that holds it (or holds the TBD)")
     dc.add_argument("--source", default="", help="contradicted: <page>.md:<line> stating another value")
     dc.add_argument("--what", default="", help=f"not_a_value: one of {', '.join(NOT_A_VALUE)}")
     dc.add_argument("--about", default="", help="out_of_scope: what the item is about (not something modeled)")
@@ -266,11 +302,14 @@ def main():
     if a.cmd == "decide":
         model = gr.parse_model(a.model.read_text(encoding="utf-8"))
         a.item = re.split(r"\s{2,}\(", a.item.strip())[0].strip("`")  # a whole list line pasted: keep the item
+        if not a.id and not (a.path and a.line):
+            raise SystemExit("not logged: give --id, or --path and --line of the item")
         why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about)
         if why_not:
             raise SystemExit(f"not logged: {why_not}")
-        decide(a.log, a.id, a.decision, a.element, a.note, {"item": a.item}, source=a.source, what=a.what,
-               about=a.about)
+        a.id = a.id or item_id(a.path, a.line, a.item)
+        known = {"item": a.item, **({"path": a.path, "line": a.line} if a.path else {})}
+        decide(a.log, a.id, a.decision, a.element, a.note, known, source=a.source, what=a.what, about=a.about)
         print(f"logged {a.id}: {a.decision}")
         return
     items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related,
