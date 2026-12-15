@@ -192,6 +192,42 @@ fn format_qualified(s: &str) -> String {
     }
 }
 
+/// The value in front of a `[unit]` suffix. The suffix binds tighter than any operator, so
+/// `a / b [s]` reads as `a / (b [s])`: a compound expression is wrapped, `(a / b) [s]`.
+/// A number or a single (dotted) name is written as is.
+fn unit_operand(val: &str) -> std::borrow::Cow<'_, str> {
+    let v = val.trim();
+    let simple = v.parse::<f64>().is_ok()
+        || v.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\''))
+        || is_one_group(v);
+    if simple {
+        std::borrow::Cow::Borrowed(val)
+    } else {
+        std::borrow::Cow::Owned(format!("({v})"))
+    }
+}
+
+/// `(...)` whose opening parenthesis closes at the end (not `(a) + (b)`).
+fn is_one_group(v: &str) -> bool {
+    if !(v.starts_with('(') && v.ends_with(')')) {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && i + 1 < v.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Format a SysML v2 unit bracket expression, e.g. `kg` -> `[kg]`, `m/s` -> `[m/s]`,
 /// `m^3/s` -> `[m^3/s]`, `J/(kg*K)` -> `[J/(kg*K)]`, `°C` -> `['°C']`, `W/°C` -> `[W/'°C']`.
 ///
@@ -582,9 +618,13 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
             ValueKind::Default => " default ",
             ValueKind::DefaultInitial => " default := ",
         };
-        let _ = write!(out, "{op}{val}");
-        if let Some(unit) = &a.unit {
-            let _ = write!(out, " {}", format_unit(unit));
+        match &a.unit {
+            Some(unit) => {
+                let _ = write!(out, "{op}{} {}", unit_operand(val), format_unit(unit));
+            }
+            None => {
+                let _ = write!(out, "{op}{val}");
+            }
         }
     }
     let doc = if a.is_evidence {
@@ -1940,9 +1980,13 @@ fn emit_analysis_param(p: &AnalysisParam, level: usize, out: &mut String) {
         let _ = write!(out, "{mult}");
     }
     if let Some(val) = &p.value {
-        let _ = write!(out, " = {val}");
-        if let Some(unit) = &p.unit {
-            let _ = write!(out, " {}", format_unit(unit));
+        match &p.unit {
+            Some(unit) => {
+                let _ = write!(out, " = {} {}", unit_operand(val), format_unit(unit));
+            }
+            None => {
+                let _ = write!(out, " = {val}");
+            }
         }
     }
     let _ = writeln!(out, ";");
@@ -2281,10 +2325,16 @@ pub fn iso26262_metadata_package() -> Package {
 
 #[cfg(test)]
 mod unit_format_tests {
-    use super::format_unit;
+    use super::{format_unit, unit_operand};
 
     #[test]
     fn formats_atoms_and_composites() {
+        assert_eq!(unit_operand("2.5"), "2.5");
+        assert_eq!(unit_operand("-1e-3"), "-1e-3");
+        assert_eq!(unit_operand("battery.energyCapacity"), "battery.energyCapacity");
+        assert_eq!(unit_operand("a / b"), "(a / b)");
+        assert_eq!(unit_operand("(a / b)"), "(a / b)");
+        assert_eq!(unit_operand("(a) + (b)"), "((a) + (b))");
         assert_eq!(format_unit("kg"), "[kg]");
         assert_eq!(format_unit("m/s"), "[m/s]");
         assert_eq!(format_unit("1/h"), "[1/h]");

@@ -278,6 +278,7 @@ impl LifterCtx {
                     name: name.clone(),
                     is_abstract: def.prefix.is_abstract,
                     is_individual: def.prefix.is_individual,
+                    is_variation: def.prefix.is_variation,
                     doc: None,
                     specializes: specs,
                     ..Default::default()
@@ -1295,6 +1296,16 @@ impl LifterCtx {
                     pd.attributes.push(lift_attribute_usage(u));
                     LastMemberKind::Other
                 }
+                ast::UsageKind::Part if u.prefix.is_variant => {
+                    // `variant part u1 : OneU;` inside a `variation part def`.
+                    let pu = self.lift_part_usage(file, pkg_name, part_name, lines, u);
+                    pd.variants.push(VariantPart {
+                        name: pu.name.unwrap_or_default(),
+                        type_name: pu.type_names.into_iter().next().unwrap_or_default(),
+                        doc: pu.doc,
+                    });
+                    LastMemberKind::Other
+                }
                 ast::UsageKind::Part => {
                     self.stats.part_usages += 1;
                     pd.parts
@@ -2220,7 +2231,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         };
         match &fv.expr.kind {
             ast::ExprKind::Bracket { target, arg } => {
-                let val_str = print_expr_source(target, Dialect::Sysml);
+                let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                 let unit_clean = clean_lifted_unit(&unit_raw);
                 (vk, Some(val_str), Some(unit_clean))
@@ -2952,4 +2963,26 @@ fn member_kind_label(k: &ast::MemberKind) -> String {
         ast::MemberKind::Relationship(_) => "relationship".to_string(),
         ast::MemberKind::MultiplicityDecl(_) => "multiplicity_decl".to_string(),
     }
+}
+
+/// `(a / b) [s]` lifts to value `a / b`, unit `s`: the parentheses only scope the unit suffix.
+fn strip_one_group(v: String) -> String {
+    let t = v.trim();
+    if !(t.starts_with('(') && t.ends_with(')')) {
+        return v;
+    }
+    let mut depth = 0i32;
+    for (i, c) in t.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && i + 1 < t.len() {
+                    return v;
+                }
+            }
+            _ => {}
+        }
+    }
+    t[1..t.len() - 1].trim().to_string()
 }
