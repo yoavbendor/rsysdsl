@@ -59,7 +59,32 @@ PR #70 contains:
   - an IR field plus emit and lift round-trip;
   - a `rsysdsl refute --logic` that prints a witness (all derived facts) when consistent.
 
-## 3. Haiku modeling run (started, not reviewed)
+## 3. Haiku modeling run (finished; first review done)
+
+**Result (10 min, 32 turns, about $0.43):**
+- **Coverage:** 47 of 47 requirements modeled and linked: 10 numeric, 30 logic, 2 both, 5 linked
+  only.
+- **Checks I reran:**
+  - all 47 `Source:` quotes match their lines;
+  - `rsysdsl audit --strict` is ok (47 of 47 satisfied, 0 warnings);
+  - the logic check finds no contradiction.
+- **What it found by reading:** on its own it found **SRS205 vs SRS208** (the power-cycle ladder
+  always misses the 1.5 min recovery) and **SRS214 vs SRS015**, the same findings as the numeric
+  X-38 model in §4. It also flagged SRS109's scope against SRS254/245/284, and SRS128 against
+  SRS284 (whether masking the NE keeps it in the configuration table).
+- **Tool gaps it hit (backlog):**
+  1. Conditions that come from outside the model (`icp_ready_missing`, a fault diagnosed) trip
+     the "no statement concludes" error. It had to add 13 identity rules to get past it. Add a
+     declaration for input relations, for example `#[sysml::logic_input("icp_ready_missing")]`.
+  2. Counts ("at least 4 NEs", "3 of 5 FCRs") don't fit the logic language. A bridge between the
+     logic and numeric checks is needed.
+  3. Configurations were modeled as a variation, not as `#[sysml::state]`, and actions as logic
+     terms, not `#[sysml::action]`. A broad model wants states and actions to be first-class
+     targets of logic statements.
+- **Also:** a `require_logic` behind `#[cfg_attr]` on a requirement is invisible to the package
+  check.
+
+The original brief:
 
 The broad-model experiment, given to the Haiku modeling agent (`claude -p --model haiku`):
 
