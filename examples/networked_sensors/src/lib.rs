@@ -161,6 +161,7 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
             pass: r.pass,
             sampling: Sampling::AtEnd,
             samples: 1,
+            active_samples: None,
             first_violation_s: None,
             min_margin: None,
             message: format!("measured {}; limit {}", r.measured, r.limit),

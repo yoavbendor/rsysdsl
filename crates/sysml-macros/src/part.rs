@@ -1125,10 +1125,24 @@ pub fn expand_part_with(
         } else {
             quote!()
         };
+        let subject_check = if s.raw_req_name.is_none() && s.by.is_none() {
+            let span = rpath.span();
+            quote::quote_spanned! {span=>
+                const _: fn() = || {
+                    ::sysml_dsl::core_contracts::assert_satisfies_subject::<
+                        #ident,
+                        <#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::Subject,
+                    >();
+                };
+            }
+        } else {
+            quote!()
+        };
         satisfy_impls.push(quote! {
             impl ::sysml_dsl::core_contracts::Satisfies<#rpath> for #ident {}
             const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#rpath>(); };
             #id_check
+            #subject_check
         });
     }
 
@@ -1344,6 +1358,19 @@ pub fn expand_part_with(
         }
     });
 
+    let mut seen_subject_bases = std::collections::BTreeSet::new();
+    seen_subject_bases.insert(ident.to_string());
+    let mut satisfies_subject_impls = vec![quote! {
+        impl ::sysml_dsl::core_contracts::SatisfiesSubject<#ident> for #ident {}
+    }];
+    for base in &specializes_paths {
+        if seen_subject_bases.insert(path_to_sysml_string(base)) {
+            satisfies_subject_impls.push(quote! {
+                impl ::sysml_dsl::core_contracts::SatisfiesSubject<#base> for #ident {}
+            });
+        }
+    }
+
     let independent_impls = independent_paths.iter().map(|other| {
         quote! {
             impl ::sysml_dsl::core_contracts::IndependentFrom<#other> for #ident {}
@@ -1453,6 +1480,7 @@ pub fn expand_part_with(
         };
 
         #(#spec_impls)*
+        #(#satisfies_subject_impls)*
         #(#redef_checks)*
         #(#independent_impls)*
         #(#asil_decomp_checks)*

@@ -93,6 +93,35 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
     errors.map_or(Ok(()), Err)
 }
 
+/// Reject duplicate non-empty `id` / `short_name` across `#[sysml::requirement]` structs in the same package.
+fn check_duplicate_req_ids(items: &[Item]) -> syn::Result<()> {
+    let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for sub in items {
+        let Item::Struct(s) = sub else { continue };
+        let Some(attr) = s.attrs.iter().find(|a| is_sysml_attr(a, "requirement")) else {
+            continue;
+        };
+        let kv: KvArgs = match &attr.meta {
+            syn::Meta::List(_) => attr.parse_args()?,
+            _ => KvArgs::default(),
+        };
+        let Some(id) = kv.get_str("id").or_else(|| kv.get_str("short_name")) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        if let Some(first) = seen.get(&id) {
+            return Err(syn::Error::new_spanned(
+                &s.ident,
+                format!("duplicate requirement id `{id}` in package (already declared on `{first}`)"),
+            ));
+        }
+        seen.insert(id, s.ident.to_string());
+    }
+    Ok(())
+}
+
 pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
     let kv: KvArgs = if args.is_empty() {
         KvArgs::default()
@@ -161,6 +190,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     let mut member_tokens = Vec::new();
     let mut probe_tokens: Vec<TokenStream> = Vec::new();
     if let Some((_, ref mut items)) = item.content {
+        check_duplicate_req_ids(items)?;
         for sub in items.iter_mut() {
             match sub {
                 Item::Use(_) => {}

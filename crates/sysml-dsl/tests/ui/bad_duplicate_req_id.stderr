@@ -1,0 +1,5 @@
+error: duplicate requirement id `REQ-DUP` in package (already declared on `FirstReq`)
+  --> tests/ui/bad_duplicate_req_id.rs:13:16
+   |
+13 |     pub struct SecondReq;
+   |                ^^^^^^^^^

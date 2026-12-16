@@ -83,8 +83,26 @@ pub trait SysmlStateCore: 'static {
     const SYSML_NAME: &'static str;
 }
 
+/// Default subject marker for requirements that do not declare a typed `#[sysml::subject(ty = Part)]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AnySubject;
+
+/// Compile-time witness that part `Self` satisfies a requirement whose subject is `S`
+/// (`Self` is `S`, directly specializes `S`, or `S` is `AnySubject`).
+#[diagnostic::on_unimplemented(
+    message = "part `{Self}` cannot satisfy requirement with subject `{S}`",
+    label = "`{Self}` neither is `{S}` nor directly specializes `{S}`",
+    note = "satisfy this requirement on `{S}` (or a direct specialization of `{S}`), or delegate with `by = \"child_path\"` on an owning assembly"
+)]
+pub trait SatisfiesSubject<S: ?Sized> {}
+
+impl<T: SysmlPartCore> SatisfiesSubject<AnySubject> for T {}
+
+pub const fn assert_satisfies_subject<P: SatisfiesSubject<S>, S: ?Sized>() {}
+
 /// Zero-alloc compile-time marker trait for SysML `requirement def` types.
 pub trait SysmlRequirementCore: 'static {
+    type Subject: ?Sized;
     const REQ_ID: &'static str;
     const SYSML_NAME: &'static str;
 }
@@ -93,6 +111,12 @@ pub trait SysmlRequirementCore: 'static {
 /// Works identically in `#![no_std]` bare-metal firmware and host simulation runners!
 pub trait EvaluableRequirement: SysmlRequirementCore {
     fn evaluate(&self) -> bool;
+
+    /// Returns `true` when every compiled `#[sysml::assume_constraint(...)]` holds.
+    /// Defaults to `true` when a requirement declares no compiled assumptions.
+    fn assumptions_met(&self) -> bool {
+        true
+    }
 
     /// Returns `true` when every `#[sysml::attr(..., evidence)]` field has been
     /// populated with a finite value (i.e. not left as the `NaN` default).

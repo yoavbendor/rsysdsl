@@ -430,32 +430,12 @@ pub fn run_des<S: DesScenario>(scenario: &mut S) -> RunResult {
     let name = scenario.name().to_string();
     let verdicts: Vec<Verdict> = monitors
         .iter()
-        .zip(stats.iter_mut())
-        .map(|(m, st)| {
+        .zip(stats)
+        .map(|(m, mut st)| {
             if m.sampling == Sampling::AtEnd {
                 st.sample(m, scenario, end_s);
             }
-            Verdict {
-                scenario: name.clone(),
-                requirement_id: m.requirement_id.clone(),
-                requirement_name: m.requirement_name.clone(),
-                satisfied_by: m.satisfied_by.clone(),
-                pass: st.pass,
-                sampling: m.sampling,
-                samples: st.samples,
-                first_violation_s: st.first_violation_s,
-                min_margin: st.min_margin,
-                message: if st.pass {
-                    m.pass_message.clone()
-                } else {
-                    m.fail_message.clone()
-                },
-                evidence: st.first_violation_evidence.take().unwrap_or_else(|| {
-                    m.evidence
-                        .as_ref()
-                        .map_or(serde_json::Value::Null, |e| e(scenario))
-                }),
-            }
+            st.into_verdict(m, scenario, &name)
         })
         .collect();
 

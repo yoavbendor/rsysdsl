@@ -1,0 +1,20 @@
+error[E0277]: part `BadSatisfier` cannot satisfy requirement with subject `BrakeAssembly`
+  --> tests/ui/bad_satisfy_subject.rs:20:12
+   |
+20 | pub struct BadSatisfier {
+   |            ^^^^^^^^^^^^ `BadSatisfier` neither is `BrakeAssembly` nor directly specializes `BrakeAssembly`
+   |
+   = note: satisfy this requirement on `BrakeAssembly` (or a direct specialization of `BrakeAssembly`), or delegate with `by = "child_path"` on an owning assembly
+help: the trait `SatisfiesSubject<BrakeAssembly>` is not implemented for `BadSatisfier`
+      but trait `SatisfiesSubject<BadSatisfier>` is implemented for it
+  --> tests/ui/bad_satisfy_subject.rs:17:1
+   |
+17 | #[sysml::part]
+   | ^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `BadSatisfier`, found `BrakeAssembly`
+note: required by a bound in `assert_satisfies_subject`
+  --> $WORKSPACE/crates/sysml-core/src/traits.rs
+   |
+   | pub const fn assert_satisfies_subject<P: SatisfiesSubject<S>, S: ?Sized>() {}
+   |                                          ^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_satisfies_subject`
+   = note: this error originates in the attribute macro `sysml::part` (in Nightly builds, run with -Z macro-backtrace for more info)

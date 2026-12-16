@@ -476,8 +476,10 @@ fn lint_code_category(code: &str) -> &'static str {
     match code {
         "unconnected_port" | "untyped_connection" | "unclassified_interfaces" => "connectivity",
         "inherited_std_default" | "missing_unit" => "tbd",
-        "E003" | "E004" | "W001" => "safety",
-        "unreachable_state" | "dead_end_state" | "overlapping_guards" => "cross_view",
+        "E003" | "E004" | "W001" | "missing_safe_state" => "safety",
+        "paper_satisfy" | "tautological_requirement" => "traceability",
+        "unreachable_state" | "dead_end_state" | "overlapping_guards" | "unperformed_action"
+        | "unused_calc" => "cross_view",
         _ => "hierarchy",
     }
 }
@@ -676,8 +678,7 @@ fn row_is_verified(r: &crate::trace::TraceRow, verified_in_ir: &BTreeSet<String>
         || verified_in_ir.contains(&format!("{}::{}", r.package, r.req_name))
 }
 
-/// Cross-view & hygiene findings:
-/// - `unperformed_action`: `action def` never allocated to any part via `perform`.
+/// Cross-view & hygiene findings (`unperformed_action` is reported via `lint_model`):
 /// - `unverified_requirement`: satisfied `requirement def` with no `verify` link.
 /// - `unused_definition`: `port def` or `item def` never referenced anywhere in the model.
 fn cross_view_and_hygiene_findings(
@@ -686,34 +687,30 @@ fn cross_view_and_hygiene_findings(
     verified_in_ir: &BTreeSet<String>,
 ) -> Vec<ReviewFinding> {
     let mut findings = Vec::new();
-    let mut action_defs: Vec<(String, String)> = Vec::new();
-    let mut performed_actions: BTreeSet<String> = BTreeSet::new();
     let mut port_defs: Vec<(String, String)> = Vec::new();
     let mut item_defs: Vec<(String, String)> = Vec::new();
     let mut used_types: BTreeSet<String> = BTreeSet::new();
 
-    fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+    fn record_action_usage(au: &ActionUsage, used: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
-            performed.insert(simple_name(ty).to_string());
             used.insert(simple_name(ty).to_string());
         }
         for st in &au.steps {
             if let Some(ty) = &st.type_name {
-                performed.insert(simple_name(ty).to_string());
                 used.insert(simple_name(ty).to_string());
             }
         }
     }
 
-    fn walk_state_usage(su: &StateUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+    fn walk_state_usage(su: &StateUsage, used: &mut BTreeSet<String>) {
         if let Some(a) = &su.entry_action {
-            record_action_usage(a, performed, used);
+            record_action_usage(a, used);
         }
         if let Some(a) = &su.do_action {
-            record_action_usage(a, performed, used);
+            record_action_usage(a, used);
         }
         if let Some(a) = &su.exit_action {
-            record_action_usage(a, performed, used);
+            record_action_usage(a, used);
         }
         for tr in &su.transitions {
             if let Some(ev) = &tr.trigger {
@@ -721,32 +718,25 @@ fn cross_view_and_hygiene_findings(
             }
         }
         for child in &su.states {
-            walk_state_usage(child, performed, used);
+            walk_state_usage(child, used);
         }
     }
 
-    fn walk_portion(po: &PortionUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+    fn walk_portion(po: &PortionUsage, used: &mut BTreeSet<String>) {
         for pf in &po.performs {
             if let Some(ty) = &pf.action_type {
-                performed.insert(simple_name(ty).to_string());
                 used.insert(simple_name(ty).to_string());
-            }
-            if let Some(r) = &pf.references {
-                performed.insert(simple_name(r).to_string());
-            }
-            if let Some(n) = &pf.name {
-                performed.insert(simple_name(n).to_string());
             }
         }
         for sub in &po.parts {
-            walk_part_usage(sub, performed, used);
+            walk_part_usage(sub, used);
         }
         for child in &po.portions {
-            walk_portion(child, performed, used);
+            walk_portion(child, used);
         }
     }
 
-    fn walk_part_usage(u: &PartUsage, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+    fn walk_part_usage(u: &PartUsage, used: &mut BTreeSet<String>) {
         for pt in &u.ports {
             if !pt.type_name.is_empty() {
                 used.insert(simple_name(&pt.type_name).to_string());
@@ -764,35 +754,21 @@ fn cross_view_and_hygiene_findings(
         }
         for pf in &u.performs {
             if let Some(ty) = &pf.action_type {
-                performed.insert(simple_name(ty).to_string());
                 used.insert(simple_name(ty).to_string());
-            }
-            if let Some(r) = &pf.references {
-                performed.insert(simple_name(r).to_string());
-            }
-            if let Some(n) = &pf.name {
-                performed.insert(simple_name(n).to_string());
             }
         }
         for sub in &u.nested_parts {
-            walk_part_usage(sub, performed, used);
+            walk_part_usage(sub, used);
         }
         for po in &u.portions {
-            walk_portion(po, performed, used);
+            walk_portion(po, used);
         }
     }
 
-    fn walk_part(p: &PartDef, performed: &mut BTreeSet<String>, used: &mut BTreeSet<String>) {
+    fn walk_part(p: &PartDef, used: &mut BTreeSet<String>) {
         for pf in &p.performs {
             if let Some(ty) = &pf.action_type {
-                performed.insert(simple_name(ty).to_string());
                 used.insert(simple_name(ty).to_string());
-            }
-            if let Some(r) = &pf.references {
-                performed.insert(simple_name(r).to_string());
-            }
-            if let Some(n) = &pf.name {
-                performed.insert(simple_name(n).to_string());
             }
         }
         for pt in &p.ports {
@@ -811,17 +787,15 @@ fn cross_view_and_hygiene_findings(
             }
         }
         for st in &p.exhibit_states {
-            walk_state_usage(st, performed, used);
+            walk_state_usage(st, used);
         }
         for u in &p.parts {
-            walk_part_usage(u, performed, used);
+            walk_part_usage(u, used);
         }
     }
 
     fn walk_pkg(
         pkg: &Package,
-        action_defs: &mut Vec<(String, String)>,
-        performed: &mut BTreeSet<String>,
         port_defs: &mut Vec<(String, String)>,
         item_defs: &mut Vec<(String, String)>,
         used: &mut BTreeSet<String>,
@@ -832,25 +806,20 @@ fn cross_view_and_hygiene_findings(
         for m in &pkg.members {
             match m {
                 PackageMember::Package(sub) => {
-                    walk_pkg(sub, action_defs, performed, port_defs, item_defs, used);
+                    walk_pkg(sub, port_defs, item_defs, used);
                 }
                 PackageMember::ActionDef(a) => {
-                    if !a.is_abstract {
-                        action_defs.push((pkg.name.clone(), a.name.clone()));
-                    }
                     for s in &a.specializes {
-                        performed.insert(simple_name(s).to_string());
                         used.insert(simple_name(s).to_string());
                     }
                     for p in &a.params {
                         used.insert(simple_name(&p.type_name).to_string());
                     }
                     for sub in &a.subactions {
-                        record_action_usage(sub, performed, used);
+                        record_action_usage(sub, used);
                     }
                     for st in &a.steps {
                         if let Some(ty) = &st.type_name {
-                            performed.insert(simple_name(ty).to_string());
                             used.insert(simple_name(ty).to_string());
                         }
                     }
@@ -879,17 +848,17 @@ fn cross_view_and_hygiene_findings(
                         used.insert(simple_name(&e.type_name).to_string());
                     }
                 }
-                PackageMember::PartDef(p) => walk_part(p, performed, used),
-                PackageMember::PartUsage(u) => walk_part_usage(u, performed, used),
+                PackageMember::PartDef(p) => walk_part(p, used),
+                PackageMember::PartUsage(u) => walk_part_usage(u, used),
                 PackageMember::StateDef(s) => {
                     if let Some(a) = &s.entry_action {
-                        record_action_usage(a, performed, used);
+                        record_action_usage(a, used);
                     }
                     if let Some(a) = &s.do_action {
-                        record_action_usage(a, performed, used);
+                        record_action_usage(a, used);
                     }
                     if let Some(a) = &s.exit_action {
-                        record_action_usage(a, performed, used);
+                        record_action_usage(a, used);
                     }
                     for tr in &s.transitions {
                         if let Some(ev) = &tr.trigger {
@@ -897,7 +866,7 @@ fn cross_view_and_hygiene_findings(
                         }
                     }
                     for child in &s.states {
-                        walk_state_usage(child, performed, used);
+                        walk_state_usage(child, used);
                     }
                 }
                 _ => {}
@@ -906,33 +875,7 @@ fn cross_view_and_hygiene_findings(
     }
 
     for pkg in &model.packages {
-        walk_pkg(
-            pkg,
-            &mut action_defs,
-            &mut performed_actions,
-            &mut port_defs,
-            &mut item_defs,
-            &mut used_types,
-        );
-    }
-
-    for (pkg, aname) in action_defs {
-        if !performed_actions.contains(&aname) {
-            findings.push(ReviewFinding {
-                id: String::new(),
-                severity: ReviewSeverity::Info,
-                code: "unperformed_action".to_string(),
-                category: "cross_view".to_string(),
-                package: pkg.clone(),
-                element: format!("{pkg}::{aname}"),
-                issue: format!(
-                    "Action `{aname}` is defined but never allocated to any part via `perform`."
-                ),
-                fix: format!(
-                    "Add `#[sysml::perform(do_action: {aname})]` on the realizing `#[sysml::part]`."
-                ),
-            });
-        }
+        walk_pkg(pkg, &mut port_defs, &mut item_defs, &mut used_types);
     }
 
     for (pkg, pname) in port_defs {

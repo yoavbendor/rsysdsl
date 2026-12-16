@@ -14,7 +14,7 @@ pub enum Sampling {
     AtEnd,
 }
 
-type Check<S> = Box<dyn Fn(&S) -> bool>;
+type Check<S> = Box<dyn Fn(&S) -> Option<bool>>;
 type Margin<S> = Box<dyn Fn(&S) -> f64>;
 type Evidence<S> = Box<dyn Fn(&S) -> Value>;
 
@@ -47,7 +47,7 @@ impl<S: 'static> Monitor<S> {
             pass_message: "requirement held".to_string(),
             fail_message: "requirement violated".to_string(),
             sampling: Sampling::EveryStep,
-            check: Box::new(check),
+            check: Box::new(move |s| Some(check(s))),
             margin: None,
             evidence: None,
             evidence_at_violation: false,
@@ -56,14 +56,29 @@ impl<S: 'static> Monitor<S> {
 
     /// Monitor that instantiates a model requirement from the current state and calls
     /// its generated `evaluate()`. ID and name come from `R::REQ_ID` / `R::SYSML_NAME`.
+    /// When `R::assumptions_met()` is `false`, the sample is inactive (skipped from
+    /// evaluation and margin); if it never holds across any sample, the verdict fails.
     /// Also requires `R::evidence_populated()` so unpopulated `NaN` evidence fields fail.
     pub fn requirement<R: EvaluableRequirement>(build: impl Fn(&S) -> R + 'static) -> Self {
-        let mut m = Self::new(R::REQ_ID, move |s| {
-            let r = build(s);
-            r.evidence_populated() && r.evaluate()
-        });
-        m.requirement_name = R::SYSML_NAME.to_string();
-        m
+        Self {
+            requirement_name: R::SYSML_NAME.to_string(),
+            requirement_id: R::REQ_ID.to_string(),
+            satisfied_by: String::new(),
+            pass_message: "requirement held".to_string(),
+            fail_message: "requirement violated".to_string(),
+            sampling: Sampling::EveryStep,
+            check: Box::new(move |s| {
+                let r = build(s);
+                if !r.assumptions_met() {
+                    None
+                } else {
+                    Some(r.evidence_populated() && r.evaluate())
+                }
+            }),
+            margin: None,
+            evidence: None,
+            evidence_at_violation: false,
+        }
     }
 
     /// Sample only once at the end of the run instead of every step.
@@ -72,7 +87,7 @@ impl<S: 'static> Monitor<S> {
         self
     }
 
-    /// Signed margin (`>= 0` means inside the limit); the minimum over all samples is reported.
+    /// Signed margin (`>= 0` means inside the limit); the minimum over all active samples is reported.
     pub fn with_margin(mut self, margin: impl Fn(&S) -> f64 + 'static) -> Self {
         self.margin = Some(Box::new(margin));
         self
@@ -113,6 +128,7 @@ impl<S: 'static> Monitor<S> {
 /// Running statistics of one monitor during a run.
 pub(crate) struct MonitorState {
     pub samples: usize,
+    pub active_samples: usize,
     pub pass: bool,
     pub first_violation_s: Option<f64>,
     pub first_violation_evidence: Option<Value>,
@@ -123,6 +139,7 @@ impl MonitorState {
     pub fn new() -> Self {
         Self {
             samples: 0,
+            active_samples: 0,
             pass: true,
             first_violation_s: None,
             first_violation_evidence: None,
@@ -132,20 +149,61 @@ impl MonitorState {
 
     pub fn sample<S>(&mut self, m: &Monitor<S>, s: &S, t: f64) {
         self.samples += 1;
-        if !(m.check)(s) {
-            self.pass = false;
-            if self.first_violation_s.is_none() {
-                self.first_violation_s = Some(t);
-                if m.evidence_at_violation {
-                    if let Some(ev) = &m.evidence {
-                        self.first_violation_evidence = Some(ev(s));
+        match (m.check)(s) {
+            None => return, // assumptions not met: skip evaluation AND skip margin!
+            Some(ok) => {
+                self.active_samples += 1;
+                if !ok {
+                    self.pass = false;
+                    if self.first_violation_s.is_none() {
+                        self.first_violation_s = Some(t);
+                        if m.evidence_at_violation {
+                            if let Some(ev) = &m.evidence {
+                                self.first_violation_evidence = Some(ev(s));
+                            }
+                        }
                     }
+                }
+                if let Some(margin) = &m.margin {
+                    let v = margin(s);
+                    self.min_margin = Some(self.min_margin.map_or(v, |cur| cur.min(v)));
                 }
             }
         }
-        if let Some(margin) = &m.margin {
-            let v = margin(s);
-            self.min_margin = Some(self.min_margin.map_or(v, |cur| cur.min(v)));
+    }
+
+    pub(crate) fn into_verdict<S>(mut self, m: &Monitor<S>, scenario: &S, scenario_name: &str) -> Verdict {
+        let vacuous = self.samples > 0 && self.active_samples == 0;
+        let pass = self.pass && !vacuous;
+        let message = if vacuous {
+            format!(
+                "assumptions never met during scenario (0/{} active samples)",
+                self.samples
+            )
+        } else if pass {
+            m.pass_message.clone()
+        } else {
+            m.fail_message.clone()
+        };
+        let active_samples = (self.active_samples != self.samples).then_some(self.active_samples);
+        let evidence = self.first_violation_evidence.take().unwrap_or_else(|| {
+            m.evidence
+                .as_ref()
+                .map_or(Value::Null, |e| e(scenario))
+        });
+        Verdict {
+            scenario: scenario_name.to_string(),
+            requirement_id: m.requirement_id.clone(),
+            requirement_name: m.requirement_name.clone(),
+            satisfied_by: m.satisfied_by.clone(),
+            pass,
+            sampling: m.sampling,
+            samples: self.samples,
+            active_samples,
+            first_violation_s: self.first_violation_s,
+            min_margin: self.min_margin,
+            message,
+            evidence,
         }
     }
 }
@@ -160,9 +218,13 @@ pub struct Verdict {
     pub pass: bool,
     pub sampling: Sampling,
     pub samples: usize,
+    /// Active samples where `assumptions_met()` held (omitted from JSON when equal to `samples`
+    /// so existing scenario JSON outputs remain byte-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_samples: Option<usize>,
     /// Simulation time of the first failing sample, if any.
     pub first_violation_s: Option<f64>,
-    /// Minimum margin over all samples, when a margin closure was given.
+    /// Minimum margin over all active samples, when a margin closure was given.
     pub min_margin: Option<f64>,
     pub message: String,
     pub evidence: Value,

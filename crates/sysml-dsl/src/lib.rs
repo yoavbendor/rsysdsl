@@ -78,9 +78,9 @@ pub mod units {
 pub mod prelude {
     pub use crate::units::*;
     pub use sysml_core::{
-        Asil, AsilA, AsilB, AsilC, AsilD, AsilDecomposable, AsilLevel, Conjugated,
+        AnySubject, Asil, AsilA, AsilB, AsilC, AsilD, AsilDecomposable, AsilLevel, Conjugated,
         EvaluableRequirement, IndependentFrom, NoStdTransitionError, Performs, StepOutcome, PortConnectable,
-        Qm, Quantity, SafetyGoal, Satisfies, Specializes, SymmetricPort, SysmlActionCore,
+        Qm, Quantity, SafetyGoal, Satisfies, SatisfiesSubject, Specializes, SymmetricPort, SysmlActionCore,
         SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore, SysmlItemCore, SysmlPartCore,
         SysmlPortCore, SysmlRequirementCore, SysmlStateCore, ToScalar, Verifies,
     };
