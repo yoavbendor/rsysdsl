@@ -16,13 +16,13 @@ use std::process::ExitCode;
 
 use sysml_emit::{
     analyze_budgets, audit_model_with_lib, audit_units_with_lib, build_safety_report,
-    build_trace_matrix, build_viewer_snapshot, discover_omg_stdlib, elevate_model, emit_model,
-    iso26262_metadata_package, lint_model, overall_not_applicable, render_budget_markdown,
-    render_elevate_markdown, render_lint_markdown, render_reconcile_markdown,
-    render_refute_markdown, render_review_markdown, render_safety_report_markdown,
-    render_standalone_html, render_trace_matrix_csv, render_trace_matrix_markdown,
-    render_trade_study_markdown, render_what_if_markdown, review_model, review_units,
-    validate_sysml_units,
+    build_trace_matrix, build_viewer_snapshot, compute_blast_radius, discover_omg_stdlib,
+    elevate_model, emit_model, iso26262_metadata_package, lint_model, overall_not_applicable,
+    render_blast_radius_markdown, render_budget_markdown, render_elevate_markdown,
+    render_lint_markdown, render_reconcile_markdown, render_refute_markdown,
+    render_review_markdown, render_safety_report_markdown, render_standalone_html,
+    render_trace_matrix_csv, render_trace_matrix_markdown, render_trade_study_markdown,
+    render_what_if_markdown, review_model, review_units, validate_sysml_units,
     validate_sysml_units_with_lib, BudgetLimits, KgExport, ModelAspect, ReconcileSeverity,
     RefuteLimits, ReviewOptions, ViewerOptions, ViewerTheme, ViewerView,
 };
@@ -179,9 +179,12 @@ enum Commands {
 
     /// Execute registered closed-loop verification scenarios (sysml-sim) and emit JSON verdicts.
     Verify {
-        /// Scenario name or alias (see `--list`); `all` runs every registered scenario.
-        #[arg(long, default_value = "nominal")]
-        scenario: String,
+        /// Scenario name or alias (see `--list`); defaults to `nominal` unless `--req` is given, and `all` runs every registered scenario.
+        #[arg(long)]
+        scenario: Option<String>,
+        /// Filter and run registered verification scenarios covering the given requirement ID(s) or name(s); repeatable.
+        #[arg(long = "req")]
+        reqs: Vec<String>,
         /// List registered scenarios as JSON and exit.
         #[arg(long)]
         list: bool,
@@ -772,6 +775,25 @@ enum Commands {
     /// queues and servo states at a scrubbed time, and every clock's offset over the run.
     NetView(net::NetViewArgs),
 
+    /// Compute change-impact blast radius for a requirement across parts, bindings, connections, states, safety, tests, and products.
+    BlastRadius {
+        /// Requirement ID, name, or `Package::Name` to analyze.
+        #[arg(long)]
+        req: String,
+        /// `.sysml` files to analyze (mutually exclusive with `--model`).
+        #[arg(long, num_args = 1.., conflicts_with = "model")]
+        files: Vec<PathBuf>,
+        /// Built-in showcase model to analyze.
+        #[arg(long, value_enum)]
+        model: Option<BuiltinModel>,
+        /// Output format: json or markdown.
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Fail with exit code 1 if the requirement has zero design/test coupling (`!design_coupled`).
+        #[arg(long)]
+        strict: bool,
+    },
+
     /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
     Note {
         /// Short description of current modeling intent, decision, or obstacle.
@@ -785,6 +807,41 @@ enum Commands {
         #[arg(long)]
         model: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BuiltinModel {
+    #[value(name = "apollo11-model")]
+    Apollo11Model,
+    #[value(name = "embedded-flight-controller")]
+    EmbeddedFlightController,
+    #[value(name = "microwave")]
+    Microwave,
+    #[value(name = "dishwasher")]
+    Dishwasher,
+    #[value(name = "power-tools-family")]
+    PowerToolsFamily,
+    #[value(name = "power-tools-line")]
+    PowerToolsLine,
+    #[value(name = "ptp-switch")]
+    PtpSwitch,
+    #[value(name = "networked-sensors")]
+    NetworkedSensors,
+}
+
+impl BuiltinModel {
+    fn as_str(self) -> &'static str {
+        match self {
+            BuiltinModel::Apollo11Model => "apollo11-model",
+            BuiltinModel::EmbeddedFlightController => "embedded-flight-controller",
+            BuiltinModel::Microwave => "microwave",
+            BuiltinModel::Dishwasher => "dishwasher",
+            BuiltinModel::PowerToolsFamily => "power-tools-family",
+            BuiltinModel::PowerToolsLine => "power-tools-line",
+            BuiltinModel::PtpSwitch => "ptp-switch",
+            BuiltinModel::NetworkedSensors => "networked-sensors",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1013,6 +1070,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetSim(_) => "net-sim",
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
+        Commands::BlastRadius { .. } => "blast-radius",
     }
 }
 
@@ -1071,9 +1129,10 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::SimView { model, all, out } => cmd_sim_view(model.as_deref(), all, out, pretty),
         Commands::Verify {
             scenario,
+            reqs,
             list,
             trace,
-        } => cmd_verify(&scenario, list, trace, pretty),
+        } => cmd_verify(scenario.as_deref(), &reqs, list, trace, pretty),
         Commands::ModelCheck {
             check,
             list,
@@ -1372,6 +1431,13 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::NetView(a) => net::cmd_net_view(a),
+        Commands::BlastRadius {
+            req,
+            files,
+            model,
+            format,
+            strict,
+        } => cmd_blast_radius(&req, &files, model, &format, strict, pretty),
         Commands::Note {
             intent,
             phase,
@@ -2864,13 +2930,127 @@ fn cmd_sim_view(model: Option<&str>, all: bool, out: Option<PathBuf>, pretty: bo
     ExitCode::SUCCESS
 }
 
-fn cmd_verify(scenario: &str, list: bool, trace: Option<PathBuf>, pretty: bool) -> ExitCode {
+fn cmd_verify(
+    scenario: Option<&str>,
+    reqs: &[String],
+    list: bool,
+    trace: Option<PathBuf>,
+    pretty: bool,
+) -> ExitCode {
     let registry = verify_registry();
     if list {
         print_json(&registry.iter().collect::<Vec<_>>(), pretty);
         return ExitCode::SUCCESS;
     }
 
+    if !reqs.is_empty() {
+        #[derive(serde::Serialize)]
+        struct ReqScenarioVerdict {
+            scenario: &'static str,
+            model: &'static str,
+            expect_pass: bool,
+            meets_expectation: bool,
+            verdict: sysml_ir::VerificationVerdict,
+        }
+
+        #[derive(serde::Serialize)]
+        struct ReqVerifyOutput {
+            requested: Vec<String>,
+            ok: bool,
+            matched_scenarios: usize,
+            missing_requirements: Vec<String>,
+            verdicts: Vec<ReqScenarioVerdict>,
+        }
+
+        let candidates: Vec<&sysml_sim::RegisteredScenario> = match scenario {
+            None | Some("all") => registry.iter().collect(),
+            Some(name) => match registry.find(name) {
+                Some(s) => vec![s],
+                None => {
+                    let names: Vec<_> = registry.iter().map(|s| s.name).collect();
+                    eprintln!(
+                        "error: unknown scenario '{name}' (available: all, {}; see `rsysdsl verify --list`)",
+                        names.join(", ")
+                    );
+                    return ExitCode::from(2);
+                }
+            },
+        };
+
+        let outcomes: Vec<_> = candidates.iter().map(|s| (*s, (s.run)())).collect();
+        let mut matched_flags = vec![false; reqs.len()];
+        let mut matched_runs: Vec<&sysml_sim::RunResult> = Vec::new();
+        let mut verdicts: Vec<ReqScenarioVerdict> = Vec::new();
+
+        for (s, outcome) in &outcomes {
+            let mut scenario_matched = false;
+            for v in &outcome.report.verdicts {
+                let mut hit = false;
+                for (i, q) in reqs.iter().enumerate() {
+                    if v.req_id.eq_ignore_ascii_case(q) || v.req_name.eq_ignore_ascii_case(q) {
+                        matched_flags[i] = true;
+                        hit = true;
+                    }
+                }
+                if hit {
+                    scenario_matched = true;
+                    let meets_expectation = if s.expect_pass {
+                        v.status == sysml_ir::VerificationStatus::Pass
+                    } else {
+                        s.meets_expectation(outcome)
+                    };
+                    verdicts.push(ReqScenarioVerdict {
+                        scenario: s.name,
+                        model: s.model,
+                        expect_pass: s.expect_pass,
+                        meets_expectation,
+                        verdict: v.clone(),
+                    });
+                }
+            }
+            if scenario_matched {
+                matched_runs.push(&outcome.run);
+            }
+        }
+
+        if let Some(path) = trace {
+            let text = if matched_runs.len() == 1 {
+                serde_json::to_string(matched_runs[0])
+            } else {
+                serde_json::to_string(&matched_runs)
+            }
+            .expect("run results serialize");
+            if let Err(e) = fs::write(&path, text) {
+                eprintln!("error: cannot write trace to {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+
+        let missing_requirements: Vec<String> = reqs
+            .iter()
+            .zip(matched_flags.iter())
+            .filter_map(|(q, &matched)| if !matched { Some(q.clone()) } else { None })
+            .collect();
+        let ok = missing_requirements.is_empty()
+            && !verdicts.is_empty()
+            && verdicts.iter().all(|v| v.meets_expectation);
+        let out = ReqVerifyOutput {
+            requested: reqs.to_vec(),
+            ok,
+            matched_scenarios: matched_runs.len(),
+            missing_requirements,
+            verdicts,
+        };
+        print_json(&out, pretty);
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("error: requirement verification failed or missing requirement(s)");
+            ExitCode::from(1)
+        };
+    }
+
+    let scenario = scenario.unwrap_or("nominal");
     let selected: Vec<&sysml_sim::RegisteredScenario> = if scenario == "all" {
         registry.iter().collect()
     } else {
@@ -3169,6 +3349,54 @@ fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> Exi
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+fn cmd_blast_radius(
+    req: &str,
+    files: &[PathBuf],
+    model: Option<BuiltinModel>,
+    format: &str,
+    strict: bool,
+    pretty: bool,
+) -> ExitCode {
+    let is_markdown = match format.to_ascii_lowercase().as_str() {
+        "json" => false,
+        "markdown" | "md" => true,
+        other => {
+            eprintln!("error: unknown format '{other}' (expected 'json' or 'markdown')");
+            return ExitCode::from(2);
+        }
+    };
+    let model_name = model.map(|m| m.as_str()).unwrap_or("apollo11-model");
+    let (label, ir_model) = match load_model(model_name, files) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let report = compute_blast_radius(label, &ir_model, req);
+    if is_markdown {
+        let md = render_blast_radius_markdown(&report);
+        trace_log::emit_output("markdown", &md);
+        print!("{md}");
+    } else {
+        print_json(&report, pretty);
+    }
+
+    if !report.found {
+        eprintln!(
+            "error: requirement '{}' not found in model '{}'",
+            req, report.model
+        );
+        ExitCode::from(2)
+    } else if strict && !report.design_coupled {
+        eprintln!(
+            "error: requirement '{}' has zero design/test coupling (paper satisfy)",
+            req
+        );
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

@@ -3,6 +3,7 @@
 
 #[cfg(feature = "validate")]
 pub mod audit;
+pub mod blast_radius;
 pub mod budget;
 pub mod design_space;
 pub mod emit;
@@ -35,6 +36,10 @@ pub use audit::{
     apply_maturity, audit_model, audit_model_with_lib, audit_model_with_stdlib,
     audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, RequirementEvaluation,
     RequirementVerdictCounts, VerificationSummary,
+};
+pub use blast_radius::{
+    compute_blast_radius, render_blast_radius_markdown, BlastRadiusReport, BoundTarget,
+    BudgetBinding, ConnectedNeighbor,
 };
 pub use budget::{
     analyze_budgets, overall_not_applicable, render_budget_markdown, BudgetLimits, BudgetReport,

@@ -81,6 +81,14 @@ impl<S: 'static> Monitor<S> {
         }
     }
 
+    /// Compile-time `test -> req` link: instantiates a model requirement `R` and proves via `rustc`
+    /// that verification case `V` declares `#[sysml::verify(req = R)]` (`V: Verifies<R>`).
+    pub fn verified_by<V: sysml_ir::Verifies<R>, R: EvaluableRequirement>(
+        build: impl Fn(&S) -> R + 'static,
+    ) -> Self {
+        Self::requirement(build)
+    }
+
     /// Sample only once at the end of the run instead of every step.
     pub fn at_end(mut self) -> Self {
         self.sampling = Sampling::AtEnd;
