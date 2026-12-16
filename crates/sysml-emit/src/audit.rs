@@ -29,6 +29,36 @@ pub struct AuditFinding {
     pub message: String,
 }
 
+/// Maturity-gated implementation readiness summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadinessSummary {
+    /// Highest maturity phase this model currently clears (`concept`, `preliminary`, `detailed`, `release`).
+    pub achieved_phase: TbdPhase,
+    /// Constrained or unconstrained requirements whose transitive `blast_radius.design_coupled` is `false`
+    /// (0 `bind(...)` design bindings and 0 `verify` links — "paper satisfy").
+    #[serde(default)]
+    pub uncoupled_requirements: Vec<String>,
+    /// Non-abstract leaf requirements (no downstream refinements) with no `require_constraint`,
+    /// no `Logic:` line in doc, and no `#[sysml::tbd]` marker.
+    #[serde(default)]
+    pub prose_only_leaf_requirements: Vec<String>,
+    /// Constrained requirements whose attributes are all static literal defaults (0 `evidence`, 0 `bind`).
+    #[serde(default)]
+    pub tautological_requirements: Vec<String>,
+    /// `@SafetyGoal` requirements whose `safe_state` matches no modeled state in their scoped `StateDef`.
+    #[serde(default)]
+    pub missing_safe_states: Vec<String>,
+    /// Constrained requirements lacking a passing verification verdict (blocks `release`).
+    #[serde(default)]
+    pub unverified_at_release: Vec<String>,
+    /// `true` when the model defines non-library parts but zero requirements.
+    #[serde(default)]
+    pub zero_requirements: bool,
+    /// Concise human/LLM-readable blockers preventing advancement to the next maturity phase.
+    #[serde(default)]
+    pub blockers_for_next_phase: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReport {
     pub ok: bool,
@@ -75,6 +105,9 @@ pub struct AuditReport {
     /// read as verified.
     #[serde(default)]
     pub verification: VerificationSummary,
+    /// Maturity-gated implementation readiness summary.
+    #[serde(default)]
+    pub readiness: ReadinessSummary,
 }
 
 /// The unverified part of an audit (see [`AuditReport::verification`]).
@@ -135,18 +168,36 @@ fn default_maturity() -> TbdPhase {
     TbdPhase::Concept
 }
 
-/// Apply the S7 maturity rule: every TBD whose `resolve_by` is at or before `maturity` is
-/// overdue. Overdue TBDs are `tbd-overdue` findings (errors that fail the audit in `strict`
-/// mode, warnings otherwise). `release` therefore requires zero TBDs; the default `concept`
-/// only rejects TBDs that had to be resolved by the concept phase.
+const READINESS_GATE_RULES: &[&str] = &[
+    "tbd-overdue",
+    "uncoupled-requirement",
+    "prose-only-requirement",
+    "no-requirements",
+    "tautological-requirement",
+    "hollow-requirement-strict",
+    "missing-safe-state",
+    "unverified-release-requirement",
+];
+
+/// Apply the S7 maturity rule and implementation-readiness gates:
+/// - Every TBD whose `resolve_by` is at or before `maturity` is `tbd-overdue`.
+/// - `Preliminary` (and higher) gates uncoupled requirements, prose-only leaf requirements, and zero-requirement models with parts.
+/// - `Detailed` (and higher) additionally gates tautological requirements, hollow requirements, and missing safe states.
+/// - `Release` additionally gates unverified constrained requirements.
+/// Under `strict`, any maturity-gated finding is emitted as an `"error"` and sets `report.ok = false`.
 pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool) {
-    report.findings.retain(|f| f.rule != "tbd-overdue");
+    report
+        .findings
+        .retain(|f| !READINESS_GATE_RULES.contains(&f.rule.as_str()));
     report.maturity = maturity;
     report.overdue_tbds = overdue_at(&report.tbd_ledger, maturity);
+    let severity = if strict { "error" } else { "warning" };
+    let mut gate_failed = !report.overdue_tbds.is_empty();
+
     for e in &report.overdue_tbds {
         report.findings.push(AuditFinding {
             rule: "tbd-overdue".to_string(),
-            severity: if strict { "error" } else { "warning" }.to_string(),
+            severity: severity.to_string(),
             element: e.element.clone(),
             message: format!(
                 "{} TBD due by `{}` is still open at maturity `{}`: {}",
@@ -157,7 +208,80 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             ),
         });
     }
-    if strict && !report.overdue_tbds.is_empty() {
+
+    if maturity >= TbdPhase::Preliminary {
+        for el in &report.readiness.uncoupled_requirements {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "uncoupled-requirement".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "requirement has `satisfy` only (paper link, blast radius = 0); add `bind(...)` design bindings on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`".to_string(),
+            });
+        }
+        for el in &report.readiness.prose_only_leaf_requirements {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "prose-only-requirement".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "leaf requirement has no `require_constraint`, no `Logic:` line, and no `#[sysml::tbd]`; add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd]`".to_string(),
+            });
+        }
+        if report.readiness.zero_requirements {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "no-requirements".to_string(),
+                severity: severity.to_string(),
+                element: "<model>".to_string(),
+                message: "model defines non-library parts but zero requirements; add `#[sysml::requirement]` definitions and `#[sysml::satisfy]` links".to_string(),
+            });
+        }
+    }
+
+    if maturity >= TbdPhase::Detailed {
+        for el in &report.readiness.tautological_requirements {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "tautological-requirement".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "constrained requirement attributes are all static literal defaults (0 `evidence`, 0 `bind`); mark measured attributes `#[sysml::attr(..., evidence)]` without a default or bind via `#[sysml::satisfy(..., bind(...))]`".to_string(),
+            });
+        }
+        for el in &report.hollow_requirements {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "hollow-requirement-strict".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "hollow requirement comparison (measured value copied from limit) fails detailed maturity gate; mark measured attribute `#[sysml::attr(..., evidence)]` without a default".to_string(),
+            });
+        }
+        for el in &report.readiness.missing_safe_states {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "missing-safe-state".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "@SafetyGoal `safe_state` matches no modeled state in its scoped `StateDef`; add the matching state variant or align `safe_state`".to_string(),
+            });
+        }
+    }
+
+    if maturity >= TbdPhase::Release {
+        for el in &report.readiness.unverified_at_release {
+            gate_failed = true;
+            report.findings.push(AuditFinding {
+                rule: "unverified-release-requirement".to_string(),
+                severity: severity.to_string(),
+                element: el.clone(),
+                message: "constrained requirement lacks a passing verification verdict for release maturity; supply a `VerificationReport` with PASS verdicts covering all constrained requirements".to_string(),
+            });
+        }
+    }
+
+    if strict && gate_failed {
         report.ok = false;
     }
 }
@@ -399,10 +523,182 @@ fn build_audit_report(
             crate::expr_eval::Verdict::Error => requirements.error += 1,
         }
     }
-    let verification = VerificationSummary {
+    let verification_summary = VerificationSummary {
         open_tbds: tbd_ledger.len(),
         requirements,
     };
+
+    let mut uncoupled_requirements = Vec::new();
+    let mut prose_only_leaf_requirements = Vec::new();
+    for e in &index.defs {
+        let rdef = e.def;
+        if rdef.is_abstract || !rdef.tbd.is_empty() {
+            continue;
+        }
+        let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+        let label = format!("{req_id} ({})", e.display);
+        let is_satisfied = index.satisfied.contains(&e.qname);
+        let br = crate::blast_radius::compute_blast_radius("", model, &e.qname);
+        if is_satisfied && br.found && !br.design_coupled {
+            uncoupled_requirements.push(label.clone());
+        }
+        let has_logic = rdef.doc.as_deref().unwrap_or("").contains("Logic:");
+        if rdef.require_constraints.is_empty()
+            && !has_logic
+            && br.found
+            && br.refined_by_downstream.is_empty()
+        {
+            prose_only_leaf_requirements.push(label);
+        }
+    }
+
+    let lint_rep = crate::lint::lint_model("", model);
+    let format_lint_el = |f: &crate::lint::LintFinding| -> String {
+        if f.package.is_empty() {
+            f.element.clone()
+        } else {
+            format!("{}::{}", f.package, f.element)
+        }
+    };
+    let tautological_requirements: Vec<String> = lint_rep
+        .findings
+        .iter()
+        .filter(|f| f.code == "tautological_requirement")
+        .map(format_lint_el)
+        .collect();
+    let missing_safe_states: Vec<String> = lint_rep
+        .findings
+        .iter()
+        .filter(|f| f.code == "missing_safe_state")
+        .map(format_lint_el)
+        .collect();
+
+    let zero_requirements = index.defs.is_empty() && index.has_non_lib_part;
+    let unverified_at_release = if verification.is_some() {
+        unverified_constrained_requirements.clone()
+    } else {
+        index
+            .defs
+            .iter()
+            .filter(|e| !e.def.require_constraints.is_empty())
+            .map(|e| {
+                let req_id = e.def.short_name.as_deref().unwrap_or(e.def.name.as_str());
+                format!("{req_id} ({})", e.display)
+            })
+            .collect()
+    };
+
+    let prelim_overdue = overdue_at(&tbd_ledger, TbdPhase::Preliminary);
+    let detailed_overdue = overdue_at(&tbd_ledger, TbdPhase::Detailed);
+
+    let clears_preliminary = orphan_requirements.is_empty()
+        && !duplicate_req_ids
+        && prelim_overdue.is_empty()
+        && uncoupled_requirements.is_empty()
+        && prose_only_leaf_requirements.is_empty()
+        && !zero_requirements;
+    let clears_detailed = clears_preliminary
+        && detailed_overdue.is_empty()
+        && tautological_requirements.is_empty()
+        && hollow_requirements.is_empty()
+        && missing_safe_states.is_empty();
+    let clears_release =
+        clears_detailed && tbd_ledger.is_empty() && unverified_at_release.is_empty();
+
+    let (achieved_phase, blockers_for_next_phase) = if !clears_preliminary {
+        let mut blockers = Vec::new();
+        if zero_requirements {
+            blockers.push("model defines parts but zero requirements".to_string());
+        }
+        if !orphan_requirements.is_empty() {
+            blockers.push(format!(
+                "{} orphan requirement(s): {}",
+                orphan_requirements.len(),
+                orphan_requirements.join(", ")
+            ));
+        }
+        if duplicate_req_ids {
+            blockers.push("duplicate requirement ID(s) across model".to_string());
+        }
+        if !prelim_overdue.is_empty() {
+            blockers.push(format!(
+                "{} TBD(s) due by `preliminary`",
+                prelim_overdue.len()
+            ));
+        }
+        if !uncoupled_requirements.is_empty() {
+            blockers.push(format!(
+                "{} uncoupled requirement(s) (no bind/verify): {}",
+                uncoupled_requirements.len(),
+                uncoupled_requirements.join(", ")
+            ));
+        }
+        if !prose_only_leaf_requirements.is_empty() {
+            blockers.push(format!(
+                "{} prose-only leaf requirement(s): {}",
+                prose_only_leaf_requirements.len(),
+                prose_only_leaf_requirements.join(", ")
+            ));
+        }
+        (TbdPhase::Concept, blockers)
+    } else if !clears_detailed {
+        let mut blockers = Vec::new();
+        if !detailed_overdue.is_empty() {
+            blockers.push(format!(
+                "{} TBD(s) due by `detailed`",
+                detailed_overdue.len()
+            ));
+        }
+        if !tautological_requirements.is_empty() {
+            blockers.push(format!(
+                "{} tautological requirement(s): {}",
+                tautological_requirements.len(),
+                tautological_requirements.join(", ")
+            ));
+        }
+        if !hollow_requirements.is_empty() {
+            blockers.push(format!(
+                "{} hollow requirement(s): {}",
+                hollow_requirements.len(),
+                hollow_requirements.join(", ")
+            ));
+        }
+        if !missing_safe_states.is_empty() {
+            blockers.push(format!(
+                "{} missing safe state(s): {}",
+                missing_safe_states.len(),
+                missing_safe_states.join(", ")
+            ));
+        }
+        (TbdPhase::Preliminary, blockers)
+    } else if !clears_release {
+        let mut blockers = Vec::new();
+        if !tbd_ledger.is_empty() {
+            blockers.push(format!("{} open TBD(s) remain", tbd_ledger.len()));
+        }
+        if !unverified_at_release.is_empty() {
+            blockers.push(format!(
+                "{} unverified constrained requirement(s): {}",
+                unverified_at_release.len(),
+                unverified_at_release.join(", ")
+            ));
+        }
+        (TbdPhase::Detailed, blockers)
+    } else {
+        (TbdPhase::Release, Vec::new())
+    };
+
+    let readiness = ReadinessSummary {
+        achieved_phase,
+        uncoupled_requirements,
+        prose_only_leaf_requirements,
+        tautological_requirements,
+        missing_safe_states,
+        unverified_at_release,
+        zero_requirements,
+        blockers_for_next_phase,
+    };
+
     let mut report = AuditReport {
         ok,
         stdlib_loaded: val.stdlib_loaded,
@@ -421,7 +717,8 @@ fn build_audit_report(
         maturity: TbdPhase::Concept,
         overdue_tbds: Vec::new(),
         requirement_evaluations,
-        verification,
+        verification: verification_summary,
+        readiness,
     };
     apply_maturity(&mut report, TbdPhase::Concept, strict);
     report
@@ -460,6 +757,7 @@ struct ReqIndex<'a> {
     /// Raw `satisfy` references, each with the scope it is written in.
     satisfies: Vec<(String, Scope)>,
     total_calcs: usize,
+    has_non_lib_part: bool,
     /// Qualified names of the definitions that some `satisfy` link resolves to.
     satisfied: BTreeSet<String>,
 }
@@ -545,6 +843,9 @@ fn index_pkg<'a>(pkg: &'a Package, parent: &Scope, in_library: bool, idx: &mut R
             }
             PackageMember::CalcDef(_) => idx.total_calcs += 1,
             PackageMember::PartDef(p) => {
+                if !in_library && !crate::emit_cli::is_sysml_std_package(pkg) {
+                    idx.has_non_lib_part = true;
+                }
                 for s in &p.satisfies {
                     idx.satisfies
                         .push((normalize_ref(&s.requirement), scope.clone()));
@@ -941,6 +1242,234 @@ mod tests {
                 .findings
                 .iter()
                 .any(|f| f.rule == "duplicate-requirement-id" && f.severity == "error"),
+            "{:#?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn maturity_readiness_gates_progress_from_concept_to_release() {
+        use sysml_ir::{
+            RequirementBinding, SafetyGoalMeta, StateDef, StateUsage, VerificationVerdict,
+        };
+
+        // 1. Model with paper_satisfy + prose-only leaf requirement:
+        //    passes Concept (`achieved_phase == Concept`, `ok == true`),
+        //    fails Preliminary (`strict: true`) with `uncoupled-requirement` and `prose-only-requirement`.
+        let concept_model = Model::new(vec![Package {
+            name: "ConceptPkg".into(),
+            imports: vec![
+                Import::private_star("ScalarValues"),
+                Import::private_star("SI"),
+            ],
+            members: vec![
+                PackageMember::RequirementDef(RequirementDef {
+                    name: "PaperReq".into(),
+                    short_name: Some("REQ-1".into()),
+                    attributes: vec![
+                        attr("limit", Some("100.0"), "W", false),
+                        attr("draw", None, "W", true),
+                    ],
+                    require_constraints: vec!["draw <= limit".into()],
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    name: "ProseReq".into(),
+                    short_name: Some("REQ-2".into()),
+                    doc: Some("Must be painted blue.".into()),
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Unit".into(),
+                    satisfies: vec![
+                        SatisfyStmt {
+                            requirement: "PaperReq".into(),
+                            is_typed: true,
+                            ..Default::default()
+                        },
+                        SatisfyStmt {
+                            requirement: "ProseReq".into(),
+                            is_typed: true,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+
+        let mut concept_rep = audit_model("concept_only", &concept_model, None);
+        assert!(concept_rep.ok, "{:#?}", concept_rep.findings);
+        assert_eq!(concept_rep.readiness.achieved_phase, TbdPhase::Concept);
+        assert!(
+            concept_rep
+                .readiness
+                .uncoupled_requirements
+                .contains(&"REQ-1 (PaperReq)".to_string()),
+            "{:?}",
+            concept_rep.readiness.uncoupled_requirements
+        );
+        assert!(
+            concept_rep
+                .readiness
+                .prose_only_leaf_requirements
+                .contains(&"REQ-2 (ProseReq)".to_string()),
+            "{:?}",
+            concept_rep.readiness.prose_only_leaf_requirements
+        );
+
+        apply_maturity(&mut concept_rep, TbdPhase::Preliminary, true);
+        assert!(!concept_rep.ok);
+        assert!(
+            concept_rep
+                .findings
+                .iter()
+                .any(|f| f.rule == "uncoupled-requirement" && f.severity == "error"),
+            "{:#?}",
+            concept_rep.findings
+        );
+        assert!(
+            concept_rep
+                .findings
+                .iter()
+                .any(|f| f.rule == "prose-only-requirement" && f.severity == "error"),
+            "{:#?}",
+            concept_rep.findings
+        );
+
+        // 2. Model with bind(...) + require_constraint + evidence + matching safe_state:
+        //    clears Preliminary and Detailed (`achieved_phase == Detailed`),
+        //    fails Release (`strict: true`) without verification report (`unverified-release-requirement`),
+        //    and passes Release (`achieved_phase == Release`, `ok == true`) once a passing VerificationReport is supplied.
+        let detailed_model = Model::new(vec![Package {
+            name: "DetailedPkg".into(),
+            imports: vec![
+                Import::private_star("ScalarValues"),
+                Import::private_star("SI"),
+            ],
+            members: vec![
+                PackageMember::RequirementDef(RequirementDef {
+                    name: "TempSafetyReq".into(),
+                    short_name: Some("SG-1".into()),
+                    safety_goal: Some(SafetyGoalMeta {
+                        asil: "B".into(),
+                        safe_state: "SafeStop".into(),
+                        ftti_ms: Some(50),
+                    }),
+                    attributes: vec![
+                        attr("max_temp", Some("350.0"), "K", false),
+                        attr("measured_temp", None, "K", true),
+                    ],
+                    require_constraints: vec!["measured_temp <= max_temp".into()],
+                    ..Default::default()
+                }),
+                PackageMember::StateDef(StateDef {
+                    name: "ControllerState".into(),
+                    subject_type: Some("Controller".into()),
+                    initial_state: Some("Normal".into()),
+                    states: vec![
+                        StateUsage {
+                            name: "Normal".into(),
+                            ..Default::default()
+                        },
+                        StateUsage {
+                            name: "SafeStop".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Controller".into(),
+                    attributes: vec![attr("temp", Some("310.0"), "K", false)],
+                    satisfies: vec![SatisfyStmt {
+                        requirement: "TempSafetyReq".into(),
+                        is_typed: true,
+                        bindings: vec![RequirementBinding {
+                            attribute: "measured_temp".into(),
+                            value: Some("temp".into()),
+                            total: None,
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+
+        let mut detailed_rep = audit_model("detailed_ready", &detailed_model, None);
+        assert!(detailed_rep.ok, "{:#?}", detailed_rep.findings);
+        assert_eq!(detailed_rep.readiness.achieved_phase, TbdPhase::Detailed);
+        assert!(detailed_rep.readiness.uncoupled_requirements.is_empty());
+        assert!(detailed_rep.readiness.prose_only_leaf_requirements.is_empty());
+        assert!(detailed_rep.readiness.tautological_requirements.is_empty());
+        assert!(detailed_rep.readiness.missing_safe_states.is_empty());
+        assert_eq!(
+            detailed_rep.readiness.unverified_at_release,
+            vec!["SG-1 (TempSafetyReq)".to_string()]
+        );
+
+        apply_maturity(&mut detailed_rep, TbdPhase::Preliminary, true);
+        assert!(detailed_rep.ok, "{:#?}", detailed_rep.findings);
+
+        apply_maturity(&mut detailed_rep, TbdPhase::Detailed, true);
+        assert!(detailed_rep.ok, "{:#?}", detailed_rep.findings);
+
+        apply_maturity(&mut detailed_rep, TbdPhase::Release, true);
+        assert!(!detailed_rep.ok);
+        assert!(
+            detailed_rep
+                .findings
+                .iter()
+                .any(|f| f.rule == "unverified-release-requirement" && f.severity == "error"),
+            "{:#?}",
+            detailed_rep.findings
+        );
+
+        let vrep = VerificationReport::from_verdicts(
+            "release_ready",
+            vec![VerificationVerdict {
+                req_id: "SG-1".into(),
+                req_name: "TempSafetyReq".into(),
+                status: VerificationStatus::Pass,
+                scenario: "thermal_bench".into(),
+                satisfied_by: "Controller".into(),
+                evidence: serde_json::json!({ "measured_temp": 310.0 }),
+                message: "ok".into(),
+            }],
+        );
+        let mut release_rep = audit_model("release_ready", &detailed_model, Some(&vrep));
+        assert_eq!(release_rep.readiness.achieved_phase, TbdPhase::Release);
+        assert!(release_rep.readiness.blockers_for_next_phase.is_empty());
+        apply_maturity(&mut release_rep, TbdPhase::Release, true);
+        assert!(release_rep.ok, "{:#?}", release_rep.findings);
+    }
+
+    #[test]
+    fn zero_requirements_model_fails_preliminary_strict() {
+        let model = Model::new(vec![Package {
+            name: "PartsOnly".into(),
+            members: vec![PackageMember::PartDef(PartDef {
+                name: "Pump".into(),
+                ..Default::default()
+            })],
+            ..Default::default()
+        }]);
+
+        let mut report = audit_model("parts_only", &model, None);
+        assert!(report.ok, "{:#?}", report.findings);
+        assert!(report.readiness.zero_requirements);
+        assert_eq!(report.readiness.achieved_phase, TbdPhase::Concept);
+
+        apply_maturity(&mut report, TbdPhase::Preliminary, true);
+        assert!(!report.ok);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == "no-requirements" && f.severity == "error"),
             "{:#?}",
             report.findings
         );

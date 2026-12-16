@@ -25,6 +25,8 @@ pub struct CheckReport {
     pub crate_dir: String,
     pub stage_reached: String,
     pub emitted_sysml: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<sysml_emit::ReadinessSummary>,
     pub diagnostics: Vec<CheckDiagnostic>,
 }
 
@@ -215,6 +217,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             crate_dir: dir.display().to_string(),
             stage_reached: "rustc".into(),
             emitted_sysml: None,
+            readiness: None,
             diagnostics,
         });
     }
@@ -226,6 +229,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             crate_dir: dir.display().to_string(),
             stage_reached: "rustc".into(),
             emitted_sysml: None,
+            readiness: None,
             diagnostics: vec![],
         });
     };
@@ -249,6 +253,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             crate_dir: dir.display().to_string(),
             stage_reached: "emit".into(),
             emitted_sysml: None,
+            readiness: None,
             diagnostics: vec![CheckDiagnostic {
                 stage: "emit".into(),
                 severity: "error".into(),
@@ -271,6 +276,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
         stdlib_dir.as_deref(),
         true,
     );
+    let readiness = Some(audit.readiness.clone());
     let mut diagnostics = Vec::new();
     for f in &audit.findings {
         let is_err = f.severity == "error";
@@ -303,6 +309,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             crate_dir: dir.display().to_string(),
             stage_reached: "audit".into(),
             emitted_sysml: Some(sysml_path.display().to_string()),
+            readiness,
             diagnostics,
         });
     }
@@ -334,6 +341,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 crate_dir: dir.display().to_string(),
                 stage_reached: "lint".into(),
                 emitted_sysml: Some(sysml_path.display().to_string()),
+                readiness,
                 diagnostics,
             });
         }
@@ -368,6 +376,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             crate_dir: dir.display().to_string(),
             stage_reached: "model-check".into(),
             emitted_sysml: Some(sysml_path.display().to_string()),
+            readiness,
             diagnostics,
         });
     }
@@ -383,24 +392,44 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             "lint".into()
         },
         emitted_sysml: Some(sysml_path.display().to_string()),
+        readiness,
         diagnostics,
     })
 }
 
 pub fn render_check_markdown(report: &CheckReport) -> String {
+    let readiness_line = report.readiness.as_ref().map(|r| {
+        if r.blockers_for_next_phase.is_empty() {
+            format!("Readiness: achieved `{}`\n", r.achieved_phase.as_str())
+        } else {
+            format!(
+                "Readiness: achieved `{}` (next phase blockers: {})\n",
+                r.achieved_phase.as_str(),
+                r.blockers_for_next_phase.join("; ")
+            )
+        }
+    });
     if report.ok {
-        return format!(
+        let mut out = format!(
             "PASS `rsysdsl check` ({}, reached `{}`)\nEmitted: {}\n",
             report.crate_dir,
             report.stage_reached,
             report.emitted_sysml.as_deref().unwrap_or("(none)")
         );
+        if let Some(line) = readiness_line {
+            out.push_str(&line);
+        }
+        return out;
     }
     let mut out = format!(
-        "FAIL `rsysdsl check` at stage `{}` ({} issue(s)):\n\n",
+        "FAIL `rsysdsl check` at stage `{}` ({} issue(s)):\n",
         report.stage_reached,
         report.diagnostics.len()
     );
+    if let Some(line) = readiness_line {
+        out.push_str(&line);
+    }
+    out.push('\n');
     for (i, d) in report.diagnostics.iter().enumerate() {
         let loc = match (&d.file, d.line) {
             (Some(f), Some(l)) => format!("{f}:{l}"),

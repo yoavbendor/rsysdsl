@@ -53,10 +53,10 @@ Use this skill to incrementally build and validate **System as Code** models in 
 - [ ] Passes `cargo test` + `cargo run -q --bin emit-<kebab> -- -o target/<snake>.sysml --omit-std` + `rsysdsl audit --files target/<snake>.sysml --stdlib --strict` (TBDs are expected in the skeleton).
 
 ### Phase 2: Spec Corpus -> Requirements & Provenance
-- [ ] Each requirement has a stable `id = "REQ-..."`, concise `///` doc, and `#[sysml::rationale("Source: <doc> §<sec>")]`.
-- [ ] Quantitative thresholds use `#[sysml::require_constraint(...)]` over `Quantity<f64>` fields.
-- [ ] Every requirement is satisfied by at least one part via `#[sysml::satisfy(req = ..., id = "...")]`.
-- [ ] `rsysdsl audit --files <out.sysml> --stdlib --strict` reports `orphan_requirements: []`; its `audit:` summary line lists the open TBDs, each a real gap in the source.
+- [ ] **Model ALL source requirements** (never skip requirements or leave a part-only model with 0 requirements). Each requirement has a stable, unique `id = "REQ-..."`, concise `///` doc, and `#[sysml::rationale("Source: <doc> §<sec>")]`.
+- [ ] Every leaf requirement is testable: quantitative limits use `#[sysml::require_constraint(...)]` over `Quantity<f64>` fields (with measured values marked `evidence` and no default); non-numeric rules use `#[sysml::require_logic("...")]`; genuine source gaps use `#[sysml::tbd(...)]`. Prose-only leaf requirements fail `preliminary` readiness.
+- [ ] **Wire every requirement to the implementation — bare `satisfy` is NOT implementation-ready:** attach `#[sysml::satisfy(req = ..., id = "...", bind(...))]` to design attributes / `budget(role)` totals, and/or add `#[sysml::verification]` + `#[sysml::verify(req = ...)]` (linked to `Monitor::verified_by::<V, R>` in `*_sim`). If `rsysdsl blast-radius --files <out.sysml> --req <ID> --strict` reports `design_coupled: false`, the implementation model is incomplete.
+- [ ] `rsysdsl audit --files <out.sysml> --stdlib --strict` reports `orphan_requirements: []`; check the `readiness:` line (`achieved_phase` and `blockers_for_next_phase`) and target `--maturity preliminary` (PDR: 0 uncoupled/prose-only reqs), `--maturity detailed` (CDR: 0 tautological/hollow reqs, all `@SafetyGoal` `safe_state`s modeled), and `--maturity release` (0 TBDs + 100% passing verification verdicts).
 - [ ] `rsysdsl trace-matrix --files <out.sysml> --format markdown` generated and reviewed.
 - [ ] Every gap in the source is a TBD with a reason (`tbd_value` / `tbd_unit` / `#[sysml::tbd]` / `connect(tbd = ...)`, PATTERNS Pattern 8), never an invented number or unit; `rsysdsl tbd --files <out.sysml> --format markdown` reviewed.
 

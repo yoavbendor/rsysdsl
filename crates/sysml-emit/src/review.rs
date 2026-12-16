@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sysml_ir::{ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, StateUsage, TbdPhase};
 
-use crate::audit::{apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport};
+use crate::audit::{
+    apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport, ReadinessSummary,
+};
 use crate::budget::{analyze_budgets, BudgetLimits};
 use crate::emit::model_has_budget_roles;
 use crate::lint::{lint_model, LintSeverity};
@@ -149,6 +151,8 @@ pub struct ReviewReport {
     pub ok: bool,
     pub stdlib_loaded: bool,
     pub summary: ReviewSummary,
+    #[serde(default)]
+    pub readiness: ReadinessSummary,
     pub atlas: Vec<PackageAtlasRow>,
     pub findings: Vec<ReviewFinding>,
 }
@@ -363,6 +367,7 @@ fn review_model_inner(
             safety_goals: safety.total_safety_goals,
             fmea_items: safety.total_fmea_entries,
         },
+        readiness: audit.readiness,
         atlas,
         findings,
     }
@@ -408,6 +413,18 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
             String::new()
         }
     ));
+    if report.readiness.blockers_for_next_phase.is_empty() {
+        out.push_str(&format!(
+            "- **Readiness:** achieved `{}`\n",
+            report.readiness.achieved_phase.as_str()
+        ));
+    } else {
+        out.push_str(&format!(
+            "- **Readiness:** achieved `{}` — next phase blockers: {}\n",
+            report.readiness.achieved_phase.as_str(),
+            report.readiness.blockers_for_next_phase.join("; ")
+        ));
+    }
     if s.budget_mass_kg.is_some() || s.budget_power_w.is_some() || s.budget_cost_usd.is_some() {
         let mut parts = Vec::new();
         if let Some(m) = s.budget_mass_kg {
@@ -498,9 +515,37 @@ fn audit_finding_category_and_fix(
             "tbd",
             "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.".to_string(),
         ),
-        "hollow-requirement" => (
+        "hollow-requirement" | "hollow-requirement-strict" => (
             "traceability",
             "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.".to_string(),
+        ),
+        "uncoupled-requirement" => (
+            "traceability",
+            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.".to_string(),
+        ),
+        "prose-only-requirement" => (
+            "traceability",
+            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.".to_string(),
+        ),
+        "no-requirements" => (
+            "traceability",
+            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.".to_string(),
+        ),
+        "tautological-requirement" => (
+            "traceability",
+            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.".to_string(),
+        ),
+        "missing-safe-state" => (
+            "safety",
+            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.".to_string(),
+        ),
+        "unverified-release-requirement" => (
+            "traceability",
+            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).".to_string(),
+        ),
+        "duplicate-requirement-id" => (
+            "traceability",
+            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.".to_string(),
         ),
         "requirement-evaluation-error" => (
             "validity",

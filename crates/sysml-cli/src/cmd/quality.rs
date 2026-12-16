@@ -449,6 +449,16 @@ pub(crate) fn cmd_audit(
         v.requirements.unknown,
         v.requirements.error
     );
+    let r = &report.readiness;
+    if r.blockers_for_next_phase.is_empty() {
+        eprintln!("readiness: achieved `{}`", r.achieved_phase.as_str());
+    } else {
+        eprintln!(
+            "readiness: achieved `{}`; next phase blockers: {}",
+            r.achieved_phase.as_str(),
+            r.blockers_for_next_phase.join("; ")
+        );
+    }
     print_json(&report, pretty);
     if report.ok {
         ExitCode::SUCCESS

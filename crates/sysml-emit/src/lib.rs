@@ -34,8 +34,8 @@ pub mod viewer;
 #[cfg(feature = "validate")]
 pub use audit::{
     apply_maturity, audit_model, audit_model_with_lib, audit_model_with_stdlib,
-    audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, RequirementEvaluation,
-    RequirementVerdictCounts, VerificationSummary,
+    audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, ReadinessSummary,
+    RequirementEvaluation, RequirementVerdictCounts, VerificationSummary,
 };
 pub use blast_radius::{
     compute_blast_radius, render_blast_radius_markdown, BlastRadiusReport, BoundTarget,

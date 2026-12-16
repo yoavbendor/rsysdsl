@@ -144,18 +144,24 @@ mod fixed_hints_demo {
 
     /// Maximum power budget requirement.
     #[sysml::requirement(id = "REQ-PWR")]
+    #[sysml::require_constraint(actual_power <= max_power)]
     #[derive(Debug, Clone, Copy)]
     pub struct MaxPowerReq {
         #[sysml::attr(default = 50.0, unit = "W")]
         pub max_power: Quantity<f64>,
+        #[sysml::attr(unit = "W", evidence)]
+        pub actual_power: Quantity<f64>,
     }
 
     /// Maximum safe operating temperature requirement.
     #[sysml::requirement(id = "REQ-TEMP")]
+    #[sysml::require_constraint(actual_temp <= max_temp)]
     #[derive(Debug, Clone, Copy)]
     pub struct SafeTempReq {
         #[sysml::attr(default = 350.0, unit = "K")]
         pub max_temp: Quantity<f64>,
+        #[sysml::attr(unit = "K", evidence)]
+        pub actual_temp: Quantity<f64>,
     }
 
     /// Verification case verifying both power and temperature requirements.
@@ -191,7 +197,7 @@ mod fixed_hints_demo {
 
     /// Power source satisfying both requirements and performing RunSelfTest.
     #[sysml::part]
-    #[sysml::satisfy(req = MaxPowerReq, id = "REQ-PWR")]
+    #[sysml::satisfy(req = MaxPowerReq, id = "REQ-PWR", bind(actual_power = self.rated_power))]
     #[sysml::satisfy(req = SafeTempReq, id = "REQ-TEMP")]
     #[sysml::perform(self_test: RunSelfTest)]
     #[derive(Debug, Clone, Copy)]
