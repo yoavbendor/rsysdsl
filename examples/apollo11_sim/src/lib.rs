@@ -460,6 +460,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Apollo 11 terminal powered descent to Tranquility Base + LM ascent burn; all requirements must pass",
             expect_pass: true,
+            requirement_ids: &["HLR-R002", "CLR-R050", "CLR-R057", "CLR-R058"],
             run: || run_scenario(NOMINAL_SCENARIO, &FaultProfile::nominal()),
         },
         RegisteredScenario {
@@ -469,6 +470,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "DPS throttle valve stuck at 65% minimum + guidance drift; abort guard must fire and requirements must fail",
             expect_pass: false,
+            requirement_ids: &["HLR-R002", "CLR-R050", "CLR-R057", "CLR-R058"],
             run: || run_scenario(FAULT_SCENARIO, &FaultProfile::dps_throttle_valve_fault()),
         },
     ]

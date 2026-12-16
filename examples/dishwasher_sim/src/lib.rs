@@ -510,6 +510,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Dishwasher full wash cycle (Fill -> WashHeat -> Rinse -> Dry -> Drain -> Idle); DW-001/002/003 must pass",
             expect_pass: true,
+            requirement_ids: &["DW-001", "DW-002", "DW-003"],
             run: || run_scenario(NOMINAL_SCENARIO, WashConfig::nominal()),
         },
         RegisteredScenario {
@@ -519,6 +520,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Door opened mid-wash at t = 400 s -> DoorOpenPause -> resumed 20 s later; DW-001/002/003/004 must pass",
             expect_pass: true,
+            requirement_ids: &["DW-001", "DW-002", "DW-003", "DW-004"],
             run: || run_scenario(DOOR_OPEN_SCENARIO, WashConfig::door_open_pause()),
         },
         RegisteredScenario {
@@ -528,6 +530,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Flood sensor trips during Fill -> FloodFault -> Drain -> Idle; DW-002/003 must pass",
             expect_pass: true,
+            requirement_ids: &["DW-002", "DW-003"],
             run: || run_scenario(FLOOD_FAULT_SCENARIO, WashConfig::flood_fault()),
         },
     ]

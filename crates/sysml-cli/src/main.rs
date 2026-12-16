@@ -783,9 +783,9 @@ enum Commands {
         /// `.sysml` files to analyze (mutually exclusive with `--model`).
         #[arg(long, num_args = 1.., conflicts_with = "model")]
         files: Vec<PathBuf>,
-        /// Built-in showcase model to analyze.
-        #[arg(long, value_enum)]
-        model: Option<BuiltinModel>,
+        /// Built-in showcase model to analyze (ignored when `--files` is provided).
+        #[arg(long)]
+        model: Option<String>,
         /// Output format: json or markdown.
         #[arg(long, default_value = "json")]
         format: String,
@@ -807,41 +807,6 @@ enum Commands {
         #[arg(long)]
         model: Option<String>,
     },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum BuiltinModel {
-    #[value(name = "apollo11-model")]
-    Apollo11Model,
-    #[value(name = "embedded-flight-controller")]
-    EmbeddedFlightController,
-    #[value(name = "microwave")]
-    Microwave,
-    #[value(name = "dishwasher")]
-    Dishwasher,
-    #[value(name = "power-tools-family")]
-    PowerToolsFamily,
-    #[value(name = "power-tools-line")]
-    PowerToolsLine,
-    #[value(name = "ptp-switch")]
-    PtpSwitch,
-    #[value(name = "networked-sensors")]
-    NetworkedSensors,
-}
-
-impl BuiltinModel {
-    fn as_str(self) -> &'static str {
-        match self {
-            BuiltinModel::Apollo11Model => "apollo11-model",
-            BuiltinModel::EmbeddedFlightController => "embedded-flight-controller",
-            BuiltinModel::Microwave => "microwave",
-            BuiltinModel::Dishwasher => "dishwasher",
-            BuiltinModel::PowerToolsFamily => "power-tools-family",
-            BuiltinModel::PowerToolsLine => "power-tools-line",
-            BuiltinModel::PtpSwitch => "ptp-switch",
-            BuiltinModel::NetworkedSensors => "networked-sensors",
-        }
-    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1437,7 +1402,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             model,
             format,
             strict,
-        } => cmd_blast_radius(&req, &files, model, &format, strict, pretty),
+        } => cmd_blast_radius(&req, &files, model.as_deref(), &format, strict, pretty),
         Commands::Note {
             intent,
             phase,
@@ -2977,6 +2942,11 @@ fn cmd_verify(
             },
         };
 
+        let candidates: Vec<&sysml_sim::RegisteredScenario> = candidates
+            .into_iter()
+            .filter(|s| reqs.iter().any(|q| s.may_cover_req(q)))
+            .collect();
+
         let outcomes: Vec<_> = candidates.iter().map(|s| (*s, (s.run)())).collect();
         let mut matched_flags = vec![false; reqs.len()];
         let mut matched_runs: Vec<&sysml_sim::RunResult> = Vec::new();
@@ -3355,7 +3325,7 @@ fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> Exi
 fn cmd_blast_radius(
     req: &str,
     files: &[PathBuf],
-    model: Option<BuiltinModel>,
+    model: Option<&str>,
     format: &str,
     strict: bool,
     pretty: bool,
@@ -3368,8 +3338,7 @@ fn cmd_blast_radius(
             return ExitCode::from(2);
         }
     };
-    let model_name = model.map(|m| m.as_str()).unwrap_or("apollo11-model");
-    let (label, ir_model) = match load_model(model_name, files) {
+    let (label, ir_model) = match load_model(model.unwrap_or("apollo11-model"), files) {
         Ok(v) => v,
         Err(code) => return code,
     };

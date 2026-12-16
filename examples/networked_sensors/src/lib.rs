@@ -54,6 +54,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
         model: MODEL_NAME,
         description: "Baseline8: 8 gPTP sensors, 2 time-aware bridges, 2 ECUs, 1 actuator; sync and control-stream requirements must pass",
         expect_pass: true,
+        requirement_ids: &["SyncWithin1us", "ControlStreamsOnTime"],
         run: run_baseline8,
     }]
 }
@@ -158,6 +159,7 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
             requirement_id: r.id.clone(),
             requirement_name: r.id.clone(),
             satisfied_by: String::new(),
+            verified_by: None,
             pass: r.pass,
             sampling: Sampling::AtEnd,
             samples: 1,

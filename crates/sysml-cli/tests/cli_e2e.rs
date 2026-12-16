@@ -86,9 +86,14 @@ fn cli_verify_scenario_registry_list_all_and_trace() {
         .expect("run rsysdsl verify --list");
     assert_eq!(list.status.code(), Some(0));
     let list_json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
-    let names: Vec<_> = list_json
-        .as_array()
-        .unwrap()
+    let entries = list_json.as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .all(|s| s["requirement_ids"].is_array() && !s["requirement_ids"].as_array().unwrap().is_empty()),
+        "every verify --list entry should include non-empty requirement_ids: {list_json}"
+    );
+    let names: Vec<_> = entries
         .iter()
         .map(|s| s["name"].as_str().unwrap().to_string())
         .collect();

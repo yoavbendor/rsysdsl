@@ -263,12 +263,82 @@ fn registry_finds_by_name_and_alias() {
         model: "Decay",
         description: "test",
         expect_pass: true,
+        requirement_ids: &["DECAY-001"],
         run: outcome,
     }]);
     let s = reg.find("decay").unwrap();
     assert_eq!(s.name, "decay_nominal");
     assert!(s.meets_expectation(&(s.run)()));
     assert!(reg.find("nope").is_none());
+}
+
+#[test]
+fn registry_may_cover_req_filters_without_running_non_matching_scenarios() {
+    fn matching_run() -> ScenarioOutcome {
+        let run = super::run(&mut Decay::new(0.1));
+        ScenarioOutcome {
+            report: run.to_report("Decay"),
+            run,
+        }
+    }
+    fn panicking_run() -> ScenarioOutcome {
+        panic!("non-matching scenario's run closure must not be invoked");
+    }
+
+    let mut reg = Registry::new();
+    reg.extend([
+        RegisteredScenario {
+            name: "matching",
+            aliases: &[],
+            key: "matching",
+            model: "Decay",
+            description: "matches DECAY-001",
+            expect_pass: true,
+            requirement_ids: &["DECAY-001"],
+            run: matching_run,
+        },
+        RegisteredScenario {
+            name: "non_matching",
+            aliases: &[],
+            key: "non_matching",
+            model: "Other",
+            description: "only OTHER-999",
+            expect_pass: true,
+            requirement_ids: &["OTHER-999"],
+            run: panicking_run,
+        },
+        RegisteredScenario {
+            name: "empty_fallback",
+            aliases: &[],
+            key: "empty_fallback",
+            model: "Legacy",
+            description: "empty requirement_ids falls back to running",
+            expect_pass: true,
+            requirement_ids: &[],
+            run: matching_run,
+        },
+    ]);
+
+    let matching = reg.find("matching").unwrap();
+    assert!(matching.may_cover_req("DECAY-001"));
+    assert!(matching.may_cover_req("decay-001"));
+    assert!(!matching.may_cover_req("OTHER-999"));
+
+    let non_matching = reg.find("non_matching").unwrap();
+    assert!(!non_matching.may_cover_req("DECAY-001"));
+
+    let fallback = reg.find("empty_fallback").unwrap();
+    assert!(fallback.may_cover_req("DECAY-001"));
+    assert!(fallback.may_cover_req("ANYTHING"));
+
+    let filtered: Vec<&RegisteredScenario> = reg
+        .iter()
+        .filter(|s| s.may_cover_req("DECAY-001"))
+        .collect();
+    assert_eq!(filtered.len(), 2);
+    for s in filtered {
+        assert!(s.meets_expectation(&(s.run)()));
+    }
 }
 
 #[test]
@@ -460,6 +530,9 @@ fn monitor_requirement_gates_evaluation_on_assumptions_met() {
 #[test]
 fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     struct MyVerifCase;
+    impl sysml_ir::SysmlVerificationCore for MyVerifCase {
+        const SYSML_NAME: &'static str = "MyVerifCase";
+    }
     impl sysml_ir::Verifies<RampLimit> for MyVerifCase {}
 
     struct VerifiedRamp {
@@ -495,6 +568,7 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     let v_pass = r_pass.verdict("RAMP-002").unwrap();
     assert!(v_pass.pass);
     assert_eq!(v_pass.requirement_name, "RampLimit");
+    assert_eq!(v_pass.verified_by.as_deref(), Some("MyVerifCase"));
 
     let mut failing = VerifiedRamp {
         x: 0.0,
@@ -504,5 +578,6 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     let v_fail = r_fail.verdict("RAMP-002").unwrap();
     assert!(!v_fail.pass);
     assert_eq!(v_fail.first_violation_s, Some(1.0));
+    assert_eq!(v_fail.verified_by.as_deref(), Some("MyVerifCase"));
 }
 

@@ -107,6 +107,11 @@ pub trait SysmlRequirementCore: 'static {
     const SYSML_NAME: &'static str;
 }
 
+/// Zero-alloc compile-time marker trait for SysML `verification def` types.
+pub trait SysmlVerificationCore: 'static {
+    const SYSML_NAME: &'static str;
+}
+
 /// Executable requirement evaluation generated from `#[sysml::require_constraint(...)]`.
 /// Works identically in `#![no_std]` bare-metal firmware and host simulation runners!
 pub trait EvaluableRequirement: SysmlRequirementCore {

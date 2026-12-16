@@ -14,7 +14,8 @@ pub use sysml_core::{
     EvaluableRequirement, IndependentFrom, NoStdTransitionError, Performs, PortConnectable, Qm,
     SafetyGoal, Satisfies, SatisfiesSubject, Specializes, StepOutcome, SymmetricPort,
     SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore, SysmlItemCore,
-    SysmlPartCore, SysmlPortCore, SysmlRequirementCore, SysmlStateCore, ToScalar, Verifies,
+    SysmlPartCore, SysmlPortCore, SysmlRequirementCore, SysmlStateCore, SysmlVerificationCore,
+    ToScalar, Verifies,
 };
 
 /// IR reflection trait for SysML `part def` types (extends `#![no_std]` `SysmlPartCore`).
