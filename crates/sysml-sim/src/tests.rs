@@ -457,3 +457,52 @@ fn monitor_requirement_gates_evaluation_on_assumptions_met() {
     assert_eq!(v_fail.min_margin, Some(-4.0));
 }
 
+#[test]
+fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
+    struct MyVerifCase;
+    impl sysml_ir::Verifies<RampLimit> for MyVerifCase {}
+
+    struct VerifiedRamp {
+        x: f64,
+        step_dx: f64,
+    }
+    impl Scenario for VerifiedRamp {
+        fn name(&self) -> &str {
+            "verified_ramp"
+        }
+        fn dt(&self) -> f64 {
+            0.5
+        }
+        fn duration(&self) -> f64 {
+            1.0
+        }
+        fn step(&mut self, _t: f64, _dt: f64) {
+            self.x += self.step_dx;
+        }
+        fn monitors(&self) -> Vec<Monitor<Self>> {
+            vec![Monitor::verified_by::<MyVerifCase, RampLimit>(|s: &Self| RampLimit {
+                actual: s.x,
+                limit: 0.5,
+            })]
+        }
+    }
+
+    let mut passing = VerifiedRamp {
+        x: 0.0,
+        step_dx: 0.25,
+    };
+    let r_pass = run(&mut passing);
+    let v_pass = r_pass.verdict("RAMP-002").unwrap();
+    assert!(v_pass.pass);
+    assert_eq!(v_pass.requirement_name, "RampLimit");
+
+    let mut failing = VerifiedRamp {
+        x: 0.0,
+        step_dx: 0.5,
+    };
+    let r_fail = run(&mut failing);
+    let v_fail = r_fail.verdict("RAMP-002").unwrap();
+    assert!(!v_fail.pass);
+    assert_eq!(v_fail.first_violation_s, Some(1.0));
+}
+

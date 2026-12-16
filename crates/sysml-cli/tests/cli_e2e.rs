@@ -2039,3 +2039,138 @@ fn cli_layer_proposes_core_variants_and_features_from_listed_products() {
     assert!(String::from_utf8_lossy(&none.stderr).contains("pass them with --products"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_verify_by_req_filters_scenarios_and_reports_missing() {
+    // 1. Single requirement ID: MW-001
+    let mw = Command::new(bin_path())
+        .args(["verify", "--req", "MW-001"])
+        .output()
+        .expect("run rsysdsl verify --req MW-001");
+    assert_eq!(
+        mw.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mw.stderr)
+    );
+    let mw_json: serde_json::Value = serde_json::from_slice(&mw.stdout).unwrap();
+    assert_eq!(mw_json["ok"], true);
+    assert!(mw_json["missing_requirements"].as_array().unwrap().is_empty());
+    assert!(mw_json["matched_scenarios"].as_u64().unwrap() >= 1);
+    let mw_verdicts = mw_json["verdicts"].as_array().unwrap();
+    assert!(!mw_verdicts.is_empty());
+    assert!(mw_verdicts.iter().all(|v| v["verdict"]["req_id"] == "MW-001"));
+
+    // 2. Multiple requirements across models: MW-001 and PTP-001
+    let both = Command::new(bin_path())
+        .args(["verify", "--req", "MW-001", "--req", "PTP-001"])
+        .output()
+        .expect("run rsysdsl verify --req MW-001 --req PTP-001");
+    assert_eq!(
+        both.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&both.stderr)
+    );
+    let both_json: serde_json::Value = serde_json::from_slice(&both.stdout).unwrap();
+    assert_eq!(both_json["ok"], true);
+    assert!(both_json["missing_requirements"].as_array().unwrap().is_empty());
+    let both_ids: Vec<&str> = both_json["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["verdict"]["req_id"].as_str().unwrap())
+        .collect();
+    assert!(both_ids.contains(&"MW-001"));
+    assert!(both_ids.contains(&"PTP-001"));
+
+    // 3. Unknown requirement ID: DOES-NOT-EXIST
+    let missing = Command::new(bin_path())
+        .args(["verify", "--req", "DOES-NOT-EXIST"])
+        .output()
+        .expect("run rsysdsl verify --req DOES-NOT-EXIST");
+    assert_ne!(missing.status.code(), Some(0));
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing_json["ok"], false);
+    assert_eq!(
+        missing_json["missing_requirements"],
+        serde_json::json!(["DOES-NOT-EXIST"])
+    );
+}
+
+#[test]
+fn cli_blast_radius_reports_impact_coupling_and_missing() {
+    // 1. Microwave MW-004 (JSON + markdown): satisfied_by & affected_safety non-empty
+    let mw = Command::new(bin_path())
+        .args(["blast-radius", "--model", "microwave", "--req", "MW-004"])
+        .output()
+        .expect("run rsysdsl blast-radius microwave MW-004");
+    assert_eq!(
+        mw.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&mw.stderr)
+    );
+    let mw_json: serde_json::Value = serde_json::from_slice(&mw.stdout).unwrap();
+    assert_eq!(mw_json["found"], true);
+    assert_eq!(mw_json["req_id"], "MW-004");
+    assert!(!mw_json["satisfied_by"].as_array().unwrap().is_empty());
+    assert!(!mw_json["affected_safety"].as_array().unwrap().is_empty());
+    assert!(!mw_json["connected_neighbors"].as_array().unwrap().is_empty());
+
+    let mw_md = Command::new(bin_path())
+        .args([
+            "blast-radius",
+            "--model",
+            "microwave",
+            "--req",
+            "MW-004",
+            "--format",
+            "markdown",
+        ])
+        .output()
+        .expect("run rsysdsl blast-radius microwave MW-004 markdown");
+    assert_eq!(mw_md.status.code(), Some(0));
+    let md_text = String::from_utf8(mw_md.stdout).unwrap();
+    assert!(md_text.contains("MW-004"), "{md_text}");
+    assert!(md_text.contains("SafetyGoal"), "{md_text}");
+
+    // 2. Power-tools-family TOOL-001: bound design attribute => design_coupled == true, strict passes
+    let pt = Command::new(bin_path())
+        .args([
+            "blast-radius",
+            "--model",
+            "power-tools-family",
+            "--req",
+            "TOOL-001",
+            "--strict",
+        ])
+        .output()
+        .expect("run rsysdsl blast-radius power-tools-family TOOL-001");
+    assert_eq!(
+        pt.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&pt.stderr)
+    );
+    let pt_json: serde_json::Value = serde_json::from_slice(&pt.stdout).unwrap();
+    assert_eq!(pt_json["found"], true);
+    assert_eq!(pt_json["design_coupled"], true);
+    assert!(!pt_json["bound_attributes"].as_array().unwrap().is_empty());
+
+    // 3. Unknown requirement: exits 2, found == false
+    let missing = Command::new(bin_path())
+        .args([
+            "blast-radius",
+            "--model",
+            "microwave",
+            "--req",
+            "NO-SUCH-REQ",
+        ])
+        .output()
+        .expect("run rsysdsl blast-radius NO-SUCH-REQ");
+    assert_eq!(missing.status.code(), Some(2));
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing_json["found"], false);
+}
+
