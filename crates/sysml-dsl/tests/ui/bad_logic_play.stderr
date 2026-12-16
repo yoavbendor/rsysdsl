@@ -1,0 +1,43 @@
+error: logic contradiction: this requirement (R1) is one of 4 statements that cannot all hold:
+         - requirement R1: boring(plot, children)
+         - requirement R3: audience(U) => interesting(plot, U)
+         - fact aud2: audience(children)
+         - rule exclude: boring(A, U) && interesting(A, U) => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_play.rs:12:28
+   |
+12 |     #[sysml::require_logic("boring(plot, children)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this requirement (R3) is one of 4 statements that cannot all hold:
+         - requirement R1: boring(plot, children)
+         - requirement R3: audience(U) => interesting(plot, U)
+         - fact aud2: audience(children)
+         - rule exclude: boring(A, U) && interesting(A, U) => false
+       help: drop or change one of these, or check that the rule applies here
+  --> tests/ui/bad_logic_play.rs:17:28
+   |
+17 |     #[sysml::require_logic("audience(U) => interesting(plot, U)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this fact (aud2) is one of 4 statements that cannot all hold:
+         - requirement R1: boring(plot, children)
+         - requirement R3: audience(U) => interesting(plot, U)
+         - fact aud2: audience(children)
+         - rule exclude: boring(A, U) && interesting(A, U) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_play.rs:7:34
+  |
+7 | #[sysml::logic_fact(id = "aud2", "audience(children)")]
+  |                                  ^^^^^^^^^^^^^^^^^^^^
+
+error: logic contradiction: this rule (exclude) is one of 4 statements that cannot all hold:
+         - requirement R1: boring(plot, children)
+         - requirement R3: audience(U) => interesting(plot, U)
+         - fact aud2: audience(children)
+         - rule exclude: boring(A, U) && interesting(A, U) => false
+       help: drop or change one of these, or check that the rule applies here
+ --> tests/ui/bad_logic_play.rs:5:37
+  |
+5 | #[sysml::logic_rule(id = "exclude", "boring(A, U) && interesting(A, U) => false")]
+  |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

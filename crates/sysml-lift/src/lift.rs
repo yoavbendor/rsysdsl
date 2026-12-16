@@ -102,6 +102,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                         n.value == TBD_METADATA_PACKAGE
                             || n.value == CUSTOM_UNIT_METADATA_PACKAGE
                             || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
+                            || n.value == sysml_ir::UNITS_METADATA_PACKAGE
                             || n.value == sysml_ir::PRODUCT_LINE_PACKAGE
                     }) => {}
                 ast::MemberKind::Package(pkg) => {
@@ -278,6 +279,7 @@ impl LifterCtx {
                     name: name.clone(),
                     is_abstract: def.prefix.is_abstract,
                     is_individual: def.prefix.is_individual,
+                    is_variation: def.prefix.is_variation,
                     doc: None,
                     specializes: specs,
                     ..Default::default()
@@ -1295,6 +1297,16 @@ impl LifterCtx {
                     pd.attributes.push(lift_attribute_usage(u));
                     LastMemberKind::Other
                 }
+                ast::UsageKind::Part if u.prefix.is_variant => {
+                    // `variant part u1 : OneU;` inside a `variation part def`.
+                    let pu = self.lift_part_usage(file, pkg_name, part_name, lines, u);
+                    pd.variants.push(VariantPart {
+                        name: pu.name.unwrap_or_default(),
+                        type_name: pu.type_names.into_iter().next().unwrap_or_default(),
+                        doc: pu.doc,
+                    });
+                    LastMemberKind::Other
+                }
                 ast::UsageKind::Part => {
                     self.stats.part_usages += 1;
                     pd.parts
@@ -2220,7 +2232,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         };
         match &fv.expr.kind {
             ast::ExprKind::Bracket { target, arg } => {
-                let val_str = print_expr_source(target, Dialect::Sysml);
+                let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                 let unit_clean = clean_lifted_unit(&unit_raw);
                 (vk, Some(val_str), Some(unit_clean))
@@ -2247,7 +2259,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
         value_kind,
         value,
-        unit,
+        unit: unit.or_else(|| body_unit_meta(u)),
         doc,
         is_keywordless: false,
         nested_attributes,
@@ -2256,6 +2268,23 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         budget_role: body_budget_role(u),
         budget_aggregate: body_budget_aggregate(u),
     }
+}
+
+/// Lift the `symbol` of `@SysmlStdUnits::Unit { symbol = "kg"; }`: the unit of an attribute
+/// written without a value.
+fn body_unit_meta(u: &ast::Usage) -> Option<String> {
+    let body = u.body.as_ref()?;
+    body.iter().find_map(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
+            let (ty, _) = first_typed_by(&sub.declaration);
+            let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+            if simple != sysml_ir::UNIT_DEF {
+                return None;
+            }
+            extract_metadata_fields(sub).get("symbol").cloned()
+        }
+        _ => None,
+    })
 }
 
 /// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
@@ -2300,10 +2329,12 @@ fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
-    s.strip_prefix('\'')
-        .and_then(|inner| inner.strip_suffix('\''))
-        .unwrap_or(s)
-        .to_string()
+    match s.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+        // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
+        Some(inner) => inner.to_string(),
+        // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
+        None => s.chars().filter(|c| !c.is_whitespace()).collect(),
+    }
 }
 
 fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {
@@ -2952,4 +2983,26 @@ fn member_kind_label(k: &ast::MemberKind) -> String {
         ast::MemberKind::Relationship(_) => "relationship".to_string(),
         ast::MemberKind::MultiplicityDecl(_) => "multiplicity_decl".to_string(),
     }
+}
+
+/// `(a / b) [s]` lifts to value `a / b`, unit `s`: the parentheses only scope the unit suffix.
+fn strip_one_group(v: String) -> String {
+    let t = v.trim();
+    if !(t.starts_with('(') && t.ends_with(')')) {
+        return v;
+    }
+    let mut depth = 0i32;
+    for (i, c) in t.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && i + 1 < t.len() {
+                    return v;
+                }
+            }
+            _ => {}
+        }
+    }
+    t[1..t.len() - 1].trim().to_string()
 }

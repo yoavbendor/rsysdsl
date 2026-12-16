@@ -114,3 +114,63 @@ fn ranges_are_dimension_checked_and_cli_limits_bind_context_totals() {
     assert!((drill.outcomes[cli].margin.unwrap() + 0.13).abs() < 1e-9);
 }
 
+
+/// `refute --files` and `lint` read a model back from `.sysml`: the variations, and the unit of
+/// a derived value (`runtime = (battery.energyCapacity / tool.ratedPower) [s]`), must survive
+/// emit -> lift, or refute reports NOT APPLICABLE or a dimension error instead of the verdict.
+#[test]
+fn variations_survive_emit_and_lift_so_refute_on_files_matches_the_model() {
+    let model = power_tools_family::build_model();
+    let text = sysml_emit::emit_model(&model);
+    assert!(text.contains("variation part def") && text.contains("variant part"));
+    let lifted = sysml_lift::lift_sysml_units(&[("pt.sysml".to_string(), text)]);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let axes = |m: &sysml_ir::Model| -> Vec<(String, Vec<(String, String)>)> {
+        DesignSpace::new(m, &space_opts())
+            .unwrap()
+            .variations
+            .iter()
+            .map(|v| (v.variation.clone(), v.variants.clone()))
+            .collect()
+    };
+    assert_eq!(axes(&lifted.model), axes(&model));
+    let opts = sysml_emit::RefuteOptions::default();
+    let a = sysml_emit::refute_with(&model, &opts).unwrap();
+    let b = sysml_emit::refute_with(&lifted.model, &opts).unwrap();
+    assert!(b.unevaluated.is_empty(), "{:?}", b.unevaluated);
+    assert_eq!(b.total_variants_searched, a.total_variants_searched);
+    assert_eq!(b.status, a.status);
+    assert_eq!(b.witness_variants, a.witness_variants);
+    assert_eq!(b.witness_variants, ["pro5Ah + drill", "pro5Ah + impact"]);
+}
+
+/// An attribute with a unit and no value yet (`attribute energyCapacity : Real` in J) has no
+/// `[unit]` suffix; its unit travels as `@SysmlStdUnits::Unit` metadata and must lift back.
+#[test]
+fn units_of_attributes_without_values_survive_emit_and_lift() {
+    fn units(m: &sysml_ir::Model) -> Vec<(String, Option<String>, Option<String>)> {
+        let mut out = Vec::new();
+        for pk in &m.packages {
+            for x in &pk.members {
+                if let sysml_ir::PackageMember::PartDef(d) = x {
+                    for a in &d.attributes {
+                        let n = a.name.clone().or(a.redefines.first().cloned()).unwrap_or_default();
+                        out.push((format!("{}.{n}", d.name), a.value.clone(), a.unit.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+    let model = power_tools_family::build_model();
+    let text = sysml_emit::emit_model(&model);
+    assert!(text.contains("@SysmlStdUnits::Unit { symbol = \"J\"; }"), "no unit metadata");
+    assert!(text.contains("library package SysmlStdUnits"), "metadata package not attached");
+    let lifted = sysml_lift::lift_sysml_units(&[("pt.sysml".to_string(), text.clone())]);
+    let before = units(&model);
+    let unit_only = before.iter().filter(|(_, v, u)| v.is_none() && u.is_some()).count();
+    assert!(unit_only > 0, "the fixture must have attributes with a unit and no value");
+    assert_eq!(units(&lifted.model), before);
+    let report = sysml_emit::validate_sysml_source_with_stdlib("pt.sysml", &text, None);
+    assert!(report.valid, "{report:#?}");
+}

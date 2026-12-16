@@ -137,6 +137,14 @@ pub const BUDGET_ROLE_DEF: &str = "BudgetRole";
 /// budget rollup total (`@SysmlStdBudget::BudgetTotal { role = "mass"; }`, C3 / D6).
 pub const BUDGET_TOTAL_DEF: &str = "BudgetTotal";
 
+/// Name of the auto-included SysML library package that defines the `Unit` metadata. An
+/// attribute with a unit but no value yet (a TBD design value) has no `[unit]` suffix to carry
+/// its unit, so it is written `attribute mass : Real { @SysmlStdUnits::Unit { symbol = "kg"; } }`.
+/// Like [`BUDGET_METADATA_PACKAGE`] it travels with the sysml-std library.
+pub const UNITS_METADATA_PACKAGE: &str = "SysmlStdUnits";
+/// Name of the `metadata def` inside [`UNITS_METADATA_PACKAGE`].
+pub const UNIT_DEF: &str = "Unit";
+
 /// What a numeric attribute contributes to `rsysdsl budget` / `trade-study` / `refute`
 /// (`#[sysml::attr(..., budget = "power")]`, or inherited from a sysml-std role attribute
 /// such as `PowerElement::ratedPower`). Operators never match attributes by name.

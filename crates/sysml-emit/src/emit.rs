@@ -192,6 +192,42 @@ fn format_qualified(s: &str) -> String {
     }
 }
 
+/// The value in front of a `[unit]` suffix. The suffix binds tighter than any operator, so
+/// `a / b [s]` reads as `a / (b [s])`: a compound expression is wrapped, `(a / b) [s]`.
+/// A number or a single (dotted) name is written as is.
+fn unit_operand(val: &str) -> std::borrow::Cow<'_, str> {
+    let v = val.trim();
+    let simple = v.parse::<f64>().is_ok()
+        || v.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\''))
+        || is_one_group(v);
+    if simple {
+        std::borrow::Cow::Borrowed(val)
+    } else {
+        std::borrow::Cow::Owned(format!("({v})"))
+    }
+}
+
+/// `(...)` whose opening parenthesis closes at the end (not `(a) + (b)`).
+fn is_one_group(v: &str) -> bool {
+    if !(v.starts_with('(') && v.ends_with(')')) {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && i + 1 < v.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Format a SysML v2 unit bracket expression, e.g. `kg` -> `[kg]`, `m/s` -> `[m/s]`,
 /// `m^3/s` -> `[m^3/s]`, `J/(kg*K)` -> `[J/(kg*K)]`, `°C` -> `['°C']`, `W/°C` -> `[W/'°C']`.
 ///
@@ -280,18 +316,69 @@ pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
         }
         emit_package_into(pkg, 0, &mut out);
     }
+    if auto_budget_pkg && needs_units_package(&model, &out) {
+        out.push('\n');
+        emit_package_into(&units_metadata_package(), 0, &mut out);
+    }
     out
+}
+
+/// `true` when `text` uses the `Unit` metadata and `model` does not define its package.
+pub(crate) fn needs_units_package(model: &Model, text: &str) -> bool {
+    text.contains(&units_marker())
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
+}
+
+fn units_marker() -> String {
+    format!("@{}::{}", sysml_ir::UNITS_METADATA_PACKAGE, sysml_ir::UNIT_DEF)
+}
+
+/// `library package SysmlStdUnits` defining the `Unit` metadata that carries the unit of an
+/// attribute with no value. [`emit_model`] appends it whenever the emitted text uses it.
+pub fn units_metadata_package() -> Package {
+    Package {
+        name: sysml_ir::UNITS_METADATA_PACKAGE.to_string(),
+        is_library: true,
+        doc: Some(
+            "The unit of an attribute that has no value yet: a value is written `= 2.0 [kg]`, an attribute still to be designed carries `@SysmlStdUnits::Unit { symbol = \"kg\"; }`."
+                .to_string(),
+        ),
+        comments: Vec::new(),
+        imports: vec![Import::private_star("ScalarValues")],
+        members: vec![PackageMember::MetadataDef(MetadataDef {
+            name: sysml_ir::UNIT_DEF.to_string(),
+            doc: Some("symbol: the unit as rsysdsl writes it in a `[unit]` suffix (kg, m/s, J/(kg*K)).".to_string()),
+            attributes: vec![AttributeUsage {
+                name: Some("symbol".to_string()),
+                type_name: Some("String".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })],
+    }
 }
 
 /// Each top-level package of the model as its own `.sysml` text, after the same preparation
 /// [`emit_model`] does (qualified requirement references, auto-included metadata libraries):
 /// `(package name, text)` in model order (`emit --split`).
 pub fn emit_packages_separately(model: &Model) -> Vec<(String, String)> {
-    prepare_model(model, true)
+    let model = prepare_model(model, true);
+    let mut out: Vec<(String, String)> = model
         .packages
         .iter()
         .map(|p| (p.name.clone(), emit_package(p)))
-        .collect()
+        .collect();
+    let marker = units_marker();
+    if out.iter().any(|(_, t)| t.contains(&marker))
+        && !model.packages.iter().any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
+    {
+        let pkg = units_metadata_package();
+        out.push((pkg.name.clone(), emit_package(&pkg)));
+    }
+    out
 }
 
 fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
@@ -582,9 +669,13 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
             ValueKind::Default => " default ",
             ValueKind::DefaultInitial => " default := ",
         };
-        let _ = write!(out, "{op}{val}");
-        if let Some(unit) = &a.unit {
-            let _ = write!(out, " {}", format_unit(unit));
+        match &a.unit {
+            Some(unit) => {
+                let _ = write!(out, "{op}{} {}", unit_operand(val), format_unit(unit));
+            }
+            None => {
+                let _ = write!(out, "{op}{val}");
+            }
         }
     }
     let doc = if a.is_evidence {
@@ -596,15 +687,28 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     } else {
         a.doc.clone()
     };
+    // No value means no `[unit]` suffix: the unit travels as metadata instead.
+    let unit_only = a.value.is_none().then_some(a.unit.as_deref()).flatten();
     if doc.is_some()
         || !a.nested_attributes.is_empty()
         || !a.tbd.is_empty()
         || a.budget_role.is_some()
         || a.budget_aggregate
+        || unit_only.is_some()
     {
         let _ = writeln!(out, " {{");
         emit_doc(&doc, level + 1, out);
         emit_tbd(&a.tbd, level + 1, out);
+        if let Some(unit) = unit_only {
+            let _ = writeln!(
+                out,
+                "{}@{}::{} {{ symbol = \"{}\"; }}",
+                indent(level + 1),
+                sysml_ir::UNITS_METADATA_PACKAGE,
+                sysml_ir::UNIT_DEF,
+                tbd_str(unit)
+            );
+        }
         if let Some(role) = a.budget_role {
             let _ = writeln!(
                 out,
@@ -1940,9 +2044,13 @@ fn emit_analysis_param(p: &AnalysisParam, level: usize, out: &mut String) {
         let _ = write!(out, "{mult}");
     }
     if let Some(val) = &p.value {
-        let _ = write!(out, " = {val}");
-        if let Some(unit) = &p.unit {
-            let _ = write!(out, " {}", format_unit(unit));
+        match &p.unit {
+            Some(unit) => {
+                let _ = write!(out, " = {} {}", unit_operand(val), format_unit(unit));
+            }
+            None => {
+                let _ = write!(out, " = {val}");
+            }
         }
     }
     let _ = writeln!(out, ";");
@@ -2281,10 +2389,16 @@ pub fn iso26262_metadata_package() -> Package {
 
 #[cfg(test)]
 mod unit_format_tests {
-    use super::format_unit;
+    use super::{format_unit, unit_operand};
 
     #[test]
     fn formats_atoms_and_composites() {
+        assert_eq!(unit_operand("2.5"), "2.5");
+        assert_eq!(unit_operand("-1e-3"), "-1e-3");
+        assert_eq!(unit_operand("battery.energyCapacity"), "battery.energyCapacity");
+        assert_eq!(unit_operand("a / b"), "(a / b)");
+        assert_eq!(unit_operand("(a / b)"), "(a / b)");
+        assert_eq!(unit_operand("(a) + (b)"), "((a) + (b))");
         assert_eq!(format_unit("kg"), "[kg]");
         assert_eq!(format_unit("m/s"), "[m/s]");
         assert_eq!(format_unit("1/h"), "[1/h]");

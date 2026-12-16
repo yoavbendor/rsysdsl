@@ -13,6 +13,7 @@ You are authoring a **System as Code** model in **`rsysdsl`** — a strongly typ
 2. **No semantic leakage inside `#[sysml::package]`:** Raw `fn`, `impl`, `static`, `trait`, or unannotated `struct`/`enum` inside a `#[sysml::package]` module are **compile errors**.
    - Use `#[sysml::attr(default = ..., unit = "...")]` for parameter values (`impl Default` is auto-generated).
    - Use `#[sysml::require_constraint(expr)]` for requirement predicates.
+   - Use `#[sysml::require_logic("...")]` for requirements that state relations, named values or concepts (no numbers); the package checks them for contradiction at compile time (`docs/LOGIC_REQUIREMENTS.md`).
    - Use `#[sysml::transition(on = Event, guard = expr, to = State)]` for guarded transitions.
    - Use `#[sysml::calc] pub fn ...` for pure calculations.
    - Put physics loops, test harnesses, or fault injectors in a separate `<system>_sim` crate (or `#[cfg(test)]`).

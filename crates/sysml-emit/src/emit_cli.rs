@@ -50,10 +50,17 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
     {
         std_pkgs.push(sysml_ir::product_line_metadata_package());
     }
-    (
-        crate::emit::emit_model_with(&own_model, false),
-        emit_model(&Model::new(std_pkgs)),
-    )
+    // So does `SysmlStdUnits`, when the model half uses the `Unit` metadata.
+    let own_text = crate::emit::emit_model_with(&own_model, false);
+    let std_model = Model::new(std_pkgs);
+    let mut std_text = emit_model(&std_model);
+    if crate::emit::needs_units_package(&std_model, &own_text)
+        && !std_text.contains(&format!("package {}", sysml_ir::UNITS_METADATA_PACKAGE))
+    {
+        std_text.push('\n');
+        std_text.push_str(&crate::emit::emit_package(&crate::emit::units_metadata_package()));
+    }
+    (own_text, std_text)
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
