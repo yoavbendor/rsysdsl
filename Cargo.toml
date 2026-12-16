@@ -89,3 +89,13 @@ proc-macro2 = "1"
 clap = { version = "4", features = ["derive"] }
 trybuild = "1"
 tempfile = "3"
+
+# Keep file:line panic backtraces on workspace crates while stripping full DWARF
+# type/variable info from dependencies (notably vendored Open-MBEE `sysmlv2-model`,
+# which otherwise inflates every test binary to ~190 MB and target/debug to >20 GB).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
