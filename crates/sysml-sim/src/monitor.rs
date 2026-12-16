@@ -274,3 +274,23 @@ pub struct Verdict {
     pub message: String,
     pub evidence: Value,
 }
+
+impl Default for Verdict {
+    fn default() -> Self {
+        Self {
+            scenario: String::new(),
+            requirement_id: String::new(),
+            requirement_name: String::new(),
+            satisfied_by: String::new(),
+            pass: false,
+            sampling: Sampling::AtEnd,
+            samples: 0,
+            active_samples: None,
+            verified_by: None,
+            first_violation_s: None,
+            min_margin: None,
+            message: String::new(),
+            evidence: Value::Null,
+        }
+    }
+}
