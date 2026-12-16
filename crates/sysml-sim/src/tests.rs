@@ -581,3 +581,14 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     assert_eq!(v_fail.verified_by.as_deref(), Some("MyVerifCase"));
 }
 
+#[test]
+fn verdict_default_serializes_without_optional_keys() {
+    let v = Verdict::default();
+    let json_val = serde_json::to_value(&v).expect("Verdict::default() serializes");
+    let obj = json_val.as_object().expect("JSON object");
+    assert!(!obj.contains_key("active_samples"));
+    assert!(!obj.contains_key("verified_by"));
+    let roundtrip: Verdict = serde_json::from_value(json_val).expect("Verdict deserializes");
+    assert_eq!(roundtrip, v);
+}
+

@@ -158,16 +158,12 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
             scenario: BASELINE_SCENARIO.to_string(),
             requirement_id: r.id.clone(),
             requirement_name: r.id.clone(),
-            satisfied_by: String::new(),
-            verified_by: None,
             pass: r.pass,
             sampling: Sampling::AtEnd,
             samples: 1,
-            active_samples: None,
-            first_violation_s: None,
-            min_margin: None,
             message: format!("measured {}; limit {}", r.measured, r.limit),
             evidence: json!({ "measured": r.measured, "limit": r.limit }),
+            ..Default::default()
         })
         .collect();
 

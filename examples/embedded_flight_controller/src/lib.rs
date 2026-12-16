@@ -26,7 +26,7 @@ pub mod flight_controller {
     /// Top-level ISO 26262 ASIL-D safety goal: prevent uncommanded thrust by closing
     /// propellant cutoff valves within the 50 ms (0.050 s) Fault Tolerant Time Interval (FTTI).
     #[sysml::requirement(id = "SG-001")]
-    #[sysml::safety_goal(asil = AsilD, safe_state = "CutOffValvesClosed", ftti_ms = 50)]
+    #[sysml::safety_goal(asil = AsilD, safe_state = "SafeCutoff", ftti_ms = 50)]
     #[sysml::require_constraint(actual_cutoff_latency_s <= max_ftti_s)]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct PreventUncommandedThrust {
@@ -172,7 +172,7 @@ mod tests {
         // Safety goal trait constants & compiled requirement constraint
         assert_eq!(PreventUncommandedThrust::REQ_ID, "SG-001");
         assert_eq!(<PreventUncommandedThrust as SafetyGoal>::Asil::LABEL, "ASIL_D");
-        assert_eq!(PreventUncommandedThrust::SAFE_STATE, "CutOffValvesClosed");
+        assert_eq!(PreventUncommandedThrust::SAFE_STATE, "SafeCutoff");
         assert_eq!(PreventUncommandedThrust::FTTI_MS, Some(50));
 
         let total_latency = assembly.primary.reaction_time_s.value
@@ -235,7 +235,7 @@ mod tests {
 
         assert!(sysml.contains("@SafetyGoal {"));
         assert!(sysml.contains("asil = \"ASIL_D\";"));
-        assert!(sysml.contains("safeState = \"CutOffValvesClosed\";"));
+        assert!(sysml.contains("safeState = \"SafeCutoff\";"));
         assert!(sysml.contains("fttiMs = 50;"));
         assert!(sysml.contains("@FMEA {"));
         assert!(sysml.contains("rpn = 60;"));
@@ -258,6 +258,28 @@ mod tests {
             report.warning_count, 0,
             "ISO 26262 SysML had warnings: {:#?}\n--- SYSML ---\n{sysml}",
             report.warnings
+        );
+    }
+
+    #[cfg(feature = "reflect")]
+    #[test]
+    fn lint_does_not_flag_missing_safe_state() {
+        use std::vec;
+        use sysml_emit::{iso26262_metadata_package, lint_model};
+
+        let model = Model::new(vec![
+            iso26262_metadata_package(),
+            crate::flight_controller::sysml_package(),
+        ]);
+        let report = lint_model("embedded-flight-controller", &model);
+        let missing: std::vec::Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "missing_safe_state")
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "expected no missing_safe_state findings, got: {missing:#?}"
         );
     }
 }
