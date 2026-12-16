@@ -21,10 +21,13 @@ After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it say
 4. **Fill.** Values from the pages, each with `/// Source: <Page>.md (line N): "<verbatim quote containing the
    value>"`. Spec lines (`Mass: 120 kg`) and tables first. Then behaviour the pages state (phases as a state
    machine with the event that ends each one; functions as actions with `perform`) and requirements the pages state
-   as requirements. `gap_report.py <model.sysml> <WIKI> --values` lists values the wiki states that the model
-   lacks; `part_finder.py` parts it names.
-5. **Check.** `truth.py <model.sysml> <WIKI>` lists no value off its line, lint is clean, and `next.py` says
-   "ready to become round 0". Then run the `ratchet.py init` command it prints.
+   as requirements — couple each requirement to the design with `#[sysml::satisfy(..., bind(...))]` or a
+   `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
+   `gap_report.py <model.sysml> <WIKI> --values` lists values the wiki states that the model lacks; `part_finder.py`
+   parts it names.
+5. **Check.** `truth.py <model.sysml> <WIKI>` lists no value off its line, lint is clean,
+   `rsysdsl audit --files <model.sysml> --stdlib --strict --maturity preliminary` shows your readiness status, and
+   `next.py` says "ready to become round 0". Then run the `ratchet.py init` command it prints.
 
 Write `<PROJ>/first_notes.md`: what you modelled from which pages, what you left as TBD and why, and the parts of
 the survey that are not in the model and why. Report the same, plus anything in the tools or the skill that misled

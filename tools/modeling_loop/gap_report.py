@@ -133,7 +133,11 @@ def parse_model(text: str) -> dict:
                 "attrs": {}, "docs": []})
             frame["docs"] = frame["element"]["docs"]
         elif a and not m:
-            el = next((s["element"] for s in reversed(stack) if s.get("element")), None)
+            in_binding = any(
+                s.get("head", "").startswith(("satisfy ", "assert satisfy ", "verify "))
+                for s in stack
+            )
+            el = None if in_binding else next((s["element"] for s in reversed(stack) if s.get("element")), None)
             if el is not None:
                 value = unstr(a.group(3).strip()) if a.group(3) else ""
                 frame["attr"] = el["attrs"].setdefault(a.group(1), {"value": value, "docs": [], "tbd": ""})
@@ -149,8 +153,12 @@ def parse_model(text: str) -> dict:
             if owner is not None:
                 owner.setdefault("docs", []).append(body)
         if "role" in line and stack:
+            in_binding = any(
+                s.get("head", "").startswith(("satisfy ", "assert satisfy ", "verify "))
+                for s in stack
+            )
             r = re.search(r'role\s*=\s*"#(\d+)"', line)
-            el = next((s["element"] for s in reversed(stack) if s.get("element")), None)
+            el = None if in_binding else next((s["element"] for s in reversed(stack) if s.get("element")), None)
             if r and el is not None and not el["role"]:
                 el["role"] = strs[int(r.group(1))]
         if "reason" in line:
