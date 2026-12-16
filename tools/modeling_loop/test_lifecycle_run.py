@@ -211,3 +211,30 @@ def test_the_cli_runs_a_project_with_a_fake_agent_command(tmp_path):
                         fake_agent(tmp_path), "--max-rounds", "1"], capture_output=True, text=True, timeout=120)
     assert steps(proj)[:2] == [("modeler", 1), ("ratchet", 1)], p.stdout + p.stderr
     assert (proj / "rounds/r01/notes.md").exists()
+
+
+def test_parse_model_ignores_satisfy_binding_attributes():
+    """`satisfy requirement : R { attribute :>> actualPower = nominalPower; }` is a requirement binding,
+    not an attribute of the enclosing `part def`, so `truth.py` must not flag it as `no_source`."""
+    import gap_report as gr
+
+    sysml = """
+    package Demo {
+        part def PumpController {
+            attribute nominalPower : Real = 45.0 [W] {
+                doc /* Source: Spec.md (line 1): "nominal power 45 W" */
+            }
+            satisfy requirement : DemoReqs::PowerReq {
+                attribute :>> actualPower = nominalPower;
+                attribute :>> totalMass {
+                    @SysmlStdBudget::BudgetTotal { role = "mass"; }
+                }
+            }
+        }
+    }
+    """
+    parsed = gr.parse_model(sysml)
+    ctrl = parsed["elements"]["PumpController"]
+    assert list(ctrl["attrs"].keys()) == ["nominalPower"], ctrl["attrs"]
+    assert ctrl["role"] == "", ctrl["role"]
+

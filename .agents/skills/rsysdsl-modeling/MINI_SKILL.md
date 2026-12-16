@@ -66,9 +66,15 @@ pub mod requirements {
         #[sysml::attr(unit = "W", evidence)]
         pub actual_power: Quantity<f64>,
     }
+
+    // Non-numeric relational requirement: #[sysml::require_logic("feeds(supply, load)")]
+    // Verification case (links test -> req):
+    #[sysml::verification]
+    #[sysml::verify(req = PowerBudgetReq, id = "REQ-001")]
+    pub struct VerifyPowerBudget {}
 }
 
-// STEP 3: Subsystems (realizing part carries #[sysml::satisfy])
+// STEP 3: Subsystems (realizing part carries #[sysml::satisfy(..., bind(...))])
 #[sysml::package(name = "DemoSubsystems")]
 #[sysml::import("DemoTypes::*")]
 pub mod subsystems {
@@ -77,10 +83,12 @@ pub mod subsystems {
     use super::*;
 
     #[sysml::part]
-    #[sysml::satisfy(req = PowerBudgetReq, id = "REQ-001")]
+    #[sysml::satisfy(req = PowerBudgetReq, id = "REQ-001", bind(actual_power = self.rated_power))]
     pub struct Supply {
         #[sysml::attr(default = 24.0, unit = "V")]
         pub voltage: Quantity<f64>,
+        #[sysml::attr(default = 100.0, unit = "W")]
+        pub rated_power: Quantity<f64>,
         #[sysml::port]
         pub out: PowerPort,
     }
@@ -192,7 +200,10 @@ Check with `rsysdsl product-matrix --files <f>.sysml --format markdown` (it must
 | `expected &Conjugated<P>, found &P` | Receiving port field must be `Conjugated<P>`, or swap `from`/`to`. |
 | `must declare one of: unit = ...` | Add `unit = "W"` (or `dimensionless` / `tbd_unit = "..."`). |
 | `dimension mismatch in <=` | Both sides of `<=` / `+` / `-` must have identical SI dimensions. |
-| `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...")]` on a realizing `#[sysml::part]`. |
+| `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...", bind(...))]` on a realizing `#[sysml::part]`. |
+| `uncoupled-requirement` / `paper_satisfy` | Bare `satisfy` = blast radius 0 (NOT ready for `preliminary`). Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` or a `#[sysml::verification]` + `#[sysml::verify(req = ...)]`. |
+| `prose-only-requirement` | Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic("...")]`, refine with child requirements, or mark `#[sysml::tbd(reason = "...")]`. |
+| `missing-safe-state` | Add a state matching `@SafetyGoal.safe_state` to the satisfying part/assembly's `#[sysml::state]` enum. When using `#[sysml::safety_goal]`, include `sysml_emit::iso26262_metadata_package()` in `build_model()` and `#[sysml::import("ISO26262Metadata::*")]`. |
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |
 | `duplicate_part_shape` (lint) | Extract shared fields into `#[sysml::part(abstract)]` + `#[sysml::specializes(Base)]` (modules too); re-declare each inherited port a `connect` uses as `#[sysml::port(redefines)]`. |
 | `renamed_inherited_attribute` / `repeated_sibling_attribute` (lint) | Declare the attribute once on the parent; on each child use `#[sysml::attr(redefines = "camelName", default = ..., unit = "...")]` (example above). |

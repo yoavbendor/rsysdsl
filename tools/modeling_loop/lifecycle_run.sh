@@ -10,7 +10,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-if [[ ! -x "$REPO_ROOT/target/release/rsysdsl" ]]; then
+if [[ -z "${RSYSDSL_BIN:-}" && ! -x "$REPO_ROOT/target/release/rsysdsl" ]]; then
   echo "building rsysdsl (target/release/rsysdsl) ..." >&2
   (cd "$REPO_ROOT" && cargo build -q --release -p sysml-cli)
 fi

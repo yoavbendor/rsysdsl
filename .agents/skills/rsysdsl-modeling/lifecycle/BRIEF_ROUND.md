@@ -72,9 +72,12 @@ The round:
    value (as written) and be on that line (`(lines N-M)` when the passage spans lines: the quote is on one of them). Every new part, port, action, state machine or requirement gets a doc
    with a `Source:` line too. Behaviour in rsysdsl: actions and `perform` (Pattern 3), state machines with
    transitions, triggers and guards (Pattern 4); an order of phases is a state machine whose states are the phases
-   and whose transitions name what ends each phase; links between parts are ports and `connect` (Pattern 1). Keep
-   the product-line structure (Pattern 11); do not rename or remove elements to make room.
-3. Test, emit, lint, truth: all clean, every value you added verified. Fix what breaks.
+   and whose transitions name what ends each phase; links between parts are ports and `connect` (Pattern 1). Couple
+   every requirement you add or update to the design with `#[sysml::satisfy(..., bind(...))]` or a
+   `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
+   Keep the product-line structure (Pattern 11); do not rename or remove elements to make room.
+3. Test, emit, lint, truth, and check `rsysdsl audit --files ... --stdlib --strict --maturity preliminary`: all clean,
+   every value you added verified, and no newly added requirement left uncoupled. Fix what breaks.
 4. Write `<PROJ>/rounds/r<N>/notes.md`: each item, what you changed (element, attribute or construct), the source
    line, and the items you skipped and why. End it with one line, `Lists used up: yes` when every list of step 1
    had nothing left the wiki states (you planned fewer than `<K>` items for that reason), else `Lists used up: no`.
