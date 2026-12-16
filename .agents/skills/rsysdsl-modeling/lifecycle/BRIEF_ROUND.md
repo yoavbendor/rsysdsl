@@ -26,14 +26,21 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 - `python3 $T/gap_report.py $M <WIKI> --log <PROJ>/gap_decisions.jsonl --top 15`: values and names the wiki states
   that the model lacks; `--values --top 20` lists only the values (spec lines of the pages the model cites first).
   `--log` leaves out the items an earlier round already decided
+- `python3 $T/req_finder.py $M <WIKI> --log <PROJ>/gap_decisions.jsonl --top 20`: unmodeled Polarion/work-item IDs,
+  multi-obligation items, qualitative obligations (`shall`, `must`, `is responsible for`), and ID-drift warnings
+  (`id_drifted` where a model requirement cites a source ID under a different `<'ID'>`). `--log` leaves out decided
+  items
 - `python3 $T/harvest.py decide --log <PROJ>/gap_decisions.jsonl --model $M --wiki <WIKI> --path <page>.md --line <N>
   --item "<value as gap_report prints it>" --decision <D> ...`: record a finder item you checked and will not model,
   so no later round reads it again. `<D>` and what it needs: `duplicate --element <Element.attr>` (the model has it),
   `contradicted --source <page>.md:<line>` (another passage states another value), `not_a_value --what
   date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr>`
-  (the wiki does not state the value; the attribute is a TBD with that reason).
-  The tool checks each against the model and the wiki and refuses one that does not hold; after every kept round
-  the ratchet re-checks them and reopens those the model no longer supports
+  (the wiki does not state the value; the attribute is a TBD with that reason); for requirement items from
+  `req_finder.py`, pass `--kind req --req <ID>` with `modeled` or `duplicate`, `superseded --source <page>.md:<line>`,
+  or `not_a_requirement --about "<why>"`.
+  The tool checks each against the model and the wiki and refuses one that does not hold (including excuses for
+  missing components or qualitative wording); after every kept round the ratchet re-checks them and reopens those
+  the model no longer supports
 - `python3 $T/part_finder.py $M <WIKI> --top 15`: what passages about the model's elements say they have (parts,
   components, the values that come with them) that the model lacks; candidates, read the passage
 - `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
@@ -41,10 +48,20 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 
 The round:
 
-1. Emit and run coverage, truth, behaviour_finder, gap_report (with and without `--values`) and part_finder once.
-   Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do. Two of them are always values from
-   `gap_report --values`, whatever a-c below hold: the values a reader of a spec sheet expects (masses, thrusts,
-   sizes, capacities, counts) on the elements they belong to. The rest, in this order of priority:
+1. Emit and run coverage, truth, behaviour_finder, gap_report (with and without `--values`), req_finder and
+   part_finder once. Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do. Two of them are always values
+   from `gap_report --values`, whatever a-c below hold: the values a reader of a spec sheet expects (masses, thrusts,
+   sizes, capacities, counts) on the elements they belong to. And two of them are always open requirements from
+   `req_finder.py` (when `req_finder` has open items): work-item / Polarion IDs first, then unnumbered obligation
+   passages. Three non-negotiable requirement rules:
+   - **Never defer/skip a requirement for "no model element":** add a `#[sysml::part]` stub (with `#[sysml::tbd]`) or
+     temporarily satisfy it on the owning system with `#[sysml::tbd(reason = "component <X> not yet modeled")]`.
+   - **Never skip qualitative / non-numeric obligations** (`shall`, `must`, `is responsible for`): model them with
+     `#[sysml::require_logic("...")]` or `#[sysml::requirement]` + `#[sysml::verification]` + `#[sysml::tbd]`.
+   - **Always preserve the original Polarion/work-item ID verbatim** in `#[sysml::requirement(id = "<ID>")]` (for
+     multi-obligation items, split as `<ID>a`/`<ID>b` or put multiple constraints on `<ID>`, and fix any
+     `id_drifted` items `req_finder` flags).
+   The rest, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.
       Disputes with one cause (the same missing element, the same wrong passage) are one item: fix the cause,
@@ -57,7 +74,8 @@ The round:
       attribute a TBD.
    c. open questions of the aspect with the lowest coverage, answered from passages that state them (for behaviour:
       the behaviour_finder passages). When the wiki states nothing more for that aspect, take the next lowest.
-   d. gap_report values and part_finder candidates (a part the passage says an element has, with its values).
+   d. gap_report values, req_finder open requirements and part_finder candidates (a part the passage says an element
+      has, with its values).
       A `conflict` (another page states another value for an attribute the model has) is one item: read both
       passages; if they are about the same thing, make the attribute a TBD whose reason cites both
       (`tbd_value = "Conflict: A.md (line 40) states 45 W, B.md (line 88) states 52 W"`, after a

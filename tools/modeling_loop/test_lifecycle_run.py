@@ -238,3 +238,106 @@ def test_parse_model_ignores_satisfy_binding_attributes():
     assert list(ctrl["attrs"].keys()) == ["nominalPower"], ctrl["attrs"]
     assert ctrl["role"] == "", ctrl["role"]
 
+
+def test_stop_rule_blocks_lists_used_up_when_req_finder_has_open_items(tmp_path):
+    proj = round0(tmp_path)
+    for n, prog in ((1, ["true values 1 -> 2"]), (2, ["true values 2 -> 3"])):
+        rd = proj / "rounds" / f"r{n:02d}"
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "decision.json").write_text(json.dumps({"decision": "accepted", "progress": prog}))
+        (rd / "notes.md").write_text("Checked values.\nLists used up: yes\n")
+
+    open_req = [{"id": "NVWK-10054", "key": "NVWK-10054", "path": "Current.md", "line": 5, "superseded": False}]
+    rule = lr.nx.stop_rule(proj, value_gaps=lambda d: [], req_gaps=lambda d: open_req)
+    assert rule["stop"] is False
+    assert "NVWK-10054" in rule["why"]
+
+    # Addressing NVWK-10054 (case-insensitive) in notes.md allows stop_rule to hold
+    for n in (1, 2):
+        (proj / "rounds" / f"r{n:02d}" / "notes.md").write_text(
+            "Addressed nvwk-10054.\nLists used up: yes\n"
+        )
+    rule_addressed = lr.nx.stop_rule(proj, value_gaps=lambda d: [], req_gaps=lambda d: open_req)
+    assert rule_addressed["stop"] is True
+
+    # Or when req_gaps returns []
+    for n in (1, 2):
+        (proj / "rounds" / f"r{n:02d}" / "notes.md").write_text("Lists used up: yes\n")
+    rule_empty = lr.nx.stop_rule(proj, value_gaps=lambda d: [], req_gaps=lambda d: [])
+    assert rule_empty["stop"] is True
+
+
+def test_grew_accepts_requirement_only_round():
+    assert lr.nx.grew({"decision": "accepted", "progress": ["requirements (+3)"]}) is True
+    assert lr.nx.grew({"decision": "stalled", "progress": ["requirements (+3)"]}) is False
+
+
+def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
+    import ratchet
+
+    proj = round0(tmp_path)
+    r0 = proj / "rounds" / "r00"
+    r1 = proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    m1 = (
+        "package P {\n"
+        "    part def Controller {\n        doc /* Controller. */\n    }\n"
+        "    requirement def <'NVWK-10054'> PowerReg {\n"
+        "        doc /* Source: Spec.md (line 1): \"shall regulate\" */\n"
+        "    }\n"
+        "}\n"
+    )
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m1)
+    (r0 / "metrics.json").write_text(json.dumps({
+        "gates": {"build": True, "lint": True},
+        "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+        "truth_rows": {},
+        "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+        "facts": {},
+        "n_facts": 0,
+        "requirements": {"count": 0, "with_id": 0},
+    }))
+    fake_m1 = {
+        "gates": {"build": True, "lint": True},
+        "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+        "truth_rows": {},
+        "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+        "facts": {},
+        "n_facts": 0,
+        "requirements": {"count": 1, "with_id": 1},
+    }
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: fake_m1)
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "accepted"
+    assert "requirements (+1)" in dec["progress"]
+    assert lr.nx.grew(dec) is True
+
+
+def test_finder_reqs_and_unaddressed_reqs_integration(tmp_path):
+    proj = round0(tmp_path)
+    wiki = tmp_path / "wiki"
+    (wiki / "Current.md").write_text(
+        "# Requirements\n\n"
+        "NVWK-10054: The controller shall regulate bus voltage at 24 V.\n\n"
+        "The safety supervisor is responsible for isolating faulty power rails.\n"
+    )
+    (wiki / "Archive").mkdir()
+    (wiki / "Archive" / "Old.md").write_text(
+        "# Old\n\nNVWK-00001: The legacy unit shall draw 10 W.\n"
+    )
+    r1 = proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    (r1 / "model.sysml").write_text("package P {\n    part def Controller {\n        doc /* C. */\n    }\n}\n")
+    reqs = lr.nx.finder_reqs(r1)
+    assert [r["key"] for r in reqs] == ["NVWK-10054", "Current.md:5"]
+    # Superseded archive item is excluded
+    assert all(not r.get("superseded") for r in reqs)
+
+    (r1 / "notes.md").write_text("Addressed NVWK-10054.\n")
+    left = lr.nx.unaddressed_reqs(r1, reqs)
+    assert left == ["Current.md (line 5)"]
+
+    (r1 / "plan.md").write_text("1. Model safety supervisor from Current.md (line 5)\n")
+    assert lr.nx.unaddressed_reqs(r1, reqs) == []
