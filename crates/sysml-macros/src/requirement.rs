@@ -76,7 +76,9 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let mut require_eval_exprs: Vec<TokenStream> = Vec::new();
     let mut compiled_constraints: Vec<String> = Vec::new();
     let mut assume_constraints = Vec::new();
+    let mut assume_eval_exprs: Vec<TokenStream> = Vec::new();
     let mut subject: Option<(String, String)> = None;
+    let mut subject_ty_path: Option<syn::Path> = None;
     let mut subject_check = quote!();
     let mut safety_goal_impl = quote!();
     let mut ftti_missing = false;
@@ -163,6 +165,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                 let transpiled = transpile_expr(&expr, &ctx)?;
                 check_requirement_dims(&expr, &unit_map)?;
                 assume_constraints.push(transpiled.sysml);
+                assume_eval_exprs.push(transpiled.rust);
             }
         } else if is_sysml_attr(attr, "subject") {
             let skv: KvArgs = attr.parse_args()?;
@@ -170,6 +173,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
             if let Some(sp) = skv.get_path("ty") {
                 let stype = path_to_sysml_string(&sp);
                 subject_check = quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#sp>(); }; };
+                subject_ty_path = Some(sp);
                 subject = Some((sname, stype));
             } else if let Some(st) = skv.get_str("ty") {
                 subject = Some((sname, st));
@@ -226,6 +230,16 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
             }
         }
     });
+    let assumptions_met_fn = if !assume_eval_exprs.is_empty() {
+        quote! {
+            fn assumptions_met(&self) -> bool {
+                true #(&& (#assume_eval_exprs))*
+            }
+        }
+    } else {
+        quote!()
+    };
+
     let eval_impl = if !require_eval_exprs.is_empty() {
         quote! {
             #rcfg
@@ -252,6 +266,8 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
                 fn evaluate(&self) -> bool {
                     true #(&& (#require_eval_exprs))*
                 }
+
+                #assumptions_met_fn
 
                 fn evidence_populated(&self) -> bool {
                     true #(&& (#evidence_checks))*
@@ -280,6 +296,10 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let spec_tok = quote_vec_str(&spec_names);
     let req_c_tok = quote_vec_str(&require_constraints);
     let ass_c_tok = quote_vec_str(&assume_constraints);
+    let subject_assoc_ty = match &subject_ty_path {
+        Some(sp) => quote!(#sp),
+        None => quote!(::sysml_dsl::core_contracts::AnySubject),
+    };
     let subj_tok = match subject {
         Some((sn, st)) => quote! {
             ::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
@@ -297,6 +317,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         #sysml_fields_impl
 
         impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
+            type Subject = #subject_assoc_ty;
             const REQ_ID: &'static str = #req_id_const;
             const SYSML_NAME: &'static str = #sysml_name;
         }
@@ -488,6 +509,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
         #item
 
         impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
+            type Subject = ::sysml_dsl::core_contracts::AnySubject;
             const REQ_ID: &'static str = "";
             const SYSML_NAME: &'static str = #sysml_name;
         }

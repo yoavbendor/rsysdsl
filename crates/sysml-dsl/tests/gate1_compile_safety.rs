@@ -82,4 +82,7 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_unit_not_in_omg.rs");
     t.compile_fail("tests/ui/bad_constraint_dimension.rs");
     t.compile_fail("tests/ui/bad_guard_dimension.rs");
+    // Requirement subject & duplicate REQ_ID contracts
+    t.compile_fail("tests/ui/bad_satisfy_subject.rs");
+    t.compile_fail("tests/ui/bad_duplicate_req_id.rs");
 }

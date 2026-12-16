@@ -52,11 +52,25 @@
 //!   unprotected ASIL C/D partition, unallocated safety-relevant partition); see
 //!   [`crate::sw_rules`]. Errors make the report unclean and fail `rsysdsl lint` even without
 //!   `--strict`.
+//! - `paper_satisfy` (info): a constrained requirement has a `satisfy` link with zero
+//!   `bind(...)` design bindings and zero `verify` links (design/test blast radius = 0).
+//! - `tautological_requirement` (info): a constrained requirement's attributes are all static
+//!   defaults with zero `evidence` attributes and zero `bind(...)` design bindings.
+//! - `missing_safe_state` (info): a `@SafetyGoal` requirement declares `safe_state` when the
+//!   model defines at least one `state def`, but no modeled `state def` contains a matching state.
+//! - `unperformed_action` (info): a concrete `action def` is never referenced by any `perform`
+//!   statement or state-machine entry/do/exit/effect action.
+//! - `unused_calc` (info): a `calc def` is never called by any constraint, guard, attribute
+//!   expression, or other calculation.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::{InterfaceDef, Model, Package, PackageMember, PartDef, PortDef, StateDef};
+use sysml_ir::{
+    ActionDef, ActionUsage, AttributeUsage, CalcDef, InterfaceDef, Model, Package, PackageMember,
+    PartDef, PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt,
+    StateDef, StateUsage, TbdKind, VerifyStmt,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +118,11 @@ pub struct LintSummary {
     /// prioritized guards) and never fail `--strict`.
     #[serde(default)]
     pub state_review_count: usize,
+    /// Model-coherence advisories (`paper_satisfy`, `tautological_requirement`,
+    /// `missing_safe_state`, `unperformed_action`, `unused_calc`): informational, counted apart
+    /// from `info_count` so legacy models remain `--strict`-clean while surfacing coherence gaps.
+    #[serde(default)]
+    pub coherence_count: usize,
     /// TBD markers (escape hatches) in the model: informational, never a warning; the
     /// maturity gate is `rsysdsl audit --maturity`, the ratchet `rsysdsl tbd --check`.
     #[serde(default)]
@@ -460,6 +479,13 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
     // 8. Product-line layering (PL001-PL008).
     findings.extend(crate::product_line::pl_lint_findings(model));
 
+    // 9. Model-coherence checks (paper_satisfy, tautological_requirement, missing_safe_state,
+    //    unperformed_action, unused_calc).
+    findings.extend(requirement_coherence_findings(model));
+    findings.extend(missing_safe_state_findings(model, &state_defs));
+    findings.extend(unperformed_action_findings(model));
+    findings.extend(unused_calc_findings(model));
+
     for f in &findings {
         match f.severity {
             LintSeverity::Error => summary.error_count += 1,
@@ -471,6 +497,18 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
                 if matches!(f.code.as_str(), "dead_end_state" | "overlapping_guards") =>
             {
                 summary.state_review_count += 1
+            }
+            LintSeverity::Info
+                if matches!(
+                    f.code.as_str(),
+                    "paper_satisfy"
+                        | "tautological_requirement"
+                        | "missing_safe_state"
+                        | "unperformed_action"
+                        | "unused_calc"
+                ) =>
+            {
+                summary.coherence_count += 1
             }
             LintSeverity::Info => summary.info_count += 1,
         }
@@ -522,12 +560,13 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     }
     let _ = writeln!(
         out,
-        "- **Findings:** {} error(s), {} warning(s), {} info(s), {} definition(s) inheriting sysml-std library defaults, {} state-machine review item(s)\n",
+        "- **Findings:** {} error(s), {} warning(s), {} info(s), {} definition(s) inheriting sysml-std library defaults, {} state-machine review item(s), {} coherence advisory(s)\n",
         report.summary.error_count,
         report.summary.warning_count,
         report.summary.info_count,
         report.summary.inherited_std_default_count,
-        report.summary.state_review_count
+        report.summary.state_review_count,
+        report.summary.coherence_count
     );
     if report.summary.tbd_count > 0 {
         let _ = writeln!(
@@ -565,6 +604,14 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     out
 }
 
+fn is_library_pkg(pkg: &Package) -> bool {
+    pkg.is_library
+        || pkg.name.starts_with("SysmlStd")
+        || pkg.name == "ISO26262Metadata"
+        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
+        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
+}
+
 fn collect_pkg<'a>(
     pkg: &'a Package,
     total_packages: &mut usize,
@@ -573,11 +620,7 @@ fn collect_pkg<'a>(
     ports: &mut Vec<(String, bool, &'a PortDef)>,
 ) {
     *total_packages += 1;
-    let is_lib = pkg.is_library
-        || pkg.name.starts_with("SysmlStd")
-        || pkg.name == "ISO26262Metadata"
-        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
-        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE;
+    let is_lib = is_library_pkg(pkg);
     for m in &pkg.members {
         match m {
             PackageMember::Package(sub) => {
@@ -592,12 +635,7 @@ fn collect_pkg<'a>(
 }
 
 fn collect_state_defs<'a>(pkg: &'a Package, out: &mut Vec<(String, &'a StateDef)>) {
-    if pkg.is_library
-        || pkg.name.starts_with("SysmlStd")
-        || pkg.name == "ISO26262Metadata"
-        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
-        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
-    {
+    if is_library_pkg(pkg) {
         return;
     }
     for m in &pkg.members {
@@ -1575,6 +1613,1179 @@ fn is_dimensionless_name(name: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
+fn normalize_req_ref(raw: &str) -> String {
+    raw.trim()
+        .split("::")
+        .map(|s| s.trim().trim_matches('\''))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+fn collect_nonlib_reqs<'a>(
+    pkg: &'a Package,
+    req_defs: &mut Vec<(String, &'a RequirementDef)>,
+    req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+    satisfies: &mut Vec<(String, &'a SatisfyStmt)>,
+    verifies: &mut Vec<(String, &'a VerifyStmt)>,
+) {
+    if is_library_pkg(pkg) {
+        return;
+    }
+    let pkg_name = pkg.name.clone();
+    fn walk_req_usage<'a>(
+        pkg_name: &str,
+        ru: &'a RequirementUsage,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfies: &mut Vec<(String, &'a SatisfyStmt)>,
+        verifies: &mut Vec<(String, &'a VerifyStmt)>,
+    ) {
+        req_usages.push((pkg_name.to_string(), ru));
+        for s in &ru.satisfies {
+            satisfies.push((pkg_name.to_string(), s));
+        }
+        for v in &ru.verifies {
+            verifies.push((pkg_name.to_string(), v));
+        }
+        for nested in &ru.nested_requirements {
+            walk_req_usage(pkg_name, nested, req_usages, satisfies, verifies);
+        }
+    }
+    fn walk_portion<'a>(
+        pkg_name: &str,
+        po: &'a PortionUsage,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfies: &mut Vec<(String, &'a SatisfyStmt)>,
+        verifies: &mut Vec<(String, &'a VerifyStmt)>,
+    ) {
+        for sub in &po.parts {
+            walk_part_usage(pkg_name, sub, req_usages, satisfies, verifies);
+        }
+        for child in &po.portions {
+            walk_portion(pkg_name, child, req_usages, satisfies, verifies);
+        }
+    }
+    fn walk_part_usage<'a>(
+        pkg_name: &str,
+        u: &'a PartUsage,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfies: &mut Vec<(String, &'a SatisfyStmt)>,
+        verifies: &mut Vec<(String, &'a VerifyStmt)>,
+    ) {
+        for s in &u.satisfies {
+            satisfies.push((pkg_name.to_string(), s));
+        }
+        for ru in &u.requirements {
+            walk_req_usage(pkg_name, ru, req_usages, satisfies, verifies);
+        }
+        for sub in &u.nested_parts {
+            walk_part_usage(pkg_name, sub, req_usages, satisfies, verifies);
+        }
+        for po in &u.portions {
+            walk_portion(pkg_name, po, req_usages, satisfies, verifies);
+        }
+    }
+    for m in &pkg.members {
+        match m {
+            PackageMember::Package(sub) => {
+                collect_nonlib_reqs(sub, req_defs, req_usages, satisfies, verifies);
+            }
+            PackageMember::RequirementDef(r) => {
+                req_defs.push((pkg_name.clone(), r));
+                for ru in &r.nested_requirements {
+                    walk_req_usage(&pkg_name, ru, req_usages, satisfies, verifies);
+                }
+            }
+            PackageMember::RequirementUsage(ru) => {
+                walk_req_usage(&pkg_name, ru, req_usages, satisfies, verifies);
+            }
+            PackageMember::PartDef(p) => {
+                for s in &p.satisfies {
+                    satisfies.push((pkg_name.clone(), s));
+                }
+                for v in &p.verifies {
+                    verifies.push((pkg_name.clone(), v));
+                }
+                for ru in &p.requirements {
+                    walk_req_usage(&pkg_name, ru, req_usages, satisfies, verifies);
+                }
+                for u in &p.parts {
+                    walk_part_usage(&pkg_name, u, req_usages, satisfies, verifies);
+                }
+            }
+            PackageMember::PartUsage(u) => {
+                walk_part_usage(&pkg_name, u, req_usages, satisfies, verifies);
+            }
+            PackageMember::VerificationDef(v) => {
+                for vr in &v.verifies {
+                    verifies.push((pkg_name.clone(), vr));
+                }
+            }
+            PackageMember::Satisfy(s) => {
+                satisfies.push((pkg_name.clone(), s));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn req_matches(
+    qualified: &BTreeSet<String>,
+    unqualified: &BTreeSet<String>,
+    pkg_name: &str,
+    rdef: &RequirementDef,
+) -> bool {
+    qualified.contains(&format!("{pkg_name}::{}", rdef.name))
+        || unqualified.contains(&rdef.name)
+        || rdef
+            .short_name
+            .as_deref()
+            .map(simple_name)
+            .is_some_and(|s| !s.is_empty() && unqualified.contains(s))
+}
+
+/// `paper_satisfy` and `tautological_requirement` checks across non-library requirements.
+fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
+    let mut req_defs = Vec::new();
+    let mut req_usages = Vec::new();
+    let mut satisfies = Vec::new();
+    let mut verifies = Vec::new();
+    for pkg in &model.packages {
+        collect_nonlib_reqs(
+            pkg,
+            &mut req_defs,
+            &mut req_usages,
+            &mut satisfies,
+            &mut verifies,
+        );
+    }
+
+    let def_qnames: BTreeSet<String> = req_defs
+        .iter()
+        .map(|(pkg, r)| format!("{pkg}::{}", r.name))
+        .collect();
+    let mut usage_to_def_qualified: BTreeMap<String, String> = BTreeMap::new();
+    let mut usage_to_def_by_simple: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (pkg, ru) in &req_usages {
+        let Some(ty) = &ru.type_name else { continue };
+        let norm_ty = normalize_req_ref(ty);
+        if norm_ty.is_empty() {
+            continue;
+        }
+        let resolved_ty = if norm_ty.contains("::") {
+            norm_ty
+        } else {
+            let candidate = format!("{pkg}::{norm_ty}");
+            if def_qnames.contains(&candidate) {
+                candidate
+            } else {
+                norm_ty
+            }
+        };
+        usage_to_def_qualified.insert(format!("{pkg}::{}", ru.name), resolved_ty.clone());
+        usage_to_def_by_simple
+            .entry(ru.name.clone())
+            .or_default()
+            .push(resolved_ty);
+    }
+
+    let record_target = |stmt_pkg: &str,
+                         raw: &str,
+                         qualified: &mut BTreeSet<String>,
+                         unqualified: &mut BTreeSet<String>| {
+        let norm = normalize_req_ref(raw);
+        if norm.is_empty() {
+            return;
+        }
+        let insert_key = |key: &str, q: &mut BTreeSet<String>, u: &mut BTreeSet<String>| {
+            if key.contains("::") {
+                q.insert(key.to_string());
+            } else {
+                u.insert(simple_name(key).to_string());
+            }
+        };
+        insert_key(&norm, qualified, unqualified);
+        if norm.contains("::") {
+            if let Some(def_target) = usage_to_def_qualified.get(&norm) {
+                insert_key(def_target, qualified, unqualified);
+            }
+        } else if let Some(def_target) = usage_to_def_qualified.get(&format!("{stmt_pkg}::{norm}"))
+        {
+            insert_key(def_target, qualified, unqualified);
+        } else if let Some(targets) = usage_to_def_by_simple.get(&norm) {
+            if targets.len() == 1 {
+                insert_key(&targets[0], qualified, unqualified);
+            }
+        }
+    };
+
+    let mut satisfied_qualified = BTreeSet::new();
+    let mut satisfied_unqualified = BTreeSet::new();
+    let mut bound_qualified = BTreeSet::new();
+    let mut bound_unqualified = BTreeSet::new();
+    for (stmt_pkg, s) in satisfies {
+        record_target(
+            &stmt_pkg,
+            &s.requirement,
+            &mut satisfied_qualified,
+            &mut satisfied_unqualified,
+        );
+        if !s.bindings.is_empty() {
+            record_target(
+                &stmt_pkg,
+                &s.requirement,
+                &mut bound_qualified,
+                &mut bound_unqualified,
+            );
+        }
+    }
+
+    let mut verified_qualified = BTreeSet::new();
+    let mut verified_unqualified = BTreeSet::new();
+    for (stmt_pkg, v) in verifies {
+        record_target(
+            &stmt_pkg,
+            &v.requirement,
+            &mut verified_qualified,
+            &mut verified_unqualified,
+        );
+    }
+
+    let mut findings = Vec::new();
+    for (pkg_name, rdef) in req_defs {
+        if rdef.is_abstract || rdef.require_constraints.is_empty() {
+            continue;
+        }
+        let has_binding = req_matches(&bound_qualified, &bound_unqualified, &pkg_name, rdef);
+        let is_satisfied =
+            req_matches(&satisfied_qualified, &satisfied_unqualified, &pkg_name, rdef);
+        let is_verified =
+            req_matches(&verified_qualified, &verified_unqualified, &pkg_name, rdef);
+
+        if is_satisfied && !has_binding && !is_verified {
+            findings.push(LintFinding {
+                code: "paper_satisfy".to_string(),
+                severity: LintSeverity::Info,
+                package: pkg_name.clone(),
+                element: rdef.name.clone(),
+                message: format!(
+                    "Constrained requirement `{}` has a `satisfy` link with 0 `bind(...)` design bindings and 0 `verify` links (design/test blast radius = 0), so changing design parameters cannot affect its verdict.",
+                    rdef.name
+                ),
+                suggestion: "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.".to_string(),
+            });
+        }
+
+        let ev = crate::evidence::analyze_requirement(rdef);
+        let has_tbd_or_unvalued = rdef.attributes.iter().any(|a| {
+            a.tbd.iter().any(|t| matches!(t.kind, TbdKind::Value))
+                || a.value.as_deref().is_none_or(|v| v.trim().is_empty())
+        });
+        let has_literal_default = rdef
+            .attributes
+            .iter()
+            .any(|a| a.value.as_deref().is_some_and(|v| !v.trim().is_empty()));
+        if ev.evidence_attributes.is_empty()
+            && !has_tbd_or_unvalued
+            && !has_binding
+            && has_literal_default
+        {
+            findings.push(LintFinding {
+                code: "tautological_requirement".to_string(),
+                severity: LintSeverity::Info,
+                package: pkg_name,
+                element: rdef.name.clone(),
+                message: format!(
+                    "Every attribute on `{}` is a static default with no `evidence` attribute and no `bind(...)` to design parameters, so its constraint verdict can never change when the design changes.",
+                    rdef.name
+                ),
+                suggestion: "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them to design values via `#[sysml::satisfy(..., bind(...))]`.".to_string(),
+            });
+        }
+    }
+    findings
+}
+
+fn normalize_state_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != '_' && !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// `missing_safe_state`: when the model defines at least one non-library `StateDef`, check
+/// that each `@SafetyGoal`'s non-empty `safe_state` matches a modeled sub-state on the
+/// satisfying part(s), their owning assemblies, or specializing parts (falling back to the
+/// global state set when no state machine is linked to those parts).
+fn missing_safe_state_findings(
+    model: &Model,
+    state_defs: &[(String, &StateDef)],
+) -> Vec<LintFinding> {
+    if state_defs.is_empty() {
+        return Vec::new();
+    }
+    fn collect_states(states: &[StateUsage], out: &mut BTreeSet<String>) {
+        for st in states {
+            out.insert(normalize_state_name(&st.name));
+            collect_states(&st.states, out);
+        }
+    }
+    let mut defined_states = BTreeSet::new();
+    let mut state_defs_by_name: BTreeMap<String, Vec<&StateDef>> = BTreeMap::new();
+    for (_, sd) in state_defs {
+        collect_states(&sd.states, &mut defined_states);
+        state_defs_by_name
+            .entry(simple_name(&sd.name).to_string())
+            .or_default()
+            .push(*sd);
+    }
+
+    // Collect non-library PartDefs, composition owners, specialization subtypes, usage types,
+    // RequirementDefs, RequirementUsages, and all SatisfyStmts.
+    let mut part_def_names: BTreeSet<String> = BTreeSet::new();
+    let mut part_defs: Vec<(String, &PartDef)> = Vec::new();
+    let mut owners_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut subtypes_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut usage_types_by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut req_defs: Vec<(String, &RequirementDef)> = Vec::new();
+    let mut req_usages: Vec<(String, &RequirementUsage)> = Vec::new();
+
+    struct SatisfySite<'a> {
+        stmt_pkg: String,
+        stmt: &'a SatisfyStmt,
+        part_def: Option<String>,
+        usage_types: Vec<String>,
+    }
+    let mut satisfy_sites: Vec<SatisfySite<'_>> = Vec::new();
+
+    fn walk_portion_meta<'a>(
+        pkg_name: &str,
+        owner_part: Option<&str>,
+        po: &'a PortionUsage,
+        owners_of: &mut BTreeMap<String, BTreeSet<String>>,
+        usage_types_by_name: &mut BTreeMap<String, BTreeSet<String>>,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfy_sites: &mut Vec<SatisfySite<'a>>,
+    ) {
+        for sub in &po.parts {
+            walk_part_usage_meta(
+                pkg_name,
+                owner_part,
+                sub,
+                owners_of,
+                usage_types_by_name,
+                req_usages,
+                satisfy_sites,
+            );
+        }
+        for child in &po.portions {
+            walk_portion_meta(
+                pkg_name,
+                owner_part,
+                child,
+                owners_of,
+                usage_types_by_name,
+                req_usages,
+                satisfy_sites,
+            );
+        }
+    }
+
+    fn walk_part_usage_meta<'a>(
+        pkg_name: &str,
+        owner_part: Option<&str>,
+        u: &'a PartUsage,
+        owners_of: &mut BTreeMap<String, BTreeSet<String>>,
+        usage_types_by_name: &mut BTreeMap<String, BTreeSet<String>>,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfy_sites: &mut Vec<SatisfySite<'a>>,
+    ) {
+        let mut tys = Vec::new();
+        for ty in &u.type_names {
+            let s = simple_name(ty).to_string();
+            if !s.is_empty() {
+                if let Some(owner) = owner_part {
+                    owners_of
+                        .entry(s.clone())
+                        .or_default()
+                        .insert(owner.to_string());
+                }
+                if let Some(uname) = &u.name {
+                    usage_types_by_name
+                        .entry(uname.clone())
+                        .or_default()
+                        .insert(s.clone());
+                }
+                tys.push(s);
+            }
+        }
+        for s in &u.satisfies {
+            satisfy_sites.push(SatisfySite {
+                stmt_pkg: pkg_name.to_string(),
+                stmt: s,
+                part_def: owner_part.map(str::to_string),
+                usage_types: tys.clone(),
+            });
+        }
+        for ru in &u.requirements {
+            walk_req_usage_meta(pkg_name, ru, req_usages, satisfy_sites);
+        }
+        for sub in &u.nested_parts {
+            walk_part_usage_meta(
+                pkg_name,
+                owner_part,
+                sub,
+                owners_of,
+                usage_types_by_name,
+                req_usages,
+                satisfy_sites,
+            );
+        }
+        for po in &u.portions {
+            walk_portion_meta(
+                pkg_name,
+                owner_part,
+                po,
+                owners_of,
+                usage_types_by_name,
+                req_usages,
+                satisfy_sites,
+            );
+        }
+    }
+
+    fn walk_req_usage_meta<'a>(
+        pkg_name: &str,
+        ru: &'a RequirementUsage,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfy_sites: &mut Vec<SatisfySite<'a>>,
+    ) {
+        req_usages.push((pkg_name.to_string(), ru));
+        for s in &ru.satisfies {
+            satisfy_sites.push(SatisfySite {
+                stmt_pkg: pkg_name.to_string(),
+                stmt: s,
+                part_def: None,
+                usage_types: Vec::new(),
+            });
+        }
+        for nested in &ru.nested_requirements {
+            walk_req_usage_meta(pkg_name, nested, req_usages, satisfy_sites);
+        }
+    }
+
+    fn walk_pkg_meta<'a>(
+        pkg: &'a Package,
+        part_def_names: &mut BTreeSet<String>,
+        part_defs: &mut Vec<(String, &'a PartDef)>,
+        owners_of: &mut BTreeMap<String, BTreeSet<String>>,
+        subtypes_of: &mut BTreeMap<String, BTreeSet<String>>,
+        usage_types_by_name: &mut BTreeMap<String, BTreeSet<String>>,
+        req_defs: &mut Vec<(String, &'a RequirementDef)>,
+        req_usages: &mut Vec<(String, &'a RequirementUsage)>,
+        satisfy_sites: &mut Vec<SatisfySite<'a>>,
+    ) {
+        if is_library_pkg(pkg) {
+            return;
+        }
+        let pkg_name = &pkg.name;
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => walk_pkg_meta(
+                    sub,
+                    part_def_names,
+                    part_defs,
+                    owners_of,
+                    subtypes_of,
+                    usage_types_by_name,
+                    req_defs,
+                    req_usages,
+                    satisfy_sites,
+                ),
+                PackageMember::PartDef(p) => {
+                    part_def_names.insert(p.name.clone());
+                    part_defs.push((pkg_name.clone(), p));
+                    for sup in &p.specializes {
+                        subtypes_of
+                            .entry(simple_name(sup).to_string())
+                            .or_default()
+                            .insert(p.name.clone());
+                    }
+                    for s in &p.satisfies {
+                        satisfy_sites.push(SatisfySite {
+                            stmt_pkg: pkg_name.clone(),
+                            stmt: s,
+                            part_def: Some(p.name.clone()),
+                            usage_types: Vec::new(),
+                        });
+                    }
+                    for ru in &p.requirements {
+                        walk_req_usage_meta(pkg_name, ru, req_usages, satisfy_sites);
+                    }
+                    for u in &p.parts {
+                        walk_part_usage_meta(
+                            pkg_name,
+                            Some(&p.name),
+                            u,
+                            owners_of,
+                            usage_types_by_name,
+                            req_usages,
+                            satisfy_sites,
+                        );
+                    }
+                }
+                PackageMember::PartUsage(u) => walk_part_usage_meta(
+                    pkg_name,
+                    None,
+                    u,
+                    owners_of,
+                    usage_types_by_name,
+                    req_usages,
+                    satisfy_sites,
+                ),
+                PackageMember::RequirementDef(r) => {
+                    req_defs.push((pkg_name.clone(), r));
+                    for ru in &r.nested_requirements {
+                        walk_req_usage_meta(pkg_name, ru, req_usages, satisfy_sites);
+                    }
+                }
+                PackageMember::RequirementUsage(ru) => {
+                    walk_req_usage_meta(pkg_name, ru, req_usages, satisfy_sites);
+                }
+                PackageMember::Satisfy(s) => {
+                    satisfy_sites.push(SatisfySite {
+                        stmt_pkg: pkg_name.clone(),
+                        stmt: s,
+                        part_def: None,
+                        usage_types: Vec::new(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for pkg in &model.packages {
+        walk_pkg_meta(
+            pkg,
+            &mut part_def_names,
+            &mut part_defs,
+            &mut owners_of,
+            &mut subtypes_of,
+            &mut usage_types_by_name,
+            &mut req_defs,
+            &mut req_usages,
+            &mut satisfy_sites,
+        );
+    }
+
+    // Build PartDef -> normalized state names from StateDef::subject_type and PartDef::exhibit_states.
+    let mut part_to_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, sd) in state_defs {
+        if let Some(subj) = &sd.subject_type {
+            let pname = simple_name(subj).to_string();
+            if !pname.is_empty() {
+                collect_states(&sd.states, part_to_states.entry(pname).or_default());
+            }
+        }
+    }
+    for (_, p) in &part_defs {
+        for ex in &p.exhibit_states {
+            let entry = part_to_states.entry(p.name.clone()).or_default();
+            collect_states(&ex.states, entry);
+            if let Some(ty) = &ex.type_name {
+                if let Some(sds) = state_defs_by_name.get(simple_name(ty)) {
+                    for sd in sds {
+                        collect_states(&sd.states, entry);
+                    }
+                }
+            } else if ex.states.is_empty() {
+                if let Some(sds) = state_defs_by_name.get(simple_name(&ex.name)) {
+                    for sd in sds {
+                        collect_states(&sd.states, entry);
+                    }
+                }
+            }
+        }
+    }
+
+    // Resolve RequirementUsage -> RequirementDef if satisfy targets a usage.
+    let def_qnames: BTreeSet<String> = req_defs
+        .iter()
+        .map(|(pkg, r)| format!("{pkg}::{}", r.name))
+        .collect();
+    let mut usage_to_def_qualified: BTreeMap<String, String> = BTreeMap::new();
+    let mut usage_to_def_by_simple: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (pkg, ru) in &req_usages {
+        let Some(ty) = &ru.type_name else { continue };
+        let norm_ty = normalize_req_ref(ty);
+        if norm_ty.is_empty() {
+            continue;
+        }
+        let resolved_ty = if norm_ty.contains("::") {
+            norm_ty
+        } else {
+            let candidate = format!("{pkg}::{norm_ty}");
+            if def_qnames.contains(&candidate) {
+                candidate
+            } else {
+                norm_ty
+            }
+        };
+        usage_to_def_qualified.insert(format!("{pkg}::{}", ru.name), resolved_ty.clone());
+        usage_to_def_by_simple
+            .entry(ru.name.clone())
+            .or_default()
+            .push(resolved_ty);
+    }
+
+    // Map requirement (qualified and unqualified) -> direct satisfying PartDefs.
+    let mut req_parts_qualified: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut req_parts_unqualified: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for site in satisfy_sites {
+        let mut parts = BTreeSet::new();
+        if let Some(pd) = site.part_def {
+            parts.insert(pd);
+        }
+        parts.extend(site.usage_types);
+        if let Some(by_ref) = &site.stmt.by {
+            let by_simple = simple_name(by_ref);
+            if part_def_names.contains(by_simple) {
+                parts.insert(by_simple.to_string());
+            }
+            let seg = by_ref.rsplit('.').next().unwrap_or(by_ref).trim();
+            let seg_simple = simple_name(seg);
+            if part_def_names.contains(seg_simple) {
+                parts.insert(seg_simple.to_string());
+            }
+            if let Some(tys) = usage_types_by_name.get(seg) {
+                parts.extend(tys.iter().cloned());
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let norm = normalize_req_ref(&site.stmt.requirement);
+        if norm.is_empty() {
+            continue;
+        }
+        let mut record_key = |key: &str| {
+            if key.contains("::") {
+                req_parts_qualified
+                    .entry(key.to_string())
+                    .or_default()
+                    .extend(parts.iter().cloned());
+            } else {
+                req_parts_unqualified
+                    .entry(simple_name(key).to_string())
+                    .or_default()
+                    .extend(parts.iter().cloned());
+            }
+        };
+        record_key(&norm);
+        if norm.contains("::") {
+            if let Some(def_target) = usage_to_def_qualified.get(&norm) {
+                record_key(def_target);
+            }
+        } else if let Some(def_target) =
+            usage_to_def_qualified.get(&format!("{}::{norm}", site.stmt_pkg))
+        {
+            record_key(def_target);
+        } else if let Some(targets) = usage_to_def_by_simple.get(&norm) {
+            if targets.len() == 1 {
+                record_key(&targets[0]);
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    for (pkg_name, rdef) in req_defs {
+        let Some(sg) = &rdef.safety_goal else {
+            continue;
+        };
+        let raw = sg.safe_state.trim();
+        if raw.is_empty() {
+            continue;
+        }
+
+        let mut expanded: BTreeSet<String> = BTreeSet::new();
+        if let Some(ps) = req_parts_qualified.get(&format!("{pkg_name}::{}", rdef.name)) {
+            expanded.extend(ps.iter().cloned());
+        }
+        if let Some(ps) = req_parts_unqualified.get(&rdef.name) {
+            expanded.extend(ps.iter().cloned());
+        }
+        if let Some(short) = rdef
+            .short_name
+            .as_deref()
+            .map(simple_name)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(ps) = req_parts_unqualified.get(short) {
+                expanded.extend(ps.iter().cloned());
+            }
+            if let Some(ps) = req_parts_qualified.get(&format!("{pkg_name}::{short}")) {
+                expanded.extend(ps.iter().cloned());
+            }
+        }
+
+        let mut worklist: Vec<String> = expanded.iter().cloned().collect();
+        while let Some(cur) = worklist.pop() {
+            if let Some(owners) = owners_of.get(&cur) {
+                for owner in owners {
+                    if expanded.insert(owner.clone()) {
+                        worklist.push(owner.clone());
+                    }
+                }
+            }
+            if let Some(subs) = subtypes_of.get(&cur) {
+                for sub in subs {
+                    if expanded.insert(sub.clone()) {
+                        worklist.push(sub.clone());
+                    }
+                }
+            }
+        }
+
+        let mut scoped_states = BTreeSet::new();
+        for part in &expanded {
+            if let Some(states) = part_to_states.get(part) {
+                scoped_states.extend(states.iter().cloned());
+            }
+        }
+
+        let states_to_check = if scoped_states.is_empty() {
+            &defined_states
+        } else {
+            &scoped_states
+        };
+        if !states_to_check.contains(&normalize_state_name(raw)) {
+            findings.push(LintFinding {
+                code: "missing_safe_state".to_string(),
+                severity: LintSeverity::Info,
+                package: pkg_name,
+                element: rdef.name.clone(),
+                message: format!(
+                    "SafetyGoal on `{}` declares `safe_state = \"{raw}\"`, but no modeled `state def` defines a matching state.",
+                    rdef.name
+                ),
+                suggestion: "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.".to_string(),
+            });
+        }
+    }
+    findings
+}
+
+fn push_ident_tokens(text: &str, out: &mut BTreeSet<String>) {
+    let mut start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            start.get_or_insert(idx);
+        } else if let Some(s) = start.take() {
+            out.insert(text[s..idx].to_string());
+        }
+    }
+    if let Some(s) = start {
+        out.insert(text[s..].to_string());
+    }
+}
+
+/// `unperformed_action`: concrete non-library `ActionDef`s never referenced by a `PerformStmt`
+/// or by a state machine's entry/do/exit/effect action.
+fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
+    fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>) {
+        if let Some(ty) = &au.type_name {
+            performed.insert(simple_name(ty).to_string());
+        } else if !au.name.is_empty() {
+            performed.insert(simple_name(&au.name).to_string());
+        }
+        for st in &au.steps {
+            if let Some(ty) = &st.type_name {
+                performed.insert(simple_name(ty).to_string());
+            }
+        }
+    }
+    fn record_perform(pf: &sysml_ir::PerformAction, performed: &mut BTreeSet<String>) {
+        if let Some(ty) = &pf.action_type {
+            performed.insert(simple_name(ty).to_string());
+        }
+        if let Some(r) = &pf.references {
+            performed.insert(simple_name(r).to_string());
+        }
+        if let Some(n) = &pf.name {
+            performed.insert(simple_name(n).to_string());
+        }
+    }
+    fn walk_state_usage(su: &StateUsage, performed: &mut BTreeSet<String>) {
+        for a in [&su.entry_action, &su.do_action, &su.exit_action]
+            .into_iter()
+            .flatten()
+        {
+            record_action_usage(a, performed);
+        }
+        for tr in &su.transitions {
+            if let Some(eff) = &tr.effect {
+                performed.insert(simple_name(eff).to_string());
+                push_ident_tokens(eff, performed);
+            }
+        }
+        for child in &su.states {
+            walk_state_usage(child, performed);
+        }
+    }
+    fn walk_portion(po: &PortionUsage, performed: &mut BTreeSet<String>) {
+        for pf in &po.performs {
+            record_perform(pf, performed);
+        }
+        for sub in &po.parts {
+            walk_part_usage(sub, performed);
+        }
+        for child in &po.portions {
+            walk_portion(child, performed);
+        }
+    }
+    fn walk_part_usage(u: &PartUsage, performed: &mut BTreeSet<String>) {
+        for pf in &u.performs {
+            record_perform(pf, performed);
+        }
+        for sub in &u.nested_parts {
+            walk_part_usage(sub, performed);
+        }
+        for po in &u.portions {
+            walk_portion(po, performed);
+        }
+    }
+    fn walk_pkg<'a>(
+        pkg: &'a Package,
+        action_defs: &mut Vec<(String, &'a ActionDef)>,
+        performed: &mut BTreeSet<String>,
+    ) {
+        if is_library_pkg(pkg) {
+            return;
+        }
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => walk_pkg(sub, action_defs, performed),
+                PackageMember::ActionDef(a) => {
+                    action_defs.push((pkg.name.clone(), a));
+                    for s in &a.specializes {
+                        performed.insert(simple_name(s).to_string());
+                    }
+                    for sub in &a.subactions {
+                        record_action_usage(sub, performed);
+                    }
+                    for st in &a.steps {
+                        if let Some(ty) = &st.type_name {
+                            performed.insert(simple_name(ty).to_string());
+                        }
+                    }
+                }
+                PackageMember::PartDef(p) => {
+                    for pf in &p.performs {
+                        record_perform(pf, performed);
+                    }
+                    for st in &p.exhibit_states {
+                        walk_state_usage(st, performed);
+                    }
+                    for u in &p.parts {
+                        walk_part_usage(u, performed);
+                    }
+                }
+                PackageMember::PartUsage(u) => walk_part_usage(u, performed),
+                PackageMember::StateDef(sd) => {
+                    for a in [&sd.entry_action, &sd.do_action, &sd.exit_action]
+                        .into_iter()
+                        .flatten()
+                    {
+                        record_action_usage(a, performed);
+                    }
+                    for tr in &sd.transitions {
+                        if let Some(eff) = &tr.effect {
+                            performed.insert(simple_name(eff).to_string());
+                            push_ident_tokens(eff, performed);
+                        }
+                    }
+                    for child in &sd.states {
+                        walk_state_usage(child, performed);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut action_defs = Vec::new();
+    let mut performed = BTreeSet::new();
+    for pkg in &model.packages {
+        walk_pkg(pkg, &mut action_defs, &mut performed);
+    }
+
+    action_defs
+        .into_iter()
+        .filter(|(_, a)| !a.is_abstract && !performed.contains(&a.name))
+        .map(|(pkg_name, a)| LintFinding {
+            code: "unperformed_action".to_string(),
+            severity: LintSeverity::Info,
+            package: pkg_name,
+            element: a.name.clone(),
+            message: format!(
+                "`action def {}` is never performed by any part or state machine.",
+                a.name
+            ),
+            suggestion:
+                "Allocate it to a part with `#[sysml::perform(...)]` or remove the unused action definition."
+                    .to_string(),
+        })
+        .collect()
+}
+
+fn expr_calls_calc(expr: &str, ident: &str) -> bool {
+    let bytes = expr.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if &expr[start..i] == ident {
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'(') {
+                    return true;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `unused_calc`: non-library `CalcDef`s never called (`ident(...)`) by any
+/// constraint, transition guard, attribute value expression, or another `CalcDef`.
+fn unused_calc_findings(model: &Model) -> Vec<LintFinding> {
+    fn push_attrs<'a>(attrs: &'a [AttributeUsage], out: &mut Vec<&'a str>) {
+        for a in attrs {
+            if let Some(v) = a.value.as_deref().filter(|s| !s.trim().is_empty()) {
+                out.push(v);
+            }
+            push_attrs(&a.nested_attributes, out);
+        }
+    }
+    fn walk_req_usage<'a>(ru: &'a RequirementUsage, out: &mut Vec<&'a str>) {
+        push_attrs(&ru.attributes, out);
+        for nested in &ru.nested_requirements {
+            walk_req_usage(nested, out);
+        }
+    }
+    fn walk_state_usage<'a>(su: &'a StateUsage, out: &mut Vec<&'a str>) {
+        for tr in &su.transitions {
+            if let Some(g) = tr.guard.as_deref() {
+                out.push(g);
+            }
+        }
+        for child in &su.states {
+            walk_state_usage(child, out);
+        }
+    }
+    fn walk_portion<'a>(po: &'a PortionUsage, out: &mut Vec<&'a str>) {
+        for c in &po.assert_constraints {
+            out.push(c);
+        }
+        push_attrs(&po.attributes, out);
+        for sub in &po.parts {
+            walk_part_usage(sub, out);
+        }
+        for child in &po.portions {
+            walk_portion(child, out);
+        }
+    }
+    fn walk_part_usage<'a>(u: &'a PartUsage, out: &mut Vec<&'a str>) {
+        push_attrs(&u.attributes, out);
+        for pt in &u.ports {
+            push_attrs(&pt.attributes, out);
+        }
+        for c in &u.connections {
+            push_attrs(&c.attributes, out);
+        }
+        for fl in &u.flows {
+            push_attrs(&fl.attributes, out);
+        }
+        for ru in &u.requirements {
+            walk_req_usage(ru, out);
+        }
+        for sub in &u.nested_parts {
+            walk_part_usage(sub, out);
+        }
+        for po in &u.portions {
+            walk_portion(po, out);
+        }
+    }
+    fn walk_pkg<'a>(
+        pkg: &'a Package,
+        calcs: &mut Vec<(String, &'a CalcDef)>,
+        non_calc_exprs: &mut Vec<&'a str>,
+        calc_exprs: &mut Vec<(Option<usize>, &'a str)>,
+    ) {
+        if is_library_pkg(pkg) {
+            return;
+        }
+        for m in &pkg.members {
+            match m {
+                PackageMember::Package(sub) => {
+                    walk_pkg(sub, calcs, non_calc_exprs, calc_exprs);
+                }
+                PackageMember::CalcDef(c) => {
+                    let idx = calcs.len();
+                    calcs.push((pkg.name.clone(), c));
+                    for loc in &c.locals {
+                        calc_exprs.push((Some(idx), loc.expr.as_str()));
+                    }
+                    if !c.result_expr.trim().is_empty() {
+                        calc_exprs.push((Some(idx), c.result_expr.as_str()));
+                    }
+                }
+                PackageMember::CalcUsage(c) => {
+                    for loc in &c.locals {
+                        calc_exprs.push((None, loc.expr.as_str()));
+                    }
+                    if !c.result_expr.trim().is_empty() {
+                        calc_exprs.push((None, c.result_expr.as_str()));
+                    }
+                }
+                PackageMember::RequirementDef(r) => {
+                    for c in &r.require_constraints {
+                        non_calc_exprs.push(c);
+                    }
+                    for c in &r.assume_constraints {
+                        non_calc_exprs.push(c);
+                    }
+                    push_attrs(&r.attributes, non_calc_exprs);
+                    for ru in &r.nested_requirements {
+                        walk_req_usage(ru, non_calc_exprs);
+                    }
+                }
+                PackageMember::RequirementUsage(ru) => walk_req_usage(ru, non_calc_exprs),
+                PackageMember::StateDef(sd) => {
+                    for tr in &sd.transitions {
+                        if let Some(g) = tr.guard.as_deref() {
+                            non_calc_exprs.push(g);
+                        }
+                    }
+                    for child in &sd.states {
+                        walk_state_usage(child, non_calc_exprs);
+                    }
+                }
+                PackageMember::PartDef(p) => {
+                    push_attrs(&p.attributes, non_calc_exprs);
+                    for ad in &p.attribute_defs {
+                        push_attrs(&ad.attributes, non_calc_exprs);
+                    }
+                    for pt in &p.ports {
+                        push_attrs(&pt.attributes, non_calc_exprs);
+                    }
+                    for c in &p.connections {
+                        push_attrs(&c.attributes, non_calc_exprs);
+                    }
+                    for fl in &p.flows {
+                        push_attrs(&fl.attributes, non_calc_exprs);
+                    }
+                    for ru in &p.requirements {
+                        walk_req_usage(ru, non_calc_exprs);
+                    }
+                    for st in &p.exhibit_states {
+                        walk_state_usage(st, non_calc_exprs);
+                    }
+                    for u in &p.parts {
+                        walk_part_usage(u, non_calc_exprs);
+                    }
+                }
+                PackageMember::PartUsage(u) => walk_part_usage(u, non_calc_exprs),
+                PackageMember::PortDef(p) => push_attrs(&p.attributes, non_calc_exprs),
+                PackageMember::ItemDef(i) => push_attrs(&i.attributes, non_calc_exprs),
+                PackageMember::InterfaceDef(i) => push_attrs(&i.attributes, non_calc_exprs),
+                PackageMember::AttributeDef(a) => push_attrs(&a.attributes, non_calc_exprs),
+                PackageMember::AttributeUsage(a) => {
+                    push_attrs(std::slice::from_ref(a), non_calc_exprs);
+                }
+                PackageMember::FlowDef(f) => push_attrs(&f.attributes, non_calc_exprs),
+                PackageMember::FlowUsage(f) => push_attrs(&f.attributes, non_calc_exprs),
+                PackageMember::MetadataDef(md) => push_attrs(&md.attributes, non_calc_exprs),
+                PackageMember::AnalysisDef(a) => {
+                    for c in &a.assert_constraints {
+                        non_calc_exprs.push(c);
+                    }
+                    for p in &a.params {
+                        if let Some(v) = p.value.as_deref() {
+                            non_calc_exprs.push(v);
+                        }
+                    }
+                }
+                PackageMember::AnalysisUsage(a) => {
+                    for c in &a.assert_constraints {
+                        non_calc_exprs.push(c);
+                    }
+                    for p in &a.params {
+                        if let Some(v) = p.value.as_deref() {
+                            non_calc_exprs.push(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut calcs = Vec::new();
+    let mut non_calc_exprs = Vec::new();
+    let mut calc_exprs = Vec::new();
+    for pkg in &model.packages {
+        walk_pkg(pkg, &mut calcs, &mut non_calc_exprs, &mut calc_exprs);
+    }
+
+    let mut findings = Vec::new();
+    for (idx, (pkg_name, c)) in calcs.into_iter().enumerate() {
+        let used = non_calc_exprs
+            .iter()
+            .any(|e| expr_calls_calc(e, &c.name))
+            || calc_exprs
+                .iter()
+                .any(|(owner, e)| *owner != Some(idx) && expr_calls_calc(e, &c.name));
+        if !used {
+            findings.push(LintFinding {
+                code: "unused_calc".to_string(),
+                severity: LintSeverity::Info,
+                package: pkg_name,
+                element: c.name.clone(),
+                message: format!(
+                    "`calc def {}` is never called by any constraint, guard, attribute expression, or other calculation.",
+                    c.name
+                ),
+                suggestion:
+                    "Call it from a `#[sysml::require_constraint]`, `#[sysml::transition(guard = ...)]`, or remove the unused calculation."
+                        .to_string(),
+            });
+        }
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2255,4 +3466,565 @@ mod tests {
             rep.summary.readability.shared_usage_pct
         );
     }
+
+    #[test]
+    fn lint_flags_paper_satisfy_unless_bound_verified_or_orphan() {
+        use sysml_ir::{
+            RequirementBinding, RequirementDef, SatisfyStmt, VerificationDef, VerifyStmt,
+        };
+        let req = |name: &str, short: Option<&str>, is_abstract: bool| RequirementDef {
+            name: name.into(),
+            short_name: short.map(Into::into),
+            is_abstract,
+            require_constraints: vec!["x <= 10".into()],
+            ..Default::default()
+        };
+        let model = Model::new(vec![
+            Package {
+                name: "StdLib".into(),
+                is_library: true,
+                members: vec![
+                    PackageMember::RequirementDef(req("LibReq", None, false)),
+                    PackageMember::PartDef(PartDef {
+                        name: "LibPart".into(),
+                        satisfies: vec![SatisfyStmt {
+                            requirement: "LibReq".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            },
+            Package {
+                name: "Reqs".into(),
+                members: vec![
+                    PackageMember::RequirementDef(req("PaperReq", Some("REQ-1"), false)),
+                    PackageMember::RequirementDef(req("BoundReq", Some("REQ-2"), false)),
+                    PackageMember::RequirementDef(req("VerifiedReq", Some("REQ-3"), false)),
+                    PackageMember::RequirementDef(req("OrphanReq", Some("REQ-4"), false)),
+                    PackageMember::RequirementDef(req("AbstractReq", None, true)),
+                    PackageMember::VerificationDef(VerificationDef {
+                        name: "VerifySuite".into(),
+                        verifies: vec![VerifyStmt {
+                            requirement: "REQ-3".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            },
+            Package {
+                name: "Arch".into(),
+                members: vec![PackageMember::PartDef(PartDef {
+                    name: "System".into(),
+                    satisfies: vec![
+                        SatisfyStmt {
+                            requirement: "Reqs::PaperReq".into(),
+                            ..Default::default()
+                        },
+                        SatisfyStmt {
+                            requirement: "REQ-2".into(),
+                            bindings: vec![RequirementBinding {
+                                attribute: "x".into(),
+                                value: Some("self.x".into()),
+                                total: None,
+                            }],
+                            ..Default::default()
+                        },
+                        SatisfyStmt {
+                            requirement: "VerifiedReq".into(),
+                            ..Default::default()
+                        },
+                        SatisfyStmt {
+                            requirement: "AbstractReq".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                })],
+                ..Default::default()
+            },
+        ]);
+
+        let rep = lint_model("paper", &model);
+        let flagged: Vec<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "paper_satisfy")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["PaperReq"], "{:#?}", rep.findings);
+    }
+
+    #[test]
+    fn lint_flags_tautological_requirement_unless_evidence_bound_or_unvalued() {
+        use sysml_ir::{RequirementBinding, RequirementDef, SatisfyStmt, TbdMark};
+        let attr = |name: &str, val: Option<&str>, evidence: bool, tbd_val: bool| AttributeUsage {
+            name: Some(name.into()),
+            value: val.map(Into::into),
+            is_evidence: evidence,
+            tbd: if tbd_val {
+                vec![TbdMark::new(TbdKind::Value, "open")]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let req = |name: &str, attrs: Vec<AttributeUsage>| RequirementDef {
+            name: name.into(),
+            require_constraints: vec!["actual <= limit".into()],
+            attributes: attrs,
+            ..Default::default()
+        };
+        let model = Model::new(vec![Package {
+            name: "Reqs".into(),
+            members: vec![
+                PackageMember::RequirementDef(req(
+                    "TautologicalReq",
+                    vec![
+                        attr("limit", Some("100.0"), false, false),
+                        attr("actual", Some("80.0"), false, false),
+                    ],
+                )),
+                PackageMember::RequirementDef(req(
+                    "EvidenceReq",
+                    vec![
+                        attr("limit", Some("100.0"), false, false),
+                        attr("actual", None, true, false),
+                    ],
+                )),
+                PackageMember::RequirementDef(req(
+                    "BoundReq",
+                    vec![
+                        attr("limit", Some("100.0"), false, false),
+                        attr("actual", Some("80.0"), false, false),
+                    ],
+                )),
+                PackageMember::RequirementDef(req(
+                    "UnvaluedReq",
+                    vec![
+                        attr("limit", Some("100.0"), false, false),
+                        attr("actual", None, false, false),
+                    ],
+                )),
+                PackageMember::RequirementDef(req(
+                    "TbdValReq",
+                    vec![
+                        attr("limit", Some("100.0"), false, false),
+                        attr("actual", Some("80.0"), false, true),
+                    ],
+                )),
+                PackageMember::PartDef(PartDef {
+                    name: "Unit".into(),
+                    satisfies: vec![SatisfyStmt {
+                        requirement: "BoundReq".into(),
+                        bindings: vec![RequirementBinding {
+                            attribute: "actual".into(),
+                            value: Some("self.measured".into()),
+                            total: None,
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+
+        let rep = lint_model("taut", &model);
+        let flagged: Vec<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "tautological_requirement")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["TautologicalReq"], "{:#?}", rep.findings);
+    }
+
+    #[test]
+    fn lint_flags_missing_safe_state_when_states_exist() {
+        use sysml_ir::{RequirementDef, SafetyGoalMeta, StateUsage};
+        let sg_req = |name: &str, safe_state: &str| {
+            PackageMember::RequirementDef(RequirementDef {
+                name: name.into(),
+                safety_goal: Some(SafetyGoalMeta {
+                    asil: "ASIL_D".into(),
+                    safe_state: safe_state.into(),
+                    ftti_ms: Some(20),
+                }),
+                ..Default::default()
+            })
+        };
+
+        // 1. Model with NO StateDefs at all -> does NOT fire.
+        let no_states = Model::new(vec![Package {
+            name: "Safety".into(),
+            members: vec![sg_req("GoalA", "SafeStop")],
+            ..Default::default()
+        }]);
+        let rep0 = lint_model("no_states", &no_states);
+        assert!(
+            !rep0.findings.iter().any(|f| f.code == "missing_safe_state"),
+            "{:#?}",
+            rep0.findings
+        );
+
+        // 2. Model with StateDef: camelCase/snake_case/PascalCase match passes, unmatched fires.
+        let with_states = Model::new(vec![Package {
+            name: "Safety".into(),
+            members: vec![
+                sg_req("MatchedCamel", "doorOpenCutoff"),
+                sg_req("MatchedSnake", "door_open_cutoff"),
+                sg_req("UnmatchedGoal", "CutOffValvesClosed"),
+                PackageMember::StateDef(StateDef {
+                    name: "Mode".into(),
+                    states: vec![
+                        StateUsage {
+                            name: "Nominal".into(),
+                            ..Default::default()
+                        },
+                        StateUsage {
+                            name: "DoorOpenCutoff".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+        let rep1 = lint_model("with_states", &with_states);
+        let flagged: Vec<&str> = rep1
+            .findings
+            .iter()
+            .filter(|f| f.code == "missing_safe_state")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["UnmatchedGoal"], "{:#?}", rep1.findings);
+    }
+
+    #[test]
+    fn lint_flags_unperformed_action_until_allocated_or_triggered() {
+        use sysml_ir::{ActionUsage, PerformAction, StateUsage, Transition};
+        let act = |name: &str, is_abstract: bool| {
+            PackageMember::ActionDef(ActionDef {
+                name: name.into(),
+                is_abstract,
+                ..Default::default()
+            })
+        };
+        let model = Model::new(vec![Package {
+            name: "Behavior".into(),
+            members: vec![
+                act("PerformedByPart", false),
+                act("PerformedByUsage", false),
+                act("EntryAction", false),
+                act("TransitionEffect", false),
+                act("UnusedAction", false),
+                act("AbstractAction", true),
+                PackageMember::PartDef(PartDef {
+                    name: "Controller".into(),
+                    performs: vec![PerformAction {
+                        name: Some("do_work".into()),
+                        action_type: Some("Behavior::PerformedByPart".into()),
+                        ..Default::default()
+                    }],
+                    parts: vec![PartUsage {
+                        name: Some("sub".into()),
+                        performs: vec![PerformAction {
+                            name: Some("sub_work".into()),
+                            action_type: Some("PerformedByUsage".into()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::StateDef(StateDef {
+                    name: "Fsm".into(),
+                    states: vec![StateUsage {
+                        name: "Idle".into(),
+                        entry_action: Some(ActionUsage {
+                            name: "on_enter".into(),
+                            type_name: Some("EntryAction".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    transitions: vec![Transition {
+                        source: "Idle".into(),
+                        target: "Idle".into(),
+                        effect: Some("TransitionEffect".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+
+        let rep = lint_model("actions", &model);
+        let flagged: Vec<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "unperformed_action")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["UnusedAction"], "{:#?}", rep.findings);
+    }
+
+    #[test]
+    fn lint_flags_unused_calc_with_word_matching() {
+        use sysml_ir::{CalcDef, CalcLocal, RequirementDef, Transition};
+        let calc = |name: &str, expr: &str| {
+            PackageMember::CalcDef(CalcDef {
+                name: name.into(),
+                result_expr: expr.into(),
+                ..Default::default()
+            })
+        };
+        let model = Model::new(vec![Package {
+            name: "Calcs".into(),
+            members: vec![
+                calc("used_in_req", "1.0"),
+                calc("used_in_guard", "2.0"),
+                calc("used_in_calc", "3.0"),
+                calc("used_in_attr", "4.0"),
+                // Substring-only occurrence (`unused_cal` inside `unused_calc_long`) must still flag `unused_cal`!
+                calc("unused_cal", "unused_cal(1.0)"),
+                calc("unused_calc_long", "5.0"),
+                PackageMember::CalcDef(CalcDef {
+                    name: "caller_calc".into(),
+                    locals: vec![CalcLocal {
+                        name: "v".into(),
+                        expr: "used_in_calc(1.0)".into(),
+                    }],
+                    result_expr: "v".into(),
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    name: "Req".into(),
+                    require_constraints: vec!["used_in_req(x) <= 10".into()],
+                    assume_constraints: vec!["caller_calc() > 0".into()],
+                    ..Default::default()
+                }),
+                PackageMember::StateDef(StateDef {
+                    name: "Fsm".into(),
+                    transitions: vec![Transition {
+                        source: "A".into(),
+                        target: "B".into(),
+                        guard: Some("used_in_guard(x) > 0".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "P".into(),
+                    attributes: vec![AttributeUsage {
+                        name: Some("computed".into()),
+                        value: Some("used_in_attr(2.0)".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        }]);
+
+        let rep = lint_model("calcs", &model);
+        let flagged: Vec<&str> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "unused_calc")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(
+            flagged,
+            vec!["unused_cal", "unused_calc_long"],
+            "{:#?}",
+            rep.findings
+        );
+    }
+
+    #[test]
+    fn lint_scopes_missing_safe_state_to_satisfying_part_states() {
+        use sysml_ir::{RequirementDef, SafetyGoalMeta, SatisfyStmt, StateUsage};
+        let state = |name: &str| StateUsage {
+            name: name.into(),
+            ..Default::default()
+        };
+        let make_model = |part_a_has_safe_stop: bool| {
+            let mut a_states = vec![state("Active"), state("Fault")];
+            if part_a_has_safe_stop {
+                a_states.push(state("SafeStop"));
+            }
+            Model::new(vec![Package {
+                name: "Safety".into(),
+                members: vec![
+                    PackageMember::RequirementDef(RequirementDef {
+                        name: "SafetyReq".into(),
+                        safety_goal: Some(SafetyGoalMeta {
+                            asil: "ASIL_D".into(),
+                            safe_state: "SafeStop".into(),
+                            ftti_ms: Some(20),
+                        }),
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "PartA".into(),
+                        satisfies: vec![SatisfyStmt {
+                            requirement: "SafetyReq".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "PartB".into(),
+                        ..Default::default()
+                    }),
+                    PackageMember::StateDef(StateDef {
+                        name: "StateDefA".into(),
+                        subject_type: Some("PartA".into()),
+                        states: a_states,
+                        ..Default::default()
+                    }),
+                    PackageMember::StateDef(StateDef {
+                        name: "StateDefB".into(),
+                        subject_type: Some("PartB".into()),
+                        states: vec![state("SafeStop")],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }])
+        };
+
+        // Unrelated PartB having SafeStop must NOT mask missing SafeStop on PartA.
+        let rep_missing = lint_model("scoped_missing", &make_model(false));
+        let flagged: Vec<&str> = rep_missing
+            .findings
+            .iter()
+            .filter(|f| f.code == "missing_safe_state")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["SafetyReq"], "{:#?}", rep_missing.findings);
+
+        // Once PartA's own StateDefA has SafeStop, missing_safe_state stops firing.
+        let rep_ok = lint_model("scoped_ok", &make_model(true));
+        assert!(
+            !rep_ok.findings.iter().any(|f| f.code == "missing_safe_state"),
+            "{:#?}",
+            rep_ok.findings
+        );
+    }
+
+    #[test]
+    fn lint_paper_satisfy_respects_qualified_package_names() {
+        use sysml_ir::{RequirementBinding, RequirementDef, SatisfyStmt};
+        let req = |short: &str| {
+            PackageMember::RequirementDef(RequirementDef {
+                name: "PowerReq".into(),
+                short_name: Some(short.into()),
+                require_constraints: vec!["x <= 10".into()],
+                ..Default::default()
+            })
+        };
+        let model = Model::new(vec![
+            Package {
+                name: "PkgA".into(),
+                members: vec![req("A-001")],
+                ..Default::default()
+            },
+            Package {
+                name: "PkgB".into(),
+                members: vec![req("B-001")],
+                ..Default::default()
+            },
+            Package {
+                name: "Arch".into(),
+                members: vec![
+                    PackageMember::PartDef(PartDef {
+                        name: "PartA".into(),
+                        satisfies: vec![SatisfyStmt {
+                            requirement: "PkgA::PowerReq".into(),
+                            bindings: vec![RequirementBinding {
+                                attribute: "x".into(),
+                                value: Some("self.x".into()),
+                                total: None,
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    PackageMember::PartDef(PartDef {
+                        name: "PartB".into(),
+                        satisfies: vec![SatisfyStmt {
+                            requirement: "PkgB::PowerReq".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            },
+        ]);
+
+        let rep = lint_model("qual_paper", &model);
+        let flagged: Vec<(&str, &str)> = rep
+            .findings
+            .iter()
+            .filter(|f| f.code == "paper_satisfy")
+            .map(|f| (f.package.as_str(), f.element.as_str()))
+            .collect();
+        assert_eq!(flagged, vec![("PkgB", "PowerReq")], "{:#?}", rep.findings);
+    }
+
+    #[test]
+    fn lint_unused_calc_requires_call_parens_not_attribute_reference() {
+        use sysml_ir::{CalcDef, RequirementDef};
+        let make_model = |constraint: &str| {
+            Model::new(vec![Package {
+                name: "M".into(),
+                members: vec![
+                    PackageMember::CalcDef(CalcDef {
+                        name: "foo".into(),
+                        result_expr: "1.0".into(),
+                        ..Default::default()
+                    }),
+                    PackageMember::RequirementDef(RequirementDef {
+                        name: "Req".into(),
+                        attributes: vec![AttributeUsage {
+                            name: Some("foo".into()),
+                            value: Some("5.0".into()),
+                            ..Default::default()
+                        }],
+                        require_constraints: vec![constraint.into()],
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }])
+        };
+
+        // Plain identifier `foo` in constraint does NOT count as calling `calc def foo`.
+        let rep_unused = lint_model("calc_attr", &make_model("foo <= 10.0"));
+        let flagged: Vec<&str> = rep_unused
+            .findings
+            .iter()
+            .filter(|f| f.code == "unused_calc")
+            .map(|f| f.element.as_str())
+            .collect();
+        assert_eq!(flagged, vec!["foo"], "{:#?}", rep_unused.findings);
+
+        // Calling `foo(x)` marks `foo` as used.
+        let rep_used = lint_model("calc_called", &make_model("foo(x) <= 10.0"));
+        assert!(
+            !rep_used.findings.iter().any(|f| f.code == "unused_calc"),
+            "{:#?}",
+            rep_used.findings
+        );
+    }
 }
+

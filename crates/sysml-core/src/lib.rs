@@ -25,9 +25,11 @@ pub use safety::{
 pub use traits::{
     assert_action_core, assert_calc_core, assert_interface_connect_core, assert_interface_core,
     assert_interface_ends_core, assert_item_core, assert_part_core, assert_port_core,
-    assert_ports_connect_core, assert_requirement_core, assert_specializes, assert_state_core,
-    const_str_eq, field_entry, fields_of, Conjugated, EvaluableRequirement, NoInterfaceEnds, NoStdTransitionError, Performs, StepOutcome,
-    PortConnectable, Satisfies, Specializes, SymmetricPort, SysmlActionCore, SysmlCalcCore,
-    SysmlEnumCore, SysmlField, SysmlFields, SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore,
-    SysmlRequirementCore, SysmlStateCore, SetScalar, ToScalar, Verifies,
+    assert_ports_connect_core, assert_requirement_core, assert_satisfies_subject,
+    assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, AnySubject,
+    Conjugated, EvaluableRequirement, NoInterfaceEnds, NoStdTransitionError, Performs,
+    PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
+    SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlField, SysmlFields,
+    SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,
+    SysmlStateCore, ToScalar, Verifies,
 };

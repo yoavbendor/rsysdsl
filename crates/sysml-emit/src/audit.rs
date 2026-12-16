@@ -355,13 +355,39 @@ fn build_audit_report(
         }
     }
 
+    let mut seen_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut duplicate_req_ids = false;
+    for e in &index.defs {
+        let Some(raw_id) = e.def.short_name.as_deref() else {
+            continue;
+        };
+        let req_id = raw_id.trim();
+        if req_id.is_empty() {
+            continue;
+        }
+        if let Some(first) = seen_ids.get(req_id) {
+            duplicate_req_ids = true;
+            findings.push(AuditFinding {
+                rule: "duplicate-requirement-id".to_string(),
+                severity: "error".to_string(),
+                element: format!("{req_id} ({})", e.display),
+                message: format!(
+                    "duplicate requirement id `{req_id}` across model (also declared on `{first}`)"
+                ),
+            });
+        } else {
+            seen_ids.insert(req_id.to_string(), e.display.clone());
+        }
+    }
+
     let total_requirements = index.defs.len();
     let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
     let strict_ok = !strict || (val.warning_count == 0 && evaluation_errors == 0);
     let ok = val.valid
         && strict_ok
         && orphan_requirements.is_empty()
-        && unverified_constrained_requirements.is_empty();
+        && unverified_constrained_requirements.is_empty()
+        && !duplicate_req_ids;
 
     let tbd_ledger = collect_tbd_ledger(model);
     let mut requirements = RequirementVerdictCounts::default();
@@ -877,5 +903,46 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.element.contains("Exceeds") && f.rule != "orphan-requirement"));
+    }
+
+    #[test]
+    fn duplicate_requirement_id_across_packages_fails_audit() {
+        let req_with_id = |name: &str, id: &str| {
+            PackageMember::RequirementDef(RequirementDef {
+                name: name.into(),
+                short_name: Some(id.into()),
+                ..Default::default()
+            })
+        };
+        let model = Model::new(vec![
+            Package {
+                name: "PkgA".into(),
+                members: vec![
+                    req_with_id("ReqOne", "REQ-DUP"),
+                    part_satisfying("PartA", "PkgA::ReqOne"),
+                ],
+                ..Default::default()
+            },
+            Package {
+                name: "PkgB".into(),
+                members: vec![
+                    req_with_id("ReqTwo", "REQ-DUP"),
+                    part_satisfying("PartB", "PkgB::ReqTwo"),
+                ],
+                ..Default::default()
+            },
+        ]);
+
+        let report = audit_model("dup_req_id", &model, None);
+        assert!(report.orphan_requirements.is_empty(), "{report:#?}");
+        assert!(!report.ok, "duplicate requirement id should fail audit");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == "duplicate-requirement-id" && f.severity == "error"),
+            "{:#?}",
+            report.findings
+        );
     }
 }

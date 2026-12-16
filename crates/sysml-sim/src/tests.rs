@@ -121,6 +121,7 @@ struct RampLimit {
     limit: f64,
 }
 impl SysmlRequirementCore for RampLimit {
+    type Subject = sysml_ir::AnySubject;
     const REQ_ID: &'static str = "RAMP-002";
     const SYSML_NAME: &'static str = "RampLimit";
 }
@@ -344,3 +345,115 @@ fn evidence_at_violation_and_substep_event_time_are_recorded() {
         mode_ev.t_s
     );
 }
+
+#[test]
+fn monitor_requirement_gates_evaluation_on_assumptions_met() {
+    struct AssumedLimit {
+        active: bool,
+        actual: f64,
+        limit: f64,
+    }
+    impl SysmlRequirementCore for AssumedLimit {
+        type Subject = sysml_ir::AnySubject;
+        const REQ_ID: &'static str = "ASSUME-001";
+        const SYSML_NAME: &'static str = "AssumedLimit";
+    }
+    impl EvaluableRequirement for AssumedLimit {
+        fn assumptions_met(&self) -> bool {
+            self.active
+        }
+        fn evaluate(&self) -> bool {
+            self.actual <= self.limit
+        }
+    }
+
+    struct GatedScenario {
+        active: bool,
+        x: f64,
+        warmup_until: Option<f64>,
+    }
+    impl Scenario for GatedScenario {
+        fn name(&self) -> &str {
+            "gated"
+        }
+        fn dt(&self) -> f64 {
+            0.5
+        }
+        fn duration(&self) -> f64 {
+            1.0
+        }
+        fn step(&mut self, t: f64, dt: f64) {
+            if let Some(until) = self.warmup_until {
+                if t + dt >= until {
+                    self.active = true;
+                    self.x = 0.25;
+                }
+            }
+        }
+        fn monitors(&self) -> Vec<Monitor<Self>> {
+            vec![Monitor::requirement(|s: &Self| AssumedLimit {
+                active: s.active,
+                actual: s.x,
+                limit: 1.0,
+            })
+            .with_margin(|s: &Self| 1.0 - s.x)]
+        }
+    }
+
+    // 1. Assumption is false on ALL samples: silent vacuous pass is rejected!
+    let mut unassumed = GatedScenario {
+        active: false,
+        x: 5.0,
+        warmup_until: None,
+    };
+    let r_vacuous = run(&mut unassumed);
+    let v_vacuous = r_vacuous.verdict("ASSUME-001").unwrap();
+    assert!(
+        !v_vacuous.pass,
+        "when assumptions_met() is false on all samples, Monitor::requirement must fail"
+    );
+    assert_eq!(v_vacuous.samples, 3);
+    assert_eq!(v_vacuous.active_samples, Some(0));
+    assert_eq!(v_vacuous.min_margin, None);
+    assert!(
+        v_vacuous.message.contains("assumptions never met"),
+        "unexpected message: {}",
+        v_vacuous.message
+    );
+
+    // 2. Assumption is false during negative-margin warm-up (t = 0.0: x = 5.0, margin = -4.0),
+    //    then true during active phase (t = 0.5, 1.0: x = 0.25, margin = +0.75).
+    let mut warmup = GatedScenario {
+        active: false,
+        x: 5.0,
+        warmup_until: Some(0.5),
+    };
+    let r_warmup = run(&mut warmup);
+    let v_warmup = r_warmup.verdict("ASSUME-001").unwrap();
+    assert!(v_warmup.pass);
+    assert_eq!(v_warmup.samples, 3);
+    assert_eq!(v_warmup.active_samples, Some(2));
+    assert!(v_warmup.active_samples.unwrap() < v_warmup.samples);
+    assert!(
+        (v_warmup.min_margin.unwrap() - 0.75).abs() < 1e-12,
+        "expected active-phase margin 0.75, got {:?}",
+        v_warmup.min_margin
+    );
+
+    // 3. Assumption is true on all samples while actual > limit: monitor must fail,
+    //    and active_samples == None (omitted when equal to samples).
+    let mut assumed = GatedScenario {
+        active: true,
+        x: 5.0,
+        warmup_until: None,
+    };
+    let r_fail = run(&mut assumed);
+    let v_fail = r_fail.verdict("ASSUME-001").unwrap();
+    assert!(
+        !v_fail.pass,
+        "when assumptions_met() is true and evaluate() is false, Monitor::requirement must fail"
+    );
+    assert_eq!(v_fail.active_samples, None);
+    assert_eq!(v_fail.min_margin, Some(-4.0));
+}
+

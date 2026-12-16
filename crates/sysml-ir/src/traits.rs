@@ -9,12 +9,12 @@ pub use sysml_core::{
     assert_action_core, assert_asil_decomposition, assert_calc_core, assert_independent,
     assert_interface_connect_core, assert_interface_ends_core, assert_item_core, assert_part_core,
     assert_port_core, assert_ports_connect_core, assert_requirement_core, assert_safety_goal,
-    assert_specializes, assert_state_core, const_str_eq, Asil, AsilA, AsilB, AsilC, AsilD,
-    AsilDecomposable, AsilLevel, Conjugated, EvaluableRequirement, IndependentFrom,
-    NoStdTransitionError, Performs, StepOutcome, PortConnectable, Qm, SafetyGoal, Satisfies, Specializes,
-    SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore,
-    SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore, SysmlStateCore, ToScalar,
-    Verifies,
+    assert_satisfies_subject, assert_specializes, assert_state_core, const_str_eq, AnySubject,
+    Asil, AsilA, AsilB, AsilC, AsilD, AsilDecomposable, AsilLevel, Conjugated,
+    EvaluableRequirement, IndependentFrom, NoStdTransitionError, Performs, PortConnectable, Qm,
+    SafetyGoal, Satisfies, SatisfiesSubject, Specializes, StepOutcome, SymmetricPort,
+    SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore, SysmlItemCore,
+    SysmlPartCore, SysmlPortCore, SysmlRequirementCore, SysmlStateCore, ToScalar, Verifies,
 };
 
 /// IR reflection trait for SysML `part def` types (extends `#![no_std]` `SysmlPartCore`).
