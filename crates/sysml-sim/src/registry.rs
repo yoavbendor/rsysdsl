@@ -27,6 +27,8 @@ pub struct RegisteredScenario {
     /// `true` if every requirement is expected to pass; `false` for fault-injection
     /// scenarios that must expose at least one failure.
     pub expect_pass: bool,
+    /// Requirement IDs (and/or names) verified by this scenario's monitors.
+    pub requirement_ids: &'static [&'static str],
     #[serde(skip)]
     pub run: fn() -> ScenarioOutcome,
 }
@@ -35,6 +37,16 @@ impl RegisteredScenario {
     /// Whether an outcome matches this scenario's expectation.
     pub fn meets_expectation(&self, outcome: &ScenarioOutcome) -> bool {
         outcome.report.all_passed == self.expect_pass
+    }
+
+    /// `true` when this scenario's declared `requirement_ids` match `query` (case-insensitive),
+    /// or when `requirement_ids` is empty (fallback: must run to inspect verdicts).
+    pub fn may_cover_req(&self, query: &str) -> bool {
+        self.requirement_ids.is_empty()
+            || self
+                .requirement_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(query))
     }
 }
 

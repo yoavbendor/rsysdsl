@@ -540,6 +540,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Microwave 120 s reheat at the model's default 900 W; MW-001 must pass",
             expect_pass: true,
+            requirement_ids: &["MW-001"],
             run: || run_scenario(NOMINAL_SCENARIO, ReheatConfig::nominal()),
         },
         RegisteredScenario {
@@ -549,6 +550,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Door opened at t = 45 s mid-cook; interlocks must reach doorOpenCutoff with RF 0 W within 20 ms (MW-004)",
             expect_pass: true,
+            requirement_ids: &["MW-001", "MW-004"],
             run: || run_scenario(DOOR_OPEN_SCENARIO, ReheatConfig::door_open()),
         },
         RegisteredScenario {
@@ -558,6 +560,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "FMEA PrimaryDoorInterlock::ContactsWeldedClosed + door opened at 45 s; monitor interlock alone must still meet MW-004",
             expect_pass: true,
+            requirement_ids: &["MW-001", "MW-004"],
             run: || run_scenario(PRIMARY_WELDED_SCENARIO, ReheatConfig::primary_welded()),
         },
         RegisteredScenario {
@@ -567,6 +570,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Deliberately broken interlock: both door interlocks ContactsWeldedClosed + door opened at 45 s; MW-004 must FAIL (proves the monitor detects violations)",
             expect_pass: false,
+            requirement_ids: &["MW-001", "MW-004"],
             run: || run_scenario(BROKEN_INTERLOCK_SCENARIO, ReheatConfig::broken_interlock()),
         },
     ]

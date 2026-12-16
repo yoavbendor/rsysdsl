@@ -338,6 +338,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Cordless drill on 18V 5Ah pack under rated 550 W load; TOOL-001/002/003 must pass",
             expect_pass: true,
+            requirement_ids: &["TOOL-001", "TOOL-002", "TOOL-003"],
             run: || run_scenario(DRILL_5AH_SCENARIO, ToolSimConfig::drill_5ah()),
         },
         RegisteredScenario {
@@ -347,6 +348,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Cordless drill on 18V 2Ah pack under rated 550 W load; TOOL-001 must FAIL (variant trade-off)",
             expect_pass: false,
+            requirement_ids: &["TOOL-001", "TOOL-002", "TOOL-003"],
             run: || run_scenario(DRILL_2AH_SCENARIO, ToolSimConfig::drill_2ah()),
         },
         RegisteredScenario {
@@ -356,6 +358,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Blocked cooling vents at t = 40 s -> motor crosses cutoffTemp -> ThermalCutoff; TOOL-002 must FAIL",
             expect_pass: false,
+            requirement_ids: &["TOOL-001", "TOOL-002", "TOOL-003"],
             run: || run_scenario(OVERHEAT_SCENARIO, ToolSimConfig::overheat_fault()),
         },
     ]

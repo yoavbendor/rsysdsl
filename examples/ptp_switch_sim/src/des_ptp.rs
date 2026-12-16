@@ -676,6 +676,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "20 s uncongested 4-node gPTP convergence (gm->sw->client1/client2); PTP-001 must pass",
             expect_pass: true,
+            requirement_ids: &["PTP-001"],
             run: || run_ptp_scenario(GPTP_SPIKE_SCENARIO, PtpDesConfig::gptp_spike()),
         },
         RegisteredScenario {
@@ -685,6 +686,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "20 s oversubscribed egress (~142 into 100 Mbps) with untagged_class=0; PTP-002 & PTP-003 must pass",
             expect_pass: true,
+            requirement_ids: &["PTP-002", "PTP-003"],
             run: || run_ptp_scenario(QOS_PROTECTED_SCENARIO, PtpDesConfig::qos_protected()),
         },
         RegisteredScenario {
@@ -694,6 +696,7 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             model: MODEL_NAME,
             description: "Deliberately unprotected untagged_class=1 under contention; PTP-002/PTP-003 must FAIL",
             expect_pass: false,
+            requirement_ids: &["PTP-002", "PTP-003"],
             run: || run_ptp_scenario(QOS_UNPROTECTED_SCENARIO, PtpDesConfig::qos_unprotected()),
         },
     ]

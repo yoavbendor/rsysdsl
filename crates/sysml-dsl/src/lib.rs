@@ -82,7 +82,8 @@ pub mod prelude {
         EvaluableRequirement, IndependentFrom, NoStdTransitionError, Performs, StepOutcome, PortConnectable,
         Qm, Quantity, SafetyGoal, Satisfies, SatisfiesSubject, Specializes, SymmetricPort, SysmlActionCore,
         SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore, SysmlItemCore, SysmlPartCore,
-        SysmlPortCore, SysmlRequirementCore, SysmlStateCore, ToScalar, Verifies,
+        SysmlPortCore, SysmlRequirementCore, SysmlStateCore, SysmlVerificationCore, ToScalar,
+        Verifies,
     };
     #[cfg(feature = "reflect")]
     pub use sysml_ir::{

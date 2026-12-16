@@ -27,6 +27,7 @@ pub struct Monitor<S> {
     pub(crate) requirement_id: String,
     pub(crate) requirement_name: String,
     pub(crate) satisfied_by: String,
+    pub(crate) verified_by: Option<String>,
     pub(crate) pass_message: String,
     pub(crate) fail_message: String,
     pub(crate) sampling: Sampling,
@@ -44,6 +45,7 @@ impl<S: 'static> Monitor<S> {
             requirement_name: id.clone(),
             requirement_id: id,
             satisfied_by: String::new(),
+            verified_by: None,
             pass_message: "requirement held".to_string(),
             fail_message: "requirement violated".to_string(),
             sampling: Sampling::EveryStep,
@@ -64,6 +66,7 @@ impl<S: 'static> Monitor<S> {
             requirement_name: R::SYSML_NAME.to_string(),
             requirement_id: R::REQ_ID.to_string(),
             satisfied_by: String::new(),
+            verified_by: None,
             pass_message: "requirement held".to_string(),
             fail_message: "requirement violated".to_string(),
             sampling: Sampling::EveryStep,
@@ -83,10 +86,40 @@ impl<S: 'static> Monitor<S> {
 
     /// Compile-time `test -> req` link: instantiates a model requirement `R` and proves via `rustc`
     /// that verification case `V` declares `#[sysml::verify(req = R)]` (`V: Verifies<R>`).
-    pub fn verified_by<V: sysml_ir::Verifies<R>, R: EvaluableRequirement>(
+    ///
+    /// Passing a verification case `V` that does not implement `Verifies<R>` fails to compile:
+    ///
+    /// ```compile_fail
+    /// use sysml_ir::{AnySubject, EvaluableRequirement, SysmlRequirementCore, SysmlVerificationCore};
+    /// use sysml_sim::Monitor;
+    ///
+    /// struct State;
+    /// struct MyReq;
+    /// impl SysmlRequirementCore for MyReq {
+    ///     type Subject = AnySubject;
+    ///     const REQ_ID: &'static str = "REQ-1";
+    ///     const SYSML_NAME: &'static str = "MyReq";
+    /// }
+    /// impl EvaluableRequirement for MyReq {
+    ///     fn evaluate(&self) -> bool { true }
+    /// }
+    ///
+    /// struct UnlinkedCase;
+    /// impl SysmlVerificationCore for UnlinkedCase {
+    ///     const SYSML_NAME: &'static str = "UnlinkedCase";
+    /// }
+    ///
+    /// let _ = Monitor::<State>::verified_by::<UnlinkedCase, MyReq>(|_| MyReq);
+    /// ```
+    pub fn verified_by<
+        V: sysml_ir::SysmlVerificationCore + sysml_ir::Verifies<R>,
+        R: EvaluableRequirement,
+    >(
         build: impl Fn(&S) -> R + 'static,
     ) -> Self {
-        Self::requirement(build)
+        let mut m = Self::requirement(build);
+        m.verified_by = Some(V::SYSML_NAME.to_string());
+        m
     }
 
     /// Sample only once at the end of the run instead of every step.
@@ -204,6 +237,7 @@ impl MonitorState {
             requirement_id: m.requirement_id.clone(),
             requirement_name: m.requirement_name.clone(),
             satisfied_by: m.satisfied_by.clone(),
+            verified_by: m.verified_by.clone(),
             pass,
             sampling: m.sampling,
             samples: self.samples,
@@ -223,6 +257,9 @@ pub struct Verdict {
     pub requirement_id: String,
     pub requirement_name: String,
     pub satisfied_by: String,
+    /// Name of the modeled `#[sysml::verification]` case when constructed via `Monitor::verified_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_by: Option<String>,
     pub pass: bool,
     pub sampling: Sampling,
     pub samples: usize,

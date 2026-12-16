@@ -5,14 +5,15 @@
 //! allocation, state-machine, ISO 26262 safety, and product-line impacts across a `sysml_ir::Model`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;
 use sysml_ir::{
-    AllocationUsage, Model, Package, PackageMember, PartDef, PartUsage, PlRole, RequirementDef,
-    RequirementUsage, SatisfyStmt, StateDef, VerificationDef,
+    AllocationUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, PlRole,
+    RequirementDef, RequirementUsage, SatisfyStmt, StateDef, VerificationDef,
 };
 
 use crate::product_line::PlIndex;
+use crate::roles::{AttrValue, RoleIndex};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BoundTarget {
@@ -41,6 +42,9 @@ pub struct BlastRadiusReport {
     pub model: String,
     pub query: String,
     pub found: bool,
+    /// Populated when `query` matched 2+ requirements across packages (`found` is `false`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_matches: Vec<String>,
     pub req_id: Option<String>,
     pub req_name: Option<String>,
     pub package: Option<String>,
@@ -52,6 +56,9 @@ pub struct BlastRadiusReport {
     pub satisfied_by: Vec<String>,
     pub bound_attributes: Vec<BoundTarget>,
     pub budget_bindings: Vec<BudgetBinding>,
+    /// Sub-parts/attributes under bound `budget(role)` assemblies that contribute to that role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budget_contributors: Vec<String>,
     pub refines_upstream: Vec<String>,
     pub refined_by_downstream: Vec<String>,
     pub verified_by: Vec<String>,
@@ -192,6 +199,7 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
     }
 }
 
+#[derive(Clone, Copy)]
 struct TargetReq<'a> {
     pkg_name: &'a str,
     qpkg: &'a str,
@@ -199,6 +207,10 @@ struct TargetReq<'a> {
 }
 
 impl<'a> TargetReq<'a> {
+    fn key(&self) -> String {
+        format!("{}::{}", self.qpkg, self.def.name)
+    }
+
     fn matches_def_type(&self, raw: &str) -> bool {
         let trimmed = raw.trim();
         if trimmed.contains("::") {
@@ -243,9 +255,10 @@ impl<'a> TargetReq<'a> {
     }
 }
 
-fn find_target_req<'a>(idx: &'a IndexedModel<'a>, query: &str) -> Option<TargetReq<'a>> {
+fn find_target_reqs<'a>(idx: &'a IndexedModel<'a>, query: &str) -> Vec<TargetReq<'a>> {
     let q = query.trim();
     let q_unquoted = q.trim_matches('\'');
+    let mut out = Vec::new();
     for (pkg_name, qpkg, rdef) in &idx.req_defs {
         let short_match = rdef
             .short_name
@@ -255,14 +268,14 @@ fn find_target_req<'a>(idx: &'a IndexedModel<'a>, query: &str) -> Option<TargetR
         let qname_match = format!("{qpkg}::{}", rdef.name).eq_ignore_ascii_case(q)
             || format!("{pkg_name}::{}", rdef.name).eq_ignore_ascii_case(q);
         if short_match || name_match || qname_match {
-            return Some(TargetReq {
+            out.push(TargetReq {
                 pkg_name,
                 qpkg,
                 def: rdef,
             });
         }
     }
-    None
+    out
 }
 
 fn child_usage_to_type(
@@ -385,7 +398,7 @@ fn walk_req_usage(
     default_label: &str,
     enclosing_map: &BTreeMap<String, String>,
     global_map: &BTreeMap<String, String>,
-    target: &TargetReq<'_>,
+    targets: &[TargetReq<'_>],
     part_defs_by_name: &BTreeMap<String, &PartDef>,
     satisfied_by: &mut BTreeSet<String>,
     satisfying_part_defs: &mut BTreeSet<String>,
@@ -398,7 +411,10 @@ fn walk_req_usage(
         record_req_usage_map(nested, &mut local_map, &mut BTreeMap::new());
     }
     for s in &ru.satisfies {
-        if target.matches_ref(&s.requirement, &local_map, global_map) {
+        if targets
+            .iter()
+            .any(|t| t.matches_ref(&s.requirement, &local_map, global_map))
+        {
             let label = s.by.clone().unwrap_or_else(|| default_label.to_string());
             let resolved_def = s
                 .by
@@ -417,7 +433,10 @@ fn walk_req_usage(
         }
     }
     for v in &ru.verifies {
-        if target.matches_ref(&v.requirement, &local_map, global_map) {
+        if targets
+            .iter()
+            .any(|t| t.matches_ref(&v.requirement, &local_map, global_map))
+        {
             verified_by.insert(v.by.clone().unwrap_or_else(|| ru.name.clone()));
         }
     }
@@ -428,7 +447,7 @@ fn walk_req_usage(
             &nested.name,
             &local_map,
             global_map,
-            target,
+            targets,
             part_defs_by_name,
             satisfied_by,
             satisfying_part_defs,
@@ -445,7 +464,7 @@ fn walk_part_usage(
     owner_part: Option<&PartDef>,
     enclosing_map: &BTreeMap<String, String>,
     global_map: &BTreeMap<String, String>,
-    target: &TargetReq<'_>,
+    targets: &[TargetReq<'_>],
     part_defs_by_name: &BTreeMap<String, &PartDef>,
     satisfied_by: &mut BTreeSet<String>,
     satisfying_part_defs: &mut BTreeSet<String>,
@@ -469,7 +488,10 @@ fn walk_part_usage(
         .unwrap_or_default();
 
     for s in &pu.satisfies {
-        if target.matches_ref(&s.requirement, &local_map, global_map) {
+        if targets
+            .iter()
+            .any(|t| t.matches_ref(&s.requirement, &local_map, global_map))
+        {
             let label = s.by.clone().unwrap_or_else(|| pu_label.clone());
             let resolved_def = s
                 .by
@@ -497,7 +519,7 @@ fn walk_part_usage(
             &pu_label,
             &local_map,
             global_map,
-            target,
+            targets,
             part_defs_by_name,
             satisfied_by,
             satisfying_part_defs,
@@ -512,7 +534,7 @@ fn walk_part_usage(
             pu_type_def.or(owner_part),
             &local_map,
             global_map,
-            target,
+            targets,
             part_defs_by_name,
             satisfied_by,
             satisfying_part_defs,
@@ -596,11 +618,13 @@ pub fn compute_blast_radius(
     let model_name = model_name.into();
     let idx = index_model(model);
 
-    let Some(target) = find_target_req(&idx, req_query) else {
+    let matches = find_target_reqs(&idx, req_query);
+    if matches.is_empty() {
         return BlastRadiusReport {
             model: model_name.clone(),
             query: req_query.to_string(),
             found: false,
+            ambiguous_matches: Vec::new(),
             req_id: None,
             req_name: None,
             package: None,
@@ -609,6 +633,7 @@ pub fn compute_blast_radius(
             satisfied_by: Vec::new(),
             bound_attributes: Vec::new(),
             budget_bindings: Vec::new(),
+            budget_contributors: Vec::new(),
             refines_upstream: Vec::new(),
             refined_by_downstream: Vec::new(),
             verified_by: Vec::new(),
@@ -622,7 +647,46 @@ pub fn compute_blast_radius(
                 "Requirement `{req_query}` was not found in non-library packages of `{model_name}`."
             )],
         };
-    };
+    }
+    if matches.len() > 1 {
+        let ambiguous_matches: Vec<String> = matches
+            .iter()
+            .map(TargetReq::key)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let note = format!(
+            "ambiguous requirement query `{req_query}` matched {} requirements ({}); disambiguate with `<Package>::<Name>` or a unique requirement ID",
+            ambiguous_matches.len(),
+            ambiguous_matches.join(", ")
+        );
+        return BlastRadiusReport {
+            model: model_name,
+            query: req_query.to_string(),
+            found: false,
+            ambiguous_matches,
+            req_id: None,
+            req_name: None,
+            package: None,
+            design_coupled: false,
+            total_impacted_elements: 0,
+            satisfied_by: Vec::new(),
+            bound_attributes: Vec::new(),
+            budget_bindings: Vec::new(),
+            budget_contributors: Vec::new(),
+            refines_upstream: Vec::new(),
+            refined_by_downstream: Vec::new(),
+            verified_by: Vec::new(),
+            allocated_actions: Vec::new(),
+            connected_neighbors: Vec::new(),
+            allocated_peers: Vec::new(),
+            affected_states: Vec::new(),
+            affected_safety: Vec::new(),
+            affected_products: Vec::new(),
+            notes: vec![note],
+        };
+    }
+    let target = matches[0];
 
     let req_id = target
         .def
@@ -639,7 +703,50 @@ pub fn compute_blast_radius(
     let mut verified_by = BTreeSet::new();
     let mut allocated_actions = BTreeSet::new();
 
-    // 2a. Satisfy links & bindings + PartDef/PartUsage/RequirementUsage verifies
+    // 2a. Refinements upstream & transitive downstream (cycle-safe)
+    for rf in &target.def.refinements {
+        let client = simple_name(&rf.client);
+        if rf.client.trim().is_empty()
+            || client == target.def.name
+            || target.def.short_name.as_deref() == Some(client)
+        {
+            refines_upstream.insert(rf.supplier.clone());
+        }
+    }
+    for sp in &target.def.specializes {
+        refines_upstream.insert(sp.clone());
+    }
+
+    let mut visited_reqs: BTreeSet<String> = BTreeSet::from([target.key()]);
+    let mut all_targets: Vec<TargetReq<'_>> = vec![target];
+    let mut req_queue: VecDeque<TargetReq<'_>> = VecDeque::from([target]);
+    while let Some(cur) = req_queue.pop_front() {
+        for (pkg_name, qpkg, other) in &idx.req_defs {
+            let other_map = idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
+            let refines_cur = other
+                .refinements
+                .iter()
+                .any(|rf| cur.matches_ref(&rf.supplier, &other_map, &idx.global_usage_map))
+                || other
+                    .specializes
+                    .iter()
+                    .any(|sp| cur.matches_ref(sp, &other_map, &idx.global_usage_map));
+            if refines_cur {
+                let child = TargetReq {
+                    pkg_name,
+                    qpkg,
+                    def: other,
+                };
+                if visited_reqs.insert(child.key()) {
+                    refined_by_downstream.insert(other.name.clone());
+                    all_targets.push(child);
+                    req_queue.push_back(child);
+                }
+            }
+        }
+    }
+
+    // 2b. Satisfy links & bindings + PartDef/PartUsage/RequirementUsage verifies across {target} U downstream_targets
     for (_, qpkg, p) in &idx.part_defs {
         let mut part_map = idx
             .pkg_usage_maps
@@ -651,7 +758,10 @@ pub fn compute_blast_radius(
         }
 
         for s in &p.satisfies {
-            if target.matches_ref(&s.requirement, &part_map, &idx.global_usage_map) {
+            if all_targets
+                .iter()
+                .any(|t| t.matches_ref(&s.requirement, &part_map, &idx.global_usage_map))
+            {
                 let part_label = s.by.clone().unwrap_or_else(|| p.name.clone());
                 let resolved_def = match &s.by {
                     Some(by) => resolve_part_path_to_def(Some(p), by, &idx.part_defs_by_name),
@@ -669,7 +779,10 @@ pub fn compute_blast_radius(
             }
         }
         for v in &p.verifies {
-            if target.matches_ref(&v.requirement, &part_map, &idx.global_usage_map) {
+            if all_targets
+                .iter()
+                .any(|t| t.matches_ref(&v.requirement, &part_map, &idx.global_usage_map))
+            {
                 verified_by.insert(v.by.clone().unwrap_or_else(|| p.name.clone()));
             }
         }
@@ -680,7 +793,7 @@ pub fn compute_blast_radius(
                 &p.name,
                 &part_map,
                 &idx.global_usage_map,
-                &target,
+                &all_targets,
                 &idx.part_defs_by_name,
                 &mut satisfied_by,
                 &mut satisfying_part_defs,
@@ -695,7 +808,7 @@ pub fn compute_blast_radius(
                 Some(p),
                 &part_map,
                 &idx.global_usage_map,
-                &target,
+                &all_targets,
                 &idx.part_defs_by_name,
                 &mut satisfied_by,
                 &mut satisfying_part_defs,
@@ -713,7 +826,7 @@ pub fn compute_blast_radius(
             None,
             &pkg_map,
             &idx.global_usage_map,
-            &target,
+            &all_targets,
             &idx.part_defs_by_name,
             &mut satisfied_by,
             &mut satisfying_part_defs,
@@ -731,7 +844,7 @@ pub fn compute_blast_radius(
             &ru.name,
             &pkg_map,
             &idx.global_usage_map,
-            &target,
+            &all_targets,
             &idx.part_defs_by_name,
             &mut satisfied_by,
             &mut satisfying_part_defs,
@@ -754,7 +867,10 @@ pub fn compute_blast_radius(
 
     for (qpkg, s) in &idx.pkg_satisfies {
         let pkg_map = idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
-        if target.matches_ref(&s.requirement, &pkg_map, &idx.global_usage_map) {
+        if all_targets
+            .iter()
+            .any(|t| t.matches_ref(&s.requirement, &pkg_map, &idx.global_usage_map))
+        {
             let pkg_short = qpkg.rsplit("::").next().unwrap_or(qpkg);
             let label = s.by.clone().unwrap_or_else(|| pkg_short.to_string());
             let resolved_def = s.by.as_deref().and_then(|by| {
@@ -786,46 +902,14 @@ pub fn compute_blast_radius(
         }
     }
 
-    // 2b. Refinements upstream & downstream
-    for rf in &target.def.refinements {
-        let client = simple_name(&rf.client);
-        if rf.client.trim().is_empty()
-            || client == target.def.name
-            || target.def.short_name.as_deref() == Some(client)
-        {
-            refines_upstream.insert(rf.supplier.clone());
-        }
-    }
-    for sp in &target.def.specializes {
-        refines_upstream.insert(sp.clone());
-    }
-
-    for (_, qpkg, other) in &idx.req_defs {
-        if std::ptr::eq(*other, target.def) {
-            continue;
-        }
-        let other_map = idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
-        let refines_target = other
-            .refinements
-            .iter()
-            .any(|rf| target.matches_ref(&rf.supplier, &other_map, &idx.global_usage_map))
-            || other
-                .specializes
-                .iter()
-                .any(|sp| target.matches_ref(sp, &other_map, &idx.global_usage_map));
-        if refines_target {
-            refined_by_downstream.insert(other.name.clone());
-        }
-    }
-
     // 2c. VerificationDefs
     for (_, qpkg, vd) in &idx.verification_defs {
         let pkg_map = idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
-        if vd
-            .verifies
-            .iter()
-            .any(|v| target.matches_ref(&v.requirement, &pkg_map, &idx.global_usage_map))
-        {
+        if vd.verifies.iter().any(|v| {
+            all_targets
+                .iter()
+                .any(|t| t.matches_ref(&v.requirement, &pkg_map, &idx.global_usage_map))
+        }) {
             verified_by.insert(vd.name.clone());
         }
     }
@@ -1046,9 +1130,75 @@ pub fn compute_blast_radius(
         }
     }
 
+    // 3f. Budget contributors (subtree expansion for bound budget(role) assemblies)
+    let mut budget_contributors = BTreeSet::new();
+    if !budget_bindings.is_empty() {
+        let role_idx = RoleIndex::new(model);
+        for bb in &budget_bindings {
+            let Some(target_role) = BudgetRole::parse(&bb.role) else {
+                continue;
+            };
+            if target_role == BudgetRole::None {
+                continue;
+            }
+            let root_pd = idx
+                .part_defs_by_name
+                .get(simple_name(&bb.part))
+                .copied()
+                .or_else(|| {
+                    pkg_part_usage_map
+                        .get(simple_name(&bb.part))
+                        .and_then(|ty| idx.part_defs_by_name.get(ty.as_str()).copied())
+                });
+            let Some(root_pd) = root_pd else {
+                continue;
+            };
+            let mut visited_parts = BTreeSet::new();
+            let mut stack = vec![(root_pd, Vec::<&sysml_ir::AttributeUsage>::new())];
+            while let Some((pd, overlays)) = stack.pop() {
+                if !visited_parts.insert(pd.name.clone()) {
+                    continue;
+                }
+                let attrs = role_idx.overlay_attributes(
+                    role_idx.effective_attributes(pd),
+                    &overlays,
+                    &pd.name,
+                );
+                for attr in &attrs {
+                    if attr.is_evidence {
+                        continue;
+                    }
+                    if attr.role == Some(target_role)
+                        && (!matches!(attr.value, AttrValue::Absent)
+                            || (!pd.is_abstract && attr.declared_in == pd.name))
+                    {
+                        budget_contributors
+                            .insert(format!("{}.{} [{}]", pd.name, attr.key, bb.role));
+                    }
+                }
+                for ep in role_idx.effective_parts(pd) {
+                    if ep.is_ref {
+                        continue;
+                    }
+                    if let Some(child_pd) = ep.type_name.as_deref().and_then(|t| {
+                        idx.part_defs_by_name
+                            .get(simple_name(t))
+                            .copied()
+                            .or_else(|| role_idx.get(t))
+                    }) {
+                        if !visited_parts.contains(&child_pd.name) {
+                            stack.push((child_pd, ep.attributes));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let satisfied_by: Vec<String> = satisfied_by.into_iter().collect();
     let bound_attributes: Vec<BoundTarget> = bound_attributes.into_iter().collect();
     let budget_bindings: Vec<BudgetBinding> = budget_bindings.into_iter().collect();
+    let budget_contributors: Vec<String> = budget_contributors.into_iter().collect();
     let refines_upstream: Vec<String> = refines_upstream.into_iter().collect();
     let refined_by_downstream: Vec<String> = refined_by_downstream.into_iter().collect();
     let verified_by: Vec<String> = verified_by.into_iter().collect();
@@ -1065,6 +1215,7 @@ pub fn compute_blast_radius(
     let total_impacted_elements = satisfied_by.len()
         + bound_attributes.len()
         + budget_bindings.len()
+        + budget_contributors.len()
         + refines_upstream.len()
         + refined_by_downstream.len()
         + verified_by.len()
@@ -1087,6 +1238,7 @@ pub fn compute_blast_radius(
         model: model_name,
         query: req_query.to_string(),
         found: true,
+        ambiguous_matches: Vec::new(),
         req_id: Some(req_id),
         req_name: Some(target.def.name.clone()),
         package: Some(target.qpkg.to_string()),
@@ -1095,6 +1247,7 @@ pub fn compute_blast_radius(
         satisfied_by,
         bound_attributes,
         budget_bindings,
+        budget_contributors,
         refines_upstream,
         refined_by_downstream,
         verified_by,
@@ -1120,6 +1273,12 @@ pub fn render_blast_radius_markdown(report: &BlastRadiusReport) -> String {
         let _ = writeln!(out, "- **Status:** NOT FOUND");
         for note in &report.notes {
             let _ = writeln!(out, "- **Note:** {note}");
+        }
+        if !report.ambiguous_matches.is_empty() {
+            let _ = writeln!(out, "\n## Ambiguous Matches\n");
+            for m in &report.ambiguous_matches {
+                let _ = writeln!(out, "- `{m}`");
+            }
         }
         return out;
     }
@@ -1170,6 +1329,7 @@ pub fn render_blast_radius_markdown(report: &BlastRadiusReport) -> String {
         out.push('\n');
     }
 
+    write_list(&mut out, "Budget Contributors", &report.budget_contributors);
     write_list(&mut out, "Refines (Upstream)", &report.refines_upstream);
     write_list(&mut out, "Refined By (Downstream)", &report.refined_by_downstream);
     write_list(&mut out, "Verified By", &report.verified_by);
@@ -1481,5 +1641,220 @@ mod tests {
         assert_eq!(report.total_impacted_elements, 0);
         assert_eq!(report.req_id, None);
         assert!(!report.notes.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_requirement_query_reports_all_candidates() {
+        let pkg_a = Package {
+            name: "PkgA".to_string(),
+            members: vec![PackageMember::RequirementDef(RequirementDef {
+                short_name: Some("REQ-A".to_string()),
+                name: "PowerReq".to_string(),
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        let pkg_b = Package {
+            name: "PkgB".to_string(),
+            members: vec![PackageMember::RequirementDef(RequirementDef {
+                short_name: Some("REQ-B".to_string()),
+                name: "PowerReq".to_string(),
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        let model = Model::new(vec![pkg_a, pkg_b]);
+
+        let amb = compute_blast_radius("amb_sys", &model, "PowerReq");
+        assert!(!amb.found);
+        assert_eq!(
+            amb.ambiguous_matches,
+            vec!["PkgA::PowerReq".to_string(), "PkgB::PowerReq".to_string()]
+        );
+        assert!(amb
+            .notes
+            .iter()
+            .any(|n| n.contains("ambiguous requirement query `PowerReq`")));
+        let md = render_blast_radius_markdown(&amb);
+        assert!(md.contains("PkgA::PowerReq"));
+        assert!(md.contains("PkgB::PowerReq"));
+
+        let resolved = compute_blast_radius("amb_sys", &model, "PkgB::PowerReq");
+        assert!(resolved.found);
+        assert!(resolved.ambiguous_matches.is_empty());
+        assert_eq!(resolved.package.as_deref(), Some("PkgB"));
+        assert_eq!(resolved.req_id.as_deref(), Some("REQ-B"));
+    }
+
+    #[test]
+    fn transitive_downstream_refinement_rolls_up_coupling_and_impacts() {
+        let pkg = Package {
+            name: "ChainPkg".to_string(),
+            members: vec![
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("REQ-TOP".to_string()),
+                    name: "TopReq".to_string(),
+                    // Cycle edge back from LeafReq -> TopReq in downstream traversal
+                    refinements: vec![RefinementDependency {
+                        client: "TopReq".to_string(),
+                        supplier: "LeafReq".to_string(),
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("REQ-MID".to_string()),
+                    name: "MidReq".to_string(),
+                    refinements: vec![RefinementDependency {
+                        client: "MidReq".to_string(),
+                        supplier: "TopReq".to_string(),
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("REQ-LEAF".to_string()),
+                    name: "LeafReq".to_string(),
+                    refinements: vec![RefinementDependency {
+                        client: "LeafReq".to_string(),
+                        supplier: "MidReq".to_string(),
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Motor".to_string(),
+                    satisfies: vec![SatisfyStmt {
+                        asserted: true,
+                        is_typed: true,
+                        requirement: "LeafReq".to_string(),
+                        by: None,
+                        bindings: vec![RequirementBinding {
+                            attribute: "actual".to_string(),
+                            value: Some("self.power".to_string()),
+                            total: None,
+                        }],
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        };
+
+        let report = compute_blast_radius("chain", &Model::new(vec![pkg]), "TopReq");
+        assert!(report.found);
+        assert!(report.design_coupled);
+        assert_eq!(
+            report.refined_by_downstream,
+            vec!["LeafReq".to_string(), "MidReq".to_string()]
+        );
+        assert_eq!(report.satisfied_by, vec!["Motor".to_string()]);
+        assert_eq!(
+            report.bound_attributes,
+            vec![BoundTarget {
+                part: "Motor".to_string(),
+                req_attr: "actual".to_string(),
+                design_path: "self.power".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn budget_binding_expands_contributing_subparts() {
+        use sysml_ir::AttributeUsage;
+
+        let pkg = Package {
+            name: "BudgetPkg".to_string(),
+            members: vec![
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("MASS-1".to_string()),
+                    name: "MassReq".to_string(),
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Motor".to_string(),
+                    attributes: vec![AttributeUsage {
+                        name: Some("mass".to_string()),
+                        value: Some("1.5".to_string()),
+                        unit: Some("kg".to_string()),
+                        budget_role: Some(BudgetRole::Mass),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Housing".to_string(),
+                    attributes: vec![AttributeUsage {
+                        name: Some("mass".to_string()),
+                        value: Some("0.8".to_string()),
+                        unit: Some("kg".to_string()),
+                        budget_role: Some(BudgetRole::Mass),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "Controller".to_string(),
+                    attributes: vec![AttributeUsage {
+                        name: Some("clockHz".to_string()),
+                        value: Some("1000000".to_string()),
+                        unit: Some("Hz".to_string()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PackageMember::PartDef(PartDef {
+                    name: "TopAssembly".to_string(),
+                    parts: vec![
+                        PartUsage {
+                            name: Some("motor".to_string()),
+                            type_names: vec!["Motor".to_string()],
+                            ..Default::default()
+                        },
+                        PartUsage {
+                            name: Some("housing".to_string()),
+                            type_names: vec!["Housing".to_string()],
+                            ..Default::default()
+                        },
+                        PartUsage {
+                            name: Some("ctrl".to_string()),
+                            type_names: vec!["Controller".to_string()],
+                            ..Default::default()
+                        },
+                    ],
+                    satisfies: vec![SatisfyStmt {
+                        asserted: true,
+                        is_typed: true,
+                        requirement: "MassReq".to_string(),
+                        by: None,
+                        bindings: vec![RequirementBinding {
+                            attribute: "total_mass".to_string(),
+                            value: None,
+                            total: Some(BudgetRole::Mass),
+                        }],
+                    }],
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        };
+
+        let report = compute_blast_radius("budget_sys", &Model::new(vec![pkg]), "MassReq");
+        assert!(report.found);
+        assert!(report.design_coupled);
+        assert_eq!(
+            report.budget_contributors,
+            vec![
+                "Housing.mass [mass]".to_string(),
+                "Motor.mass [mass]".to_string(),
+            ]
+        );
+        assert!(!report
+            .budget_contributors
+            .iter()
+            .any(|c| c.contains("Controller")));
+        assert!(report.total_impacted_elements >= 4);
+
+        let md = render_blast_radius_markdown(&report);
+        assert!(md.contains("## Budget Contributors"));
+        assert!(md.contains("Motor.mass [mass]"));
+        assert!(md.contains("Housing.mass [mass]"));
     }
 }

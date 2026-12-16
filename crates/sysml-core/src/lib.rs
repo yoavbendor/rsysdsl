@@ -31,5 +31,5 @@ pub use traits::{
     PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
     SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlField, SysmlFields,
     SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,
-    SysmlStateCore, ToScalar, Verifies,
+    SysmlStateCore, SysmlVerificationCore, ToScalar, Verifies,
 };

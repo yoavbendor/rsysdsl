@@ -619,6 +619,10 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
     Ok(quote! {
         #item
 
+        impl ::sysml_dsl::core_contracts::SysmlVerificationCore for #ident {
+            const SYSML_NAME: &'static str = #sysml_name;
+        }
+
         #rcfg
         impl #ident {
             pub fn verification_def() -> ::sysml_dsl::ir::VerificationDef {
