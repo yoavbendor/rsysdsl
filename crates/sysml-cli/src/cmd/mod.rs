@@ -4,8 +4,8 @@ pub(crate) mod quality;
 pub(crate) mod sim;
 
 pub(crate) use analysis::{
-    cmd_blast_radius, cmd_budget, cmd_elevate, cmd_reconcile, cmd_refute, cmd_slice,
-    cmd_trade_study, cmd_what_if,
+    cmd_blast_radius, cmd_budget, cmd_codependence, cmd_elevate, cmd_reconcile, cmd_refute,
+    cmd_slice, cmd_trade_study, cmd_what_if,
 };
 pub(crate) use io::{
     cmd_check, cmd_emit, cmd_lift, cmd_new, cmd_note, cmd_roundtrip_check, cmd_view,

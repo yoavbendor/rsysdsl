@@ -2179,3 +2179,89 @@ fn cli_blast_radius_reports_impact_coupling_and_missing() {
     assert_eq!(missing_json["found"], false);
 }
 
+#[test]
+fn cli_codependence_reports_matrix_pairwise_and_missing() {
+    // 1. Full matrix on power-tools-family (JSON + Markdown): TOOL-002 and TOOL-003 share CordlessToolBase
+    let full = Command::new(bin_path())
+        .args(["codependence", "--model", "power-tools-family"])
+        .output()
+        .expect("run rsysdsl codependence power-tools-family");
+    assert_eq!(
+        full.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full_json: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(full_json["model"], "power-tools-family");
+    assert_eq!(full_json["total_requirements"], 3);
+    assert!(full_json["coupled_pairs"].as_u64().unwrap() >= 1);
+    let pairs = full_json["pairs"].as_array().unwrap();
+    assert!(pairs.iter().any(|p| {
+        let a = p["req_a"].as_str().unwrap_or("");
+        let b = p["req_b"].as_str().unwrap_or("");
+        ((a.contains("TOOL-002") && b.contains("TOOL-003"))
+            || (a.contains("TOOL-003") && b.contains("TOOL-002")))
+            && p["shared_parts"]
+                .as_array()
+                .is_some_and(|sp| sp.iter().any(|x| x == "CordlessToolBase"))
+    }));
+
+    let full_md = Command::new(bin_path())
+        .args([
+            "codependence",
+            "--model",
+            "power-tools-family",
+            "--format",
+            "markdown",
+        ])
+        .output()
+        .expect("run rsysdsl codependence power-tools-family markdown");
+    assert_eq!(full_md.status.code(), Some(0));
+    let md_text = String::from_utf8(full_md.stdout).unwrap();
+    assert!(md_text.contains("Requirement Co-Dependence"), "{md_text}");
+    assert!(md_text.contains("CordlessToolBase"), "{md_text}");
+
+    // 2. Pairwise query TOOL-001 vs TOOL-002 -> explicitly returned (independent)
+    let pair = Command::new(bin_path())
+        .args([
+            "codependence",
+            "--model",
+            "power-tools-family",
+            "--req",
+            "TOOL-001",
+            "--req",
+            "TOOL-002",
+        ])
+        .output()
+        .expect("run rsysdsl codependence pairwise");
+    assert_eq!(
+        pair.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&pair.stderr)
+    );
+    let pair_json: serde_json::Value = serde_json::from_slice(&pair.stdout).unwrap();
+    let pair_arr = pair_json["pairs"].as_array().unwrap();
+    assert_eq!(pair_arr.len(), 1);
+    assert_eq!(pair_arr[0]["relationship"], "independent");
+
+    // 3. Missing requirement -> exit 2, missing_requirements populated
+    let missing = Command::new(bin_path())
+        .args([
+            "codependence",
+            "--model",
+            "power-tools-family",
+            "--req",
+            "NO-SUCH-REQ",
+        ])
+        .output()
+        .expect("run rsysdsl codependence NO-SUCH-REQ");
+    assert_eq!(missing.status.code(), Some(2));
+    let missing_json: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(
+        missing_json["missing_requirements"],
+        serde_json::json!(["NO-SUCH-REQ"])
+    );
+}
+
