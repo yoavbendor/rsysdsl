@@ -29,12 +29,14 @@ recorded reason. Otherwise your whole round is thrown away.
    `will` with another party as subject: assumption). `req_finder` prints a hint and its evidence; correct it
    when the passage says otherwise. Only contradictions among `required` statements fail the build; the others
    are trade-offs, reported as warnings.
-4. **Relate the batch's logic statements with rules.** A `require_logic` statement alone (`halts(mpcc)`) is
-   checked against nothing. Write, on the package, the `#[sysml::logic_rule]`s the section implies about its
-   statements: one successor configuration per configuration and fault; two different actions for the same case
-   exclude each other; a part cannot be in two modes at once; an order cannot run both ways. Then the build finds
-   the contradictions between requirements. `req_finder.py ... --crate <PROJ>/crate` lists the statements no rule
-   relates; the ratchet rejects a round in which their number rises.
+4. **Write logic statements in a small shared vocabulary, and constrain it.** A statement on a relation of its
+   own (`halts_on_mpe_failure(mpcc)`) can never meet another one, so nothing can contradict it. Per batch, choose a
+   few relations the section's statements share (`mode(Part, M)`, `action(Config, Fault, A)`, `provides(Part, S)`,
+   `before(A, B)`) and write each statement with them. Then add the constraints the section implies, as
+   `#[sysml::logic_rule]`s concluding `false`: one mode or value per part (`mode(P, A) && mode(P, B) && A != B =>
+   false`), one action per configuration and fault, no order both ways. A rule that only renames a relation checks
+   nothing. `req_finder.py ... --crate <PROJ>/crate` lists the statements no constraint reaches and counts the
+   relations; the ratchet rejects a round that does not lower that number while it is above zero.
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),

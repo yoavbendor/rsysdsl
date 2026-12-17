@@ -368,14 +368,14 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
     # more structure, but the requirements batch was skipped: rejected
     dec = run(40, 1)
     assert dec["decision"] == "rejected" and any("no requirements batch" in r for r in dec["reasons"])
-    # the batch taken, but its logic statements related by no rule: rejected
-    dec = run(25, 3)
-    assert dec["decision"] == "rejected" and any("no rule relates" in r for r in dec["reasons"])
+    # the batch taken, but no logic statement newly checked by a constraint: rejected
+    dec = run(25, 1)
+    assert dec["decision"] == "rejected" and any("no constraint reaches" in r for r in dec["reasons"])
     # the batch taken and its statements related: accepted, with both as progress
     dec = run(25, 0)
     assert dec["decision"] == "accepted", dec["reasons"]
     assert "requirements open 40 -> 25" in dec["progress"]
-    assert "logic statements no rule relates 1 -> 0" in dec["progress"]
+    assert "logic statements no constraint reaches 1 -> 0" in dec["progress"]
 
 
 def test_requirement_metrics_split_adds_nothing():

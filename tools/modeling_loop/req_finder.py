@@ -260,8 +260,10 @@ PRED = re.compile(r"\b([a-z_]\w*)\s*\(")
 
 def logic_summary(rust_src: str) -> dict:
     """The crate's logic statements and whether anything checks them. A `require_logic` statement is checked when
-    a rule (a `logic_rule`, or a statement with `=>`) has one of its relations in its conditions: only then can the
-    compile-time check find a contradiction in it. `unchecked` lists the statements nothing relates."""
+    one of its relations can reach a constraint (a rule concluding `false`) through the rules: only then can the
+    compile-time check find a contradiction in it. A rule that only renames a relation (`a(X) => b(X)`) checks
+    nothing by itself. `unchecked` lists the statements no constraint reaches; `relations` counts the distinct
+    relations the statements use (many statements on few shared relations is what lets constraints meet them)."""
     stmts, rules, facts = [], [], 0
     for kind, _id, text in LOGIC_ATTR.findall(rust_src):
         if kind == "logic_fact":
@@ -270,9 +272,21 @@ def logic_summary(rust_src: str) -> dict:
             rules.append(text)
         if kind == "require_logic":
             stmts.append(text)
-    in_conditions = {p for r in rules for p in PRED.findall(r.split("=>")[0])}
-    unchecked = [t for t in stmts if "=>" not in t and not set(PRED.findall(t)) & in_conditions]
-    return {"statements": len(stmts), "rules": len(rules), "facts": facts, "unchecked": unchecked}
+    split = [(set(PRED.findall(r.split("=>")[0])), r.split("=>", 1)[1].strip()) for r in rules]
+    # relations that feed a constraint, directly or through rules whose conclusion does
+    reach = {p for body, head in split if head == "false" for p in body}
+    grew = True
+    while grew:
+        grew = False
+        for body, head in split:
+            hp = PRED.findall(head)
+            if hp and hp[0] in reach and not body <= reach:
+                reach |= body
+                grew = True
+    unchecked = [t for t in stmts if "=>" not in t and not set(PRED.findall(t)) & reach]
+    relations = {p for t in stmts for p in PRED.findall(t)}
+    return {"statements": len(stmts), "rules": len(rules), "facts": facts, "relations": len(relations),
+            "unchecked": unchecked}
 
 
 def crate_source(crate: Path) -> str:
@@ -703,8 +717,9 @@ def main():
     )
     if a.crate:
         lg_ = logic_summary(crate_source(a.crate))
-        print(f"Logic: {lg_['statements']} require_logic statements, {lg_['rules']} rules, {lg_['facts']} facts; "
-              f"{len(lg_['unchecked'])} statements no rule relates (nothing can contradict them):")
+        print(f"Logic: {lg_['statements']} require_logic statements on {lg_['relations']} distinct relations, "
+              f"{lg_['rules']} rules, {lg_['facts']} facts; {len(lg_['unchecked'])} statements no constraint "
+              "(a rule concluding `false`) reaches, so nothing can contradict them:")
         for t in lg_["unchecked"][:15]:
             print(f"  {t}")
     if res["unconnected"]:

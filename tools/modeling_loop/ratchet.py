@@ -157,7 +157,7 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
     m["requirements"]["open"] = open_requirements(proj, model, cfg)
     lgs = rf.logic_summary(rf.crate_source(proj / "crate"))
-    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts")} | {"unchecked": len(lgs["unchecked"])}
+    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {"unchecked": len(lgs["unchecked"])}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -217,11 +217,12 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                 "the next batch of the requirements plan in survey.md: model its requirements or decide them with "
                 "harvest.py decide (req_finder.py --section <batch> lists them)")
         pl, ml = prev.get("logic", {}).get("unchecked"), m.get("logic", {}).get("unchecked")
-        if pl is not None and ml is not None and ml > pl:
+        if pl and ml is not None and ml >= pl:
             dec["reasons"].append(
-                f"require_logic statements that no rule relates rose from {pl} to {ml}: nothing can contradict them. "
-                "Add the rules that relate the batch's statements (#[sysml::logic_rule] on the package; "
-                "req_finder.py --crate <crate> lists them)")
+                f"logic statements no constraint reaches: {ml} (were {pl}); nothing can contradict them. Every round "
+                "lowers this: put the statements on a few shared relations and add the constraints the sections "
+                "imply (#[sysml::logic_rule] concluding `false`: one value per part, exclusive modes or actions, "
+                "no order both ways). req_finder.py --crate <crate> lists them")
         pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
         if mu > pu:
             loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
@@ -266,7 +267,7 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"requirements open {po_} -> {rq['open']}")
         lq, plq = m.get("logic", {}), prev.get("logic", {})
         if plq and lq.get("unchecked", 0) < plq.get("unchecked", 0):
-            dec["progress"].append(f"logic statements no rule relates {plq['unchecked']} -> {lq['unchecked']}")
+            dec["progress"].append(f"logic statements no constraint reaches {plq['unchecked']} -> {lq['unchecked']}")
         if rq.get("unconnected", 0) < prq.get("unconnected", 0):
             dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:

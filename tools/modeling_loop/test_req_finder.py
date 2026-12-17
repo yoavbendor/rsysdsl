@@ -488,11 +488,21 @@ pub mod p {
     #[sysml::requirement(id = "R3")]
     #[sysml::require_logic("degraded(X) => alarm(X)")]
     pub struct C;
+    #[sysml::requirement(id = "R4")]
+    #[sysml::require_logic("provides_api(scheduler, install_task)")]
+    pub struct D;
+    #[sysml::requirement(id = "R5")]
+    #[sysml::require_logic("mode(ne, isync)")]
+    pub struct E;
 }
+#[sysml::logic_rule(id = "rename", "provides_api(X, Y) => provides(X, Y)")]
+#[sysml::logic_rule(id = "via", "in_mode(P, M) => mode(P, M)")]
+#[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
 '''
         lg = req_finder.logic_summary(src)
-        self.assertEqual((lg["statements"], lg["rules"], lg["facts"]), (3, 2, 1))
-        self.assertEqual(lg["unchecked"], ["halts_on_mpe_failure(mpcc)"])
+        self.assertEqual((lg["statements"], lg["rules"], lg["facts"], lg["relations"]), (5, 5, 1, 6))
+        # a renaming rule checks nothing; a constraint (or a rule feeding one) does
+        self.assertEqual(lg["unchecked"], ["halts_on_mpe_failure(mpcc)", "provides_api(scheduler, install_task)"])
 
     def test_corporate_wiki_requirements(self):
         with tempfile.TemporaryDirectory() as td:
