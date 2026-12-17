@@ -292,6 +292,52 @@ base system plus its own members. `part :>> c2 { port :>> eth { … } }` changes
 the production configuration stays clean and each fault scenario is a small part next to it
 (`tests/config_check.rs`).
 
+## Burst-alignment bounds
+
+`sysml_net::sim::burst_bounds` (PLAN P2) bounds every egress queue without running the
+simulator. It uses the simulator's own setup: routes (shortest or allocated), multicast trees
+and broadcast flooding, frame sizes after IP fragmentation, PCP-to-queue maps, link speeds,
+PHY, cable and fabric latencies, host transmit processing and NIC shapers.
+
+Each queue gets two bounds, in frame bytes (what the simulator's `occupancy` counts):
+
+- **modelled phases** (`backlog_b`): gPTP talkers release on their modelled `phase`, each
+  within the `SyncAccuracy` budget (`maxOffset`); one talker's streams stay locked to each
+  other. Exact over one hyperperiod.
+- **worst alignment** (`worst_backlog_b`): every talker's clock free, so different talkers'
+  bursts line up the worst way (start-up before the clocks settle, lost sync, no gPTP).
+
+The method is network calculus on the exact release pattern: each stream's earliest and latest
+arrival at a queue (its delay range, solved hop by hop with the upstream queues' delay bounds),
+each input link's rate and shaper as an arrival limit, one lower-priority frame of blocking and
+a gPTP allowance. `queue q` is bounded by all queues `>= q` together (strict priority). Periods
+that are almost but not exactly commensurate (`0.033333 [s]` against 100 ms) slide against each
+other; the modelled-phase bound holds for `sim.duration`, and a note says how fast they slide.
+
+| Check | Finding |
+|---|---|
+| `link_overload` | error: the streams' average rate on a port, gPTP included, reaches the link (or the NIC shaper's rate) |
+| `coherent_burst_backlog` | info: where streams from two or more inputs or talkers converge, the backlog and delay bounds |
+| `buffer_overflow_risk` | a queue `capacity` below its bound: error with modelled phases, warning when only the worst alignment overflows; a bridge's `sharedBuffer` below one port's bound: error, below the ports' bounds added up: warning |
+
+On Baseline8 with every sensor sending `singleBurst` at phase 0, the bound at sw1 → ecu1 is
+629.6 kB (the simulator reaches 627 kB; PLAN §1 gives about 608 kB) and sd1's delay bound is
+9.6 ms (§1: about 9.7 ms). `perLineBurst` gives 10 kB there and `paced` 78 kB. Staggering the
+phases (`tests/shaping.rs`) brings it to 64 kB, against 630 kB if the talkers lose sync.
+
+The simulator is the oracle: in every scenario of `tests/burst_bounds.rs` (the three patterns,
+staggered phases, shaped NICs, transparent bridges, a multicast group, a broadcast, several
+seeds) no queue ever holds more than its bound. Allows work as for the configuration checks
+(`allow = ("buffer_overflow_risk: drop study")` on the port, its link or its bridge).
+`net-check` prints all three (infos included) with the per-queue bounds in its JSON, `net-sim`
+prints errors and warnings and puts the bounds in the run header next to the run's queue peaks,
+and `check_network!` fails on the errors.
+
+Not covered: credit-based and time-aware shapers in bridges (the simulator runs strict
+priority), and multicast groups that overflow a bridge's `multicastEntries` (flooded there by
+the simulator, counted here only on the group's tree). Distributions without a `bound` (normal,
+exponential) are taken at their mean, with a note.
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.

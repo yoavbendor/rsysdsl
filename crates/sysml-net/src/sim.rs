@@ -35,7 +35,10 @@ use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
 use crate::wire;
 
+mod bound;
 mod mcast;
+
+pub use bound::{burst_bounds, BurstReport, QueueBound};
 
 const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
 const UNLOCKED: usize = 0;

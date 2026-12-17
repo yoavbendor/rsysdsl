@@ -17,7 +17,27 @@ use crate::spec::{Allow, LoopProtection, NetSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 3] = ["mac_clash", "ip_clash", "l2_loop"];
+pub const CHECKS: [&str; 6] = [
+    "mac_clash",
+    "ip_clash",
+    "l2_loop",
+    "link_overload",
+    "coherent_burst_backlog",
+    "buffer_overflow_risk",
+];
+
+/// How bad a finding is when no element allows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// The configuration is wrong: `net-check` and `check_network!` fail.
+    #[default]
+    Error,
+    /// It can go wrong in some conditions (start-up, lost sync, peaks that coincide).
+    Warning,
+    /// A computed figure worth seeing (a convergence point and its bounds).
+    Info,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
@@ -29,11 +49,13 @@ pub struct Finding {
     /// The reason an element gave for allowing this check; `None`: an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed: Option<String>,
+    #[serde(default)]
+    pub severity: Severity,
 }
 
 impl Finding {
     pub fn is_error(&self) -> bool {
-        self.allowed.is_none()
+        self.allowed.is_none() && self.severity == Severity::Error
     }
 }
 
@@ -100,7 +122,21 @@ pub fn clock_identity(spec: &NetSpec, node: usize) -> [u8; 8] {
 /// (node, port) indexes.
 type PortAt = (usize, usize);
 
-/// Run every check.
+/// Every check: the configuration findings the elaborator stored (`spec.findings`) and the
+/// burst-alignment bounds ([`crate::sim::burst_bounds`]). The report is `None` when the
+/// network cannot be set up for analysis; the reason is then a note.
+pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstReport>) {
+    let mut out = spec.findings.clone();
+    match crate::sim::burst_bounds(spec) {
+        Ok(r) => {
+            out.extend(r.findings.iter().cloned());
+            (out, Some(r))
+        }
+        Err(_) => (out, None),
+    }
+}
+
+/// The configuration checks (addresses and loops); `NetSpec::findings` holds their result.
 pub fn check_config(spec: &NetSpec) -> Vec<Finding> {
     let g = Graph::new(spec);
     let mut out = address_clashes(spec, &g);
@@ -275,6 +311,7 @@ fn address_clashes(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
                 check,
                 elements,
                 allowed,
+                severity: Severity::Error,
             }
         })
         .collect()
@@ -355,6 +392,7 @@ fn loops(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
             ),
             elements,
             allowed,
+            severity: Severity::Error,
         });
     }
     out

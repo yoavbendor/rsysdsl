@@ -46,6 +46,19 @@
 //! );
 //! ```
 //!
+//! The burst-alignment bounds are checked too: aligned single-burst frames overflow a 100 kB
+//! switch queue (`buffer_overflow_risk`), so this does not compile either:
+//!
+//! ```compile_fail
+//! sysml_net_check::check_network!(
+//!     files = ["../sysml-net/sysml/NetSensorsRef.sysml"],
+//!     set = ["*.release.pattern=singleBurst", "sw*.egress.queues.capacity=100000 [B]"],
+//! );
+//! ```
+//!
+//! Warnings (an overflow only with the bursts aligned the worst way, e.g. while the clocks
+//! settle) and the per-queue bounds are reported by `rsysdsl net-check`, not by the macro.
+//!
 //! Arguments, comma separated:
 //! - `files = ["…"]`: model files, relative to the calling crate's `Cargo.toml` directory.
 //!   `SysmlStdNet` is added when none of them defines it. Each file is also passed to
@@ -179,8 +192,8 @@ fn expand(r: Request) -> syn::Result<proc_macro2::TokenStream> {
     };
     let spec = sysml_net::elaborate::elaborate_units(&units, &opts)
         .map_err(|e| syn::Error::new(Span::call_site(), format!("network model: {e}")))?;
-    let errors: Vec<String> = spec
-        .findings
+    let (findings, _) = sysml_net::check::check_all(&spec);
+    let errors: Vec<String> = findings
         .iter()
         .filter(|f| f.is_error())
         .map(|f| {

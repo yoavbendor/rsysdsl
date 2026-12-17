@@ -195,8 +195,9 @@ pub struct NetCheckArgs {
     set: Vec<String>,
 }
 
-/// Configuration checks (MAC and IP clashes per broadcast domain, unprotected layer-2 loops).
-/// Exit code 1 when any finding is an error, i.e. not allowed by the model.
+/// Configuration checks (MAC and IP clashes per broadcast domain, unprotected layer-2 loops)
+/// and burst-alignment bounds (link overload, the backlog where streams converge, queue and
+/// shared-buffer overflow). Exit code 1 when any finding is an error not allowed by the model.
 pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     let spec = match elaborate_cli(&a.files, a.root, &a.set) {
         Ok(s) => s,
@@ -208,14 +209,22 @@ pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
-    print_findings(&spec.findings);
-    let errors = spec.findings.iter().filter(|f| f.is_error()).count();
+    let (findings, bounds) = sysml_net::check::check_all(&spec);
+    print_findings(&findings, true);
+    if let Some(b) = &bounds {
+        for n in &b.notes {
+            eprintln!("note: {n}");
+        }
+    }
+    let errors = findings.iter().filter(|f| f.is_error()).count();
+    let allowed = findings.iter().filter(|f| f.allowed.is_some()).count();
     crate::print_json(
         &serde_json::json!({
             "system": spec.system,
             "errors": errors,
-            "allowed": spec.findings.len() - errors,
-            "findings": spec.findings,
+            "allowed": allowed,
+            "findings": findings,
+            "bounds": bounds,
         }),
         pretty,
     );
@@ -239,12 +248,17 @@ fn elaborate_cli(
     elaborate_units(&units, &ElaborateOptions { root, overrides })
 }
 
-/// Errors on stderr as `error[check]`, allowed findings as notes with their reason.
-fn print_findings(findings: &[sysml_net::check::Finding]) {
+/// Findings on stderr as `error[check]` / `warning[check]` / `info[check]` (infos only with
+/// `info`), allowed ones as notes with their reason.
+fn print_findings(findings: &[sysml_net::check::Finding], info: bool) {
+    use sysml_net::check::Severity;
     for f in findings {
-        match &f.allowed {
-            None => eprintln!("error[{}]: {}", f.check, f.message),
-            Some(why) => eprintln!("note[{}]: allowed ({why}): {}", f.check, f.message),
+        match (&f.allowed, f.severity) {
+            (Some(why), _) => eprintln!("note[{}]: allowed ({why}): {}", f.check, f.message),
+            (None, Severity::Error) => eprintln!("error[{}]: {}", f.check, f.message),
+            (None, Severity::Warning) => eprintln!("warning[{}]: {}", f.check, f.message),
+            (None, Severity::Info) if info => eprintln!("info[{}]: {}", f.check, f.message),
+            (None, Severity::Info) => {}
         }
     }
 }
@@ -322,7 +336,8 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     }
     // The simulator runs a faulty configuration too (that is how a mixup is studied); errors
     // are reported, and `net-check` is the gate.
-    print_findings(&spec.findings);
+    let (findings, bounds) = sysml_net::check::check_all(&spec);
+    print_findings(&findings, false);
     if !spec.code_defaults.is_empty() {
         eprintln!(
             "warning: {} value(s) are not in the model or its library; the simulator used:",
@@ -340,8 +355,10 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         "seed": spec.sim.seed,
         "duration_s": spec.sim.duration_s,
         "trace_level": spec.sim.trace_level,
-        // Configuration findings; allowed ones are the run's intentional faults.
-        "findings": spec.findings,
+        // Configuration and burst findings; allowed ones are the run's intentional faults.
+        "findings": findings,
+        // Static per-queue bounds, to compare with the run's queue peaks.
+        "bounds": bounds.as_ref().map(|b| &b.queues),
         // The elaborated network, so a run directory is self-describing (`net-view`).
         "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });
