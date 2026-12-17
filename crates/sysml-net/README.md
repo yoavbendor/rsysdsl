@@ -272,7 +272,7 @@ Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `pref
 else they are derived from the structure (unique by construction). The frames the simulator
 captures carry the same addresses, and the data VLAN tag is the talker port's first VLAN.
 VLAN membership is `EthPort.vlans`, else the port's `nativeVlan` (default 1). The same address
-in two broadcast domains is not flagged. The simulator does not run spanning tree:
+in two broadcast domains is not flagged. Forwarding is static (from the model's routes): MAC learning and ARP are in the backlog, so a clash is reported but its effect is not simulated yet. The simulator does not run spanning tree:
 `loopProtection` only satisfies the check, and flooding still circulates in a simulated loop.
 
 A finding is an error unless an element it names allows it, with a reason:
