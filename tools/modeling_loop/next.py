@@ -36,7 +36,7 @@ ROOT = T.parents[1]
 SKILL = ROOT / ".agents/skills/rsysdsl-modeling"
 LIFECYCLE = SKILL / "LIFECYCLE.md"
 RS = os.environ.get("RSYSDSL_BIN", str(ROOT / "target/release/rsysdsl"))
-GROWTH = ("true values", "structure and behaviour facts")
+GROWTH = ("true values", "structure and behaviour facts", "requirements")
 USED_UP = re.compile(r"^\s*lists used up:\s*yes\b", re.I | re.M)
 
 
@@ -59,7 +59,7 @@ def decision(rdir: Path) -> dict | None:
 
 
 def grew(dec: dict | None) -> bool:
-    """A round grew the model: more true values or more structure / behaviour facts (accepted rounds only)."""
+    """A round grew the model: more true values, structure/behaviour facts, or requirements (accepted rounds only)."""
     if not dec or dec.get("decision") != "accepted":
         return False
     return any(p.startswith(GROWTH) for p in dec.get("progress", []))
@@ -80,6 +80,25 @@ def finder_values(rdir: Path) -> list[dict]:
             if g["kind"] in CHECKED_KINDS]
 
 
+def finder_reqs(rdir: Path) -> list[dict]:
+    """Open, non-superseded requirement candidates from req_finder.py for a round's model."""
+    import req_finder as rf  # noqa: PLC0415
+    model = rdir / "model.sysml"
+    if not model.exists():
+        return []
+    proj = rdir.parents[1]
+    cfg_path = proj / "config.json"
+    if not cfg_path.exists():
+        return []
+    cfg = json.loads(cfg_path.read_text())
+    wiki = cfg.get("wiki")
+    if not wiki or not Path(wiki).is_dir():
+        return []
+    log = proj / "gap_decisions.jsonl"
+    res = rf.find(model, Path(wiki), log if log.exists() else None, top=50)
+    return [it for it in res["items"] if not it.get("superseded")]
+
+
 def unaddressed(rdir: Path, gaps: list[dict], top: int = 10, min_score: float = 0.5) -> list[str]:
     """The finders' strongest value gaps that the round's plan and notes never mention (`Page.md (line N)`)."""
     text = "".join((rdir / f).read_text() for f in ("plan.md", "notes.md") if (rdir / f).exists())
@@ -91,7 +110,23 @@ def unaddressed(rdir: Path, gaps: list[dict], top: int = 10, min_score: float = 
     return out
 
 
-def stop_rule(proj: Path, value_gaps=finder_values) -> dict:
+def unaddressed_reqs(rdir: Path, reqs: list[dict], top: int = 10) -> list[str]:
+    """Open non-superseded requirements from req_finder that the round's plan and notes never mention."""
+    text = "".join((rdir / f).read_text() for f in ("plan.md", "notes.md") if (rdir / f).exists())
+    out = []
+    for item in [r for r in reqs if not r.get("superseded")][:top]:
+        mentioned_path = bool(re.search(rf"{re.escape(item['path'])}\W{{0,4}}line\s*{item['line']}\b", text))
+        wid = item.get("id")
+        if wid:
+            mentioned_id = bool(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(wid)}(?![A-Za-z0-9_])", text, re.I))
+            if not (mentioned_id or mentioned_path):
+                out.append(f"{wid} ({item['path']} line {item['line']})")
+        elif not mentioned_path:
+            out.append(f"{item['path']} (line {item['line']})")
+    return out
+
+
+def stop_rule(proj: Path, value_gaps=finder_values, req_gaps=finder_reqs) -> dict:
     """Stop when, over the last two improvement rounds, either the modeler found every finder list used up both
     times, or nothing new and true was added and no dispute is open. Coverage is not a stop signal: it is a ratio
     and falls as elements are added."""
@@ -99,9 +134,10 @@ def stop_rule(proj: Path, value_gaps=finder_values) -> dict:
     last2 = done[-2:]
     open_disputes = [r for r in rv.read(proj) if r.get("status", "open") == "open"]
     claimed = [d for d in last2 if (d / "notes.md").exists() and USED_UP.search((d / "notes.md").read_text())]
-    # a claim holds only if the round's notes or plan address the finders' strongest value gaps
-    left = {d.name: unaddressed(d, value_gaps(d)) for d in claimed} if len(claimed) == 2 else {}
-    used_up = [d.name for d in claimed if not left.get(d.name)]
+    # a claim holds only if the round's notes or plan address the finders' strongest value gaps and open requirements
+    left_vals = {d.name: unaddressed(d, value_gaps(d)) for d in claimed} if len(claimed) == 2 else {}
+    left_reqs = {d.name: unaddressed_reqs(d, req_gaps(d)) for d in claimed} if len(claimed) == 2 else {}
+    used_up = [d.name for d in claimed if not left_vals.get(d.name) and not left_reqs.get(d.name)]
     no_growth = [d.name for d in last2 if not grew(decision(d))]
     res = {"rounds_checked": [d.name for d in last2], "lists_used_up": used_up, "no_growth": no_growth,
            "open_disputes": len(open_disputes), "stop": False, "why": ""}
@@ -110,11 +146,17 @@ def stop_rule(proj: Path, value_gaps=finder_values) -> dict:
     elif len(used_up) == 2:
         res.update(stop=True, why=f"the modeler found every finder list used up in {used_up[0]} and {used_up[1]}")
     elif len(no_growth) == 2 and not open_disputes:
-        res.update(stop=True, why=f"{no_growth[0]} and {no_growth[1]} added no true value and no structure or "
-                                  "behaviour fact, and no dispute is open")
-    elif any(left.values()):
-        res["why"] = "'Lists used up' was claimed, but the finders still list " + "; ".join(
-            f"{k}: {', '.join(v[:3])}" for k, v in left.items() if v)
+        res.update(stop=True, why=f"{no_growth[0]} and {no_growth[1]} added no true value, structure/behaviour "
+                                  "fact, or requirement, and no dispute is open")
+    elif any(left_vals.values()) or any(left_reqs.values()):
+        parts = []
+        if any(left_vals.values()):
+            parts.append("the finders still list " + "; ".join(
+                f"{k}: {', '.join(v[:3])}" for k, v in left_vals.items() if v))
+        if any(left_reqs.values()):
+            parts.append("req_finder still lists open requirements: " + "; ".join(
+                f"{k}: {', '.join(v[:3])}" for k, v in left_reqs.items() if v))
+        res["why"] = "'Lists used up' was claimed, but " + " and ".join(parts)
     else:
         res["why"] = "the last two rounds still found or added something"
     return res

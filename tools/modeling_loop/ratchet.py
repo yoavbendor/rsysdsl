@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coverage as cv  # noqa: E402
 import ledger as lg  # noqa: E402
 import model_index as mi  # noqa: E402
+import req_finder as rf  # noqa: E402
 import truth as tr  # noqa: E402
 
 RSYSDSL = Path(os.environ.get("RSYSDSL_BIN", Path(__file__).resolve().parents[2] / "target/release/rsysdsl"))
@@ -131,6 +132,9 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
         by[f["relation"]] = by.get(f["relation"], 0) + 1
     m["facts"] = by
     m["n_facts"] = len(fs)
+    reqs = rf.parse_requirements(model.read_text(encoding="utf-8"))
+    req_ids = [r["short_name"] for r in reqs if r["short_name"]]
+    m["requirements"] = {"count": len(reqs), "with_id": len(req_ids)}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -210,6 +214,14 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         struct = lambda x: sum(v for k, v in x.get("facts", {}).items() if k not in ("has_value", "tbd"))  # noqa: E731
         if struct(m) > struct(prev):
             dec["progress"].append(f"structure and behaviour facts {struct(prev)} -> {struct(m)}")
+        cur_reqs = m.get("requirements", {}).get("count", 0)
+        prev_reqs = prev.get("requirements", {}).get("count", 0)
+        if cur_reqs > prev_reqs:
+            dec["progress"].append(f"requirements (+{cur_reqs - prev_reqs})")
+        elif m.get("requirements", {}).get("with_id", 0) > prev.get("requirements", {}).get("with_id", 0):
+            cur_id = m.get("requirements", {}).get("with_id", 0)
+            prev_id = prev.get("requirements", {}).get("with_id", 0)
+            dec["progress"].append(f"requirements (original IDs +{cur_id - prev_id})")
         if m["coverage"]["score"] > prev["coverage"]["score"]:
             dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
         if _bad(m) < _bad(prev):
@@ -221,7 +233,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
     dec["decision"] = "rejected" if dec["reasons"] else ("accepted" if dec["progress"] else "stalled")
     dec["metrics"] = {"truth": m.get("truth", {}).get("truth"), "verified": m.get("truth", {}).get("verified"),
                       "bad": _bad(m) if m["gates"].get("build") else None, "facts": m.get("n_facts"),
-                      "coverage": m.get("coverage", {}).get("score")}
+                      "coverage": m.get("coverage", {}).get("score"),
+                      "requirements": m.get("requirements", {}).get("count", 0)}
     if not dry:
         if dec["decision"] == "rejected":
             restore(proj, prev_dir)
@@ -315,7 +328,8 @@ def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) 
     snapshot(proj, rdir)
     lg.update(proj / "ledger.jsonl", rdir / "model.sysml", 0)
     dec = {"round": 0, "decision": "baseline", "metrics": {"truth": m["truth"]["truth"], "verified": m["truth"]["verified"],
-           "bad": _bad(m), "facts": m["n_facts"], "coverage": m["coverage"]["score"]}, "lint": m["gates"]["lint"]}
+           "bad": _bad(m), "facts": m["n_facts"], "coverage": m["coverage"]["score"],
+           "requirements": m["requirements"]["count"]}, "lint": m["gates"]["lint"]}
     (rdir / "decision.json").write_text(json.dumps(dec, indent=1))
     return dec
 

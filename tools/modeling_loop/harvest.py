@@ -16,14 +16,17 @@ An item is a quantity (`7.2 V`, `30%`) or a name (`MCX-N`, `Lunar Roving Vehicle
 the model (quotes included) and not decided in the log. Each has a stable id (page, line, item).
 
 `decide` appends one decision to the log, after checking its reason against the model and the wiki:
-  modeled       --element E.attr that exists and holds it
-  duplicate     --element E.attr that exists and has a value (the same fact, written otherwise)
+  modeled       --element E.attr (or --req ID_OR_NAME with --kind req) that exists and holds it
+  duplicate     --element E.attr (or --req ID_OR_NAME with --kind req) that exists and has a value
   contradicted  --source page.md:LINE that states another value in the same unit
   not_a_value   --what date|time|id|count|range|rank
   out_of_scope  --about "<what it is about>", refused when that names an element of the model (its name or a
-                phrase its doc gives it; a single generic word such as "card" alone is not a name)
+                phrase its doc gives it; a single generic word such as "card" alone is not a name); for
+                requirements (--kind req), refused when --about cites a missing component or non-numeric wording
   tbd           --element E.attr that exists and is a TBD with its reason (the wiki does not state the value)
-A decided item is never listed again; `gap_report.py --log` drops it too.
+  superseded    --source page.md:LINE pointing to an existing passage in the wiki (for --kind req)
+  not_a_requirement  --about "<why>" (for --kind req; refuses missing-component or non-numeric excuses)
+A decided item is never listed again; `gap_report.py --log` and `req_finder.py --log` drop it too.
 
 Table rows are not split into cells: each table gives one item per column worth a decision (tables.py), and
 per-row columns (dates, crews, serial numbers) are left out unless a model attribute names them.
@@ -44,11 +47,25 @@ import gap_report as gr  # noqa: E402
 import tables  # noqa: E402
 import wiki_kb  # noqa: E402
 
-DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope", "tbd")
+DECISIONS = ("modeled", "duplicate", "contradicted", "not_a_value", "out_of_scope", "tbd",
+             "superseded", "not_a_requirement")
 GENERIC = {"card", "module", "part", "unit", "system", "board", "processor", "subsystem", "assembly", "component",
            "device", "sensor", "controller", "structure", "mission", "product", "core", "bus", "payload", "set"}
 NOT_A_VALUE = ("date", "time", "id", "count", "range", "rank")
 WHY_WEIGHT = {"given": 3.0, "newly cited": 3.0, "cited": 2.0, "seen": 1.5, "same section": 1.0, "related": 0.5}
+REQ_SKIP_EXCUSE = re.compile(
+    r"\b(no model element|no component|not in (?:the )?model|missing (?:element|component|part)|"
+    r"no numeric|non[- ]?numeric|qualitative|no number|no value)\b",
+    re.I,
+)
+REQ_EXCUSE_MSG = (
+    "cannot skip a requirement for missing component or non-numeric wording: "
+    "add a #[sysml::part] stub with #[sysml::tbd] or model it with #[sysml::require_logic(...)]"
+)
+REQ_DEF_RE = re.compile(
+    r"^\s*(?:abstract\s+)?requirement\s+def\s+(?:<['\"]?([^'\">]+)['\"]?>\s*)?(\w+)",
+    re.M,
+)
 
 
 def item_id(path: str, line: int, item: str) -> str:
@@ -56,8 +73,8 @@ def item_id(path: str, line: int, item: str) -> str:
 
 
 def read_log(path: Path | None) -> dict[str, dict]:
-    """Decisions by item id; for names also by `name:<normalised name>`, since a name declined once (a place, a
-    person) is declined wherever it appears."""
+    """Decisions by item id; for names also by `name:<normalised name>`, and for requirements also by
+    `req:<normalised item>`."""
     out = {}
     if path and path.exists():
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -67,10 +84,14 @@ def read_log(path: Path | None) -> dict[str, dict]:
                     old = out.pop(d["id"], None)
                     if old and old.get("type") == "name":
                         out.pop("name:" + gr.norm(old["item"]), None)
+                    if old and old.get("type") == "req":
+                        out.pop("req:" + gr.norm(old["item"]), None)
                     continue
                 out[d["id"]] = d
                 if d.get("type") == "name" and d["decision"] != "modeled":
                     out["name:" + gr.norm(d["item"])] = d
+                if d.get("type") == "req":
+                    out["req:" + gr.norm(d["item"])] = d
     return out
 
 
@@ -80,10 +101,10 @@ def recheck(log: Path, model_path: Path, wiki_dir: Path | None) -> list[dict]:
     model = gr.parse_model(model_path.read_text(encoding="utf-8"))
     out = []
     for iid, d in read_log(log).items():
-        if iid.startswith("name:") or not d.get("item"):
+        if iid.startswith(("name:", "req:")) or not d.get("item"):
             continue
         why = check(d["decision"], d["item"], model, wiki_dir, d.get("element", ""), d.get("source", ""),
-                    d.get("what", ""), d.get("about", ""))
+                    d.get("what", ""), d.get("about", ""), kind=d.get("type", ""), req=d.get("req", ""))
         if why:
             out.append({"id": iid, "decision": "reopened", "item": d["item"], "note": why,
                         **{k: d[k] for k in ("path", "line", "type") if k in d}})
@@ -209,10 +230,69 @@ def column_entries(c: gr.Corpus, table: dict, why: str, decided: dict, seen_cols
     return out
 
 
+def _req_defs(model: dict) -> list[tuple[str, str]]:
+    """Return [(short_name, def_name), ...] for every `requirement def` in the model."""
+    text = model.get("text") or ""
+    if text:
+        masked, _, _ = gr._mask(text)
+        return [((m.group(1) or "").strip(), m.group(2)) for m in REQ_DEF_RE.finditer(masked)]
+    return [("", name) for name, el in model.get("elements", {}).items() if el.get("kind") == "requirement"]
+
+
+def _find_req(model: dict, target: str) -> tuple[str, str] | None:
+    t = target.strip().casefold()
+    if not t:
+        return None
+    for short_name, name in _req_defs(model):
+        if (short_name and short_name.casefold() == t) or name.casefold() == t:
+            return (short_name, name)
+    return None
+
+
 def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element: str = "", source: str = "",
-          what: str = "", about: str = "") -> str:
+          what: str = "", about: str = "", kind: str = "", req: str = "") -> str:
     """'' if the reason holds, else why not. Each decision states something the next pass can check."""
     els = model["elements"]
+    is_req = (kind == "req") or (decision in ("superseded", "not_a_requirement")) or bool(req)
+    if is_req:
+        if decision in ("modeled", "duplicate"):
+            target = (req or element).strip()
+            if not target:
+                return "--req <ID_OR_NAME> (or --element <ReqName>) is required for a modeled/duplicate requirement"
+            if _find_req(model, target) is None:
+                return f"`{target}` is not a requirement def (by short name or def name) in the model"
+            return ""
+        if decision == "superseded":
+            path, _, line = source.rpartition(":")
+            f = (wiki_dir / path) if wiki_dir and path else None
+            if not (f and f.is_file() and line.isdigit()):
+                return "--source must be <page>.md:<line> of the wiki"
+            lines = f.read_text(encoding="utf-8").splitlines()
+            if not 0 < int(line) <= len(lines):
+                return f"{path} has no line {line}"
+            if not lines[int(line) - 1].strip():
+                return f"{source} is a blank line, not a passage"
+            return ""
+        if decision in ("not_a_requirement", "out_of_scope"):
+            if len(gr.norm(about)) < 3:
+                return "--about must explain why this is not a requirement or is out of scope"
+            if REQ_SKIP_EXCUSE.search(about):
+                return REQ_EXCUSE_MSG
+            return ""
+        if decision == "tbd":
+            target = (req or element).strip()
+            if "." not in target:
+                hit = _find_req(model, target)
+                if hit is not None and els.get(hit[1], {}).get("tbd"):
+                    return ""
+                return f"`{target}` is not a requirement def with a TBD reason"
+            el, _, attr = target.partition(".")
+            at = els.get(el, {}).get("attrs", {}).get(attr)
+            if at is None:
+                return f"--element must be Element.attribute of the model; `{target}` is not one"
+            return "" if at.get("tbd") and not at.get("value") else f"`{target}` is not a TBD with a reason"
+        return f"decision `{decision}` is not valid for a requirement"
+
     if decision in ("modeled", "duplicate"):
         el, _, attr = element.partition(".")
         at = els.get(el, {}).get("attrs", {}).get(attr)
@@ -292,24 +372,43 @@ def main():
     dc.add_argument("--decision", required=True, choices=DECISIONS)
     dc.add_argument("--item", required=True, help="the item as listed (`7.2 V`, or a column's header)")
     dc.add_argument("--model", type=Path, required=True, help="the emitted model, to check the reason against")
-    dc.add_argument("--wiki", type=Path, help="the wiki (for contradicted)")
-    dc.add_argument("--element", default="", help="modeled / duplicate / tbd: the Element.attribute that holds it (or holds the TBD)")
-    dc.add_argument("--source", default="", help="contradicted: <page>.md:<line> stating another value")
+    dc.add_argument("--wiki", type=Path, help="the wiki (for contradicted / superseded)")
+    dc.add_argument("--kind", choices=("value", "name", "req"), default=None,
+                    help="item kind (auto-detected if omitted; defaults to value)")
+    dc.add_argument("--req", default="", help="modeled / duplicate (--kind req): requirement ID or def name in the model")
+    dc.add_argument("--element", default="", help="modeled / duplicate / tbd: Element.attribute (or requirement name)")
+    dc.add_argument("--source", default="", help="contradicted / superseded: <page>.md:<line> in the wiki")
     dc.add_argument("--what", default="", help=f"not_a_value: one of {', '.join(NOT_A_VALUE)}")
-    dc.add_argument("--about", default="", help="out_of_scope: what the item is about (not something modeled)")
+    dc.add_argument("--about", default="", help="out_of_scope / not_a_requirement: what the item is about")
     dc.add_argument("--note", default="")
     a = ap.parse_args()
     if a.cmd == "decide":
         model = gr.parse_model(a.model.read_text(encoding="utf-8"))
         a.item = re.split(r"\s{2,}\(", a.item.strip())[0].strip("`")  # a whole list line pasted: keep the item
+        kind = a.kind
+        if kind is None:
+            if a.req or a.decision in ("superseded", "not_a_requirement"):
+                kind = "req"
+            elif a.decision in ("modeled", "duplicate") and a.element and "." not in a.element and _find_req(model, a.element):
+                kind = "req"
+            elif re.match(r"^[A-Z]{2,8}-(?:REQ-)?[A-Z]?\d{2,6}$", a.item) or re.match(r"^[^:\s]+\.md:\d+$", a.item):
+                kind = "req"
+            else:
+                kind = "value"
         if not a.id and not (a.path and a.line):
-            raise SystemExit("not logged: give --id, or --path and --line of the item")
-        why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about)
+            if kind != "req":
+                raise SystemExit("not logged: give --id, or --path and --line of the item")
+            a.id = item_id("", 0, "req:" + gr.norm(a.item))
+        why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about,
+                        kind=kind, req=a.req)
         if why_not:
             raise SystemExit(f"not logged: {why_not}")
         a.id = a.id or item_id(a.path, a.line, a.item)
         known = {"item": a.item, **({"path": a.path, "line": a.line} if a.path else {})}
-        decide(a.log, a.id, a.decision, a.element, a.note, known, source=a.source, what=a.what, about=a.about)
+        if kind in ("req", "name"):
+            known["type"] = kind
+        decide(a.log, a.id, a.decision, a.element, a.note, known,
+               source=a.source, what=a.what, about=a.about, req=a.req)
         print(f"logged {a.id}: {a.decision}")
         return
     items = harvest(a.model, a.wiki, since=a.since, seen=a.seen, log=a.log, passages=a.passage, related=a.related,

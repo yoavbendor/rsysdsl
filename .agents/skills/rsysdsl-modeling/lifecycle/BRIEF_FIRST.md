@@ -24,7 +24,10 @@ After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it say
    as requirements — couple each requirement to the design with `#[sysml::satisfy(..., bind(...))]` or a
    `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
    `gap_report.py <model.sysml> <WIKI> --values` lists values the wiki states that the model lacks; `part_finder.py`
-   parts it names.
+   parts it names; `req_finder.py <model.sysml> <WIKI>` lists unmodeled work-item/Polarion IDs and obligation
+   passages. Always preserve original work-item/Polarion IDs verbatim in `#[sysml::requirement(id = "<ID>")]`, and
+   never skip qualitative obligations (`#[sysml::require_logic("...")]`) or requirements whose component is missing
+   yet (add a `#[sysml::part]` stub with `#[sysml::tbd]` or satisfy on the owning system with `#[sysml::tbd]`).
 5. **Check.** `truth.py <model.sysml> <WIKI>` lists no value off its line, lint is clean,
    `rsysdsl audit --files <model.sysml> --stdlib --strict --maturity preliminary` shows your readiness status, and
    `next.py` says "ready to become round 0". Then run the `ratchet.py init` command it prints.
