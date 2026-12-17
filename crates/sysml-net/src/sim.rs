@@ -29,6 +29,7 @@ use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
+use crate::check;
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
 use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
@@ -2740,10 +2741,11 @@ impl NetSim {
             release_ns,
             payload,
             ipv6,
-            src_node: s.talker,
-            dst_mac: wire::port_mac(s.listener, 0),
-            dst_ip4: wire::ipv4_of(s.listener),
-            dst_ip6: wire::ipv6_of(s.listener),
+            src_ip4: check::ipv4_of(&self.spec, s.talker),
+            src_ip6: check::ipv6_of(&self.spec, s.talker),
+            dst_mac: check::mac_of(&self.spec, s.listener, 0),
+            dst_ip4: check::ipv4_of(&self.spec, s.listener),
+            dst_ip6: check::ipv6_of(&self.spec, s.listener),
         };
         let d = match f.mcast {
             0 => d,
@@ -2759,8 +2761,15 @@ impl NetSim {
         };
         let udp = wire::udp_datagram(&d);
         let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };
-        let tag = s.vlan.then_some((pcp, wire::DATA_VID));
-        let mut b = wire::eth_header(d.dst_mac, wire::port_mac(s.talker, 0), tag, ethertype);
+        // The VID is the talker port's first VLAN (its `nativeVlan` unless `vlans` says otherwise).
+        let vid = self.spec.nodes[s.talker].ports[0].vlans.first().copied();
+        let tag = s.vlan.then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
+        let mut b = wire::eth_header(
+            d.dst_mac,
+            check::mac_of(&self.spec, s.talker, 0),
+            tag,
+            ethertype,
+        );
         b.extend(wire::ip_fragment(&d, &udp, s.mtu, frag));
         b
     }
@@ -2774,12 +2783,15 @@ impl NetSim {
         let route = &self.routes[frame.route as usize];
         let out = route[0] as usize;
         let src_port = self.local_port(out);
-        let source = (wire::clock_identity(from), src_port as u16 + 1);
+        let source = (check::clock_identity(&self.spec, from), src_port as u16 + 1);
         let requester = || {
             let last = *route.last().unwrap() as usize;
             let at = self.ports[last].peer.unwrap_or(last);
             debug_assert_eq!(self.ports[at].node, to);
-            (wire::clock_identity(to), self.local_port(at) as u16 + 1)
+            (
+                check::clock_identity(&self.spec, to),
+                self.local_port(at) as u16 + 1,
+            )
         };
         let m = match msg {
             Ptp::Sync { .. } => wire::PtpMsg::Sync,
@@ -2815,7 +2827,7 @@ impl NetSim {
         // 802.1AS frames are untagged; `ptpPcp` is only their priority inside a node.
         let mut b = wire::eth_header(
             wire::GPTP_MAC,
-            wire::port_mac(from, src_port),
+            check::mac_of(&self.spec, from, src_port),
             None,
             wire::ETH_PTP,
         );

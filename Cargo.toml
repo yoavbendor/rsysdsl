@@ -11,6 +11,7 @@ members = [
     "crates/sysml-cli",
     "crates/sysml-sim",
     "crates/sysml-net",
+    "crates/sysml-net-check",
     "examples/networked_sensors",
     "examples/showcase",
     "examples/apollo11_model",
@@ -55,6 +56,7 @@ sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
 rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d77034a50490ef40fdc14a156d70c6535" }
 sysml-net = { path = "crates/sysml-net" }
+sysml-net-check = { path = "crates/sysml-net-check" }
 networked-sensors = { path = "examples/networked_sensors" }
 showcase = { path = "examples/showcase" }
 apollo11-model = { path = "examples/apollo11_model" }

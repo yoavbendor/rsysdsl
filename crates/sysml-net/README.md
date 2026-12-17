@@ -258,6 +258,40 @@ The bytes (`src/wire.rs`):
 
 Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
 
+## Configuration checks
+
+`sysml_net::check` runs on every elaborated network (`NetSpec.findings`):
+
+| Check | Finding |
+|---|---|
+| `mac_clash` | one MAC address on two ports in one broadcast domain (same VLAN, connected) |
+| `ip_clash` | one IP address on two interfaces in one broadcast domain |
+| `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
+
+Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),
+else they are derived from the structure (unique by construction). The frames the simulator
+captures carry the same addresses, and the data VLAN tag is the talker port's first VLAN.
+VLAN membership is `EthPort.vlans`, else the port's `nativeVlan` (default 1). The same address
+in two broadcast domains is not flagged. The simulator does not run spanning tree:
+`loopProtection` only satisfies the check, and flooding still circulates in a simulated loop.
+
+A finding is an error unless an element it names allows it, with a reason:
+`attribute :>> allow = ("mac_clash: duplicate-MAC fault test");` on a port, or `l2_loop` on a
+link or bridge of the loop, or `--set trunk2.allow='("l2_loop: storm study")'`. An allowed
+finding stays in every report, with the reason. An allow without a reason, or naming an unknown
+check, is ignored with a warning.
+
+- `rsysdsl net-check FILES` prints the findings and exits 1 on an error.
+- `net-sim` prints them too and runs anyway, so a mixup can be simulated with a one-off
+  `--set`; the run header lists the findings, allowed ones as the run's intentional faults.
+- `sysml_net_check::check_network!(files = ["model.sysml"], root = "…")` runs the checks while
+  a crate compiles: every error is a `compile_error!` (`crates/sysml-net-check`).
+
+**Fault variants.** A system part that subsets another (`part storm :> baseline8 { … }`) is the
+base system plus its own members. `part :>> c2 { port :>> eth { … } }` changes one element, so
+the production configuration stays clean and each fault scenario is a small part next to it
+(`tests/config_check.rs`).
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.

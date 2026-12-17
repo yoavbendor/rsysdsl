@@ -182,6 +182,73 @@ pub struct NetSimArgs {
     capture: Vec<String>,
 }
 
+#[derive(Args)]
+pub struct NetCheckArgs {
+    /// Model `.sysml` files. `SysmlStdNet` is added automatically when no file defines it.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// System part to check (default: the top-level part that holds a GptpDomain).
+    #[arg(long)]
+    root: Option<String>,
+    /// Override model values, as `net-sim --set`.
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    set: Vec<String>,
+}
+
+/// Configuration checks (MAC and IP clashes per broadcast domain, unprotected layer-2 loops).
+/// Exit code 1 when any finding is an error, i.e. not allowed by the model.
+pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
+    let spec = match elaborate_cli(&a.files, a.root, &a.set) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for w in &spec.warnings {
+        eprintln!("warning: {w}");
+    }
+    print_findings(&spec.findings);
+    let errors = spec.findings.iter().filter(|f| f.is_error()).count();
+    crate::print_json(
+        &serde_json::json!({
+            "system": spec.system,
+            "errors": errors,
+            "allowed": spec.findings.len() - errors,
+            "findings": spec.findings,
+        }),
+        pretty,
+    );
+    if errors > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn elaborate_cli(
+    files: &[PathBuf],
+    root: Option<String>,
+    set: &[String],
+) -> Result<sysml_net::spec::NetSpec, String> {
+    let units = net_units(files)?;
+    let overrides = set
+        .iter()
+        .map(|s| s.parse::<Override>())
+        .collect::<Result<Vec<_>, _>>()?;
+    elaborate_units(&units, &ElaborateOptions { root, overrides })
+}
+
+/// Errors on stderr as `error[check]`, allowed findings as notes with their reason.
+fn print_findings(findings: &[sysml_net::check::Finding]) {
+    for f in findings {
+        match &f.allowed {
+            None => eprintln!("error[{}]: {}", f.check, f.message),
+            Some(why) => eprintln!("note[{}]: allowed ({why}): {}", f.check, f.message),
+        }
+    }
+}
+
 /// Model files plus the bundled SysmlStdNet when none of them defines it.
 pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = Vec::new();
@@ -253,6 +320,9 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
+    // The simulator runs a faulty configuration too (that is how a mixup is studied); errors
+    // are reported, and `net-check` is the gate.
+    print_findings(&spec.findings);
     if !spec.code_defaults.is_empty() {
         eprintln!(
             "warning: {} value(s) are not in the model or its library; the simulator used:",
@@ -270,6 +340,8 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         "seed": spec.sim.seed,
         "duration_s": spec.sim.duration_s,
         "trace_level": spec.sim.trace_level,
+        // Configuration findings; allowed ones are the run's intentional faults.
+        "findings": spec.findings,
         // The elaborated network, so a run directory is self-describing (`net-view`).
         "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });

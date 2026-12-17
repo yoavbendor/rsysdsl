@@ -51,6 +51,10 @@ library package SysmlStdNet {
         enum transparent;
     }
     enum def ForwardingMode { enum storeAndForward; enum cutThrough; }
+    enum def LoopProtection {
+        doc /* A bridge's protection against layer-2 loops (spanning tree or ring protection). */
+        enum none; enum stp; enum rstp; enum mstp; enum erps;
+    }
     enum def UnknownMulticastAction {
         doc /* What a bridge does with a multicast frame its table has no entry for. */
         enum flood;   // to every port but the ingress (IGMP/MLD snooping off)
@@ -146,6 +150,16 @@ library package SysmlStdNet {
         attribute linkSpeed : BinaryDigitRateValue default 1.0E9 [bit/s]; // a link runs at the slower of its two ends
         attribute phyTxLatency : DurationValue default 0.0 [s];
         attribute phyRxLatency : DurationValue default 0.0 [s];
+        // Addressing. Absent: derived from the model's structure, unique by construction
+        // (MAC 02:00:<node>:00:<port>, IPv4 10.0.x.y, IPv6 fd00::<node>).
+        attribute macAddress : String[0..1];             // "02:00:5e:10:00:01"
+        attribute ipAddress : String[0..1];              // "192.168.1.10" or "fd00::10"
+        attribute prefixLength : Natural[0..1];
+        // VLAN membership: the VLANs this port carries; absent: its nativeVlan only.
+        attribute vlans : Natural[0..*] ordered;
+        attribute nativeVlan : Natural default 1;
+        // Configuration checks this port may fail on purpose: ("mac_clash: <reason>", ...).
+        attribute allow : String[0..*];
     }
 
     interface def EthLink {
@@ -155,6 +169,7 @@ library package SysmlStdNet {
         attribute propagationDelay : DurationValue default 2.5E-8 [s];
         attribute delayAsymmetry : DurationValue default 0.0 [s]; // a->b is propagationDelay + delayAsymmetry/2
         attribute bitErrorRate : Real default 0.0;
+        attribute allow : String[0..*]; // checks this link may fail on purpose ("l2_loop: <reason>")
     }
 
     attribute def GateControlEntry {
@@ -193,6 +208,8 @@ library package SysmlStdNet {
         attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
         attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
         attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood;
+        attribute loopProtection : LoopProtection default LoopProtection::none; // not simulated; checked
+        attribute allow : String[0..*]; // checks this bridge may fail on purpose ("l2_loop: <reason>")
         part clock : PtpClock;
         ref :>> localClock = clock;
         attribute isGrandmasterCapable : Boolean default false;

@@ -755,6 +755,11 @@ enum Commands {
     /// every internal state is recorded under its SysML path.
     NetSim(net::NetSimArgs),
 
+    /// Check a SysmlStdNet network's configuration: MAC and IP addresses that clash in a
+    /// broadcast domain, layer-2 loops without loop protection. Findings an element allows
+    /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
+    NetCheck(net::NetCheckArgs),
+
     /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
     NetQuery(net::NetQueryArgs),
 
@@ -1045,6 +1050,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Note { .. } => "note",
         Commands::NetConfig(_) => "net-config",
         Commands::NetSim(_) => "net-sim",
+        Commands::NetCheck(_) => "net-check",
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
         Commands::BlastRadius { .. } => "blast-radius",
@@ -1407,6 +1413,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         } => cmd::cmd_slice(aspect.into(), &files, &model, output),
         Commands::NetConfig(a) => net::cmd_net_config(a),
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
+        Commands::NetCheck(a) => net::cmd_net_check(a, pretty),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::NetView(a) => net::cmd_net_view(a),
         Commands::BlastRadius {
