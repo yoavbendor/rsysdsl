@@ -64,8 +64,13 @@ recorded reason. Otherwise your whole round is thrown away.
    it, and a `measured` evidence attribute without a default. Use `>=` and `minimum` for "at least", and choose the
    comparison yourself for a bare value. A `#[sysml::tbd]` is only for a requirement whose text states no
    condition at all. `req_finder.py ... --crate <PROJ>/crate` lists the TBD requirements whose passage states a
-   bound, the comparison its wording implies, and a ready struct. The ratchet rejects a round in which their number
-   rises, and while any are left, a round that writes none of them is kept but stalled.
+   bound, the comparison its wording implies, and a ready struct. Judge every listed row against its sentence (a
+   precondition such as "in the presence of a 2.5 second skew" is not a bound on the result), then write all the
+   true ones in one command: `req_finder.py <model> <WIKI> --crate <PROJ>/crate --write-bounds Ftpp3_1_7
+   Ftpp3_1_16 'Ftpp3_3_10_7:<='` (quote a spec with a comparison; a bare value needs `:<=` or `:>=`). That command
+   is one item of your plan however many rows it writes: do the whole list in one round, and record why you left
+   any row out. The ratchet rejects a round in which their number rises, and while any are left, a round that
+   writes none of them is kept but stalled.
    Upper-case names are variables; see `docs/LOGIC_REQUIREMENTS.md` in the checkout for the whole language.
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,

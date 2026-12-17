@@ -424,11 +424,11 @@ def numeric_tbds(rust_src: str) -> list[dict]:
     return out
 
 
-def numeric_snippet(it: dict) -> str:
+def numeric_snippet(it: dict, cmp_: str | None = None) -> str:
     q = it["bound"]
-    cmp_ = q["cmp"] if q["cmp"] != "=" else "<="
+    note = "" if cmp_ or q["cmp"] != "=" else "    // a bare value in the text: choose the comparison it means\n"
+    cmp_ = cmp_ or (q["cmp"] if q["cmp"] != "=" else "<=")
     name = "limit" if cmp_ == "<=" else "minimum"
-    note = "" if q["cmp"] != "=" else "    // a bare value in the text: choose the comparison it means\n"
     return (f"#[sysml::require_constraint(measured {cmp_} {name})]\n"
             f"pub struct {it['struct']} {{\n{note}"
             f"    /// Source: {it['path']} (line {it['line']}): \"{q['phrase']}\"\n"
@@ -439,11 +439,52 @@ def numeric_snippet(it: dict) -> str:
             f"    pub measured: Quantity<f64>,\n}}")
 
 
+TBD_LINE = re.compile(r"^[ \t]*#\[\s*sysml::tbd\b[^\n]*\n", re.M)
+
+
+def write_bounds(crate: Path, specs: list[str]) -> dict:
+    """Write the bounds the modeler judged true, in one go. Each spec is a struct name from `numeric_tbds`
+    (`Ftpp3_1_7`), with `:<=` or `:>=` to choose or override the comparison (a bare value needs one). The struct's
+    `#[sysml::tbd]` becomes the `require_constraint` and its body the limit / measured attributes. Returns the
+    written and the refused specs with the reason."""
+    files = sorted(crate.glob("src/**/*.rs"))
+    texts = {f: f.read_text(encoding="utf-8") for f in files}
+    by_struct = {it["struct"]: it for it in numeric_tbds("\n".join(texts.values()))}
+    written, refused = [], []
+    for spec in specs:
+        st, _, cmp_ = spec.partition(":")
+        it = by_struct.get(st)
+        if it is None:
+            refused.append((spec, "not a TBD requirement whose passage states a bound"))
+            continue
+        if cmp_ and cmp_ not in ("<=", ">="):
+            refused.append((spec, "the comparison is <= or >="))
+            continue
+        if not cmp_ and it["bound"]["cmp"] == "=":
+            refused.append((spec, f"a bare value ({it['bound']['phrase']}): give the comparison, {st}:<= or {st}:>="))
+            continue
+        constraint, body = numeric_snippet(it, cmp_ or None).split("\n", 1)
+        for f, text in texts.items():
+            m = re.search(rf"(?m)^pub struct {re.escape(st)}\s*(?:\{{\s*\}}|;)", text)
+            if not m:
+                continue
+            head_start = max(text.rfind("}\n", 0, m.start()), text.rfind(";\n", 0, m.start())) + 2
+            head = TBD_LINE.sub(constraint + "\n", text[head_start:m.start()], count=1)
+            texts[f] = text[:head_start] + head + body + text[m.end():]
+            f.write_text(texts[f], encoding="utf-8")
+            written.append(spec)
+            break
+        else:
+            refused.append((spec, "struct not found as `pub struct Name {}`"))
+    return {"written": written, "refused": refused}
+
+
 def _print_numeric(items: list[dict], top: int) -> None:
     if not items:
         return
     print(f"\nRequirements marked TBD whose own passage states a bound ({len(items)}): drop the #[sysml::tbd] and "
-          "write the bound (check each comparison against the sentence):")
+          "write the bound. Check each against its sentence (a precondition is not a bound), then write the true ones "
+          "at once: req_finder.py <model> <wiki> --crate <crate> --write-bounds Struct1 'Struct2:>=' ...")
     for it in items[:top]:
         qs = "; ".join(f"{q['phrase']} [{q['cmp']}]" for q in it["quantities"])
         print(f"  {it['id']} ({it['struct']}, line {it['line']}): {qs}")
@@ -850,6 +891,8 @@ def main():
     ap.add_argument("--config", type=Path, help="the project's config.json (its `req_id_patterns`)")
     ap.add_argument("--section", help="only candidates whose page path or heading contains this text")
     ap.add_argument("--crate", type=Path, help="the model's crate: also list logic statements no rule relates")
+    ap.add_argument("--write-bounds", nargs="+", metavar="STRUCT[:<=|:>=]",
+                    help="with --crate: write these listed bounds (the ones you judged true) into the crate")
     ap.add_argument("--log", type=Path, help="outcome log (gap_decisions.jsonl) of decided items")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--all", dest="include_all", action="store_true", help="include modeled and decided items too")
@@ -862,6 +905,14 @@ def main():
             print(json.dumps(sv, indent=1))
         else:
             _print_survey(sv)
+        return
+    if a.write_bounds:
+        if not a.crate:
+            ap.error("--write-bounds needs --crate")
+        res = write_bounds(a.crate, a.write_bounds)
+        print(f"wrote {len(res['written'])} bounds: {', '.join(res['written'])}")
+        for spec, why in res["refused"]:
+            print(f"  refused {spec}: {why}")
         return
     if a.wiki is None:
         ap.error("give MODEL and WIKI (or --survey WIKI)")

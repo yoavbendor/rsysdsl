@@ -611,3 +611,22 @@ def test_numeric_tbds_find_stated_bounds_and_write_the_struct():
     assert '#[sysml::attr(default = 60.0 * MS, unit = "s")]' in snip
     assert "measured >= minimum" in req_finder.numeric_snippet(two)
     assert "choose the comparison" in req_finder.numeric_snippet(items["FTPP 3.3.10.7"])
+
+
+def test_write_bounds_rewrites_the_judged_structs(tmp_path):
+    (tmp_path / "src").mkdir()
+    f = tmp_path / "src" / "requirements.rs"
+    f.write_text(NUMERIC_SRC.replace("pub struct Ftpp3_1_16 {}", "#[derive(Debug, Clone, Copy)]\npub struct Ftpp3_1_16 {}"))
+    res = req_finder.write_bounds(tmp_path, ["Ftpp3_1_16", "Ftpp3_3_10_7", "Ftpp3_4_1_2_8", "Ftpp3_9", "Ftpp3_3_10_7:=="])
+    assert res["written"] == ["Ftpp3_1_16", "Ftpp3_4_1_2_8"]
+    why = dict(res["refused"])
+    assert "give the comparison" in why["Ftpp3_3_10_7"] and "states a bound" in why["Ftpp3_9"]
+    assert "<= or >=" in why["Ftpp3_3_10_7:=="]
+    assert req_finder.write_bounds(tmp_path, ["Ftpp3_3_10_7:<="])["written"] == ["Ftpp3_3_10_7:<="]
+    src = f.read_text()
+    assert src.count("sysml::tbd") == 1  # only the requirement with no number keeps its TBD
+    blk = src[src.index('id = "FTPP 3.1.16"'):src.index('id = "FTPP 3.4.1.2.8"')]
+    assert "#[sysml::require_constraint(measured <= limit)]" in blk and "#[derive(Debug, Clone, Copy)]\npub struct Ftpp3_1_16 {\n" in blk
+    assert '#[sysml::attr(default = 60.0 * MS, unit = "s")]' in blk and "pub measured: Quantity<f64>," in blk
+    assert "measured >= minimum" in src and "pub struct Ftpp3_3_10_7 {\n" in src
+    assert req_finder.numeric_tbds(src) == []
