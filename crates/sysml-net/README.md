@@ -202,13 +202,29 @@ The bytes (`src/wire.rs`):
 - **Data** frames are UDP datagrams from port 49152+stream to 5001+stream, fragmented exactly as the
   simulator sizes them (IPv4 offsets or the IPv6 fragment header), with valid IPv4 header and UDP
   checksums, an 802.1Q tag (the stream's PCP, VID 1) when the stream is tagged. The payload starts
-  like an iperf3 UDP packet (release time in seconds and microseconds, packet count), then the
-  stream, frame and datagram numbers.
-- **gPTP** frames are IEEE 802.1AS messages to `01:80:C2:00:00:0E` (tag with the gPTP PCP, VID 0):
-  Sync and Follow_Up with the precise origin timestamp, correction field and the Follow_Up
-  information TLV (cumulative rate ratio); Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up with
-  t2, t3 and the requesting port identity. Clock identities are the node MAC as EUI-64. The
-  timestamps are the ones the simulated protocol computes with, on the sender's oscillator.
+  like an iperf3 UDP packet: the talker's UTC send time (its own clock, PTP time minus
+  `currentUtcOffset`) in seconds and microseconds, and the packet count; then the stream, frame
+  and datagram numbers.
+- **gPTP** frames are IEEE 802.1AS-2020 messages, untagged, to `01:80:C2:00:00:0E` (`ptpPcp` is
+  only their priority inside a node), so a ptp4l client model can take them as they are:
+  - header: majorSdoId 1, PTP 2.1, `domainNumber` from the profile, flags twoStep (Sync,
+    Pdelay_Resp) and ptpTimescale, correctionField in 2^-16 ns, sourcePortIdentity = node MAC as
+    EUI-64 + port number from 1, controlField as IEEE 1588, logMessageInterval (0x7F on the
+    Pdelay responses);
+  - Sync (two-step), Follow_Up with preciseOriginTimestamp, the accumulated correction and the
+    information TLV (cumulativeScaledRateOffset = (rateRatio − 1)·2^41), Pdelay_Req,
+    Pdelay_Resp (t2) and Pdelay_Resp_Follow_Up (t3) with the requestingPortIdentity;
+  - **time domains**: each timestamp is on the clock 802.1AS takes it on: preciseOriginTimestamp
+    on the grandmaster, t2/t3 on the responder's free-running oscillator (LocalClock), and the
+    correction in grandmaster time. All of them are on the PTP (TAI) timescale:
+    `GptpDomain.ptpEpoch` (default 2026-01-01 UTC = 1767225637 s TAI) plus the node's local time.
+    Timestamps carry whole nanoseconds, and their fraction goes into the correctionField.
+    Relays correct by `rateRatio·(residence + meanLinkDelay/neighborRateRatio)`
+    (802.1AS 11.2.14);
+  - check: tshark computes each link's mean propagation delay from the captured Pdelay
+    timestamps alone and gets the modelled cable delay.
+
+Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
 
 ## Not simulated yet
 

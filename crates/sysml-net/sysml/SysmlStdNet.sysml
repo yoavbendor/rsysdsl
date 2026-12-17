@@ -126,6 +126,8 @@ library package SysmlStdNet {
         doc /* The single shared time domain. `grandmaster` names the GM clock (static profile). */
         attribute profile : GptpProfile;
         ref grandmaster : PtpClock;
+        attribute ptpEpoch : Real default 1767225637.0;    // PTP (TAI) seconds the GM reads at simulation start (2026-01-01 UTC)
+        attribute currentUtcOffset : Integer default 37;  // TAI - UTC seconds; hosts stamp data in UTC
     }
 
     // =====================================================================================

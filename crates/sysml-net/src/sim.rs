@@ -42,10 +42,10 @@ const LOCKING: usize = 1;
 const LOCKED: usize = 2;
 const HOLDOVER: usize = 3;
 
-/// gPTP message sizes (802.1AS PTP message + Ethernet header + VLAN tag + FCS).
-const SYNC_B: u32 = 44 + 14 + 4 + 4;
-const FOLLOW_UP_B: u32 = 76 + 14 + 4 + 4;
-const PDELAY_B: u32 = 54 + 14 + 4 + 4;
+/// gPTP message sizes (802.1AS PTP message + Ethernet header + FCS; gPTP frames are untagged).
+const SYNC_B: u32 = 44 + 14 + 4;
+const FOLLOW_UP_B: u32 = 76 + 14 + 4;
+const PDELAY_B: u32 = 54 + 14 + 4;
 
 // ------------------------------------------------------------------------------------------
 // randomness
@@ -1873,7 +1873,9 @@ impl NetSim {
         for (i, pend) in gp.pending.iter_mut().enumerate() {
             if let Some((seq, t_eg)) = *pend {
                 if seq == fseq {
-                    let c = corr + rr_cum * (mld + (t_eg - t_in));
+                    // 802.1AS 11.2.14.2.1: upstreamTxTime = ingress - neighborPropDelay /
+                    // neighborRateRatio (the link delay is measured in the neighbor's time base).
+                    let c = corr + rr_cum * (mld / nrr + (t_eg - t_in));
                     out.push((gp.downstream[i], c));
                     *pend = None;
                 }
@@ -2472,13 +2474,17 @@ impl NetSim {
             .nth(dgram as usize)
             .copied()
             .unwrap_or(0);
+        // The talker stamps with its own UTC clock: the local time it released the datagram's
+        // group on (its schedule, so every copy of the datagram carries the same bytes) on the
+        // PTP timescale, minus the TAI-UTC offset.
         let group = s.dgram_group.get(dgram as usize).copied().unwrap_or(0) as usize;
-        let release_ns = s
-            .frames
-            .get(&k)
-            .and_then(|f| f.group_release.get(group).copied())
-            .filter(|&t| t != u64::MAX)
-            .unwrap_or(0);
+        let local = s.phase_local_ns
+            + k as f64 * s.period_local_ns
+            + s.groups.get(group).map_or(0.0, |g| g.0);
+        let g = &self.spec.gptp;
+        let release_ns = ((g.ptp_epoch_s as i128 - g.utc_offset_s as i128) * 1_000_000_000
+            + local.floor() as i128)
+            .max(0) as u64;
         let ipv6 = matches!(s.ip, IpVersion::Ipv6);
         let d = wire::Datagram {
             stream: si as u32,
@@ -2550,18 +2556,21 @@ impl NetSim {
             Ptp::PdelayReq { .. } => g.log_pdelay_req_interval,
             _ => g.log_sync_interval,
         };
+        let h = wire::PtpHeader {
+            domain: g.domain_number,
+            source,
+            sequence_id: msg.seq() as u16,
+            log_interval: interval as i8,
+            epoch_s: g.ptp_epoch_s,
+        };
+        // 802.1AS frames are untagged; `ptpPcp` is only their priority inside a node.
         let mut b = wire::eth_header(
             wire::GPTP_MAC,
             wire::port_mac(from, src_port),
-            Some((frame.pcp, 0)),
+            None,
             wire::ETH_PTP,
         );
-        b.extend(wire::ptp_message(
-            &m,
-            msg.seq() as u16,
-            source,
-            interval as i8,
-        ));
+        b.extend(wire::ptp_message(&m, &h));
         b
     }
 }

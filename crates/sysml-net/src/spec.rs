@@ -221,7 +221,27 @@ pub struct GptpSpec {
     pub neighbor_prop_delay_thresh_s: f64,
     pub bmca_enabled: bool,
     pub two_step: bool,
+    /// Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS).
     pub ptp_pcp: u8,
+    #[serde(default)]
+    pub domain_number: u8,
+    /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
+    /// timestamp on the wire is this plus the node's local time.
+    #[serde(default = "default_ptp_epoch_s")]
+    pub ptp_epoch_s: u64,
+    /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
+    #[serde(default = "default_utc_offset_s")]
+    pub utc_offset_s: i32,
+}
+
+/// 2026-01-01T00:00:00 UTC on the PTP timescale (TAI = UTC + 37 s).
+pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
+
+fn default_ptp_epoch_s() -> u64 {
+    DEFAULT_PTP_EPOCH_S
+}
+fn default_utc_offset_s() -> i32 {
+    37
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

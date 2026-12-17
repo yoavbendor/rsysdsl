@@ -1031,6 +1031,11 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         bmca_enabled: bmca,
         two_step: r.bool_or(gp, "twoStep", true),
         ptp_pcp: r.f64_or(gp, "ptpPcp", &px, 7.0).clamp(0.0, 7.0) as u8,
+        domain_number: r.f64_or(gp, "domainNumber", &px, 0.0).clamp(0.0, 255.0) as u8,
+        ptp_epoch_s: r
+            .f64_or(gf, "ptpEpoch", &gx, crate::spec::DEFAULT_PTP_EPOCH_S as f64)
+            .max(0.0) as u64,
+        utc_offset_s: r.f64_or(gf, "currentUtcOffset", &gx, 37.0) as i32,
     };
     if !gptp.two_step {
         r.warnings

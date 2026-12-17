@@ -90,12 +90,20 @@ fn records_are_time_ordered_with_valid_headers_and_paired_ptp_messages() {
             (wire::ETH_PTP, o) => {
                 ptp += 1;
                 assert_eq!(&b[..6], &wire::GPTP_MAC);
+                assert_eq!(o, 14, "802.1AS frames are untagged");
                 let m = &b[o..];
-                assert_eq!(
-                    (m[0] >> 4, m[1]),
-                    (1, 2),
-                    "802.1AS transportSpecific, PTPv2"
-                );
+                assert_eq!((m[0] >> 4, m[1]), (1, 0x12), "majorSdoId 1 (gPTP), PTP 2.1");
+                // PTP timescale: seconds near the configured epoch (2026), never 1970.
+                if matches!(m[0] & 0xf, 8 | 3 | 0xa) {
+                    let mut sec = [0u8; 8];
+                    sec[2..].copy_from_slice(&m[34..40]);
+                    let sec = u64::from_be_bytes(sec);
+                    let epoch = sysml_net::spec::DEFAULT_PTP_EPOCH_S;
+                    assert!(
+                        sec + 2 >= epoch && sec < epoch + 2,
+                        "timestamp seconds {sec}"
+                    );
+                }
                 let (kind, seq) = (m[0] & 0xf, u16::from_be_bytes([m[30], m[31]]));
                 let len = u16::from_be_bytes([m[2], m[3]]) as usize;
                 assert_eq!(len, [44, 0, 54, 54, 0, 0, 0, 0, 76, 0, 54][kind as usize]);

@@ -9,9 +9,11 @@
 //!   IPv4 is `10.0.x.y` and IPv6 `fd00::n+1`, from the node index.
 //! - **Data** frames are UDP datagrams, fragmented exactly as [`crate::sim::fragment_sizes`]
 //!   sizes them (IPv4 offsets, IPv6 fragment header), with valid IPv4 header and UDP checksums.
-//!   The UDP payload starts like an iperf3 UDP packet (seconds, microseconds, packet count),
+//!   The UDP payload starts like an iperf3 UDP packet (the sender's UTC send time in seconds and
+//!   microseconds, packet count),
 //!   followed by the stream, frame and datagram numbers; the rest is a fixed fill pattern.
-//! - **gPTP** frames are full IEEE 802.1AS messages (P2P): header with transportSpecific 1,
+//! - **gPTP** frames are untagged IEEE 802.1AS-2020 messages (P2P), on the PTP timescale
+//!   (`GptpSpec::ptp_epoch_s` + local time): header with majorSdoId 1, domain,
 //!   flags, correction field, source port identity, sequence id and log interval; Sync,
 //!   Follow_Up with its information TLV (cumulative rate ratio), Pdelay_Req, Pdelay_Resp and
 //!   Pdelay_Resp_Follow_Up with their timestamps and requesting port identity.
@@ -121,7 +123,7 @@ pub struct Datagram {
     pub dgram: u32,
     /// Datagram number over the whole stream (the iperf3 packet count), from 1.
     pub count: u64,
-    /// Release time of its group, simulation ns.
+    /// The sender's UTC clock when it released the datagram (ns since 1970).
     pub release_ns: u64,
     pub payload: u32,
     pub ipv6: bool,
@@ -228,41 +230,63 @@ pub fn pad_to(mut b: Vec<u8>, len: usize) -> Vec<u8> {
     b
 }
 
-/// One gPTP message, with the values the simulator computes with.
+/// One gPTP message, with the values the simulator computes with. Timestamps are the node's
+/// local time in ns since simulation start (fractions kept); [`PtpHeader::epoch_s`] places
+/// them on the PTP timescale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PtpMsg {
     Sync,
-    /// Precise origin timestamp (ns), correction (ns) and cumulative rate ratio.
+    /// Precise origin timestamp (GM time, ns), correction (ns) and cumulative rate ratio.
     FollowUp {
         origin_ns: f64,
         correction_ns: f64,
         rate_ratio: f64,
     },
     PdelayReq,
-    /// Request receipt timestamp t2 (ns) and the requester's port identity.
+    /// Request receipt timestamp t2 (responder time, ns) and the requester's port identity.
     PdelayResp {
         t2_ns: f64,
         requester: ([u8; 8], u16),
     },
-    /// Response origin timestamp t3 (ns) and the requester's port identity.
+    /// Response origin timestamp t3 (responder time, ns) and the requester's port identity.
     PdelayRespFu {
         t3_ns: f64,
         requester: ([u8; 8], u16),
     },
 }
 
-/// PTP timestamp: 48-bit seconds, 32-bit nanoseconds (negative local times are clamped to 0).
-fn ptp_timestamp(ns: f64) -> [u8; 10] {
-    let t = ns.max(0.0).round() as u128;
+/// Header values common to a node's gPTP messages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PtpHeader {
+    pub domain: u8,
+    /// sourcePortIdentity: clockIdentity and portNumber (from 1).
+    pub source: ([u8; 8], u16),
+    pub sequence_id: u16,
+    /// logSyncInterval for Sync and Follow_Up, logPdelayReqInterval for Pdelay_Req.
+    pub log_interval: i8,
+    /// PTP (TAI) seconds at simulation time 0.
+    pub epoch_s: u64,
+}
+
+/// PTP Timestamp (48-bit seconds, 32-bit ns) of local time `ns` on the PTP timescale, and the
+/// sub-nanosecond rest, which 802.1AS carries in the correctionField.
+fn ptp_timestamp(epoch_s: u64, ns: f64) -> ([u8; 10], f64) {
+    let whole = ns.floor();
+    let t = (epoch_s as i128 * 1_000_000_000 + whole as i128).max(0) as u128;
     let (s, n) = ((t / 1_000_000_000) as u64, (t % 1_000_000_000) as u32);
     let mut b = [0u8; 10];
     b[..6].copy_from_slice(&s.to_be_bytes()[2..]);
     b[6..].copy_from_slice(&n.to_be_bytes());
-    b
+    (b, ns - whole)
 }
 
-/// The 802.1AS message (PTP header and body), without Ethernet framing.
-pub fn ptp_message(msg: &PtpMsg, seq: u16, source: ([u8; 8], u16), log_interval: i8) -> Vec<u8> {
+/// The 802.1AS-2020 message (PTP header and body), without Ethernet framing.
+///
+/// Header: majorSdoId 1 (gPTP), versionPTP 2.1, minorSdoId 0, flags twoStepFlag (Sync,
+/// Pdelay_Resp) and ptpTimescale, correctionField in 2^-16 ns, controlField as IEEE 1588,
+/// logMessageInterval 0x7F on Pdelay_Resp and Pdelay_Resp_Follow_Up. Timestamps are whole
+/// nanoseconds; their fraction is added to the correctionField (802.1AS 11.4.4.2, 11.4.6.2).
+pub fn ptp_message(msg: &PtpMsg, h: &PtpHeader) -> Vec<u8> {
     let (mtype, control, len, two_step) = match msg {
         PtpMsg::Sync => (0x0, 0u8, 44u16, true),
         PtpMsg::FollowUp { .. } => (0x8, 2, 76, false),
@@ -270,54 +294,50 @@ pub fn ptp_message(msg: &PtpMsg, seq: u16, source: ([u8; 8], u16), log_interval:
         PtpMsg::PdelayResp { .. } => (0x3, 5, 54, true),
         PtpMsg::PdelayRespFu { .. } => (0xa, 5, 54, false),
     };
-    let correction = match msg {
-        PtpMsg::FollowUp { correction_ns, .. } => (correction_ns * 65536.0).round() as i64,
-        _ => 0,
+    let (ts, frac) = match msg {
+        PtpMsg::FollowUp { origin_ns: t, .. }
+        | PtpMsg::PdelayResp { t2_ns: t, .. }
+        | PtpMsg::PdelayRespFu { t3_ns: t, .. } => ptp_timestamp(h.epoch_s, *t),
+        _ => ([0; 10], 0.0),
+    };
+    let correction_ns = match msg {
+        PtpMsg::FollowUp { correction_ns, .. } => correction_ns + frac,
+        _ => frac,
     };
     let interval = match msg {
         PtpMsg::PdelayResp { .. } | PtpMsg::PdelayRespFu { .. } => 0x7f,
-        _ => log_interval as u8,
+        _ => h.log_interval as u8,
     };
     let mut b = Vec::with_capacity(len as usize);
-    b.push(0x10 | mtype); // transportSpecific 1 (802.1AS)
-    b.push(0x02); // versionPTP 2
+    b.push(0x10 | mtype); // majorSdoId 1 (gPTP) | messageType
+    b.push(0x12); // minorVersionPTP 1 | versionPTP 2
     b.extend(len.to_be_bytes());
-    b.extend([0, 0]); // domainNumber, minorSdoId
+    b.extend([h.domain, 0]); // domainNumber, minorSdoId
     let flags: u16 = 0x0008 | if two_step { 0x0200 } else { 0 }; // ptpTimescale, twoStepFlag
     b.extend(flags.to_be_bytes());
-    b.extend(correction.to_be_bytes());
-    b.extend([0; 4]);
-    b.extend(source.0);
-    b.extend(source.1.to_be_bytes());
-    b.extend(seq.to_be_bytes());
+    b.extend(((correction_ns * 65536.0).round() as i64).to_be_bytes());
+    b.extend([0; 4]); // messageTypeSpecific
+    b.extend(h.source.0);
+    b.extend(h.source.1.to_be_bytes());
+    b.extend(h.sequence_id.to_be_bytes());
     b.push(control);
     b.push(interval);
     match msg {
-        PtpMsg::Sync => b.extend([0; 10]),
-        PtpMsg::FollowUp {
-            origin_ns,
-            rate_ratio,
-            ..
-        } => {
-            b.extend(ptp_timestamp(*origin_ns));
+        PtpMsg::Sync => b.extend([0; 10]), // two-step: originTimestamp reserved
+        PtpMsg::FollowUp { rate_ratio, .. } => {
+            b.extend(ts);
             // Follow_Up information TLV (802.1AS 11.4.4.3).
-            b.extend(0x0003u16.to_be_bytes());
+            b.extend(0x0003u16.to_be_bytes()); // ORGANIZATION_EXTENSION
             b.extend(28u16.to_be_bytes());
             b.extend([0x00, 0x80, 0xc2, 0x00, 0x00, 0x01]);
             let csro = ((rate_ratio - 1.0) * 2f64.powi(41)).round() as i32;
             b.extend(csro.to_be_bytes());
-            b.extend([0; 2 + 12 + 4]); // gmTimeBaseIndicator, lastGmPhaseChange, scaledLastGmFreqChange
+            // gmTimeBaseIndicator, lastGmPhaseChange, scaledLastGmFreqChange (fixed GM: 0)
+            b.extend([0; 2 + 12 + 4]);
         }
         PtpMsg::PdelayReq => b.extend([0; 20]),
-        PtpMsg::PdelayResp {
-            t2_ns: t,
-            requester,
-        }
-        | PtpMsg::PdelayRespFu {
-            t3_ns: t,
-            requester,
-        } => {
-            b.extend(ptp_timestamp(*t));
+        PtpMsg::PdelayResp { requester, .. } | PtpMsg::PdelayRespFu { requester, .. } => {
+            b.extend(ts);
             b.extend(requester.0);
             b.extend(requester.1.to_be_bytes());
         }
@@ -405,40 +425,59 @@ mod tests {
 
     #[test]
     fn ptp_messages_have_802_1as_lengths_and_fields() {
-        let src = (clock_identity(2), 1);
-        let sync = ptp_message(&PtpMsg::Sync, 9, src, -3);
-        assert_eq!((sync.len(), sync[0], sync[6] & 0x02), (44, 0x10, 0x02));
+        let h = PtpHeader {
+            domain: 3,
+            source: (clock_identity(2), 1),
+            sequence_id: 9,
+            log_interval: -3,
+            epoch_s: 1_767_225_637,
+        };
+        let sync = ptp_message(&PtpMsg::Sync, &h);
+        assert_eq!((sync.len(), sync[0], sync[1], sync[4]), (44, 0x10, 0x12, 3));
+        assert_eq!(&sync[6..8], &[0x02, 0x08]);
         assert_eq!(&sync[20..28], &clock_identity(2));
         assert_eq!(u16::from_be_bytes([sync[30], sync[31]]), 9);
         assert_eq!(sync[33] as i8, -3);
         let fu = ptp_message(
             &PtpMsg::FollowUp {
-                origin_ns: 2_000_000_005.0,
+                origin_ns: 2_000_000_005.25,
                 correction_ns: 1.5,
                 rate_ratio: 1.0 + 1e-6,
             },
-            9,
-            src,
-            -3,
+            &h,
         );
-        assert_eq!((fu.len(), fu[0]), (76, 0x18));
-        assert_eq!(i64::from_be_bytes(fu[8..16].try_into().unwrap()), 98304); // 1.5 ns << 16
-        assert_eq!(&fu[34..44], &[0, 0, 0, 0, 0, 2, 0, 0, 0, 5]);
+        assert_eq!(
+            (fu.len(), fu[0], &fu[6..8]),
+            (76, 0x18, &[0x00u8, 0x08][..])
+        );
+        // 1.5 ns correction + the origin's 0.25 ns fraction, in 2^-16 ns
+        assert_eq!(i64::from_be_bytes(fu[8..16].try_into().unwrap()), 114688);
+        let secs = 1_767_225_637u64 + 2;
+        assert_eq!(&fu[34..40], &secs.to_be_bytes()[2..]);
+        assert_eq!(&fu[40..44], &5u32.to_be_bytes());
         assert_eq!(&fu[44..48], &[0, 3, 0, 28]);
         let csro = i32::from_be_bytes(fu[54..58].try_into().unwrap());
         assert_eq!(csro, (1e-6 * 2f64.powi(41)).round() as i32);
-        for m in [
-            PtpMsg::PdelayReq,
-            PtpMsg::PdelayResp {
-                t2_ns: 5.0,
+        // A clock that starts behind the epoch reads a little less, never 0.
+        let r = ptp_message(
+            &PtpMsg::PdelayResp {
+                t2_ns: -1.5,
                 requester: (clock_identity(1), 2),
             },
+            &h,
+        );
+        assert_eq!(&r[34..40], &(1_767_225_636u64).to_be_bytes()[2..]);
+        assert_eq!(&r[40..44], &999_999_998u32.to_be_bytes());
+        assert_eq!(i64::from_be_bytes(r[8..16].try_into().unwrap()), 32768); // +0.5 ns
+        assert_eq!((r[33], &r[6..8]), (0x7f, &[0x02u8, 0x08][..]));
+        for m in [
+            PtpMsg::PdelayReq,
             PtpMsg::PdelayRespFu {
                 t3_ns: 6.0,
                 requester: (clock_identity(1), 2),
             },
         ] {
-            assert_eq!(ptp_message(&m, 1, src, 0).len(), 54);
+            assert_eq!(ptp_message(&m, &h).len(), 54);
         }
     }
 }
