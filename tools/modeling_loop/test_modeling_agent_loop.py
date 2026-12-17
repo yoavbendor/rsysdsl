@@ -1690,6 +1690,19 @@ def test_a_tbd_that_gets_its_value_is_filled_not_lost(tmp_path):
     assert not ledger.diff(ledger.read(led), ledger.facts(model_index.load(m)))["lost"]  # stays filled
 
 
+def test_a_requirement_tbd_replaced_by_its_bound_is_filled_not_lost():
+    import ledger
+    led = {"tbd|Ftpp3_1_16|": {"key": "tbd|Ftpp3_1_16|", "relation": "tbd", "subject": "Ftpp3_1_16", "object": "",
+                               "value": "prose", "status": "active"},
+           "tbd|Other|": {"key": "tbd|Other|", "relation": "tbd", "subject": "Other", "object": "",
+                          "value": "prose", "status": "active"}}
+    now = [{"key": "has_value|Ftpp3_1_16.limit|", "relation": "has_value", "subject": "Ftpp3_1_16.limit",
+            "object": "", "value": "0.06 [s]", "sources": []}]
+    d = ledger.diff(led, now)
+    assert [(o["subject"], f["subject"]) for o, f in d["filled"]] == [("Ftpp3_1_16", "Ftpp3_1_16.limit")]
+    assert [r["subject"] for r in d["lost"]] == ["Other"]  # a TBD dropped with no value is still lost
+
+
 # --- what the first lifecycle_run with a small model hit ---
 
 SCOPE_MODEL = '''package P {

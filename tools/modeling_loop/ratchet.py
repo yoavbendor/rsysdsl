@@ -5,7 +5,8 @@ A project directory holds the live crate, the fact ledger and one folder per rou
     PROJ/config.json        crate, emit binary, wiki, coverage profile
     PROJ/crate/             the model crate the rounds edit
     PROJ/ledger.jsonl       ledger.py's facts, across rounds
-    PROJ/rounds/rNN/        model.sysml, src.tar (snapshot), metrics.json, decision.json
+    PROJ/rounds/rNN/        model.sysml, src.tar (snapshot; rejected_src.tar for a rejected round), metrics.json,
+                            decision.json
     PROJ/disputes.jsonl     facts a judge found wrong (judge.py): the next round must fix them
 
 `ratchet.py round PROJ N` measures the crate as the round left it and compares it with the last accepted round:
@@ -82,8 +83,8 @@ def config(proj: Path) -> dict:
     return json.loads((proj / "config.json").read_text())
 
 
-def snapshot(proj: Path, rdir: Path) -> None:
-    with tarfile.open(rdir / "src.tar", "w") as t:
+def snapshot(proj: Path, rdir: Path, name: str = "src.tar") -> None:
+    with tarfile.open(rdir / name, "w") as t:
         for name in ("src", "Cargo.toml", "Cargo.lock", "PRODUCT_TABLE.md"):
             if (proj / "crate" / name).exists():
                 t.add(proj / "crate" / name, arcname=name)
@@ -309,6 +310,7 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                       "requirements": m.get("requirements", {}).get("count", 0)}
     if not dry:
         if dec["decision"] == "rejected":
+            snapshot(proj, rdir, "rejected_src.tar")  # the round's work, kept to inspect or salvage
             restore(proj, prev_dir)
         else:
             snapshot(proj, rdir)

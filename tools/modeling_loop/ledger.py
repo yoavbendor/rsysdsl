@@ -153,7 +153,7 @@ def _num(v: str) -> str:
 
 def diff(led: dict[str, dict], now: list[dict]) -> dict:
     """new / changed (a value fact with another value) / lost (an active fact the model no longer states) /
-    filled (a TBD whose attribute now has a value) / renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
+    filled (a TBD whose attribute, or whose element's attribute, now has a value) / renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
     active = {k: r for k, r in led.items() if r.get("status", "active") == "active"}
     cur = {f["key"]: f for f in now}
     new = [f for k, f in cur.items() if k not in led]
@@ -162,7 +162,13 @@ def diff(led: dict[str, dict], now: list[dict]) -> dict:
     lost = [r for k, r in active.items() if k not in cur]
     # a TBD whose attribute now has a value is filled, not lost (the value itself is checked like any new value)
     values = {f["subject"]: f for f in now if f["relation"] == "has_value"}
-    filled = [(r, values[r["subject"]]) for r in lost if r["relation"] == "tbd" and r["subject"] in values]
+    # an element's own TBD (a requirement with no condition yet) is filled when one of its attributes now has a value
+    owner = {}
+    for f in now:
+        if f["relation"] == "has_value" and "." in f["subject"]:
+            owner.setdefault(f["subject"].split(".", 1)[0], f)
+    filled = [(r, values.get(r["subject"]) or owner[r["subject"]]) for r in lost if r["relation"] == "tbd"
+              and (r["subject"] in values or ("." not in r["subject"] and r["subject"] in owner))]
     lost = [r for r in lost if not any(r is o for o, _ in filled)]
     renamed = []
     for r in list(lost):
