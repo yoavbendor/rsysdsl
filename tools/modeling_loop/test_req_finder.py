@@ -471,6 +471,29 @@ Strength: info (this page defines `will` as info) */
         reqs = req_finder.parse_requirements(model_text)
         self.assertEqual({r["name"]: r["strength"] for r in reqs}["Retry"], "info")
 
+    def test_logic_summary(self):
+        src = '''
+#[sysml::package(name = "P")]
+#[sysml::logic_rule(id = "one_successor", "next(C, F, A) && next(C, F, B) && A != B => false")]
+#[sysml::logic_fact(id = "F1", "config(quadruplex)")]
+pub mod p {
+    #[sysml::requirement(id = "R1")]
+    #[sysml::require_logic("next(quadruplex, fcp_fault, triplex)")]
+    pub struct A;
+    #[sysml::requirement(id = "R2")]
+    #[sysml::require_logic(
+        "halts_on_mpe_failure(mpcc)"
+    )]
+    pub struct B;
+    #[sysml::requirement(id = "R3")]
+    #[sysml::require_logic("degraded(X) => alarm(X)")]
+    pub struct C;
+}
+'''
+        lg = req_finder.logic_summary(src)
+        self.assertEqual((lg["statements"], lg["rules"], lg["facts"]), (3, 2, 1))
+        self.assertEqual(lg["unchecked"], ["halts_on_mpe_failure(mpcc)"])
+
     def test_corporate_wiki_requirements(self):
         with tempfile.TemporaryDirectory() as td:
             model = Path(td) / "empty.sysml"

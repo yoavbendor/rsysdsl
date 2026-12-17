@@ -252,6 +252,33 @@ def unconnected(model_text: str, reqs: list[dict] | None = None) -> list[dict]:
             if r["strength"] != "info" and not r["subject"] and r["name"] not in satisfied]
 
 
+_LIT = r'"((?:[^"\\]|\\.)*)"'
+LOGIC_ATTR = re.compile(rf"#\[\s*sysml::(require_logic|logic_rule|logic_fact)\s*\((?:\s*id\s*=\s*{_LIT}\s*,)?\s*{_LIT}",
+                        re.S)
+PRED = re.compile(r"\b([a-z_]\w*)\s*\(")
+
+
+def logic_summary(rust_src: str) -> dict:
+    """The crate's logic statements and whether anything checks them. A `require_logic` statement is checked when
+    a rule (a `logic_rule`, or a statement with `=>`) has one of its relations in its conditions: only then can the
+    compile-time check find a contradiction in it. `unchecked` lists the statements nothing relates."""
+    stmts, rules, facts = [], [], 0
+    for kind, _id, text in LOGIC_ATTR.findall(rust_src):
+        if kind == "logic_fact":
+            facts += 1
+        elif kind == "logic_rule" or "=>" in text:
+            rules.append(text)
+        if kind == "require_logic":
+            stmts.append(text)
+    in_conditions = {p for r in rules for p in PRED.findall(r.split("=>")[0])}
+    unchecked = [t for t in stmts if "=>" not in t and not set(PRED.findall(t)) & in_conditions]
+    return {"statements": len(stmts), "rules": len(rules), "facts": facts, "unchecked": unchecked}
+
+
+def crate_source(crate: Path) -> str:
+    return "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted(crate.glob("src/**/*.rs")))
+
+
 def _is_superseded(sec: dict) -> bool:
     """Only explicit markers: the section's revision flag, a `Status: Superseded|Obsolete|Archived` line, or a
     folder named exactly archive/archived/superseded/obsolete. A word inside a page name (`Draft_Interfaces.md`,
@@ -646,6 +673,7 @@ def main():
                          "replaces the defaults")
     ap.add_argument("--config", type=Path, help="the project's config.json (its `req_id_patterns`)")
     ap.add_argument("--section", help="only candidates whose page path or heading contains this text")
+    ap.add_argument("--crate", type=Path, help="the model's crate: also list logic statements no rule relates")
     ap.add_argument("--log", type=Path, help="outcome log (gap_decisions.jsonl) of decided items")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--all", dest="include_all", action="store_true", help="include modeled and decided items too")
@@ -673,6 +701,12 @@ def main():
         f"{s['decided']} decided | {s['open']} open ({s['open_work_items']} work-item IDs) | "
         f"{s['unconnected']} modeled but touching no part"
     )
+    if a.crate:
+        lg_ = logic_summary(crate_source(a.crate))
+        print(f"Logic: {lg_['statements']} require_logic statements, {lg_['rules']} rules, {lg_['facts']} facts; "
+              f"{len(lg_['unchecked'])} statements no rule relates (nothing can contradict them):")
+        for t in lg_["unchecked"][:15]:
+            print(f"  {t}")
     if res["unconnected"]:
         print("\nRequirements that touch no part of the model (give each the part it is about: an abstract "
               "#[sysml::part] stub with #[sysml::tbd] when nothing more is known yet, then satisfy it):")

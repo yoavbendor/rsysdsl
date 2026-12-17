@@ -343,6 +343,41 @@ def test_ratchet_rejects_a_requirement_that_touches_no_part(tmp_path, monkeypatc
     assert ratchet.decide(proj, 1, dry=True)["decision"] == "accepted"
 
 
+def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m0.replace("Controller. */", "Controller. Source: X.md (line 2) */"))
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+            "facts": {"part_of": 1}, "n_facts": 1}
+    req = ratchet.requirement_metrics(m0)
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
+
+    def run(open_now, unchecked_now, facts=2):
+        cur = {**base, "facts": {"part_of": facts}, "n_facts": facts, "requirements": {**req, "open": open_now},
+               "logic": {"statements": 5, "rules": 1, "facts": 0, "unchecked": unchecked_now}}
+        monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+        return ratchet.decide(proj, 1, dry=True)
+
+    # more structure, but the requirements batch was skipped: rejected
+    dec = run(40, 1)
+    assert dec["decision"] == "rejected" and any("no requirements batch" in r for r in dec["reasons"])
+    # the batch taken, but its logic statements related by no rule: rejected
+    dec = run(25, 3)
+    assert dec["decision"] == "rejected" and any("no rule relates" in r for r in dec["reasons"])
+    # the batch taken and its statements related: accepted, with both as progress
+    dec = run(25, 0)
+    assert dec["decision"] == "accepted", dec["reasons"]
+    assert "requirements open 40 -> 25" in dec["progress"]
+    assert "logic statements no rule relates 1 -> 0" in dec["progress"]
+
+
 def test_requirement_metrics_split_adds_nothing():
     import ratchet  # noqa: PLC0415
     one = (

@@ -29,6 +29,12 @@ recorded reason. Otherwise your whole round is thrown away.
    `will` with another party as subject: assumption). `req_finder` prints a hint and its evidence; correct it
    when the passage says otherwise. Only contradictions among `required` statements fail the build; the others
    are trade-offs, reported as warnings.
+4. **Relate the batch's logic statements with rules.** A `require_logic` statement alone (`halts(mpcc)`) is
+   checked against nothing. Write, on the package, the `#[sysml::logic_rule]`s the section implies about its
+   statements: one successor configuration per configuration and fault; two different actions for the same case
+   exclude each other; a part cannot be in two modes at once; an order cannot run both ways. Then the build finds
+   the contradictions between requirements. `req_finder.py ... --crate <PROJ>/crate` lists the statements no rule
+   relates; the ratchet rejects a round in which their number rises.
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
@@ -48,7 +54,7 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   that the model lacks; `--values --top 20` lists only the values (spec lines of the pages the model cites first).
   `--log` leaves out the items an earlier round already decided
 - `python3 $T/req_finder.py $M <WIKI> --log <PROJ>/gap_decisions.jsonl --config <PROJ>/config.json --section
-  <batch> --top 50`: the open requirements of one batch of the requirements plan (work-item IDs, obligation
+  <batch> --crate <PROJ>/crate --top 50`: the open requirements of one batch of the requirements plan (work-item IDs, obligation
   passages with `shall`, `must`, `will`, `should`, `may`, `needs to`, ..., each with a strength hint and its
   evidence), the modeled requirements that touch no part of the model, and ID-drift warnings (`id_drifted` where a model
   requirement cites a source ID under a different `<'ID'>`). `--log` leaves out decided items; `--survey <WIKI>`
@@ -82,6 +88,8 @@ The round:
    not from a number per round. Keep a source ID verbatim in `#[sysml::requirement(id = "<ID>")]` and fix the
    `id_drifted` items req_finder lists. Before anything else in the round, give a part to each requirement
    `req_finder` lists as touching no part.
+   **The ratchet rejects a round that leaves the open requirement count where it was** while the plan still has
+   open batches, whatever else the round did: do the batch even when disputes and other items fill the round.
    The rest, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.

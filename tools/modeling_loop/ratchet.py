@@ -112,6 +112,16 @@ def requirement_metrics(model_text: str, patterns=None) -> dict:
             "ids": len(ids), "unconnected": len(rf.unconnected(model_text, reqs))}
 
 
+def open_requirements(proj: Path, model: Path, cfg: dict) -> int | None:
+    """Requirement candidates the wiki still has that are neither modeled nor decided (superseded ones left out)."""
+    wiki = cfg.get("wiki")
+    if not wiki or not Path(wiki).is_dir():
+        return None
+    log = proj / "gap_decisions.jsonl"
+    res = rf.find(model, Path(wiki), log if log.exists() else None, top=None, patterns=cfg.get("req_id_patterns"))
+    return sum(1 for it in res["items"] if not it.get("superseded"))
+
+
 def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     """Build, emit, lint, and measure the crate as it is now. Writes rdir/model.sysml and metrics.json."""
     cfg = cfg or config(proj)
@@ -145,6 +155,9 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     m["facts"] = by
     m["n_facts"] = len(fs)
     m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
+    m["requirements"]["open"] = open_requirements(proj, model, cfg)
+    lgs = rf.logic_summary(rf.crate_source(proj / "crate"))
+    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts")} | {"unchecked": len(lgs["unchecked"])}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -197,6 +210,18 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         mq, pq = m["truth"]["misplaced_quotes"], prev.get("truth", {}).get("misplaced_quotes", 10 ** 6)
         if mq > pq:
             dec["reasons"].append(f"Source quotes not on their cited line rose from {pq} to {mq}")
+        po, mo = prev.get("requirements", {}).get("open"), m.get("requirements", {}).get("open")
+        if po and mo is not None and mo >= po:
+            dec["reasons"].append(
+                f"no requirements batch: {mo} requirement candidates are still open (were {po}). Every round takes "
+                "the next batch of the requirements plan in survey.md: model its requirements or decide them with "
+                "harvest.py decide (req_finder.py --section <batch> lists them)")
+        pl, ml = prev.get("logic", {}).get("unchecked"), m.get("logic", {}).get("unchecked")
+        if pl is not None and ml is not None and ml > pl:
+            dec["reasons"].append(
+                f"require_logic statements that no rule relates rose from {pl} to {ml}: nothing can contradict them. "
+                "Add the rules that relate the batch's statements (#[sysml::logic_rule] on the package; "
+                "req_finder.py --crate <crate> lists them)")
         pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
         if mu > pu:
             loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
@@ -237,6 +262,11 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"requirements: cited passages {prq.get('sources', 0)} -> {rq['sources']}")
         elif rq.get("ids", 0) > prq.get("ids", 0):
             dec["progress"].append(f"requirements: source IDs {prq.get('ids', 0)} -> {rq['ids']}")
+        if (po_ := prq.get("open")) is not None and rq.get("open") is not None and rq["open"] < po_:
+            dec["progress"].append(f"requirements open {po_} -> {rq['open']}")
+        lq, plq = m.get("logic", {}), prev.get("logic", {})
+        if plq and lq.get("unchecked", 0) < plq.get("unchecked", 0):
+            dec["progress"].append(f"logic statements no rule relates {plq['unchecked']} -> {lq['unchecked']}")
         if rq.get("unconnected", 0) < prq.get("unconnected", 0):
             dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:

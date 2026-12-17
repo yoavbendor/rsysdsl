@@ -28,6 +28,12 @@ complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDS
    `will` with another party as subject: assumption). `req_finder` prints a hint and its evidence; correct it
    when the passage says otherwise. Only contradictions among `required` statements fail the build; the others
    are trade-offs, reported as warnings.
+4. **Relate the batch's logic statements with rules.** A `require_logic` statement alone (`halts(mpcc)`) is
+   checked against nothing. Write, on the package, the `#[sysml::logic_rule]`s the section implies about its
+   statements: one successor configuration per configuration and fault; two different actions for the same case
+   exclude each other; a part cannot be in two modes at once; an order cannot run both ways. Then the build finds
+   the contradictions between requirements. `req_finder.py ... --crate <PROJ>/crate` lists the statements no rule
+   relates; the ratchet rejects a round in which their number rises.
 
 After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it says.
 
