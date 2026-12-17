@@ -238,7 +238,8 @@ SUPERSEDED_DIRS = frozenset({"archive", "archived", "superseded", "obsolete"})
 
 
 STRENGTH_LINE = re.compile(r"^\s*Strength:\s*(required|goal|option|assumption|info)\b", re.M)
-SATISFY_RE = re.compile(r"\bsatisfy\s+(?:requirement\s+)?(?:\w+\s*)?:?\s*(\w+)")
+# `satisfy requirement : Pkg::Name;`, `satisfy Name by x;`, `satisfy r : Name`: the last segment of the path
+SATISFY_RE = re.compile(r"\bsatisfy\s+(?:requirement\s+)?(?:\w+\s*:\s*|:\s*)?((?:\w+::)*\w+)")
 
 
 def unconnected(model_text: str, reqs: list[dict] | None = None) -> list[dict]:
@@ -246,7 +247,7 @@ def unconnected(model_text: str, reqs: list[dict] | None = None) -> list[dict]:
     the part it is about, even if all the model knows of that part yet is an abstract stub (`#[sysml::part]` +
     `#[sysml::tbd]`), filled in when another section or document describes it. `info` statements are exempt."""
     reqs = parse_requirements(model_text) if reqs is None else reqs
-    satisfied = set(SATISFY_RE.findall(gr._mask(model_text)[0]))
+    satisfied = {p.rsplit("::", 1)[-1] for p in SATISFY_RE.findall(gr._mask(model_text)[0])}
     return [r for r in reqs
             if r["strength"] != "info" and not r["subject"] and r["name"] not in satisfied]
 

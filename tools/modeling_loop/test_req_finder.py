@@ -439,6 +439,11 @@ class ReqFinderTests(unittest.TestCase):
         doc /* G. */
         satisfy requirement : Forward;
     }
+    part def Sender {
+        doc /* S. */
+        satisfy requirement : Reqs::Order;
+        satisfy requirement r5 : Reqs::Ack;
+    }
     part def Queue {
         doc /* TBD: abstract until the design section describes it. */
     }
@@ -451,6 +456,9 @@ class ReqFinderTests(unittest.TestCase):
     requirement def <'R-3'> Retry {
         doc /* Source: Spec.md (line 9): "will retry"
 Strength: info (this page defines `will` as info) */
+    }
+    requirement def <R-5> Ack {
+        doc /* Source: Spec.md (line 13): "shall acknowledge" */
     }
     requirement def <'R-4'> Order {
         doc /* Source: Spec.md (line 11): "shall keep order" */
