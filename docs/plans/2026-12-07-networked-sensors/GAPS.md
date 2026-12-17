@@ -81,7 +81,7 @@ New crate `crates/sysml-net` (see its README) and three CLI commands: `net-confi
 - **`Stream.deadline` is per datagram**, from the datagram's release to its last byte. With the original reading, from frame release to last byte, a sensor that spreads its frame over 90 % of its slot misses any deadline shorter than its own spreading. The frame span is still reported, as `frame_span_max_s`.
 - **Transparent bridges are not gPTP members.** They are not judged by `SyncAccuracy`, and their clocks free-run.
 
-**Still open for these phases:** P2 `net-check`, CBS/TAS/preemption, cut-through, BMCA, closed loops (P4), a capture time window, G8 units and `#Probe` per-element trace levels. The general metadata usage (G1 rest) is still needed for `#Probe` on parts.
+**Still open for these phases:** P2 `net-check`, CBS/TAS/preemption, cut-through, BMCA and Announce/Signaling messages (backlog: the automotive profile needs neither; stock ptp4l clients need Announce or `BMCA noop`), a spanning tree for flooding in loops, closed loops (P4), a capture time window, G8 units and `#Probe` per-element trace levels. The general metadata usage (G1 rest) is still needed for `#Probe` on parts.
 
 ## Gaps, ordered by what the networking simulator needs first
 
