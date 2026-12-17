@@ -102,7 +102,10 @@ fn exact_drift_and_start_offset_replace_the_draw_for_that_clock_only() {
     let spec_with = |sets: &[&str]| {
         let opts = ElaborateOptions {
             root: None,
-            overrides: sets.iter().map(|s| s.parse::<Override>().unwrap()).collect(),
+            overrides: sets
+                .iter()
+                .map(|s| s.parse::<Override>().unwrap())
+                .collect(),
         };
         elaborate_units(&sysml_net::reference_units(), &opts).unwrap()
     };

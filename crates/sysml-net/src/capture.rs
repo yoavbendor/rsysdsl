@@ -27,6 +27,10 @@ pub struct CaptureRecord {
 /// A consumer may stream captures to disk without accumulating a run in memory.
 pub trait CaptureSink {
     fn record(&mut self, record: &CaptureRecord) -> std::io::Result<()>;
+    /// Push buffered records to their destination (called once at the end of a capture).
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Streaming Ethernet PCAPNG writer. Timestamps are nanoseconds since simulation
@@ -93,6 +97,10 @@ impl<W: std::io::Write> PcapNgWriter<W> {
 }
 
 impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.output.flush()
+    }
+
     fn record(&mut self, record: &CaptureRecord) -> std::io::Result<()> {
         // Validate interface option length before writing any packet/interface.
         if record.port.len() > u16::MAX as usize {

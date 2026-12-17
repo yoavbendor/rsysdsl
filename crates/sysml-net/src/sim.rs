@@ -28,8 +28,11 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
 
+use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
+use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
+use crate::wire;
 
 const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
 const UNLOCKED: usize = 0;
@@ -546,6 +549,60 @@ pub struct NetSim {
     /// `what` ids of the gPTP message types, by [`Ptp::idx`].
     ptp_what: [WhatId; 5],
     pub warnings: Vec<String>,
+    capture: Option<CaptureRt>,
+}
+
+/// Packet capture at selected ports (see [`NetSim::capture_ports`]).
+struct CaptureRt {
+    selected: Vec<bool>,
+    sink: Box<dyn CaptureSink>,
+    records: u64,
+    error: Option<std::io::Error>,
+    /// Records not yet written, earliest first. An ingress record is stamped at the frame's
+    /// start but made when its last bit arrives, so records are held for `horizon_ns` (the
+    /// longest frame time of any port) and written in timestamp order.
+    pending: std::collections::BinaryHeap<std::cmp::Reverse<PendingRecord>>,
+    seq: u64,
+    horizon_ns: u64,
+}
+
+struct PendingRecord {
+    t: u64,
+    seq: u64,
+    rec: CaptureRecord,
+}
+
+impl PartialEq for PendingRecord {
+    fn eq(&self, o: &Self) -> bool {
+        (self.t, self.seq) == (o.t, o.seq)
+    }
+}
+impl Eq for PendingRecord {}
+impl PartialOrd for PendingRecord {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for PendingRecord {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.t, self.seq).cmp(&(o.t, o.seq))
+    }
+}
+
+impl CaptureRt {
+    /// Write every held record stamped before `before` (all of them for `u64::MAX`).
+    fn release(&mut self, before: u64) {
+        while let Some(std::cmp::Reverse(p)) = self.pending.peek() {
+            if p.t >= before || self.error.is_some() {
+                break;
+            }
+            let std::cmp::Reverse(p) = self.pending.pop().unwrap();
+            match self.sink.record(&p.rec) {
+                Ok(()) => self.records += 1,
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
 }
 
 /// Per-stream results.
@@ -1000,6 +1057,7 @@ impl NetSim {
         let ptp_what = Ptp::NAMES.map(|n| obs.what(n));
         Ok(NetSim {
             ptp_what,
+            capture: None,
             sync_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_sync_interval)),
             pdelay_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_pdelay_req_interval)),
             duration_ns: s_to_ns(spec.sim.duration_s),
@@ -1394,6 +1452,7 @@ impl NetSim {
             }
         }
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
+        self.capture_frame(now, now + sfd_ns, port, &frame, Direction::Egress);
 
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
         if let Payload::Ptp { msg, from, to } = frame.payload {
@@ -1460,6 +1519,7 @@ impl NetSim {
         rx_start: u64,
         q: &mut EventQueue<Ev>,
     ) {
+        self.capture_frame(now, rx_start, port, &frame, Direction::Ingress);
         let node = self.ports[port].node;
         let route = &self.routes[frame.route as usize];
         if (frame.hop as usize) + 1 < route.len() {
@@ -2252,6 +2312,209 @@ impl NetSim {
     }
 }
 
+// ------------------------------------------------------------------------------------------
+// packet capture
+// ------------------------------------------------------------------------------------------
+
+impl NetSim {
+    /// Capture path of a port: `<system>.<node>.<port>`, what capture globs match.
+    pub fn port_capture_path(&self, port: usize) -> String {
+        let p = &self.ports[port];
+        format!("{}.{}", self.nodes[p.node].path, p.name)
+    }
+
+    /// Capture paths of every port, in model order.
+    pub fn capture_paths(&self) -> Vec<String> {
+        (0..self.ports.len())
+            .map(|i| self.port_capture_path(i))
+            .collect()
+    }
+
+    /// Record the frames of every port whose capture path matches one of `globs` (`*` and `?`;
+    /// an empty list selects every port) into `sink`, both directions, with full wire bytes
+    /// ([`crate::wire`]). Egress is stamped when the destination MAC starts leaving the port,
+    /// ingress when it starts arriving; a frame lost to a bit error is seen leaving, not
+    /// arriving. Returns the selected capture paths. Call before [`NetSim::run`].
+    pub fn capture_ports(&mut self, globs: &[String], sink: Box<dyn CaptureSink>) -> Vec<String> {
+        let paths = self.capture_paths();
+        let selected: Vec<bool> = paths
+            .iter()
+            .map(|p| globs.is_empty() || globs.iter().any(|g| crate::observe::glob_match(g, p)))
+            .collect();
+        // Longest frame time of any port: the largest frame (MTU + headers) at the slowest link.
+        let max_frame = self.streams.iter().map(|s| s.mtu).max().unwrap_or(1500) as f64 + 64.0;
+        let horizon_ns = self
+            .ports
+            .iter()
+            .map(|p| ((max_frame + 8.0) * 8.0 * 1e9 / p.speed_bps).ceil() as u64 + 1)
+            .max()
+            .unwrap_or(0);
+        let chosen = paths
+            .into_iter()
+            .zip(&selected)
+            .filter(|(_, s)| **s)
+            .map(|(p, _)| p)
+            .collect();
+        self.capture = Some(CaptureRt {
+            selected,
+            sink,
+            records: 0,
+            error: None,
+            pending: Default::default(),
+            seq: 0,
+            horizon_ns,
+        });
+        chosen
+    }
+
+    /// End the capture: the number of records written, or the first write error.
+    pub fn finish_capture(&mut self) -> std::io::Result<u64> {
+        match self.capture.take() {
+            None => Ok(0),
+            Some(mut c) => {
+                c.release(u64::MAX);
+                match c.error.take() {
+                    Some(e) => Err(e),
+                    None => c.sink.flush().map(|_| c.records),
+                }
+            }
+        }
+    }
+
+    fn capture_frame(&mut self, now: u64, t: u64, port: usize, frame: &Frame, dir: Direction) {
+        match &self.capture {
+            Some(c) if c.selected[port] && c.error.is_none() => {}
+            _ => return,
+        }
+        let bytes = self.frame_bytes(frame);
+        let len = bytes.len() as u32;
+        let rec = CaptureRecord {
+            time: SimTimeNs(t),
+            port: self.port_capture_path(port),
+            direction: dir,
+            packet: PacketBytes::new(bytes, len, PacketProvenance::Synthetic)
+                .expect("stored length equals frame length"),
+        };
+        let c = self.capture.as_mut().unwrap();
+        c.seq += 1;
+        c.pending
+            .push(std::cmp::Reverse(PendingRecord { t, seq: c.seq, rec }));
+        // Records made from now on are stamped no earlier than now - horizon.
+        let before = now.saturating_sub(c.horizon_ns);
+        c.release(before);
+    }
+
+    /// Wire bytes of a frame (destination MAC to the end of the payload, no FCS).
+    fn frame_bytes(&self, frame: &Frame) -> Vec<u8> {
+        let b = match frame.payload {
+            Payload::Data {
+                stream,
+                frame: k,
+                dgram,
+                frag,
+                ..
+            } => self.data_bytes(frame.pcp, stream as usize, k, dgram, frag as usize),
+            Payload::Ptp { msg, from, to } => {
+                self.ptp_bytes(frame, msg, from as usize, to as usize)
+            }
+        };
+        wire::pad_to(b, frame.bytes as usize - 4)
+    }
+
+    fn data_bytes(&self, pcp: u8, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
+        let s = &self.streams[si];
+        let payload = s
+            .groups
+            .iter()
+            .flat_map(|g| g.1.iter())
+            .nth(dgram as usize)
+            .copied()
+            .unwrap_or(0);
+        let group = s.dgram_group.get(dgram as usize).copied().unwrap_or(0) as usize;
+        let release_ns = s
+            .frames
+            .get(&k)
+            .and_then(|f| f.group_release.get(group).copied())
+            .filter(|&t| t != u64::MAX)
+            .unwrap_or(0);
+        let ipv6 = matches!(s.ip, IpVersion::Ipv6);
+        let d = wire::Datagram {
+            stream: si as u32,
+            frame: k,
+            dgram,
+            count: k as u64 * s.dgram_count as u64 + dgram as u64 + 1,
+            release_ns,
+            payload,
+            ipv6,
+            src_node: s.talker,
+            dst_mac: wire::port_mac(s.listener, 0),
+            dst_ip4: wire::ipv4_of(s.listener),
+            dst_ip6: wire::ipv6_of(s.listener),
+        };
+        let udp = wire::udp_datagram(&d);
+        let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };
+        let tag = s.vlan.then_some((pcp, wire::DATA_VID));
+        let mut b = wire::eth_header(d.dst_mac, wire::port_mac(s.talker, 0), tag, ethertype);
+        b.extend(wire::ip_fragment(&d, &udp, s.mtu, frag));
+        b
+    }
+
+    /// Local index of a global port at its node.
+    fn local_port(&self, port: usize) -> usize {
+        port - self.nodes[self.ports[port].node].port_base
+    }
+
+    fn ptp_bytes(&self, frame: &Frame, msg: Ptp, from: usize, to: usize) -> Vec<u8> {
+        let route = &self.routes[frame.route as usize];
+        let out = route[0] as usize;
+        let src_port = self.local_port(out);
+        let source = (wire::clock_identity(from), src_port as u16 + 1);
+        let requester = || {
+            let last = *route.last().unwrap() as usize;
+            let at = self.ports[last].peer.unwrap_or(last);
+            debug_assert_eq!(self.ports[at].node, to);
+            (wire::clock_identity(to), self.local_port(at) as u16 + 1)
+        };
+        let m = match msg {
+            Ptp::Sync { .. } => wire::PtpMsg::Sync,
+            Ptp::FollowUp {
+                origin, corr, rr, ..
+            } => wire::PtpMsg::FollowUp {
+                origin_ns: origin,
+                correction_ns: corr,
+                rate_ratio: rr,
+            },
+            Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
+            Ptp::PdelayResp { t2, .. } => wire::PtpMsg::PdelayResp {
+                t2_ns: t2,
+                requester: requester(),
+            },
+            Ptp::PdelayRespFu { t3, .. } => wire::PtpMsg::PdelayRespFu {
+                t3_ns: t3,
+                requester: requester(),
+            },
+        };
+        let g = &self.spec.gptp;
+        let interval = match msg {
+            Ptp::PdelayReq { .. } => g.log_pdelay_req_interval,
+            _ => g.log_sync_interval,
+        };
+        let mut b = wire::eth_header(
+            wire::GPTP_MAC,
+            wire::port_mac(from, src_port),
+            Some((frame.pcp, 0)),
+            wire::ETH_PTP,
+        );
+        b.extend(wire::ptp_message(
+            &m,
+            msg.seq() as u16,
+            source,
+            interval as i8,
+        ));
+        b
+    }
+}
+
 /// Elaborate-free convenience: build and run.
 pub fn simulate(spec: NetSpec) -> Result<(RunSummary, Observer), String> {
     simulate_to(spec, None)
@@ -2263,14 +2526,57 @@ pub fn simulate_to(
     spec: NetSpec,
     out: Option<(&std::path::Path, crate::columnar::RunFormat)>,
 ) -> Result<(RunSummary, Observer), String> {
+    simulate_with_capture(spec, out, None).map(|(s, o, _)| (s, o))
+}
+
+/// Ports to capture and where the records go (see [`NetSim::capture_ports`]).
+pub struct CaptureRequest {
+    /// Capture-path globs (`<system>.<node>.<port>`); empty = every port.
+    pub ports: Vec<String>,
+    pub sink: Box<dyn CaptureSink>,
+}
+
+/// What a capture recorded.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureResult {
+    /// Capture paths of the selected ports.
+    pub ports: Vec<String>,
+    pub records: u64,
+}
+
+/// [`simulate_to`], also capturing full frames at the requested ports.
+pub fn simulate_with_capture(
+    spec: NetSpec,
+    out: Option<(&std::path::Path, crate::columnar::RunFormat)>,
+    capture: Option<CaptureRequest>,
+) -> Result<(RunSummary, Observer, Option<CaptureResult>), String> {
     let mut sim = NetSim::new(spec)?;
     if let Some((dir, fmt)) = out {
         sim.obs
             .stream_to(dir, fmt)
             .map_err(|e| format!("failed to create run directory '{}': {e}", dir.display()))?;
     }
+    let ports = capture.map(|c| sim.capture_ports(&c.ports, c.sink));
+    if matches!(&ports, Some(p) if p.is_empty()) {
+        let all = sim.capture_paths();
+        let shown: Vec<&str> = all.iter().take(4).map(String::as_str).collect();
+        return Err(format!(
+            "no port matches the capture globs (ports are named like {}{})",
+            shown.join(", "),
+            if all.len() > 4 { ", ..." } else { "" }
+        ));
+    }
     let summary = sim.run();
-    Ok((summary, sim.obs))
+    let result = match ports {
+        None => None,
+        Some(ports) => {
+            let records = sim
+                .finish_capture()
+                .map_err(|e| format!("packet capture failed: {e}"))?;
+            Some(CaptureResult { ports, records })
+        }
+    };
+    Ok((summary, sim.obs, result))
 }
 
 #[cfg(test)]

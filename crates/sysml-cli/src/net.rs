@@ -171,6 +171,15 @@ pub struct NetSimArgs {
     /// Exit with code 1 when a requirement verdict fails.
     #[arg(long)]
     strict: bool,
+    /// Write every frame seen at the captured ports, as full Ethernet bytes (data as UDP/IP,
+    /// gPTP as IEEE 802.1AS messages), to this PCAPNG file: one interface per port, both
+    /// directions, nanosecond simulation timestamps.
+    #[arg(long, value_name = "FILE")]
+    pcapng: Option<PathBuf>,
+    /// Ports to capture with `--pcapng`, as globs on `<system>.<node>.<port>`
+    /// (`--capture '*.sw1.*'`); repeatable; default every port.
+    #[arg(long, value_name = "GLOB", requires = "pcapng")]
+    capture: Vec<String>,
 }
 
 /// Model files plus the bundled SysmlStdNet when none of them defines it.
@@ -244,7 +253,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
-    let header = serde_json::json!({
+    let mut header = serde_json::json!({
         "system": spec.system,
         "files": a.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
         "overrides": a.set,
@@ -280,13 +289,45 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     if stream.is_some() {
         bound_heap_growth();
     }
-    let (summary, mut obs) = match sysml_net::sim::simulate_to(spec, stream) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
+    let capture = match &a.pcapng {
+        None => None,
+        Some(p) => {
+            let w = fs::File::create(p)
+                .map(std::io::BufWriter::new)
+                .and_then(sysml_net::capture::PcapNgWriter::new);
+            match w {
+                Ok(w) => Some(sysml_net::sim::CaptureRequest {
+                    ports: a.capture.clone(),
+                    sink: Box::new(w),
+                }),
+                Err(e) => {
+                    eprintln!("error: failed to create '{}': {e}", p.display());
+                    return ExitCode::FAILURE;
+                }
+            }
         }
     };
+    let (summary, mut obs, captured) =
+        match sysml_net::sim::simulate_with_capture(spec, stream, capture) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+    if let (Some(p), Some(c)) = (&a.pcapng, &captured) {
+        eprintln!(
+            "wrote {} ({} frames at {} ports)",
+            p.display(),
+            c.records,
+            c.ports.len()
+        );
+        header["captures"] = serde_json::json!([{
+            "path": p.display().to_string(),
+            "ports": c.ports,
+            "format": "pcapng",
+        }]);
+    }
     if let Some((dir, _)) = stream {
         let extra = serde_json::to_value(&summary).unwrap_or_default();
         match obs.finish_run(&header, &extra) {

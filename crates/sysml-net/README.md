@@ -40,6 +40,7 @@ rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC
 rsysdsl net-sim net32.sysml --out run.jsonl             # one JSONL file
 rsysdsl net-sim net32.sysml --set 'sw*.kind=transparent' --set sim.duration=4 --strict
 rsysdsl net-sim net32.sysml --spec               # the elaborated network, without simulating
+rsysdsl net-sim net32.sysml --pcapng sw1.pcapng --capture '*.sw1.*'   # full frames at sw1's ports
 
 # 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
@@ -68,7 +69,7 @@ The `--set` path is relative to the system part. Its first segment may be a glob
 ## What is modelled
 
 - **Clocks.** Each node has a free-running oscillator and a disciplined clock.
-  - The oscillator's drift is drawn in ±`nominalDriftPpm`, and its initial offset in ±`initialOffset`, from (seed, SysML path). Random-walk wander is optional.
+  - The oscillator's drift is drawn in ±`nominalDriftPpm`, and its initial offset in ±`initialOffset`, from (seed, SysML path); `driftPpm` and `startOffset` on a clock set them exactly (`--set cam1.clock.driftPpm=12.5`), leaving every other clock's draw as it was. Random-walk wander is optional.
   - Every gPTP timestamp is taken on the oscillator (802.1AS LocalClock), quantized to `timestampResolution`, with jitter added.
   - Talkers release their frames on the disciplined clock, so sync error moves the bursts.
 - **gPTP.**
@@ -174,6 +175,31 @@ The 32×6 run logs 29.7 M changes and 11.2 M events. Against JSONL, Parquet outp
 and 7.0× (32×6) faster end to end, 29× and 34× smaller, and needs 19× and 75× less memory; what remains is mostly the simulation itself
 (compare the `summary` rows).
 
+### Packet capture
+
+`net-sim --pcapng FILE` writes every frame seen at the selected ports (`--capture GLOB`, repeatable,
+on `<system>.<node>.<port>`; default every port) as full Ethernet bytes, without FCS. Wireshark,
+tshark and scapy read it with no errors or warnings: one interface per port, inbound and outbound
+flags, nanosecond simulation timestamps in strict time order (egress when the destination MAC starts
+leaving the port, ingress when it starts arriving; a frame lost to a bit error leaves but never
+arrives). The run header lists the file and ports under `captures`, so `net-view` lists them.
+Capturing never changes the run (`tests/sim_capture.rs`).
+
+The bytes (`src/wire.rs`):
+
+- **Addresses** come from model indices: node `n`, port `p` has the locally administered MAC
+  `02:00:nn:nn:00:(p+1)`, IPv4 `10.0.x.y` and IPv6 `fd00::(n+1)`.
+- **Data** frames are UDP datagrams from port 49152+stream to 5001+stream, fragmented exactly as the
+  simulator sizes them (IPv4 offsets or the IPv6 fragment header), with valid IPv4 header and UDP
+  checksums, an 802.1Q tag (the stream's PCP, VID 1) when the stream is tagged. The payload starts
+  like an iperf3 UDP packet (release time in seconds and microseconds, packet count), then the
+  stream, frame and datagram numbers.
+- **gPTP** frames are IEEE 802.1AS messages to `01:80:C2:00:00:0E` (tag with the gPTP PCP, VID 0):
+  Sync and Follow_Up with the precise origin timestamp, correction field and the Follow_Up
+  information TLV (cumulative rate ratio); Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up with
+  t2, t3 and the requesting port identity. Clock identities are the node MAC as EUI-64. The
+  timestamps are the ones the simulated protocol computes with, on the sender's oscillator.
+
 ## Not simulated yet
 
 The simulator reports each of these as a warning; none is ignored silently.
@@ -185,7 +211,6 @@ The simulator reports each of these as a warning; none is ignored silently.
 | Cut-through forwarding | P3 |
 | BMCA | P3 |
 | Closed control loops | P4 |
-| pcapng sink | P5 |
 | Prefixed units (G8) | — |
 
 gPTP crossing a transparent bridge is sent once per downstream gPTP node; there is no
