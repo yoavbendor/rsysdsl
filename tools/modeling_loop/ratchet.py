@@ -156,7 +156,9 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     m["n_facts"] = len(fs)
     m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
     m["requirements"]["open"] = open_requirements(proj, model, cfg)
-    lgs = rf.logic_summary(rf.crate_source(proj / "crate"))
+    src = rf.crate_source(proj / "crate")
+    m["requirements"]["numeric_tbd"] = len(rf.numeric_tbds(src))
+    lgs = rf.logic_summary(src)
     m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {
         "unchecked": len(lgs["unchecked"]), "checked": lgs["statements"] - len(lgs["unchecked"])}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
@@ -231,6 +233,14 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                 "shared relations and add the constraints the sections imply (#[sysml::logic_rule] concluding "
                 "`false`: one value per part, exclusive modes or actions, no order both ways). New logic statements "
                 "cost nothing. req_finder.py --crate <crate> lists the unreached ones")
+        # a requirement whose own passage states a bound is not TBD: the count may not rise, and while some are left
+        # a round that writes none of them is kept but is not growth
+        pn, mn = prev.get("requirements", {}).get("numeric_tbd"), m.get("requirements", {}).get("numeric_tbd")
+        if pn is not None and mn is not None and (mn > pn or (pn and mn == pn)):
+            (dec["reasons"] if mn > pn else dec.setdefault("holds", [])).append(
+                f"requirements marked TBD whose own passage states a bound: {mn} (were {pn}). Drop the "
+                "#[sysml::tbd] and write the bound with #[sysml::require_constraint] (limit / measured attributes, "
+                "the Source quote holding the value); req_finder.py --crate <crate> lists them with a ready struct")
         pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
         if mu > pu:
             loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
@@ -279,6 +289,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             mcq = lq.get("checked", lq.get("statements", 0) - lq.get("unchecked", 0))
             if mcq > pcq:
                 dec["progress"].append(f"logic statements a constraint reaches {pcq} -> {mcq}")
+        if prq.get("numeric_tbd") is not None and rq.get("numeric_tbd", 0) < prq["numeric_tbd"]:
+            dec["progress"].append(f"requirements with a stated bound still TBD {prq['numeric_tbd']} -> {rq['numeric_tbd']}")
         if rq.get("unconnected", 0) < prq.get("unconnected", 0):
             dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:

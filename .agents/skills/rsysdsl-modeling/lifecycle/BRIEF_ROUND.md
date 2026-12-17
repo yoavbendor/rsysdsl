@@ -58,6 +58,14 @@ recorded reason. Otherwise your whole round is thrown away.
        pub struct Srs101;
    }
    ```
+5. **A requirement whose sentence states a number is not TBD.** "Within 60 milliseconds", "at most 1.5 minutes",
+   "at least 2.5 seconds", "at a 1 Hz rate": write the bound with `#[sysml::require_constraint(measured <= limit)]`,
+   a `limit` attribute whose default is the stated value (`60.0 * MS`, `1.5 * MIN`) with a Source quote that holds
+   it, and a `measured` evidence attribute without a default. Use `>=` and `minimum` for "at least", and choose the
+   comparison yourself for a bare value. A `#[sysml::tbd]` is only for a requirement whose text states no
+   condition at all. `req_finder.py ... --crate <PROJ>/crate` lists the TBD requirements whose passage states a
+   bound, the comparison its wording implies, and a ready struct. The ratchet rejects a round in which their number
+   rises, and while any are left, a round that writes none of them is kept but stalled.
    Upper-case names are variables; see `docs/LOGIC_REQUIREMENTS.md` in the checkout for the whole language.
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,

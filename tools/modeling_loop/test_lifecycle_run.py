@@ -386,6 +386,34 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
     assert "logic statements a constraint reaches 2 -> 4" in dec["progress"]
 
 
+def test_ratchet_insists_on_writing_stated_bounds(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m0)
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+            "facts": {"part_of": 1}, "n_facts": 1}
+    req = ratchet.requirement_metrics(m0)
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "numeric_tbd": 5}}))
+
+    def run(n, facts=2):
+        cur = {**base, "facts": {"part_of": facts}, "n_facts": facts, "requirements": {**req, "numeric_tbd": n}}
+        monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+        return ratchet.decide(proj, 1, dry=True)
+
+    dec = run(6)  # a new TBD on a stated bound: rejected
+    assert dec["decision"] == "rejected" and any("states a bound: 6 (were 5)" in r for r in dec["reasons"])
+    dec = run(5)  # none written: kept, but not growth
+    assert dec["decision"] == "stalled" and dec["holds"] and not dec["reasons"]
+    dec = run(2)
+    assert dec["decision"] == "accepted" and "requirements with a stated bound still TBD 5 -> 2" in dec["progress"]
+
+
 def test_requirement_metrics_split_adds_nothing():
     import ratchet  # noqa: PLC0415
     one = (

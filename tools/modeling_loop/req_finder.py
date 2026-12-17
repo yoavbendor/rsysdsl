@@ -370,6 +370,87 @@ def _print_proposals(pr: dict) -> None:
               "meet them")
 
 
+# a number with a unit, read in a requirement's own source text: (pattern, rsysdsl unit, multiplier constant)
+_UNITS = [
+    (r"milli-?seconds?|msecs?|ms", "s", "MS"), (r"micro-?seconds?|usecs?|µs|μs", "s", "µ"),
+    (r"seconds?|secs?", "s", ""), (r"minutes?|mins?", "s", "MIN"), (r"hours?|hrs?", "s", "HOUR"),
+    (r"kHz", "Hz", "KHZ"), (r"MHz", "Hz", "MHZ"), (r"Hz", "Hz", ""),
+]
+QTY = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(" + "|".join(u for u, _, _ in _UNITS) + r")\b")
+_MAX = re.compile(r"(?:within|less than|under|no (?:more|later|longer) than|not (?:take |use |exceed )?(?:more|longer) "
+                  r"than|not exceed|at most|up to|maximum(?: of)?|no greater than|a max(?:imum)? of)\s*(?:a |an )?$", re.I)
+_MIN = re.compile(r"(?:at least|minimum(?: of)?|greater than|more than|no less than|not less than|exceed)\s*(?:a |an )?$",
+                  re.I)
+TBD_RE = re.compile(r"#\[\s*sysml::tbd\b")
+RATIONALE_RE = re.compile(r'sysml::rationale\(\s*"Source: ([^"(]+?)\s*\(line (\d+)\):\s*((?:[^"\\]|\\.)*)"')
+
+
+def _quantities(text: str) -> list[dict]:
+    out = []
+    for m in QTY.finditer(text):
+        word = m.group(2)
+        unit, mult = next((u, k) for pat, u, k in _UNITS if re.fullmatch(pat, word, re.I if u == "s" else 0))
+        before = text[max(0, m.start() - 40):m.start()]
+        mx, mn = _MAX.search(before), _MIN.search(before)
+        cmp_ = "<=" if mx else ">=" if mn else "="
+        start = m.start() - len((mx or mn).group(0)) if (mx or mn) else m.start()
+        num = m.group(1).replace(",", "")
+        val = num if "." in num else num + ".0"
+        if mult == "µ":  # no constant in the DSL: the value in seconds, as a plain literal
+            val, mult = f"{float(num) * 1e-6:.10f}".rstrip("0"), ""
+        out.append({"value": float(num), "unit": unit, "default": f"{val} * {mult}" if mult else val,
+                    "cmp": cmp_, "phrase": text[start:m.end()].strip()})
+    return out
+
+
+def numeric_tbds(rust_src: str) -> list[dict]:
+    """Requirements still marked `#[sysml::tbd]` whose own source passage states a quantity with a unit (a time, a
+    rate): the TBD is wrong, the bound is in the text. Each comes with the comparison its wording implies ("within",
+    "at most": `<=`; "at least": `>=`; a bare value: `=`, to judge) and a ready struct in the limit / measured
+    pattern, whose Source quote holds the value on its cited line."""
+    out, start = [], 0
+    for m in STRUCT_RE.finditer(rust_src):
+        chunk = rust_src[start:m.end()]
+        start = m.end()
+        rid, rat = REQ_ID_ATTR.search(chunk), RATIONALE_RE.search(chunk)
+        if not (rid and rat and TBD_RE.search(chunk)):
+            continue
+        qs = _quantities(rat.group(3))
+        if not qs:
+            continue
+        q = next((x for x in qs if x["cmp"] != "="), qs[0])
+        out.append({"id": rid.group(1), "struct": m.group(1), "path": rat.group(1).strip(), "line": int(rat.group(2)),
+                    "quantities": qs, "bound": q, "text": rat.group(3)})
+    return out
+
+
+def numeric_snippet(it: dict) -> str:
+    q = it["bound"]
+    cmp_ = q["cmp"] if q["cmp"] != "=" else "<="
+    name = "limit" if cmp_ == "<=" else "minimum"
+    note = "" if q["cmp"] != "=" else "    // a bare value in the text: choose the comparison it means\n"
+    return (f"#[sysml::require_constraint(measured {cmp_} {name})]\n"
+            f"pub struct {it['struct']} {{\n{note}"
+            f"    /// Source: {it['path']} (line {it['line']}): \"{q['phrase']}\"\n"
+            f"    #[sysml::attr(default = {q['default']}, unit = \"{q['unit']}\")]\n"
+            f"    pub {name}: Quantity<f64>,\n"
+            f"    /// EVIDENCE: the measured value (a test supplies it); no default.\n"
+            f"    #[sysml::attr(unit = \"{q['unit']}\", evidence)]\n"
+            f"    pub measured: Quantity<f64>,\n}}")
+
+
+def _print_numeric(items: list[dict], top: int) -> None:
+    if not items:
+        return
+    print(f"\nRequirements marked TBD whose own passage states a bound ({len(items)}): drop the #[sysml::tbd] and "
+          "write the bound (check each comparison against the sentence):")
+    for it in items[:top]:
+        qs = "; ".join(f"{q['phrase']} [{q['cmp']}]" for q in it["quantities"])
+        print(f"  {it['id']} ({it['struct']}, line {it['line']}): {qs}")
+    if items:
+        print("  for example:\n" + "\n".join("    " + ln for ln in numeric_snippet(items[0]).splitlines()))
+
+
 def crate_source(crate: Path) -> str:
     return "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted(crate.glob("src/**/*.rs")))
 
@@ -804,6 +885,7 @@ def main():
         for t in lg_["unchecked"][:15]:
             print(f"  {t}")
         _print_proposals(propose_constraints(crate_source(a.crate)))
+        _print_numeric(numeric_tbds(crate_source(a.crate)), a.top)
     if res["unconnected"]:
         print("\nRequirements that touch no part of the model (give each the part it is about: an abstract "
               "#[sysml::part] stub with #[sysml::tbd] when nothing more is known yet, then satisfy it):")

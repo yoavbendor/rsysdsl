@@ -566,3 +566,48 @@ pub mod p {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NUMERIC_SRC = """
+/// Source: Spec.md (line 10): "The FTPP shall (3.1.16) remove a faulty computer within 60 milliseconds."
+#[sysml::requirement(id = "FTPP 3.1.16", strength = "required", strength_evidence = "shall")]
+#[sysml::tbd(reason = "prose")]
+#[sysml::rationale("Source: Spec.md (line 10): The FTPP shall (3.1.16) remove a faulty computer within 60 milliseconds.")]
+pub struct Ftpp3_1_16 {}
+#[sysml::requirement(id = "FTPP 3.4.1.2.8", strength = "required", strength_evidence = "shall")]
+#[sysml::tbd(reason = "prose")]
+#[sysml::rationale("Source: Spec.md (line 12): The FCP shall wait at least 2.5 seconds; it reports at 50 Hz.")]
+pub struct Ftpp3_4_1_2_8 {}
+#[sysml::requirement(id = "FTPP 3.3.10.7", strength = "required", strength_evidence = "shall")]
+#[sysml::tbd(reason = "prose")]
+#[sysml::rationale("Source: Spec.md (line 14): The MET shall have a resolution of 20 msec.")]
+pub struct Ftpp3_3_10_7 {}
+#[sysml::requirement(id = "FTPP 3.9", strength = "required", strength_evidence = "shall")]
+#[sysml::tbd(reason = "prose")]
+#[sysml::rationale("Source: Spec.md (line 16): The FCP shall log every fault.")]
+pub struct Ftpp3_9 {}
+#[sysml::requirement(id = "SRS208", strength = "required", strength_evidence = "shall")]
+#[sysml::rationale("Source: Spec.md (line 18): within 60 milliseconds.")]
+#[sysml::require_constraint(measured <= limit)]
+pub struct Srs208 {}
+"""
+
+
+def test_numeric_tbds_find_stated_bounds_and_write_the_struct():
+    items = {it["id"]: it for it in req_finder.numeric_tbds(NUMERIC_SRC)}
+    # no quantity (3.9) and an already-constrained requirement (SRS208) are not listed
+    assert set(items) == {"FTPP 3.1.16", "FTPP 3.4.1.2.8", "FTPP 3.3.10.7"}
+    b = items["FTPP 3.1.16"]["bound"]
+    assert (b["cmp"], b["default"], b["unit"], b["phrase"]) == ("<=", "60.0 * MS", "s", "within 60 milliseconds")
+    two = items["FTPP 3.4.1.2.8"]
+    assert [q["cmp"] for q in two["quantities"]] == [">=", "="] and two["bound"]["default"] == "2.5"
+    assert two["quantities"][1]["unit"] == "Hz"
+    assert items["FTPP 3.3.10.7"]["bound"]["cmp"] == "="
+    us = req_finder._quantities("no longer than 200 microseconds, then 327.68 usecs")
+    assert [q["default"] for q in us] == ["0.0002", "0.00032768"] and us[0]["cmp"] == "<="
+    snip = req_finder.numeric_snippet(items["FTPP 3.1.16"])
+    assert "#[sysml::require_constraint(measured <= limit)]" in snip and "pub struct Ftpp3_1_16 {" in snip
+    assert '/// Source: Spec.md (line 10): "within 60 milliseconds"' in snip
+    assert '#[sysml::attr(default = 60.0 * MS, unit = "s")]' in snip
+    assert "measured >= minimum" in req_finder.numeric_snippet(two)
+    assert "choose the comparison" in req_finder.numeric_snippet(items["FTPP 3.3.10.7"])
