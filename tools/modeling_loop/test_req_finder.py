@@ -94,15 +94,16 @@ class ReqFinderTests(unittest.TestCase):
             self.assertIsNone(num["id"])
             self.assertTrue(num["has_number"])
 
-            # Archive and Draft pages marked superseded
+            # An Archive folder marks superseded; a draft is still the material
             self.assertTrue(by_key["NVWK-00012"]["superseded"])
-            self.assertTrue(by_key["NVWK-00013"]["superseded"])
+            self.assertFalse(by_key["NVWK-00013"]["superseded"])
 
             # Ranking: non-superseded work-item IDs first, then obligation passages, then superseded last
             keys = [it["key"] for it in items]
             self.assertEqual(keys[0], "NVWK-10054")
+            self.assertLess(keys.index("NVWK-00013"), keys.index(qual["key"]))
             self.assertLess(keys.index(qual["key"]), keys.index("NVWK-00012"))
-            self.assertLess(keys.index(num["key"]), keys.index("NVWK-00013"))
+            self.assertLess(keys.index(num["key"]), keys.index("NVWK-00012"))
             self.assertEqual(s["open"], len(items))
             self.assertEqual(s["open_work_items"], 3)
 
@@ -238,18 +239,21 @@ class ReqFinderTests(unittest.TestCase):
             self.assertEqual(harvest.check("duplicate", "NVWK-10054", parsed, wiki, req="PowerRegulation"), "")
             self.assertNotEqual(harvest.check("modeled", "NVWK-99999", parsed, wiki, req="NVWK-99999"), "")
 
-            # Excuses rejected for not_a_requirement and out_of_scope (kind="req")
-            for bad_about in (
-                "no model element yet",
-                "qualitative, no numeric value",
-                "missing component in architecture",
-                "not in the model",
-                "non-numeric wording",
-            ):
-                err1 = harvest.check("not_a_requirement", "NVWK-00012", parsed, wiki, about=bad_about)
-                err2 = harvest.check("out_of_scope", "Current.md:7", parsed, wiki, about=bad_about, kind="req")
-                self.assertIn("require_logic", err1)
-                self.assertIn("require_logic", err2)
+            # not_a_requirement is refused for a passage that says `shall`, whatever --about says
+            for about in ("informational background", "no model element yet", "qualitative"):
+                err = harvest.check("not_a_requirement", "Current.md:9", parsed, wiki, about=about, kind="req",
+                                    passage=harvest.item_passage(wiki, "Current.md:9"))
+                self.assertIn("shall", err)
+            # ... and allowed for a passage without `shall` (`is responsible for` alone does not oblige)
+            self.assertEqual(harvest.check("not_a_requirement", "Current.md:7", parsed, wiki, kind="req",
+                                           about="background",
+                                           passage=harvest.item_passage(wiki, "Current.md:7")), "")
+            # A missing component or no numbers is not a reason the tool polices: it needs the passage
+            self.assertEqual(harvest.check("out_of_scope", "Current.md:9", parsed, wiki, kind="req",
+                                           about="ground station enclosure"), "")
+            # out_of_scope that names an element of the model is refused
+            self.assertIn("in scope", harvest.check("out_of_scope", "Current.md:9", parsed, wiki, kind="req",
+                                                    about="the lander enclosure"))
 
             # Backward-compat: value out_of_scope still works
             self.assertEqual(harvest.check("out_of_scope", "7.2 V", parsed, wiki, about="ground station dish"), "")
@@ -264,21 +268,13 @@ class ReqFinderTests(unittest.TestCase):
             )
             self.assertNotEqual(r_absent.returncode, 0)
 
-            r_excuse1 = subprocess.run(
-                cli + ["--id", "abc123", "--item", "Current.md:7", "--decision", "not_a_requirement",
-                       "--about", "no model element yet"],
+            r_shall = subprocess.run(
+                cli + ["--path", "Current.md", "--line", "9", "--item", "Current.md:9", "--kind", "req",
+                       "--decision", "not_a_requirement", "--about", "informational background"],
                 capture_output=True, text=True,
             )
-            self.assertNotEqual(r_excuse1.returncode, 0)
-            self.assertIn("require_logic", r_excuse1.stderr)
-
-            r_excuse2 = subprocess.run(
-                cli + ["--id", "abc124", "--item", "Current.md:7", "--decision", "out_of_scope",
-                       "--kind", "req", "--about", "qualitative, no numeric value"],
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(r_excuse2.returncode, 0)
-            self.assertIn("require_logic", r_excuse2.stderr)
+            self.assertNotEqual(r_shall.returncode, 0)
+            self.assertIn("shall", r_shall.stderr)
 
             # Valid CLI dispositions: not_a_requirement and superseded
             before = req_finder.find(model_path, wiki)
@@ -321,6 +317,56 @@ class ReqFinderTests(unittest.TestCase):
             self.assertEqual(len(reopened), 1)
             self.assertEqual(reopened[0]["item"], "NVWK-00013")
             self.assertNotIn("req:nvwk 00013", harvest.read_log(log))
+
+    def test_default_and_project_id_patterns(self):
+        ids = req_finder.extract_work_ids
+        self.assertEqual(ids("[SRS015] The vehicle shall glide."), ["SRS015"])
+        self.assertEqual(ids("FRS-13.2.2.3 and LSP-REQ-317.01"), ["FRS-13.2.2.3", "LSP-REQ-317.01"])
+        self.assertEqual(ids("ISO-9001, MIL-STD-810, SAE-J1939"), [])
+        self.assertEqual(ids("(3.1.16) The crew shall egress."), [])
+        # a project's own scheme replaces the defaults; the first group is the ID
+        self.assertEqual(ids("R157 5.2.3.3 The system shall warn.", [r"\b(R157 \d+(?:\.\d+)+)"]), ["R157 5.2.3.3"])
+        self.assertEqual(ids("REQ-1-SRD-0150 shall hold.", [r"\b(REQ-\d+-[A-Z]+-\d+)\b"]), ["REQ-1-SRD-0150"])
+
+    def test_superseded_needs_an_explicit_marker(self):
+        pages = {
+            "Draft_Interfaces.md": "# Interfaces\n\nIF-0101: The bus shall carry telemetry.\n",
+            "ArchiveManager.md": "# Archive manager\n\nAM-0201: The archive manager shall keep logs.\n",
+            "old/Archived/Spec.md": "# Spec\n\nOLD-0301: The pump shall start.\n",
+            "Status.md": "# Spec\n\nStatus: Superseded\n\nST-0401: The valve shall close.\n",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            model, wiki = self._setup(Path(td), pages, EMPTY_MODEL)
+            sup = {it["key"]: it["superseded"] for it in req_finder.find(model, wiki, top=None)["items"]}
+            self.assertEqual(sup, {"IF-0101": False, "AM-0201": False, "OLD-0301": True, "ST-0401": True})
+
+    def test_survey_and_section_batches(self):
+        pages = {
+            "Spec.md": (
+                "# Spec\n\n## Flight\n\n[SRS015] The vehicle shall glide.\n\n[SRS016] The vehicle shall land.\n\n"
+                "## Ground\n\n5.2.1 The ground crew shall tow the vehicle with a standard tug.\n\n"
+                "5.2.2 The ground crew shall inspect the vehicle after each landing.\n"
+            ),
+            "Archive/Old.md": "# Old\n\nOLD-0001: The legacy unit shall draw 10 W.\n",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            model, wiki = self._setup(Path(td), pages, EMPTY_MODEL)
+            sv = req_finder.survey(wiki)
+            self.assertEqual((sv["total"], sv["with_id"], sv["obligation_only"], sv["superseded"]), (5, 3, 2, 1))
+            self.assertEqual({p["prefix"]: p["count"] for p in sv["id_prefixes"]}, {"SRS": 2, "OLD": 1})
+            # numbered clauses the ID patterns miss show up as a shape to give with --id-pattern
+            self.assertEqual(sv["leading_tokens"][0], {"shape": "9.9.9", "count": 2})
+            self.assertEqual(sv["obligation_words"]["shall"], 5)
+            # ... and with that pattern they become IDs
+            sv2 = req_finder.survey(wiki, [r"\[([A-Z]{2,8}\d{2,6})\]", r"^\s*(\d+(?:\.\d+){2,})\s"])
+            self.assertEqual(sv2["with_id"], 4)
+            # a batch: one section at a time
+            flight = req_finder.find(model, wiki, top=None, section="Flight")["items"]
+            self.assertEqual(sorted(it["key"] for it in flight), ["SRS015", "SRS016"])
+            cli = subprocess.run([sys.executable, str(HERE / "req_finder.py"), "--survey", str(wiki)],
+                                 capture_output=True, text=True)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertIn("Spec.md: 2 / 2 / 0 / 2", cli.stdout)
 
     def test_corporate_wiki_requirements(self):
         with tempfile.TemporaryDirectory() as td:

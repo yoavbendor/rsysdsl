@@ -100,6 +100,18 @@ def restore(proj: Path, rdir: Path) -> None:
             os.utime(f)
 
 
+def requirement_metrics(model_text: str, patterns=None) -> dict:
+    """What the model's requirements cover, counted so that splitting one requirement into a/b/c adds nothing:
+    `sources` is the distinct wiki passages (page, line) their Source lines cite, `ids` the distinct source IDs
+    (their `<'ID'>` without a trailing letter, and the IDs their docs cite). `count` is kept for the record."""
+    reqs = rf.parse_requirements(model_text, patterns)
+    sources = {(s["path"].casefold(), s["line"]) for r in reqs for s in r["sources"]}
+    ids = {re.sub(r"(?<=\d)[a-z]$", "", r["short_name"]).casefold() for r in reqs if r["short_name"]}
+    ids |= {i for r in reqs for i in r["cited_ids"]}
+    return {"count": len(reqs), "with_id": sum(1 for r in reqs if r["short_name"]), "sources": len(sources),
+            "ids": len(ids)}
+
+
 def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     """Build, emit, lint, and measure the crate as it is now. Writes rdir/model.sysml and metrics.json."""
     cfg = cfg or config(proj)
@@ -132,9 +144,7 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
         by[f["relation"]] = by.get(f["relation"], 0) + 1
     m["facts"] = by
     m["n_facts"] = len(fs)
-    reqs = rf.parse_requirements(model.read_text(encoding="utf-8"))
-    req_ids = [r["short_name"] for r in reqs if r["short_name"]]
-    m["requirements"] = {"count": len(reqs), "with_id": len(req_ids)}
+    m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -214,14 +224,12 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         struct = lambda x: sum(v for k, v in x.get("facts", {}).items() if k not in ("has_value", "tbd"))  # noqa: E731
         if struct(m) > struct(prev):
             dec["progress"].append(f"structure and behaviour facts {struct(prev)} -> {struct(m)}")
-        cur_reqs = m.get("requirements", {}).get("count", 0)
-        prev_reqs = prev.get("requirements", {}).get("count", 0)
-        if cur_reqs > prev_reqs:
-            dec["progress"].append(f"requirements (+{cur_reqs - prev_reqs})")
-        elif m.get("requirements", {}).get("with_id", 0) > prev.get("requirements", {}).get("with_id", 0):
-            cur_id = m.get("requirements", {}).get("with_id", 0)
-            prev_id = prev.get("requirements", {}).get("with_id", 0)
-            dec["progress"].append(f"requirements (original IDs +{cur_id - prev_id})")
+        # requirements progress is new source material covered, not more requirement defs: a split adds nothing
+        rq, prq = m.get("requirements", {}), prev.get("requirements", {})
+        if rq.get("sources", 0) > prq.get("sources", 0):
+            dec["progress"].append(f"requirements: cited passages {prq.get('sources', 0)} -> {rq['sources']}")
+        elif rq.get("ids", 0) > prq.get("ids", 0):
+            dec["progress"].append(f"requirements: source IDs {prq.get('ids', 0)} -> {rq['ids']}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:
             dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
         if _bad(m) < _bad(prev):

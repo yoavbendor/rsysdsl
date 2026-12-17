@@ -22,10 +22,10 @@ the model (quotes included) and not decided in the log. Each has a stable id (pa
   not_a_value   --what date|time|id|count|range|rank
   out_of_scope  --about "<what it is about>", refused when that names an element of the model (its name or a
                 phrase its doc gives it; a single generic word such as "card" alone is not a name); for
-                requirements (--kind req), refused when --about cites a missing component or non-numeric wording
+                requirements (--kind req), refused when --about names an element of the model
   tbd           --element E.attr that exists and is a TBD with its reason (the wiki does not state the value)
   superseded    --source page.md:LINE pointing to an existing passage in the wiki (for --kind req)
-  not_a_requirement  --about "<why>" (for --kind req; refuses missing-component or non-numeric excuses)
+  not_a_requirement  --about "<why>" (for --kind req; refused when the passage says `shall`)
 A decided item is never listed again; `gap_report.py --log` and `req_finder.py --log` drop it too.
 
 Table rows are not split into cells: each table gives one item per column worth a decision (tables.py), and
@@ -53,15 +53,37 @@ GENERIC = {"card", "module", "part", "unit", "system", "board", "processor", "su
            "device", "sensor", "controller", "structure", "mission", "product", "core", "bus", "payload", "set"}
 NOT_A_VALUE = ("date", "time", "id", "count", "range", "rank")
 WHY_WEIGHT = {"given": 3.0, "newly cited": 3.0, "cited": 2.0, "seen": 1.5, "same section": 1.0, "related": 0.5}
-REQ_SKIP_EXCUSE = re.compile(
-    r"\b(no model element|no component|not in (?:the )?model|missing (?:element|component|part)|"
-    r"no numeric|non[- ]?numeric|qualitative|no number|no value)\b",
-    re.I,
+# `shall` is the one word that makes a passage a requirement in almost every spec; `must`, `is responsible for`
+# and `required to` also turn up in prose that obliges no one, so they do not block `not_a_requirement`.
+SHALL = re.compile(r"\bshall\b", re.I)
+SHALL_MSG = (
+    "the passage states `shall`: it is a requirement. Model it (a #[sysml::requirement], with a "
+    "#[sysml::part] stub or #[sysml::tbd] for what the model does not have yet, or #[sysml::require_logic(...)] "
+    "for wording without numbers), or record it `superseded --source <page>.md:<line>` or "
+    "`out_of_scope --about \"<what it is about>\"`"
 )
-REQ_EXCUSE_MSG = (
-    "cannot skip a requirement for missing component or non-numeric wording: "
-    "add a #[sysml::part] stub with #[sysml::tbd] or model it with #[sysml::require_logic(...)]"
-)
+
+
+def passage_at(wiki_dir: Path | None, path: str, line: int) -> str:
+    """The passage that starts at `path` line `line` of the wiki (up to the next blank line), or ''."""
+    f = (wiki_dir / path) if wiki_dir and path else None
+    if not (f and f.is_file() and line > 0):
+        return ""
+    out = []
+    for ln in f.read_text(encoding="utf-8").splitlines()[line - 1:line + 40]:
+        if not ln.strip():
+            break
+        out.append(ln)
+    return " ".join(out)
+
+
+def item_passage(wiki_dir: Path | None, item: str, path: str = "", line: int = 0) -> str:
+    """The passage a requirement item points at: --path/--line, or an item written as `<page>.md:<line>`."""
+    if not (path and line):
+        m = re.match(r"^([^:\s]+\.md):(\d+)$", item)
+        if m:
+            path, line = m.group(1), int(m.group(2))
+    return passage_at(wiki_dir, path, line)
 REQ_DEF_RE = re.compile(
     r"^\s*(?:abstract\s+)?requirement\s+def\s+(?:<['\"]?([^'\">]+)['\"]?>\s*)?(\w+)",
     re.M,
@@ -104,7 +126,8 @@ def recheck(log: Path, model_path: Path, wiki_dir: Path | None) -> list[dict]:
         if iid.startswith(("name:", "req:")) or not d.get("item"):
             continue
         why = check(d["decision"], d["item"], model, wiki_dir, d.get("element", ""), d.get("source", ""),
-                    d.get("what", ""), d.get("about", ""), kind=d.get("type", ""), req=d.get("req", ""))
+                    d.get("what", ""), d.get("about", ""), kind=d.get("type", ""), req=d.get("req", ""),
+                    passage=item_passage(wiki_dir, d["item"], d.get("path", ""), d.get("line", 0)))
         if why:
             out.append({"id": iid, "decision": "reopened", "item": d["item"], "note": why,
                         **{k: d[k] for k in ("path", "line", "type") if k in d}})
@@ -249,9 +272,19 @@ def _find_req(model: dict, target: str) -> tuple[str, str] | None:
     return None
 
 
+def _names_element(model: dict, about: str) -> list[str]:
+    """The model's names that `about` uses: the phrases that name an element (`battery card`, `C3`), not single
+    generic words of its name (`card`)."""
+    a = gr.norm(about)
+    terms = {t for ts in gr.model_terms(model).values() for t in ts if " " in t or t not in GENERIC}
+    return sorted(w for w in terms if len(w) > 1 and re.search(rf"\b{re.escape(w)}\b", a))
+
+
 def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element: str = "", source: str = "",
-          what: str = "", about: str = "", kind: str = "", req: str = "") -> str:
-    """'' if the reason holds, else why not. Each decision states something the next pass can check."""
+          what: str = "", about: str = "", kind: str = "", req: str = "", passage: str = "") -> str:
+    """'' if the reason holds, else why not. Each decision states something the next pass can check.
+    `passage` is the wiki text of a requirement item, when known: `not_a_requirement` is refused when it says
+    `shall`."""
     els = model["elements"]
     is_req = (kind == "req") or (decision in ("superseded", "not_a_requirement")) or bool(req)
     if is_req:
@@ -276,8 +309,13 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
         if decision in ("not_a_requirement", "out_of_scope"):
             if len(gr.norm(about)) < 3:
                 return "--about must explain why this is not a requirement or is out of scope"
-            if REQ_SKIP_EXCUSE.search(about):
-                return REQ_EXCUSE_MSG
+            if decision == "not_a_requirement" and SHALL.search(passage):
+                return SHALL_MSG
+            if decision == "out_of_scope":
+                hit = _names_element(model, about)
+                if hit:
+                    return (f"the model has {', '.join(hit[:3])}: a requirement about it is in scope; model it, "
+                            "or say it is already there (duplicate)")
             return ""
         if decision == "tbd":
             target = (req or element).strip()
@@ -323,9 +361,7 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
         a = gr.norm(about)
         if len(a) < 3:
             return "--about must say what the item is about (\"ground station dish\", \"launch date\")"
-        # the phrases that name an element (`battery card`, `C3`), not single generic words of its name (`card`)
-        terms = {t for ts in gr.model_terms(model).values() for t in ts if " " in t or t not in GENERIC}
-        hit = sorted(w for w in terms if len(w) > 1 and re.search(rf"\b{re.escape(w)}\b", a))
+        hit = _names_element(model, about)
         if hit:
             return (f"the model has {', '.join(hit[:3])}: a value about it is in scope; model it (modeled), or say it "
                     f"is already there (duplicate) or contradicted")
@@ -400,7 +436,8 @@ def main():
                 raise SystemExit("not logged: give --id, or --path and --line of the item")
             a.id = item_id("", 0, "req:" + gr.norm(a.item))
         why_not = check(a.decision, a.item, model, a.wiki, a.element, a.source, a.what, a.about,
-                        kind=kind, req=a.req)
+                        kind=kind, req=a.req, passage=item_passage(a.wiki, a.item, a.path, a.line)
+                        if kind == "req" else "")
         if why_not:
             raise SystemExit(f"not logged: {why_not}")
         a.id = a.id or item_id(a.path, a.line, a.item)

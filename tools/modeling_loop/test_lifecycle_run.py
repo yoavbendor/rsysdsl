@@ -297,7 +297,7 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
         "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
         "facts": {},
         "n_facts": 0,
-        "requirements": {"count": 0, "with_id": 0},
+        "requirements": ratchet.requirement_metrics(m0),
     }))
     fake_m1 = {
         "gates": {"build": True, "lint": True},
@@ -306,13 +306,37 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
         "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
         "facts": {},
         "n_facts": 0,
-        "requirements": {"count": 1, "with_id": 1},
+        "requirements": ratchet.requirement_metrics(m1),
     }
     monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: fake_m1)
     dec = ratchet.decide(proj, 1, dry=True)
     assert dec["decision"] == "accepted"
-    assert "requirements (+1)" in dec["progress"]
+    assert "requirements: cited passages 0 -> 1" in dec["progress"]
     assert lr.nx.grew(dec) is True
+
+
+def test_requirement_metrics_split_adds_nothing():
+    import ratchet  # noqa: PLC0415
+    one = (
+        "package P {\n"
+        "    requirement def <'SRS015'> Range {\n"
+        "        doc /* Source: Spec.md (line 4): \"shall fly 100 km\" */\n"
+        "    }\n"
+        "}\n"
+    )
+    split = (
+        "package P {\n"
+        "    requirement def <'SRS015a'> RangeA {\n"
+        "        doc /* Source: Spec.md (line 4): \"shall fly\" */\n"
+        "    }\n"
+        "    requirement def <'SRS015b'> RangeB {\n"
+        "        doc /* Source: Spec.md (line 4): \"100 km\" */\n"
+        "    }\n"
+        "}\n"
+    )
+    a, b = ratchet.requirement_metrics(one), ratchet.requirement_metrics(split)
+    assert b["count"] == 2 and a["count"] == 1
+    assert (a["sources"], a["ids"]) == (b["sources"], b["ids"]) == (1, 1)
 
 
 def test_finder_reqs_and_unaddressed_reqs_integration(tmp_path):

@@ -11,7 +11,12 @@ complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDS
 After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it says.
 
 1. **Survey.** List the wiki's pages; read the main ones (those most pages link to). Write `<PROJ>/survey.md`: the
-   products the wiki describes, their major parts, and the page that describes each.
+   products the wiki describes, their major parts, and the page that describes each. Then run
+   `python3 $T/req_finder.py --survey <WIKI>`: how many requirement passages the wiki has, on which pages, and with
+   which ID shapes. If passages without an ID start with an ID the default patterns miss (`[SRS015]`, `R157 5.2.3`,
+   `REQ-1-SRD-0150`), put a regex for it in `<PROJ>/config.json` as `"req_id_patterns": ["..."]` and survey
+   again. Add to `survey.md` a **requirements plan**: the requirement pages and sections in the order you will
+   model them, in batches of one section (or 20-50 passages of a long one).
 2. **Product line or one product** (SKILL.md Phase 0). Two or more products sharing parts: a product line, with
    `PRODUCT_TABLE.md` (has / lacks / unstated, each cell with its page and line). Scaffold:
    `rsysdsl new <name> [--product-line] --dir <PROJ>/crate`.
@@ -24,10 +29,12 @@ After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it say
    as requirements — couple each requirement to the design with `#[sysml::satisfy(..., bind(...))]` or a
    `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
    `gap_report.py <model.sysml> <WIKI> --values` lists values the wiki states that the model lacks; `part_finder.py`
-   parts it names; `req_finder.py <model.sysml> <WIKI>` lists unmodeled work-item/Polarion IDs and obligation
-   passages. Always preserve original work-item/Polarion IDs verbatim in `#[sysml::requirement(id = "<ID>")]`, and
-   never skip qualitative obligations (`#[sysml::require_logic("...")]`) or requirements whose component is missing
-   yet (add a `#[sysml::part]` stub with `#[sysml::tbd]` or satisfy on the owning system with `#[sysml::tbd]`).
+   parts it names; `req_finder.py <model.sysml> <WIKI> --section <page or heading>` lists the open requirements of
+   one batch of your requirements plan. Model the first batches here: they give the model its backbone (what the
+   system must do and be), even before the parts that will meet them exist. Keep a source ID verbatim in
+   `#[sysml::requirement(id = "<ID>")]`. A requirement whose part the model lacks gets a `#[sysml::part]` stub
+   with `#[sysml::tbd]`; one without numbers is still a requirement (`#[sysml::require_logic("...")]`, or a
+   requirement with a `#[sysml::verification]` and `#[sysml::tbd]`).
 5. **Check.** `truth.py <model.sysml> <WIKI>` lists no value off its line, lint is clean,
    `rsysdsl audit --files <model.sysml> --stdlib --strict --maturity preliminary` shows your readiness status, and
    `next.py` says "ready to become round 0". Then run the `ratchet.py init` command it prints.

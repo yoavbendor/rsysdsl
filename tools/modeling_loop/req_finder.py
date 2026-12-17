@@ -3,7 +3,8 @@
 
 Scans every wiki section and passage (via wiki_kb.Wiki + gap_report.Corpus) for two kinds of requirement
 candidates:
-  1. Work-item / Polarion / Spec IDs (e.g. `SYS-REQ-001`, `NVWK-10054`), filtering out standard/spec/date
+  1. Work-item / Polarion / Spec IDs (e.g. `SYS-REQ-001`, `NVWK-10054`, `FRS-13.2.2.3`, `[SRS015]`; a project
+     sets its own with `--id-pattern` or `req_id_patterns` in config.json), filtering out standard/spec/date
      prefixes (`ISO-`, `IEC-`, `IEEE-`, `SAE-`, `MIL-`, `RFC-`, `UTF-`, `SHA-`, `REV-`), grouped by `(id, path)`.
   2. Unnumbered obligation passages (at least 30 chars, not table boilerplate, containing explicit requirement
      wording such as `shall`, `shall not`, `must`, `must not`, `is/are responsible for`, `is/are required to`),
@@ -14,7 +15,11 @@ ID drift when a model requirement cites a source ID under a different `<'ID'>`),
 decided in `gap_decisions.jsonl`, and ranks non-superseded work-item IDs first, then obligation passages,
 then `id_drifted`, then superseded/draft items last.
 
-    req_finder.py MODEL.sysml WIKI [--log gap_decisions.jsonl] [--top 20] [--all] [--json]
+    req_finder.py --survey WIKI [--id-pattern RE ...] [--json]
+    req_finder.py MODEL.sysml WIKI [--log gap_decisions.jsonl] [--section TEXT] [--top 20] [--all] [--json]
+
+Run the survey first: it says how much requirement material there is and where, and which ID shapes it uses.
+Then model it page by page or section by section (`--section`), not a fixed number per round.
 """
 
 from __future__ import annotations
@@ -31,7 +36,15 @@ import gap_report as gr  # noqa: E402
 import harvest  # noqa: E402
 import wiki_kb  # noqa: E402
 
-WORK_ITEM_ID = re.compile(r"\b([A-Z]{2,8}-(?:REQ-)?[A-Z]?\d{2,6})\b")
+# Default ID shapes. A project with its own scheme passes `--id-pattern` or `req_id_patterns` in config.json
+# (the survey, `--survey`, shows which shapes the material uses). A pattern's first group, if any, is the ID.
+DEFAULT_ID_PATTERNS = (
+    # SYS-REQ-001, NVWK-10054, LSP-REQ-317.01, FRS-13.2.2.3, SRD-0150a
+    r"\b([A-Z]{2,8}(?:-[A-Z]{2,8})*-[A-Z]?\d{2,6}(?:\.\d{1,4})*[a-z]?)(?![\w-])",
+    # [SRS015], [REQ12]: bracketed IDs without a dash
+    r"\[([A-Z]{2,8}\d{2,6}[a-z]?)\]",
+)
+WORK_ITEM_ID = re.compile(DEFAULT_ID_PATTERNS[0])
 SPEC_PREFIXES = frozenset({
     "ISO", "IEC", "IEEE", "SAE", "MIL", "RFC", "UTF", "SHA", "REV",
     "ANSI", "ASTM", "ASME", "DIN", "FIPS", "NIST", "ITU", "ETSI", "OMG",
@@ -53,15 +66,28 @@ REQ_DEF_RE = re.compile(
 SRC_LINE_RE = re.compile(
     r"Source:\s*(.+?)\s*\(lines?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?\)(?:\s*:\s*\"([^\"]*)\")?"
 )
-STATUS_RE = re.compile(r"(?:^|\s)Status:\s*(?:Superseded|Draft|Obsolete|Archived)\b", re.I)
+STATUS_RE = re.compile(r"(?:^|\s)Status:\s*(?:Superseded|Obsolete|Archived)\b", re.I)
 
 
-def extract_work_ids(text: str) -> list[str]:
+def compile_id_patterns(patterns=None) -> list[re.Pattern]:
+    """The ID patterns to use: the project's own (strings or compiled), else the defaults."""
+    return [p if isinstance(p, re.Pattern) else re.compile(p) for p in (patterns or DEFAULT_ID_PATTERNS)]
+
+
+def _id_matches(text: str, pats: list[re.Pattern]):
+    hits = []
+    for p in pats:
+        for m in p.finditer(text):
+            hits.append((m.start(), m.group(1) if p.groups else m.group(0)))
+    return [w for _, w in sorted(hits)]
+
+
+def extract_work_ids(text: str, patterns=None) -> list[str]:
     """Return unique work-item IDs in order, excluding standard/spec prefixes."""
     seen: set[str] = set()
     out: list[str] = []
-    for wid in WORK_ITEM_ID.findall(text):
-        prefix = wid.split("-", 1)[0]
+    for wid in _id_matches(text, compile_id_patterns(patterns)):
+        prefix = re.split(r"[-\d]", wid, maxsplit=1)[0]
         if prefix in SPEC_PREFIXES or wid in seen:
             continue
         seen.add(wid)
@@ -75,7 +101,7 @@ def count_obligations(text: str) -> int:
     return sum(1 for s in sents if s and OBLIGATION_SENT.search(s))
 
 
-def parse_requirements(model_text: str) -> list[dict]:
+def parse_requirements(model_text: str, patterns=None) -> list[dict]:
     """Extract every `requirement def` from SysML text: short_name, name, doc_text, sources, cited_ids."""
     masked, docs, strs = gr._mask(model_text)
     reqs: list[dict] = []
@@ -113,7 +139,7 @@ def parse_requirements(model_text: str) -> list[dict]:
                 }
                 for sm in SRC_LINE_RE.finditer(doc_text)
             ]
-            cited_ids = {wid.casefold() for wid in extract_work_ids(doc_text)}
+            cited_ids = {wid.casefold() for wid in extract_work_ids(doc_text, patterns)}
             reqs.append({
                 "short_name": cur["short_name"],
                 "name": cur["name"],
@@ -125,11 +151,16 @@ def parse_requirements(model_text: str) -> list[dict]:
     return reqs
 
 
+SUPERSEDED_DIRS = frozenset({"archive", "archived", "superseded", "obsolete"})
+
+
 def _is_superseded(sec: dict) -> bool:
+    """Only explicit markers: the section's revision flag, a `Status: Superseded|Obsolete|Archived` line, or a
+    folder named exactly archive/archived/superseded/obsolete. A word inside a page name (`Draft_Interfaces.md`,
+    `ArchiveManager.md`) is not one, and a draft is still the material."""
     if sec.get("revision"):
         return True
-    low = sec["path"].lower()
-    if "archive" in low or "draft" in low or "superseded" in low or "obsolete" in low:
+    if any(part.casefold() in SUPERSEDED_DIRS for part in Path(sec["path"]).parts[:-1]):
         return True
     return bool(STATUS_RE.search(sec.get("text", "")))
 
@@ -174,7 +205,7 @@ def _req_label(req: dict) -> str:
     return f"<'{req['short_name']}'> {req['name']}" if req["short_name"] else req["name"]
 
 
-def _collect_candidates(c: gr.Corpus) -> list[dict]:
+def _collect_candidates(c: gr.Corpus, patterns=None) -> list[dict]:
     """Scan wiki corpus for work-item IDs (grouped by (id, canon_path)) and unnumbered obligation passages."""
     copy_group = gr.copy_group(c)
     work_groups: dict[tuple[str, str], dict] = {}
@@ -186,12 +217,12 @@ def _collect_candidates(c: gr.Corpus) -> list[dict]:
         all_paths = {sec["path"], *sec.get("same_as", [])}
         superseded = _is_superseded(sec)
         heading_prose = gr.prose(sec["heading"])
-        heading_ids = extract_work_ids(heading_prose)
+        heading_ids = extract_work_ids(heading_prose, patterns)
 
         for ps in sec["passages"]:
             raw = ps["text"]
             text = gr.prose(raw)
-            ps_ids = extract_work_ids(text)
+            ps_ids = extract_work_ids(text, patterns)
             oblig = count_obligations(text)
             has_num = bool(gr.QUANTITY.search(text))
             cited = bool(ps["cited"] or sec["cited_page"])
@@ -271,14 +302,22 @@ def _collect_candidates(c: gr.Corpus) -> list[dict]:
     return candidates
 
 
+def _in_section(cand: dict, section: str | None) -> bool:
+    if not section:
+        return True
+    s = section.casefold()
+    return s in cand["path"].casefold() or s in gr.prose(cand["heading"]).casefold()
+
+
 def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
-         top: int | None = 20, include_all: bool = False) -> dict:
+         top: int | None = 20, include_all: bool = False, patterns=None, section: str | None = None) -> dict:
     model_text = model_path.read_text(encoding="utf-8")
     model = gr.parse_model(model_text)
     c = gr.Corpus(wiki_kb.Wiki(wiki_dir), model, set())
-    reqs = parse_requirements(model_text)
+    pats = compile_id_patterns(patterns)
+    reqs = parse_requirements(model_text, pats)
     decided = harvest.read_log(log_path)
-    candidates = _collect_candidates(c)
+    candidates = [x for x in _collect_candidates(c, pats) if _in_section(x, section)]
 
     evaluated: list[dict] = []
     id_drifted_items: list[dict] = []
@@ -388,17 +427,108 @@ def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
     }
 
 
+LEADING_TOKEN = re.compile(r"^\W{0,3}([^\s:]*\d[^\s:]*)")
+
+
+def survey(wiki_dir: Path, patterns=None) -> dict:
+    """What the material holds before anyone models it: requirement candidates by page and kind, the ID prefixes
+    the ID patterns found, and the leading tokens of obligation passages with no ID (numbered clauses such as
+    `5.2.3.3` or IDs in a shape the patterns miss: give those with --id-pattern). Plan the requirements pass from
+    this, one page or section at a time, rather than a fixed number per round."""
+    pats = compile_id_patterns(patterns)
+    c = gr.Corpus(wiki_kb.Wiki(wiki_dir), gr.parse_model("package P {\n}\n"), set())
+    cands = _collect_candidates(c, pats)
+    pages: dict[str, dict] = {}
+    prefixes: dict[str, dict] = {}
+    leading: dict[str, int] = {}
+    words = {"shall": 0, "must": 0, "responsible for": 0, "required to": 0}
+    for cand in cands:
+        pg = pages.setdefault(cand["path"], {"page": cand["path"], "with_id": 0, "obligation_only": 0,
+                                              "superseded": 0, "sections": set()})
+        pg["sections"].add(gr.prose(cand["heading"]))
+        pg["superseded"] += cand["superseded"]
+        low = cand["text"].casefold()
+        for w in words:
+            words[w] += len(re.findall(rf"\b{w}\b", low))
+        if cand["id"]:
+            pg["with_id"] += 1
+            pre = re.split(r"[-\d]", cand["id"], maxsplit=1)[0]
+            px = prefixes.setdefault(pre, {"prefix": pre, "count": 0, "examples": []})
+            px["count"] += 1
+            if len(px["examples"]) < 3:
+                px["examples"].append(cand["id"])
+        else:
+            pg["obligation_only"] += 1
+            m = LEADING_TOKEN.match(cand["text"])
+            if m:
+                tok = re.sub(r"\d", "9", m.group(1))
+                leading[tok] = leading.get(tok, 0) + 1
+    for pg in pages.values():
+        pg["sections"] = len(pg["sections"])
+    return {
+        "total": len(cands),
+        "with_id": sum(1 for x in cands if x["id"]),
+        "obligation_only": sum(1 for x in cands if not x["id"]),
+        "superseded": sum(1 for x in cands if x["superseded"]),
+        "obligation_words": words,
+        "id_prefixes": sorted(prefixes.values(), key=lambda x: -x["count"]),
+        "leading_tokens": sorted(({"shape": k, "count": v} for k, v in leading.items()), key=lambda x: -x["count"]),
+        "pages": sorted(pages.values(), key=lambda x: x["page"]),
+    }
+
+
+def _print_survey(sv: dict) -> None:
+    print(f"Requirement candidates: {sv['total']} ({sv['with_id']} with an ID, {sv['obligation_only']} obligation "
+          f"passages without one, {sv['superseded']} marked superseded)")
+    print("Obligation words: " + ", ".join(f"{k} {v}" for k, v in sv["obligation_words"].items()))
+    if sv["id_prefixes"]:
+        print("ID prefixes: " + "; ".join(f"{p['prefix']} {p['count']} (e.g. {', '.join(p['examples'])})"
+                                         for p in sv["id_prefixes"][:15]))
+    shapes = [t for t in sv["leading_tokens"] if t["count"] > 1]
+    if shapes:
+        print("Passages without an ID start with (an ID shape the patterns miss? pass --id-pattern): "
+              + "; ".join(f"`{t['shape']}` {t['count']}" for t in shapes[:10]))
+    print("\nBy page (with ID / obligation only / superseded / sections):")
+    for pg in sv["pages"]:
+        print(f"  {pg['page']}: {pg['with_id']} / {pg['obligation_only']} / {pg['superseded']} / {pg['sections']}")
+
+
+def config_patterns(config: Path | None) -> list[str] | None:
+    """`req_id_patterns` from a project's config.json, if it has any."""
+    if config and config.is_file():
+        return json.loads(config.read_text(encoding="utf-8")).get("req_id_patterns") or None
+    return None
+
+
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("model", type=Path)
-    ap.add_argument("wiki", type=Path)
+    ap.add_argument("model", type=Path, help="the emitted model (with --survey: the wiki)")
+    ap.add_argument("wiki", type=Path, nargs="?")
+    ap.add_argument("--survey", action="store_true",
+                    help="count the candidates by page, ID prefix and obligation word, before modeling any")
+    ap.add_argument("--id-pattern", action="append", default=[],
+                    help="a regex for this project's requirement IDs (repeatable; first group = the ID); "
+                         "replaces the defaults")
+    ap.add_argument("--config", type=Path, help="the project's config.json (its `req_id_patterns`)")
+    ap.add_argument("--section", help="only candidates whose page path or heading contains this text")
     ap.add_argument("--log", type=Path, help="outcome log (gap_decisions.jsonl) of decided items")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--all", dest="include_all", action="store_true", help="include modeled and decided items too")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
-    res = find(a.model, a.wiki, log_path=a.log, top=a.top, include_all=a.include_all)
+    pats = a.id_pattern or config_patterns(a.config)
+    if a.survey:
+        sv = survey(a.wiki or a.model, pats)
+        if a.json:
+            print(json.dumps(sv, indent=1))
+        else:
+            _print_survey(sv)
+        return
+    if a.wiki is None:
+        ap.error("give MODEL and WIKI (or --survey WIKI)")
+    res = find(a.model, a.wiki, log_path=a.log, top=a.top, include_all=a.include_all, patterns=pats,
+               section=a.section)
     if a.json:
         print(json.dumps(res, indent=1))
         return

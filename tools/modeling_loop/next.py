@@ -95,7 +95,7 @@ def finder_reqs(rdir: Path) -> list[dict]:
     if not wiki or not Path(wiki).is_dir():
         return []
     log = proj / "gap_decisions.jsonl"
-    res = rf.find(model, Path(wiki), log if log.exists() else None, top=50)
+    res = rf.find(model, Path(wiki), log if log.exists() else None, top=50, patterns=cfg.get("req_id_patterns"))
     return [it for it in res["items"] if not it.get("superseded")]
 
 
