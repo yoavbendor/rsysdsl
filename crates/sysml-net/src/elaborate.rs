@@ -589,6 +589,8 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
     };
     ClockSpec {
         drift_bound_ppm: r.f64_or(c, "nominalDriftPpm", &cx, 25.0),
+        drift_ppm: r.f64(c, "driftPpm", &cx),
+        initial_offset_s: r.f64(c, "startOffset", &cx),
         drift_wander_ppm_per_s: r.f64_or(c, "driftWanderPpmPerS", &cx, 0.0),
         initial_offset_bound_s: r.f64_or(c, "initialOffset", &cx, 1e-3),
         timestamp_resolution_s: r.f64_or(c, "timestampResolution", &cx, 8e-9),

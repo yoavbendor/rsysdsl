@@ -97,6 +97,12 @@ pub struct ServoSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockSpec {
     pub drift_bound_ppm: f64,
+    /// Exact drift (ppm) when the model gives one; else drawn in +-`drift_bound_ppm`.
+    #[serde(default)]
+    pub drift_ppm: Option<f64>,
+    /// Exact offset (s) at t = 0 when the model gives one; else drawn in +-the bound.
+    #[serde(default)]
+    pub initial_offset_s: Option<f64>,
     pub drift_wander_ppm_per_s: f64,
     pub initial_offset_bound_s: f64,
     pub timestamp_resolution_s: f64,

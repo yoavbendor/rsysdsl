@@ -100,6 +100,8 @@ library package SysmlStdNet {
         attribute nominalDriftPpm : Real default 25.0;            // |drift| bound; each clock draws its drift in +-bound from (seed, path)
         attribute driftWanderPpmPerS : Real default 0.0;          // random-walk intensity of the drift
         attribute initialOffset : DurationValue default 1.0E-3 [s]; // |offset| bound at t = 0, drawn like the drift
+        attribute driftPpm : Real[0..1];                         // exact drift; when set it replaces the draw
+        attribute startOffset : DurationValue[0..1];             // exact offset at t = 0; when set it replaces the draw
         attribute timestampResolution : DurationValue default 8.0E-9 [s];
         attribute timestampPoint : TimestampPoint default TimestampPoint::phy;
         attribute timestampJitter : DurationDistribution;

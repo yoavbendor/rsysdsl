@@ -659,8 +659,11 @@ impl NetSim {
         for n in &spec.nodes {
             let path = format!("{sys}.{}", n.name);
             let mut rng = Rng::for_path(seed, &format!("{path}.clock"));
-            let drift = rng.symmetric(n.clock.drift_bound_ppm);
-            let off0 = rng.symmetric(n.clock.initial_offset_bound_s) * 1e9;
+            // Both draws always happen, so setting one exact value leaves every other draw as it was.
+            let drawn_drift = rng.symmetric(n.clock.drift_bound_ppm);
+            let drawn_off = rng.symmetric(n.clock.initial_offset_bound_s);
+            let drift = n.clock.drift_ppm.unwrap_or(drawn_drift);
+            let off0 = n.clock.initial_offset_s.unwrap_or(drawn_off) * 1e9;
             let clock = Clock {
                 base_t: 0,
                 base_l: off0,
