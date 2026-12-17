@@ -51,6 +51,11 @@ library package SysmlStdNet {
         enum transparent;
     }
     enum def ForwardingMode { enum storeAndForward; enum cutThrough; }
+    enum def UnknownMulticastAction {
+        doc /* What a bridge does with a multicast frame its table has no entry for. */
+        enum flood;   // to every port but the ingress (IGMP/MLD snooping off)
+        enum drop;
+    }
     enum def ShaperKind {
         enum strictPriority; // 802.1Q
         enum creditBased;    // 802.1Qav CBS
@@ -187,6 +192,7 @@ library package SysmlStdNet {
         attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }
         attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
         attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
+        attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood;
         part clock : PtpClock;
         ref :>> localClock = clock;
         attribute isGrandmasterCapable : Boolean default false;
@@ -248,6 +254,7 @@ library package SysmlStdNet {
         attribute bytesPerFrame : StorageCapacityValue[0..1]; // absent: talker avgDataRate / frameRate
         attribute deadline : DurationValue[0..1];   // per datagram: its release -> its last byte delivered
         attribute group : String[0..1];   // multicast group: a talker's streams with the same group are sent once
+        attribute broadcast : Boolean default false; // sent to ff:ff:ff:ff:ff:ff and flooded by every bridge
     }
     abstract flow streams : Stream[0..*] nonunique;
 

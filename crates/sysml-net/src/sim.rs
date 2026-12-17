@@ -2569,12 +2569,15 @@ impl NetSim {
         };
         let d = match f.mcast {
             0 => d,
-            g => wire::Datagram {
-                dst_mac: wire::group_mac(g as usize - 1, ipv6),
-                dst_ip4: wire::group_ipv4(g as usize - 1),
-                dst_ip6: wire::group_ipv6(g as usize - 1),
-                ..d
-            },
+            g => {
+                let m = &self.mcast[g as usize - 1];
+                wire::Datagram {
+                    dst_mac: m.mac,
+                    dst_ip4: m.ip4,
+                    dst_ip6: m.ip6,
+                    ..d
+                }
+            }
         };
         let udp = wire::udp_datagram(&d);
         let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };

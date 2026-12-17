@@ -142,6 +142,9 @@ pub struct BridgeSpec {
     /// Multicast forwarding table size (entries); `None` = unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multicast_entries: Option<u32>,
+    /// Flood a multicast frame with no table entry to every port but the ingress (else drop).
+    #[serde(default = "default_true")]
+    pub flood_unknown_multicast: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +211,10 @@ pub struct StreamSpec {
     /// replicated by the bridges' multicast forwarding tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Sent to the broadcast address and flooded by every bridge; `listener` is the end station
+    /// whose delivery is tracked, every other end station receives and discards it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broadcast: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

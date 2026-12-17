@@ -109,7 +109,15 @@ fn a_group_is_sent_once_and_reaches_every_listener() {
 
 #[test]
 fn a_full_multicast_table_drops_the_group_below_that_bridge_only() {
-    let (r, obs) = simulate(spec(true, "", &["sw2.multicastEntries=0"])).unwrap();
+    let (r, obs) = simulate(spec(
+        true,
+        "",
+        &[
+            "sw2.multicastEntries=0",
+            "sw2.unknownMulticast=UnknownMulticastAction::drop",
+        ],
+    ))
+    .unwrap();
     // ecu1 hangs off sw1, which has an entry; ecu2 and act1 are behind sw2, which has none.
     let ok = stream(&r, "sc1b");
     assert_eq!(ok.frames_lost, 0);
@@ -211,5 +219,96 @@ fn a_copy_lost_on_one_branch_is_lost_only_for_the_listeners_below_it() {
     assert!(
         behind > 0,
         "bit errors on the trunk lose frames for ecu2 and act1"
+    );
+}
+
+/// Final value of a state, from the observer.
+fn last(obs: &sysml_net::observe::Observer, suffix: &str) -> f64 {
+    let id = obs
+        .paths()
+        .iter()
+        .position(|p| p.ends_with(suffix))
+        .unwrap_or_else(|| panic!("{suffix}"));
+    obs.get(id as u32)
+}
+
+#[test]
+fn a_group_without_an_entry_is_flooded_by_default() {
+    let (r, obs) = simulate(spec(true, "", &["sw2.multicastEntries=0"])).unwrap();
+    // sw2 floods: ecu2 and act1 still get the group, and so does every other station on sw2.
+    for n in C1 {
+        let s = stream(&r, n);
+        assert_eq!(
+            (s.frames_lost, s.frames_delivered + s.in_flight_at_end),
+            (0, s.frames_released),
+            "{n}"
+        );
+    }
+    assert!(last(&obs, "sw2.multicastTable.misses") > 0.0);
+    for other in ["a2", "b2", "c2", "d2"] {
+        assert!(
+            last(&obs, &format!(".{other}.stack.unwantedFrames")) > 0.0,
+            "{other}"
+        );
+    }
+    assert_eq!(
+        last(&obs, ".a1.stack.unwantedFrames"),
+        0.0,
+        "sw1 has the entry: no flooding there"
+    );
+}
+
+#[test]
+fn a_broadcast_stream_reaches_every_end_station() {
+    let (r, obs) = simulate(spec(false, " :>> broadcast = true;", &[])).unwrap();
+    let s = stream(&r, "sc1c");
+    assert_eq!(s.multicast_group.as_deref(), Some("broadcast"));
+    assert_eq!(
+        (s.frames_lost, s.frames_delivered + s.in_flight_at_end),
+        (0, s.frames_released)
+    );
+    for other in ["a1", "b1", "d1", "a2", "b2", "c2", "d2", "ecu1", "ecu2"] {
+        assert!(
+            last(&obs, &format!(".{other}.stack.unwantedFrames")) > 0.0,
+            "{other}"
+        );
+    }
+    // The talker never gets its own broadcast back.
+    assert_eq!(last(&obs, ".c1.stack.unwantedFrames"), 0.0);
+}
+
+#[test]
+fn flooding_in_a_loop_is_a_storm_and_is_warned_about() {
+    // A second trunk closes a loop between the two switches.
+    let mut s = spec(
+        false,
+        " :>> broadcast = true;",
+        &["sim.duration=0.05", "sim.warmup=0"],
+    );
+    let mut extra = s.links.iter().find(|l| l.name == "trunk").unwrap().clone();
+    extra.name = "trunk2".into();
+    let (sw1, sw2) = (extra.a.0, extra.b.0);
+    let free = |s: &NetSpec, n: usize| {
+        (0..s.nodes[n].ports.len())
+            .find(|&p| !s.links.iter().any(|l| l.a == (n, p) || l.b == (n, p)))
+            .unwrap()
+    };
+    extra.a = (sw1, free(&s, sw1));
+    extra.b = (sw2, free(&s, sw2));
+    s.links.push(extra);
+    let (r, obs) = simulate(s).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("broadcast storm") && w.contains("trunk2")),
+        "{:?}",
+        r.warnings
+    );
+    // Each broadcast copy keeps circulating: far more copies arrive than were sent.
+    let sent = stream(&r, "sc1c").frames_released as f64;
+    assert!(
+        last(&obs, ".a1.stack.unwantedFrames") > 10.0 * sent,
+        "{}",
+        last(&obs, ".a1.stack.unwantedFrames")
     );
 }

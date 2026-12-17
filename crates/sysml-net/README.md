@@ -89,10 +89,20 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     are the union of the member streams' paths (shortest or allocated), which must form a tree.
     A member whose path leaves the tree, whose traffic differs from the first member's, or whose
     listener already listens is sent as unicast, with a warning. `multicastEntries` on a bridge
-    caps its table (groups in model order); a group without an entry is dropped there and counted
-    in `<bridge>.multicastTable.misses` (unknown multicast is not flooded). Delivery, latency,
+    caps its table (groups in model order); a group without an entry there is counted in
+    `<bridge>.multicastTable.misses` and flooded to every other connected port
+    (`unknownMulticast = flood`, the default, as a switch without IGMP/MLD snooping) or dropped
+    (`drop`). Delivery, latency,
     deadlines and loss stay per listener: a copy lost on one branch is lost only for the listeners
     below it (`tests/multicast.rs`).
+  - **Broadcast.** A stream with `broadcast = true` goes to `ff:ff:ff:ff:ff:ff` (IPv4
+    255.255.255.255; IPv6, which has no broadcast, all-nodes `ff02::1`) and every bridge floods
+    it. Its `to` end station is the tracked listener. Every other end station receives each copy
+    and discards it, counted in `<node>.stack.unwantedFrames`, as is any flooded multicast that
+    reaches a station outside its group.
+  - **Loops.** No spanning tree is simulated, so flooding in a looped topology circulates like a
+    real broadcast storm: links fill up and copies multiply until the run ends. The run warns,
+    naming the link that closes the loop.
 - **Bridges.**
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.

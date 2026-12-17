@@ -831,6 +831,16 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 multicast_entries: r
                     .f64(f, "multicastEntries", &ctx)
                     .map(|v| v.max(0.0).round() as u32),
+                flood_unknown_multicast: match r.lit(f, "unknownMulticast") {
+                    Some("drop") => false,
+                    Some("flood") => true,
+                    other => {
+                        r.defaulted.push(format!(
+                            "{ctx}.unknownMulticast = flood ({other:?} in the model)"
+                        ));
+                        true
+                    }
+                },
             })
         } else {
             None
@@ -1010,6 +1020,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             deadline_s: r.f64(&merged, "deadline", &ctx),
             traffic: tr,
             allocated_links: Vec::new(),
+            broadcast: r.bool_or(&merged, "broadcast", &ctx, false),
             group: merged
                 .raw("group")
                 .map(|g| g.trim().trim_matches('"').to_string())
