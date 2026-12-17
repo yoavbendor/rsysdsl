@@ -1,6 +1,6 @@
 error: logic contradiction: this requirement (R1) is one of 5 statements that cannot all hold:
-         - requirement R1: before(dog, window)
-         - requirement R2: before(window, cat)
+         - requirement R1 [required]: before(dog, window)
+         - requirement R2 [required]: before(window, cat)
          - fact F1: before(cat, dog)
          - rule irrefl: before(X, X) => false
          - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
@@ -11,8 +11,8 @@ error: logic contradiction: this requirement (R1) is one of 5 statements that ca
    |                            ^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this requirement (R2) is one of 5 statements that cannot all hold:
-         - requirement R1: before(dog, window)
-         - requirement R2: before(window, cat)
+         - requirement R1 [required]: before(dog, window)
+         - requirement R2 [required]: before(window, cat)
          - fact F1: before(cat, dog)
          - rule irrefl: before(X, X) => false
          - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
@@ -23,8 +23,8 @@ error: logic contradiction: this requirement (R2) is one of 5 statements that ca
    |                            ^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this fact (F1) is one of 5 statements that cannot all hold:
-         - requirement R1: before(dog, window)
-         - requirement R2: before(window, cat)
+         - requirement R1 [required]: before(dog, window)
+         - requirement R2 [required]: before(window, cat)
          - fact F1: before(cat, dog)
          - rule irrefl: before(X, X) => false
          - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
@@ -35,8 +35,8 @@ error: logic contradiction: this fact (F1) is one of 5 statements that cannot al
   |                                ^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this rule (irrefl) is one of 5 statements that cannot all hold:
-         - requirement R1: before(dog, window)
-         - requirement R2: before(window, cat)
+         - requirement R1 [required]: before(dog, window)
+         - requirement R2 [required]: before(window, cat)
          - fact F1: before(cat, dog)
          - rule irrefl: before(X, X) => false
          - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)
@@ -47,8 +47,8 @@ error: logic contradiction: this rule (irrefl) is one of 5 statements that canno
   |                                    ^^^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this rule (trans) is one of 5 statements that cannot all hold:
-         - requirement R1: before(dog, window)
-         - requirement R2: before(window, cat)
+         - requirement R1 [required]: before(dog, window)
+         - requirement R2 [required]: before(window, cat)
          - fact F1: before(cat, dog)
          - rule irrefl: before(X, X) => false
          - rule trans: before(X, Y) && before(Y, Z) => before(X, Z)

@@ -71,6 +71,26 @@ The check derives every conclusion of the statements (Datalog: it always ends) a
 derives `false`. The reported set is deletion-minimal: dropping any one statement removes that
 contradiction. When two contradictions exist, one is reported; fix it and build again.
 
+## Strength: errors and trade-offs
+
+A requirement says how binding it is:
+`#[sysml::requirement(id = "R2", strength = "goal", strength_evidence = "Priority: Medium")]`. The
+strengths are `required` (the default), `goal`, `option`, `assumption` (what another party or the
+environment guarantees) and `info`. The strength and its evidence become a `Strength: ...` line in
+the requirement's doc, and `<R as SysmlRequirementCore>::STRENGTH` holds the strength.
+
+The check runs twice. First over the `required` statements with the package's rules and facts: a
+contradiction there fails the build, and the message names only those statements, even when a
+weaker one clashes too. Then over everything: a contradiction that appears only now needs a goal,
+option, assumption or info statement. That is a trade-off, not an error. It is reported as a
+compiler warning at the weaker statement ("logic trade-off: these 3 statements cannot all hold",
+each listed with its strength). `#![deny(deprecated)]` turns trade-offs into errors.
+
+Documents do not agree on what their words mean (one spec's `will` binds, another's is
+informative, a third's is what the launch provider guarantees). So strength is set per requirement,
+from the evidence: a tag or field on the item, then what that page says its words mean, then the
+verb. `tools/modeling_loop/req_finder.py` prints a hint for each candidate.
+
 Out of scope: disjunction and "some" (*boring in some aspect*), numbers (use
 `require_constraint` and `rsysdsl refute`), and rules shared between packages (each package checks
 its own statements).

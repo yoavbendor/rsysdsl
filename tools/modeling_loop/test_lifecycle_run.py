@@ -282,7 +282,7 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
     m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
     m1 = (
         "package P {\n"
-        "    part def Controller {\n        doc /* Controller. */\n    }\n"
+        "    part def Controller {\n        doc /* Controller. */\n        satisfy requirement : PowerReg;\n    }\n"
         "    requirement def <'NVWK-10054'> PowerReg {\n"
         "        doc /* Source: Spec.md (line 1): \"shall regulate\" */\n"
         "    }\n"
@@ -297,7 +297,7 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
         "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
         "facts": {},
         "n_facts": 0,
-        "requirements": {"count": 0, "with_id": 0},
+        "requirements": ratchet.requirement_metrics(m0),
     }))
     fake_m1 = {
         "gates": {"build": True, "lint": True},
@@ -306,13 +306,145 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
         "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
         "facts": {},
         "n_facts": 0,
-        "requirements": {"count": 1, "with_id": 1},
+        "requirements": ratchet.requirement_metrics(m1),
     }
     monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: fake_m1)
     dec = ratchet.decide(proj, 1, dry=True)
     assert dec["decision"] == "accepted"
-    assert "requirements (+1)" in dec["progress"]
+    assert "requirements: cited passages 0 -> 1" in dec["progress"]
     assert lr.nx.grew(dec) is True
+
+
+def test_ratchet_rejects_a_requirement_that_touches_no_part(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    m1 = m0.replace("}\n}\n", "}\n    requirement def <'R-12'> Isolate {\n"
+                    "        doc /* Source: Spec.md (line 3): \"shall isolate\" */\n    }\n}\n")
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m1)
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}}, "facts": {}, "n_facts": 0}
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": ratchet.requirement_metrics(m0)}))
+    monkeypatch.setattr(ratchet, "measure",
+                        lambda p, rd, cfg=None: {**base, "requirements": ratchet.requirement_metrics(m1)})
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "rejected"
+    assert any("touch no part" in r and "Isolate" in r for r in dec["reasons"])
+    # the same requirement on an abstract stub part is accepted
+    m1b = m1.replace("doc /* Controller. */", "doc /* Controller. */\n    }\n    part def Isolator {\n"
+                     "        doc /* TBD: not described yet. */\n        satisfy requirement : Isolate;")
+    (r1 / "model.sysml").write_text(m1b)
+    monkeypatch.setattr(ratchet, "measure",
+                        lambda p, rd, cfg=None: {**base, "requirements": ratchet.requirement_metrics(m1b)})
+    assert ratchet.decide(proj, 1, dry=True)["decision"] == "accepted"
+
+
+def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m0.replace("Controller. */", "Controller. Source: X.md (line 2) */"))
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+            "facts": {"part_of": 1}, "n_facts": 1}
+    req = ratchet.requirement_metrics(m0)
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
+
+    def run(open_now, statements, unchecked_now, facts=2):
+        cur = {**base, "facts": {"part_of": facts}, "n_facts": facts, "requirements": {**req, "open": open_now},
+               "logic": {"statements": statements, "rules": 1, "facts": 0, "unchecked": unchecked_now}}
+        monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+        return ratchet.decide(proj, 1, dry=True)
+
+    # before: 3 statements, 1 unreached (2 checked)
+    # more structure, but the requirements batch was skipped: rejected
+    dec = run(40, 3, 0)
+    assert dec["decision"] == "rejected" and any("no requirements batch" in r for r in dec["reasons"])
+    # the batch taken, but no more statements reached by a constraint: rejected
+    dec = run(25, 3, 1)
+    assert dec["decision"] == "rejected" and any("a constraint reaches: 2" in r for r in dec["reasons"])
+    # before the first constraint exists, a round adding none is kept but stalled (not growth), not rejected
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 0, "facts": 0, "unchecked": 3}}))
+    dec = run(25, 4, 4)
+    assert dec["decision"] == "stalled" and not dec["reasons"] and dec["holds"]
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
+    # new unreached statements alone do not cost the round when the checked ones grow
+    dec = run(25, 10, 6)
+    assert dec["decision"] == "accepted", dec["reasons"]
+    assert "requirements open 40 -> 25" in dec["progress"]
+    assert "logic statements a constraint reaches 2 -> 4" in dec["progress"]
+
+
+def test_ratchet_insists_on_writing_stated_bounds(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m0)
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}},
+            "facts": {"part_of": 1}, "n_facts": 1}
+    req = ratchet.requirement_metrics(m0)
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "numeric_tbd": 5}}))
+
+    def run(n, facts=2):
+        cur = {**base, "facts": {"part_of": facts}, "n_facts": facts, "requirements": {**req, "numeric_tbd": n}}
+        monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+        return ratchet.decide(proj, 1, dry=True)
+
+    dec = run(6)  # a new TBD on a stated bound: rejected
+    assert dec["decision"] == "rejected" and any("states a bound: 6 (were 5)" in r for r in dec["reasons"])
+    dec = run(5)  # none written: kept, but not growth
+    assert dec["decision"] == "stalled" and dec["holds"] and not dec["reasons"]
+    dec = run(2)
+    assert dec["decision"] == "accepted" and "requirements with a stated bound still TBD 5 -> 2" in dec["progress"]
+    # writing bounds is requirement progress: the round is not also held to the logic count
+    logic = {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "numeric_tbd": 5}, "logic": logic}))
+    cur = {**base, "facts": {"part_of": 2}, "n_facts": 2, "requirements": {**req, "numeric_tbd": 2}, "logic": logic}
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+    assert ratchet.decide(proj, 1, dry=True)["decision"] == "accepted"
+    cur["requirements"] = {**req, "numeric_tbd": 5}
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "rejected" and any("a constraint reaches" in r for r in dec["reasons"])
+
+
+def test_requirement_metrics_split_adds_nothing():
+    import ratchet  # noqa: PLC0415
+    one = (
+        "package P {\n"
+        "    requirement def <'SRS015'> Range {\n"
+        "        doc /* Source: Spec.md (line 4): \"shall fly 100 km\" */\n"
+        "    }\n"
+        "}\n"
+    )
+    split = (
+        "package P {\n"
+        "    requirement def <'SRS015a'> RangeA {\n"
+        "        doc /* Source: Spec.md (line 4): \"shall fly\" */\n"
+        "    }\n"
+        "    requirement def <'SRS015b'> RangeB {\n"
+        "        doc /* Source: Spec.md (line 4): \"100 km\" */\n"
+        "    }\n"
+        "}\n"
+    )
+    a, b = ratchet.requirement_metrics(one), ratchet.requirement_metrics(split)
+    assert b["count"] == 2 and a["count"] == 1
+    assert (a["sources"], a["ids"]) == (b["sources"], b["ids"]) == (1, 1)
 
 
 def test_finder_reqs_and_unaddressed_reqs_integration(tmp_path):

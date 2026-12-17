@@ -5,7 +5,8 @@ A project directory holds the live crate, the fact ledger and one folder per rou
     PROJ/config.json        crate, emit binary, wiki, coverage profile
     PROJ/crate/             the model crate the rounds edit
     PROJ/ledger.jsonl       ledger.py's facts, across rounds
-    PROJ/rounds/rNN/        model.sysml, src.tar (snapshot), metrics.json, decision.json
+    PROJ/rounds/rNN/        model.sysml, src.tar (snapshot; rejected_src.tar for a rejected round), metrics.json,
+                            decision.json
     PROJ/disputes.jsonl     facts a judge found wrong (judge.py): the next round must fix them
 
 `ratchet.py round PROJ N` measures the crate as the round left it and compares it with the last accepted round:
@@ -82,8 +83,8 @@ def config(proj: Path) -> dict:
     return json.loads((proj / "config.json").read_text())
 
 
-def snapshot(proj: Path, rdir: Path) -> None:
-    with tarfile.open(rdir / "src.tar", "w") as t:
+def snapshot(proj: Path, rdir: Path, name: str = "src.tar") -> None:
+    with tarfile.open(rdir / name, "w") as t:
         for name in ("src", "Cargo.toml", "Cargo.lock", "PRODUCT_TABLE.md"):
             if (proj / "crate" / name).exists():
                 t.add(proj / "crate" / name, arcname=name)
@@ -98,6 +99,28 @@ def restore(proj: Path, rdir: Path) -> None:
     for f in (proj / "crate").rglob("*"):
         if f.is_file() and "target" not in f.relative_to(proj / "crate").parts:
             os.utime(f)
+
+
+def requirement_metrics(model_text: str, patterns=None) -> dict:
+    """What the model's requirements cover, counted so that splitting one requirement into a/b/c adds nothing:
+    `sources` is the distinct wiki passages (page, line) their Source lines cite, `ids` the distinct source IDs
+    (their `<'ID'>` without a trailing letter, and the IDs their docs cite). `count` is kept for the record."""
+    reqs = rf.parse_requirements(model_text, patterns)
+    sources = {(s["path"].casefold(), s["line"]) for r in reqs for s in r["sources"]}
+    ids = {re.sub(r"(?<=\d)[a-z]$", "", r["short_name"]).casefold() for r in reqs if r["short_name"]}
+    ids |= {i for r in reqs for i in r["cited_ids"]}
+    return {"count": len(reqs), "with_id": sum(1 for r in reqs if r["short_name"]), "sources": len(sources),
+            "ids": len(ids), "unconnected": len(rf.unconnected(model_text, reqs))}
+
+
+def open_requirements(proj: Path, model: Path, cfg: dict) -> int | None:
+    """Requirement candidates the wiki still has that are neither modeled nor decided (superseded ones left out)."""
+    wiki = cfg.get("wiki")
+    if not wiki or not Path(wiki).is_dir():
+        return None
+    log = proj / "gap_decisions.jsonl"
+    res = rf.find(model, Path(wiki), log if log.exists() else None, top=None, patterns=cfg.get("req_id_patterns"))
+    return sum(1 for it in res["items"] if not it.get("superseded"))
 
 
 def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
@@ -132,9 +155,13 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
         by[f["relation"]] = by.get(f["relation"], 0) + 1
     m["facts"] = by
     m["n_facts"] = len(fs)
-    reqs = rf.parse_requirements(model.read_text(encoding="utf-8"))
-    req_ids = [r["short_name"] for r in reqs if r["short_name"]]
-    m["requirements"] = {"count": len(reqs), "with_id": len(req_ids)}
+    m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
+    m["requirements"]["open"] = open_requirements(proj, model, cfg)
+    src = rf.crate_source(proj / "crate")
+    m["requirements"]["numeric_tbd"] = len(rf.numeric_tbds(src))
+    lgs = rf.logic_summary(src)
+    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {
+        "unchecked": len(lgs["unchecked"]), "checked": lgs["statements"] - len(lgs["unchecked"])}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -187,6 +214,45 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         mq, pq = m["truth"]["misplaced_quotes"], prev.get("truth", {}).get("misplaced_quotes", 10 ** 6)
         if mq > pq:
             dec["reasons"].append(f"Source quotes not on their cited line rose from {pq} to {mq}")
+        po, mo = prev.get("requirements", {}).get("open"), m.get("requirements", {}).get("open")
+        if po and mo is not None and mo >= po:
+            dec["reasons"].append(
+                f"no requirements batch: {mo} requirement candidates are still open (were {po}). Every round takes "
+                "the next batch of the requirements plan in survey.md: model its requirements or decide them with "
+                "harvest.py decide (req_finder.py --section <batch> lists them)")
+        # statements a constraint reaches must grow while some are unreached; counting the checked ones (not the
+        # unreached) keeps a new logic statement from costing the round
+        pl, ml = prev.get("logic", {}), m.get("logic", {})
+        pc = pl.get("checked", pl.get("statements", 0) - pl.get("unchecked", 0)) if pl else None
+        mc = ml.get("checked", ml.get("statements", 0) - ml.get("unchecked", 0)) if ml else None
+        # a round that writes stated numeric bounds has deepened the requirements on another axis: it is not held to
+        # the logic count as well (one focused round, not every axis at once)
+        bounds_written = (prev.get("requirements", {}).get("numeric_tbd") or 0) > \
+            (m.get("requirements", {}).get("numeric_tbd") or 0)
+        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written:
+            # before the first constraint exists, the round is kept but does not count as growth (stalled);
+            # once the model has one, a round that adds none is rejected
+            (dec["reasons"] if pc else dec.setdefault("holds", [])).append(
+                f"logic statements a constraint reaches: {mc} (were {pc}), with {ml.get('unchecked')} still reached by "
+                "none, so nothing can contradict them. Every round raises the first number: put statements on a few "
+                "shared relations and add the constraints the sections imply (#[sysml::logic_rule] concluding "
+                "`false`: one value per part, exclusive modes or actions, no order both ways). New logic statements "
+                "cost nothing. req_finder.py --crate <crate> lists the unreached ones")
+        # a requirement whose own passage states a bound is not TBD: the count may not rise, and while some are left
+        # a round that writes none of them is kept but is not growth
+        pn, mn = prev.get("requirements", {}).get("numeric_tbd"), m.get("requirements", {}).get("numeric_tbd")
+        if pn is not None and mn is not None and (mn > pn or (pn and mn == pn)):
+            (dec["reasons"] if mn > pn else dec.setdefault("holds", [])).append(
+                f"requirements marked TBD whose own passage states a bound: {mn} (were {pn}). Drop the "
+                "#[sysml::tbd] and write the bound with #[sysml::require_constraint] (limit / measured attributes, "
+                "the Source quote holding the value); req_finder.py --crate <crate> lists them with a ready struct")
+        pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
+        if mu > pu:
+            loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
+            dec["reasons"].append(
+                f"requirements that touch no part of the model rose from {pu} to {mu} ({', '.join(loose[:5])}): "
+                "give each the part it is about, an abstract #[sysml::part] stub with #[sysml::tbd] when nothing "
+                "more is known yet, and satisfy the requirement on it")
         lost = [r for r in d["lost"]]
         changed_true = [(o, f) for o, f in d["changed"] if prev.get("truth_rows", {}).get(o["key"]) in tr.GOOD
                         and rows.get(f["key"]) not in tr.GOOD]
@@ -214,14 +280,24 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         struct = lambda x: sum(v for k, v in x.get("facts", {}).items() if k not in ("has_value", "tbd"))  # noqa: E731
         if struct(m) > struct(prev):
             dec["progress"].append(f"structure and behaviour facts {struct(prev)} -> {struct(m)}")
-        cur_reqs = m.get("requirements", {}).get("count", 0)
-        prev_reqs = prev.get("requirements", {}).get("count", 0)
-        if cur_reqs > prev_reqs:
-            dec["progress"].append(f"requirements (+{cur_reqs - prev_reqs})")
-        elif m.get("requirements", {}).get("with_id", 0) > prev.get("requirements", {}).get("with_id", 0):
-            cur_id = m.get("requirements", {}).get("with_id", 0)
-            prev_id = prev.get("requirements", {}).get("with_id", 0)
-            dec["progress"].append(f"requirements (original IDs +{cur_id - prev_id})")
+        # requirements progress is new source material covered, not more requirement defs: a split adds nothing
+        rq, prq = m.get("requirements", {}), prev.get("requirements", {})
+        if rq.get("sources", 0) > prq.get("sources", 0):
+            dec["progress"].append(f"requirements: cited passages {prq.get('sources', 0)} -> {rq['sources']}")
+        elif rq.get("ids", 0) > prq.get("ids", 0):
+            dec["progress"].append(f"requirements: source IDs {prq.get('ids', 0)} -> {rq['ids']}")
+        if (po_ := prq.get("open")) is not None and rq.get("open") is not None and rq["open"] < po_:
+            dec["progress"].append(f"requirements open {po_} -> {rq['open']}")
+        lq, plq = m.get("logic", {}), prev.get("logic", {})
+        if plq and lq:
+            pcq = plq.get("checked", plq.get("statements", 0) - plq.get("unchecked", 0))
+            mcq = lq.get("checked", lq.get("statements", 0) - lq.get("unchecked", 0))
+            if mcq > pcq:
+                dec["progress"].append(f"logic statements a constraint reaches {pcq} -> {mcq}")
+        if prq.get("numeric_tbd") is not None and rq.get("numeric_tbd", 0) < prq["numeric_tbd"]:
+            dec["progress"].append(f"requirements with a stated bound still TBD {prq['numeric_tbd']} -> {rq['numeric_tbd']}")
+        if rq.get("unconnected", 0) < prq.get("unconnected", 0):
+            dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:
             dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
         if _bad(m) < _bad(prev):
@@ -230,13 +306,15 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"misplaced Source quotes {pq} -> {mq}")
         if fixed:
             dec["progress"].append(f"{len(fixed)} disputes resolved")
-    dec["decision"] = "rejected" if dec["reasons"] else ("accepted" if dec["progress"] else "stalled")
+    dec["decision"] = "rejected" if dec["reasons"] else (
+        "accepted" if dec["progress"] and not dec.get("holds") else "stalled")
     dec["metrics"] = {"truth": m.get("truth", {}).get("truth"), "verified": m.get("truth", {}).get("verified"),
                       "bad": _bad(m) if m["gates"].get("build") else None, "facts": m.get("n_facts"),
                       "coverage": m.get("coverage", {}).get("score"),
                       "requirements": m.get("requirements", {}).get("count", 0)}
     if not dry:
         if dec["decision"] == "rejected":
+            snapshot(proj, rdir, "rejected_src.tar")  # the round's work, kept to inspect or salvage
             restore(proj, prev_dir)
         else:
             snapshot(proj, rdir)

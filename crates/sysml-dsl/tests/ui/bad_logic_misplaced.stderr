@@ -1,0 +1,8 @@
+error: `#[sysml::logic_rule]` goes on the package module, under `#[sysml::package]`, not on an item inside it:
+       #[sysml::package(name = "...")]
+       #[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
+       pub mod requirements { ... }
+  --> tests/ui/bad_logic_misplaced.rs:10:5
+   |
+10 |     #[sysml::logic_rule(id = "one_value", "optics(W, A) && optics(W, B) && A != B => false")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

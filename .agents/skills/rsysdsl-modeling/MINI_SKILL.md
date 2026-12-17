@@ -54,6 +54,8 @@ pub mod types {
 
 // STEP 2: Requirements (limit = default or tbd_value; measured = evidence, NO default)
 #[sysml::package(name = "DemoRequirements")]
+// Logic rules and facts go here, on the package module (not on a requirement); they check its require_logic statements:
+#[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
 pub mod requirements {
     use super::*;
 
@@ -68,6 +70,9 @@ pub mod requirements {
     }
 
     // Non-numeric relational requirement: #[sysml::require_logic("feeds(supply, load)")]
+    // Not binding? #[sysml::requirement(id = "REQ-002", strength = "goal", strength_evidence = "Priority: Medium")]
+    // (required | goal | option | assumption | info). A requirement about a part not modeled yet: add the part as an
+    // abstract #[sysml::part] + #[sysml::tbd(...)] stub and satisfy the requirement on it; fill it in later.
     // Verification case (links test -> req):
     #[sysml::verification]
     #[sysml::verify(req = PowerBudgetReq, id = "REQ-001")]

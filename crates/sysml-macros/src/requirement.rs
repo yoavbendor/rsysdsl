@@ -24,7 +24,11 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     };
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
-    let doc = with_logic_lines(extract_doc(&item.attrs), &item.attrs)?;
+    let (strength, strength_line) = requirement_strength(&kv, &item)?;
+    let doc = with_line(
+        with_logic_lines(extract_doc(&item.attrs), &item.attrs)?,
+        strength_line,
+    );
     let is_abstract = kv.has_flag("abstract");
     let short_name = kv.get_str("id").or_else(|| kv.get_str("short_name"));
     let sysml_name = extract_sysml_name_override(&item.attrs)?
@@ -320,6 +324,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
             type Subject = #subject_assoc_ty;
             const REQ_ID: &'static str = #req_id_const;
             const SYSML_NAME: &'static str = #sysml_name;
+            const STRENGTH: &'static str = #strength;
         }
 
         #rcfg
@@ -673,6 +678,42 @@ pub fn has_compiled_constraint(attrs: &[syn::Attribute]) -> bool {
                 })) | Err(_)
             )
     })
+}
+
+/// `strength = "required|goal|option|assumption|info"` (default `required`) and the optional
+/// `strength_evidence = "..."` (what the strength was read from: a priority field, the page's
+/// definition of its keywords, the verb). A non-default strength or any evidence is kept in the
+/// doc as a `Strength: ...` line so the emitted SysML and the modeling tools see it.
+fn requirement_strength(kv: &KvArgs, item: &ItemStruct) -> syn::Result<(String, Option<String>)> {
+    use crate::logic::Strength;
+    let raw = kv.get_str("strength");
+    let strength = match raw.as_deref() {
+        None => Strength::Required,
+        Some(v) => Strength::parse(v).ok_or_else(|| {
+            syn::Error::new_spanned(
+                &item.ident,
+                format!(
+                    "unknown requirement strength `{v}`\nhelp: one of {}",
+                    Strength::NAMES
+                ),
+            )
+        })?,
+    };
+    let evidence = kv.get_str("strength_evidence");
+    let line = match (&raw, &evidence) {
+        (None, None) => None,
+        (_, Some(e)) => Some(format!("Strength: {} ({e})", strength.name())),
+        (Some(_), None) => Some(format!("Strength: {}", strength.name())),
+    };
+    Ok((strength.name().to_string(), line))
+}
+
+fn with_line(doc: Option<String>, line: Option<String>) -> Option<String> {
+    match (doc, line) {
+        (d, None) => d,
+        (Some(d), Some(l)) => Some(format!("{d}\n{l}")),
+        (None, Some(l)) => Some(l),
+    }
 }
 
 /// `#[sysml::require_logic("...")]` statements, shown in the requirement's doc as `Logic: ...`

@@ -64,6 +64,48 @@ enum Head {
     False,
 }
 
+/// How binding a requirement is (`#[sysml::requirement(strength = "...")]`). Only a contradiction
+/// among `required` statements (with the package's rules and facts) fails the build; one that needs
+/// a weaker statement is a trade-off, reported as a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strength {
+    /// Must hold (`shall`, `must`; the default).
+    Required,
+    /// Wanted, to be traded off (`should`, "as a goal").
+    Goal,
+    /// Allowed, not demanded (`may`).
+    Option,
+    /// A fact about the environment or another party the design relies on (a launch-provider spec's `will`).
+    Assumption,
+    /// Informative text kept for context.
+    Info,
+}
+
+impl Strength {
+    pub const NAMES: &'static str = "required, goal, option, assumption, info";
+
+    pub fn parse(s: &str) -> Option<Strength> {
+        Some(match s {
+            "required" => Strength::Required,
+            "goal" => Strength::Goal,
+            "option" => Strength::Option,
+            "assumption" => Strength::Assumption,
+            "info" => Strength::Info,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Strength::Required => "required",
+            Strength::Goal => "goal",
+            Strength::Option => "option",
+            Strength::Assumption => "assumption",
+            Strength::Info => "info",
+        }
+    }
+}
+
 /// One parsed statement.
 #[derive(Debug, Clone)]
 pub struct Clause {
@@ -71,6 +113,8 @@ pub struct Clause {
     pub id: String,
     pub text: String,
     pub span: Span,
+    /// Rules and facts are `Required`: they are what the package takes as true.
+    pub strength: Strength,
     body: Vec<Lit>,
     head: Head,
 }
@@ -166,7 +210,9 @@ impl Parser {
         self.pos = save;
         let pred = self.ident("a relation name")?;
         if !pred.starts_with(|c: char| c.is_ascii_lowercase()) {
-            return Err(format!("relation `{pred}` must start with a lower-case letter"));
+            return Err(format!(
+                "relation `{pred}` must start with a lower-case letter"
+            ));
         }
         let mut args = Vec::new();
         if self.peek() == Some(&Tok::LParen) {
@@ -176,7 +222,12 @@ impl Parser {
                 match self.next() {
                     Some(Tok::Comma) => {}
                     Some(Tok::RParen) => break,
-                    other => return Err(format!("expected `,` or `)`, found {}", show(other.as_ref()))),
+                    other => {
+                        return Err(format!(
+                            "expected `,` or `)`, found {}",
+                            show(other.as_ref())
+                        ))
+                    }
                 }
             }
         }
@@ -206,7 +257,11 @@ fn vars_of(t: &Term, out: &mut BTreeSet<String>) {
 /// Parse one statement and check that every variable of the conclusion and of each `!=` is bound
 /// by a relation in the condition (so the statement means something for finitely many values).
 pub fn parse_clause(kind: Kind, id: &str, text: &str, span: Span) -> Result<Clause, String> {
-    let mut p = Parser { toks: tokenize(text)?, pos: 0, fresh: 0 };
+    let mut p = Parser {
+        toks: tokenize(text)?,
+        pos: 0,
+        fresh: 0,
+    };
     let mut lits = vec![p.atom_or_neq()?];
     let mut head = None;
     while let Some(t) = p.next() {
@@ -244,8 +299,14 @@ pub fn parse_clause(kind: Kind, id: &str, text: &str, span: Span) -> Result<Clau
     let mut needed = BTreeSet::new();
     if let Head::Atom(a) = &head {
         a.args.iter().for_each(|t| vars_of(t, &mut needed));
-        if a.args.iter().any(|t| matches!(t, Term::Var(v) if v.starts_with('_'))) {
-            return Err("`_` cannot appear in a conclusion: name the variable and bind it in a condition".into());
+        if a.args
+            .iter()
+            .any(|t| matches!(t, Term::Var(v) if v.starts_with('_')))
+        {
+            return Err(
+                "`_` cannot appear in a conclusion: name the variable and bind it in a condition"
+                    .into(),
+            );
         }
     }
     for l in &body {
@@ -259,7 +320,15 @@ pub fn parse_clause(kind: Kind, id: &str, text: &str, span: Span) -> Result<Clau
             "variable `{v}` is not bound: it must appear in a relation before `=>` (for \"every X\", add a condition such as `audience(X)`)"
         ));
     }
-    Ok(Clause { kind, id: id.to_string(), text: text.to_string(), span, body, head })
+    Ok(Clause {
+        strength: Strength::Required,
+        kind,
+        id: id.to_string(),
+        text: text.to_string(),
+        span,
+        body,
+        head,
+    })
 }
 
 // ------------------------------------------------------------------ evaluation
@@ -353,7 +422,13 @@ fn run(clauses: &[Clause], active: &BTreeSet<usize>) -> Outcome {
                 })
                 .collect();
             let mut found = Vec::new();
-            matches(&pos, &facts_by_pred, &mut HashMap::new(), &mut Vec::new(), &mut found);
+            matches(
+                &pos,
+                &facts_by_pred,
+                &mut HashMap::new(),
+                &mut Vec::new(),
+                &mut found,
+            );
             for (env, premises) in found {
                 let neq_ok = c.body.iter().all(|l| match l {
                     Lit::Neq(a, b) => ground(a, &env) != ground(b, &env),
@@ -379,11 +454,18 @@ fn run(clauses: &[Clause], active: &BTreeSet<usize>) -> Outcome {
                         return Outcome::Contradiction(used);
                     }
                     Head::Atom(a) => {
-                        let args: Option<Vec<String>> = a.args.iter().map(|t| ground(t, &env)).collect();
+                        let args: Option<Vec<String>> =
+                            a.args.iter().map(|t| ground(t, &env)).collect();
                         let Some(args) = args else { continue };
                         let fact = (a.pred.clone(), args);
                         if !known.contains_key(&fact) && !new.iter().any(|(f, _)| *f == fact) {
-                            new.push((fact, Derivation { clause: ci, premises }));
+                            new.push((
+                                fact,
+                                Derivation {
+                                    clause: ci,
+                                    premises,
+                                },
+                            ));
                         }
                     }
                 }
@@ -410,7 +492,11 @@ pub enum Verdict {
 
 /// Check the statements; on a contradiction, shrink it until no statement can be dropped.
 pub fn check(clauses: &[Clause]) -> Verdict {
-    let all: BTreeSet<usize> = (0..clauses.len()).collect();
+    check_among(clauses, (0..clauses.len()).collect())
+}
+
+/// [`check`] over the statements in `all` only.
+pub fn check_among(clauses: &[Clause], all: BTreeSet<usize>) -> Verdict {
     let mut core = match run(clauses, &all) {
         Outcome::Consistent => return Verdict::Consistent,
         Outcome::TooBig => return Verdict::GaveUp,
@@ -437,22 +523,23 @@ pub fn shape_errors(clauses: &[Clause]) -> Vec<(usize, String)> {
     let mut arity: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut concluded: BTreeSet<String> = BTreeSet::new();
     let mut errors = Vec::new();
-    let mut atoms = |ci: usize, a: &Atom, errors: &mut Vec<(usize, String)>| match arity.get(&a.pred) {
-        Some(&(n, first)) if n != a.args.len() => errors.push((
-            ci,
-            format!(
-                "relation `{}` takes {} argument(s) in `{}` but {} here",
-                a.pred,
-                n,
-                clauses[first].text,
-                a.args.len()
-            ),
-        )),
-        Some(_) => {}
-        None => {
-            arity.insert(a.pred.clone(), (a.args.len(), ci));
-        }
-    };
+    let mut atoms =
+        |ci: usize, a: &Atom, errors: &mut Vec<(usize, String)>| match arity.get(&a.pred) {
+            Some(&(n, first)) if n != a.args.len() => errors.push((
+                ci,
+                format!(
+                    "relation `{}` takes {} argument(s) in `{}` but {} here",
+                    a.pred,
+                    n,
+                    clauses[first].text,
+                    a.args.len()
+                ),
+            )),
+            Some(_) => {}
+            None => {
+                arity.insert(a.pred.clone(), (a.args.len(), ci));
+            }
+        };
     for (ci, c) in clauses.iter().enumerate() {
         if let Head::Atom(a) = &c.head {
             atoms(ci, a, &mut errors);
@@ -491,11 +578,39 @@ pub fn contradiction_message(clauses: &[Clause], core: &[usize], at: usize) -> S
         c.id,
         core.len()
     );
+    push_core(&mut msg, clauses, core);
+    msg.push_str("\nhelp: drop or change one of these, or check that the rule applies here");
+    msg
+}
+
+fn push_core(msg: &mut String, clauses: &[Clause], core: &[usize]) {
     for &i in core {
         let o = &clauses[i];
-        msg.push_str(&format!("\n  - {} {}: {}", o.kind.label(), o.id, o.text));
+        let strength = match (o.kind, o.strength) {
+            (Kind::Requirement, s) => format!(" [{}]", s.name()),
+            _ => String::new(),
+        };
+        msg.push_str(&format!(
+            "\n  - {} {}{}: {}",
+            o.kind.label(),
+            o.id,
+            strength,
+            o.text
+        ));
     }
-    msg.push_str("\nhelp: drop or change one of these, or check that the rule applies here");
+}
+
+/// The warning for a contradiction that needs at least one statement weaker than `required`.
+pub fn trade_off_message(clauses: &[Clause], core: &[usize]) -> String {
+    let mut msg = format!(
+        "logic trade-off: these {} statements cannot all hold:",
+        core.len()
+    );
+    push_core(&mut msg, clauses, core);
+    msg.push_str(
+        "\nThe required ones are consistent; the weaker ones (goal, option, assumption, info) conflict with them. \
+         Decide which gives way, or check the strength each was given and its evidence.",
+    );
     msg
 }
 
@@ -510,23 +625,39 @@ mod tests {
     fn ids(cs: &[Clause]) -> Option<Vec<String>> {
         match check(cs) {
             Verdict::Consistent => None,
-            Verdict::Contradiction(core) => Some(core.into_iter().map(|i| cs[i].id.clone()).collect()),
+            Verdict::Contradiction(core) => {
+                Some(core.into_iter().map(|i| cs[i].id.clone()).collect())
+            }
             Verdict::GaveUp => panic!("gave up"),
         }
     }
 
     /// Dropping any one statement of the reported set leaves the rest consistent.
     fn assert_minimal(cs: &[Clause]) {
-        let Verdict::Contradiction(core) = check(cs) else { panic!("expected a contradiction") };
+        let Verdict::Contradiction(core) = check(cs) else {
+            panic!("expected a contradiction")
+        };
         for &drop in &core {
-            let rest: Vec<Clause> = core.iter().filter(|&&i| i != drop).map(|&i| cs[i].clone()).collect();
-            assert!(matches!(check(&rest), Verdict::Consistent), "still contradictory without {}", cs[drop].id);
+            let rest: Vec<Clause> = core
+                .iter()
+                .filter(|&&i| i != drop)
+                .map(|&i| cs[i].clone())
+                .collect();
+            assert!(
+                matches!(check(&rest), Verdict::Consistent),
+                "still contradictory without {}",
+                cs[drop].id
+            );
         }
     }
 
     fn order_rules() -> Vec<Clause> {
         vec![
-            cl(Kind::Rule, "trans", "before(X, Y) && before(Y, Z) => before(X, Z)"),
+            cl(
+                Kind::Rule,
+                "trans",
+                "before(X, Y) && before(Y, Z) => before(X, Z)",
+            ),
             cl(Kind::Rule, "irrefl", "before(X, X) => false"),
         ]
     }
@@ -534,8 +665,15 @@ mod tests {
     #[test]
     fn four_relations_are_consistent() {
         let mut cs = order_rules();
-        for (i, (a, b)) in [("a", "b"), ("c", "d"), ("a", "d"), ("c", "b")].iter().enumerate() {
-            cs.push(cl(Kind::Requirement, &format!("R{}", i + 1), &format!("before({a}, {b})")));
+        for (i, (a, b)) in [("a", "b"), ("c", "d"), ("a", "d"), ("c", "b")]
+            .iter()
+            .enumerate()
+        {
+            cs.push(cl(
+                Kind::Requirement,
+                &format!("R{}", i + 1),
+                &format!("before({a}, {b})"),
+            ));
         }
         assert_eq!(ids(&cs), None);
     }
@@ -559,40 +697,71 @@ mod tests {
         cs.push(cl(Kind::Requirement, "R4", "before(c, a)"));
         let core = ids(&cs).unwrap();
         // two cycles exist (a-b, and a-b-c); the core holds one of them, with nothing extra
-        assert!(core == ["R1", "R2", "irrefl", "trans"] || core == ["R1", "R3", "R4", "irrefl", "trans"], "{core:?}");
+        assert!(
+            core == ["R1", "R2", "irrefl", "trans"]
+                || core == ["R1", "R3", "R4", "irrefl", "trans"],
+            "{core:?}"
+        );
         assert_minimal(&cs);
     }
 
     #[test]
     fn named_values_exclude_each_other() {
-        let rule = cl(Kind::Rule, "one_value", "optics(W, A) && optics(W, B) && A != B => false");
+        let rule = cl(
+            Kind::Rule,
+            "one_value",
+            "optics(W, A) && optics(W, B) && A != B => false",
+        );
         let opaque = cl(Kind::Requirement, "R1", "optics(window, opaque)");
         let clear = cl(Kind::Requirement, "R2", "optics(window, transparent)");
         assert_eq!(ids(&[rule.clone(), opaque.clone()]), None);
-        assert_eq!(ids(&[rule, opaque, clear]).unwrap(), ["R1", "R2", "one_value"]);
+        assert_eq!(
+            ids(&[rule, opaque, clear]).unwrap(),
+            ["R1", "R2", "one_value"]
+        );
     }
 
     #[test]
     fn qualified_concepts_and_every_audience() {
         let cs = vec![
-            cl(Kind::Rule, "exclude", "boring(A, U) && interesting(A, U) => false"),
+            cl(
+                Kind::Rule,
+                "exclude",
+                "boring(A, U) && interesting(A, U) => false",
+            ),
             cl(Kind::Fact, "aud1", "audience(critics)"),
             cl(Kind::Fact, "aud2", "audience(children)"),
             cl(Kind::Requirement, "R1", "boring(plot, children)"),
-            cl(Kind::Requirement, "R2", "audience(U) => interesting(ideas, U)"),
+            cl(
+                Kind::Requirement,
+                "R2",
+                "audience(U) => interesting(ideas, U)",
+            ),
         ];
         assert_eq!(ids(&cs), None);
         let mut more = cs.clone();
-        more.push(cl(Kind::Requirement, "R3", "audience(U) => interesting(plot, U)"));
+        more.push(cl(
+            Kind::Requirement,
+            "R3",
+            "audience(U) => interesting(plot, U)",
+        ));
         assert_eq!(ids(&more).unwrap(), ["R1", "R3", "aud2", "exclude"]);
     }
 
     #[test]
     fn rigid_bodies_with_room() {
         let mut cs = vec![
-            cl(Kind::Rule, "antisym", "rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)"),
+            cl(
+                Kind::Rule,
+                "antisym",
+                "rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)",
+            ),
             cl(Kind::Rule, "room", "fits_with_room(P, Q) => fits(P, Q)"),
-            cl(Kind::Rule, "room_not_congruent", "fits_with_room(P, Q) && congruent(P, Q) => false"),
+            cl(
+                Kind::Rule,
+                "room_not_congruent",
+                "fits_with_room(P, Q) && congruent(P, Q) => false",
+            ),
             cl(Kind::Fact, "kind_a", "rigid_convex(a)"),
             cl(Kind::Fact, "kind_b", "rigid_convex(b)"),
             cl(Kind::Requirement, "R1", "fits(a, b)"),
@@ -602,7 +771,12 @@ mod tests {
         cs.push(cl(Kind::Requirement, "R3", "fits_with_room(a, b)"));
         // `fits(a, b)` comes from R1 or, through `room`, from R3: either set is minimal
         let core = ids(&cs).unwrap();
-        assert!(core.contains(&"R2".to_string()) && core.contains(&"R3".to_string()) && core.contains(&"antisym".to_string()), "{core:?}");
+        assert!(
+            core.contains(&"R2".to_string())
+                && core.contains(&"R3".to_string())
+                && core.contains(&"antisym".to_string()),
+            "{core:?}"
+        );
         assert_minimal(&cs);
     }
 
@@ -626,8 +800,15 @@ mod tests {
             cl(Kind::Requirement, "R2", "before(a, b, c)"),
         ];
         let errs: Vec<String> = shape_errors(&cs).into_iter().map(|(_, e)| e).collect();
-        assert!(errs.iter().any(|e| e.contains("no statement concludes `befor`")), "{errs:?}");
-        assert!(errs.iter().any(|e| e.contains("takes 2 argument(s)")), "{errs:?}");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("no statement concludes `befor`")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("takes 2 argument(s)")),
+            "{errs:?}"
+        );
     }
 }
 
@@ -658,18 +839,33 @@ impl syn::parse::Parse for LogicArgs {
 }
 
 fn requirement_id(s: &syn::ItemStruct) -> String {
+    requirement_kv(s)
+        .and_then(|kv| kv.get_str("id"))
+        .unwrap_or_else(|| s.ident.to_string())
+}
+
+fn requirement_kv(s: &syn::ItemStruct) -> Option<crate::util::KvArgs> {
     s.attrs
         .iter()
         .find(|a| crate::util::is_sysml_attr(a, "requirement"))
         .and_then(|a| a.parse_args::<crate::util::KvArgs>().ok())
-        .and_then(|kv| kv.get_str("id"))
-        .unwrap_or_else(|| s.ident.to_string())
+}
+
+/// The requirement's strength; an unknown value is reported by `#[sysml::requirement]` itself.
+fn requirement_strength(s: &syn::ItemStruct) -> Strength {
+    requirement_kv(s)
+        .and_then(|kv| kv.get_str("strength"))
+        .and_then(|v| Strength::parse(&v))
+        .unwrap_or(Strength::Required)
 }
 
 /// Collect the package's logic statements (rules and facts on the module, `require_logic` on its
 /// requirements), check them, and return compile errors: parse errors at the statement, and for
 /// a contradiction one error at every statement of the minimal set.
-pub fn package_errors(mod_attrs: &[syn::Attribute], items: &[syn::Item]) -> Option<proc_macro2::TokenStream> {
+pub fn package_errors(
+    mod_attrs: &[syn::Attribute],
+    items: &[syn::Item],
+) -> Option<proc_macro2::TokenStream> {
     use crate::util::is_sysml_attr;
     let mut clauses = Vec::new();
     let mut errors: Vec<syn::Error> = Vec::new();
@@ -686,32 +882,56 @@ pub fn package_errors(mod_attrs: &[syn::Attribute], items: &[syn::Item]) -> Opti
                 }
             };
             let Some(id) = args.id.as_ref().map(|i| i.value()) else {
-                errors.push(syn::Error::new_spanned(a, format!("`#[sysml::{name}]` needs an id: `#[sysml::{name}(id = \"...\", \"...\")]`")));
+                errors.push(syn::Error::new_spanned(
+                    a,
+                    format!(
+                        "`#[sysml::{name}]` needs an id: `#[sysml::{name}(id = \"...\", \"...\")]`"
+                    ),
+                ));
                 continue;
             };
             match parse_clause(kind, &id, &args.text.value(), args.text.span()) {
                 Ok(c) => clauses.push(c),
-                Err(e) => errors.push(syn::Error::new(args.text.span(), format!("in {} `{id}`: {e}", kind.label()))),
+                Err(e) => errors.push(syn::Error::new(
+                    args.text.span(),
+                    format!("in {} `{id}`: {e}", kind.label()),
+                )),
             }
         }
     }
     for item in items {
+        misplaced_rules(item, &mut errors);
+    }
+    for item in items {
         let syn::Item::Struct(s) = item else { continue };
-        let logic: Vec<&syn::Attribute> = s.attrs.iter().filter(|a| is_sysml_attr(a, "require_logic")).collect();
+        let logic: Vec<&syn::Attribute> = s
+            .attrs
+            .iter()
+            .filter(|a| is_sysml_attr(a, "require_logic"))
+            .collect();
         if logic.is_empty() {
             continue;
         }
         if !s.attrs.iter().any(|a| is_sysml_attr(a, "requirement")) {
-            errors.push(syn::Error::new_spanned(logic[0], "`#[sysml::require_logic]` belongs on a `#[sysml::requirement]`"));
+            errors.push(syn::Error::new_spanned(
+                logic[0],
+                "`#[sysml::require_logic]` belongs on a `#[sysml::requirement]`",
+            ));
             continue;
         }
         let id = requirement_id(s);
+        let strength = requirement_strength(s);
         for a in logic {
             match a.parse_args::<syn::LitStr>() {
-                Ok(text) => match parse_clause(Kind::Requirement, &id, &text.value(), text.span()) {
-                    Ok(c) => clauses.push(c),
-                    Err(e) => errors.push(syn::Error::new(text.span(), format!("in requirement `{id}`: {e}"))),
-                },
+                Ok(text) => {
+                    match parse_clause(Kind::Requirement, &id, &text.value(), text.span()) {
+                        Ok(c) => clauses.push(Clause { strength, ..c }),
+                        Err(e) => errors.push(syn::Error::new(
+                            text.span(),
+                            format!("in requirement `{id}`: {e}"),
+                        )),
+                    }
+                }
                 Err(e) => errors.push(e),
             }
         }
@@ -721,22 +941,97 @@ pub fn package_errors(mod_attrs: &[syn::Attribute], items: &[syn::Item]) -> Opti
             errors.push(syn::Error::new(clauses[ci].span, e));
         }
     }
+    let mut warning = proc_macro2::TokenStream::new();
     if errors.is_empty() {
-        match check(&clauses) {
-            Verdict::Consistent => {}
-            Verdict::Contradiction(core) => {
-                for &i in &core {
-                    errors.push(syn::Error::new(clauses[i].span, contradiction_message(&clauses, &core, i)));
-                }
-            }
-            Verdict::GaveUp => errors.push(syn::Error::new(
+        // Required statements first: only a contradiction among them is an error. With every
+        // statement, a contradiction must then need a weaker one: a trade-off, warned about.
+        let required: BTreeSet<usize> = (0..clauses.len())
+            .filter(|&i| clauses[i].strength == Strength::Required)
+            .collect();
+        let gave_up = || {
+            syn::Error::new(
                 Span::call_site(),
                 format!("logic check stopped after deriving {MAX_FACTS} conclusions: split the package or narrow the rules"),
-            )),
+            )
+        };
+        match check_among(&clauses, required) {
+            Verdict::Contradiction(core) => {
+                for &i in &core {
+                    errors.push(syn::Error::new(
+                        clauses[i].span,
+                        contradiction_message(&clauses, &core, i),
+                    ));
+                }
+            }
+            Verdict::GaveUp => errors.push(gave_up()),
+            Verdict::Consistent => match check(&clauses) {
+                Verdict::Consistent => {}
+                Verdict::GaveUp => errors.push(gave_up()),
+                Verdict::Contradiction(core) => {
+                    let at = core
+                        .iter()
+                        .copied()
+                        .find(|&i| clauses[i].strength != Strength::Required)
+                        .unwrap_or(core[0]);
+                    warning =
+                        trade_off_warning(&trade_off_message(&clauses, &core), clauses[at].span);
+                }
+            },
         }
     }
     let mut all = errors.into_iter();
-    let mut first = all.next()?;
+    let Some(mut first) = all.next() else {
+        return if warning.is_empty() {
+            None
+        } else {
+            Some(warning)
+        };
+    };
     all.for_each(|e| first.combine(e));
     Some(first.to_compile_error())
+}
+
+/// `#[sysml::logic_rule]` / `#[sysml::logic_fact]` on an item inside the package instead of on the
+/// package module: an error that says where they go.
+fn misplaced_rules(item: &syn::Item, errors: &mut Vec<syn::Error>) {
+    let attrs: &[syn::Attribute] = match item {
+        syn::Item::Struct(s) => &s.attrs,
+        syn::Item::Enum(e) => &e.attrs,
+        syn::Item::Fn(f) => &f.attrs,
+        syn::Item::Const(c) => &c.attrs,
+        syn::Item::Static(s) => &s.attrs,
+        syn::Item::Mod(m) => &m.attrs,
+        syn::Item::Impl(i) => &i.attrs,
+        syn::Item::Trait(t) => &t.attrs,
+        _ => return,
+    };
+    for a in attrs {
+        for name in ["logic_rule", "logic_fact"] {
+            if crate::util::is_sysml_attr(a, name) {
+                errors.push(syn::Error::new_spanned(
+                    a,
+                    format!(
+                        "`#[sysml::{name}]` goes on the package module, under `#[sysml::package]`, not on an item \
+                         inside it:\n\
+                         #[sysml::package(name = \"...\")]\n\
+                         #[sysml::logic_rule(id = \"one_mode\", \"mode(P, A) && mode(P, B) && A != B => false\")]\n\
+                         pub mod requirements {{ ... }}"
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// A compiler warning from a proc macro on stable Rust: the use of a deprecated item, whose note
+/// is the message, placed at `span`.
+fn trade_off_warning(msg: &str, span: Span) -> proc_macro2::TokenStream {
+    let use_it = quote::quote_spanned!(span=> let _ = LogicTradeOff;);
+    quote::quote! {
+        const _: () = {
+            #[deprecated(note = #msg)]
+            struct LogicTradeOff;
+            #use_it
+        };
+    }
 }

@@ -1,0 +1,6 @@
+error: unknown requirement strength `maybe`
+       help: one of required, goal, option, assumption, info
+ --> tests/ui/bad_strength.rs:5:12
+  |
+5 | pub struct Vague;
+  |            ^^^^^
