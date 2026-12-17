@@ -22,7 +22,7 @@ fn run(switches: u32, topology: u32, sensors: u32, ecus: u32) -> Result<String, 
         sensors,
         ecus,
         duration_s: 1.0,
-        warmup_s: 0.0,
+        warmup_s: 0.5,
         ..BuilderParams::default()
     })?;
     let units = [
