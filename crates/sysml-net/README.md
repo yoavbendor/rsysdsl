@@ -71,12 +71,14 @@ The `--set` path is relative to the system part. Its first segment may be a glob
 - **Clocks.** Each node has a free-running oscillator and a disciplined clock.
   - The oscillator's drift is drawn in ±`nominalDriftPpm`, and its initial offset in ±`initialOffset`, from (seed, SysML path); `driftPpm` and `startOffset` on a clock set them exactly (`--set cam1.clock.driftPpm=12.5`), leaving every other clock's draw as it was. Random-walk wander is optional.
   - Every gPTP timestamp is taken on the oscillator (802.1AS LocalClock), quantized to `timestampResolution`, with jitter added.
+  - `timestampPoint`: `phy` stamps at the wire, so the ports' `phyTxLatency`/`phyRxLatency` are compensated; `mac` stamps at the MAC, so PHY latency becomes link delay and any asymmetry becomes time error; `software` is warned about and stamped at the MAC (stack latency is not simulated).
   - Talkers release their frames on the disciplined clock, so sync error moves the bursts.
 - **gPTP.**
   - Pdelay (`meanLinkDelay`, `neighborRateRatio`).
   - Two-step Sync/Follow_Up from the static grandmaster.
   - Time-aware bridges correct for residence time and rate ratio. Transparent bridges forward gPTP like data, so their queueing becomes time error.
   - A PI servo with the `unlocked → locking → locked → holdover` state machine and the sync receipt timeout.
+  - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh`, and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
 - **Traffic.**
   - Release patterns: `paced`, `perLineBurst`, `singleBurst`, over `activeFraction` of each period.
   - UDP datagrams of `udpPayloadPerDatagram`. IPv4 fragments at 1480 B; IPv6 uses a fragment header, at 1448 B.
@@ -99,9 +101,9 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     unlimited, bounded only by `sharedBuffer`), and `egress.pcpToQueue` is the PCP map. Both are
     read from the bridge's `egress` and apply to every port of that node, because the model has
     no per-port egress binding yet. A port's own `pcpToQueue` is used only when the node has none.
-  - Links: per-direction propagation delay with asymmetry, and bit errors.
+  - Links: per-direction propagation delay with asymmetry, and bit errors. Each port adds its `phyTxLatency` / `phyRxLatency` between its MAC and the wire.
 - **Listeners.**
-  - Reassembly, with its buffer and timeout.
+  - Reassembly, with its buffer and timeout, then the receive path (`stack.rxProcessing`), which counts in latency.
   - Each frame's latency is its worst datagram's latency, from the datagram's release to its last byte. `deadline` applies to this.
   - Losses are tracked wherever they happen.
 - **Requirements.**
@@ -225,6 +227,16 @@ The bytes (`src/wire.rs`):
     timestamps alone and gets the modelled cable delay.
 
 Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
+
+## Model values only
+
+Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.
+When neither gives one, the elaborator still supplies a value but lists it in
+`NetSpec.code_defaults`, and `net-sim` prints the list as a warning. That list is empty for the
+reference model and for every network the builder generates (`tests/model_params.rs`,
+`tests/builder_matrix.rs`). Physical constants of Ethernet, IP and UDP (preamble, inter-frame
+gap, header sizes, the minimum frame) are fixed by the standards, not modelled. Packet
+addresses are derived from the model's structure (see Packet capture).
 
 ## Not simulated yet
 

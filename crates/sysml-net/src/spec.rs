@@ -225,6 +225,14 @@ pub struct GptpSpec {
     pub ptp_pcp: u8,
     #[serde(default)]
     pub domain_number: u8,
+    /// Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
+    /// only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
+    /// delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
+    #[serde(default = "default_true")]
+    pub as_capable_static: bool,
+    /// Pdelay exchanges the neighborRateRatio estimate spans.
+    #[serde(default = "default_nrr_window")]
+    pub nrr_window: u32,
     /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
     /// timestamp on the wire is this plus the node's local time.
     #[serde(default = "default_ptp_epoch_s")]
@@ -239,6 +247,12 @@ pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
 
 fn default_ptp_epoch_s() -> u64 {
     DEFAULT_PTP_EPOCH_S
+}
+fn default_true() -> bool {
+    true
+}
+fn default_nrr_window() -> u32 {
+    8
 }
 fn default_utc_offset_s() -> i32 {
     37
@@ -282,6 +296,10 @@ pub struct NetSpec {
     pub requirements: Vec<RequirementSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
+    /// Values the elaborator had to supply because neither the model nor the SysmlStdNet
+    /// library gave one (`<path> = <value>`). Empty for a model on the bundled library.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_defaults: Vec<String>,
 }
 
 impl NetSpec {

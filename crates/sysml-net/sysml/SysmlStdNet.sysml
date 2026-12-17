@@ -119,6 +119,8 @@ library package SysmlStdNet {
         attribute neighborPropDelayThresh : DurationValue default 8.0E-7 [s];
         attribute bmcaEnabled : Boolean default false;  // false = static grandmaster (automotive profile)
         attribute twoStep : Boolean default true;
+        attribute asCapableStatic : Boolean default true; // automotive profile: ports are asCapable from start-up; false: 802.1AS asCapable from Pdelay
+        attribute neighborRateRatioWindow : Natural default 8; // Pdelay exchanges the neighborRateRatio estimate spans
         attribute ptpPcp : Natural default 7;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
     }
 
@@ -187,6 +189,7 @@ library package SysmlStdNet {
         attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
         part clock : PtpClock;
         ref :>> localClock = clock;
+        attribute isGrandmasterCapable : Boolean default false;
         port ports : EthPort[1..*];
         part egress : EgressPort[1..*];
     }
@@ -208,6 +211,7 @@ library package SysmlStdNet {
         doc /* Any network node with its own clock (sensor, ECU, actuator). */
         part clock : PtpClock;
         ref :>> localClock = clock;
+        attribute isGrandmasterCapable : Boolean default false;
         part nic : Nic;
         part stack : HostStack;
         port eth : EthPort;
@@ -274,7 +278,6 @@ library package SysmlStdNet {
     part def ControlEcu :> EndStation {
         doc /* Consumes sensor streams and drives actuators. May also host the grandmaster. */
         attribute cores : Natural;
-        attribute isGrandmasterCapable : Boolean;
     }
 
     part def Actuator :> EndStation {

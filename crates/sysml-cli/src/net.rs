@@ -253,6 +253,15 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
+    if !spec.code_defaults.is_empty() {
+        eprintln!(
+            "warning: {} value(s) are not in the model or its library; the simulator used:",
+            spec.code_defaults.len()
+        );
+        for d in &spec.code_defaults {
+            eprintln!("  {d}");
+        }
+    }
     let spec_warnings = spec.warnings.clone();
     let mut header = serde_json::json!({
         "system": spec.system,

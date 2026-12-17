@@ -334,6 +334,11 @@ struct PortRt {
     peer: Option<usize>,
     speed_bps: f64,
     prop_ns: u64,
+    /// PHY latency between the MAC and the wire, each direction (`phyTxLatency`, `phyRxLatency`).
+    phy_tx_ns: u64,
+    phy_rx_ns: u64,
+    /// gPTP timestamps are taken at the wire (`timestampPoint = phy`), else at the MAC.
+    ts_at_phy: bool,
     ber: f64,
     pcp_to_queue: [u8; 8],
     cap_b: [Option<u64>; 8],
@@ -366,9 +371,13 @@ struct PdelayRt {
     mld_ns: f64,
     nrr: f64,
     lost: u64,
+    /// Lost responses in a row, and 802.1AS asCapable (always true with `asCapableStatic`).
+    lost_run: u32,
+    as_capable: bool,
     id_mld: StateId,
     id_nrr: StateId,
     id_lost: StateId,
+    id_as_capable: Option<StateId>,
 }
 
 struct GptpRt {
@@ -767,6 +776,9 @@ impl NetSim {
                     peer: None,
                     speed_bps: p.link_speed_bps,
                     prop_ns: 0,
+                    phy_tx_ns: s_to_ns(p.phy_tx_latency_s),
+                    phy_rx_ns: s_to_ns(p.phy_rx_latency_s),
+                    ts_at_phy: n.clock.timestamp_point == TimestampPoint::Phy,
                     ber: 0.0,
                     pcp_to_queue: p.pcp_to_queue,
                     cap_b: cap,
@@ -1058,6 +1070,11 @@ impl NetSim {
                     mld_ns: 0.0,
                     nrr: 1.0,
                     lost: 0,
+                    lost_run: 0,
+                    // 802.1AS: not asCapable until Pdelay has measured the link.
+                    as_capable: spec.gptp.as_capable_static,
+                    id_as_capable: (!spec.gptp.as_capable_static)
+                        .then(|| obs.num(format!("{pp}.asCapable"), "1", 0.0)),
                     id_mld: obs.num(format!("{pp}.meanLinkDelay"), "s", 0.0),
                     id_nrr: obs.num(format!("{pp}.neighborRateRatio"), "1", 1.0),
                     id_lost: obs.num(format!("{pp}.pdelayLost"), "1", 0.0),
@@ -1485,6 +1502,9 @@ impl NetSim {
             p.id_busy,
         );
         let (node, peer, prop, ber) = (p.node, p.peer, p.prop_ns, p.ber);
+        // The frame reaches the wire after the PHY; a `phy` timestamp is taken there.
+        let (phy_tx, wire_t) = (p.phy_tx_ns, now + sfd_ns + p.phy_tx_ns);
+        let ts_t = if p.ts_at_phy { wire_t } else { now + sfd_ns };
         self.obs.set(now, occ, qb);
         self.obs.set(now, cnt, ql);
         self.obs.set(now, idb, 1.0);
@@ -1497,14 +1517,14 @@ impl NetSim {
             }
         }
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
-        self.capture_frame(now, now + sfd_ns, port, &frame, Direction::Egress);
+        self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
         if let Payload::Ptp { msg, from, to } = frame.payload {
             if from as usize == node && msg.is_event() {
                 let ts = {
                     let n = &mut self.nodes[node];
-                    n.osc.timestamp(now + sfd_ns, &mut n.rng)
+                    n.osc.timestamp(ts_t, &mut n.rng)
                 };
                 let at = self.ports[port].loc;
                 self.log(now, EventKind::PtpTx, at, &frame, qi as u8, ts, Note::None);
@@ -1546,12 +1566,14 @@ impl NetSim {
                 return;
             }
         }
+        // Wire, then the receiver's PHY: `rx_start` is when the frame starts at its MAC.
+        let after = phy_tx + prop + self.ports[peer].phy_rx_ns;
         q.schedule(
-            SimTimeNs(now + end_ns + prop),
+            SimTimeNs(now + end_ns + after),
             Ev::Rx {
                 port: peer as u32,
                 frame,
-                rx_start: now + sfd_ns + prop,
+                rx_start: now + sfd_ns + after,
             },
         );
     }
@@ -1564,7 +1586,9 @@ impl NetSim {
         rx_start: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        self.capture_frame(now, rx_start, port, &frame, Direction::Ingress);
+        // At the wire, before this port's PHY.
+        let wire_t = rx_start - self.ports[port].phy_rx_ns;
+        self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
         if frame.mcast != 0 {
             return self.on_mcast_rx(now, port, frame, q);
         }
@@ -1591,8 +1615,13 @@ impl NetSim {
         match frame.payload {
             Payload::Ptp { msg, from, to } => {
                 let (ts, clk_ts) = if msg.is_event() {
+                    let ts_t = if self.ports[port].ts_at_phy {
+                        wire_t
+                    } else {
+                        rx_start
+                    };
                     let n = &mut self.nodes[node];
-                    capture(&n.osc, &n.clock, rx_start, &mut n.rng)
+                    capture(&n.osc, &n.clock, ts_t, &mut n.rng)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1683,7 +1712,12 @@ impl NetSim {
                 return;
             }
         }
-        // Datagram delivered.
+        // Datagram delivered: to the application after the listener's receive path
+        // (`stack.rxProcessing`), which counts in its latency.
+        let done = {
+            let n = &mut self.nodes[node];
+            now + s_to_ns(n.rng.sample(&n.host.rx_processing))
+        };
         let s = &mut self.streams[si as usize];
         let g = s.dgram_group.get(d as usize).copied().unwrap_or(0) as usize;
         let Some(tr) = s.frames.get_mut(&k) else {
@@ -1692,7 +1726,7 @@ impl NetSim {
         tr.remaining = tr.remaining.saturating_sub(1);
         if let Some(&rel) = tr.group_release.get(g) {
             if rel != u64::MAX {
-                tr.max_dgram_lat = tr.max_dgram_lat.max(now.saturating_sub(rel));
+                tr.max_dgram_lat = tr.max_dgram_lat.max(done.saturating_sub(rel));
             }
         }
         if self.obs.full() {
@@ -1713,7 +1747,7 @@ impl NetSim {
         if counted {
             s.delivered += 1;
             s.latencies_ns.push(lat);
-            s.max_span_ns = s.max_span_ns.max(now - tr.release_t);
+            s.max_span_ns = s.max_span_ns.max(done - tr.release_t);
             if s.deadline_ns.is_some_and(|dl| lat > dl) {
                 s.deadline_misses += 1;
             }
@@ -1729,7 +1763,7 @@ impl NetSim {
         self.obs.set(now, ids.2, vals.2);
         if self.obs.full() {
             let at = self.nodes[node].loc_stack;
-            let span = now - tr.release_t;
+            let span = done - tr.release_t;
             self.log_timed(
                 now,
                 EventKind::FrameDone,
@@ -1905,7 +1939,9 @@ impl NetSim {
     ) {
         match msg {
             Ptp::Sync { seq } => {
-                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from) {
+                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from)
+                    || !self.upstream_as_capable(node)
+                {
                     return;
                 }
                 self.nodes[node].gptp.sync_in = Some((seq, ts, clk_ts));
@@ -1943,7 +1979,9 @@ impl NetSim {
                 corr,
                 rr,
             } => {
-                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from) {
+                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from)
+                    || !self.upstream_as_capable(node)
+                {
                     return;
                 }
                 self.nodes[node].gptp.fu_in = Some((seq, origin, corr, rr));
@@ -1980,7 +2018,7 @@ impl NetSim {
                     return;
                 }
                 pd.history.push_back((t3, t4));
-                if pd.history.len() > 8 {
+                if pd.history.len() > self.spec.gptp.nrr_window as usize {
                     pd.history.pop_front();
                 }
                 if pd.history.len() >= 2 {
@@ -1991,11 +2029,37 @@ impl NetSim {
                 }
                 pd.mld_ns = (((t4 - t1) * pd.nrr - (t3 - pd.t2)) / 2.0).max(0.0);
                 pd.outstanding = false;
+                pd.lost_run = 0;
                 let (im, iv, ir, nv) = (pd.id_mld, pd.mld_ns * 1e-9, pd.id_nrr, pd.nrr);
                 self.obs.set(now, im, iv);
                 self.obs.set(now, ir, nv);
+                let ok = iv <= self.spec.gptp.neighbor_prop_delay_thresh_s;
+                self.set_as_capable(now, node, ok);
             }
         }
+    }
+
+    /// 802.1AS asCapable of a node's upstream port (fixed true with `asCapableStatic`).
+    fn set_as_capable(&mut self, now: u64, node: usize, v: bool) {
+        if self.spec.gptp.as_capable_static {
+            return;
+        }
+        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+        if pd.as_capable != v {
+            pd.as_capable = v;
+            if let Some(id) = pd.id_as_capable {
+                self.obs.set(now, id, v as u8 as f64);
+            }
+        }
+    }
+
+    /// Sync and Follow_Up are only taken from an asCapable upstream port.
+    fn upstream_as_capable(&self, node: usize) -> bool {
+        self.nodes[node]
+            .gptp
+            .pdelay
+            .as_ref()
+            .is_none_or(|p| p.as_capable)
     }
 
     fn on_pdelay_timer(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
@@ -2005,8 +2069,12 @@ impl NetSim {
         let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
         if pd.outstanding {
             pd.lost += 1;
+            pd.lost_run += 1;
             let (id, v) = (pd.id_lost, pd.lost as f64);
             self.obs.set(now, id, v);
+            if pd.lost_run > self.spec.gptp.allowed_lost_responses {
+                self.set_as_capable(now, node, false);
+            }
         }
         let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
         pd.seq = pd.seq.wrapping_add(1);
@@ -2389,7 +2457,7 @@ impl NetSim {
         let horizon_ns = self
             .ports
             .iter()
-            .map(|p| ((max_frame + 8.0) * 8.0 * 1e9 / p.speed_bps).ceil() as u64 + 1)
+            .map(|p| ((max_frame + 8.0) * 8.0 * 1e9 / p.speed_bps).ceil() as u64 + p.phy_rx_ns + 1)
             .max()
             .unwrap_or(0);
         let chosen = paths
