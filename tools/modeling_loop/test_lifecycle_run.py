@@ -372,6 +372,13 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
     # the batch taken, but no more statements reached by a constraint: rejected
     dec = run(25, 3, 1)
     assert dec["decision"] == "rejected" and any("a constraint reaches: 2" in r for r in dec["reasons"])
+    # before the first constraint exists, a round adding none is kept but stalled (not growth), not rejected
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 0, "facts": 0, "unchecked": 3}}))
+    dec = run(25, 4, 4)
+    assert dec["decision"] == "stalled" and not dec["reasons"] and dec["holds"]
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
+                                                 "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
     # new unreached statements alone do not cost the round when the checked ones grow
     dec = run(25, 10, 6)
     assert dec["decision"] == "accepted", dec["reasons"]

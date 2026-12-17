@@ -38,6 +38,13 @@ complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDS
    relations; while any statement is unreached, the ratchet rejects a round that does not raise the number of
    statements a constraint reaches. A new logic statement never costs the round: write logic for every requirement
    that has some, rather than a TBD.
+   **`req_finder.py ... --crate <PROJ>/crate` proposes the constraints**: for each relation two or more statements
+   use, a ready `#[sysml::logic_rule]` with the requirements it would check, and the clash it would report when
+   one subject already has two values (then either the sources contradict each other, or the rule is false: a
+   scheduler provides many APIs). It also lists relations to merge into one (`provides`, `provides_api`). Read
+   each candidate against the passages and copy the true ones; rewrite statements onto merged relations so more
+   candidates appear. Until the model has its first constraint, a round without one is kept but stalled; after
+   that it is rejected.
    Rules go on the package module that holds the requirements, right under `#[sysml::package]` (a rule checks only
    its own package's statements):
    ```rust

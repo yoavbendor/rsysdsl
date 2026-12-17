@@ -289,6 +289,87 @@ def logic_summary(rust_src: str) -> dict:
             "unchecked": unchecked}
 
 
+ATOM = re.compile(r"\b([a-z_]\w*)\s*\(([^()]*)\)")
+STRUCT_RE = re.compile(r"\bstruct\s+(\w+)")
+REQ_ID_ATTR = re.compile(r"sysml::requirement\s*\(\s*id\s*=\s*\"([^\"]+)\"")
+
+
+def _statements_by_requirement(rust_src: str) -> list[tuple[str, str]]:
+    """(requirement id, statement) for every ground `require_logic` statement: the attributes in front of each
+    struct belong to it."""
+    out, start = [], 0
+    for m in STRUCT_RE.finditer(rust_src):
+        chunk = rust_src[start:m.end()]
+        start = m.end()
+        rid = REQ_ID_ATTR.search(chunk)
+        for kind, _id, text in LOGIC_ATTR.findall(chunk):
+            if kind == "require_logic" and "=>" not in text:
+                out.append((rid.group(1) if rid else m.group(1), text))
+    return out
+
+
+def propose_constraints(rust_src: str, top: int = 15) -> dict:
+    """Candidate constraints for the statements no constraint reaches, for the modeler to judge against the sources.
+
+    `single_valued`: for a relation used by two or more statements, "one value per subject":
+    `rel(X, A) && rel(X, B) && A != B => false` (the last argument depends on the others). Each candidate names the
+    statements it would check and, when two of them already give one subject two values, the clash it would report:
+    either a real contradiction in the sources or a sign that the candidate is false. `merge`: relations that look
+    like one idea under several names (`provides`, `provides_api`), to rewrite on one relation so constraints can
+    meet them. Nothing here is true until the modeler checks it against the passages."""
+    lg = logic_summary(rust_src)
+    unreached = set(lg["unchecked"])
+    by_rel: dict[tuple[str, int], list[tuple[str, list[str], str]]] = {}
+    for rid, text in _statements_by_requirement(rust_src):
+        if text not in unreached:
+            continue
+        for pred, args in ATOM.findall(text):
+            a = [x.strip() for x in args.split(",") if x.strip()]
+            if len(a) >= 2 and all(x[:1].islower() or x[:1].isdigit() for x in a):
+                by_rel.setdefault((pred, len(a)), []).append((rid, a, text))
+    cands = []
+    for (pred, n), uses in by_rel.items():
+        if len(uses) < 2:
+            continue
+        keys: dict[tuple, dict[str, list[str]]] = {}
+        for rid, a, _ in uses:
+            keys.setdefault(tuple(a[:-1]), {}).setdefault(a[-1], []).append(rid)
+        clashes = [{"subject": ", ".join(k), "values": {v: ids for v, ids in vals.items()}}
+                   for k, vals in keys.items() if len(vals) > 1]
+        vs = ", ".join(f"X{i + 1}" for i in range(n - 1))
+        cands.append({
+            "relation": pred,
+            "rule": f"{pred}({vs}, A) && {pred}({vs}, B) && A != B => false",
+            "checks": sorted({rid for rid, _, _ in uses}),
+            "clashes": clashes,
+        })
+    cands.sort(key=lambda c: (-len(c["checks"]), c["relation"]))
+    rels = sorted({p for t in lg["unchecked"] for p in PRED.findall(t)})
+    groups: dict[str, list[str]] = {}
+    for r in rels:
+        groups.setdefault(r.split("_")[0], []).append(r)
+    merge = [{"stem": k, "relations": v} for k, v in sorted(groups.items()) if len(v) > 1]
+    return {"single_valued": cands[:top], "merge": merge[:top], "unreached": len(unreached)}
+
+
+def _print_proposals(pr: dict) -> None:
+    if not pr["unreached"]:
+        return
+    print("\nCandidate constraints (judge each against the passages; add only true ones, on the package module):")
+    for c in pr["single_valued"]:
+        print(f"  #[sysml::logic_rule(id = \"one_{c['relation']}\", \"{c['rule']}\")]  checks {len(c['checks'])}: "
+              f"{', '.join(c['checks'][:6])}")
+        for cl in c["clashes"]:
+            print(f"      would clash on ({cl['subject']}): "
+                  + "; ".join(f"{v} by {', '.join(ids)}" for v, ids in cl["values"].items())
+                  + "  <- a contradiction in the sources, or the rule is false")
+    if not pr["single_valued"]:
+        print("  none: no relation is used by two unreached statements; rewrite them on shared relations")
+    for g in pr["merge"]:
+        print(f"  merge? {', '.join(g['relations'])}: one relation `{g['stem']}(Subject, What)` would let a constraint "
+              "meet them")
+
+
 def crate_source(crate: Path) -> str:
     return "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted(crate.glob("src/**/*.rs")))
 
@@ -722,6 +803,7 @@ def main():
               "(a rule concluding `false`) reaches, so nothing can contradict them:")
         for t in lg_["unchecked"][:15]:
             print(f"  {t}")
+        _print_proposals(propose_constraints(crate_source(a.crate)))
     if res["unconnected"]:
         print("\nRequirements that touch no part of the model (give each the part it is about: an abstract "
               "#[sysml::part] stub with #[sysml::tbd] when nothing more is known yet, then satisfy it):")

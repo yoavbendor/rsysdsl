@@ -504,6 +504,42 @@ pub mod p {
         # a renaming rule checks nothing; a constraint (or a rule feeding one) does
         self.assertEqual(lg["unchecked"], ["halts_on_mpe_failure(mpcc)", "provides_api(scheduler, install_task)"])
 
+    def test_propose_constraints(self):
+        src = '''
+#[sysml::package(name = "P")]
+#[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
+pub mod p {
+    #[sysml::requirement(id = "R1")]
+    #[sysml::require_logic("executes_on(cbit, fcp_group)")]
+    pub struct A;
+    #[sysml::requirement(id = "R2")]
+    #[sysml::require_logic("executes_on(ftss, powerpc)")]
+    pub struct B;
+    #[sysml::requirement(id = "R3")]
+    #[sysml::require_logic("provides_api(scheduler, install_task)")]
+    pub struct C;
+    #[sysml::requirement(id = "R4")]
+    #[sysml::require_logic("provides_api(scheduler, mode_change_alert)")]
+    pub struct D;
+    #[sysml::requirement(id = "R5")]
+    #[sysml::require_logic("provides(time_services, utility_timer)")]
+    pub struct E;
+    #[sysml::requirement(id = "R6")]
+    #[sysml::require_logic("mode(ne, isync)")]
+    pub struct F;
+}
+'''
+        pr = req_finder.propose_constraints(src)
+        by = {c["relation"]: c for c in pr["single_valued"]}
+        self.assertEqual(set(by), {"executes_on", "provides_api"})  # mode is constrained; provides used once
+        self.assertEqual(by["executes_on"]["rule"], "executes_on(X1, A) && executes_on(X1, B) && A != B => false")
+        self.assertEqual(by["executes_on"]["checks"], ["R1", "R2"])
+        self.assertEqual(by["executes_on"]["clashes"], [])
+        # two values for one subject: shown, so the modeler sees the rule is false (or a real contradiction)
+        self.assertEqual(by["provides_api"]["clashes"],
+                         [{"subject": "scheduler", "values": {"install_task": ["R3"], "mode_change_alert": ["R4"]}}])
+        self.assertEqual(pr["merge"], [{"stem": "provides", "relations": ["provides", "provides_api"]}])
+
     def test_corporate_wiki_requirements(self):
         with tempfile.TemporaryDirectory() as td:
             model = Path(td) / "empty.sysml"

@@ -223,7 +223,9 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         pc = pl.get("checked", pl.get("statements", 0) - pl.get("unchecked", 0)) if pl else None
         mc = ml.get("checked", ml.get("statements", 0) - ml.get("unchecked", 0)) if ml else None
         if pl and ml and pl.get("unchecked") and mc <= pc:
-            dec["reasons"].append(
+            # before the first constraint exists, the round is kept but does not count as growth (stalled);
+            # once the model has one, a round that adds none is rejected
+            (dec["reasons"] if pc else dec.setdefault("holds", [])).append(
                 f"logic statements a constraint reaches: {mc} (were {pc}), with {ml.get('unchecked')} still reached by "
                 "none, so nothing can contradict them. Every round raises the first number: put statements on a few "
                 "shared relations and add the constraints the sections imply (#[sysml::logic_rule] concluding "
@@ -287,7 +289,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"misplaced Source quotes {pq} -> {mq}")
         if fixed:
             dec["progress"].append(f"{len(fixed)} disputes resolved")
-    dec["decision"] = "rejected" if dec["reasons"] else ("accepted" if dec["progress"] else "stalled")
+    dec["decision"] = "rejected" if dec["reasons"] else (
+        "accepted" if dec["progress"] and not dec.get("holds") else "stalled")
     dec["metrics"] = {"truth": m.get("truth", {}).get("truth"), "verified": m.get("truth", {}).get("verified"),
                       "bad": _bad(m) if m["gates"].get("build") else None, "facts": m.get("n_facts"),
                       "coverage": m.get("coverage", {}).get("score"),
