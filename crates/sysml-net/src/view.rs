@@ -32,6 +32,15 @@ pub struct Bundle {
     pub servo_states: Vec<String>,
     /// The run summary (verdicts and KPIs), as written in `run.json`.
     pub summary: serde_json::Value,
+    /// Packet capture outputs written alongside this run.
+    pub captures: Vec<CaptureOutput>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
+pub struct CaptureOutput {
+    pub path: String,
+    pub ports: Vec<String>,
+    pub format: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +203,75 @@ pub fn extract(dir: &Path, buckets: usize) -> io::Result<Bundle> {
     })?;
     let read = crate::columnar::table_reader(dir, &run)?;
 
+    let mut states = Vec::new();
+    for batch in read("states")? {
+        let (ids, paths, literals) = (&batch.columns[0], &batch.columns[1], &batch.columns[4]);
+        for (row, &id) in ids.values_typed::<u32>().iter().enumerate() {
+            states.push((
+                id,
+                paths.str_at(row).unwrap_or("").to_string(),
+                serde_json::from_str(literals.str_at(row).unwrap_or("[]")).unwrap_or_default(),
+            ));
+        }
+    }
+    let mut bundle = fold_bundle(&spec, run["summary"].clone(), buckets, states, |feed| {
+        for batch in read("changes")? {
+            let times = batch.columns[0].values_typed::<u64>();
+            let ids = batch.columns[1].values_typed::<u32>();
+            let values = batch.columns[2].values_typed::<f64>();
+            for ((&time, &id), &value) in times.iter().zip(ids).zip(values) {
+                feed(time, id, value);
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(captures) = run["run"].get("captures") {
+        bundle.captures = serde_json::from_value(captures.clone())?;
+    }
+    Ok(bundle)
+}
+
+/// Build the same viewer bundle directly from an in-memory timed run.
+pub fn from_run(
+    spec: &NetSpec,
+    summary: &crate::sim::RunSummary,
+    observer: &crate::observe::Observer,
+    buckets: usize,
+) -> io::Result<Bundle> {
+    use crate::observe::StateKind;
+
+    let states = observer.paths().iter().enumerate().map(|(id, path)| {
+        let literals = match observer.kind(id as u32) {
+            StateKind::Enum { literals } => literals.clone(),
+            StateKind::Num { .. } => Vec::new(),
+        };
+        (id as u32, path.clone(), literals)
+    });
+    fold_bundle(
+        spec,
+        serde_json::to_value(summary)?,
+        buckets,
+        states,
+        |feed| {
+            for (id, path) in observer.paths().iter().enumerate() {
+                if let Some(history) = observer.history(path) {
+                    for &(time, value) in history {
+                        feed(time, id as u32, value);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+fn fold_bundle(
+    spec: &NetSpec,
+    summary: serde_json::Value,
+    buckets: usize,
+    states: impl IntoIterator<Item = (u32, String, Vec<String>)>,
+    changes: impl FnOnce(&mut dyn FnMut(u64, u32, f64)) -> io::Result<()>,
+) -> io::Result<Bundle> {
     let sys = spec.system.clone();
     let n_buckets = buckets.max(1);
     let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
@@ -246,23 +324,18 @@ pub fn extract(dir: &Path, buckets: usize) -> io::Result<Bundle> {
     // State ids -> tracks.
     let mut tracks: Vec<Option<Track>> = Vec::new();
     let mut servo_states = Vec::new();
-    for b in read("states")? {
-        let (id, path, lits) = (&b.columns[0], &b.columns[1], &b.columns[4]);
-        for (r, &id) in id.values_typed::<u32>().iter().enumerate() {
-            let p = path.str_at(r).unwrap_or("");
-            let Some(role) = wanted.get(p).copied() else {
-                continue;
-            };
-            if let (Role::Servo(_), true) = (role, servo_states.is_empty()) {
-                servo_states =
-                    serde_json::from_str(lits.str_at(r).unwrap_or("[]")).unwrap_or_default();
-            }
-            let i = id as usize;
-            if tracks.len() <= i {
-                tracks.resize_with(i + 1, || None);
-            }
-            tracks[i] = Some(Track::new(role, 0.0));
+    for (id, path, literals) in states {
+        let Some(role) = wanted.get(&path).copied() else {
+            continue;
+        };
+        if matches!(role, Role::Servo(_)) && servo_states.is_empty() {
+            servo_states = literals;
         }
+        let i = id as usize;
+        if tracks.len() <= i {
+            tracks.resize_with(i + 1, || None);
+        }
+        tracks[i] = Some(Track::new(role, 0.0));
     }
 
     let (np, nc, nb) = (ports.len(), clocks.len(), n_buckets);
@@ -275,24 +348,18 @@ pub fn extract(dir: &Path, buckets: usize) -> io::Result<Bundle> {
         servo: vec![vec![0; nb]; nc],
     };
     let mut seen = vec![false; tracks.len()];
-    for b in read("changes")? {
-        let ts = b.columns[0].values_typed::<u64>();
-        let ids = b.columns[1].values_typed::<u32>();
-        let vs = b.columns[2].values_typed::<f64>();
-        for ((&t, &id), &v) in ts.iter().zip(ids).zip(vs) {
-            let i = id as usize;
-            let Some(Some(tr)) = tracks.get_mut(i) else {
-                continue;
-            };
-            if !seen[i] && t == 0 {
-                // Initial value.
-                *tr = Track::new(tr.role, v);
-            } else if v.is_finite() {
-                tr.set(t, v, &fold, &mut out);
-            }
-            seen[i] = true;
+    changes(&mut |t, id, v| {
+        let i = id as usize;
+        let Some(Some(tr)) = tracks.get_mut(i) else {
+            return;
+        };
+        if !seen[i] && t == 0 {
+            *tr = Track::new(tr.role, v);
+        } else if v.is_finite() {
+            tr.set(t, v, &fold, &mut out);
         }
-    }
+        seen[i] = true;
+    })?;
     for tr in tracks.iter_mut().flatten() {
         tr.finish(&fold, &mut out);
     }
@@ -335,12 +402,13 @@ pub fn extract(dir: &Path, buckets: usize) -> io::Result<Bundle> {
         warmup_s: spec.sim.warmup_s,
         dt_s: fold.dt as f64 * 1e-9,
         buckets: n_buckets,
-        nodes: layout(&spec),
+        nodes: layout(spec),
         links,
         ports,
         clocks,
         servo_states,
-        summary: run["summary"].clone(),
+        summary,
+        captures: Vec::new(),
     })
 }
 

@@ -49,6 +49,25 @@ fn value_at(dir: &Path, path: &str, t_ns: u64) -> f64 {
 }
 
 #[test]
+fn in_memory_view_matches_the_saved_run() {
+    let dir = TmpDir::new("in_memory");
+    let sets = ["sim.duration=0.2", "sim.traceLevel=events"];
+    let opts = ElaborateOptions {
+        root: None,
+        overrides: sets.iter().map(|set| set.parse().unwrap()).collect(),
+    };
+    let spec = elaborate_units(&sysml_net::reference_units(), &opts).unwrap();
+    let (summary, observer) = sysml_net::sim::simulate(spec.clone()).unwrap();
+    let memory = sysml_net::view::from_run(&spec, &summary, &observer, 20).unwrap();
+    run(dir.path(), RunFormat::Arrows, &sets);
+    let saved = extract(dir.path(), 20).unwrap();
+    assert_eq!(
+        serde_json::to_value(memory).unwrap(),
+        serde_json::to_value(saved).unwrap()
+    );
+}
+
+#[test]
 fn buckets_agree_with_the_run_at_their_edges() {
     let dir = TmpDir::new("edges");
     run(

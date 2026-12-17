@@ -119,6 +119,10 @@ tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
     <span class="sub" id="meta"></span>
   </header>
   <ul class="verdicts" id="verdicts" aria-label="Requirement verdicts"></ul>
+  <section class="panel" id="captures" aria-labelledby="capture-heading" hidden>
+    <h2 id="capture-heading">Packet captures</h2>
+    <div id="capture-files"></div>
+  </section>
 
   <div class="controls" role="group" aria-label="Time">
     <button id="play" aria-label="Play">&#9654; Play</button>
@@ -204,6 +208,22 @@ const badge = (st, text) =>
 document.title = B.system + " · net-view";
 $("title").textContent = B.system;
 $("meta").textContent = `${fmtTime(B.duration_s)} simulated · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
+if (B.captures?.length) {
+  $("captures").hidden = false;
+  for (const capture of B.captures) {
+    const file = document.createElement("p");
+    const path = document.createElement("code");
+    path.textContent = capture.path;
+    file.append(path, " · " + capture.format);
+    const ports = document.createElement("ul");
+    for (const port of capture.ports) {
+      const item = document.createElement("li");
+      item.textContent = port;
+      ports.append(item);
+    }
+    $("capture-files").append(file, ports);
+  }
+}
 const reqs = (B.summary && B.summary.requirements) || [];
 $("verdicts").innerHTML = reqs.map((r) => {
   const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };

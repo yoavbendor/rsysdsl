@@ -117,6 +117,14 @@ pub struct PortSpec {
     pub queue_capacity_b: [Option<f64>; 8],
 }
 
+impl PortSpec {
+    /// Lower a checked Rust model policy into the legacy simulator fields.
+    pub fn apply_queue_policy(&mut self, policy: &crate::model::EgressQueuePolicy) {
+        self.pcp_to_queue = *policy.pcp_to_queue();
+        self.queue_capacity_b = policy.capacities().map(|c| c.map(|b| b.bytes() as f64));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeSpec {
     pub kind: BridgeKind,

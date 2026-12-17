@@ -8,9 +8,12 @@
 //!   its SysML path in [`observe::Observer`].
 
 pub mod builder;
+pub mod capture;
 pub mod columnar;
 pub mod elaborate;
+pub mod model;
 pub mod observe;
+pub mod packet;
 pub mod sim;
 pub mod spec;
 pub mod view;
