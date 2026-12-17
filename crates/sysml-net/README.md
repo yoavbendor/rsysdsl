@@ -74,11 +74,18 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - `timestampPoint`: `phy` stamps at the wire, so the ports' `phyTxLatency`/`phyRxLatency` are compensated; `mac` stamps at the MAC, so PHY latency becomes link delay and any asymmetry becomes time error; `software` is warned about and stamped at the MAC (stack latency is not simulated).
   - Talkers release their frames on the disciplined clock, so sync error moves the bursts.
 - **gPTP.**
-  - Pdelay (`meanLinkDelay`, `neighborRateRatio`).
+  - Pdelay (`meanLinkDelay`, `neighborRateRatio`) on every gPTP port, as 802.1AS: each link is
+    measured from both ends, and a port answers its neighbour's requests as well as sending its
+    own. The upstream port's measurement corrects Sync; each port's result is in the run summary
+    (`ports[].pdelay`) and as `<port>.meanLinkDelay` / `.neighborRateRatio` / `.pdelayLost`.
+    The request timer runs on the port's free-running oscillator (LocalClock), not on the
+    synchronized time, so neighbours' requests drift apart at their oscillators' ppm difference.
+    Each port's first request falls at a point of the first interval drawn from (seed, port
+    path) (`tests/pdelay.rs`).
   - Two-step Sync/Follow_Up from the static grandmaster.
   - Time-aware bridges correct for residence time and rate ratio. Transparent bridges forward gPTP like data, so their queueing becomes time error.
   - A PI servo with the `unlocked → locking → locked → holdover` state machine and the sync receipt timeout.
-  - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh`, and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
+  - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh` (upstream: Sync is taken; downstream: Sync is sent), and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
 - **Traffic.**
   - Release patterns: `paced`, `perLineBurst`, `singleBurst`, over `activeFraction` of each period.
   - UDP datagrams of `udpPayloadPerDatagram`. IPv4 fragments at 1480 B; IPv6 uses a fragment header, at 1448 B.

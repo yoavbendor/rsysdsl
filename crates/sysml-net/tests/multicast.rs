@@ -62,12 +62,18 @@ fn stream<'a>(r: &'a RunSummary, name: &str) -> &'a sysml_net::sim::StreamSummar
     r.streams.iter().find(|s| s.name == name).unwrap()
 }
 
+/// Data frames a port sent (gPTP, at PCP 7 in queue 7, is left out: every gPTP port also
+/// answers its neighbour's Pdelay requests).
 fn port_tx(r: &RunSummary, suffix: &str) -> u64 {
     r.ports
         .iter()
         .find(|p| p.path.ends_with(suffix))
         .unwrap()
-        .tx_frames
+        .queues
+        .iter()
+        .filter(|q| !q.path.ends_with("queues[7]"))
+        .map(|q| q.frames)
+        .sum()
 }
 
 const C1: [&str; 3] = ["sc1", "sc1b", "sc1c"];

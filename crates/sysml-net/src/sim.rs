@@ -307,8 +307,10 @@ enum Ev {
         frame: Frame,
     },
     SyncTimer,
+    /// `ix`: which of the node's link ends (`GptpRt::pdelay`) measures.
     PdelayTimer {
         node: u32,
+        ix: u32,
     },
     SyncWatch {
         node: u32,
@@ -370,6 +372,61 @@ struct ShaperRt {
     wake: Option<u64>,
 }
 
+impl PdelayRt {
+    fn new(
+        obs: &mut Observer,
+        node_path: &str,
+        port: &PortRt,
+        peer: usize,
+        r_out: u32,
+        port_ix: usize,
+        as_capable_static: bool,
+    ) -> Self {
+        let pp = format!("{node_path}.{}", port.name);
+        PdelayRt {
+            peer,
+            r_out,
+            port: port_ix,
+            seq: 0,
+            outstanding: false,
+            t1: None,
+            t2: 0.0,
+            t4: None,
+            history: VecDeque::new(),
+            mld_ns: 0.0,
+            nrr: 1.0,
+            lost: 0,
+            lost_run: 0,
+            // 802.1AS: not asCapable until Pdelay has measured the link.
+            as_capable: as_capable_static,
+            id_as_capable: (!as_capable_static)
+                .then(|| obs.num(format!("{pp}.asCapable"), "1", 0.0)),
+            id_mld: obs.num(format!("{pp}.meanLinkDelay"), "s", 0.0),
+            id_nrr: obs.num(format!("{pp}.neighborRateRatio"), "1", 1.0),
+            id_lost: obs.num(format!("{pp}.pdelayLost"), "1", 0.0),
+        }
+    }
+}
+
+impl GptpRt {
+    /// The link end facing `peer`.
+    fn pd_ix(&self, peer: usize) -> Option<usize> {
+        self.pdelay.iter().position(|p| p.peer == peer)
+    }
+    /// The upstream port's measurement (what Sync is corrected with).
+    fn up_pd(&self) -> Option<&PdelayRt> {
+        let (u, _, _) = self.upstream?;
+        self.pdelay.iter().find(|p| p.peer == u)
+    }
+    /// 802.1AS: a master port sends Sync and Follow_Up only while it is asCapable.
+    fn down_as_capable(&self, peer: usize) -> bool {
+        self.pdelay
+            .iter()
+            .find(|p| p.peer == peer)
+            .is_none_or(|p| p.as_capable)
+    }
+}
+
 impl ShaperRt {
     fn refill(&mut self, now: u64) {
         let add = now.saturating_sub(self.at) as f64 * 1e-9 * self.rate_bps;
@@ -389,7 +446,13 @@ struct Reasm {
     dead: bool,
 }
 
+/// One port's Pdelay initiator (802.1AS MDPdelayReq): every port of every gPTP node measures
+/// its link, so each link is measured from both ends.
 struct PdelayRt {
+    /// The gPTP neighbour, the route to it and the global index of the first port on that route.
+    peer: usize,
+    r_out: u32,
+    port: usize,
     seq: u32,
     outstanding: bool,
     t1: Option<f64>,
@@ -416,7 +479,8 @@ struct GptpRt {
     upstream: Option<(usize, u32, u32)>,
     /// Downstream gPTP peers and the route to each.
     downstream: Vec<(usize, u32)>,
-    pdelay: Option<PdelayRt>,
+    /// One per link end: the upstream port's and every downstream port's.
+    pdelay: Vec<PdelayRt>,
     /// (seq, oscillator ingress timestamp, disciplined-clock ingress timestamp).
     sync_in: Option<(u32, f64, f64)>,
     fu_in: Option<(u32, f64, f64, f64)>,
@@ -716,6 +780,19 @@ pub struct PortSummary {
     pub utilization: f64,
     pub tx_frames: u64,
     pub queues: Vec<QueueSummary>,
+    /// gPTP ports: this port's own Pdelay measurement of its link (802.1AS measures every link
+    /// from both ends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdelay: Option<PortPdelaySummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortPdelaySummary {
+    pub requests: u32,
+    pub mean_link_delay_s: f64,
+    pub neighbor_rate_ratio: f64,
+    pub lost: u64,
+    pub as_capable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -855,7 +932,7 @@ impl NetSim {
                         .is_none_or(|b| b.kind == BridgeKind::TimeAware),
                     upstream: None,
                     downstream: Vec::new(),
-                    pdelay: None,
+                    pdelay: Vec::new(),
                     sync_in: None,
                     fu_in: None,
                     pending: Vec::new(),
@@ -1096,27 +1173,28 @@ impl NetSim {
                 nodes[x].gptp.upstream = Some((u, r_up, r_down));
                 nodes[u].gptp.downstream.push((x, r_down));
                 nodes[u].gptp.pending.push(None);
-                let up_port = &ports[first_up];
-                let pp = format!("{}.{}", nodes[x].path, up_port.name);
-                nodes[x].gptp.pdelay = Some(PdelayRt {
-                    seq: 0,
-                    outstanding: false,
-                    t1: None,
-                    t2: 0.0,
-                    t4: None,
-                    history: VecDeque::new(),
-                    mld_ns: 0.0,
-                    nrr: 1.0,
-                    lost: 0,
-                    lost_run: 0,
-                    // 802.1AS: not asCapable until Pdelay has measured the link.
-                    as_capable: spec.gptp.as_capable_static,
-                    id_as_capable: (!spec.gptp.as_capable_static)
-                        .then(|| obs.num(format!("{pp}.asCapable"), "1", 0.0)),
-                    id_mld: obs.num(format!("{pp}.meanLinkDelay"), "s", 0.0),
-                    id_nrr: obs.num(format!("{pp}.neighborRateRatio"), "1", 1.0),
-                    id_lost: obs.num(format!("{pp}.pdelayLost"), "1", 0.0),
-                });
+                let first_down = ports[first_up].peer.unwrap();
+                let st = spec.gptp.as_capable_static;
+                let pd = PdelayRt::new(
+                    &mut obs,
+                    &nodes[x].path,
+                    &ports[first_up],
+                    u,
+                    r_up,
+                    first_up,
+                    st,
+                );
+                nodes[x].gptp.pdelay.push(pd);
+                let pd = PdelayRt::new(
+                    &mut obs,
+                    &nodes[u].path,
+                    &ports[first_down],
+                    x,
+                    r_down,
+                    first_down,
+                    st,
+                );
+                nodes[u].gptp.pdelay.push(pd);
             }
         } else {
             warnings.push(format!(
@@ -1193,10 +1271,17 @@ impl NetSim {
         if self.gm.is_some() {
             q.schedule(SimTimeNs(0), Ev::SyncTimer);
             for i in 0..self.nodes.len() {
-                if self.nodes[i].gptp.pdelay.is_some() {
-                    // Spread the first requests deterministically over the first interval.
-                    let off = self.nodes[i].rng.next_u64() % self.pdelay_interval_ns.max(1);
-                    q.schedule(SimTimeNs(off), Ev::PdelayTimer { node: i as u32 });
+                for ix in 0..self.nodes[i].gptp.pdelay.len() {
+                    // Each port's first request at a deterministic point of the first interval,
+                    // drawn from (seed, port path).
+                    let port = &self.ports[self.nodes[i].gptp.pdelay[ix].port];
+                    let mut rng =
+                        Rng::for_path(self.spec.sim.seed, &format!("{}.pdelay", port.path));
+                    let off = rng.next_u64() % self.pdelay_interval_ns.max(1);
+                    let (node, ix) = (i as u32, ix as u32);
+                    q.schedule(SimTimeNs(off), Ev::PdelayTimer { node, ix });
+                }
+                if self.nodes[i].gptp.upstream.is_some() {
                     q.schedule(
                         SimTimeNs(self.sync_interval_ns),
                         Ev::SyncWatch { node: i as u32 },
@@ -1249,7 +1334,9 @@ impl NetSim {
             } => self.on_rx(now, port as usize, frame, rx_start, q),
             Ev::Enqueue { port, frame } => self.enqueue(now, port as usize, frame, q),
             Ev::SyncTimer => self.on_sync_timer(now, q),
-            Ev::PdelayTimer { node } => self.on_pdelay_timer(now, node as usize, q),
+            Ev::PdelayTimer { node, ix } => {
+                self.on_pdelay_timer(now, node as usize, ix as usize, q)
+            }
             Ev::SyncWatch { node } => self.on_sync_watch(now, node as usize, q),
             Ev::Sample => self.on_sample(now, q),
             Ev::ReasmTimeout { node, key } => self.on_reasm_timeout(now, node as usize, key),
@@ -1909,7 +1996,9 @@ impl NetSim {
         }
         let down = self.nodes[g].gptp.downstream.clone();
         for (d, r) in down {
-            self.send_ptp(now, g, d, r, Ptp::Sync { seq: self.sync_seq }, q);
+            if self.nodes[g].gptp.down_as_capable(d) {
+                self.send_ptp(now, g, d, r, Ptp::Sync { seq: self.sync_seq }, q);
+            }
         }
         let c = &self.nodes[g].clock;
         let next = c
@@ -1949,7 +2038,8 @@ impl NetSim {
                 }
             }
             Ptp::PdelayReq { seq } => {
-                if let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() {
+                let gp = &mut self.nodes[node].gptp;
+                if let Some(pd) = gp.pd_ix(to).map(|i| &mut gp.pdelay[i]) {
                     if pd.seq == seq {
                         pd.t1 = Some(ts);
                     }
@@ -1957,12 +2047,10 @@ impl NetSim {
             }
             Ptp::PdelayResp { seq, .. } => {
                 // Two-step responder: t3 goes out in the Resp_Follow_Up.
-                let r = self.nodes[to]
-                    .gptp
-                    .upstream
-                    .map(|(_, _, r_down)| r_down)
-                    .unwrap();
-                self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, t3: ts }, q);
+                let gp = &self.nodes[node].gptp;
+                if let Some(r) = gp.pd_ix(to).map(|i| gp.pdelay[i].r_out) {
+                    self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, t3: ts }, q);
+                }
             }
             _ => {}
         }
@@ -1976,11 +2064,7 @@ impl NetSim {
         if sseq != fseq {
             return;
         }
-        let (mld, nrr) = gp
-            .pdelay
-            .as_ref()
-            .map(|p| (p.mld_ns, p.nrr))
-            .unwrap_or((0.0, 1.0));
+        let (mld, nrr) = gp.up_pd().map(|p| (p.mld_ns, p.nrr)).unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let mut out = Vec::new();
         let gp = &mut self.nodes[node].gptp;
@@ -2036,6 +2120,9 @@ impl NetSim {
                             .unwrap_or(0)
                     };
                     for (d, r) in down {
+                        if !self.nodes[node].gptp.down_as_capable(d) {
+                            continue;
+                        }
                         let frame = Frame {
                             bytes: SYNC_B.max(64),
                             pcp: self.spec.gptp.ptp_pcp,
@@ -2073,14 +2160,15 @@ impl NetSim {
                 self.try_relay_follow_up(now, node, q);
             }
             Ptp::PdelayReq { seq } => {
-                // Responder: reply to the initiator along its downward route.
-                let Some((_, _, r_down)) = self.nodes[from].gptp.upstream else {
-                    return;
-                };
-                self.send_ptp(now, node, from, r_down, Ptp::PdelayResp { seq, t2: ts }, q);
+                // Responder: reply on the port the request came in on.
+                let gp = &self.nodes[node].gptp;
+                if let Some(r) = gp.pd_ix(from).map(|i| gp.pdelay[i].r_out) {
+                    self.send_ptp(now, node, from, r, Ptp::PdelayResp { seq, t2: ts }, q);
+                }
             }
             Ptp::PdelayResp { seq, t2 } => {
-                if let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() {
+                let gp = &mut self.nodes[node].gptp;
+                if let Some(pd) = gp.pd_ix(from).map(|i| &mut gp.pdelay[i]) {
                     if pd.seq == seq {
                         pd.t2 = t2;
                         pd.t4 = Some(ts);
@@ -2088,9 +2176,10 @@ impl NetSim {
                 }
             }
             Ptp::PdelayRespFu { seq, t3 } => {
-                let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() else {
+                let Some(ix) = self.nodes[node].gptp.pd_ix(from) else {
                     return;
                 };
+                let pd = &mut self.nodes[node].gptp.pdelay[ix];
                 let (Some(t1), Some(t4)) = (pd.t1, pd.t4) else {
                     return;
                 };
@@ -2114,17 +2203,17 @@ impl NetSim {
                 self.obs.set(now, im, iv);
                 self.obs.set(now, ir, nv);
                 let ok = iv <= self.spec.gptp.neighbor_prop_delay_thresh_s;
-                self.set_as_capable(now, node, ok);
+                self.set_as_capable(now, node, ix, ok);
             }
         }
     }
 
-    /// 802.1AS asCapable of a node's upstream port (fixed true with `asCapableStatic`).
-    fn set_as_capable(&mut self, now: u64, node: usize, v: bool) {
+    /// 802.1AS asCapable of one of a node's ports (fixed true with `asCapableStatic`).
+    fn set_as_capable(&mut self, now: u64, node: usize, ix: usize, v: bool) {
         if self.spec.gptp.as_capable_static {
             return;
         }
-        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
         if pd.as_capable != v {
             pd.as_capable = v;
             if let Some(id) = pd.id_as_capable {
@@ -2135,39 +2224,36 @@ impl NetSim {
 
     /// Sync and Follow_Up are only taken from an asCapable upstream port.
     fn upstream_as_capable(&self, node: usize) -> bool {
-        self.nodes[node]
-            .gptp
-            .pdelay
-            .as_ref()
-            .is_none_or(|p| p.as_capable)
+        self.nodes[node].gptp.up_pd().is_none_or(|p| p.as_capable)
     }
 
-    fn on_pdelay_timer(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
-        let Some((u, r_up, _)) = self.nodes[node].gptp.upstream else {
-            return;
-        };
-        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+    /// 802.1AS MDPdelayReq: the interval timer runs on the port's LocalClock (the free-running
+    /// oscillator), not on the synchronized time, so neighbours' requests drift apart.
+    fn on_pdelay_timer(&mut self, now: u64, node: usize, ix: usize, q: &mut EventQueue<Ev>) {
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
+        let (u, r_up) = (pd.peer, pd.r_out);
         if pd.outstanding {
             pd.lost += 1;
             pd.lost_run += 1;
             let (id, v) = (pd.id_lost, pd.lost as f64);
             self.obs.set(now, id, v);
             if pd.lost_run > self.spec.gptp.allowed_lost_responses {
-                self.set_as_capable(now, node, false);
+                self.set_as_capable(now, node, ix, false);
             }
         }
-        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
         pd.seq = pd.seq.wrapping_add(1);
         pd.outstanding = true;
         pd.t1 = None;
         pd.t4 = None;
         let seq = pd.seq;
         self.send_ptp(now, node, u, r_up, Ptp::PdelayReq { seq }, q);
-        let c = &self.nodes[node].clock;
+        let c = &self.nodes[node].osc;
         let next = c
             .true_at(c.read(now) + self.pdelay_interval_ns as f64)
             .max(now + 1);
-        q.schedule(SimTimeNs(next), Ev::PdelayTimer { node: node as u32 });
+        let (node, ix) = (node as u32, ix as u32);
+        q.schedule(SimTimeNs(next), Ev::PdelayTimer { node, ix });
     }
 
     /// 802.1AS syncReceiptTimeout: a slave that has had no Sync for `syncReceiptTimeout` Sync
@@ -2204,8 +2290,7 @@ impl NetSim {
     ) {
         let (mld, nrr) = self.nodes[node]
             .gptp
-            .pdelay
-            .as_ref()
+            .up_pd()
             .map(|p| (p.mld_ns, p.nrr))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
@@ -2383,15 +2468,28 @@ impl NetSim {
                 syncs_received: n.gptp.syncs,
                 last_sync_s: n.servo.last_sync_t.map(|t| t as f64 * 1e-9),
                 max_abs_offset_after_settle_s: n.max_abs_offset_after_settle,
-                mean_link_delay_s: n.gptp.pdelay.as_ref().map(|p| p.mld_ns * 1e-9),
-                neighbor_rate_ratio: n.gptp.pdelay.as_ref().map(|p| p.nrr),
-                pdelay_lost: n.gptp.pdelay.as_ref().map(|p| p.lost).unwrap_or(0),
+                mean_link_delay_s: n.gptp.up_pd().map(|p| p.mld_ns * 1e-9),
+                neighbor_rate_ratio: n.gptp.up_pd().map(|p| p.nrr),
+                pdelay_lost: n.gptp.up_pd().map(|p| p.lost).unwrap_or(0),
             })
             .collect::<Vec<_>>();
         let ports = self
             .ports
             .iter()
-            .map(|p| PortSummary {
+            .enumerate()
+            .map(|(pi, p)| PortSummary {
+                pdelay: self.nodes[p.node]
+                    .gptp
+                    .pdelay
+                    .iter()
+                    .find(|d| d.port == pi)
+                    .map(|d| PortPdelaySummary {
+                        requests: d.seq,
+                        mean_link_delay_s: d.mld_ns * 1e-9,
+                        neighbor_rate_ratio: d.nrr,
+                        lost: d.lost,
+                        as_capable: d.as_capable,
+                    }),
                 path: p.path.clone(),
                 speed_bps: p.speed_bps,
                 utilization: p.busy_ns as f64 / end.max(1) as f64,
