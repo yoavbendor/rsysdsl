@@ -12,3 +12,14 @@ fn logic_contradictions_fail_the_build() {
     t.compile_fail("tests/ui/bad_logic_window.rs");
     t.compile_fail("tests/ui/bad_logic_statement.rs");
 }
+
+/// Only a contradiction among `required` statements fails the build; one that needs a goal,
+/// option, assumption or info statement is a trade-off, reported as a warning.
+#[test]
+fn weaker_statements_make_trade_offs() {
+    let t = trybuild::TestCases::new();
+    t.pass("tests/ui/logic_trade_off.rs");
+    t.compile_fail("tests/ui/bad_logic_trade_off.rs");
+    t.compile_fail("tests/ui/bad_logic_required_wins.rs");
+    t.compile_fail("tests/ui/bad_strength.rs");
+}

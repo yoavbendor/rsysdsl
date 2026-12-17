@@ -1,6 +1,6 @@
 error: logic contradiction: this requirement (R2) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -13,8 +13,8 @@ error: logic contradiction: this requirement (R2) is one of 7 statements that ca
    |                            ^^^^^^^^^^^^
 
 error: logic contradiction: this requirement (R3) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -27,8 +27,8 @@ error: logic contradiction: this requirement (R3) is one of 7 statements that ca
    |                            ^^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this fact (kind) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -41,8 +41,8 @@ error: logic contradiction: this fact (kind) is one of 7 statements that cannot 
   |                                  ^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this fact (kind_b) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -55,8 +55,8 @@ error: logic contradiction: this fact (kind_b) is one of 7 statements that canno
   |                                    ^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this rule (antisym) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -69,8 +69,8 @@ error: logic contradiction: this rule (antisym) is one of 7 statements that cann
   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this rule (room) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)
@@ -83,8 +83,8 @@ error: logic contradiction: this rule (room) is one of 7 statements that cannot 
   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: logic contradiction: this rule (room_not_congruent) is one of 7 statements that cannot all hold:
-         - requirement R2: fits(b, a)
-         - requirement R3: fits_with_room(a, b)
+         - requirement R2 [required]: fits(b, a)
+         - requirement R3 [required]: fits_with_room(a, b)
          - fact kind: rigid_convex(a)
          - fact kind_b: rigid_convex(b)
          - rule antisym: rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)

@@ -105,6 +105,8 @@ pub trait SysmlRequirementCore: 'static {
     type Subject: ?Sized;
     const REQ_ID: &'static str;
     const SYSML_NAME: &'static str;
+    /// How binding the requirement is: `required` (default), `goal`, `option`, `assumption` or `info`.
+    const STRENGTH: &'static str = "required";
 }
 
 /// Zero-alloc compile-time marker trait for SysML `verification def` types.

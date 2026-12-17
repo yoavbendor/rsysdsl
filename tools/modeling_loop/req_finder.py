@@ -43,6 +43,8 @@ DEFAULT_ID_PATTERNS = (
     r"\b([A-Z]{2,8}(?:-[A-Z]{2,8})*-[A-Z]?\d{2,6}(?:\.\d{1,4})*[a-z]?)(?![\w-])",
     # [SRS015], [REQ12]: bracketed IDs without a dash
     r"\[([A-Z]{2,8}\d{2,6}[a-z]?)\]",
+    # REQ-7, FR-1, NFR3: short IDs, only after a prefix that means requirement
+    r"\b((?:REQ|FR|NFR|SR|SRS|UR|SYS|SWR|HWR|QR|PR|DR|IR|SEC|PER|USR)-?\d{1,2}[a-z]?)(?![\w.-])",
 )
 WORK_ITEM_ID = re.compile(DEFAULT_ID_PATTERNS[0])
 SPEC_PREFIXES = frozenset({
@@ -51,14 +53,89 @@ SPEC_PREFIXES = frozenset({
     "ISBN", "ISSN", "DOI", "HTTP", "JSON", "UUID",
 })
 
-OBLIGATION_SENT = re.compile(
-    r"\b(?:shall(?:\s+not)?|must(?:\s+not)?|(?:is|are)\s+responsible\s+for|(?:(?:is|are)\s+)?required\s+to)\b",
-    re.I,
+# What makes a passage a requirement candidate: wide on purpose. Documents bind with `shall`, `must`, `will`,
+# `should`, `is to`, `needs to`, ... and each means what the document says (NPAC: `will` is informative; Pontis:
+# `will` binds; a launch-vehicle spec: `will` is what others guarantee). A false candidate costs one read and a
+# `harvest.py decide`; a missed one costs a hole in the model. Which strength an item has is decided per item
+# (strength_hint, then the modeler), never per document.
+OBLIGATION_WORDS = (
+    r"shall(?:\s+not)?|must(?:\s+not)?|will(?:\s+not)?|should(?:\s+not)?|may(?:\s+not)?|"
+    r"(?:is|are)\s+responsible\s+for|(?:(?:is|are)\s+)?required\s+to|needs?\s+to|ha(?:s|ve)\s+to|ought\s+to|"
+    r"(?:is|are)\s+to\s+be\b|(?:is|are)\s+(?:prohibited|forbidden|not\s+(?:permitted|allowed))|"
+    r"(?:as|is)\s+a\s+goal"
 )
-OBLIGATION_PASSAGE = re.compile(
-    r"\b(?:shall(?:\s+not)?|must(?:\s+not)?|(?:is|are)\s+responsible\s+for|(?:is|are)\s+required\s+to)\b",
-    re.I,
+OBLIGATION_SENT = re.compile(rf"\b(?:{OBLIGATION_WORDS})\b", re.I)
+OBLIGATION_PASSAGE = OBLIGATION_SENT
+
+# strength_hint: the evidence, strongest first. The modeler decides; this is where to start.
+TAG_STRENGTH = (
+    (re.compile(r"^\W{0,2}\(M\)|\bmandatory\b|\bmust[- ]have\b|\bthreshold\b|"
+                r"\b(?:priority|importance)\s*[:=]?\s*(?:high|essential|must|1|top|critical)\b", re.I), "required"),
+    (re.compile(r"\bshould[- ]have\b|\bdesirable\b|\bobjective\b|\bas\s+a\s+goal\b|"
+                r"\b(?:priority|importance)\s*[:=]?\s*(?:medium|should|2)\b", re.I), "goal"),
+    (re.compile(r"^\W{0,2}\(O\)|\boptional\b|\bcould[- ]have\b|\bnice[- ]to[- ]have\b|"
+                r"\b(?:priority|importance)\s*[:=]?\s*(?:low|could|3|optional)\b", re.I), "option"),
 )
+KEYWORDS = ("shall", "must", "will", "should", "may", "is")
+DEF_SENTENCE = re.compile(
+    r"[\"“'‘](?:shall|must|will|should|may|is)[,\"”'’]|RFC\s*2119|\b(?:shall|will|should|may)\s+(?:is|are)\s+used\s+to",
+    re.I)
+DEF_CLASS = (
+    (re.compile(r"informative|not\s+(?:be\s+)?(?:required|mandatory|binding)|for\s+information", re.I), "info"),
+    (re.compile(r"regardless|going\s+to\s+happen|outside\s+(?:the\s+)?control|by\s+others", re.I), "assumption"),
+    (re.compile(r"may\s+or\s+may\s+not|optional|permitted|permissi", re.I), "option"),
+    (re.compile(r"recommend|guidance|preference|preferred|desir|goal|suggest", re.I), "goal"),
+    (re.compile(r"mandatory|binding|must\s+be\s+met|requirement|imperative|obligat|must\s+provide", re.I), "required"),
+)
+VERB_STRENGTH = (
+    (re.compile(r"\bmay\s+not\b", re.I), "ambiguous", "verb `may not` (a ban, or only a possibility?)"),
+    (re.compile(r"\b(?:shall|must|required|needs?\s+to|ha(?:s|ve)\s+to|(?:is|are)\s+to\s+be|responsible\s+for|"
+                r"prohibited|forbidden|not\s+(?:permitted|allowed))\b", re.I), "required", None),
+    (re.compile(r"\bwill\b", re.I), "required", "verb `will` (an assumption when its subject is not the system)"),
+    (re.compile(r"\b(?:should|ought\s+to)\b", re.I), "goal", None),
+    (re.compile(r"\bmay\b", re.I), "option", None),
+)
+
+
+def page_definitions(text: str) -> dict[str, str]:
+    """What a page says its keywords mean: {"will": "info", ...}, from sentences that define them (`Use of the
+    terms "is," "will," or "should" ... informative`). RFC 2119 gives its own map. Empty when the page says
+    nothing, which is the usual case for a Polarion document assembled from work items."""
+    out: dict[str, str] = {}
+    flat = re.sub(r"\s+", " ", text)
+    if re.search(r"RFC\s*2119", flat):
+        out.update({"shall": "required", "must": "required", "should": "goal", "may": "option"})
+    for sent in re.split(r"(?<=[.;])\s+", flat):
+        if not DEF_SENTENCE.search(sent):
+            continue
+        words = [w.lower() for w in re.findall(r"[\"“'‘](shall|must|will|should|may|is)[,\"”'’]", sent, re.I)]
+        words += [w.lower() for w in re.findall(r"\b(shall|will|should|may)\s+(?:is|are)\s+used\s+to", sent, re.I)]
+        for rx, cls in DEF_CLASS:
+            if rx.search(sent):
+                for w in words:
+                    out.setdefault(w, cls)
+                break
+    return out
+
+
+def strength_hint(text: str, defs: dict[str, str] | None = None) -> tuple[str, str]:
+    """(strength, evidence) for one candidate: a tag or priority field on the item first, then the page's own
+    definition of the verb it uses, then the verb. `ambiguous` and `unknown` are for the modeler to decide."""
+    for rx, strength in TAG_STRENGTH:
+        m = rx.search(text)
+        if m:
+            return strength, f"tag `{m.group(0).strip()}`"
+    for rx, strength, note in VERB_STRENGTH:
+        m = rx.search(text)
+        if not m:
+            continue
+        verb = re.sub(r"\s+", " ", m.group(0).lower())
+        key = verb.split()[0] if verb.split()[0] in KEYWORDS else None
+        if defs and key in defs:
+            return defs[key], f"this page defines `{key}` as {defs[key]}"
+        return strength, note or f"verb `{verb}`"
+    return "unknown", "no tag and no modal verb: read the passage"
+
 
 REQ_DEF_RE = re.compile(
     r"^\s*(?:abstract\s+)?requirement\s+def\s+(?:<['\"]?([^'\">]+)['\"]?>\s*)?(\w+)"
@@ -120,8 +197,11 @@ def parse_requirements(model_text: str, patterns=None) -> list[dict]:
                 "short_name": (m.group(1) or "").strip(),
                 "name": m.group(2),
                 "doc_parts": [],
+                "subject": False,
             }
             cur_depth = depth
+        elif cur is not None and re.match(r"subject\b", line):
+            cur["subject"] = True
         if cur is not None:
             for d in re.findall(r"/\*#(\d+)\*/", line):
                 cur["doc_parts"].append(docs[int(d)])
@@ -140,18 +220,35 @@ def parse_requirements(model_text: str, patterns=None) -> list[dict]:
                 for sm in SRC_LINE_RE.finditer(doc_text)
             ]
             cited_ids = {wid.casefold() for wid in extract_work_ids(doc_text, patterns)}
+            sm = STRENGTH_LINE.search(doc_text)
             reqs.append({
                 "short_name": cur["short_name"],
                 "name": cur["name"],
                 "doc_text": doc_text,
                 "sources": sources,
                 "cited_ids": cited_ids,
+                "subject": cur["subject"],
+                "strength": sm.group(1) if sm else "required",
             })
             cur = None
     return reqs
 
 
 SUPERSEDED_DIRS = frozenset({"archive", "archived", "superseded", "obsolete"})
+
+
+STRENGTH_LINE = re.compile(r"^\s*Strength:\s*(required|goal|option|assumption|info)\b", re.M)
+SATISFY_RE = re.compile(r"\bsatisfy\s+(?:requirement\s+)?(?:\w+\s*)?:?\s*(\w+)")
+
+
+def unconnected(model_text: str, reqs: list[dict] | None = None) -> list[dict]:
+    """Requirements that touch nothing in the model: no part satisfies them and they name no subject. Each needs
+    the part it is about, even if all the model knows of that part yet is an abstract stub (`#[sysml::part]` +
+    `#[sysml::tbd]`), filled in when another section or document describes it. `info` statements are exempt."""
+    reqs = parse_requirements(model_text) if reqs is None else reqs
+    satisfied = set(SATISFY_RE.findall(gr._mask(model_text)[0]))
+    return [r for r in reqs
+            if r["strength"] != "info" and not r["subject"] and r["name"] not in satisfied]
 
 
 def _is_superseded(sec: dict) -> bool:
@@ -272,8 +369,8 @@ def _collect_candidates(c: gr.Corpus, patterns=None) -> list[dict]:
                     continue
                 if len(text) < 30 or text.count("|") > 3 or '"header"' in raw:
                     continue
-                if not OBLIGATION_PASSAGE.search(text):
-                    continue
+                if not OBLIGATION_PASSAGE.search(text) or DEF_SENTENCE.search(text):
+                    continue  # no obligation wording, or the page defining its keywords
                 uk = (canon, ps["line"])
                 if uk in seen_unnumbered:
                     continue
@@ -296,7 +393,13 @@ def _collect_candidates(c: gr.Corpus, patterns=None) -> list[dict]:
                 })
 
     candidates = list(work_groups.values()) + unnumbered
+    page_text: dict[str, list[str]] = {}
+    for sec in c.sections:
+        page_text.setdefault(sec["path"], []).append(sec.get("text", ""))
+    defs = {path: page_definitions("\n".join(t)) for path, t in page_text.items()}
     for cand in candidates:
+        full = " ".join(cand["texts"])
+        cand["strength"], cand["strength_evidence"] = strength_hint(full, defs.get(cand["path"]))
         cand["text"] = " ".join(cand.pop("texts"))[:400]
         cand["item_id"] = harvest.item_id(cand["path"], cand["line"], cand["key"])
     return candidates
@@ -307,6 +410,10 @@ def _in_section(cand: dict, section: str | None) -> bool:
         return True
     s = section.casefold()
     return s in cand["path"].casefold() or s in gr.prose(cand["heading"]).casefold()
+
+
+STRENGTH_WEIGHT = {"required": 1.0, "goal": 0.8, "ambiguous": 0.8, "unknown": 0.7, "option": 0.6,
+                   "assumption": 0.6, "info": 0.4}
 
 
 def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
@@ -388,6 +495,7 @@ def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
             tier = 1
 
         score = (1.0 + cand["obligations"]) * (1.5 if cand["cited"] else 1.0) + (0.25 if cand["has_number"] else 0.0)
+        score *= STRENGTH_WEIGHT.get(cand["strength"], 1.0)
         if cand["superseded"]:
             score /= 4.0
 
@@ -412,8 +520,11 @@ def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
         x.pop("_tier", None)
 
     items = evaluated[:top] if top else evaluated
+    loose = [_req_label(r) for r in unconnected(model_text, reqs)]
     return {
+        "unconnected": loose,
         "summary": {
+            "unconnected": len(loose),
             "total_candidates": len(candidates),
             "modeled": n_modeled,
             "modeled_original_id": n_modeled_orig,
@@ -441,12 +552,14 @@ def survey(wiki_dir: Path, patterns=None) -> dict:
     pages: dict[str, dict] = {}
     prefixes: dict[str, dict] = {}
     leading: dict[str, int] = {}
-    words = {"shall": 0, "must": 0, "responsible for": 0, "required to": 0}
+    words = {"shall": 0, "must": 0, "will": 0, "should": 0, "may": 0, "responsible for": 0, "required to": 0}
+    strengths: dict[str, int] = {}
     for cand in cands:
         pg = pages.setdefault(cand["path"], {"page": cand["path"], "with_id": 0, "obligation_only": 0,
                                               "superseded": 0, "sections": set()})
         pg["sections"].add(gr.prose(cand["heading"]))
         pg["superseded"] += cand["superseded"]
+        strengths[cand["strength"]] = strengths.get(cand["strength"], 0) + 1
         low = cand["text"].casefold()
         for w in words:
             words[w] += len(re.findall(rf"\b{w}\b", low))
@@ -463,9 +576,22 @@ def survey(wiki_dir: Path, patterns=None) -> dict:
             if m:
                 tok = re.sub(r"\d", "9", m.group(1))
                 leading[tok] = leading.get(tok, 0) + 1
+    # what else the requirement pages hold: definitions, design, decisions, tables. Model it too: it is the
+    # structure the requirements attach to.
+    cand_lines = {(x["path"], x["line"]) for x in cands}
+    page_text: dict[str, list[str]] = {}
+    for sec in c.sections:
+        page_text.setdefault(sec["path"], []).append(sec.get("text", ""))
+        if sec["path"] not in pages:
+            continue
+        pages[sec["path"]]["design"] = pages[sec["path"]].get("design", 0) + sum(
+            1 for ps in sec["passages"] if (sec["path"], ps["line"]) not in cand_lines and len(ps["text"]) >= 30)
     for pg in pages.values():
         pg["sections"] = len(pg["sections"])
+        pg.setdefault("design", 0)
+        pg["definitions"] = page_definitions("\n".join(page_text.get(pg["page"], [])))
     return {
+        "strength_hints": dict(sorted(strengths.items(), key=lambda kv: -kv[1])),
         "total": len(cands),
         "with_id": sum(1 for x in cands if x["id"]),
         "obligation_only": sum(1 for x in cands if not x["id"]),
@@ -481,6 +607,11 @@ def _print_survey(sv: dict) -> None:
     print(f"Requirement candidates: {sv['total']} ({sv['with_id']} with an ID, {sv['obligation_only']} obligation "
           f"passages without one, {sv['superseded']} marked superseded)")
     print("Obligation words: " + ", ".join(f"{k} {v}" for k, v in sv["obligation_words"].items()))
+    print("Strength hints (the modeler decides each): " + ", ".join(f"{k} {v}" for k, v in sv["strength_hints"].items()))
+    for pg in sv["pages"]:
+        if pg["definitions"]:
+            print(f"  {pg['page']} defines its keywords: "
+                  + ", ".join(f"{k} = {v}" for k, v in pg["definitions"].items()))
     if sv["id_prefixes"]:
         print("ID prefixes: " + "; ".join(f"{p['prefix']} {p['count']} (e.g. {', '.join(p['examples'])})"
                                          for p in sv["id_prefixes"][:15]))
@@ -488,9 +619,11 @@ def _print_survey(sv: dict) -> None:
     if shapes:
         print("Passages without an ID start with (an ID shape the patterns miss? pass --id-pattern): "
               + "; ".join(f"`{t['shape']}` {t['count']}" for t in shapes[:10]))
-    print("\nBy page (with ID / obligation only / superseded / sections):")
+    print("\nBy page (with ID / obligation only / superseded / sections / other passages: definitions, design, "
+          "decisions, tables, to model as structure):")
     for pg in sv["pages"]:
-        print(f"  {pg['page']}: {pg['with_id']} / {pg['obligation_only']} / {pg['superseded']} / {pg['sections']}")
+        print(f"  {pg['page']}: {pg['with_id']} / {pg['obligation_only']} / {pg['superseded']} / {pg['sections']}"
+              f" / {pg['design']}")
 
 
 def config_patterns(config: Path | None) -> list[str] | None:
@@ -536,8 +669,14 @@ def main():
     print(
         f"Requirements: {s['total_candidates']} total | {s['modeled']} modeled "
         f"({s['modeled_original_id']} original ID) | {s['id_drifted']} id_drifted | "
-        f"{s['decided']} decided | {s['open']} open ({s['open_work_items']} work-item IDs)"
+        f"{s['decided']} decided | {s['open']} open ({s['open_work_items']} work-item IDs) | "
+        f"{s['unconnected']} modeled but touching no part"
     )
+    if res["unconnected"]:
+        print("\nRequirements that touch no part of the model (give each the part it is about: an abstract "
+              "#[sysml::part] stub with #[sysml::tbd] when nothing more is known yet, then satisfy it):")
+        for r in res["unconnected"]:
+            print(f"  {r}")
     if res["id_drifted_items"]:
         print("\nID-drifted (rename model requirement ID to match source):")
         for d in res["id_drifted_items"]:
@@ -546,7 +685,7 @@ def main():
         label = "All items" if a.include_all else "Open items"
         print(f"\n{label} (showing {len(res['items'])}):")
         for it in res["items"]:
-            tags = [f"{it['obligations']} oblig"]
+            tags = [f"{it['strength']}: {it['strength_evidence']}", f"{it['obligations']} oblig"]
             if it["has_number"]:
                 tags.append("qty")
             if it["superseded"]:

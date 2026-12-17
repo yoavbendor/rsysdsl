@@ -1,0 +1,15 @@
+error: use of deprecated unit struct `_::LogicTradeOff`: logic trade-off: these 3 statements cannot all hold:
+         - requirement R1 [required]: optics(pane, opaque)
+         - requirement R2 [goal]: optics(pane, transparent)
+         - rule one_value: optics(W, A) && optics(W, B) && A != B => false
+       The required ones are consistent; the weaker ones (goal, option, assumption, info) conflict with them. Decide which gives way, or check the strength each was given and its evidence.
+  --> tests/ui/bad_logic_trade_off.rs:16:28
+   |
+16 |     #[sysml::require_logic("optics(pane, transparent)")]
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+ --> tests/ui/bad_logic_trade_off.rs:2:9
+  |
+2 | #![deny(deprecated)]
+  |         ^^^^^^^^^^

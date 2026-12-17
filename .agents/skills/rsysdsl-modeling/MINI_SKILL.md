@@ -68,6 +68,9 @@ pub mod requirements {
     }
 
     // Non-numeric relational requirement: #[sysml::require_logic("feeds(supply, load)")]
+    // Not binding? #[sysml::requirement(id = "REQ-002", strength = "goal", strength_evidence = "Priority: Medium")]
+    // (required | goal | option | assumption | info). A requirement about a part not modeled yet: add the part as an
+    // abstract #[sysml::part] + #[sysml::tbd(...)] stub and satisfy the requirement on it; fill it in later.
     // Verification case (links test -> req):
     #[sysml::verification]
     #[sysml::verify(req = PowerBudgetReq, id = "REQ-001")]

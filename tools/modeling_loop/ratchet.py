@@ -109,7 +109,7 @@ def requirement_metrics(model_text: str, patterns=None) -> dict:
     ids = {re.sub(r"(?<=\d)[a-z]$", "", r["short_name"]).casefold() for r in reqs if r["short_name"]}
     ids |= {i for r in reqs for i in r["cited_ids"]}
     return {"count": len(reqs), "with_id": sum(1 for r in reqs if r["short_name"]), "sources": len(sources),
-            "ids": len(ids)}
+            "ids": len(ids), "unconnected": len(rf.unconnected(model_text, reqs))}
 
 
 def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
@@ -197,6 +197,13 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         mq, pq = m["truth"]["misplaced_quotes"], prev.get("truth", {}).get("misplaced_quotes", 10 ** 6)
         if mq > pq:
             dec["reasons"].append(f"Source quotes not on their cited line rose from {pq} to {mq}")
+        pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
+        if mu > pu:
+            loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
+            dec["reasons"].append(
+                f"requirements that touch no part of the model rose from {pu} to {mu} ({', '.join(loose[:5])}): "
+                "give each the part it is about, an abstract #[sysml::part] stub with #[sysml::tbd] when nothing "
+                "more is known yet, and satisfy the requirement on it")
         lost = [r for r in d["lost"]]
         changed_true = [(o, f) for o, f in d["changed"] if prev.get("truth_rows", {}).get(o["key"]) in tr.GOOD
                         and rows.get(f["key"]) not in tr.GOOD]
@@ -230,6 +237,8 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
             dec["progress"].append(f"requirements: cited passages {prq.get('sources', 0)} -> {rq['sources']}")
         elif rq.get("ids", 0) > prq.get("ids", 0):
             dec["progress"].append(f"requirements: source IDs {prq.get('ids', 0)} -> {rq['ids']}")
+        if rq.get("unconnected", 0) < prq.get("unconnected", 0):
+            dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:
             dec["progress"].append(f"coverage {prev['coverage']['score']:.0%} -> {m['coverage']['score']:.0%}")
         if _bad(m) < _bad(prev):

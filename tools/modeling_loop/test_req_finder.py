@@ -368,6 +368,101 @@ class ReqFinderTests(unittest.TestCase):
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn("Spec.md: 2 / 2 / 0 / 2", cli.stdout)
 
+    def test_short_ids_and_wide_wording(self):
+        self.assertEqual(req_finder.extract_work_ids("REQ-7: If no results are found it will display a message."),
+                         ["REQ-7"])
+        self.assertEqual(req_finder.extract_work_ids("FR-1 and NFR3, but not MP-3"), ["FR-1", "NFR3"])
+        pages = {"Spec.md": (
+            "# Spec\n\n"
+            "At the main title screen, the user will be able to view a general help screen.\n\n"
+            "Users should be able to filter acquisitions by date and by supplier name.\n\n"
+            "Changes to calculated ratings are prohibited except for privileged users.\n\n"
+            "The tool needs to export every report as a comma separated file.\n\n"
+            "The bridge was built in 1932 and carries two lanes of traffic.\n"
+        )}
+        with tempfile.TemporaryDirectory() as td:
+            model, wiki = self._setup(Path(td), pages, EMPTY_MODEL)
+            items = req_finder.find(model, wiki, top=None)["items"]
+            texts = " | ".join(it["text"] for it in items)
+            self.assertEqual(len(items), 4, texts)
+            self.assertNotIn("1932", texts)
+
+    def test_strength_hints(self):
+        hint = req_finder.strength_hint
+        # a tag or priority field on the item wins over the verb
+        self.assertEqual(hint("(O) 6.3.4 The weight of the radio should not exceed 250g.")[0], "option")
+        self.assertEqual(hint("(M) 7.5.7 The radio user shall be protected against hazards.")[0], "required")
+        self.assertEqual(hint("Program the vehicles with mission data prior to launch. Threshold")[0], "required")
+        self.assertEqual(hint("Priority: Medium. The system shall log every login.")[0], "goal")
+        self.assertEqual(hint("As a goal, the interfaces shall allow a second sensor.")[0], "goal")
+        # then what the page says its verbs mean
+        npac = req_finder.page_definitions(
+            'Use of the terms "is," "will," or "should" in this document is intended to identify guidance or '
+            'preference. Statements annotated in this manner are to be treated as informative.')
+        self.assertEqual(npac.get("will"), "goal")
+        self.assertEqual(hint("The system will log every login.", npac), ("goal", "this page defines `will` as goal"))
+        cds = req_finder.page_definitions(
+            "1.6.1 Shall is used to denote requirements that must be met and will need formal verification. "
+            "1.6.3 Will is used to denote a situation that is going to happen regardless of inputs from the developer.")
+        self.assertEqual(cds, {"shall": "required", "will": "assumption"})
+        rfc = req_finder.page_definitions('The key words "MUST" and "MAY" are to be interpreted as in RFC 2119.')
+        self.assertEqual(rfc["may"], "option")
+        # then the verb; `may not` and no verb are for the modeler
+        self.assertEqual(hint("The display will show the time.")[0], "required")
+        self.assertIn("subject", hint("The display will show the time.")[1])
+        self.assertEqual(hint("The operator may export the log.")[0], "option")
+        self.assertEqual(hint("Users with status-only level may not issue commands.")[0], "ambiguous")
+        self.assertEqual(hint("REQ-33: When a TAN is used, it expires automatically.")[0], "unknown")
+
+    def test_survey_counts_strengths_definitions_and_design_material(self):
+        pages = {"Spec.md": (
+            "# Spec\n\n## Language\n\n"
+            'Use of the terms "is," "will," or "should" in this document is intended to identify guidance.\n\n'
+            "## Requirements\n\n"
+            "The gateway shall forward every message within 2 s.\n\n"
+            "The gateway will retry a failed message once.\n\n"
+            "## Design\n\n"
+            "The gateway consists of a receiver, a queue and a sender, each running as its own process.\n\n"
+            "| Decision | Choice |\n|---|---|\n| Queue | persistent, on local disk |\n"
+        )}
+        with tempfile.TemporaryDirectory() as td:
+            model, wiki = self._setup(Path(td), pages, EMPTY_MODEL)
+            sv = req_finder.survey(wiki)
+            pg = sv["pages"][0]
+            self.assertEqual(pg["definitions"], {"is": "goal", "will": "goal", "should": "goal"})
+            self.assertEqual(sv["strength_hints"], {"required": 1, "goal": 1})
+            self.assertGreaterEqual(pg["design"], 2)
+
+    def test_unconnected_requirements(self):
+        model_text = """package P {
+    part def Gateway {
+        doc /* G. */
+        satisfy requirement : Forward;
+    }
+    part def Queue {
+        doc /* TBD: abstract until the design section describes it. */
+    }
+    requirement def <'R-1'> Forward {
+        doc /* Source: Spec.md (line 5): "shall forward" */
+    }
+    requirement def <'R-2'> Persist {
+        doc /* Source: Spec.md (line 7): "shall persist" */
+    }
+    requirement def <'R-3'> Retry {
+        doc /* Source: Spec.md (line 9): "will retry"
+Strength: info (this page defines `will` as info) */
+    }
+    requirement def <'R-4'> Order {
+        doc /* Source: Spec.md (line 11): "shall keep order" */
+        subject q : Queue;
+    }
+}
+"""
+        loose = req_finder.unconnected(model_text)
+        self.assertEqual([r["name"] for r in loose], ["Persist"])
+        reqs = req_finder.parse_requirements(model_text)
+        self.assertEqual({r["name"]: r["strength"] for r in reqs}["Retry"], "info")
+
     def test_corporate_wiki_requirements(self):
         with tempfile.TemporaryDirectory() as td:
             model = Path(td) / "empty.sysml"

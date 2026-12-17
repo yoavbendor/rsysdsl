@@ -9,6 +9,27 @@ alone. A ratchet checks your round when you finish: it keeps the round only if t
 value you add or change is missing from its cited line, and no fact the model stated before is gone without a
 recorded reason. Otherwise your whole round is thrown away.
 
+**Requirements and the model: read this before anything else.**
+
+1. **A requirements document is also a design document.** Beside its `shall` lines it defines terms, describes the
+   system, records decisions and lists values in tables. Model all of that, with Source lines, as parts,
+   attributes, ports, states and actions: it is the structure the requirements attach to. The survey counts these
+   "other passages" per page. A requirements page that left only requirement defs in the model is half read.
+2. **Every requirement touches a part of the model.** When a requirement is about something the model does not
+   have yet, add that thing now as an abstract part: `#[sysml::part]` with `#[sysml::tbd]` saying it is not
+   described yet and which requirement named it. Then satisfy the requirement on it. Fill it in (its parts, values,
+   ports) when another section or document describes it. Do not leave the requirement loose, and do not skip it
+   because "the part is not modeled". `req_finder.py` lists the requirements that touch no part; the ratchet
+   rejects a round in which their number rises.
+3. **Give each requirement its strength, from the evidence.** `#[sysml::requirement(id = "...", strength = "...",
+   strength_evidence = "...")]` with `required` (default), `goal`, `option`, `assumption` (what another party or
+   the environment guarantees) or `info`. Take it from, in this order: a tag or field on the item (Polarion
+   priority or severity, `(M)`/`(O)`, Threshold/Objective, must-have/should-have); what that page says its words
+   mean; the verb (`shall`, `must`, `will` with the system as subject: required; `should`: goal; `may`: option;
+   `will` with another party as subject: assumption). `req_finder` prints a hint and its evidence; correct it
+   when the passage says otherwise. Only contradictions among `required` statements fail the build; the others
+   are trade-offs, reported as warnings.
+
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
 `references/ERRORS.md`. You may *run* the tools below but not read their code or anything else of the checkout. No
@@ -28,7 +49,8 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   `--log` leaves out the items an earlier round already decided
 - `python3 $T/req_finder.py $M <WIKI> --log <PROJ>/gap_decisions.jsonl --config <PROJ>/config.json --section
   <batch> --top 50`: the open requirements of one batch of the requirements plan (work-item IDs, obligation
-  passages with `shall`, `must`, `is responsible for`), and ID-drift warnings (`id_drifted` where a model
+  passages with `shall`, `must`, `will`, `should`, `may`, `needs to`, ..., each with a strength hint and its
+  evidence), the modeled requirements that touch no part of the model, and ID-drift warnings (`id_drifted` where a model
   requirement cites a source ID under a different `<'ID'>`). `--log` leaves out decided items; `--survey <WIKI>`
   recounts the material by page
 - `python3 $T/harvest.py decide --log <PROJ>/gap_decisions.jsonl --model $M --wiki <WIKI> --path <page>.md --line <N>
@@ -54,11 +76,12 @@ The round:
    from `gap_report --values`, whatever a-c below hold: the values a reader of a spec sheet expects (masses, thrusts,
    sizes, capacities, counts) on the elements they belong to. One of them is
    always the next batch of the requirements plan in `<PROJ>/survey.md` (when `req_finder.py --section <batch>`
-   still lists open items): every open requirement of that section, however many it has; a batch is done when
-   each of its items is modeled or decided with `harvest.py decide`. How many batches a project needs follows
-   from the material, not from a number per round. Model a requirement whose part the model lacks with a
-   `#[sysml::part]` stub and `#[sysml::tbd]`, and one without numbers with `#[sysml::require_logic("...")]`; keep
-   a source ID verbatim in `#[sysml::requirement(id = "<ID>")]` and fix the `id_drifted` items it lists.
+   still lists open items): every open requirement of that section, however many it has, and the section's other
+   passages (rules 1 to 3 above); a batch is done when each requirement is modeled, touches a part and has its
+   strength, or is decided with `harvest.py decide`. How many batches a project needs follows from the material,
+   not from a number per round. Keep a source ID verbatim in `#[sysml::requirement(id = "<ID>")]` and fix the
+   `id_drifted` items req_finder lists. Before anything else in the round, give a part to each requirement
+   `req_finder` lists as touching no part.
    The rest, in this order of priority:
    a. every open dispute in `<PROJ>/disputes.jsonl` (`"status": "open"`): a second reader found the fact not
       supported by its passage. Fix it (right element, right value, right quote) or retract it with the reason.

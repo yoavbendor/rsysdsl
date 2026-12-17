@@ -282,7 +282,7 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
     m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
     m1 = (
         "package P {\n"
-        "    part def Controller {\n        doc /* Controller. */\n    }\n"
+        "    part def Controller {\n        doc /* Controller. */\n        satisfy requirement : PowerReg;\n    }\n"
         "    requirement def <'NVWK-10054'> PowerReg {\n"
         "        doc /* Source: Spec.md (line 1): \"shall regulate\" */\n"
         "    }\n"
@@ -313,6 +313,34 @@ def test_ratchet_decide_accepts_requirement_only_round(tmp_path, monkeypatch):
     assert dec["decision"] == "accepted"
     assert "requirements: cited passages 0 -> 1" in dec["progress"]
     assert lr.nx.grew(dec) is True
+
+
+def test_ratchet_rejects_a_requirement_that_touches_no_part(tmp_path, monkeypatch):
+    import ratchet  # noqa: PLC0415
+    proj = round0(tmp_path)
+    r0, r1 = proj / "rounds" / "r00", proj / "rounds" / "r01"
+    r1.mkdir(parents=True)
+    m0 = "package P {\n    part def Controller {\n        doc /* Controller. */\n    }\n}\n"
+    m1 = m0.replace("}\n}\n", "}\n    requirement def <'R-12'> Isolate {\n"
+                    "        doc /* Source: Spec.md (line 3): \"shall isolate\" */\n    }\n}\n")
+    (r0 / "model.sysml").write_text(m0)
+    (r1 / "model.sysml").write_text(m1)
+    base = {"gates": {"build": True, "lint": True},
+            "truth": {"values": 0, "verified": 0, "truth": 1.0, "by_status": {}, "misplaced_quotes": 0},
+            "truth_rows": {}, "coverage": {"score": 0.5, "aspect_pct": {}, "kinds": {}}, "facts": {}, "n_facts": 0}
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": ratchet.requirement_metrics(m0)}))
+    monkeypatch.setattr(ratchet, "measure",
+                        lambda p, rd, cfg=None: {**base, "requirements": ratchet.requirement_metrics(m1)})
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "rejected"
+    assert any("touch no part" in r and "Isolate" in r for r in dec["reasons"])
+    # the same requirement on an abstract stub part is accepted
+    m1b = m1.replace("doc /* Controller. */", "doc /* Controller. */\n    }\n    part def Isolator {\n"
+                     "        doc /* TBD: not described yet. */\n        satisfy requirement : Isolate;")
+    (r1 / "model.sysml").write_text(m1b)
+    monkeypatch.setattr(ratchet, "measure",
+                        lambda p, rd, cfg=None: {**base, "requirements": ratchet.requirement_metrics(m1b)})
+    assert ratchet.decide(proj, 1, dry=True)["decision"] == "accepted"
 
 
 def test_requirement_metrics_split_adds_nothing():
