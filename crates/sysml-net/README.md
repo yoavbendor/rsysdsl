@@ -103,6 +103,19 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - **Loops.** No spanning tree is simulated, so flooding in a looped topology circulates like a
     real broadcast storm: links fill up and copies multiply until the run ends. The run warns,
     naming the link that closes the loop.
+  - **Bursts and NIC shaping.** Unless shaped, a talker's NIC sends a released burst back to
+    back at line rate, and bursts from several talkers with the same phase meet in a switch
+    queue; with a finite `egress.queues.capacity` or `sharedBuffer` the excess is tail-dropped,
+    and a frame with a dropped datagram is lost. `nic.shapingRate` (bit/s) puts a token bucket
+    on an end station's NIC: data frames leave at most at that rate on average, with at most
+    `nic.shapingBurst` (default 1542 B, one full frame on the wire) back to back. Bytes count on
+    the wire (frame + 20 B preamble and gap). gPTP frames are never held by the shaper. The
+    burst then waits in the talker's own NIC queue (its `max_occupancy_b` in the run summary),
+    so shaping trades switch drops for talker-side latency. A rate below the node's
+    `avgDataRate` is warned about, because that queue then grows without bound.
+    `tests/shaping.rs`: on the reference network, with every sensor at `singleBurst` and 64 kB
+    per switch queue, aligned unshaped bursts lose frames at both switches. Staggered phases or
+    shaped cameras lose none; shaping only some talkers leaves the others' bursts dropping.
 - **Bridges.**
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.

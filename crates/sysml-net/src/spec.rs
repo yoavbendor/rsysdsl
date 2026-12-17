@@ -168,6 +168,18 @@ pub struct NodeSpec {
     pub avg_data_rate_bps: Option<f64>,
     pub frame_rate_hz: Option<f64>,
     pub grandmaster_capable: bool,
+    /// End stations: the NIC's egress token-bucket shaper for data frames (`nic.shapingRate`).
+    /// `None`: the NIC sends at line rate, so a burst leaves back to back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_shaper: Option<ShaperSpec>,
+}
+
+/// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
+/// bytes back to back. Bytes are counted on the wire (frame plus 20 B preamble and gap).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShaperSpec {
+    pub rate_bps: f64,
+    pub burst_b: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

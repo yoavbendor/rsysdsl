@@ -861,6 +861,27 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 reassembly_buffer_b: 0.0,
             },
         };
+        let egress_shaper = f.get("nic").and_then(|nic| {
+            let nx = format!("{ctx}.nic");
+            let rate = r.f64(nic, "shapingRate", &nx)?;
+            let burst = r.f64_or(nic, "shapingBurst", &nx, 1542.0);
+            if rate <= 0.0 || burst <= 0.0 {
+                r.warnings.push(format!(
+                    "{nx}: shapingRate and shapingBurst must be positive; the NIC is not shaped"
+                ));
+                return None;
+            }
+            if let Some(avg) = r.f64(f, "avgDataRate", &ctx).filter(|&a| rate < a) {
+                r.warnings.push(format!(
+                    "{nx}.shapingRate = {rate} bit/s is below avgDataRate = {avg} bit/s: \
+                     the NIC queue grows without bound"
+                ));
+            }
+            Some(ShaperSpec {
+                rate_bps: rate,
+                burst_b: burst,
+            })
+        });
         nodes.push(NodeSpec {
             name: name.clone(),
             kind,
@@ -872,6 +893,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             avg_data_rate_bps: r.f64(f, "avgDataRate", &ctx),
             frame_rate_hz: r.f64(f, "frameRate", &ctx),
             grandmaster_capable: r.bool_or(f, "isGrandmasterCapable", &ctx, false),
+            egress_shaper,
         });
     }
     let node_ix = |n: &str| nodes.iter().position(|x| x.name == n);

@@ -204,6 +204,10 @@ library package SysmlStdNet {
         attribute txQueues : Natural default 8;
         attribute interruptCoalescing : DurationValue default 0.0 [s];
         attribute hwTimestamping : Boolean default true;
+        // Egress token-bucket shaper for data (gPTP is not shaped). Absent: line rate, so a
+        // burst leaves back to back. Counted on the wire: frame + 20 B preamble and gap.
+        attribute shapingRate : BinaryDigitRateValue[0..1];
+        attribute shapingBurst : StorageCapacityValue default 1542.0 [B];
     }
     part def HostStack {
         doc /* Software path between application and NIC (IP stack, driver, scheduler). */

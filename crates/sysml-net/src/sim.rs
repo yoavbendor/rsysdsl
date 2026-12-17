@@ -293,6 +293,10 @@ enum Ev {
     TxDone {
         port: u32,
     },
+    /// A shaped NIC has gathered enough tokens for the data frame at the head of a queue.
+    ShaperReady {
+        port: u32,
+    },
     Rx {
         port: u32,
         frame: Frame,
@@ -352,6 +356,30 @@ struct PortRt {
     ids: Vec<QueueIds>,
     id_busy: StateId,
     id_link_drops: StateId,
+    /// The NIC's token bucket (end stations with `nic.shapingRate`).
+    shaper: Option<ShaperRt>,
+}
+
+/// Token bucket in bits on the wire. Data frames wait for tokens; gPTP frames do not.
+struct ShaperRt {
+    rate_bps: f64,
+    burst_bits: f64,
+    tokens: f64,
+    at: u64,
+    /// A pending `ShaperReady`, so one is not scheduled per frame.
+    wake: Option<u64>,
+}
+
+impl ShaperRt {
+    fn refill(&mut self, now: u64) {
+        let add = now.saturating_sub(self.at) as f64 * 1e-9 * self.rate_bps;
+        self.tokens = (self.tokens + add).min(self.burst_bits);
+        self.at = now;
+    }
+    /// A frame longer than the bucket goes once the bucket is full.
+    fn need(&self, bytes: u32) -> f64 {
+        ((bytes as f64 + 20.0) * 8.0).min(self.burst_bits)
+    }
 }
 
 struct Reasm {
@@ -789,6 +817,16 @@ impl NetSim {
                     tx_frames: 0,
                     tx_frames_q: [0; 8],
                     ids,
+                    shaper: n
+                        .egress_shaper
+                        .filter(|_| n.bridge.is_none())
+                        .map(|sh| ShaperRt {
+                            rate_bps: sh.rate_bps,
+                            burst_bits: sh.burst_b * 8.0,
+                            tokens: sh.burst_b * 8.0,
+                            at: 0,
+                            wake: None,
+                        }),
                 });
             }
             let id_shared = n
@@ -1193,6 +1231,17 @@ impl NetSim {
                 self.obs.set(now, p.id_busy, 0.0);
                 self.start_tx(now, port as usize, q);
             }
+            Ev::ShaperReady { port } => {
+                let p = &mut self.ports[port as usize];
+                if let Some(sh) = p.shaper.as_mut() {
+                    if sh.wake == Some(now) {
+                        sh.wake = None;
+                    }
+                }
+                if !p.busy {
+                    self.start_tx(now, port as usize, q);
+                }
+            }
             Ev::Rx {
                 port,
                 frame,
@@ -1479,11 +1528,42 @@ impl NetSim {
         }
     }
 
-    fn start_tx(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+    /// Strict priority; on a shaped NIC a data frame also waits until the bucket holds its bytes.
+    fn pick_queue(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) -> Option<usize> {
         let p = &mut self.ports[port];
-        let Some(qi) = (0..8).rev().find(|&i| !p.queues[i].is_empty()) else {
+        let Some(sh) = p.shaper.as_mut() else {
+            return (0..8).rev().find(|&i| !p.queues[i].is_empty());
+        };
+        sh.refill(now);
+        let mut wait: Option<u64> = None;
+        for i in (0..8).rev() {
+            let Some(f) = p.queues[i].front() else {
+                continue;
+            };
+            if matches!(f.payload, Payload::Ptp { .. }) {
+                return Some(i);
+            }
+            let need = sh.need(f.bytes);
+            if sh.tokens >= need - 1e-6 {
+                sh.tokens -= need;
+                return Some(i);
+            }
+            let dt = ((need - sh.tokens) / sh.rate_bps * 1e9).ceil().max(1.0) as u64;
+            wait = Some(wait.map_or(dt, |w| w.min(dt)));
+        }
+        let t = now + wait?;
+        if sh.wake.is_none_or(|w| w < now || w > t) {
+            sh.wake = Some(t);
+            q.schedule(SimTimeNs(t), Ev::ShaperReady { port: port as u32 });
+        }
+        None
+    }
+
+    fn start_tx(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+        let Some(qi) = self.pick_queue(now, port, q) else {
             return;
         };
+        let p = &mut self.ports[port];
         let frame = p.queues[qi].pop_front().unwrap();
         p.q_bytes[qi] -= frame.bytes as u64;
         p.busy = true;
