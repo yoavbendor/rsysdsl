@@ -34,6 +34,8 @@ use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
 use crate::wire;
 
+mod mcast;
+
 const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
 const UNLOCKED: usize = 0;
 const LOCKING: usize = 1;
@@ -271,6 +273,8 @@ struct Frame {
     pcp: u8,
     route: u32,
     hop: u16,
+    /// Multicast group index + 1 (0: unicast, forwarded along `route`).
+    mcast: u16,
     payload: Payload,
 }
 
@@ -431,6 +435,10 @@ struct FrameTrack {
 
 struct StreamRt {
     name: String,
+    /// Index in `spec.streams`.
+    spec_ix: usize,
+    /// Multicast group index, and whether this stream releases the group's frames.
+    mcast: Option<(u16, bool)>,
     what: WhatId,
     talker: usize,
     listener: usize,
@@ -550,6 +558,9 @@ pub struct NetSim {
     ptp_what: [WhatId; 5],
     pub warnings: Vec<String>,
     capture: Option<CaptureRt>,
+    /// Multicast groups and the bridges' forwarding tables.
+    mcast: Vec<mcast::McastRt>,
+    mdb: Vec<mcast::Mdb>,
 }
 
 /// Packet capture at selected ports (see [`NetSim::capture_ports`]).
@@ -628,6 +639,9 @@ pub struct StreamSummary {
     pub latency_mean_s: Option<f64>,
     pub latency_p99_s: Option<f64>,
     pub latency_max_s: Option<f64>,
+    /// Multicast group the stream was sent in (one transmission for all its listeners).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multicast_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -901,7 +915,7 @@ impl NetSim {
 
         // ---- streams ----
         let mut streams = Vec::new();
-        for s in &spec.streams {
+        for (spec_ix, s) in spec.streams.iter().enumerate() {
             let path = format!("{sys}.{}", s.name);
             let r = if s.allocated_links.is_empty() {
                 bfs(s.talker, s.listener, None)
@@ -932,6 +946,8 @@ impl NetSim {
                 .collect();
             streams.push(StreamRt {
                 name: s.name.clone(),
+                spec_ix,
+                mcast: None,
                 what: obs.what(&s.name),
                 talker: s.talker,
                 listener: s.listener,
@@ -1055,9 +1071,11 @@ impl NetSim {
 
         let sample_ns = s_to_ns(spec.sim.trace_sample_interval_s).max(1_000);
         let ptp_what = Ptp::NAMES.map(|n| obs.what(n));
-        Ok(NetSim {
+        let mut sim = NetSim {
             ptp_what,
             capture: None,
+            mcast: Vec::new(),
+            mdb: Vec::new(),
             sync_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_sync_interval)),
             pdelay_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_pdelay_req_interval)),
             duration_ns: s_to_ns(spec.sim.duration_s),
@@ -1074,7 +1092,9 @@ impl NetSim {
             settle_ns,
             events_handled: 0,
             warnings,
-        })
+        };
+        sim.build_multicast();
+        Ok(sim)
     }
 
     /// Route of a stream as SysML port paths (for reports).
@@ -1098,6 +1118,9 @@ impl NetSim {
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {
+            if matches!(s.mcast, Some((_, false))) {
+                continue; // released by its multicast group's first stream
+            }
             let c = &self.nodes[s.talker].clock;
             let l0 = c.read(0);
             let k0 = ((l0 - s.phase_local_ns) / s.period_local_ns)
@@ -1169,9 +1192,10 @@ impl NetSim {
 
     // ---- traffic ----
 
-    fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
+    /// Start tracking frame `k` of stream `si` (released now).
+    fn track_frame(&mut self, now: u64, si: usize, k: u32) {
         let counted = now >= self.obs.stats_from_ns;
-        let s = &mut self.streams[si as usize];
+        let s = &mut self.streams[si];
         s.released += 1;
         if counted {
             s.released_counted += 1;
@@ -1186,6 +1210,15 @@ impl NetSim {
                 max_dgram_lat: 0,
             },
         );
+        let (id, v) = (s.id_released, s.released as f64);
+        self.obs.set(now, id, v);
+    }
+
+    fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
+        for m in self.members(si as usize) {
+            self.track_frame(now, m, k);
+        }
+        let s = &self.streams[si as usize];
         let base = s.phase_local_ns + k as f64 * s.period_local_ns;
         let clock = self.nodes[s.talker].clock.clone();
         for (g, (off, _)) in s.groups.iter().enumerate() {
@@ -1212,8 +1245,6 @@ impl NetSim {
                 k: k + 1,
             },
         );
-        let (id, v) = (s.id_released, s.released as f64);
-        self.obs.set(now, id, v);
     }
 
     fn on_group_release(
@@ -1225,11 +1256,16 @@ impl NetSim {
         _release_t: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        if let Some(tr) = self.streams[si as usize].frames.get_mut(&k) {
-            tr.group_release[g as usize] = now;
+        for m in self.members(si as usize) {
+            if let Some(tr) = self.streams[m].frames.get_mut(&k) {
+                tr.group_release[g as usize] = now;
+            }
         }
         let s = &self.streams[si as usize];
-        let first_port = self.routes[s.route as usize][0];
+        let (mcast, first_ports) = match s.mcast {
+            Some((gi, _)) => (gi + 1, self.mcast[gi as usize].first_ports.clone()),
+            None => (0, vec![self.routes[s.route as usize][0]]),
+        };
         let (ip, mtu, vlan, pcp, route) = (s.ip, s.mtu, s.vlan, s.pcp, s.route);
         let dg_base: u32 = s.groups[..g as usize]
             .iter()
@@ -1249,6 +1285,7 @@ impl NetSim {
                     pcp,
                     route,
                     hop: 0,
+                    mcast,
                     payload: Payload::Data {
                         stream: si,
                         frame: k,
@@ -1257,16 +1294,12 @@ impl NetSim {
                         nfrags: nf,
                     },
                 };
-                if tx_delay == 0 {
-                    self.enqueue(now, first_port as usize, frame, q);
-                } else {
-                    q.schedule(
-                        SimTimeNs(now + tx_delay),
-                        Ev::Enqueue {
-                            port: first_port,
-                            frame,
-                        },
-                    );
+                for &port in &first_ports {
+                    if tx_delay == 0 {
+                        self.enqueue(now, port as usize, frame, q);
+                    } else {
+                        q.schedule(SimTimeNs(now + tx_delay), Ev::Enqueue { port, frame });
+                    }
                 }
             }
         }
@@ -1335,18 +1368,30 @@ impl NetSim {
         });
     }
 
-    fn mark_lost(&mut self, now: u64, f: &Frame) {
+    /// A data frame dropped on its way out of `port`: its frame is lost for its stream, or, for
+    /// a multicast copy, for every listener below that port.
+    fn mark_lost(&mut self, now: u64, f: &Frame, port: usize) {
         if let Payload::Data { stream, frame, .. } = f.payload {
-            let s = &mut self.streams[stream as usize];
-            if let Some(tr) = s.frames.get_mut(&frame) {
-                if !tr.lost {
-                    tr.lost = true;
-                    if tr.release_t >= self.obs.stats_from_ns {
-                        s.lost += 1;
-                    }
-                    let (id, v) = (s.id_lost, s.lost as f64);
-                    self.obs.set(now, id, v);
+            if f.mcast == 0 {
+                self.lose_frame(now, stream as usize, frame);
+            } else {
+                for m in self.mcast[f.mcast as usize - 1].below(port as u32) {
+                    self.lose_frame(now, m as usize, frame);
                 }
+            }
+        }
+    }
+
+    fn lose_frame(&mut self, now: u64, si: usize, k: u32) {
+        let s = &mut self.streams[si];
+        if let Some(tr) = s.frames.get_mut(&k) {
+            if !tr.lost {
+                tr.lost = true;
+                if tr.release_t >= self.obs.stats_from_ns {
+                    s.lost += 1;
+                }
+                let (id, v) = (s.id_lost, s.lost as f64);
+                self.obs.set(now, id, v);
             }
         }
     }
@@ -1378,7 +1423,7 @@ impl NetSim {
                     Note::SharedBufferFull
                 },
             );
-            self.mark_lost(now, &frame);
+            self.mark_lost(now, &frame, port);
             return;
         }
         let p = &mut self.ports[port];
@@ -1497,7 +1542,7 @@ impl NetSim {
                     0.0,
                     Note::BitError,
                 );
-                self.mark_lost(now, &frame);
+                self.mark_lost(now, &frame, port);
                 return;
             }
         }
@@ -1520,6 +1565,9 @@ impl NetSim {
         q: &mut EventQueue<Ev>,
     ) {
         self.capture_frame(now, rx_start, port, &frame, Direction::Ingress);
+        if frame.mcast != 0 {
+            return self.on_mcast_rx(now, port, frame, q);
+        }
         let node = self.ports[port].node;
         let route = &self.routes[frame.route as usize];
         if (frame.hop as usize) + 1 < route.len() {
@@ -1601,7 +1649,7 @@ impl NetSim {
                     0.0,
                     Note::ReassemblyBufferFull,
                 );
-                self.mark_lost(now, frame);
+                self.lose_frame(now, si as usize, k);
                 return;
             }
             let r = n.reasm.entry(key).or_insert(Reasm {
@@ -1703,17 +1751,7 @@ impl NetSim {
             let (id, v, idd) = (n.id_reasm, n.reasm_used as f64, n.id_reasm_drops);
             self.obs.set(now, id, v);
             self.obs.add(now, idd, 1.0);
-            let s = &mut self.streams[key.0 as usize];
-            if let Some(tr) = s.frames.get_mut(&key.1) {
-                if !tr.lost {
-                    tr.lost = true;
-                    if tr.release_t >= self.obs.stats_from_ns {
-                        s.lost += 1;
-                    }
-                    let (id, v) = (s.id_lost, s.lost as f64);
-                    self.obs.set(now, id, v);
-                }
-            }
+            self.lose_frame(now, key.0 as usize, key.1);
         }
     }
 
@@ -1738,6 +1776,7 @@ impl NetSim {
             pcp: self.spec.gptp.ptp_pcp,
             route,
             hop: 0,
+            mcast: 0,
             payload: Payload::Ptp {
                 msg,
                 from: from as u32,
@@ -1884,6 +1923,7 @@ impl NetSim {
                             pcp: self.spec.gptp.ptp_pcp,
                             route: r,
                             hop: 0,
+                            mcast: 0,
                             payload: Payload::Ptp {
                                 msg: Ptp::Sync { seq },
                                 from: node as u32,
@@ -2161,6 +2201,7 @@ impl NetSim {
             }
             let sp = &self.spec.streams.iter().find(|x| x.name == s.name).unwrap();
             streams.push(StreamSummary {
+                multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
                 name: s.name.clone(),
                 talker: self.nodes[s.talker].name.clone(),
                 listener: self.nodes[s.listener].name.clone(),
@@ -2413,7 +2454,7 @@ impl NetSim {
                 dgram,
                 frag,
                 ..
-            } => self.data_bytes(frame.pcp, stream as usize, k, dgram, frag as usize),
+            } => self.data_bytes(frame, stream as usize, k, dgram, frag as usize),
             Payload::Ptp { msg, from, to } => {
                 self.ptp_bytes(frame, msg, from as usize, to as usize)
             }
@@ -2421,7 +2462,8 @@ impl NetSim {
         wire::pad_to(b, frame.bytes as usize - 4)
     }
 
-    fn data_bytes(&self, pcp: u8, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
+    fn data_bytes(&self, f: &Frame, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
+        let pcp = f.pcp;
         let s = &self.streams[si];
         let payload = s
             .groups
@@ -2450,6 +2492,15 @@ impl NetSim {
             dst_mac: wire::port_mac(s.listener, 0),
             dst_ip4: wire::ipv4_of(s.listener),
             dst_ip6: wire::ipv6_of(s.listener),
+        };
+        let d = match f.mcast {
+            0 => d,
+            g => wire::Datagram {
+                dst_mac: wire::group_mac(g as usize - 1, ipv6),
+                dst_ip4: wire::group_ipv4(g as usize - 1),
+                dst_ip6: wire::group_ipv6(g as usize - 1),
+                ..d
+            },
         };
         let udp = wire::udp_datagram(&d);
         let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };

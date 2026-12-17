@@ -55,6 +55,34 @@ pub fn ipv6_of(node: usize) -> [u8; 16] {
     a
 }
 
+/// IPv4 address of multicast group `g`: `239.1.x.y` (administratively scoped), y = g + 1.
+pub fn group_ipv4(g: usize) -> [u8; 4] {
+    let n = g as u32 + 1;
+    [239, 1, (n >> 8) as u8, n as u8]
+}
+
+/// IPv6 address of multicast group `g`: `ff3e::8000:(g+1)` (global scope, transient).
+pub fn group_ipv6(g: usize) -> [u8; 16] {
+    let mut a = [0u8; 16];
+    a[0] = 0xff;
+    a[1] = 0x3e;
+    a[12] = 0x80;
+    a[14..16].copy_from_slice(&((g as u16).wrapping_add(1)).to_be_bytes());
+    a
+}
+
+/// MAC of multicast group `g`: `01:00:5e` + the low 23 bits of its IPv4 address, or `33:33` +
+/// the low 32 bits of its IPv6 address (RFC 1112, RFC 2464). Bridges forward on this address.
+pub fn group_mac(g: usize, ipv6: bool) -> [u8; 6] {
+    if ipv6 {
+        let a = group_ipv6(g);
+        [0x33, 0x33, a[12], a[13], a[14], a[15]]
+    } else {
+        let a = group_ipv4(g);
+        [0x01, 0x00, 0x5e, a[1] & 0x7f, a[2], a[3]]
+    }
+}
+
 /// Ethernet header (and an 802.1Q tag when `tag` is `Some((pcp, vid))`).
 pub fn eth_header(dst: [u8; 6], src: [u8; 6], tag: Option<(u8, u16)>, ethertype: u16) -> Vec<u8> {
     let mut b = Vec::with_capacity(18);

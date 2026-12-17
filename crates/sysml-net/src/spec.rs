@@ -139,6 +139,9 @@ pub struct BridgeSpec {
     pub shared_buffer_b: Option<f64>,
     pub shaper: String,
     pub preemption: bool,
+    /// Multicast forwarding table size (entries); `None` = unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multicast_entries: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,6 +204,10 @@ pub struct StreamSpec {
     pub traffic: TrafficSpec,
     /// Links allocated in the model (`allocate s to l;`), in model order. Empty = shortest path.
     pub allocated_links: Vec<usize>,
+    /// Multicast group: the streams of one talker with the same group are sent once and
+    /// replicated by the bridges' multicast forwarding tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

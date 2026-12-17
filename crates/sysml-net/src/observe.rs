@@ -74,11 +74,13 @@ pub enum Note {
     Datagram,
     /// `FrameDone`: `lat_ns` and `span_ns` hold the worst datagram latency and the frame span.
     FrameDone,
+    /// A bridge had no multicast forwarding entry for the frame's group.
+    TableMiss,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 7] = [
+    pub const LITERALS: [&'static str; 8] = [
         "",
         "queue full",
         "shared buffer full",
@@ -86,6 +88,7 @@ impl Note {
         "reassembly buffer full",
         "datagram",
         "frame done",
+        "multicast table miss",
     ];
 }
 

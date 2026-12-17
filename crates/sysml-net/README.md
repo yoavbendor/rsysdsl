@@ -81,6 +81,16 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - Release patterns: `paced`, `perLineBurst`, `singleBurst`, over `activeFraction` of each period.
   - UDP datagrams of `udpPayloadPerDatagram`. IPv4 fragments at 1480 B; IPv6 uses a fragment header, at 1448 B.
   - VLAN PCP → queue mapping.
+  - **Multicast.** A talker's streams with the same `group` (`:>> group = "front";`) are released
+    and sent once, to the group MAC (`01:00:5e:…` from `239.1.0.n`, or `33:33:…` from
+    `ff3e::8000:n`), and replicated by the bridges' multicast forwarding tables. A table's entries
+    are the union of the member streams' paths (shortest or allocated), which must form a tree.
+    A member whose path leaves the tree, whose traffic differs from the first member's, or whose
+    listener already listens is sent as unicast, with a warning. `multicastEntries` on a bridge
+    caps its table (groups in model order); a group without an entry is dropped there and counted
+    in `<bridge>.multicastTable.misses` (unknown multicast is not flooded). Delivery, latency,
+    deadlines and loss stay per listener: a copy lost on one branch is lost only for the listeners
+    below it (`tests/multicast.rs`).
 - **Bridges.**
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.
@@ -213,5 +223,5 @@ The simulator reports each of these as a warning; none is ignored silently.
 | Closed control loops | P4 |
 | Prefixed units (G8) | — |
 
-gPTP crossing a transparent bridge is sent once per downstream gPTP node; there is no
-multicast replication inside the bridge.
+gPTP crossing a transparent bridge is sent once per downstream gPTP node; it does not use the
+multicast tables.

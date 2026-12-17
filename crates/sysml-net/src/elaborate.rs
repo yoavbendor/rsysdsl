@@ -807,6 +807,9 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 shared_buffer_b: r.f64(f, "sharedBuffer", &ctx),
                 shaper,
                 preemption,
+                multicast_entries: r
+                    .f64(f, "multicastEntries", &ctx)
+                    .map(|v| v.max(0.0).round() as u32),
             })
         } else {
             None
@@ -979,6 +982,10 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             deadline_s: r.f64(&merged, "deadline", &ctx),
             traffic: tr,
             allocated_links: Vec::new(),
+            group: merged
+                .raw("group")
+                .map(|g| g.trim().trim_matches('"').to_string())
+                .filter(|g| !g.is_empty()),
         });
     }
     for (from, to) in &allocs {

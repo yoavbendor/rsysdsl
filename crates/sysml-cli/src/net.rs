@@ -253,6 +253,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
+    let spec_warnings = spec.warnings.clone();
     let mut header = serde_json::json!({
         "system": spec.system,
         "files": a.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
@@ -315,6 +316,10 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    // Warnings the simulator adds when it builds the network (routes, multicast tables).
+    for w in summary.warnings.iter().filter(|w| !spec_warnings.contains(w)) {
+        eprintln!("warning: {w}");
+    }
     if let (Some(p), Some(c)) = (&a.pcapng, &captured) {
         eprintln!(
             "wrote {} ({} frames at {} ports)",

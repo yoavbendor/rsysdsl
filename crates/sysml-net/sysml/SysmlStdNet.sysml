@@ -182,6 +182,7 @@ library package SysmlStdNet {
         attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
         attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }
         attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
+        attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
         part clock : PtpClock;
         ref :>> localClock = clock;
         port ports : EthPort[1..*];
@@ -240,6 +241,7 @@ library package SysmlStdNet {
         attribute packetization : PacketizationSpec;    // absent: the talker's packetization (sensors)
         attribute bytesPerFrame : StorageCapacityValue[0..1]; // absent: talker avgDataRate / frameRate
         attribute deadline : DurationValue[0..1];   // per datagram: its release -> its last byte delivered
+        attribute group : String[0..1];   // multicast group: a talker's streams with the same group are sent once
     }
     abstract flow streams : Stream[0..*] nonunique;
 
