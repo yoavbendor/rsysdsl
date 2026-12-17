@@ -51,6 +51,11 @@ library package SysmlStdNet {
         enum transparent;
     }
     enum def ForwardingMode { enum storeAndForward; enum cutThrough; }
+    enum def UnknownMulticastAction {
+        doc /* What a bridge does with a multicast frame its table has no entry for. */
+        enum flood;   // to every port but the ingress (IGMP/MLD snooping off)
+        enum drop;
+    }
     enum def ShaperKind {
         enum strictPriority; // 802.1Q
         enum creditBased;    // 802.1Qav CBS
@@ -100,6 +105,8 @@ library package SysmlStdNet {
         attribute nominalDriftPpm : Real default 25.0;            // |drift| bound; each clock draws its drift in +-bound from (seed, path)
         attribute driftWanderPpmPerS : Real default 0.0;          // random-walk intensity of the drift
         attribute initialOffset : DurationValue default 1.0E-3 [s]; // |offset| bound at t = 0, drawn like the drift
+        attribute driftPpm : Real[0..1];                         // exact drift; when set it replaces the draw
+        attribute startOffset : DurationValue[0..1];             // exact offset at t = 0; when set it replaces the draw
         attribute timestampResolution : DurationValue default 8.0E-9 [s];
         attribute timestampPoint : TimestampPoint default TimestampPoint::phy;
         attribute timestampJitter : DurationDistribution;
@@ -117,6 +124,8 @@ library package SysmlStdNet {
         attribute neighborPropDelayThresh : DurationValue default 8.0E-7 [s];
         attribute bmcaEnabled : Boolean default false;  // false = static grandmaster (automotive profile)
         attribute twoStep : Boolean default true;
+        attribute asCapableStatic : Boolean default true; // automotive profile: ports are asCapable from start-up; false: 802.1AS asCapable from Pdelay
+        attribute neighborRateRatioWindow : Natural default 8; // Pdelay exchanges the neighborRateRatio estimate spans
         attribute ptpPcp : Natural default 7;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
     }
 
@@ -124,6 +133,8 @@ library package SysmlStdNet {
         doc /* The single shared time domain. `grandmaster` names the GM clock (static profile). */
         attribute profile : GptpProfile;
         ref grandmaster : PtpClock;
+        attribute ptpEpoch : Real default 1767225637.0;    // PTP (TAI) seconds the GM reads at simulation start (2026-01-01 UTC)
+        attribute currentUtcOffset : Integer default 37;  // TAI - UTC seconds; hosts stamp data in UTC
     }
 
     // =====================================================================================
@@ -180,8 +191,11 @@ library package SysmlStdNet {
         attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
         attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }
         attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
+        attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
+        attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood;
         part clock : PtpClock;
         ref :>> localClock = clock;
+        attribute isGrandmasterCapable : Boolean default false;
         port ports : EthPort[1..*];
         part egress : EgressPort[1..*];
     }
@@ -190,6 +204,10 @@ library package SysmlStdNet {
         attribute txQueues : Natural default 8;
         attribute interruptCoalescing : DurationValue default 0.0 [s];
         attribute hwTimestamping : Boolean default true;
+        // Egress token-bucket shaper for data (gPTP is not shaped). Absent: line rate, so a
+        // burst leaves back to back. Counted on the wire: frame + 20 B preamble and gap.
+        attribute shapingRate : BinaryDigitRateValue[0..1];
+        attribute shapingBurst : StorageCapacityValue default 1542.0 [B];
     }
     part def HostStack {
         doc /* Software path between application and NIC (IP stack, driver, scheduler). */
@@ -203,6 +221,7 @@ library package SysmlStdNet {
         doc /* Any network node with its own clock (sensor, ECU, actuator). */
         part clock : PtpClock;
         ref :>> localClock = clock;
+        attribute isGrandmasterCapable : Boolean default false;
         part nic : Nic;
         part stack : HostStack;
         port eth : EthPort;
@@ -238,6 +257,8 @@ library package SysmlStdNet {
         attribute packetization : PacketizationSpec;    // absent: the talker's packetization (sensors)
         attribute bytesPerFrame : StorageCapacityValue[0..1]; // absent: talker avgDataRate / frameRate
         attribute deadline : DurationValue[0..1];   // per datagram: its release -> its last byte delivered
+        attribute group : String[0..1];   // multicast group: a talker's streams with the same group are sent once
+        attribute broadcast : Boolean default false; // sent to ff:ff:ff:ff:ff:ff and flooded by every bridge
     }
     abstract flow streams : Stream[0..*] nonunique;
 
@@ -268,7 +289,6 @@ library package SysmlStdNet {
     part def ControlEcu :> EndStation {
         doc /* Consumes sensor streams and drives actuators. May also host the grandmaster. */
         attribute cores : Natural;
-        attribute isGrandmasterCapable : Boolean;
     }
 
     part def Actuator :> EndStation {

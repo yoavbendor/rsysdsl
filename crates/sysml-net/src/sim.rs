@@ -28,8 +28,13 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
 
+use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
+use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
+use crate::wire;
+
+mod mcast;
 
 const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
 const UNLOCKED: usize = 0;
@@ -37,10 +42,10 @@ const LOCKING: usize = 1;
 const LOCKED: usize = 2;
 const HOLDOVER: usize = 3;
 
-/// gPTP message sizes (802.1AS PTP message + Ethernet header + VLAN tag + FCS).
-const SYNC_B: u32 = 44 + 14 + 4 + 4;
-const FOLLOW_UP_B: u32 = 76 + 14 + 4 + 4;
-const PDELAY_B: u32 = 54 + 14 + 4 + 4;
+/// gPTP message sizes (802.1AS PTP message + Ethernet header + FCS; gPTP frames are untagged).
+const SYNC_B: u32 = 44 + 14 + 4;
+const FOLLOW_UP_B: u32 = 76 + 14 + 4;
+const PDELAY_B: u32 = 54 + 14 + 4;
 
 // ------------------------------------------------------------------------------------------
 // randomness
@@ -268,6 +273,8 @@ struct Frame {
     pcp: u8,
     route: u32,
     hop: u16,
+    /// Multicast group index + 1 (0: unicast, forwarded along `route`).
+    mcast: u16,
     payload: Payload,
 }
 
@@ -286,6 +293,10 @@ enum Ev {
     TxDone {
         port: u32,
     },
+    /// A shaped NIC has gathered enough tokens for the data frame at the head of a queue.
+    ShaperReady {
+        port: u32,
+    },
     Rx {
         port: u32,
         frame: Frame,
@@ -296,8 +307,10 @@ enum Ev {
         frame: Frame,
     },
     SyncTimer,
+    /// `ix`: which of the node's link ends (`GptpRt::pdelay`) measures.
     PdelayTimer {
         node: u32,
+        ix: u32,
     },
     SyncWatch {
         node: u32,
@@ -327,6 +340,11 @@ struct PortRt {
     peer: Option<usize>,
     speed_bps: f64,
     prop_ns: u64,
+    /// PHY latency between the MAC and the wire, each direction (`phyTxLatency`, `phyRxLatency`).
+    phy_tx_ns: u64,
+    phy_rx_ns: u64,
+    /// gPTP timestamps are taken at the wire (`timestampPoint = phy`), else at the MAC.
+    ts_at_phy: bool,
     ber: f64,
     pcp_to_queue: [u8; 8],
     cap_b: [Option<u64>; 8],
@@ -340,6 +358,85 @@ struct PortRt {
     ids: Vec<QueueIds>,
     id_busy: StateId,
     id_link_drops: StateId,
+    /// The NIC's token bucket (end stations with `nic.shapingRate`).
+    shaper: Option<ShaperRt>,
+}
+
+/// Token bucket in bits on the wire. Data frames wait for tokens; gPTP frames do not.
+struct ShaperRt {
+    rate_bps: f64,
+    burst_bits: f64,
+    tokens: f64,
+    at: u64,
+    /// A pending `ShaperReady`, so one is not scheduled per frame.
+    wake: Option<u64>,
+}
+
+impl PdelayRt {
+    fn new(
+        obs: &mut Observer,
+        node_path: &str,
+        port: &PortRt,
+        peer: usize,
+        r_out: u32,
+        port_ix: usize,
+        as_capable_static: bool,
+    ) -> Self {
+        let pp = format!("{node_path}.{}", port.name);
+        PdelayRt {
+            peer,
+            r_out,
+            port: port_ix,
+            seq: 0,
+            outstanding: false,
+            t1: None,
+            t2: 0.0,
+            t4: None,
+            history: VecDeque::new(),
+            mld_ns: 0.0,
+            nrr: 1.0,
+            lost: 0,
+            lost_run: 0,
+            // 802.1AS: not asCapable until Pdelay has measured the link.
+            as_capable: as_capable_static,
+            id_as_capable: (!as_capable_static)
+                .then(|| obs.num(format!("{pp}.asCapable"), "1", 0.0)),
+            id_mld: obs.num(format!("{pp}.meanLinkDelay"), "s", 0.0),
+            id_nrr: obs.num(format!("{pp}.neighborRateRatio"), "1", 1.0),
+            id_lost: obs.num(format!("{pp}.pdelayLost"), "1", 0.0),
+        }
+    }
+}
+
+impl GptpRt {
+    /// The link end facing `peer`.
+    fn pd_ix(&self, peer: usize) -> Option<usize> {
+        self.pdelay.iter().position(|p| p.peer == peer)
+    }
+    /// The upstream port's measurement (what Sync is corrected with).
+    fn up_pd(&self) -> Option<&PdelayRt> {
+        let (u, _, _) = self.upstream?;
+        self.pdelay.iter().find(|p| p.peer == u)
+    }
+    /// 802.1AS: a master port sends Sync and Follow_Up only while it is asCapable.
+    fn down_as_capable(&self, peer: usize) -> bool {
+        self.pdelay
+            .iter()
+            .find(|p| p.peer == peer)
+            .is_none_or(|p| p.as_capable)
+    }
+}
+
+impl ShaperRt {
+    fn refill(&mut self, now: u64) {
+        let add = now.saturating_sub(self.at) as f64 * 1e-9 * self.rate_bps;
+        self.tokens = (self.tokens + add).min(self.burst_bits);
+        self.at = now;
+    }
+    /// A frame longer than the bucket goes once the bucket is full.
+    fn need(&self, bytes: u32) -> f64 {
+        ((bytes as f64 + 20.0) * 8.0).min(self.burst_bits)
+    }
 }
 
 struct Reasm {
@@ -349,7 +446,13 @@ struct Reasm {
     dead: bool,
 }
 
+/// One port's Pdelay initiator (802.1AS MDPdelayReq): every port of every gPTP node measures
+/// its link, so each link is measured from both ends.
 struct PdelayRt {
+    /// The gPTP neighbour, the route to it and the global index of the first port on that route.
+    peer: usize,
+    r_out: u32,
+    port: usize,
     seq: u32,
     outstanding: bool,
     t1: Option<f64>,
@@ -359,9 +462,13 @@ struct PdelayRt {
     mld_ns: f64,
     nrr: f64,
     lost: u64,
+    /// Lost responses in a row, and 802.1AS asCapable (always true with `asCapableStatic`).
+    lost_run: u32,
+    as_capable: bool,
     id_mld: StateId,
     id_nrr: StateId,
     id_lost: StateId,
+    id_as_capable: Option<StateId>,
 }
 
 struct GptpRt {
@@ -372,7 +479,8 @@ struct GptpRt {
     upstream: Option<(usize, u32, u32)>,
     /// Downstream gPTP peers and the route to each.
     downstream: Vec<(usize, u32)>,
-    pdelay: Option<PdelayRt>,
+    /// One per link end: the upstream port's and every downstream port's.
+    pdelay: Vec<PdelayRt>,
     /// (seq, oscillator ingress timestamp, disciplined-clock ingress timestamp).
     sync_in: Option<(u32, f64, f64)>,
     fu_in: Option<(u32, f64, f64, f64)>,
@@ -428,6 +536,10 @@ struct FrameTrack {
 
 struct StreamRt {
     name: String,
+    /// Index in `spec.streams`.
+    spec_ix: usize,
+    /// Multicast group index, and whether this stream releases the group's frames.
+    mcast: Option<(u16, bool)>,
     what: WhatId,
     talker: usize,
     listener: usize,
@@ -546,6 +658,63 @@ pub struct NetSim {
     /// `what` ids of the gPTP message types, by [`Ptp::idx`].
     ptp_what: [WhatId; 5],
     pub warnings: Vec<String>,
+    capture: Option<CaptureRt>,
+    /// Multicast groups and the bridges' forwarding tables.
+    mcast: Vec<mcast::McastRt>,
+    mdb: Vec<mcast::Mdb>,
+}
+
+/// Packet capture at selected ports (see [`NetSim::capture_ports`]).
+struct CaptureRt {
+    selected: Vec<bool>,
+    sink: Box<dyn CaptureSink>,
+    records: u64,
+    error: Option<std::io::Error>,
+    /// Records not yet written, earliest first. An ingress record is stamped at the frame's
+    /// start but made when its last bit arrives, so records are held for `horizon_ns` (the
+    /// longest frame time of any port) and written in timestamp order.
+    pending: std::collections::BinaryHeap<std::cmp::Reverse<PendingRecord>>,
+    seq: u64,
+    horizon_ns: u64,
+}
+
+struct PendingRecord {
+    t: u64,
+    seq: u64,
+    rec: CaptureRecord,
+}
+
+impl PartialEq for PendingRecord {
+    fn eq(&self, o: &Self) -> bool {
+        (self.t, self.seq) == (o.t, o.seq)
+    }
+}
+impl Eq for PendingRecord {}
+impl PartialOrd for PendingRecord {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for PendingRecord {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (self.t, self.seq).cmp(&(o.t, o.seq))
+    }
+}
+
+impl CaptureRt {
+    /// Write every held record stamped before `before` (all of them for `u64::MAX`).
+    fn release(&mut self, before: u64) {
+        while let Some(std::cmp::Reverse(p)) = self.pending.peek() {
+            if p.t >= before || self.error.is_some() {
+                break;
+            }
+            let std::cmp::Reverse(p) = self.pending.pop().unwrap();
+            match self.sink.record(&p.rec) {
+                Ok(()) => self.records += 1,
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
 }
 
 /// Per-stream results.
@@ -571,6 +740,9 @@ pub struct StreamSummary {
     pub latency_mean_s: Option<f64>,
     pub latency_p99_s: Option<f64>,
     pub latency_max_s: Option<f64>,
+    /// Multicast group the stream was sent in (one transmission for all its listeners).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multicast_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -608,6 +780,19 @@ pub struct PortSummary {
     pub utilization: f64,
     pub tx_frames: u64,
     pub queues: Vec<QueueSummary>,
+    /// gPTP ports: this port's own Pdelay measurement of its link (802.1AS measures every link
+    /// from both ends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdelay: Option<PortPdelaySummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortPdelaySummary {
+    pub requests: u32,
+    pub mean_link_delay_s: f64,
+    pub neighbor_rate_ratio: f64,
+    pub lost: u64,
+    pub as_capable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -659,8 +844,11 @@ impl NetSim {
         for n in &spec.nodes {
             let path = format!("{sys}.{}", n.name);
             let mut rng = Rng::for_path(seed, &format!("{path}.clock"));
-            let drift = rng.symmetric(n.clock.drift_bound_ppm);
-            let off0 = rng.symmetric(n.clock.initial_offset_bound_s) * 1e9;
+            // Both draws always happen, so setting one exact value leaves every other draw as it was.
+            let drawn_drift = rng.symmetric(n.clock.drift_bound_ppm);
+            let drawn_off = rng.symmetric(n.clock.initial_offset_bound_s);
+            let drift = n.clock.drift_ppm.unwrap_or(drawn_drift);
+            let off0 = n.clock.initial_offset_s.unwrap_or(drawn_off) * 1e9;
             let clock = Clock {
                 base_t: 0,
                 base_l: off0,
@@ -693,6 +881,9 @@ impl NetSim {
                     peer: None,
                     speed_bps: p.link_speed_bps,
                     prop_ns: 0,
+                    phy_tx_ns: s_to_ns(p.phy_tx_latency_s),
+                    phy_rx_ns: s_to_ns(p.phy_rx_latency_s),
+                    ts_at_phy: n.clock.timestamp_point == TimestampPoint::Phy,
                     ber: 0.0,
                     pcp_to_queue: p.pcp_to_queue,
                     cap_b: cap,
@@ -703,6 +894,16 @@ impl NetSim {
                     tx_frames: 0,
                     tx_frames_q: [0; 8],
                     ids,
+                    shaper: n
+                        .egress_shaper
+                        .filter(|_| n.bridge.is_none())
+                        .map(|sh| ShaperRt {
+                            rate_bps: sh.rate_bps,
+                            burst_bits: sh.burst_b * 8.0,
+                            tokens: sh.burst_b * 8.0,
+                            at: 0,
+                            wake: None,
+                        }),
                 });
             }
             let id_shared = n
@@ -731,7 +932,7 @@ impl NetSim {
                         .is_none_or(|b| b.kind == BridgeKind::TimeAware),
                     upstream: None,
                     downstream: Vec::new(),
-                    pdelay: None,
+                    pdelay: Vec::new(),
                     sync_in: None,
                     fu_in: None,
                     pending: Vec::new(),
@@ -841,7 +1042,7 @@ impl NetSim {
 
         // ---- streams ----
         let mut streams = Vec::new();
-        for s in &spec.streams {
+        for (spec_ix, s) in spec.streams.iter().enumerate() {
             let path = format!("{sys}.{}", s.name);
             let r = if s.allocated_links.is_empty() {
                 bfs(s.talker, s.listener, None)
@@ -872,6 +1073,8 @@ impl NetSim {
                 .collect();
             streams.push(StreamRt {
                 name: s.name.clone(),
+                spec_ix,
+                mcast: None,
                 what: obs.what(&s.name),
                 talker: s.talker,
                 listener: s.listener,
@@ -970,22 +1173,28 @@ impl NetSim {
                 nodes[x].gptp.upstream = Some((u, r_up, r_down));
                 nodes[u].gptp.downstream.push((x, r_down));
                 nodes[u].gptp.pending.push(None);
-                let up_port = &ports[first_up];
-                let pp = format!("{}.{}", nodes[x].path, up_port.name);
-                nodes[x].gptp.pdelay = Some(PdelayRt {
-                    seq: 0,
-                    outstanding: false,
-                    t1: None,
-                    t2: 0.0,
-                    t4: None,
-                    history: VecDeque::new(),
-                    mld_ns: 0.0,
-                    nrr: 1.0,
-                    lost: 0,
-                    id_mld: obs.num(format!("{pp}.meanLinkDelay"), "s", 0.0),
-                    id_nrr: obs.num(format!("{pp}.neighborRateRatio"), "1", 1.0),
-                    id_lost: obs.num(format!("{pp}.pdelayLost"), "1", 0.0),
-                });
+                let first_down = ports[first_up].peer.unwrap();
+                let st = spec.gptp.as_capable_static;
+                let pd = PdelayRt::new(
+                    &mut obs,
+                    &nodes[x].path,
+                    &ports[first_up],
+                    u,
+                    r_up,
+                    first_up,
+                    st,
+                );
+                nodes[x].gptp.pdelay.push(pd);
+                let pd = PdelayRt::new(
+                    &mut obs,
+                    &nodes[u].path,
+                    &ports[first_down],
+                    x,
+                    r_down,
+                    first_down,
+                    st,
+                );
+                nodes[u].gptp.pdelay.push(pd);
             }
         } else {
             warnings.push(format!(
@@ -995,8 +1204,11 @@ impl NetSim {
 
         let sample_ns = s_to_ns(spec.sim.trace_sample_interval_s).max(1_000);
         let ptp_what = Ptp::NAMES.map(|n| obs.what(n));
-        Ok(NetSim {
+        let mut sim = NetSim {
             ptp_what,
+            capture: None,
+            mcast: Vec::new(),
+            mdb: Vec::new(),
             sync_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_sync_interval)),
             pdelay_interval_ns: s_to_ns(2f64.powi(spec.gptp.log_pdelay_req_interval)),
             duration_ns: s_to_ns(spec.sim.duration_s),
@@ -1013,7 +1225,9 @@ impl NetSim {
             settle_ns,
             events_handled: 0,
             warnings,
-        })
+        };
+        sim.build_multicast();
+        Ok(sim)
     }
 
     /// Route of a stream as SysML port paths (for reports).
@@ -1037,6 +1251,9 @@ impl NetSim {
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {
+            if matches!(s.mcast, Some((_, false))) {
+                continue; // released by its multicast group's first stream
+            }
             let c = &self.nodes[s.talker].clock;
             let l0 = c.read(0);
             let k0 = ((l0 - s.phase_local_ns) / s.period_local_ns)
@@ -1054,10 +1271,17 @@ impl NetSim {
         if self.gm.is_some() {
             q.schedule(SimTimeNs(0), Ev::SyncTimer);
             for i in 0..self.nodes.len() {
-                if self.nodes[i].gptp.pdelay.is_some() {
-                    // Spread the first requests deterministically over the first interval.
-                    let off = self.nodes[i].rng.next_u64() % self.pdelay_interval_ns.max(1);
-                    q.schedule(SimTimeNs(off), Ev::PdelayTimer { node: i as u32 });
+                for ix in 0..self.nodes[i].gptp.pdelay.len() {
+                    // Each port's first request at a deterministic point of the first interval,
+                    // drawn from (seed, port path).
+                    let port = &self.ports[self.nodes[i].gptp.pdelay[ix].port];
+                    let mut rng =
+                        Rng::for_path(self.spec.sim.seed, &format!("{}.pdelay", port.path));
+                    let off = rng.next_u64() % self.pdelay_interval_ns.max(1);
+                    let (node, ix) = (i as u32, ix as u32);
+                    q.schedule(SimTimeNs(off), Ev::PdelayTimer { node, ix });
+                }
+                if self.nodes[i].gptp.upstream.is_some() {
                     q.schedule(
                         SimTimeNs(self.sync_interval_ns),
                         Ev::SyncWatch { node: i as u32 },
@@ -1092,6 +1316,17 @@ impl NetSim {
                 self.obs.set(now, p.id_busy, 0.0);
                 self.start_tx(now, port as usize, q);
             }
+            Ev::ShaperReady { port } => {
+                let p = &mut self.ports[port as usize];
+                if let Some(sh) = p.shaper.as_mut() {
+                    if sh.wake == Some(now) {
+                        sh.wake = None;
+                    }
+                }
+                if !p.busy {
+                    self.start_tx(now, port as usize, q);
+                }
+            }
             Ev::Rx {
                 port,
                 frame,
@@ -1099,7 +1334,9 @@ impl NetSim {
             } => self.on_rx(now, port as usize, frame, rx_start, q),
             Ev::Enqueue { port, frame } => self.enqueue(now, port as usize, frame, q),
             Ev::SyncTimer => self.on_sync_timer(now, q),
-            Ev::PdelayTimer { node } => self.on_pdelay_timer(now, node as usize, q),
+            Ev::PdelayTimer { node, ix } => {
+                self.on_pdelay_timer(now, node as usize, ix as usize, q)
+            }
             Ev::SyncWatch { node } => self.on_sync_watch(now, node as usize, q),
             Ev::Sample => self.on_sample(now, q),
             Ev::ReasmTimeout { node, key } => self.on_reasm_timeout(now, node as usize, key),
@@ -1108,9 +1345,10 @@ impl NetSim {
 
     // ---- traffic ----
 
-    fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
+    /// Start tracking frame `k` of stream `si` (released now).
+    fn track_frame(&mut self, now: u64, si: usize, k: u32) {
         let counted = now >= self.obs.stats_from_ns;
-        let s = &mut self.streams[si as usize];
+        let s = &mut self.streams[si];
         s.released += 1;
         if counted {
             s.released_counted += 1;
@@ -1125,6 +1363,15 @@ impl NetSim {
                 max_dgram_lat: 0,
             },
         );
+        let (id, v) = (s.id_released, s.released as f64);
+        self.obs.set(now, id, v);
+    }
+
+    fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
+        for m in self.members(si as usize) {
+            self.track_frame(now, m, k);
+        }
+        let s = &self.streams[si as usize];
         let base = s.phase_local_ns + k as f64 * s.period_local_ns;
         let clock = self.nodes[s.talker].clock.clone();
         for (g, (off, _)) in s.groups.iter().enumerate() {
@@ -1151,8 +1398,6 @@ impl NetSim {
                 k: k + 1,
             },
         );
-        let (id, v) = (s.id_released, s.released as f64);
-        self.obs.set(now, id, v);
     }
 
     fn on_group_release(
@@ -1164,11 +1409,16 @@ impl NetSim {
         _release_t: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        if let Some(tr) = self.streams[si as usize].frames.get_mut(&k) {
-            tr.group_release[g as usize] = now;
+        for m in self.members(si as usize) {
+            if let Some(tr) = self.streams[m].frames.get_mut(&k) {
+                tr.group_release[g as usize] = now;
+            }
         }
         let s = &self.streams[si as usize];
-        let first_port = self.routes[s.route as usize][0];
+        let (mcast, first_ports) = match s.mcast {
+            Some((gi, _)) => (gi + 1, self.mcast[gi as usize].first_ports.clone()),
+            None => (0, vec![self.routes[s.route as usize][0]]),
+        };
         let (ip, mtu, vlan, pcp, route) = (s.ip, s.mtu, s.vlan, s.pcp, s.route);
         let dg_base: u32 = s.groups[..g as usize]
             .iter()
@@ -1188,6 +1438,7 @@ impl NetSim {
                     pcp,
                     route,
                     hop: 0,
+                    mcast,
                     payload: Payload::Data {
                         stream: si,
                         frame: k,
@@ -1196,16 +1447,12 @@ impl NetSim {
                         nfrags: nf,
                     },
                 };
-                if tx_delay == 0 {
-                    self.enqueue(now, first_port as usize, frame, q);
-                } else {
-                    q.schedule(
-                        SimTimeNs(now + tx_delay),
-                        Ev::Enqueue {
-                            port: first_port,
-                            frame,
-                        },
-                    );
+                for &port in &first_ports {
+                    if tx_delay == 0 {
+                        self.enqueue(now, port as usize, frame, q);
+                    } else {
+                        q.schedule(SimTimeNs(now + tx_delay), Ev::Enqueue { port, frame });
+                    }
                 }
             }
         }
@@ -1274,18 +1521,30 @@ impl NetSim {
         });
     }
 
-    fn mark_lost(&mut self, now: u64, f: &Frame) {
+    /// A data frame dropped on its way out of `port`: its frame is lost for its stream, or, for
+    /// a multicast copy, for every listener below that port.
+    fn mark_lost(&mut self, now: u64, f: &Frame, port: usize) {
         if let Payload::Data { stream, frame, .. } = f.payload {
-            let s = &mut self.streams[stream as usize];
-            if let Some(tr) = s.frames.get_mut(&frame) {
-                if !tr.lost {
-                    tr.lost = true;
-                    if tr.release_t >= self.obs.stats_from_ns {
-                        s.lost += 1;
-                    }
-                    let (id, v) = (s.id_lost, s.lost as f64);
-                    self.obs.set(now, id, v);
+            if f.mcast == 0 {
+                self.lose_frame(now, stream as usize, frame);
+            } else {
+                for m in self.mcast[f.mcast as usize - 1].below(port as u32) {
+                    self.lose_frame(now, m as usize, frame);
                 }
+            }
+        }
+    }
+
+    fn lose_frame(&mut self, now: u64, si: usize, k: u32) {
+        let s = &mut self.streams[si];
+        if let Some(tr) = s.frames.get_mut(&k) {
+            if !tr.lost {
+                tr.lost = true;
+                if tr.release_t >= self.obs.stats_from_ns {
+                    s.lost += 1;
+                }
+                let (id, v) = (s.id_lost, s.lost as f64);
+                self.obs.set(now, id, v);
             }
         }
     }
@@ -1317,7 +1576,7 @@ impl NetSim {
                     Note::SharedBufferFull
                 },
             );
-            self.mark_lost(now, &frame);
+            self.mark_lost(now, &frame, port);
             return;
         }
         let p = &mut self.ports[port];
@@ -1356,11 +1615,42 @@ impl NetSim {
         }
     }
 
-    fn start_tx(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+    /// Strict priority; on a shaped NIC a data frame also waits until the bucket holds its bytes.
+    fn pick_queue(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) -> Option<usize> {
         let p = &mut self.ports[port];
-        let Some(qi) = (0..8).rev().find(|&i| !p.queues[i].is_empty()) else {
+        let Some(sh) = p.shaper.as_mut() else {
+            return (0..8).rev().find(|&i| !p.queues[i].is_empty());
+        };
+        sh.refill(now);
+        let mut wait: Option<u64> = None;
+        for i in (0..8).rev() {
+            let Some(f) = p.queues[i].front() else {
+                continue;
+            };
+            if matches!(f.payload, Payload::Ptp { .. }) {
+                return Some(i);
+            }
+            let need = sh.need(f.bytes);
+            if sh.tokens >= need - 1e-6 {
+                sh.tokens -= need;
+                return Some(i);
+            }
+            let dt = ((need - sh.tokens) / sh.rate_bps * 1e9).ceil().max(1.0) as u64;
+            wait = Some(wait.map_or(dt, |w| w.min(dt)));
+        }
+        let t = now + wait?;
+        if sh.wake.is_none_or(|w| w < now || w > t) {
+            sh.wake = Some(t);
+            q.schedule(SimTimeNs(t), Ev::ShaperReady { port: port as u32 });
+        }
+        None
+    }
+
+    fn start_tx(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+        let Some(qi) = self.pick_queue(now, port, q) else {
             return;
         };
+        let p = &mut self.ports[port];
         let frame = p.queues[qi].pop_front().unwrap();
         p.q_bytes[qi] -= frame.bytes as u64;
         p.busy = true;
@@ -1379,6 +1669,9 @@ impl NetSim {
             p.id_busy,
         );
         let (node, peer, prop, ber) = (p.node, p.peer, p.prop_ns, p.ber);
+        // The frame reaches the wire after the PHY; a `phy` timestamp is taken there.
+        let (phy_tx, wire_t) = (p.phy_tx_ns, now + sfd_ns + p.phy_tx_ns);
+        let ts_t = if p.ts_at_phy { wire_t } else { now + sfd_ns };
         self.obs.set(now, occ, qb);
         self.obs.set(now, cnt, ql);
         self.obs.set(now, idb, 1.0);
@@ -1391,13 +1684,14 @@ impl NetSim {
             }
         }
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
+        self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
         if let Payload::Ptp { msg, from, to } = frame.payload {
             if from as usize == node && msg.is_event() {
                 let ts = {
                     let n = &mut self.nodes[node];
-                    n.osc.timestamp(now + sfd_ns, &mut n.rng)
+                    n.osc.timestamp(ts_t, &mut n.rng)
                 };
                 let at = self.ports[port].loc;
                 self.log(now, EventKind::PtpTx, at, &frame, qi as u8, ts, Note::None);
@@ -1435,16 +1729,18 @@ impl NetSim {
                     0.0,
                     Note::BitError,
                 );
-                self.mark_lost(now, &frame);
+                self.mark_lost(now, &frame, port);
                 return;
             }
         }
+        // Wire, then the receiver's PHY: `rx_start` is when the frame starts at its MAC.
+        let after = phy_tx + prop + self.ports[peer].phy_rx_ns;
         q.schedule(
-            SimTimeNs(now + end_ns + prop),
+            SimTimeNs(now + end_ns + after),
             Ev::Rx {
                 port: peer as u32,
                 frame,
-                rx_start: now + sfd_ns + prop,
+                rx_start: now + sfd_ns + after,
             },
         );
     }
@@ -1457,6 +1753,12 @@ impl NetSim {
         rx_start: u64,
         q: &mut EventQueue<Ev>,
     ) {
+        // At the wire, before this port's PHY.
+        let wire_t = rx_start - self.ports[port].phy_rx_ns;
+        self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
+        if frame.mcast != 0 {
+            return self.on_mcast_rx(now, port, frame, q);
+        }
         let node = self.ports[port].node;
         let route = &self.routes[frame.route as usize];
         if (frame.hop as usize) + 1 < route.len() {
@@ -1480,8 +1782,13 @@ impl NetSim {
         match frame.payload {
             Payload::Ptp { msg, from, to } => {
                 let (ts, clk_ts) = if msg.is_event() {
+                    let ts_t = if self.ports[port].ts_at_phy {
+                        wire_t
+                    } else {
+                        rx_start
+                    };
                     let n = &mut self.nodes[node];
-                    capture(&n.osc, &n.clock, rx_start, &mut n.rng)
+                    capture(&n.osc, &n.clock, ts_t, &mut n.rng)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1538,7 +1845,7 @@ impl NetSim {
                     0.0,
                     Note::ReassemblyBufferFull,
                 );
-                self.mark_lost(now, frame);
+                self.lose_frame(now, si as usize, k);
                 return;
             }
             let r = n.reasm.entry(key).or_insert(Reasm {
@@ -1572,7 +1879,12 @@ impl NetSim {
                 return;
             }
         }
-        // Datagram delivered.
+        // Datagram delivered: to the application after the listener's receive path
+        // (`stack.rxProcessing`), which counts in its latency.
+        let done = {
+            let n = &mut self.nodes[node];
+            now + s_to_ns(n.rng.sample(&n.host.rx_processing))
+        };
         let s = &mut self.streams[si as usize];
         let g = s.dgram_group.get(d as usize).copied().unwrap_or(0) as usize;
         let Some(tr) = s.frames.get_mut(&k) else {
@@ -1581,7 +1893,7 @@ impl NetSim {
         tr.remaining = tr.remaining.saturating_sub(1);
         if let Some(&rel) = tr.group_release.get(g) {
             if rel != u64::MAX {
-                tr.max_dgram_lat = tr.max_dgram_lat.max(now.saturating_sub(rel));
+                tr.max_dgram_lat = tr.max_dgram_lat.max(done.saturating_sub(rel));
             }
         }
         if self.obs.full() {
@@ -1602,7 +1914,7 @@ impl NetSim {
         if counted {
             s.delivered += 1;
             s.latencies_ns.push(lat);
-            s.max_span_ns = s.max_span_ns.max(now - tr.release_t);
+            s.max_span_ns = s.max_span_ns.max(done - tr.release_t);
             if s.deadline_ns.is_some_and(|dl| lat > dl) {
                 s.deadline_misses += 1;
             }
@@ -1618,7 +1930,7 @@ impl NetSim {
         self.obs.set(now, ids.2, vals.2);
         if self.obs.full() {
             let at = self.nodes[node].loc_stack;
-            let span = now - tr.release_t;
+            let span = done - tr.release_t;
             self.log_timed(
                 now,
                 EventKind::FrameDone,
@@ -1640,17 +1952,7 @@ impl NetSim {
             let (id, v, idd) = (n.id_reasm, n.reasm_used as f64, n.id_reasm_drops);
             self.obs.set(now, id, v);
             self.obs.add(now, idd, 1.0);
-            let s = &mut self.streams[key.0 as usize];
-            if let Some(tr) = s.frames.get_mut(&key.1) {
-                if !tr.lost {
-                    tr.lost = true;
-                    if tr.release_t >= self.obs.stats_from_ns {
-                        s.lost += 1;
-                    }
-                    let (id, v) = (s.id_lost, s.lost as f64);
-                    self.obs.set(now, id, v);
-                }
-            }
+            self.lose_frame(now, key.0 as usize, key.1);
         }
     }
 
@@ -1675,6 +1977,7 @@ impl NetSim {
             pcp: self.spec.gptp.ptp_pcp,
             route,
             hop: 0,
+            mcast: 0,
             payload: Payload::Ptp {
                 msg,
                 from: from as u32,
@@ -1693,7 +1996,9 @@ impl NetSim {
         }
         let down = self.nodes[g].gptp.downstream.clone();
         for (d, r) in down {
-            self.send_ptp(now, g, d, r, Ptp::Sync { seq: self.sync_seq }, q);
+            if self.nodes[g].gptp.down_as_capable(d) {
+                self.send_ptp(now, g, d, r, Ptp::Sync { seq: self.sync_seq }, q);
+            }
         }
         let c = &self.nodes[g].clock;
         let next = c
@@ -1733,7 +2038,8 @@ impl NetSim {
                 }
             }
             Ptp::PdelayReq { seq } => {
-                if let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() {
+                let gp = &mut self.nodes[node].gptp;
+                if let Some(pd) = gp.pd_ix(to).map(|i| &mut gp.pdelay[i]) {
                     if pd.seq == seq {
                         pd.t1 = Some(ts);
                     }
@@ -1741,12 +2047,10 @@ impl NetSim {
             }
             Ptp::PdelayResp { seq, .. } => {
                 // Two-step responder: t3 goes out in the Resp_Follow_Up.
-                let r = self.nodes[to]
-                    .gptp
-                    .upstream
-                    .map(|(_, _, r_down)| r_down)
-                    .unwrap();
-                self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, t3: ts }, q);
+                let gp = &self.nodes[node].gptp;
+                if let Some(r) = gp.pd_ix(to).map(|i| gp.pdelay[i].r_out) {
+                    self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, t3: ts }, q);
+                }
             }
             _ => {}
         }
@@ -1760,18 +2064,16 @@ impl NetSim {
         if sseq != fseq {
             return;
         }
-        let (mld, nrr) = gp
-            .pdelay
-            .as_ref()
-            .map(|p| (p.mld_ns, p.nrr))
-            .unwrap_or((0.0, 1.0));
+        let (mld, nrr) = gp.up_pd().map(|p| (p.mld_ns, p.nrr)).unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let mut out = Vec::new();
         let gp = &mut self.nodes[node].gptp;
         for (i, pend) in gp.pending.iter_mut().enumerate() {
             if let Some((seq, t_eg)) = *pend {
                 if seq == fseq {
-                    let c = corr + rr_cum * (mld + (t_eg - t_in));
+                    // 802.1AS 11.2.14.2.1: upstreamTxTime = ingress - neighborPropDelay /
+                    // neighborRateRatio (the link delay is measured in the neighbor's time base).
+                    let c = corr + rr_cum * (mld / nrr + (t_eg - t_in));
                     out.push((gp.downstream[i], c));
                     *pend = None;
                 }
@@ -1801,7 +2103,9 @@ impl NetSim {
     ) {
         match msg {
             Ptp::Sync { seq } => {
-                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from) {
+                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from)
+                    || !self.upstream_as_capable(node)
+                {
                     return;
                 }
                 self.nodes[node].gptp.sync_in = Some((seq, ts, clk_ts));
@@ -1816,11 +2120,15 @@ impl NetSim {
                             .unwrap_or(0)
                     };
                     for (d, r) in down {
+                        if !self.nodes[node].gptp.down_as_capable(d) {
+                            continue;
+                        }
                         let frame = Frame {
                             bytes: SYNC_B.max(64),
                             pcp: self.spec.gptp.ptp_pcp,
                             route: r,
                             hop: 0,
+                            mcast: 0,
                             payload: Payload::Ptp {
                                 msg: Ptp::Sync { seq },
                                 from: node as u32,
@@ -1838,7 +2146,9 @@ impl NetSim {
                 corr,
                 rr,
             } => {
-                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from) {
+                if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from)
+                    || !self.upstream_as_capable(node)
+                {
                     return;
                 }
                 self.nodes[node].gptp.fu_in = Some((seq, origin, corr, rr));
@@ -1850,14 +2160,15 @@ impl NetSim {
                 self.try_relay_follow_up(now, node, q);
             }
             Ptp::PdelayReq { seq } => {
-                // Responder: reply to the initiator along its downward route.
-                let Some((_, _, r_down)) = self.nodes[from].gptp.upstream else {
-                    return;
-                };
-                self.send_ptp(now, node, from, r_down, Ptp::PdelayResp { seq, t2: ts }, q);
+                // Responder: reply on the port the request came in on.
+                let gp = &self.nodes[node].gptp;
+                if let Some(r) = gp.pd_ix(from).map(|i| gp.pdelay[i].r_out) {
+                    self.send_ptp(now, node, from, r, Ptp::PdelayResp { seq, t2: ts }, q);
+                }
             }
             Ptp::PdelayResp { seq, t2 } => {
-                if let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() {
+                let gp = &mut self.nodes[node].gptp;
+                if let Some(pd) = gp.pd_ix(from).map(|i| &mut gp.pdelay[i]) {
                     if pd.seq == seq {
                         pd.t2 = t2;
                         pd.t4 = Some(ts);
@@ -1865,9 +2176,10 @@ impl NetSim {
                 }
             }
             Ptp::PdelayRespFu { seq, t3 } => {
-                let Some(pd) = self.nodes[node].gptp.pdelay.as_mut() else {
+                let Some(ix) = self.nodes[node].gptp.pd_ix(from) else {
                     return;
                 };
+                let pd = &mut self.nodes[node].gptp.pdelay[ix];
                 let (Some(t1), Some(t4)) = (pd.t1, pd.t4) else {
                     return;
                 };
@@ -1875,7 +2187,7 @@ impl NetSim {
                     return;
                 }
                 pd.history.push_back((t3, t4));
-                if pd.history.len() > 8 {
+                if pd.history.len() > self.spec.gptp.nrr_window as usize {
                     pd.history.pop_front();
                 }
                 if pd.history.len() >= 2 {
@@ -1886,35 +2198,62 @@ impl NetSim {
                 }
                 pd.mld_ns = (((t4 - t1) * pd.nrr - (t3 - pd.t2)) / 2.0).max(0.0);
                 pd.outstanding = false;
+                pd.lost_run = 0;
                 let (im, iv, ir, nv) = (pd.id_mld, pd.mld_ns * 1e-9, pd.id_nrr, pd.nrr);
                 self.obs.set(now, im, iv);
                 self.obs.set(now, ir, nv);
+                let ok = iv <= self.spec.gptp.neighbor_prop_delay_thresh_s;
+                self.set_as_capable(now, node, ix, ok);
             }
         }
     }
 
-    fn on_pdelay_timer(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
-        let Some((u, r_up, _)) = self.nodes[node].gptp.upstream else {
+    /// 802.1AS asCapable of one of a node's ports (fixed true with `asCapableStatic`).
+    fn set_as_capable(&mut self, now: u64, node: usize, ix: usize, v: bool) {
+        if self.spec.gptp.as_capable_static {
             return;
-        };
-        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+        }
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
+        if pd.as_capable != v {
+            pd.as_capable = v;
+            if let Some(id) = pd.id_as_capable {
+                self.obs.set(now, id, v as u8 as f64);
+            }
+        }
+    }
+
+    /// Sync and Follow_Up are only taken from an asCapable upstream port.
+    fn upstream_as_capable(&self, node: usize) -> bool {
+        self.nodes[node].gptp.up_pd().is_none_or(|p| p.as_capable)
+    }
+
+    /// 802.1AS MDPdelayReq: the interval timer runs on the port's LocalClock (the free-running
+    /// oscillator), not on the synchronized time, so neighbours' requests drift apart.
+    fn on_pdelay_timer(&mut self, now: u64, node: usize, ix: usize, q: &mut EventQueue<Ev>) {
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
+        let (u, r_up) = (pd.peer, pd.r_out);
         if pd.outstanding {
             pd.lost += 1;
+            pd.lost_run += 1;
             let (id, v) = (pd.id_lost, pd.lost as f64);
             self.obs.set(now, id, v);
+            if pd.lost_run > self.spec.gptp.allowed_lost_responses {
+                self.set_as_capable(now, node, ix, false);
+            }
         }
-        let pd = self.nodes[node].gptp.pdelay.as_mut().unwrap();
+        let pd = &mut self.nodes[node].gptp.pdelay[ix];
         pd.seq = pd.seq.wrapping_add(1);
         pd.outstanding = true;
         pd.t1 = None;
         pd.t4 = None;
         let seq = pd.seq;
         self.send_ptp(now, node, u, r_up, Ptp::PdelayReq { seq }, q);
-        let c = &self.nodes[node].clock;
+        let c = &self.nodes[node].osc;
         let next = c
             .true_at(c.read(now) + self.pdelay_interval_ns as f64)
             .max(now + 1);
-        q.schedule(SimTimeNs(next), Ev::PdelayTimer { node: node as u32 });
+        let (node, ix) = (node as u32, ix as u32);
+        q.schedule(SimTimeNs(next), Ev::PdelayTimer { node, ix });
     }
 
     /// 802.1AS syncReceiptTimeout: a slave that has had no Sync for `syncReceiptTimeout` Sync
@@ -1951,8 +2290,7 @@ impl NetSim {
     ) {
         let (mld, nrr) = self.nodes[node]
             .gptp
-            .pdelay
-            .as_ref()
+            .up_pd()
             .map(|p| (p.mld_ns, p.nrr))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
@@ -2098,6 +2436,7 @@ impl NetSim {
             }
             let sp = &self.spec.streams.iter().find(|x| x.name == s.name).unwrap();
             streams.push(StreamSummary {
+                multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
                 name: s.name.clone(),
                 talker: self.nodes[s.talker].name.clone(),
                 listener: self.nodes[s.listener].name.clone(),
@@ -2129,15 +2468,28 @@ impl NetSim {
                 syncs_received: n.gptp.syncs,
                 last_sync_s: n.servo.last_sync_t.map(|t| t as f64 * 1e-9),
                 max_abs_offset_after_settle_s: n.max_abs_offset_after_settle,
-                mean_link_delay_s: n.gptp.pdelay.as_ref().map(|p| p.mld_ns * 1e-9),
-                neighbor_rate_ratio: n.gptp.pdelay.as_ref().map(|p| p.nrr),
-                pdelay_lost: n.gptp.pdelay.as_ref().map(|p| p.lost).unwrap_or(0),
+                mean_link_delay_s: n.gptp.up_pd().map(|p| p.mld_ns * 1e-9),
+                neighbor_rate_ratio: n.gptp.up_pd().map(|p| p.nrr),
+                pdelay_lost: n.gptp.up_pd().map(|p| p.lost).unwrap_or(0),
             })
             .collect::<Vec<_>>();
         let ports = self
             .ports
             .iter()
-            .map(|p| PortSummary {
+            .enumerate()
+            .map(|(pi, p)| PortSummary {
+                pdelay: self.nodes[p.node]
+                    .gptp
+                    .pdelay
+                    .iter()
+                    .find(|d| d.port == pi)
+                    .map(|d| PortPdelaySummary {
+                        requests: d.seq,
+                        mean_link_delay_s: d.mld_ns * 1e-9,
+                        neighbor_rate_ratio: d.nrr,
+                        lost: d.lost,
+                        as_capable: d.as_capable,
+                    }),
                 path: p.path.clone(),
                 speed_bps: p.speed_bps,
                 utilization: p.busy_ns as f64 / end.max(1) as f64,
@@ -2249,6 +2601,229 @@ impl NetSim {
     }
 }
 
+// ------------------------------------------------------------------------------------------
+// packet capture
+// ------------------------------------------------------------------------------------------
+
+impl NetSim {
+    /// Capture path of a port: `<system>.<node>.<port>`, what capture globs match.
+    pub fn port_capture_path(&self, port: usize) -> String {
+        let p = &self.ports[port];
+        format!("{}.{}", self.nodes[p.node].path, p.name)
+    }
+
+    /// Capture paths of every port, in model order.
+    pub fn capture_paths(&self) -> Vec<String> {
+        (0..self.ports.len())
+            .map(|i| self.port_capture_path(i))
+            .collect()
+    }
+
+    /// Record the frames of every port whose capture path matches one of `globs` (`*` and `?`;
+    /// an empty list selects every port) into `sink`, both directions, with full wire bytes
+    /// ([`crate::wire`]). Egress is stamped when the destination MAC starts leaving the port,
+    /// ingress when it starts arriving; a frame lost to a bit error is seen leaving, not
+    /// arriving. Returns the selected capture paths. Call before [`NetSim::run`].
+    pub fn capture_ports(&mut self, globs: &[String], sink: Box<dyn CaptureSink>) -> Vec<String> {
+        let paths = self.capture_paths();
+        let selected: Vec<bool> = paths
+            .iter()
+            .map(|p| globs.is_empty() || globs.iter().any(|g| crate::observe::glob_match(g, p)))
+            .collect();
+        // Longest frame time of any port: the largest frame (MTU + headers) at the slowest link.
+        let max_frame = self.streams.iter().map(|s| s.mtu).max().unwrap_or(1500) as f64 + 64.0;
+        let horizon_ns = self
+            .ports
+            .iter()
+            .map(|p| ((max_frame + 8.0) * 8.0 * 1e9 / p.speed_bps).ceil() as u64 + p.phy_rx_ns + 1)
+            .max()
+            .unwrap_or(0);
+        let chosen = paths
+            .into_iter()
+            .zip(&selected)
+            .filter(|(_, s)| **s)
+            .map(|(p, _)| p)
+            .collect();
+        self.capture = Some(CaptureRt {
+            selected,
+            sink,
+            records: 0,
+            error: None,
+            pending: Default::default(),
+            seq: 0,
+            horizon_ns,
+        });
+        chosen
+    }
+
+    /// End the capture: the number of records written, or the first write error.
+    pub fn finish_capture(&mut self) -> std::io::Result<u64> {
+        match self.capture.take() {
+            None => Ok(0),
+            Some(mut c) => {
+                c.release(u64::MAX);
+                match c.error.take() {
+                    Some(e) => Err(e),
+                    None => c.sink.flush().map(|_| c.records),
+                }
+            }
+        }
+    }
+
+    fn capture_frame(&mut self, now: u64, t: u64, port: usize, frame: &Frame, dir: Direction) {
+        match &self.capture {
+            Some(c) if c.selected[port] && c.error.is_none() => {}
+            _ => return,
+        }
+        let bytes = self.frame_bytes(frame);
+        let len = bytes.len() as u32;
+        let rec = CaptureRecord {
+            time: SimTimeNs(t),
+            port: self.port_capture_path(port),
+            direction: dir,
+            packet: PacketBytes::new(bytes, len, PacketProvenance::Synthetic)
+                .expect("stored length equals frame length"),
+        };
+        let c = self.capture.as_mut().unwrap();
+        c.seq += 1;
+        c.pending
+            .push(std::cmp::Reverse(PendingRecord { t, seq: c.seq, rec }));
+        // Records made from now on are stamped no earlier than now - horizon.
+        let before = now.saturating_sub(c.horizon_ns);
+        c.release(before);
+    }
+
+    /// Wire bytes of a frame (destination MAC to the end of the payload, no FCS).
+    fn frame_bytes(&self, frame: &Frame) -> Vec<u8> {
+        let b = match frame.payload {
+            Payload::Data {
+                stream,
+                frame: k,
+                dgram,
+                frag,
+                ..
+            } => self.data_bytes(frame, stream as usize, k, dgram, frag as usize),
+            Payload::Ptp { msg, from, to } => {
+                self.ptp_bytes(frame, msg, from as usize, to as usize)
+            }
+        };
+        wire::pad_to(b, frame.bytes as usize - 4)
+    }
+
+    fn data_bytes(&self, f: &Frame, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
+        let pcp = f.pcp;
+        let s = &self.streams[si];
+        let payload = s
+            .groups
+            .iter()
+            .flat_map(|g| g.1.iter())
+            .nth(dgram as usize)
+            .copied()
+            .unwrap_or(0);
+        // The talker stamps with its own UTC clock: the local time it released the datagram's
+        // group on (its schedule, so every copy of the datagram carries the same bytes) on the
+        // PTP timescale, minus the TAI-UTC offset.
+        let group = s.dgram_group.get(dgram as usize).copied().unwrap_or(0) as usize;
+        let local = s.phase_local_ns
+            + k as f64 * s.period_local_ns
+            + s.groups.get(group).map_or(0.0, |g| g.0);
+        let g = &self.spec.gptp;
+        let release_ns = ((g.ptp_epoch_s as i128 - g.utc_offset_s as i128) * 1_000_000_000
+            + local.floor() as i128)
+            .max(0) as u64;
+        let ipv6 = matches!(s.ip, IpVersion::Ipv6);
+        let d = wire::Datagram {
+            stream: si as u32,
+            frame: k,
+            dgram,
+            count: k as u64 * s.dgram_count as u64 + dgram as u64 + 1,
+            release_ns,
+            payload,
+            ipv6,
+            src_node: s.talker,
+            dst_mac: wire::port_mac(s.listener, 0),
+            dst_ip4: wire::ipv4_of(s.listener),
+            dst_ip6: wire::ipv6_of(s.listener),
+        };
+        let d = match f.mcast {
+            0 => d,
+            g => {
+                let m = &self.mcast[g as usize - 1];
+                wire::Datagram {
+                    dst_mac: m.mac,
+                    dst_ip4: m.ip4,
+                    dst_ip6: m.ip6,
+                    ..d
+                }
+            }
+        };
+        let udp = wire::udp_datagram(&d);
+        let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };
+        let tag = s.vlan.then_some((pcp, wire::DATA_VID));
+        let mut b = wire::eth_header(d.dst_mac, wire::port_mac(s.talker, 0), tag, ethertype);
+        b.extend(wire::ip_fragment(&d, &udp, s.mtu, frag));
+        b
+    }
+
+    /// Local index of a global port at its node.
+    fn local_port(&self, port: usize) -> usize {
+        port - self.nodes[self.ports[port].node].port_base
+    }
+
+    fn ptp_bytes(&self, frame: &Frame, msg: Ptp, from: usize, to: usize) -> Vec<u8> {
+        let route = &self.routes[frame.route as usize];
+        let out = route[0] as usize;
+        let src_port = self.local_port(out);
+        let source = (wire::clock_identity(from), src_port as u16 + 1);
+        let requester = || {
+            let last = *route.last().unwrap() as usize;
+            let at = self.ports[last].peer.unwrap_or(last);
+            debug_assert_eq!(self.ports[at].node, to);
+            (wire::clock_identity(to), self.local_port(at) as u16 + 1)
+        };
+        let m = match msg {
+            Ptp::Sync { .. } => wire::PtpMsg::Sync,
+            Ptp::FollowUp {
+                origin, corr, rr, ..
+            } => wire::PtpMsg::FollowUp {
+                origin_ns: origin,
+                correction_ns: corr,
+                rate_ratio: rr,
+            },
+            Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
+            Ptp::PdelayResp { t2, .. } => wire::PtpMsg::PdelayResp {
+                t2_ns: t2,
+                requester: requester(),
+            },
+            Ptp::PdelayRespFu { t3, .. } => wire::PtpMsg::PdelayRespFu {
+                t3_ns: t3,
+                requester: requester(),
+            },
+        };
+        let g = &self.spec.gptp;
+        let interval = match msg {
+            Ptp::PdelayReq { .. } => g.log_pdelay_req_interval,
+            _ => g.log_sync_interval,
+        };
+        let h = wire::PtpHeader {
+            domain: g.domain_number,
+            source,
+            sequence_id: msg.seq() as u16,
+            log_interval: interval as i8,
+            epoch_s: g.ptp_epoch_s,
+        };
+        // 802.1AS frames are untagged; `ptpPcp` is only their priority inside a node.
+        let mut b = wire::eth_header(
+            wire::GPTP_MAC,
+            wire::port_mac(from, src_port),
+            None,
+            wire::ETH_PTP,
+        );
+        b.extend(wire::ptp_message(&m, &h));
+        b
+    }
+}
+
 /// Elaborate-free convenience: build and run.
 pub fn simulate(spec: NetSpec) -> Result<(RunSummary, Observer), String> {
     simulate_to(spec, None)
@@ -2260,14 +2835,57 @@ pub fn simulate_to(
     spec: NetSpec,
     out: Option<(&std::path::Path, crate::columnar::RunFormat)>,
 ) -> Result<(RunSummary, Observer), String> {
+    simulate_with_capture(spec, out, None).map(|(s, o, _)| (s, o))
+}
+
+/// Ports to capture and where the records go (see [`NetSim::capture_ports`]).
+pub struct CaptureRequest {
+    /// Capture-path globs (`<system>.<node>.<port>`); empty = every port.
+    pub ports: Vec<String>,
+    pub sink: Box<dyn CaptureSink>,
+}
+
+/// What a capture recorded.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaptureResult {
+    /// Capture paths of the selected ports.
+    pub ports: Vec<String>,
+    pub records: u64,
+}
+
+/// [`simulate_to`], also capturing full frames at the requested ports.
+pub fn simulate_with_capture(
+    spec: NetSpec,
+    out: Option<(&std::path::Path, crate::columnar::RunFormat)>,
+    capture: Option<CaptureRequest>,
+) -> Result<(RunSummary, Observer, Option<CaptureResult>), String> {
     let mut sim = NetSim::new(spec)?;
     if let Some((dir, fmt)) = out {
         sim.obs
             .stream_to(dir, fmt)
             .map_err(|e| format!("failed to create run directory '{}': {e}", dir.display()))?;
     }
+    let ports = capture.map(|c| sim.capture_ports(&c.ports, c.sink));
+    if matches!(&ports, Some(p) if p.is_empty()) {
+        let all = sim.capture_paths();
+        let shown: Vec<&str> = all.iter().take(4).map(String::as_str).collect();
+        return Err(format!(
+            "no port matches the capture globs (ports are named like {}{})",
+            shown.join(", "),
+            if all.len() > 4 { ", ..." } else { "" }
+        ));
+    }
     let summary = sim.run();
-    Ok((summary, sim.obs))
+    let result = match ports {
+        None => None,
+        Some(ports) => {
+            let records = sim
+                .finish_capture()
+                .map_err(|e| format!("packet capture failed: {e}"))?;
+            Some(CaptureResult { ports, records })
+        }
+    };
+    Ok((summary, sim.obs, result))
 }
 
 #[cfg(test)]

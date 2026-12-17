@@ -374,6 +374,8 @@ pub fn enum_literal(v: &str) -> &str {
 
 struct Reader<'w> {
     warnings: &'w mut Vec<String>,
+    /// Values the code supplied because neither the model nor the library gave one.
+    defaulted: Vec<String>,
 }
 
 impl Reader<'_> {
@@ -389,20 +391,27 @@ impl Reader<'_> {
         }
     }
     fn f64_or(&mut self, t: &Feat, path: &str, ctx: &str, dflt: f64) -> f64 {
-        self.f64(t, path, ctx).unwrap_or(dflt)
+        self.f64(t, path, ctx).unwrap_or_else(|| {
+            self.defaulted.push(format!("{ctx}.{path} = {dflt}"));
+            dflt
+        })
     }
     fn lit<'t>(&mut self, t: &'t Feat, path: &str) -> Option<&'t str> {
         t.raw(path).map(enum_literal)
     }
-    fn bool_or(&mut self, t: &Feat, path: &str, dflt: bool) -> bool {
+    fn bool_or(&mut self, t: &Feat, path: &str, ctx: &str, dflt: bool) -> bool {
         match t.raw(path) {
             Some("true") => true,
             Some("false") => false,
-            _ => dflt,
+            _ => {
+                self.defaulted.push(format!("{ctx}.{path} = {dflt}"));
+                dflt
+            }
         }
     }
     fn dist(&mut self, t: &Feat, path: &str, ctx: &str) -> Dist {
         let Some(d) = t.get(path) else {
+            self.defaulted.push(format!("{ctx}.{path} = fixed 0"));
             return Dist::default();
         };
         let kind = match d.raw("kind").map(enum_literal) {
@@ -584,11 +593,24 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
     let sx = format!("{cx}.servo");
     let tsp = match r.lit(c, "timestampPoint") {
         Some("mac") => TimestampPoint::Mac,
-        Some("software") => TimestampPoint::Software,
-        _ => TimestampPoint::Phy,
+        Some("software") => {
+            r.warnings.push(format!(
+                "{cx}.timestampPoint = software: stack timestamping latency is not simulated yet; timestamps are taken at the MAC"
+            ));
+            TimestampPoint::Software
+        }
+        Some("phy") => TimestampPoint::Phy,
+        other => {
+            r.defaulted.push(format!(
+                "{cx}.timestampPoint = phy ({other:?} in the model)"
+            ));
+            TimestampPoint::Phy
+        }
     };
     ClockSpec {
         drift_bound_ppm: r.f64_or(c, "nominalDriftPpm", &cx, 25.0),
+        drift_ppm: r.f64(c, "driftPpm", &cx),
+        initial_offset_s: r.f64(c, "startOffset", &cx),
         drift_wander_ppm_per_s: r.f64_or(c, "driftWanderPpmPerS", &cx, 0.0),
         initial_offset_bound_s: r.f64_or(c, "initialOffset", &cx, 1e-3),
         timestamp_resolution_s: r.f64_or(c, "timestampResolution", &cx, 8e-9),
@@ -633,7 +655,7 @@ fn traffic(r: &mut Reader, rel: &Feat, pk: &Feat, ctx: &str, bytes: f64) -> Opti
         },
         mtu_b: r.f64_or(pk, "mtu", &px, 1500.0),
         udp_payload_b: r.f64_or(pk, "udpPayloadPerDatagram", &px, 1472.0).max(1.0),
-        vlan_tagged: r.bool_or(pk, "vlanTagged", true),
+        vlan_tagged: r.bool_or(pk, "vlanTagged", &px, true),
         pcp: r.f64_or(pk, "pcp", &px, 0.0).clamp(0.0, 7.0) as u8,
         bytes_per_frame: bytes,
     })
@@ -727,6 +749,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
     let mut warnings = Vec::new();
     let mut r = Reader {
         warnings: &mut warnings,
+        defaulted: Vec::new(),
     };
 
     // ---- nodes ----
@@ -788,7 +811,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                     "{ctx}.forwarding = cutThrough: simulated as storeAndForward for now"
                 ));
             }
-            let preemption = r.bool_or(f, "egress.preemptionEnabled", false);
+            let preemption = r.bool_or(f, "egress.preemptionEnabled", &ctx, false);
             if preemption {
                 r.warnings.push(format!(
                     "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"
@@ -805,19 +828,60 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 shared_buffer_b: r.f64(f, "sharedBuffer", &ctx),
                 shaper,
                 preemption,
+                multicast_entries: r
+                    .f64(f, "multicastEntries", &ctx)
+                    .map(|v| v.max(0.0).round() as u32),
+                flood_unknown_multicast: match r.lit(f, "unknownMulticast") {
+                    Some("drop") => false,
+                    Some("flood") => true,
+                    other => {
+                        r.defaulted.push(format!(
+                            "{ctx}.unknownMulticast = flood ({other:?} in the model)"
+                        ));
+                        true
+                    }
+                },
             })
         } else {
             None
         };
-        let empty = Feat::default();
-        let st = f.get("stack").unwrap_or(&empty);
+        // Bridges have no host stack: nothing of theirs is read or simulated as one.
         let sx = format!("{ctx}.stack");
-        let host = HostSpec {
-            tx_processing: r.dist(st, "txProcessing", &sx),
-            rx_processing: r.dist(st, "rxProcessing", &sx),
-            reassembly_timeout_s: r.f64_or(st, "reassemblyTimeout", &sx, 30.0),
-            reassembly_buffer_b: r.f64_or(st, "reassemblyBuffer", &sx, 4_194_304.0),
+        let host = match f.get("stack") {
+            Some(st) => HostSpec {
+                tx_processing: r.dist(st, "txProcessing", &sx),
+                rx_processing: r.dist(st, "rxProcessing", &sx),
+                reassembly_timeout_s: r.f64_or(st, "reassemblyTimeout", &sx, 30.0),
+                reassembly_buffer_b: r.f64_or(st, "reassemblyBuffer", &sx, 4_194_304.0),
+            },
+            None => HostSpec {
+                tx_processing: Dist::default(),
+                rx_processing: Dist::default(),
+                reassembly_timeout_s: 0.0,
+                reassembly_buffer_b: 0.0,
+            },
         };
+        let egress_shaper = f.get("nic").and_then(|nic| {
+            let nx = format!("{ctx}.nic");
+            let rate = r.f64(nic, "shapingRate", &nx)?;
+            let burst = r.f64_or(nic, "shapingBurst", &nx, 1542.0);
+            if rate <= 0.0 || burst <= 0.0 {
+                r.warnings.push(format!(
+                    "{nx}: shapingRate and shapingBurst must be positive; the NIC is not shaped"
+                ));
+                return None;
+            }
+            if let Some(avg) = r.f64(f, "avgDataRate", &ctx).filter(|&a| rate < a) {
+                r.warnings.push(format!(
+                    "{nx}.shapingRate = {rate} bit/s is below avgDataRate = {avg} bit/s: \
+                     the NIC queue grows without bound"
+                ));
+            }
+            Some(ShaperSpec {
+                rate_bps: rate,
+                burst_b: burst,
+            })
+        });
         nodes.push(NodeSpec {
             name: name.clone(),
             kind,
@@ -828,7 +892,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             host,
             avg_data_rate_bps: r.f64(f, "avgDataRate", &ctx),
             frame_rate_hz: r.f64(f, "frameRate", &ctx),
-            grandmaster_capable: r.bool_or(f, "isGrandmasterCapable", false),
+            grandmaster_capable: r.bool_or(f, "isGrandmasterCapable", &ctx, false),
+            egress_shaper,
         });
     }
     let node_ix = |n: &str| nodes.iter().position(|x| x.name == n);
@@ -977,6 +1042,11 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             deadline_s: r.f64(&merged, "deadline", &ctx),
             traffic: tr,
             allocated_links: Vec::new(),
+            broadcast: r.bool_or(&merged, "broadcast", &ctx, false),
+            group: merged
+                .raw("group")
+                .map(|g| g.trim().trim_matches('"').to_string())
+                .filter(|g| !g.is_empty()),
         });
     }
     for (from, to) in &allocs {
@@ -1005,7 +1075,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         r.warnings
             .push(format!("{gx}.grandmaster does not name a network node"));
     }
-    let bmca = r.bool_or(gp, "bmcaEnabled", false);
+    let bmca = r.bool_or(gp, "bmcaEnabled", &px, false);
     if bmca {
         r.warnings.push(format!(
             "{px}.bmcaEnabled: BMCA is not simulated yet; using the static grandmaster"
@@ -1020,8 +1090,15 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         allowed_lost_responses: r.f64_or(gp, "allowedLostResponses", &px, 3.0) as u32,
         neighbor_prop_delay_thresh_s: r.f64_or(gp, "neighborPropDelayThresh", &px, 8e-7),
         bmca_enabled: bmca,
-        two_step: r.bool_or(gp, "twoStep", true),
+        two_step: r.bool_or(gp, "twoStep", &px, true),
         ptp_pcp: r.f64_or(gp, "ptpPcp", &px, 7.0).clamp(0.0, 7.0) as u8,
+        domain_number: r.f64_or(gp, "domainNumber", &px, 0.0).clamp(0.0, 255.0) as u8,
+        as_capable_static: r.bool_or(gp, "asCapableStatic", &px, true),
+        nrr_window: r.f64_or(gp, "neighborRateRatioWindow", &px, 8.0).max(2.0) as u32,
+        ptp_epoch_s: r
+            .f64_or(gf, "ptpEpoch", &gx, crate::spec::DEFAULT_PTP_EPOCH_S as f64)
+            .max(0.0) as u64,
+        utc_offset_s: r.f64_or(gf, "currentUtcOffset", &gx, 37.0) as i32,
     };
     if !gptp.two_step {
         r.warnings
@@ -1117,6 +1194,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         }
     }
 
+    let code_defaults = std::mem::take(&mut r.defaulted);
     Ok(NetSpec {
         system,
         nodes,
@@ -1126,6 +1204,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         sim,
         requirements,
         warnings,
+        code_defaults,
     })
 }
 

@@ -40,6 +40,7 @@ rsysdsl net-sim net32.sysml --out run --format arrows   # the same as Arrow IPC
 rsysdsl net-sim net32.sysml --out run.jsonl             # one JSONL file
 rsysdsl net-sim net32.sysml --set 'sw*.kind=transparent' --set sim.duration=4 --strict
 rsysdsl net-sim net32.sysml --spec               # the elaborated network, without simulating
+rsysdsl net-sim net32.sysml --pcapng sw1.pcapng --capture '*.sw1.*'   # full frames at sw1's ports
 
 # 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
@@ -68,18 +69,60 @@ The `--set` path is relative to the system part. Its first segment may be a glob
 ## What is modelled
 
 - **Clocks.** Each node has a free-running oscillator and a disciplined clock.
-  - The oscillator's drift is drawn in ±`nominalDriftPpm`, and its initial offset in ±`initialOffset`, from (seed, SysML path). Random-walk wander is optional.
+  - The oscillator's drift is drawn in ±`nominalDriftPpm`, and its initial offset in ±`initialOffset`, from (seed, SysML path); `driftPpm` and `startOffset` on a clock set them exactly (`--set cam1.clock.driftPpm=12.5`), leaving every other clock's draw as it was. Random-walk wander is optional.
   - Every gPTP timestamp is taken on the oscillator (802.1AS LocalClock), quantized to `timestampResolution`, with jitter added.
+  - `timestampPoint`: `phy` stamps at the wire, so the ports' `phyTxLatency`/`phyRxLatency` are compensated; `mac` stamps at the MAC, so PHY latency becomes link delay and any asymmetry becomes time error; `software` is warned about and stamped at the MAC (stack latency is not simulated).
   - Talkers release their frames on the disciplined clock, so sync error moves the bursts.
 - **gPTP.**
-  - Pdelay (`meanLinkDelay`, `neighborRateRatio`).
+  - Pdelay (`meanLinkDelay`, `neighborRateRatio`) on every gPTP port, as 802.1AS: each link is
+    measured from both ends, and a port answers its neighbour's requests as well as sending its
+    own. The upstream port's measurement corrects Sync; each port's result is in the run summary
+    (`ports[].pdelay`) and as `<port>.meanLinkDelay` / `.neighborRateRatio` / `.pdelayLost`.
+    The request timer runs on the port's free-running oscillator (LocalClock), not on the
+    synchronized time, so neighbours' requests drift apart at their oscillators' ppm difference.
+    Each port's first request falls at a point of the first interval drawn from (seed, port
+    path) (`tests/pdelay.rs`).
   - Two-step Sync/Follow_Up from the static grandmaster.
   - Time-aware bridges correct for residence time and rate ratio. Transparent bridges forward gPTP like data, so their queueing becomes time error.
   - A PI servo with the `unlocked → locking → locked → holdover` state machine and the sync receipt timeout.
+  - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh` (upstream: Sync is taken; downstream: Sync is sent), and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
 - **Traffic.**
   - Release patterns: `paced`, `perLineBurst`, `singleBurst`, over `activeFraction` of each period.
   - UDP datagrams of `udpPayloadPerDatagram`. IPv4 fragments at 1480 B; IPv6 uses a fragment header, at 1448 B.
   - VLAN PCP → queue mapping.
+  - **Multicast.** A talker's streams with the same `group` (`:>> group = "front";`) are released
+    and sent once, to the group MAC (`01:00:5e:…` from `239.1.0.n`, or `33:33:…` from
+    `ff3e::8000:n`), and replicated by the bridges' multicast forwarding tables. A table's entries
+    are the union of the member streams' paths (shortest or allocated), which must form a tree.
+    A member whose path leaves the tree, whose traffic differs from the first member's, or whose
+    listener already listens is sent as unicast, with a warning. `multicastEntries` on a bridge
+    caps its table (groups in model order); a group without an entry there is counted in
+    `<bridge>.multicastTable.misses` and flooded to every other connected port
+    (`unknownMulticast = flood`, the default, as a switch without IGMP/MLD snooping) or dropped
+    (`drop`). Delivery, latency,
+    deadlines and loss stay per listener: a copy lost on one branch is lost only for the listeners
+    below it (`tests/multicast.rs`).
+  - **Broadcast.** A stream with `broadcast = true` goes to `ff:ff:ff:ff:ff:ff` (IPv4
+    255.255.255.255; IPv6, which has no broadcast, all-nodes `ff02::1`) and every bridge floods
+    it. Its `to` end station is the tracked listener. Every other end station receives each copy
+    and discards it, counted in `<node>.stack.unwantedFrames`, as is any flooded multicast that
+    reaches a station outside its group.
+  - **Loops.** No spanning tree is simulated, so flooding in a looped topology circulates like a
+    real broadcast storm: links fill up and copies multiply until the run ends. The run warns,
+    naming the link that closes the loop.
+  - **Bursts and NIC shaping.** Unless shaped, a talker's NIC sends a released burst back to
+    back at line rate, and bursts from several talkers with the same phase meet in a switch
+    queue; with a finite `egress.queues.capacity` or `sharedBuffer` the excess is tail-dropped,
+    and a frame with a dropped datagram is lost. `nic.shapingRate` (bit/s) puts a token bucket
+    on an end station's NIC: data frames leave at most at that rate on average, with at most
+    `nic.shapingBurst` (default 1542 B, one full frame on the wire) back to back. Bytes count on
+    the wire (frame + 20 B preamble and gap). gPTP frames are never held by the shaper. The
+    burst then waits in the talker's own NIC queue (its `max_occupancy_b` in the run summary),
+    so shaping trades switch drops for talker-side latency. A rate below the node's
+    `avgDataRate` is warned about, because that queue then grows without bound.
+    `tests/shaping.rs`: on the reference network, with every sensor at `singleBurst` and 64 kB
+    per switch queue, aligned unshaped bursts lose frames at both switches. Staggered phases or
+    shaped cameras lose none; shaping only some talkers leaves the others' bursts dropping.
 - **Bridges.**
   - Store-and-forward, with fabric latency.
   - 8 queues per egress port, served in strict priority.
@@ -88,9 +131,9 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     unlimited, bounded only by `sharedBuffer`), and `egress.pcpToQueue` is the PCP map. Both are
     read from the bridge's `egress` and apply to every port of that node, because the model has
     no per-port egress binding yet. A port's own `pcpToQueue` is used only when the node has none.
-  - Links: per-direction propagation delay with asymmetry, and bit errors.
+  - Links: per-direction propagation delay with asymmetry, and bit errors. Each port adds its `phyTxLatency` / `phyRxLatency` between its MAC and the wire.
 - **Listeners.**
-  - Reassembly, with its buffer and timeout.
+  - Reassembly, with its buffer and timeout, then the receive path (`stack.rxProcessing`), which counts in latency.
   - Each frame's latency is its worst datagram's latency, from the datagram's release to its last byte. `deadline` applies to this.
   - Losses are tracked wherever they happen.
 - **Requirements.**
@@ -174,6 +217,57 @@ The 32×6 run logs 29.7 M changes and 11.2 M events. Against JSONL, Parquet outp
 and 7.0× (32×6) faster end to end, 29× and 34× smaller, and needs 19× and 75× less memory; what remains is mostly the simulation itself
 (compare the `summary` rows).
 
+### Packet capture
+
+`net-sim --pcapng FILE` writes every frame seen at the selected ports (`--capture GLOB`, repeatable,
+on `<system>.<node>.<port>`; default every port) as full Ethernet bytes, without FCS. Wireshark,
+tshark and scapy read it with no errors or warnings: one interface per port, inbound and outbound
+flags, nanosecond simulation timestamps in strict time order (egress when the destination MAC starts
+leaving the port, ingress when it starts arriving; a frame lost to a bit error leaves but never
+arrives). The run header lists the file and ports under `captures`, so `net-view` lists them.
+Capturing never changes the run (`tests/sim_capture.rs`).
+
+The bytes (`src/wire.rs`):
+
+- **Addresses** come from model indices: node `n`, port `p` has the locally administered MAC
+  `02:00:nn:nn:00:(p+1)`, IPv4 `10.0.x.y` and IPv6 `fd00::(n+1)`.
+- **Data** frames are UDP datagrams from port 49152+stream to 5001+stream, fragmented exactly as the
+  simulator sizes them (IPv4 offsets or the IPv6 fragment header), with valid IPv4 header and UDP
+  checksums, an 802.1Q tag (the stream's PCP, VID 1) when the stream is tagged. The payload starts
+  like an iperf3 UDP packet: the talker's UTC send time (its own clock, PTP time minus
+  `currentUtcOffset`) in seconds and microseconds, and the packet count; then the stream, frame
+  and datagram numbers.
+- **gPTP** frames are IEEE 802.1AS-2020 messages, untagged, to `01:80:C2:00:00:0E` (`ptpPcp` is
+  only their priority inside a node), so a ptp4l client model can take them as they are:
+  - header: majorSdoId 1, PTP 2.1, `domainNumber` from the profile, flags twoStep (Sync,
+    Pdelay_Resp) and ptpTimescale, correctionField in 2^-16 ns, sourcePortIdentity = node MAC as
+    EUI-64 + port number from 1, controlField as IEEE 1588, logMessageInterval (0x7F on the
+    Pdelay responses);
+  - Sync (two-step), Follow_Up with preciseOriginTimestamp, the accumulated correction and the
+    information TLV (cumulativeScaledRateOffset = (rateRatio − 1)·2^41), Pdelay_Req,
+    Pdelay_Resp (t2) and Pdelay_Resp_Follow_Up (t3) with the requestingPortIdentity;
+  - **time domains**: each timestamp is on the clock 802.1AS takes it on: preciseOriginTimestamp
+    on the grandmaster, t2/t3 on the responder's free-running oscillator (LocalClock), and the
+    correction in grandmaster time. All of them are on the PTP (TAI) timescale:
+    `GptpDomain.ptpEpoch` (default 2026-01-01 UTC = 1767225637 s TAI) plus the node's local time.
+    Timestamps carry whole nanoseconds, and their fraction goes into the correctionField.
+    Relays correct by `rateRatio·(residence + meanLinkDelay/neighborRateRatio)`
+    (802.1AS 11.2.14);
+  - check: tshark computes each link's mean propagation delay from the captured Pdelay
+    timestamps alone and gets the modelled cable delay.
+
+Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
+
+## Model values only
+
+Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.
+When neither gives one, the elaborator still supplies a value but lists it in
+`NetSpec.code_defaults`, and `net-sim` prints the list as a warning. That list is empty for the
+reference model and for every network the builder generates (`tests/model_params.rs`,
+`tests/builder_matrix.rs`). Physical constants of Ethernet, IP and UDP (preamble, inter-frame
+gap, header sizes, the minimum frame) are fixed by the standards, not modelled. Packet
+addresses are derived from the model's structure (see Packet capture).
+
 ## Not simulated yet
 
 The simulator reports each of these as a warning; none is ignored silently.
@@ -185,8 +279,7 @@ The simulator reports each of these as a warning; none is ignored silently.
 | Cut-through forwarding | P3 |
 | BMCA | P3 |
 | Closed control loops | P4 |
-| pcapng sink | P5 |
 | Prefixed units (G8) | — |
 
-gPTP crossing a transparent bridge is sent once per downstream gPTP node; there is no
-multicast replication inside the bridge.
+gPTP crossing a transparent bridge is sent once per downstream gPTP node; it does not use the
+multicast tables.

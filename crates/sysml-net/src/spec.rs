@@ -97,6 +97,12 @@ pub struct ServoSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockSpec {
     pub drift_bound_ppm: f64,
+    /// Exact drift (ppm) when the model gives one; else drawn in +-`drift_bound_ppm`.
+    #[serde(default)]
+    pub drift_ppm: Option<f64>,
+    /// Exact offset (s) at t = 0 when the model gives one; else drawn in +-the bound.
+    #[serde(default)]
+    pub initial_offset_s: Option<f64>,
     pub drift_wander_ppm_per_s: f64,
     pub initial_offset_bound_s: f64,
     pub timestamp_resolution_s: f64,
@@ -117,6 +123,14 @@ pub struct PortSpec {
     pub queue_capacity_b: [Option<f64>; 8],
 }
 
+impl PortSpec {
+    /// Lower a checked Rust model policy into the legacy simulator fields.
+    pub fn apply_queue_policy(&mut self, policy: &crate::model::EgressQueuePolicy) {
+        self.pcp_to_queue = *policy.pcp_to_queue();
+        self.queue_capacity_b = policy.capacities().map(|c| c.map(|b| b.bytes() as f64));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeSpec {
     pub kind: BridgeKind,
@@ -125,6 +139,12 @@ pub struct BridgeSpec {
     pub shared_buffer_b: Option<f64>,
     pub shaper: String,
     pub preemption: bool,
+    /// Multicast forwarding table size (entries); `None` = unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multicast_entries: Option<u32>,
+    /// Flood a multicast frame with no table entry to every port but the ingress (else drop).
+    #[serde(default = "default_true")]
+    pub flood_unknown_multicast: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +168,18 @@ pub struct NodeSpec {
     pub avg_data_rate_bps: Option<f64>,
     pub frame_rate_hz: Option<f64>,
     pub grandmaster_capable: bool,
+    /// End stations: the NIC's egress token-bucket shaper for data frames (`nic.shapingRate`).
+    /// `None`: the NIC sends at line rate, so a burst leaves back to back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_shaper: Option<ShaperSpec>,
+}
+
+/// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
+/// bytes back to back. Bytes are counted on the wire (frame plus 20 B preamble and gap).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShaperSpec {
+    pub rate_bps: f64,
+    pub burst_b: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +219,14 @@ pub struct StreamSpec {
     pub traffic: TrafficSpec,
     /// Links allocated in the model (`allocate s to l;`), in model order. Empty = shortest path.
     pub allocated_links: Vec<usize>,
+    /// Multicast group: the streams of one talker with the same group are sent once and
+    /// replicated by the bridges' multicast forwarding tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Sent to the broadcast address and flooded by every bridge; `listener` is the end station
+    /// whose delivery is tracked, every other end station receives and discards it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broadcast: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,7 +240,41 @@ pub struct GptpSpec {
     pub neighbor_prop_delay_thresh_s: f64,
     pub bmca_enabled: bool,
     pub two_step: bool,
+    /// Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS).
     pub ptp_pcp: u8,
+    #[serde(default)]
+    pub domain_number: u8,
+    /// Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
+    /// only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
+    /// delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
+    #[serde(default = "default_true")]
+    pub as_capable_static: bool,
+    /// Pdelay exchanges the neighborRateRatio estimate spans.
+    #[serde(default = "default_nrr_window")]
+    pub nrr_window: u32,
+    /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
+    /// timestamp on the wire is this plus the node's local time.
+    #[serde(default = "default_ptp_epoch_s")]
+    pub ptp_epoch_s: u64,
+    /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
+    #[serde(default = "default_utc_offset_s")]
+    pub utc_offset_s: i32,
+}
+
+/// 2026-01-01T00:00:00 UTC on the PTP timescale (TAI = UTC + 37 s).
+pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
+
+fn default_ptp_epoch_s() -> u64 {
+    DEFAULT_PTP_EPOCH_S
+}
+fn default_true() -> bool {
+    true
+}
+fn default_nrr_window() -> u32 {
+    8
+}
+fn default_utc_offset_s() -> i32 {
+    37
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -241,6 +315,10 @@ pub struct NetSpec {
     pub requirements: Vec<RequirementSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
+    /// Values the elaborator had to supply because neither the model nor the SysmlStdNet
+    /// library gave one (`<path> = <value>`). Empty for a model on the bundled library.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_defaults: Vec<String>,
 }
 
 impl NetSpec {

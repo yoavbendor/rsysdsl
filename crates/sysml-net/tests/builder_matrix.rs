@@ -33,6 +33,11 @@ fn check_point(p: &BuilderParams, validate: bool) -> NetSpec {
         assert!(v.valid && v.warning_count == 0, "{p:?}: {v:#?}\n{text}");
     }
     let spec = elaborate_units(&u, &ElaborateOptions::default()).unwrap();
+    assert!(
+        spec.code_defaults.is_empty(),
+        "{p:?}: {:?}",
+        spec.code_defaults
+    );
     let count = |k: NodeKind| spec.nodes.iter().filter(|n| n.kind == k).count() as u32;
     assert_eq!(count(NodeKind::Sensor), p.sensors);
     assert_eq!(count(NodeKind::Bridge), p.switches);

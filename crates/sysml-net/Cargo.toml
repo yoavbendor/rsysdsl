@@ -23,3 +23,7 @@ parquet = ["rnanoarrow/parquet"]
 
 [dev-dependencies]
 sysml-emit = { workspace = true }
+
+[[example]]
+name = "network_wasm"
+crate-type = ["cdylib"]

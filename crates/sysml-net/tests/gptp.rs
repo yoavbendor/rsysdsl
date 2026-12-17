@@ -93,3 +93,48 @@ fn a_slave_that_never_synchronizes_fails_sync_accuracy() {
         v.measured
     );
 }
+
+/// An exact `driftPpm` / `startOffset` on one clock replaces its draw and leaves every other
+/// clock's draw as it was.
+#[test]
+fn exact_drift_and_start_offset_replace_the_draw_for_that_clock_only() {
+    use sysml_net::elaborate::{elaborate_units, ElaborateOptions, Override};
+    let spec_with = |sets: &[&str]| {
+        let opts = ElaborateOptions {
+            root: None,
+            overrides: sets
+                .iter()
+                .map(|s| s.parse::<Override>().unwrap())
+                .collect(),
+        };
+        elaborate_units(&sysml_net::reference_units(), &opts).unwrap()
+    };
+    let base = ["sim.duration=0.3", "sim.traceLevel=summary"];
+    let spec = spec_with(&base);
+    let gm = spec.gptp.grandmaster;
+    let node = spec
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(i, n)| Some(*i) != gm && n.bridge.is_none())
+        .map(|(_, n)| n.name.clone())
+        .unwrap();
+    let drift = format!("{node}.clock.driftPpm=12.5");
+    let offset = format!("{node}.clock.startOffset=0.0002 [s]");
+    let set = spec_with(&[base[0], base[1], &drift, &offset]);
+    let ni = set.node_index(&node).unwrap();
+    assert_eq!(set.nodes[ni].clock.drift_ppm, Some(12.5));
+    assert!((set.nodes[ni].clock.initial_offset_s.unwrap() - 2e-4).abs() < 1e-12);
+    assert_eq!(set.warnings, spec.warnings, "the settings add no warning");
+
+    let (a, _) = sysml_net::sim::simulate(spec).unwrap();
+    let (b, _) = sysml_net::sim::simulate(set).unwrap();
+    for (ca, cb) in a.clocks.iter().zip(&b.clocks) {
+        if ca.node == node {
+            assert_eq!(cb.drift_ppm, 12.5);
+            assert_ne!(ca.drift_ppm, 12.5);
+        } else {
+            assert_eq!(ca.drift_ppm, cb.drift_ppm, "{}", ca.node);
+        }
+    }
+}

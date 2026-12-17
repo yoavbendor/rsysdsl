@@ -8,12 +8,16 @@
 //!   its SysML path in [`observe::Observer`].
 
 pub mod builder;
+pub mod capture;
 pub mod columnar;
 pub mod elaborate;
+pub mod model;
 pub mod observe;
+pub mod packet;
 pub mod sim;
 pub mod spec;
 pub mod view;
+pub mod wire;
 
 /// The `SysmlStdNet` library (SysML v2 text).
 pub const STD_NET_SYSML: &str = include_str!("../sysml/SysmlStdNet.sysml");
