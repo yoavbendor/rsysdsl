@@ -225,7 +225,11 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         pl, ml = prev.get("logic", {}), m.get("logic", {})
         pc = pl.get("checked", pl.get("statements", 0) - pl.get("unchecked", 0)) if pl else None
         mc = ml.get("checked", ml.get("statements", 0) - ml.get("unchecked", 0)) if ml else None
-        if pl and ml and pl.get("unchecked") and mc <= pc:
+        # a round that writes stated numeric bounds has deepened the requirements on another axis: it is not held to
+        # the logic count as well (one focused round, not every axis at once)
+        bounds_written = (prev.get("requirements", {}).get("numeric_tbd") or 0) > \
+            (m.get("requirements", {}).get("numeric_tbd") or 0)
+        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written:
             # before the first constraint exists, the round is kept but does not count as growth (stalled);
             # once the model has one, a round that adds none is rejected
             (dec["reasons"] if pc else dec.setdefault("holds", [])).append(

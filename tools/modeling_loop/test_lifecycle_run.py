@@ -412,6 +412,15 @@ def test_ratchet_insists_on_writing_stated_bounds(tmp_path, monkeypatch):
     assert dec["decision"] == "stalled" and dec["holds"] and not dec["reasons"]
     dec = run(2)
     assert dec["decision"] == "accepted" and "requirements with a stated bound still TBD 5 -> 2" in dec["progress"]
+    # writing bounds is requirement progress: the round is not also held to the logic count
+    logic = {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}
+    (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "numeric_tbd": 5}, "logic": logic}))
+    cur = {**base, "facts": {"part_of": 2}, "n_facts": 2, "requirements": {**req, "numeric_tbd": 2}, "logic": logic}
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+    assert ratchet.decide(proj, 1, dry=True)["decision"] == "accepted"
+    cur["requirements"] = {**req, "numeric_tbd": 5}
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "rejected" and any("a constraint reaches" in r for r in dec["reasons"])
 
 
 def test_requirement_metrics_split_adds_nothing():
