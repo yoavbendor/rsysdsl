@@ -781,6 +781,25 @@ enum Commands {
         strict: bool,
     },
 
+    /// Analyze structural, logical, sensitivity-tension, and UNSAT-core co-dependence between requirements.
+    Codependence {
+        /// Optional requirement ID(s) or name(s) (0 = full model matrix, 1 = all peers of that req, 2+ = pairwise).
+        #[arg(long = "req")]
+        reqs: Vec<String>,
+        /// `.sysml` files to analyze (mutually exclusive with `--model`).
+        #[arg(long, num_args = 1.., conflicts_with = "model")]
+        files: Vec<PathBuf>,
+        /// Built-in showcase model to analyze.
+        #[arg(long)]
+        model: Option<String>,
+        /// Perturbation percentage for `what-if` sensitivity tension detection (default 10%).
+        #[arg(long, default_value_t = 10.0)]
+        delta_pct: f64,
+        /// Output format: json or markdown.
+        #[arg(long, default_value = "json")]
+        format: String,
+    },
+
     /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
     Note {
         /// Short description of current modeling intent, decision, or obstacle.
@@ -1029,6 +1048,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
         Commands::BlastRadius { .. } => "blast-radius",
+        Commands::Codependence { .. } => "codependence",
     }
 }
 
@@ -1401,6 +1421,20 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             model.as_deref().unwrap_or("apollo11-model"),
             &format,
             strict,
+            pretty,
+        ),
+        Commands::Codependence {
+            reqs,
+            files,
+            model,
+            delta_pct,
+            format,
+        } => cmd::cmd_codependence(
+            &reqs,
+            &files,
+            model.as_deref().unwrap_or("apollo11-model"),
+            delta_pct,
+            &format,
             pretty,
         ),
         Commands::Note {

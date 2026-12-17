@@ -5,6 +5,7 @@
 pub mod audit;
 pub mod blast_radius;
 pub mod budget;
+pub mod codependence;
 pub mod design_space;
 pub mod emit;
 pub mod emit_cli;
@@ -44,6 +45,10 @@ pub use blast_radius::{
 pub use budget::{
     analyze_budgets, overall_not_applicable, render_budget_markdown, BudgetLimits, BudgetReport,
     BudgetStatus, DomainRollup, HotSpot, RollupMode, TimingBudget, UntrackedAttr,
+};
+pub use codependence::{
+    compute_codependence, render_codependence_markdown, CodependenceReport,
+    RequirementPairCoupling, TensionDriver,
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use emit::{

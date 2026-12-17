@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sysml_emit::{
-    analyze_budgets, compute_blast_radius, elevate_model, emit_model, overall_not_applicable,
-    render_blast_radius_markdown, render_budget_markdown, render_elevate_markdown,
-    render_reconcile_markdown, render_refute_markdown, render_trade_study_markdown,
-    render_what_if_markdown, BudgetLimits, KgExport, ModelAspect, ReconcileSeverity, RefuteLimits,
+    analyze_budgets, compute_blast_radius, compute_codependence, elevate_model, emit_model,
+    overall_not_applicable, render_blast_radius_markdown, render_budget_markdown,
+    render_codependence_markdown, render_elevate_markdown, render_reconcile_markdown,
+    render_refute_markdown, render_trade_study_markdown, render_what_if_markdown, BudgetLimits,
+    KgExport, ModelAspect, ReconcileSeverity, RefuteLimits,
 };
 use sysml_lift::lift_sysml_units;
 
@@ -357,6 +358,52 @@ pub(crate) fn cmd_blast_radius(
             req
         );
         ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+pub(crate) fn cmd_codependence(
+    reqs: &[String],
+    files: &[PathBuf],
+    model: &str,
+    delta_pct: f64,
+    format: &str,
+    pretty: bool,
+) -> ExitCode {
+    let is_markdown = match format.to_ascii_lowercase().as_str() {
+        "json" => false,
+        "markdown" | "md" => true,
+        other => {
+            eprintln!("error: unknown format '{other}' (expected 'json' or 'markdown')");
+            return ExitCode::from(2);
+        }
+    };
+    if !delta_pct.is_finite() || delta_pct < 0.0 {
+        eprintln!("error: --delta-pct must be a finite non-negative number");
+        return ExitCode::from(2);
+    }
+    let (label, ir_model) = match load_model(model, files) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let report = compute_codependence(label, &ir_model, reqs, delta_pct);
+    if is_markdown {
+        let md = render_codependence_markdown(&report);
+        trace_log::emit_output("markdown", &md);
+        print!("{md}");
+    } else {
+        print_json(&report, pretty);
+    }
+
+    if !report.missing_requirements.is_empty() {
+        eprintln!(
+            "error: requirement(s) not found in model '{}': {}",
+            report.model,
+            report.missing_requirements.join(", ")
+        );
+        ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
     }
