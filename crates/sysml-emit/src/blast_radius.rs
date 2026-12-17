@@ -69,6 +69,13 @@ pub struct BlastRadiusReport {
     pub affected_states: Vec<String>,
     pub affected_safety: Vec<String>,
     pub affected_products: Vec<String>,
+    /// `Logic: ...` statements declared via `#[sysml::require_logic("...")]` on this requirement
+    /// (and its transitive downstream refinements).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logic_statements: Vec<String>,
+    /// Other requirements sharing at least one `#[sysml::require_logic]` predicate or constant term.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logically_coupled_requirements: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -643,6 +650,8 @@ pub fn compute_blast_radius(
             affected_states: Vec::new(),
             affected_safety: Vec::new(),
             affected_products: Vec::new(),
+            logic_statements: Vec::new(),
+            logically_coupled_requirements: Vec::new(),
             notes: vec![format!(
                 "Requirement `{req_query}` was not found in non-library packages of `{model_name}`."
             )],
@@ -683,6 +692,8 @@ pub fn compute_blast_radius(
             affected_states: Vec::new(),
             affected_safety: Vec::new(),
             affected_products: Vec::new(),
+            logic_statements: Vec::new(),
+            logically_coupled_requirements: Vec::new(),
             notes: vec![note],
         };
     }
@@ -1195,6 +1206,36 @@ pub fn compute_blast_radius(
         }
     }
 
+    // 3g. Logic statements & logically coupled requirements
+    let mut logic_statement_set = BTreeSet::new();
+    for t in &all_targets {
+        for line in crate::codependence::extract_logic_lines(t.def.doc.as_deref()) {
+            logic_statement_set.insert(line);
+        }
+    }
+    let logic_statements: Vec<String> = logic_statement_set.into_iter().collect();
+    let (target_preds, target_terms) = crate::codependence::extract_logic_symbols(&logic_statements);
+    let mut logically_coupled_set = BTreeSet::new();
+    if !target_preds.is_empty() || !target_terms.is_empty() {
+        for (_, qpkg, other) in &idx.req_defs {
+            let other_key = format!("{qpkg}::{}", other.name);
+            if visited_reqs.contains(&other_key) {
+                continue;
+            }
+            let other_lines = crate::codependence::extract_logic_lines(other.doc.as_deref());
+            let (other_preds, other_terms) =
+                crate::codependence::extract_logic_symbols(&other_lines);
+            if !target_preds.is_disjoint(&other_preds) || !target_terms.is_disjoint(&other_terms) {
+                let label = match &other.short_name {
+                    Some(short) => format!("{short} ({})", other.name),
+                    None => other.name.clone(),
+                };
+                logically_coupled_set.insert(label);
+            }
+        }
+    }
+    let logically_coupled_requirements: Vec<String> = logically_coupled_set.into_iter().collect();
+
     let satisfied_by: Vec<String> = satisfied_by.into_iter().collect();
     let bound_attributes: Vec<BoundTarget> = bound_attributes.into_iter().collect();
     let budget_bindings: Vec<BudgetBinding> = budget_bindings.into_iter().collect();
@@ -1224,7 +1265,8 @@ pub fn compute_blast_radius(
         + allocated_peers.len()
         + affected_states.len()
         + affected_safety.len()
-        + affected_products.len();
+        + affected_products.len()
+        + logically_coupled_requirements.len();
 
     let mut notes = Vec::new();
     if !design_coupled {
@@ -1257,6 +1299,8 @@ pub fn compute_blast_radius(
         affected_states,
         affected_safety,
         affected_products,
+        logic_statements,
+        logically_coupled_requirements,
         notes,
     }
 }
@@ -1351,6 +1395,12 @@ pub fn render_blast_radius_markdown(report: &BlastRadiusReport) -> String {
     write_list(&mut out, "Affected State Machines", &report.affected_states);
     write_list(&mut out, "Affected Safety Artifacts", &report.affected_safety);
     write_list(&mut out, "Affected Products", &report.affected_products);
+    write_list(&mut out, "Logic Statements", &report.logic_statements);
+    write_list(
+        &mut out,
+        "Logically Coupled Requirements",
+        &report.logically_coupled_requirements,
+    );
 
     if !report.notes.is_empty() {
         let _ = writeln!(out, "## Notes\n");
@@ -1856,5 +1906,55 @@ mod tests {
         assert!(md.contains("## Budget Contributors"));
         assert!(md.contains("Motor.mass [mass]"));
         assert!(md.contains("Housing.mass [mass]"));
+    }
+
+    #[test]
+    fn require_logic_couples_requirements_sharing_predicates_or_terms() {
+        let pkg = Package {
+            name: "LogicCouplingPkg".to_string(),
+            members: vec![
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("R1".to_string()),
+                    name: "DogGetsIn".to_string(),
+                    doc: Some("Logic: before(dog, window)".to_string()),
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("R2".to_string()),
+                    name: "CatStaysIn".to_string(),
+                    doc: Some("Logic: before(window, cat)".to_string()),
+                    ..Default::default()
+                }),
+                PackageMember::RequirementDef(RequirementDef {
+                    short_name: Some("R3".to_string()),
+                    name: "UnrelatedReq".to_string(),
+                    doc: Some("Logic: optics(lens, opaque)".to_string()),
+                    ..Default::default()
+                }),
+            ],
+            ..Default::default()
+        };
+
+        let report = compute_blast_radius("logic_sys", &Model::new(vec![pkg]), "R1");
+        assert!(report.found);
+        assert_eq!(
+            report.logic_statements,
+            vec!["before(dog, window)".to_string()]
+        );
+        assert_eq!(
+            report.logically_coupled_requirements,
+            vec!["R2 (CatStaysIn)".to_string()]
+        );
+        assert!(!report
+            .logically_coupled_requirements
+            .iter()
+            .any(|r| r.contains("R3") || r.contains("UnrelatedReq")));
+        assert_eq!(report.total_impacted_elements, 1);
+
+        let md = render_blast_radius_markdown(&report);
+        assert!(md.contains("## Logic Statements"));
+        assert!(md.contains("before(dog, window)"));
+        assert!(md.contains("## Logically Coupled Requirements"));
+        assert!(md.contains("R2 (CatStaysIn)"));
     }
 }
