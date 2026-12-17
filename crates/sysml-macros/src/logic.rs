@@ -900,6 +900,9 @@ pub fn package_errors(
         }
     }
     for item in items {
+        misplaced_rules(item, &mut errors);
+    }
+    for item in items {
         let syn::Item::Struct(s) = item else { continue };
         let logic: Vec<&syn::Attribute> = s
             .attrs
@@ -986,6 +989,38 @@ pub fn package_errors(
     };
     all.for_each(|e| first.combine(e));
     Some(first.to_compile_error())
+}
+
+/// `#[sysml::logic_rule]` / `#[sysml::logic_fact]` on an item inside the package instead of on the
+/// package module: an error that says where they go.
+fn misplaced_rules(item: &syn::Item, errors: &mut Vec<syn::Error>) {
+    let attrs: &[syn::Attribute] = match item {
+        syn::Item::Struct(s) => &s.attrs,
+        syn::Item::Enum(e) => &e.attrs,
+        syn::Item::Fn(f) => &f.attrs,
+        syn::Item::Const(c) => &c.attrs,
+        syn::Item::Static(s) => &s.attrs,
+        syn::Item::Mod(m) => &m.attrs,
+        syn::Item::Impl(i) => &i.attrs,
+        syn::Item::Trait(t) => &t.attrs,
+        _ => return,
+    };
+    for a in attrs {
+        for name in ["logic_rule", "logic_fact"] {
+            if crate::util::is_sysml_attr(a, name) {
+                errors.push(syn::Error::new_spanned(
+                    a,
+                    format!(
+                        "`#[sysml::{name}]` goes on the package module, under `#[sysml::package]`, not on an item \
+                         inside it:\n\
+                         #[sysml::package(name = \"...\")]\n\
+                         #[sysml::logic_rule(id = \"one_mode\", \"mode(P, A) && mode(P, B) && A != B => false\")]\n\
+                         pub mod requirements {{ ... }}"
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 /// A compiler warning from a proc macro on stable Rust: the use of a deprecated item, whose note

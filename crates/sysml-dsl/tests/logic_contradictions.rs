@@ -22,4 +22,5 @@ fn weaker_statements_make_trade_offs() {
     t.compile_fail("tests/ui/bad_logic_trade_off.rs");
     t.compile_fail("tests/ui/bad_logic_required_wins.rs");
     t.compile_fail("tests/ui/bad_strength.rs");
+    t.compile_fail("tests/ui/bad_logic_misplaced.rs");
 }

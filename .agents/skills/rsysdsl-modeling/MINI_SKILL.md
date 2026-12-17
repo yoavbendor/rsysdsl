@@ -54,6 +54,8 @@ pub mod types {
 
 // STEP 2: Requirements (limit = default or tbd_value; measured = evidence, NO default)
 #[sysml::package(name = "DemoRequirements")]
+// Logic rules and facts go here, on the package module (not on a requirement); they check its require_logic statements:
+#[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
 pub mod requirements {
     use super::*;
 

@@ -36,6 +36,19 @@ complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDS
    false`), one action per configuration and fault, no order both ways. A rule that only renames a relation checks
    nothing. `req_finder.py ... --crate <PROJ>/crate` lists the statements no constraint reaches and counts the
    relations; the ratchet rejects a round that does not lower that number while it is above zero.
+   Rules go on the package module that holds the requirements, right under `#[sysml::package]` (a rule checks only
+   its own package's statements):
+   ```rust
+   #[sysml::package(name = "Requirements")]
+   #[sysml::logic_rule(id = "one_mode", "mode(P, A) && mode(P, B) && A != B => false")]
+   #[sysml::logic_rule(id = "one_action", "action(C, F, A) && action(C, F, B) && A != B => false")]
+   pub mod requirements {
+       #[sysml::requirement(id = "SRS101")]
+       #[sysml::require_logic("action(quadruplex, fcp_fault, degrade)")]
+       pub struct Srs101;
+   }
+   ```
+   Upper-case names are variables; see `docs/LOGIC_REQUIREMENTS.md` in the checkout for the whole language.
 
 After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it says.
 
