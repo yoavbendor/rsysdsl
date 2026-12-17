@@ -359,23 +359,24 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
     (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
                                                  "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
 
-    def run(open_now, unchecked_now, facts=2):
+    def run(open_now, statements, unchecked_now, facts=2):
         cur = {**base, "facts": {"part_of": facts}, "n_facts": facts, "requirements": {**req, "open": open_now},
-               "logic": {"statements": 5, "rules": 1, "facts": 0, "unchecked": unchecked_now}}
+               "logic": {"statements": statements, "rules": 1, "facts": 0, "unchecked": unchecked_now}}
         monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
         return ratchet.decide(proj, 1, dry=True)
 
+    # before: 3 statements, 1 unreached (2 checked)
     # more structure, but the requirements batch was skipped: rejected
-    dec = run(40, 1)
+    dec = run(40, 3, 0)
     assert dec["decision"] == "rejected" and any("no requirements batch" in r for r in dec["reasons"])
-    # the batch taken, but no logic statement newly checked by a constraint: rejected
-    dec = run(25, 1)
-    assert dec["decision"] == "rejected" and any("no constraint reaches" in r for r in dec["reasons"])
-    # the batch taken and its statements related: accepted, with both as progress
-    dec = run(25, 0)
+    # the batch taken, but no more statements reached by a constraint: rejected
+    dec = run(25, 3, 1)
+    assert dec["decision"] == "rejected" and any("a constraint reaches: 2" in r for r in dec["reasons"])
+    # new unreached statements alone do not cost the round when the checked ones grow
+    dec = run(25, 10, 6)
     assert dec["decision"] == "accepted", dec["reasons"]
     assert "requirements open 40 -> 25" in dec["progress"]
-    assert "logic statements no constraint reaches 1 -> 0" in dec["progress"]
+    assert "logic statements a constraint reaches 2 -> 4" in dec["progress"]
 
 
 def test_requirement_metrics_split_adds_nothing():

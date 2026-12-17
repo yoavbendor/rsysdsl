@@ -157,7 +157,8 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     m["requirements"] = requirement_metrics(model.read_text(encoding="utf-8"), (cfg or {}).get("req_id_patterns"))
     m["requirements"]["open"] = open_requirements(proj, model, cfg)
     lgs = rf.logic_summary(rf.crate_source(proj / "crate"))
-    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {"unchecked": len(lgs["unchecked"])}
+    m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {
+        "unchecked": len(lgs["unchecked"]), "checked": lgs["statements"] - len(lgs["unchecked"])}
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -216,13 +217,18 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
                 f"no requirements batch: {mo} requirement candidates are still open (were {po}). Every round takes "
                 "the next batch of the requirements plan in survey.md: model its requirements or decide them with "
                 "harvest.py decide (req_finder.py --section <batch> lists them)")
-        pl, ml = prev.get("logic", {}).get("unchecked"), m.get("logic", {}).get("unchecked")
-        if pl and ml is not None and ml >= pl:
+        # statements a constraint reaches must grow while some are unreached; counting the checked ones (not the
+        # unreached) keeps a new logic statement from costing the round
+        pl, ml = prev.get("logic", {}), m.get("logic", {})
+        pc = pl.get("checked", pl.get("statements", 0) - pl.get("unchecked", 0)) if pl else None
+        mc = ml.get("checked", ml.get("statements", 0) - ml.get("unchecked", 0)) if ml else None
+        if pl and ml and pl.get("unchecked") and mc <= pc:
             dec["reasons"].append(
-                f"logic statements no constraint reaches: {ml} (were {pl}); nothing can contradict them. Every round "
-                "lowers this: put the statements on a few shared relations and add the constraints the sections "
-                "imply (#[sysml::logic_rule] concluding `false`: one value per part, exclusive modes or actions, "
-                "no order both ways). req_finder.py --crate <crate> lists them")
+                f"logic statements a constraint reaches: {mc} (were {pc}), with {ml.get('unchecked')} still reached by "
+                "none, so nothing can contradict them. Every round raises the first number: put statements on a few "
+                "shared relations and add the constraints the sections imply (#[sysml::logic_rule] concluding "
+                "`false`: one value per part, exclusive modes or actions, no order both ways). New logic statements "
+                "cost nothing. req_finder.py --crate <crate> lists the unreached ones")
         pu, mu = prev.get("requirements", {}).get("unconnected", 0), m.get("requirements", {}).get("unconnected", 0)
         if mu > pu:
             loose = [r["name"] for r in rf.unconnected((rdir / "model.sysml").read_text(encoding="utf-8"))]
@@ -266,8 +272,11 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         if (po_ := prq.get("open")) is not None and rq.get("open") is not None and rq["open"] < po_:
             dec["progress"].append(f"requirements open {po_} -> {rq['open']}")
         lq, plq = m.get("logic", {}), prev.get("logic", {})
-        if plq and lq.get("unchecked", 0) < plq.get("unchecked", 0):
-            dec["progress"].append(f"logic statements no constraint reaches {plq['unchecked']} -> {lq['unchecked']}")
+        if plq and lq:
+            pcq = plq.get("checked", plq.get("statements", 0) - plq.get("unchecked", 0))
+            mcq = lq.get("checked", lq.get("statements", 0) - lq.get("unchecked", 0))
+            if mcq > pcq:
+                dec["progress"].append(f"logic statements a constraint reaches {pcq} -> {mcq}")
         if rq.get("unconnected", 0) < prq.get("unconnected", 0):
             dec["progress"].append(f"requirements touching no part {prq['unconnected']} -> {rq.get('unconnected', 0)}")
         if m["coverage"]["score"] > prev["coverage"]["score"]:

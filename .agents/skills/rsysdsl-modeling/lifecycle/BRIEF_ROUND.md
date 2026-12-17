@@ -36,7 +36,9 @@ recorded reason. Otherwise your whole round is thrown away.
    `#[sysml::logic_rule]`s concluding `false`: one mode or value per part (`mode(P, A) && mode(P, B) && A != B =>
    false`), one action per configuration and fault, no order both ways. A rule that only renames a relation checks
    nothing. `req_finder.py ... --crate <PROJ>/crate` lists the statements no constraint reaches and counts the
-   relations; the ratchet rejects a round that does not lower that number while it is above zero.
+   relations; while any statement is unreached, the ratchet rejects a round that does not raise the number of
+   statements a constraint reaches. A new logic statement never costs the round: write logic for every requirement
+   that has some, rather than a TBD.
    Rules go on the package module that holds the requirements, right under `#[sysml::package]` (a rule checks only
    its own package's statements):
    ```rust
