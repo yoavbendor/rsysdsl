@@ -35,6 +35,7 @@ pub use crate::spec::{
 pub mod draft;
 pub mod dynamics;
 pub mod lower;
+pub mod packet;
 pub mod reference;
 
 pub use draft::Draft;
