@@ -189,6 +189,39 @@ pub struct BridgeSpec {
     /// Configuration checks allowed on this bridge (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+    /// How deep the classifier looks into a frame (`parserDepth`, bytes): packets keep at
+    /// least this many bytes eagerly, and a TCAM rule beyond it never matches.
+    #[serde(default = "default_parser_depth")]
+    pub parser_depth_b: u32,
+    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcam: Vec<TcamRule>,
+}
+
+fn default_parser_depth() -> u32 {
+    128
+}
+
+/// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcamRule {
+    pub name: String,
+    pub offset: u16,
+    pub value: Vec<u8>,
+    pub mask: Vec<u8>,
+    pub action: TcamAction,
+}
+
+/// What a matching TCAM rule does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TcamAction {
+    /// Discard the frame (an ACL deny).
+    Drop,
+    /// Rewrite the frame's VLAN PCP (and its egress queue) to this value.
+    SetPcp(u8),
+    /// Only count it.
+    Count,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -42,17 +42,19 @@ pub enum PayloadDesc {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Packet {
     /// The first bytes of the frame. For [`PayloadDesc::Whole`] this is the whole frame.
-    window: Vec<u8>,
+    window: Window,
     /// Frame length without FCS, after padding.
     wire_len: usize,
     eth: EthAddr,
     payload: PayloadDesc,
+    /// The datagram's UDP checksum (data packets), for the bytes past the window.
+    udp_csum: u16,
 }
 
 /// Where a fragment sits in the UDP datagram, and its IP framing.
 struct Layout {
     /// Ethernet and IP headers (and the IPv6 fragment header).
-    head: Vec<u8>,
+    head: HeadBuf,
     /// UDP bytes `body_start..body_start + body_len` follow the head.
     body_start: usize,
     body_len: usize,
@@ -71,7 +73,21 @@ impl Packet {
         wire_len: usize,
         depth: usize,
     ) -> Packet {
-        let layout = layout(&eth, d, mtu, frag);
+        Self::data_with_checksum(eth, d, mtu, frag, wire_len, depth, udp_checksum(d))
+    }
+
+    /// [`Packet::data`] with the datagram's UDP checksum given ([`udp_checksum`]), so the
+    /// fragments of one datagram compute it once.
+    pub fn data_with_checksum(
+        eth: EthAddr,
+        d: &Datagram,
+        mtu: u32,
+        frag: usize,
+        wire_len: usize,
+        depth: usize,
+        udp_csum: u16,
+    ) -> Packet {
+        let layout = layout(&eth, d, mtu, frag, udp_csum);
         let hdr = layout.head.len() + if layout.body_start == 0 { 8 } else { 0 };
         let full = (layout.head.len() + layout.body_len).max(wire_len);
         let n = depth.max(hdr).min(full);
@@ -81,6 +97,7 @@ impl Packet {
             wire_len: full,
             eth,
             payload: PayloadDesc::Data { d: *d, mtu, frag },
+            udp_csum,
         }
     }
 
@@ -107,9 +124,10 @@ impl Packet {
         };
         Packet {
             wire_len: bytes.len(),
-            window: bytes,
+            window: Window::Heap(bytes),
             eth,
             payload: PayloadDesc::Whole,
+            udp_csum: 0,
         }
     }
 
@@ -127,10 +145,10 @@ impl Packet {
     /// edits made through the typed setters) is kept as it is.
     pub fn bytes(&self) -> Vec<u8> {
         match &self.payload {
-            PayloadDesc::Whole => self.window.clone(),
+            PayloadDesc::Whole => self.window.to_vec(),
             PayloadDesc::Data { d, mtu, frag } => {
-                let l = layout(&self.eth, d, *mtu, *frag);
-                let mut out = render(&l, d, self.wire_len);
+                let l = layout(&self.eth, d, *mtu, *frag, self.udp_csum);
+                let mut out = render(&l, d, self.wire_len).into_vec();
                 out[..self.window.len()].copy_from_slice(&self.window);
                 out
             }
@@ -294,61 +312,101 @@ fn span(ipv6: bool, udp_len: usize, mtu: u32, frag: usize) -> (usize, usize) {
     (start, (start + per).min(udp_len))
 }
 
-fn layout(eth: &EthAddr, d: &Datagram, mtu: u32, frag: usize) -> Layout {
+fn layout(eth: &EthAddr, d: &Datagram, mtu: u32, frag: usize, udp_csum: u16) -> Layout {
     let udp_len = 8 + d.payload as usize;
     let (start, end) = span(d.ipv6, udp_len, mtu, frag);
     let fragmented = end - start < udp_len;
     let more = end < udp_len;
     let body_len = end - start;
     let ethertype = if d.ipv6 { ETH_IPV6 } else { ETH_IPV4 };
-    let mut head = wire::eth_header(eth.dst, eth.src, eth.tag, ethertype);
+    let mut head = HeadBuf::default();
+    head.extend_from_slice(&eth.dst);
+    head.extend_from_slice(&eth.src);
+    if let Some((pcp, vid)) = eth.tag {
+        head.extend_from_slice(&0x8100u16.to_be_bytes());
+        head.extend_from_slice(&((((pcp as u16) & 7) << 13) | (vid & 0x0fff)).to_be_bytes());
+    }
+    head.extend_from_slice(&ethertype.to_be_bytes());
     if d.ipv6 {
-        head.extend([0x60, 0, 0, 0]);
+        head.extend_from_slice(&[0x60, 0, 0, 0]);
         let plen = body_len + if fragmented { 8 } else { 0 };
-        head.extend((plen as u16).to_be_bytes());
+        head.extend_from_slice(&(plen as u16).to_be_bytes());
         head.push(if fragmented { 44 } else { 17 });
         head.push(64);
-        head.extend(d.src_ip6);
-        head.extend(d.dst_ip6);
+        head.extend_from_slice(&d.src_ip6);
+        head.extend_from_slice(&d.dst_ip6);
         if fragmented {
-            head.extend([17, 0]);
-            head.extend((((start / 8) as u16) << 3 | u16::from(more)).to_be_bytes());
-            head.extend((d.count as u32).to_be_bytes());
+            head.extend_from_slice(&[17, 0]);
+            head.extend_from_slice(&(((start / 8) as u16) << 3 | u16::from(more)).to_be_bytes());
+            head.extend_from_slice(&(d.count as u32).to_be_bytes());
         }
     } else {
-        let mut h = vec![0x45, 0];
-        h.extend(((20 + body_len) as u16).to_be_bytes());
-        h.extend((d.count as u16).to_be_bytes());
-        h.extend((u16::from(more) << 13 | (start / 8) as u16).to_be_bytes());
-        h.extend([64, 17, 0, 0]);
-        h.extend(d.src_ip4);
-        h.extend(d.dst_ip4);
-        let c = wire::checksum(&h, 0);
-        h[10..12].copy_from_slice(&c.to_be_bytes());
-        head.extend(h);
+        let at = head.len();
+        head.extend_from_slice(&[0x45, 0]);
+        head.extend_from_slice(&((20 + body_len) as u16).to_be_bytes());
+        head.extend_from_slice(&(d.count as u16).to_be_bytes());
+        head.extend_from_slice(&(u16::from(more) << 13 | (start / 8) as u16).to_be_bytes());
+        head.extend_from_slice(&[64, 17, 0, 0]);
+        head.extend_from_slice(&d.src_ip4);
+        head.extend_from_slice(&d.dst_ip4);
+        let c = wire::checksum(&head.b[at..at + 20], 0);
+        head.b[at + 10..at + 12].copy_from_slice(&c.to_be_bytes());
     }
     Layout {
         head,
         body_start: start,
         body_len,
-        udp_csum: udp_checksum(d),
+        udp_csum,
     }
 }
 
 /// The first `n` bytes of the frame described by `l`, zero-padded.
-fn render(l: &Layout, d: &Datagram, n: usize) -> Vec<u8> {
-    let head_take = l.head.len().min(n);
-    let mut out = Vec::with_capacity(n);
-    out.extend_from_slice(&l.head[..head_take]);
-    let body_take = (n - head_take).min(l.body_len);
-    out.extend(udp_range(
-        d,
-        l.body_start,
-        l.body_start + body_take,
-        l.udp_csum,
-    ));
-    out.resize(n, 0);
-    out
+fn render(l: &Layout, d: &Datagram, n: usize) -> Window {
+    let mut w = Window::zeroed(n);
+    let buf: &mut [u8] = &mut w;
+    let ht = l.head.len().min(n);
+    buf[..ht].copy_from_slice(&l.head.b[..ht]);
+    let bt = (n - ht).min(l.body_len);
+    fill_udp(&mut buf[ht..ht + bt], d, l.body_start, l.udp_csum);
+    w
+}
+
+/// `FILL[i] = i % 251`, long enough that any 251-byte run of the fill is one slice.
+static FILL: [u8; 502] = {
+    let mut t = [0u8; 502];
+    let mut i = 0;
+    while i < 502 {
+        t[i] = (i % 251) as u8;
+        i += 1;
+    }
+    t
+};
+
+/// Write UDP datagram bytes `start..start + dst.len()` (UDP offsets) into `dst`.
+fn fill_udp(dst: &mut [u8], d: &Datagram, start: usize, csum: u16) {
+    let header = udp_header(d, csum);
+    let meta = meta(d);
+    let mlen = (d.payload as usize).min(24);
+    let mut k = 0;
+    let mut j = start;
+    while k < dst.len() && j < 8 {
+        dst[k] = header[j];
+        k += 1;
+        j += 1;
+    }
+    while k < dst.len() && j - 8 < mlen {
+        dst[k] = meta[j - 8];
+        k += 1;
+        j += 1;
+    }
+    if k < dst.len() {
+        // The fill `(i % 251)` for payload index i = j - 8, copied from a table in slices.
+        let mut v = (j - 8) % 251;
+        for chunk in dst[k..].chunks_mut(251) {
+            chunk.copy_from_slice(&FILL[v..v + chunk.len()]);
+            v = (v + chunk.len()) % 251;
+        }
+    }
 }
 
 /// The metadata: the first 24 payload bytes (release s, release us, count, stream, frame,
@@ -372,27 +430,6 @@ fn udp_header(d: &Datagram, csum: u16) -> [u8; 8] {
     h[4..6].copy_from_slice(&len.to_be_bytes());
     h[6..8].copy_from_slice(&csum.to_be_bytes());
     h
-}
-
-/// UDP datagram bytes `start..end` (UDP offsets), with the given checksum in the header.
-fn udp_range(d: &Datagram, start: usize, end: usize, csum: u16) -> Vec<u8> {
-    let header = udp_header(d, csum);
-    let meta = meta(d);
-    let mlen = (d.payload as usize).min(24);
-    (start..end)
-        .map(|j| {
-            if j < 8 {
-                header[j]
-            } else {
-                let i = j - 8;
-                if i < mlen {
-                    meta[i]
-                } else {
-                    (i % 251) as u8
-                }
-            }
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -474,5 +511,80 @@ pub fn udp_checksum(d: &Datagram) -> u16 {
         0xffff
     } else {
         c
+    }
+}
+
+/// Ethernet + VLAN + IPv6 + fragment header is at most 70 bytes: built on the stack.
+struct HeadBuf {
+    b: [u8; 80],
+    n: usize,
+}
+
+impl Default for HeadBuf {
+    fn default() -> Self {
+        Self { b: [0; 80], n: 0 }
+    }
+}
+
+impl HeadBuf {
+    fn extend_from_slice(&mut self, x: &[u8]) {
+        self.b[self.n..self.n + x.len()].copy_from_slice(x);
+        self.n += x.len();
+    }
+    fn push(&mut self, v: u8) {
+        self.b[self.n] = v;
+        self.n += 1;
+    }
+    fn len(&self) -> usize {
+        self.n
+    }
+}
+
+/// A packet's header window: inline up to [`DEFAULT_WINDOW`] bytes (one allocation per packet,
+/// the packet's own), on the heap beyond that or for a whole frame.
+#[derive(Debug, Clone, PartialEq)]
+enum Window {
+    Inline { b: [u8; DEFAULT_WINDOW], n: u8 },
+    Heap(Vec<u8>),
+}
+
+impl Window {
+    fn zeroed(n: usize) -> Self {
+        if n <= DEFAULT_WINDOW && n <= u8::MAX as usize {
+            Window::Inline {
+                b: [0; DEFAULT_WINDOW],
+                n: n as u8,
+            }
+        } else {
+            Window::Heap(vec![0; n])
+        }
+    }
+}
+
+impl Window {
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Window::Heap(v) => v,
+            w => w.to_vec(),
+        }
+    }
+}
+
+impl std::ops::Deref for Window {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Window::Inline { b, n } => &b[..*n as usize],
+            Window::Heap(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Window {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Window::Inline { b, n } => &mut b[..*n as usize],
+            Window::Heap(v) => v,
+        }
     }
 }

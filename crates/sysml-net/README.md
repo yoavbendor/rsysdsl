@@ -377,6 +377,21 @@ warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
   - a sensor stream without a period: one frame per period at its frame rate.
 - `to_spec_denying_drafts()` is the release gate (`tests/net_drafts.rs`).
 
+**Packets in flight.** Every data frame carries its packet (`net::packet::Packet`). The packet
+holds an eager header window as deep as the deepest bridge `parserDepth` (default 128 B), and
+its payload is built only when read. Captures write these bytes.
+
+Bridge TCAM rules (`Bridge.tcam`: offset, value, mask, action) match them at ingress. The first
+matching rule acts:
+
+- `Drop` loses the frame, logged as `tcam deny`;
+- `SetPcp` rewrites the VLAN tag and the egress queue;
+- `Count` only counts.
+
+Hits are recorded under `<bridge>.tcam[<rule>].hits`. A rule that reaches past `parserDepth`
+gets a warning and never matches (`tests/tcam.rs`). gPTP frames carry no packet yet, so the
+rules do not see them.
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.

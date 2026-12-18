@@ -28,8 +28,8 @@
 use std::net::IpAddr;
 
 pub use crate::spec::{
-    Allow, BridgeKind, Dist, DistKind, IpVersion, LoopProtection, TimestampPoint, TraceLevel,
-    TxPattern,
+    Allow, BridgeKind, Dist, DistKind, IpVersion, LoopProtection, TcamAction, TcamRule,
+    TimestampPoint, TraceLevel, TxPattern,
 };
 
 pub mod draft;
@@ -398,6 +398,10 @@ pub struct Bridge {
     pub grandmaster_capable: bool,
     pub ports: Vec<EthPort>,
     pub egress: Egress,
+    /// How deep the classifier looks into a frame (bytes).
+    pub parser_depth_b: u32,
+    /// Classifier rules on the frame's bytes, checked in order at ingress.
+    pub tcam: Vec<TcamRule>,
 }
 
 impl Bridge {
@@ -428,6 +432,8 @@ impl Default for Bridge {
             grandmaster_capable: false,
             ports: Vec::new(),
             egress: Egress::default(),
+            parser_depth_b: 128,
+            tcam: Vec::new(),
         }
     }
 }

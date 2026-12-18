@@ -349,6 +349,7 @@ impl NetSim {
                 }
             };
             for out in outs {
+                let frame = frame.clone();
                 if lat == 0 {
                     self.enqueue(now, out as usize, frame, q);
                 } else {

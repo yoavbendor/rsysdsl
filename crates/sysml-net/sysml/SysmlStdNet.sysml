@@ -210,6 +210,7 @@ library package SysmlStdNet {
         attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood;
         attribute loopProtection : LoopProtection default LoopProtection::none; // not simulated; checked
         attribute allow : String[0..*]; // checks this bridge may fail on purpose ("l2_loop: <reason>")
+        attribute parserDepth : StorageCapacityValue default 128.0 [B]; // how deep the classifier (TCAM) looks into a frame
         part clock : PtpClock;
         ref :>> localClock = clock;
         attribute isGrandmasterCapable : Boolean default false;

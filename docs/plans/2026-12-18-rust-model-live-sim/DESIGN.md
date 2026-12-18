@@ -1,6 +1,6 @@
 # Rust model, live simulation: design note
 
-Status: proposal, 2026-12-18. Nothing here is built yet.
+Status: proposal, 2026-12-18; built in part (see Status, below section 10).
 
 **Goal:** model the system and simulate it hand in hand. The rsysdsl Rust model is the
 source of truth, and the network simulator runs straight from it, with no SysML input and no
@@ -268,15 +268,30 @@ Each step ends with every existing `sysml-net` test passing.
    - Laws are a trait (`Dynamics`), not an attribute marker.
    - They run on a fixed law step, not by lazy integration. Library laws are exact per step.
    - NIC temperature and crystal drift as a function of temperature are both covered.
-4. **Partly done.**
-   - Done:
-     - `net::packet::Packet` keeps an eager header window and builds the payload lazily.
+4. **Done for data frames.**
+   - `net::packet::Packet` keeps an eager header window and builds the payload lazily.
      - The UDP checksum comes from cached fill sums.
      - Typed fields edit the window, and a TCAM-style `matches` reads it.
      - Packets are byte-identical to `wire.rs`.
-     - Captures use packets (about 230× less work per 64 kB datagram).
-   - Not done: frames in flight are still the compact `Frame`; classifiers on bytes; the
-     events-per-second guard.
+   - Every data frame in flight carries its packet: `Frame.pkt: Option<Arc<Packet>>`, one
+     allocation per fragment, shared by multicast copies.
+     - Captures read `bytes()`.
+     - The header window is as deep as the deepest bridge `parserDepth` (default 128 B).
+   - Bridge TCAM rules (`Bridge.tcam`, `parserDepth`) match those bytes at ingress. The first
+     matching rule acts: `Drop`, `SetPcp` (rewrites the tag and the egress queue) or `Count`.
+     - Hits are counted under `<bridge>.tcam[<rule>].hits`.
+     - A rule past the parser depth gets a warning and never matches (`tests/tcam.rs`).
+   - Speed guard: `tests/sim_speed.rs` (ignored; release). It measures Baseline8 for 10 s on
+     4 cores, interleaved runs:
+     - before packets, median about 6.3 M events/s;
+     - with packets, median about 5.0 M events/s.
+   - Instructions (callgrind, 2 s): 683 M before packets, 790 M after (+16 %).
+     - Shrinking `Frame` (64 → 48 B) by moving gPTP timestamps to a side table won part of the
+       cost back, as did copying the fill from a table.
+     - The rest is the packet work itself: building the datagram, its checksum, the header and
+       the allocation.
+   - Not done: gPTP frames carry no packet yet (`pkt: None`). Their bytes are built only for
+     captures, so TCAM rules do not see them.
 5. **Partly done.**
    - Done: drafts and their warnings, including automatic drafts and the release gate.
    - Not done: `net-draft` code generation and `net-watch`.

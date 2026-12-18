@@ -24,6 +24,9 @@
 //! gPTP node (no multicast replication inside the transparent bridge).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use crate::net::packet::{EthAddr, Packet};
 
 use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
@@ -36,6 +39,7 @@ use crate::spec::*;
 use crate::wire;
 
 mod bound;
+mod classify;
 mod live;
 pub use live::LiveSim;
 mod mcast;
@@ -191,22 +195,23 @@ enum Ptp {
     Sync {
         seq: u32,
     },
+    /// `v`: (origin, correction, rate ratio) in [`NetSim::ptp_vals`].
     FollowUp {
         seq: u32,
-        origin: f64,
-        corr: f64,
-        rr: f64,
+        v: u32,
     },
     PdelayReq {
         seq: u32,
     },
+    /// `v`: t2 in [`NetSim::ptp_vals`].
     PdelayResp {
         seq: u32,
-        t2: f64,
+        v: u32,
     },
+    /// `v`: t3 in [`NetSim::ptp_vals`].
     PdelayRespFu {
         seq: u32,
-        t3: f64,
+        v: u32,
     },
 }
 
@@ -272,10 +277,14 @@ enum Payload {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Frame {
     /// Ethernet frame bytes (header, VLAN tag, payload, FCS); preamble and IFG excluded.
     bytes: u32,
+    /// Data frames: the packet itself, its header window eager and its payload lazy. Bridge
+    /// classifiers match on and edit these bytes; captures read them. Copies of a multicast
+    /// frame share it until one of them is edited.
+    pkt: Option<Arc<Packet>>,
     pcp: u8,
     route: u32,
     hop: u16,
@@ -528,6 +537,8 @@ struct NodeRt {
     id_reasm: StateId,
     id_reasm_drops: StateId,
     max_abs_offset_after_settle: f64,
+    /// Hits of each of the bridge's TCAM rules (`<node>.tcam[<rule>].hits`).
+    tcam_ids: Vec<StateId>,
 }
 
 struct FrameTrack {
@@ -672,6 +683,11 @@ pub struct NetSim {
     queue: Option<EventQueue<Ev>>,
     /// True time (ns) the run has reached.
     now_ns: u64,
+    /// Header-window depth of data packets: the deepest bridge classifier (`parserDepth`).
+    window_depth: usize,
+    /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
+    /// stays small); append-only, a few hundred entries per simulated second.
+    ptp_vals: Vec<[f64; 3]>,
 }
 
 /// Packet capture at selected ports (see [`NetSim::capture_ports`]).
@@ -920,6 +936,12 @@ impl NetSim {
                 .bridge
                 .as_ref()
                 .map(|_| obs.num(format!("{path}.sharedBufferUsed"), "B", 0.0));
+            let tcam_ids = n
+                .bridge
+                .iter()
+                .flat_map(|b| b.tcam.iter())
+                .map(|r| obs.num(format!("{path}.tcam[{}].hits", r.name), "1", 0.0))
+                .collect();
             nodes.push(NodeRt {
                 name: n.name.clone(),
                 osc: clock.clone(),
@@ -976,6 +998,7 @@ impl NetSim {
                 reasm: HashMap::new(),
                 reasm_used: 0,
                 max_abs_offset_after_settle: 0.0,
+                tcam_ids,
             });
         }
         for l in &spec.links {
@@ -1237,7 +1260,16 @@ impl NetSim {
             warnings,
             queue: None,
             now_ns: 0,
+            window_depth: 0,
+            ptp_vals: Vec::new(),
         };
+        sim.window_depth = sim
+            .spec
+            .nodes
+            .iter()
+            .filter_map(|n| n.bridge.as_ref().map(|b| b.parser_depth_b as usize))
+            .max()
+            .unwrap_or(crate::net::packet::DEFAULT_WINDOW);
         sim.build_multicast();
         Ok(sim)
     }
@@ -1248,6 +1280,11 @@ impl NetSim {
             .iter()
             .map(|p| self.ports[*p as usize].path.clone())
             .collect()
+    }
+
+    fn ptp_val(&mut self, v: [f64; 3]) -> u32 {
+        self.ptp_vals.push(v);
+        (self.ptp_vals.len() - 1) as u32
     }
 
     fn gm_time(&self, t: u64) -> f64 {
@@ -1474,9 +1511,14 @@ impl NetSim {
         for (j, payload) in dgrams.into_iter().enumerate() {
             let frags = fragment_sizes(payload, ip, mtu, vlan);
             let nf = frags.len() as u16;
+            let dgram = dg_base + j as u32;
+            let (d, eth) = self.datagram(si as usize, k, dgram, payload, mcast, pcp);
+            // One UDP checksum per datagram, from the fill's cached sums.
+            let csum = crate::net::packet::udp_checksum(&d);
             for (fi, bytes) in frags.into_iter().enumerate() {
-                let frame = Frame {
+                let mut frame = Frame {
                     bytes,
+                    pkt: None,
                     pcp,
                     route,
                     hop: 0,
@@ -1489,7 +1531,19 @@ impl NetSim {
                         nfrags: nf,
                     },
                 };
+                let wire_len = (bytes as usize).saturating_sub(4);
+                let pkt = Packet::data_with_checksum(
+                    eth.clone(),
+                    &d,
+                    mtu,
+                    fi,
+                    wire_len,
+                    self.window_depth,
+                    csum,
+                );
+                frame.pkt = Some(Arc::new(pkt));
                 for &port in &first_ports {
+                    let frame = frame.clone();
                     if tx_delay == 0 {
                         self.enqueue(now, port as usize, frame, q);
                     } else {
@@ -1621,9 +1675,11 @@ impl NetSim {
             self.mark_lost(now, &frame, port);
             return;
         }
+        let fbytes = frame.bytes as u64;
+        let logged = self.obs.full().then(|| frame.clone());
         let p = &mut self.ports[port];
         p.queues[qi].push_back(frame);
-        p.q_bytes[qi] += frame.bytes as u64;
+        p.q_bytes[qi] += fbytes;
         let (occ, cnt, qb, ql) = (
             p.ids[qi].occupancy,
             p.ids[qi].frames,
@@ -1634,13 +1690,13 @@ impl NetSim {
         self.obs.set(now, cnt, ql);
         if self.nodes[node].bridge.is_some() {
             let n = &mut self.nodes[node];
-            n.shared_used += frame.bytes as u64;
+            n.shared_used += fbytes;
             if let Some(id) = n.id_shared {
                 let v = n.shared_used as f64;
                 self.obs.set(now, id, v);
             }
         }
-        if self.obs.full() {
+        if let Some(frame) = logged {
             let at = self.ports[port].loc;
             self.log(
                 now,
@@ -1798,6 +1854,9 @@ impl NetSim {
         // At the wire, before this port's PHY.
         let wire_t = rx_start - self.ports[port].phy_rx_ns;
         self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
+        if !self.classify(now, port, &mut frame) {
+            return;
+        }
         if frame.mcast != 0 {
             return self.on_mcast_rx(now, port, frame, q);
         }
@@ -2015,6 +2074,7 @@ impl NetSim {
             _ => PDELAY_B,
         };
         let frame = Frame {
+            pkt: None,
             bytes: bytes.max(64),
             pcp: self.spec.gptp.ptp_pcp,
             route,
@@ -2069,9 +2129,7 @@ impl NetSim {
                     let r = gp.downstream[di].1;
                     let fu = Ptp::FollowUp {
                         seq,
-                        origin: ts,
-                        corr: 0.0,
-                        rr: 1.0,
+                        v: self.ptp_val([ts, 0.0, 1.0]),
                     };
                     self.send_ptp(now, node, to, r, fu, q);
                 } else {
@@ -2091,7 +2149,8 @@ impl NetSim {
                 // Two-step responder: t3 goes out in the Resp_Follow_Up.
                 let gp = &self.nodes[node].gptp;
                 if let Some(r) = gp.pd_ix(to).map(|i| gp.pdelay[i].r_out) {
-                    self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, t3: ts }, q);
+                    let v = self.ptp_val([ts, 0.0, 0.0]);
+                    self.send_ptp(now, node, to, r, Ptp::PdelayRespFu { seq, v }, q);
                 }
             }
             _ => {}
@@ -2124,9 +2183,7 @@ impl NetSim {
         for ((d, r), c) in out {
             let fu = Ptp::FollowUp {
                 seq: fseq,
-                origin,
-                corr: c,
-                rr: rr_cum,
+                v: self.ptp_val([origin, c, rr_cum]),
             };
             self.send_ptp(now, node, d, r, fu, q);
         }
@@ -2166,6 +2223,7 @@ impl NetSim {
                             continue;
                         }
                         let frame = Frame {
+                            pkt: None,
                             bytes: SYNC_B.max(64),
                             pcp: self.spec.gptp.ptp_pcp,
                             route: r,
@@ -2182,12 +2240,8 @@ impl NetSim {
                     }
                 }
             }
-            Ptp::FollowUp {
-                seq,
-                origin,
-                corr,
-                rr,
-            } => {
+            Ptp::FollowUp { seq, v } => {
+                let [origin, corr, rr] = self.ptp_vals[v as usize];
                 if self.nodes[node].gptp.upstream.map(|u| u.0) != Some(from)
                     || !self.upstream_as_capable(node)
                 {
@@ -2205,10 +2259,12 @@ impl NetSim {
                 // Responder: reply on the port the request came in on.
                 let gp = &self.nodes[node].gptp;
                 if let Some(r) = gp.pd_ix(from).map(|i| gp.pdelay[i].r_out) {
-                    self.send_ptp(now, node, from, r, Ptp::PdelayResp { seq, t2: ts }, q);
+                    let v = self.ptp_val([ts, 0.0, 0.0]);
+                    self.send_ptp(now, node, from, r, Ptp::PdelayResp { seq, v }, q);
                 }
             }
-            Ptp::PdelayResp { seq, t2 } => {
+            Ptp::PdelayResp { seq, v } => {
+                let t2 = self.ptp_vals[v as usize][0];
                 let gp = &mut self.nodes[node].gptp;
                 if let Some(pd) = gp.pd_ix(from).map(|i| &mut gp.pdelay[i]) {
                     if pd.seq == seq {
@@ -2217,7 +2273,8 @@ impl NetSim {
                     }
                 }
             }
-            Ptp::PdelayRespFu { seq, t3 } => {
+            Ptp::PdelayRespFu { seq, v } => {
+                let t3 = self.ptp_vals[v as usize][0];
                 let Some(ix) = self.nodes[node].gptp.pd_ix(from) else {
                     return;
                 };
@@ -2753,15 +2810,46 @@ impl NetSim {
     }
 
     fn data_bytes(&self, f: &Frame, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
-        let pcp = f.pcp;
-        let s = &self.streams[si];
-        let payload = s
+        match &f.pkt {
+            Some(p) => p.bytes(),
+            None => self.data_packet(f, si, k, dgram, frag, 0).bytes(),
+        }
+    }
+
+    /// The packet of fragment `frag` of datagram `dgram` of frame `k` of stream `si`.
+    fn data_packet(
+        &self,
+        f: &Frame,
+        si: usize,
+        k: u32,
+        dgram: u32,
+        frag: usize,
+        depth: usize,
+    ) -> Packet {
+        let payload = self.streams[si]
             .groups
             .iter()
             .flat_map(|g| g.1.iter())
             .nth(dgram as usize)
             .copied()
             .unwrap_or(0);
+        let (d, eth) = self.datagram(si, k, dgram, payload, f.mcast, f.pcp);
+        let wire_len = (f.bytes as usize).saturating_sub(4);
+        Packet::data(eth, &d, self.streams[si].mtu, frag, wire_len, depth)
+    }
+
+    /// Datagram `dgram` (of `payload` bytes) of frame `k` of stream `si`, and its Ethernet
+    /// addressing: what every fragment of it carries.
+    fn datagram(
+        &self,
+        si: usize,
+        k: u32,
+        dgram: u32,
+        payload: u32,
+        mcast: u16,
+        pcp: u8,
+    ) -> (wire::Datagram, EthAddr) {
+        let s = &self.streams[si];
         // The talker stamps with its own UTC clock: the local time it released the datagram's
         // group on (its schedule, so every copy of the datagram carries the same bytes) on the
         // PTP timescale, minus the TAI-UTC offset.
@@ -2788,7 +2876,7 @@ impl NetSim {
             dst_ip4: check::ipv4_of(&self.spec, s.listener),
             dst_ip6: check::ipv6_of(&self.spec, s.listener),
         };
-        let d = match f.mcast {
+        let d = match mcast {
             0 => d,
             g => {
                 let m = &self.mcast[g as usize - 1];
@@ -2803,15 +2891,12 @@ impl NetSim {
         // The VID is the talker port's first VLAN (its `nativeVlan` unless `vlans` says otherwise).
         let vid = self.spec.nodes[s.talker].ports[0].vlans.first().copied();
         let tag = s.vlan.then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
-        let eth = crate::net::packet::EthAddr {
+        let eth = EthAddr {
             dst: d.dst_mac,
             src: check::mac_of(&self.spec, s.talker, 0),
             tag,
         };
-        // Only this fragment's bytes are generated; the UDP checksum comes from the fill's
-        // cached sums, not from building the whole datagram.
-        let wire_len = (f.bytes as usize).saturating_sub(4);
-        crate::net::packet::Packet::data(eth, &d, s.mtu, frag, wire_len, 0).bytes()
+        (d, eth)
     }
 
     /// Local index of a global port at its node.
@@ -2835,20 +2920,21 @@ impl NetSim {
         };
         let m = match msg {
             Ptp::Sync { .. } => wire::PtpMsg::Sync,
-            Ptp::FollowUp {
-                origin, corr, rr, ..
-            } => wire::PtpMsg::FollowUp {
-                origin_ns: origin,
-                correction_ns: corr,
-                rate_ratio: rr,
-            },
+            Ptp::FollowUp { v, .. } => {
+                let [origin, corr, rr] = self.ptp_vals[v as usize];
+                wire::PtpMsg::FollowUp {
+                    origin_ns: origin,
+                    correction_ns: corr,
+                    rate_ratio: rr,
+                }
+            }
             Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
-            Ptp::PdelayResp { t2, .. } => wire::PtpMsg::PdelayResp {
-                t2_ns: t2,
+            Ptp::PdelayResp { v, .. } => wire::PtpMsg::PdelayResp {
+                t2_ns: self.ptp_vals[v as usize][0],
                 requester: requester(),
             },
-            Ptp::PdelayRespFu { t3, .. } => wire::PtpMsg::PdelayRespFu {
-                t3_ns: t3,
+            Ptp::PdelayRespFu { v, .. } => wire::PtpMsg::PdelayRespFu {
+                t3_ns: self.ptp_vals[v as usize][0],
                 requester: requester(),
             },
         };

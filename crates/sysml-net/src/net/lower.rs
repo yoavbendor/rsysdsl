@@ -312,7 +312,33 @@ fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
         flood_unknown_multicast: b.unknown_multicast == UnknownMulticast::Flood,
         loop_protection: b.loop_protection,
         allow: b.allow.clone(),
+        parser_depth_b: b.parser_depth_b.clamp(14, 65535),
+        tcam: tcam_rules(b, ctx, w),
     }
+}
+
+/// The bridge's TCAM rules; a rule whose value and mask differ in length is dropped, and one
+/// that reaches past the parser depth is kept but said never to match.
+fn tcam_rules(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Vec<crate::spec::TcamRule> {
+    let mut out = Vec::new();
+    for r in &b.tcam {
+        let rx = format!("{ctx}.tcam[{}]", r.name);
+        if r.value.len() != r.mask.len() || r.value.is_empty() {
+            w.push(format!(
+                "{rx}: value and mask must be non-empty and of one length; rule ignored"
+            ));
+            continue;
+        }
+        let end = r.offset as usize + r.value.len();
+        if end > b.parser_depth_b as usize {
+            w.push(format!(
+                "{rx}: matches bytes {}..{end}, beyond parserDepth = {} B; it never matches",
+                r.offset, b.parser_depth_b
+            ));
+        }
+        out.push(r.clone());
+    }
+    out
 }
 
 /// `port_spec` of the elaborator. The node's egress setting wins over the port's own PCP map.

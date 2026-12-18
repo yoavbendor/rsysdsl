@@ -998,6 +998,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                     }
                 },
                 allow: allows(&mut r, f, &ctx),
+                parser_depth_b: r.f64_or(f, "parserDepth", &ctx, 128.0).clamp(14.0, 65535.0) as u32,
+                tcam: Vec::new(),
             })
         } else {
             None
