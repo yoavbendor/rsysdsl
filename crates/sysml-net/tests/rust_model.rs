@@ -145,7 +145,13 @@ fn lowering_warns_like_elaborate() {
             spec.warnings
         );
     }
-    assert_eq!(spec.warnings.len(), expected.len(), "{:#?}", spec.warnings);
+    // Plus one draft: no grandmaster is named and none is capable.
+    let others: Vec<_> = spec
+        .warnings
+        .iter()
+        .filter(|w| !w.starts_with("draft: "))
+        .collect();
+    assert_eq!(others.len(), expected.len(), "{:#?}", spec.warnings);
     assert!(node(&spec, "sw").bridge.as_ref().unwrap().cut_through);
     assert!(spec.links.is_empty(), "both links are ignored");
 }

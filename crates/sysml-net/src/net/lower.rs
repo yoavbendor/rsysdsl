@@ -42,6 +42,7 @@ impl Network {
             ));
         }
         let requirements = self.lower_requirements(&streams, &nodes);
+        warnings.extend(self.drafts.iter().map(|d| d.warning()));
         let mut spec = NetSpec {
             system,
             nodes,
@@ -80,6 +81,21 @@ impl Network {
         let grandmaster = named
             .and_then(|(_, ix)| ix)
             .or_else(|| nodes.iter().position(|n| n.grandmaster_capable));
+        if g.grandmaster.is_none() {
+            let d = match grandmaster {
+                Some(i) => super::Draft {
+                    path: format!("{gx}.grandmaster"),
+                    value: nodes[i].name.clone(),
+                    note: "the first grandmaster-capable node".into(),
+                },
+                None => super::Draft {
+                    path: format!("{gx}.grandmaster"),
+                    value: "none".into(),
+                    note: "no node is grandmaster capable, so nothing is synchronized".into(),
+                },
+            };
+            w.push(d.warning());
+        }
         if p.bmca_enabled {
             w.push(format!(
                 "{px}.bmcaEnabled: BMCA is not simulated yet; using the static grandmaster"
@@ -532,6 +548,20 @@ fn lower_streams(
             .clone()
             .or_else(|| t.packetization.cloned())
             .unwrap_or_default();
+        let mut release = release;
+        if release.period_s.is_none() {
+            if let Some(fps) = t.frame_rate_hz.filter(|f| *f > 0.0) {
+                release.period_s = Some(1.0 / fps);
+                w.push(
+                    super::Draft {
+                        path: format!("{ctx}.release.period"),
+                        value: format!("{} s", 1.0 / fps),
+                        note: "one frame per period at the talker's frame rate".into(),
+                    }
+                    .warning(),
+                );
+            }
+        }
         let Some(traffic) = traffic(&release, &pk, bytes) else {
             w.push(format!("{ctx}: no release.period; stream not simulated"));
             continue;
