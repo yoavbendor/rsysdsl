@@ -268,7 +268,9 @@ Each step ends with every existing `sysml-net` test passing.
      `StreamRt`) and publishes it into the instances.
      - Why: the per-event path stays on flat typed arrays. The instances are behind
        `Box<dyn NetNode>`, and the SysML import path still builds a run from a `NetSpec` alone.
-     - Effect: the published values lag the run by at most one law step.
+     - Effect: none a reader can see. Values are published at every law step (before the
+       laws run) and at the end of every `run_until`, so whoever reads them reads the run's
+       state at that moment. Only `served_bps` is an average over the last law step.
      - Folding the run state into the instances waits for step 6, when `NetSpec` stops being
        the simulator's input.
 3. **Done, with deviations.**
@@ -313,7 +315,14 @@ Each step ends with every existing `sysml-net` test passing.
      - Tests: `tests/net_watch.rs`, and `sysml-cli/tests/net_watch_cli.rs` with fake check and
        report commands.
    - Not done: `net-draft` code generation.
-6. **Not started.**
+6. **In progress.** Order:
+   1. Import: `Network::from_spec` turns any `NetSpec` (from SysML or the builder) into a
+      Rust model. `from_spec(spec).to_spec() == spec` is the check, over the reference and
+      the builder matrix.
+   2. `net-sim` and the builder run through the imported model (`LiveSim`), so laws, live
+      state and drafts work for every network.
+   3. The simulator's own run state folds into the instances where that does not slow the
+      per-event path (speed guard).
 
 ## 11. Open questions
 
