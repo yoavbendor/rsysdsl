@@ -32,8 +32,13 @@ pub use crate::spec::{
     TxPattern,
 };
 
+pub mod draft;
+pub mod dynamics;
 pub mod lower;
 pub mod reference;
+
+pub use draft::Draft;
+pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
 
 // ---------------------------------------------------------------------------------------------
 // Enumerations not already in `spec`
@@ -554,14 +559,34 @@ pub trait NetNode: std::fmt::Debug + Send + 'static {
     fn clone_node(&self) -> Box<dyn NetNode>;
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// Advance the node's dynamic values over a law step (see [`Dynamics`]); none by default.
+    fn step_laws(&mut self, _inputs: &LawInputs) {}
+    /// The node's dynamic values (see [`Dynamics`]); none by default.
+    fn dynamic_values(&self) -> Vec<DynamicValue> {
+        Vec::new()
+    }
 }
 
 /// `net_node!(MyType, field: Kind)`: `MyType` is a network node whose `field` is the vocabulary
 /// part of kind `Kind` (`Bridge`, `Sensor`, `Ecu`, `Actuator` or `Station`). Its type name is
-/// `MyType`. `MyType` must be `Debug + Clone + Send + 'static`.
+/// `MyType`. `MyType` must be `Debug + Clone + Send + 'static`. With a trailing `, dynamics`,
+/// `MyType` also implements [`Dynamics`] and its laws run in a [`crate::sim::LiveSim`].
 #[macro_export]
 macro_rules! net_node {
+    ($ty:ident, $field:ident : $kind:ident, dynamics) => {
+        $crate::net_node!(@impl $ty, $field: $kind,
+            fn step_laws(&mut self, inputs: &$crate::net::LawInputs) {
+                <$ty as $crate::net::Dynamics>::step(self, inputs)
+            }
+            fn dynamic_values(&self) -> Vec<$crate::net::DynamicValue> {
+                <$ty as $crate::net::Dynamics>::dynamic_values(self)
+            }
+        );
+    };
     ($ty:ident, $field:ident : $kind:ident) => {
+        $crate::net_node!(@impl $ty, $field: $kind,);
+    };
+    (@impl $ty:ident, $field:ident : $kind:ident, $($extra:item)*) => {
         impl $crate::net::NetNode for $ty {
             fn type_name(&self) -> &str {
                 stringify!($ty)
@@ -581,6 +606,7 @@ macro_rules! net_node {
             fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
                 self
             }
+            $($extra)*
         }
     };
 }
@@ -726,6 +752,9 @@ pub struct Network {
     pub sim: SimulationConfig,
     pub loops: Vec<ControlLoop>,
     pub requirements: Vec<Requirement>,
+    pub environment: Environment,
+    /// Values and parts not decided yet; reported as warnings.
+    pub drafts: Vec<Draft>,
 }
 
 impl Network {

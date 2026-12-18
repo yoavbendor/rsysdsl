@@ -3,7 +3,7 @@
 //! model (DESIGN 2026-12-18, step 2).
 
 use super::*;
-use crate::net::Network;
+use crate::net::{LawInputs, Network, PortLoad};
 
 /// A simulation that holds its model.
 ///
@@ -22,16 +22,38 @@ pub struct LiveSim {
     sim: NetSim,
     /// Changes applied so far: (true time s, what changed).
     pub changes: Vec<(f64, String)>,
+    law_step_ns: u64,
+    next_law_ns: u64,
+    /// Each simulator port's busy time at the last law step.
+    last_busy_ns: Vec<u64>,
+    dyn_ids: HashMap<String, StateId>,
 }
+
+/// Default law step: 10 ms.
+pub const DEFAULT_LAW_STEP_S: f64 = 0.01;
 
 impl LiveSim {
     pub fn new(model: Network) -> Result<Self, String> {
         let sim = NetSim::new(model.to_spec()?)?;
-        Ok(Self {
+        let ports = sim.ports.len();
+        let mut live = Self {
             model,
             sim,
             changes: Vec::new(),
-        })
+            law_step_ns: s_to_ns(DEFAULT_LAW_STEP_S),
+            next_law_ns: s_to_ns(DEFAULT_LAW_STEP_S),
+            last_busy_ns: vec![0; ports],
+            dyn_ids: HashMap::new(),
+        };
+        live.record_dynamic_values(0);
+        Ok(live)
+    }
+
+    /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
+    pub fn with_law_step(mut self, step_s: f64) -> Self {
+        self.law_step_ns = s_to_ns(step_s).max(1);
+        self.next_law_ns = self.sim.now_ns + self.law_step_ns;
+        self
     }
 
     /// The live model: its values are the run's parameters.
@@ -53,16 +75,24 @@ impl LiveSim {
         self.sim.now_s()
     }
 
-    /// Apply model changes, then run to true time `t_s`.
+    /// Apply model changes, then run to true time `t_s`, running the model's laws every law
+    /// step on the way.
     pub fn run_until(&mut self, t_s: f64) -> Result<(), String> {
         self.sync()?;
-        self.sim.advance_to(s_to_ns(t_s));
+        let target = s_to_ns(t_s).min(self.sim.duration_ns);
+        while self.next_law_ns <= target {
+            let t = self.next_law_ns;
+            self.sim.advance_to(t);
+            self.law_step(t)?;
+            self.next_law_ns += self.law_step_ns;
+        }
+        self.sim.advance_to(target);
         Ok(())
     }
 
     /// Apply model changes, run to the end and summarize.
     pub fn finish(&mut self) -> Result<RunSummary, String> {
-        self.sync()?;
+        self.run_until(self.sim.duration_s())?;
         Ok(self.sim.finish())
     }
 
@@ -78,6 +108,63 @@ impl LiveSim {
             self.changes.push((now, c));
         }
         Ok(())
+    }
+
+    /// Feed each node's laws what its ports served since the last step, record the dynamic
+    /// values, and take what the laws changed into the run.
+    fn law_step(&mut self, now: u64) -> Result<(), String> {
+        let dt_ns = self.law_step_ns;
+        let dt_s = dt_ns as f64 * 1e-9;
+        let served: Vec<f64> = (0..self.sim.ports.len())
+            .map(|i| {
+                let p = &self.sim.ports[i];
+                (p.busy_ns - self.last_busy_ns[i]) as f64 * p.speed_bps / dt_ns as f64
+            })
+            .collect();
+        for (i, p) in self.sim.ports.iter().enumerate() {
+            self.last_busy_ns[i] = p.busy_ns;
+        }
+        let ambient_c = self.model.environment.ambient_c;
+        for entry in &mut self.model.nodes {
+            let Some(ni) = self.sim.spec.node_index(&entry.name) else {
+                continue;
+            };
+            let n = &self.sim.spec.nodes[ni];
+            let base = self.sim.nodes[ni].port_base;
+            let ports: Vec<PortLoad> = n
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(k, p)| PortLoad {
+                    port: p.name.clone(),
+                    tx_bps: served[base + k],
+                    rx_bps: self.sim.ports[base + k].peer.map_or(0.0, |q| served[q]),
+                })
+                .collect();
+            entry.part.step_laws(&LawInputs {
+                t_s: now as f64 * 1e-9,
+                dt_s,
+                ambient_c,
+                ports: &ports,
+            });
+        }
+        self.record_dynamic_values(now);
+        self.sync()
+    }
+
+    fn record_dynamic_values(&mut self, now: u64) {
+        let sys = self.sim.spec.system.clone();
+        for entry in &self.model.nodes {
+            for v in entry.part.dynamic_values() {
+                let path = format!("{sys}.{}.{}", entry.name, v.name);
+                let obs = &mut self.sim.obs;
+                let id = *self
+                    .dyn_ids
+                    .entry(path.clone())
+                    .or_insert_with(|| obs.num(path, v.unit, v.value));
+                obs.set(now, id, v.value);
+            }
+        }
     }
 }
 
@@ -153,7 +240,7 @@ impl NetSim {
                 self.now_s()
             ));
         }
-        if new.sim.duration_s < self.now_s() {
+        if s_to_ns(new.sim.duration_s) < self.now_ns {
             return Err(format!(
                 "sim.duration = {} s is before the time the run has reached ({} s)",
                 new.sim.duration_s,
