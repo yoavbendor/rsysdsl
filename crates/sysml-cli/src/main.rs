@@ -761,6 +761,10 @@ enum Commands {
     /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
     NetCheck(net::NetCheckArgs),
 
+    /// Write an imported SysML network as a Rust model: a module whose function builds the same
+    /// network (`sysml_net::net::Network`), so the model's source of truth is code.
+    NetImport(net::NetImportArgs),
+
     /// Model as you simulate: on every save of a Rust model crate, run the check and the
     /// model's report binary, then print the report and what changed since the last save.
     NetWatch(net_watch::NetWatchArgs),
@@ -1056,6 +1060,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetConfig(_) => "net-config",
         Commands::NetSim(_) => "net-sim",
         Commands::NetCheck(_) => "net-check",
+        Commands::NetImport(_) => "net-import",
         Commands::NetWatch(_) => "net-watch",
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
@@ -1420,6 +1425,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::NetConfig(a) => net::cmd_net_config(a),
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
         Commands::NetCheck(a) => net::cmd_net_check(a, pretty),
+        Commands::NetImport(a) => net::cmd_net_import(a),
         Commands::NetWatch(a) => net_watch::cmd_net_watch(a),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::NetView(a) => net::cmd_net_view(a),
