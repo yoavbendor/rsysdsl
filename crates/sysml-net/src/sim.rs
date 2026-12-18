@@ -537,6 +537,8 @@ struct NodeRt {
     id_reasm: StateId,
     id_reasm_drops: StateId,
     max_abs_offset_after_settle: f64,
+    /// Offsets sampled (at Syncs) after the settle time.
+    offset_samples_after_settle: u64,
     /// Hits of each of the bridge's TCAM rules (`<node>.tcam[<rule>].hits`).
     tcam_ids: Vec<StateId>,
 }
@@ -1000,6 +1002,7 @@ impl NetSim {
                 reasm: HashMap::new(),
                 reasm_used: 0,
                 max_abs_offset_after_settle: 0.0,
+                offset_samples_after_settle: 0,
                 tcam_ids,
             });
         }
@@ -2472,6 +2475,7 @@ impl NetSim {
         let n = &mut self.nodes[node];
         if now >= self.settle_ns && !n.gptp.is_gm && n.gptp.member {
             n.max_abs_offset_after_settle = n.max_abs_offset_after_settle.max(off_s.abs());
+            n.offset_samples_after_settle += 1;
         }
         let id = n.id_true_off;
         self.obs.set(now, id, off_s);
@@ -2638,16 +2642,36 @@ impl NetSim {
                         .filter(|c| !c.is_grandmaster && c.gptp_member && c.last_sync_s.is_none())
                         .map(|c| c.node.as_str())
                         .collect();
-                    let mut measured = format!(
-                        "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who})",
-                        m * 1e9
-                    );
+                    // No offset sampled after the settle time (the run ends before it, or no
+                    // clock synchronizes to a grandmaster): nothing shows the requirement met.
+                    let samples: u64 = self
+                        .nodes
+                        .iter()
+                        .filter(|n| !n.gptp.is_gm && n.gptp.member)
+                        .map(|n| n.offset_samples_after_settle)
+                        .sum();
+                    let mut measured = if samples == 0 {
+                        format!(
+                            "not measured: no clock offset sampled after the {settle_time_s} s \
+                             settle time (run length {} s)",
+                            self.spec.sim.duration_s
+                        )
+                    } else {
+                        format!(
+                            "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who}, \
+                             {samples} samples)",
+                            m * 1e9
+                        )
+                    };
                     if !never.is_empty() {
                         measured += &format!("; never synchronized: {}", never.join(", "));
                     }
                     reqs.push(RequirementVerdict {
                         id: id.clone(),
-                        pass: self.gm.is_some() && m <= *max_offset_s && never.is_empty(),
+                        pass: self.gm.is_some()
+                            && samples > 0
+                            && m <= *max_offset_s
+                            && never.is_empty(),
                         measured,
                         limit: format!("{:.1} ns", max_offset_s * 1e9),
                     });
