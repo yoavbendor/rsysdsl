@@ -5,9 +5,8 @@
 //! import sets the value that makes lowering reproduce the spec: a port's PCP map is its own,
 //! a stream's release, packetization and bytes per frame are its own, and the gPTP grandmaster
 //! and the control loops are named. A spec value the model cannot express is an `Err` naming it,
-//! never a silent approximation. Values the model keeps only for a run (`live`) and the
-//! SysML-only fields the spec does not carry (`dscp`, `cores`, the NIC's queue count) stay at
-//! their defaults.
+//! never a silent approximation. Values the model keeps only for a run (`live`, `evidence`)
+//! stay at their defaults.
 
 use super::lower::covered_streams;
 use super::*;
@@ -154,7 +153,7 @@ fn import_node(n: &NodeSpec) -> Result<ImportedPart, String> {
         }),
         NodeKind::Ecu => ImportedDevice::Ecu(Ecu {
             station: import_station(n)?,
-            ..Ecu::default()
+            cores: n.cores,
         }),
         NodeKind::Actuator => ImportedDevice::Actuator(Actuator {
             station: import_station(n)?,
@@ -255,6 +254,11 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
 /// from a model.
 fn import_nic(n: &NodeSpec) -> Result<Nic, String> {
     let mut nic = Nic::default();
+    if let Some(v) = n.nic {
+        nic.tx_queues = v.tx_queues;
+        nic.interrupt_coalescing_s = v.interrupt_coalescing_s;
+        nic.hw_timestamping = v.hw_timestamping;
+    }
     if let Some(s) = n.egress_shaper {
         if !(s.rate_bps > 0.0 && s.burst_b > 0.0) {
             return Err(format!(
@@ -472,7 +476,7 @@ fn import_packetization(t: &TrafficSpec) -> Packetization {
         udp_payload_b: t.udp_payload_b,
         vlan_tagged: t.vlan_tagged,
         pcp: t.pcp,
-        dscp: 0,
+        dscp: t.dscp,
     }
 }
 
@@ -560,7 +564,14 @@ fn import_requirements(spec: &NetSpec) -> Result<(Vec<ControlLoop>, Vec<Requirem
             controller: l.controller.clone(),
             inputs: l.inputs.clone(),
             outputs: l.outputs.clone(),
-            ..ControlLoop::default()
+            sample_period_s: l.sample_period_s,
+            execution_model: match l.execution_model.as_str() {
+                "timeTriggered" => ExecutionModel::TimeTriggered,
+                "logicalExecutionTime" => ExecutionModel::LogicalExecutionTime,
+                _ => ExecutionModel::EventTriggered,
+            },
+            delay_compensation: l.delay_compensation,
+            max_input_age_s: l.max_input_age_s,
         })
         .collect();
     let mut reqs = Vec::new();

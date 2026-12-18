@@ -334,9 +334,12 @@ Each step ends with every existing `sysml-net` test passing.
         code, which then becomes the model. The Baseline8 output is checked in
         (`tests/generated/baseline8_import.rs`). It compiles, lowers to the exact reference
         spec, and the generator must reproduce it byte for byte (`tests/net_codegen.rs`).
-      - Gap: values the spec does not carry are lost in import and in the generated code.
-        These are a control loop's sample period, execution model, delay compensation and
-        maximum input age, and an ECU's core count. The simulator does not read them yet.
+      - Closed gap: the spec carries the model values the simulator does not use yet, so
+        import and generated code keep them. These are a control loop's sample period,
+        execution model, delay compensation and maximum input age; an ECU's cores; and a
+        NIC's queues, interrupt coalescing and hardware timestamping. A non-default NIC
+        value gets a "not simulated yet" warning. A stream's DSCP is now on the wire
+        (IPv4 TOS, IPv6 traffic class), so TCAM rules can match it.
    3. The simulator's own run state folds into the instances where that does not slow the
       per-event path (speed guard).
 

@@ -235,3 +235,62 @@ fn runs_go_through_the_model() {
     assert!(matches!(route, Route::SpecOnly(_)), "{route:?}");
     assert_eq!(spec, odd);
 }
+
+/// Model values the simulator does not use yet still travel: SysML (with `--set` overrides) and
+/// the Rust model give the same spec and the same "not simulated yet" warnings, and the import
+/// keeps them.
+#[test]
+fn unsimulated_model_values_travel_both_ways() {
+    use sysml_net::elaborate::Override;
+    use sysml_net::net::reference::{baseline8, EcuPart, SensorD128M30};
+    let sets = [
+        "d1.nic.interruptCoalescing=0.00005",
+        "d1.nic.hwTimestamping=false",
+        "d1.nic.txQueues=4",
+        "d1.packetization.dscp=46",
+        "ecu2.cores=2",
+    ];
+    let opts = ElaborateOptions {
+        root: None,
+        overrides: sets
+            .iter()
+            .map(|s| s.parse::<Override>().unwrap())
+            .collect(),
+    };
+    let mut sysml = elaborate_units(&sysml_net::reference_units(), &opts).unwrap();
+    sysml.warnings.retain(|w| !w.starts_with("lift:"));
+
+    let mut net = baseline8();
+    {
+        let d1 = &mut net.part_mut::<SensorD128M30>("d1").unwrap().sensor;
+        d1.station.nic.interrupt_coalescing_s = 5e-5;
+        d1.station.nic.hw_timestamping = false;
+        d1.station.nic.tx_queues = 4;
+        d1.packetization.dscp = 46;
+    }
+    net.part_mut::<EcuPart>("ecu2").unwrap().ecu.cores = Some(2);
+    let rust = net.to_spec().unwrap();
+
+    let d1 = rust.nodes.iter().find(|n| n.name == "d1").unwrap();
+    assert_eq!(d1.nic.unwrap().tx_queues, 4);
+    let sd1 = rust.streams.iter().find(|s| s.name == "sd1").unwrap();
+    assert_eq!(sd1.traffic.dscp, 46);
+    for w in [
+        "d1.nic.interruptCoalescing = 0.00005 s",
+        "d1.nic.hwTimestamping = false",
+    ] {
+        assert!(
+            rust.warnings.iter().any(|x| x.contains(w)),
+            "{w}: {:#?}",
+            rust.warnings
+        );
+    }
+    same_elements("nodes", &sysml.nodes, &rust.nodes);
+    same_elements("streams", &sysml.streams, &rust.streams);
+    assert_eq!(sysml.warnings, rust.warnings);
+    assert_eq!(sysml.control_loops, rust.control_loops);
+    assert_eq!(sysml, rust);
+
+    let back = Network::from_spec(&rust).unwrap().to_spec().unwrap();
+    assert_eq!(back, rust);
+}

@@ -205,6 +205,7 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
+            cores: Some(4),
             ..Ecu::default()
         }),
     };
@@ -220,6 +221,7 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
+            cores: Some(4),
             ..Ecu::default()
         }),
     };
@@ -495,6 +497,10 @@ pub fn baseline8() -> Network {
         controller: "ecu2".into(),
         inputs: vec!["c1".into(), "c2".into()],
         outputs: vec!["act1".into()],
+        sample_period_s: Some(0.033333),
+        execution_model: ExecutionModel::TimeTriggered,
+        delay_compensation: true,
+        max_input_age_s: Some(0.05),
         ..ControlLoop::default()
     });
     let kind = RequirementKind::SyncAccuracy {

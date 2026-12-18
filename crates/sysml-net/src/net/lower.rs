@@ -8,8 +8,9 @@
 
 use super::*;
 use crate::spec::{
-    BridgeSpec, ClockSpec, ControlLoopSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NodeKind,
-    NodeSpec, PortSpec, RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
+    BridgeSpec, ClockSpec, ControlLoopSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NicSpec,
+    NodeKind, NodeSpec, PortSpec, RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec,
+    TrafficSpec,
 };
 
 /// Identity PCP -> queue map (`PCP p -> queue p`, queue 7 served first).
@@ -53,6 +54,15 @@ impl Network {
                 controller: l.controller.clone(),
                 inputs: l.inputs.clone(),
                 outputs: l.outputs.clone(),
+                sample_period_s: l.sample_period_s,
+                execution_model: match l.execution_model {
+                    ExecutionModel::EventTriggered => "eventTriggered",
+                    ExecutionModel::TimeTriggered => "timeTriggered",
+                    ExecutionModel::LogicalExecutionTime => "logicalExecutionTime",
+                }
+                .into(),
+                delay_compensation: l.delay_compensation,
+                max_input_age_s: l.max_input_age_s,
             })
             .collect();
         control_loops.sort_by(|a, b| a.name.cmp(&b.name));
@@ -202,7 +212,9 @@ fn lower_node(entry: &NodeEntry, system: &str, w: &mut Vec<String>) -> NodeSpec 
             w,
         ),
         DeviceRef::Ecu(e) => {
-            lower_station(name, type_name, NodeKind::Ecu, &e.station, None, &ctx, w)
+            let mut n = lower_station(name, type_name, NodeKind::Ecu, &e.station, None, &ctx, w);
+            n.cores = e.cores;
+            n
         }
         DeviceRef::Actuator(a) => lower_station(
             name,
@@ -251,6 +263,8 @@ fn lower_bridge(
         frame_rate_hz: None,
         grandmaster_capable: b.grandmaster_capable,
         egress_shaper: None,
+        nic: None,
+        cores: None,
     }
 }
 
@@ -268,6 +282,12 @@ fn lower_station(
     let ports = vec![lower_port(&st.eth, &st.egress, ctx, w)];
     let egress_shaper = lower_shaper(st, sensor, ctx, w);
     let clock = lower_clock(&st.clock, &format!("{ctx}.clock"), w);
+    let nic = NicSpec {
+        tx_queues: st.nic.tx_queues,
+        interrupt_coalescing_s: st.nic.interrupt_coalescing_s,
+        hw_timestamping: st.nic.hw_timestamping,
+    };
+    w.extend(crate::spec::nic_warnings(&nic, &format!("{ctx}.nic")));
     NodeSpec {
         name: name.into(),
         kind,
@@ -285,6 +305,8 @@ fn lower_station(
         frame_rate_hz: sensor.and_then(|s| s.frame_rate_hz),
         grandmaster_capable: st.grandmaster_capable,
         egress_shaper,
+        nic: Some(nic),
+        cores: None,
     }
 }
 
@@ -636,6 +658,7 @@ fn traffic(rel: &Release, pk: &Packetization, bytes: f64) -> Option<TrafficSpec>
         udp_payload_b: pk.udp_payload_b.max(1.0),
         vlan_tagged: pk.vlan_tagged,
         pcp: pk.pcp.min(7),
+        dscp: pk.dscp.min(63),
         bytes_per_frame: bytes,
     })
 }

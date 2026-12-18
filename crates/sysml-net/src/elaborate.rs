@@ -758,6 +758,7 @@ fn traffic(r: &mut Reader, rel: &Feat, pk: &Feat, ctx: &str, bytes: f64) -> Opti
         udp_payload_b: r.f64_or(pk, "udpPayloadPerDatagram", &px, 1472.0).max(1.0),
         vlan_tagged: r.bool_or(pk, "vlanTagged", &px, true),
         pcp: r.f64_or(pk, "pcp", &px, 0.0).clamp(0.0, 7.0) as u8,
+        dscp: r.f64(pk, "dscp", &px).unwrap_or(0.0).clamp(0.0, 63.0) as u8,
         bytes_per_frame: bytes,
     })
 }
@@ -1053,6 +1054,10 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             frame_rate_hz: r.f64(f, "frameRate", &ctx),
             grandmaster_capable: r.bool_or(f, "isGrandmasterCapable", &ctx, false),
             egress_shaper,
+            nic: f
+                .get("nic")
+                .map(|nic| nic_spec(&mut r, nic, &format!("{ctx}.nic"))),
+            cores: r.f64(f, "cores", &ctx).map(|c| c.max(0.0) as u32),
         });
     }
     let node_ix = |n: &str| nodes.iter().position(|x| x.name == n);
@@ -1291,8 +1296,10 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         },
         trace_sample_interval_s: r.f64_or(sf, "traceSampleInterval", &sx, 1e-3),
     };
-    let control_loops: Vec<ControlLoopSpec> =
-        loops.iter().map(|(n, f)| control_loop_spec(n, f)).collect();
+    let control_loops: Vec<ControlLoopSpec> = loops
+        .iter()
+        .map(|(n, f)| control_loop_spec(&mut r, n, f, &system))
+        .collect();
     if !loops.is_empty() {
         r.warnings.push(format!(
             "{system}: control loops ({}) are not closed yet (PLAN P4); their streams are simulated open-loop",
@@ -1377,7 +1384,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
 /// A `ControlLoop` part's values as the spec holds them: its controller and its inputs and
 /// outputs, parsed from the part's list text (`(a, b)`). A StreamDeadline covers the streams of
 /// the loop built from these values.
-fn control_loop_spec(name: &str, f: &Feat) -> ControlLoopSpec {
+fn control_loop_spec(r: &mut Reader, name: &str, f: &Feat, system: &str) -> ControlLoopSpec {
+    let lx = format!("{system}.{name}");
     let names = |v: Option<&str>| -> Vec<String> {
         v.map(|s| {
             s.trim_matches(|c| c == '(' || c == ')')
@@ -1392,7 +1400,26 @@ fn control_loop_spec(name: &str, f: &Feat) -> ControlLoopSpec {
         controller: f.raw("controller").unwrap_or_default().to_string(),
         inputs: names(f.raw("inputs")),
         outputs: names(f.raw("outputs")),
+        sample_period_s: r.f64(f, "samplePeriod", &lx),
+        execution_model: r
+            .lit(f, "executionModel")
+            .unwrap_or("eventTriggered")
+            .to_string(),
+        delay_compensation: f.raw("delayCompensation") == Some("true"),
+        max_input_age_s: r.f64(f, "maxInputAge", &lx),
     }
+}
+
+/// A NIC's values beyond its shaper (library defaults: 8 queues, no coalescing, hardware
+/// timestamps). None is simulated yet; a value off the default is reported.
+fn nic_spec(r: &mut Reader, nic: &Feat, nx: &str) -> NicSpec {
+    let n = NicSpec {
+        tx_queues: r.f64(nic, "txQueues", nx).unwrap_or(8.0).max(0.0) as u32,
+        interrupt_coalescing_s: r.f64(nic, "interruptCoalescing", nx).unwrap_or(0.0),
+        hw_timestamping: nic.raw("hwTimestamping") != Some("false"),
+    };
+    r.warnings.extend(crate::spec::nic_warnings(&n, nx));
+    n
 }
 
 /// Lift SysML units and elaborate in one step.

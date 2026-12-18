@@ -328,7 +328,7 @@ fn layout(eth: &EthAddr, d: &Datagram, mtu: u32, frag: usize, udp_csum: u16) -> 
     }
     head.extend_from_slice(&ethertype.to_be_bytes());
     if d.ipv6 {
-        head.extend_from_slice(&[0x60, 0, 0, 0]);
+        head.extend_from_slice(&wire::ipv6_first_word(d.dscp));
         let plen = body_len + if fragmented { 8 } else { 0 };
         head.extend_from_slice(&(plen as u16).to_be_bytes());
         head.push(if fragmented { 44 } else { 17 });
@@ -342,7 +342,7 @@ fn layout(eth: &EthAddr, d: &Datagram, mtu: u32, frag: usize, udp_csum: u16) -> 
         }
     } else {
         let at = head.len();
-        head.extend_from_slice(&[0x45, 0]);
+        head.extend_from_slice(&[0x45, (d.dscp & 0x3f) << 2]);
         head.extend_from_slice(&((20 + body_len) as u16).to_be_bytes());
         head.extend_from_slice(&(d.count as u16).to_be_bytes());
         head.extend_from_slice(&(u16::from(more) << 13 | (start / 8) as u16).to_be_bytes());

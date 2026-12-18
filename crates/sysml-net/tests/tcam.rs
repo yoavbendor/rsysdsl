@@ -132,8 +132,8 @@ fn a_drop_rule_loses_only_the_matched_stream() {
 fn a_set_pcp_rule_remarks_the_bytes_on_the_wire() {
     let spec = with_rule("sw1", "sc1", "remark", TcamAction::SetPcp(2));
     let plain = short(baseline8());
-    let before = capture(plain.clone(), "*.sw1.p8");
-    let after = capture(spec.clone(), "*.sw1.p8");
+    let before = capture(plain.clone(), "*.p8");
+    let after = capture(spec.clone(), "*.p8");
     let pcp = |b: &[u8]| b[14] >> 5;
     let b = frames_of(&plain, "sc1", &before);
     let a = frames_of(&spec, "sc1", &after);
@@ -147,7 +147,9 @@ fn a_set_pcp_rule_remarks_the_bytes_on_the_wire() {
             .map(|f| pcp(f))
             .collect::<Vec<_>>()
     };
-    assert_eq!(sa2(&before, &plain), sa2(&after, &spec));
+    let (b2, a2) = (sa2(&before, &plain), sa2(&after, &spec));
+    assert!(!b2.is_empty(), "sa2 crosses the trunk (sw2.p8)");
+    assert_eq!(b2, a2);
     // and the run sees the new class: the summary changes
     let (s1, _) = run_with_hits(plain);
     let (s2, _) = run_with_hits(spec);
@@ -190,4 +192,44 @@ fn a_rule_past_the_parser_depth_warns_and_never_matches() {
     let (s, hits) = run_with_hits(spec);
     assert_eq!(hits, 0.0);
     assert_eq!(stream(&s, "sc1").frames_lost, 0);
+}
+
+/// A stream's DSCP is on the wire (IPv4 TOS = DSCP << 2), and a TCAM rule can match on it.
+#[test]
+fn dscp_is_on_the_wire_and_a_rule_can_match_it() {
+    use sysml_net::net::reference::SensorC32M30;
+    let marked = || {
+        let mut net = baseline8();
+        net.part_mut::<SensorC32M30>("c1")
+            .unwrap()
+            .sensor
+            .packetization
+            .dscp = 46;
+        net
+    };
+    let spec = short(marked());
+    let recs = capture(spec.clone(), "*.p8");
+    let sc1 = frames_of(&spec, "sc1", &recs);
+    let sa2 = frames_of(&spec, "sa2", &recs);
+    assert!(!sc1.is_empty() && !sa2.is_empty());
+    assert!(
+        sc1.iter().all(|f| f[19] == 46 << 2),
+        "TOS {:#x}",
+        sc1[0][19]
+    );
+    assert!(sa2.iter().all(|f| f[19] == 0));
+
+    // Drop by DSCP: offset 19 (18 B tagged Ethernet + 1), the six DSCP bits.
+    let mut net = marked();
+    bridge(&mut net, "sw1").tcam.push(TcamRule {
+        name: "dropEf".into(),
+        offset: 19,
+        value: vec![46 << 2],
+        mask: vec![0xfc],
+        action: TcamAction::Drop,
+    });
+    let (s, hits) = run_with_hits(short(net));
+    assert!(hits > 0.0);
+    assert_eq!(stream(&s, "sc1").frames_delivered, 0);
+    assert_eq!(stream(&s, "sa2").frames_lost, 0);
 }

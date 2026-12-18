@@ -249,6 +249,20 @@ pub struct NodeSpec {
     /// `None`: the NIC sends at line rate, so a burst leaves back to back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_shaper: Option<ShaperSpec>,
+    /// End stations: the NIC's other values (not simulated yet; see the warnings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nic: Option<NicSpec>,
+    /// ECUs: processor cores (not simulated yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+}
+
+/// A NIC's values beyond its shaper. None is simulated yet: a non-default value is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NicSpec {
+    pub tx_queues: u32,
+    pub interrupt_coalescing_s: f64,
+    pub hw_timestamping: bool,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -286,6 +300,9 @@ pub struct TrafficSpec {
     pub udp_payload_b: f64,
     pub vlan_tagged: bool,
     pub pcp: u8,
+    /// DSCP written into the IPv4 TOS / IPv6 traffic class byte (upper six bits).
+    #[serde(default)]
+    pub dscp: u8,
     pub bytes_per_frame: f64,
 }
 
@@ -395,6 +412,38 @@ pub struct ControlLoopSpec {
     pub controller: String,
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_period_s: Option<f64>,
+    /// `eventTriggered`, `timeTriggered` or `logicalExecutionTime` (the SysML literal).
+    #[serde(default = "default_execution_model")]
+    pub execution_model: String,
+    #[serde(default)]
+    pub delay_compensation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_age_s: Option<f64>,
+}
+
+/// Warnings for NIC values off the library default (none of them is simulated yet), as both
+/// the elaborator and the Rust lowering report them.
+pub fn nic_warnings(n: &NicSpec, nx: &str) -> Vec<String> {
+    let mut w = Vec::new();
+    if n.interrupt_coalescing_s != 0.0 {
+        w.push(format!(
+            "{nx}.interruptCoalescing = {} s: interrupt coalescing is not simulated yet",
+            n.interrupt_coalescing_s
+        ));
+    }
+    if !n.hw_timestamping {
+        w.push(format!(
+            "{nx}.hwTimestamping = false: software timestamping is not simulated yet; \
+             timestamps follow clock.timestampPoint"
+        ));
+    }
+    w
+}
+
+fn default_execution_model() -> String {
+    "eventTriggered".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

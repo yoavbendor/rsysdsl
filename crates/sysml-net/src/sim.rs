@@ -2904,6 +2904,7 @@ impl NetSim {
             dst_mac: check::mac_of(&self.spec, s.listener, 0),
             dst_ip4: check::ipv4_of(&self.spec, s.listener),
             dst_ip6: check::ipv6_of(&self.spec, s.listener),
+            dscp: self.spec.streams[si].traffic.dscp,
         };
         let d = match mcast {
             0 => d,

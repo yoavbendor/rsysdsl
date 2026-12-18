@@ -422,7 +422,9 @@ matching rule acts:
 - `SetPcp` rewrites the VLAN tag and the egress queue;
 - `Count` only counts.
 
-Hits are recorded under `<bridge>.tcam[<rule>].hits`. A rule that reaches past `parserDepth`
+A stream's `dscp` is written into the IPv4 TOS and IPv6 traffic class byte, so a rule can
+match it (offset 19 in a tagged IPv4 frame, mask `0xfc`). Hits are recorded under
+`<bridge>.tcam[<rule>].hits`. A rule that reaches past `parserDepth`
 gets a warning and never matches (`tests/tcam.rs`). gPTP frames carry no packet yet, so the
 rules do not see them.
 

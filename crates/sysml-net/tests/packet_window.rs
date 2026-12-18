@@ -26,6 +26,8 @@ fn datagram(payload: u32, ipv6: bool, seed: u32) -> Datagram {
         dst_mac: port_mac(node, 0),
         dst_ip4: ipv4_of(node),
         dst_ip6: ipv6_of(node),
+        // Every DSCP value across the seeds, so the TOS / traffic class byte is compared too.
+        dscp: (seed % 64) as u8,
     }
 }
 
