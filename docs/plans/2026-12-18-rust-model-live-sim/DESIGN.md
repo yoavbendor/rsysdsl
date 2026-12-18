@@ -326,8 +326,17 @@ Each step ends with every existing `sysml-net` test passing.
       - A spec value the model cannot hold returns an error naming the value. Examples: a
         queue capacity that differs between queues of one node, or a link speed that is not
         the slower port's.
-   2. `net-sim` and the builder run through the imported model (`LiveSim`), so laws, live
-      state and drafts work for every network.
+   2. **Done.** Every network runs as a Rust model, and SysML can become Rust code.
+      - `net-sim` and `net-check` import the elaborated spec, lower the model again and
+        simulate that (`import::through_model`). A spec the model cannot hold runs as it is,
+        with a note.
+      - `rsysdsl net-import model.sysml -o model.rs` writes the imported network as Rust
+        code, which then becomes the model. The Baseline8 output is checked in
+        (`tests/generated/baseline8_import.rs`). It compiles, lowers to the exact reference
+        spec, and the generator must reproduce it byte for byte (`tests/net_codegen.rs`).
+      - Gap: values the spec does not carry are lost in import and in the generated code.
+        These are a control loop's sample period, execution model, delay compensation and
+        maximum input age, and an ECU's core count. The simulator does not read them yet.
    3. The simulator's own run state folds into the instances where that does not slow the
       per-event path (speed guard).
 
