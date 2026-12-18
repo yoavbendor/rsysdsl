@@ -1,0 +1,187 @@
+//! `Network::from_spec` is the inverse of `Network::to_spec`: the imported model lowers back to
+//! the same spec, element by element, for the reference and for every generated network.
+
+use std::fmt::Debug;
+
+use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
+use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
+use sysml_net::net::import::{ImportedDevice, ImportedPart};
+use sysml_net::net::*;
+use sysml_net::sim::NetSim;
+use sysml_net::spec::{NetSpec, TraceLevel};
+
+/// Element by element, so a mismatch names the element.
+fn same_elements<T: PartialEq + Debug>(what: &str, a: &[T], b: &[T]) {
+    assert_eq!(a.len(), b.len(), "{what}: count");
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        assert_eq!(x, y, "{what}[{i}]");
+    }
+}
+
+/// `spec` -> model -> spec, compared part by part, then as a whole. The warnings are compared
+/// on their own: the lowering writes them, so the imported spec must report the same ones.
+fn assert_round_trip(what: &str, spec: &mut NetSpec) {
+    spec.warnings.retain(|w| !w.starts_with("lift:"));
+    let net = Network::from_spec(spec).unwrap_or_else(|e| panic!("{what}: from_spec: {e}"));
+    let mut back = net
+        .to_spec()
+        .unwrap_or_else(|e| panic!("{what}: to_spec: {e}"));
+
+    same_elements(&format!("{what} nodes"), &spec.nodes, &back.nodes);
+    same_elements(&format!("{what} links"), &spec.links, &back.links);
+    same_elements(&format!("{what} streams"), &spec.streams, &back.streams);
+    assert_eq!(spec.gptp, back.gptp, "{what}: gptp");
+    assert_eq!(spec.sim, back.sim, "{what}: sim");
+    assert_eq!(spec.requirements, back.requirements, "{what}: requirements");
+    assert_eq!(spec.findings, back.findings, "{what}: findings");
+    assert_eq!(
+        spec.code_defaults, back.code_defaults,
+        "{what}: code_defaults"
+    );
+    assert_eq!(spec.warnings, back.warnings, "{what}: warnings");
+
+    back.warnings.clear();
+    spec.warnings.clear();
+    assert_eq!(*spec, back, "{what}: whole spec");
+}
+
+fn units(text: &str) -> Vec<(String, String)> {
+    vec![
+        ("SysmlStdNet.sysml".into(), sysml_net::STD_NET_SYSML.into()),
+        ("gen.sysml".into(), text.into()),
+    ]
+}
+
+fn elaborate_point(p: &BuilderParams) -> NetSpec {
+    let text = build(p).unwrap();
+    elaborate_units(&units(&text), &ElaborateOptions::default())
+        .unwrap_or_else(|e| panic!("{p:?}: elaborate: {e:?}"))
+}
+
+#[test]
+fn the_reference_round_trips() {
+    let mut reference =
+        elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default())
+            .expect("elaborate the SysML reference");
+    assert_eq!(
+        (
+            reference.nodes.len(),
+            reference.links.len(),
+            reference.streams.len(),
+            reference.requirements.len()
+        ),
+        (13, 12, 9, 2)
+    );
+    assert_round_trip("reference", &mut reference);
+}
+
+#[test]
+fn every_builder_point_round_trips() {
+    for sensors in [8, 16, 24, 32] {
+        for switches in [1, 2, 4, 6] {
+            for ecus in [1, 2, 4] {
+                let topology = match switches % 3 {
+                    0 => Topology::Star,
+                    1 => Topology::Line,
+                    _ => Topology::Tree,
+                };
+                let p = BuilderParams {
+                    sensors,
+                    switches,
+                    ecus,
+                    topology,
+                    ..Default::default()
+                };
+                assert_round_trip(&format!("{p:?}"), &mut elaborate_point(&p));
+            }
+        }
+    }
+    let varied = [
+        BuilderParams::default(),
+        BuilderParams {
+            sensors: 32,
+            switches: 6,
+            ecus: 4,
+            topology: Topology::Ring,
+            ip: IpMode::V6,
+            phases: Phases::Random,
+            pattern: Some("paced".into()),
+            bridge_kind: "transparent".into(),
+            ..Default::default()
+        },
+        BuilderParams {
+            sensors: 16,
+            mix: [0, 0, 1, 1],
+            switches: 4,
+            ecus: 1,
+            topology: Topology::Star,
+            ip: IpMode::V4,
+            phases: Phases::Staggered,
+            ..Default::default()
+        },
+    ];
+    for p in &varied {
+        assert_round_trip(&format!("{p:?}"), &mut elaborate_point(p));
+    }
+}
+
+#[test]
+fn an_imported_model_simulates_like_its_spec() {
+    let mut sysml = elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default())
+        .expect("elaborate the SysML reference");
+    sysml.warnings.retain(|w| !w.starts_with("lift:"));
+    let mut imported = Network::from_spec(&sysml).unwrap().to_spec().unwrap();
+    for spec in [&mut sysml, &mut imported] {
+        spec.sim.duration_s = 2.3;
+        spec.sim.warmup_s = 2.0;
+        spec.sim.trace_level = TraceLevel::Summary;
+    }
+    let a = NetSim::new(sysml).unwrap().run();
+    let b = NetSim::new(imported).unwrap().run();
+    assert!(!a.streams.is_empty());
+    assert_eq!(
+        serde_json::to_value(&a).unwrap(),
+        serde_json::to_value(&b).unwrap(),
+        "run summaries differ"
+    );
+}
+
+#[test]
+fn imported_parts_are_editable_models() {
+    let mut reference =
+        elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default())
+            .expect("elaborate the SysML reference");
+    reference.warnings.retain(|w| !w.starts_with("lift:"));
+    let mut net = Network::from_spec(&reference).unwrap();
+
+    net.links
+        .iter_mut()
+        .find(|l| l.name == "trunk")
+        .expect("the trunk cable")
+        .bit_error_rate = 1e-6;
+    let d1 = net
+        .part_mut::<ImportedPart>("d1")
+        .expect("d1 is an imported part");
+    assert_eq!(d1.type_name, "SensorD128M30");
+    match &mut d1.device {
+        ImportedDevice::Sensor(s) => s.frame_rate_hz = Some(25.0),
+        other => panic!("d1 is not a sensor: {other:?}"),
+    }
+
+    let mut changed = net.to_spec().unwrap();
+    let d1_ix = changed.node_index("d1").unwrap();
+    assert_eq!(changed.nodes[d1_ix].frame_rate_hz, Some(25.0));
+    let trunk_ix = changed
+        .links
+        .iter()
+        .position(|l| l.name == "trunk")
+        .unwrap();
+    assert_eq!(changed.links[trunk_ix].bit_error_rate, 1e-6);
+
+    // Exactly those two values differ from the reference: put them back and the spec is equal.
+    changed.nodes[d1_ix].frame_rate_hz = Some(30.0);
+    changed.links[trunk_ix].bit_error_rate = 0.0;
+    changed.warnings.clear();
+    reference.warnings.clear();
+    assert_eq!(changed, reference, "only the two edited values may differ");
+}

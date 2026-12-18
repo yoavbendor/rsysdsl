@@ -380,7 +380,21 @@ pub enum RequirementSpec {
         max_loss_ratio: f64,
         /// Streams the satisfying element covers (a ControlLoop's inputs and outputs).
         streams: Vec<usize>,
+        /// The satisfying element's name, as written in the model (`satisfy <id> by <by>`): a
+        /// control loop named in [`NetSpec::control_loops`], or a stream.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        by: String,
     },
+}
+
+/// A control loop of the model (`part x : ControlLoop`), by node name. The loop is not
+/// simulated yet (PLAN P4); the spec keeps the model's loops so it can be read back into a model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlLoopSpec {
+    pub name: String,
+    pub controller: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -393,6 +407,9 @@ pub struct NetSpec {
     pub gptp: GptpSpec,
     pub sim: SimSpec,
     pub requirements: Vec<RequirementSpec>,
+    /// Control loops of the model, by name (see [`ControlLoopSpec`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_loops: Vec<ControlLoopSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet

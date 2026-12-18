@@ -8,8 +8,8 @@
 
 use super::*;
 use crate::spec::{
-    BridgeSpec, ClockSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec,
-    RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
+    BridgeSpec, ClockSpec, ControlLoopSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NodeKind,
+    NodeSpec, PortSpec, RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
 
 /// Identity PCP -> queue map (`PCP p -> queue p`, queue 7 served first).
@@ -43,6 +43,19 @@ impl Network {
         }
         let requirements = self.lower_requirements(&streams, &nodes);
         warnings.extend(self.drafts.iter().map(|d| d.warning()));
+        // By name, as the elaborator orders them (its parts are a BTreeMap) and as the warning
+        // lists them.
+        let mut control_loops: Vec<ControlLoopSpec> = self
+            .loops
+            .iter()
+            .map(|l| ControlLoopSpec {
+                name: l.name.clone(),
+                controller: l.controller.clone(),
+                inputs: l.inputs.clone(),
+                outputs: l.outputs.clone(),
+            })
+            .collect();
+        control_loops.sort_by(|a, b| a.name.cmp(&b.name));
         let mut spec = NetSpec {
             system,
             nodes,
@@ -51,6 +64,7 @@ impl Network {
             gptp,
             sim,
             requirements,
+            control_loops,
             warnings,
             code_defaults: Vec::new(),
             findings: Vec::new(),
@@ -156,6 +170,7 @@ impl Network {
                         id: r.id.clone(),
                         max_loss_ratio,
                         streams: covered_streams(&r.by, &self.loops, streams, nodes),
+                        by: r.by.clone(),
                     }
                 }
             })
@@ -627,7 +642,7 @@ fn traffic(rel: &Release, pk: &Packetization, bytes: f64) -> Option<TrafficSpec>
 
 /// The lowered streams a requirement covers: a satisfying control loop covers its inputs to its
 /// controller and its controller to its outputs; otherwise the satisfying stream itself.
-fn covered_streams(
+pub(super) fn covered_streams(
     by: &str,
     loops: &[ControlLoop],
     streams: &[StreamSpec],
