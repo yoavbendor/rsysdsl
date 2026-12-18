@@ -27,7 +27,16 @@ fn the_report_of_the_reference_model() {
         .any(|v| v.id == "ControlStreamsOnTime"));
     assert!(r.drafts.is_empty(), "{:?}", r.drafts);
     assert!(r.model["nodes"].is_array() && r.model.get("warnings").is_none());
+    assert_eq!(
+        run.worst_clock_offset_s, None,
+        "0.6 s is before the 2 s settle time"
+    );
     let s = summary(&r);
+    assert!(s[1].contains("clock offsets not measured"), "{s:?}");
+    let long = report(&baseline8(), 2.5);
+    let o = long.run.as_ref().unwrap().worst_clock_offset_s.unwrap();
+    assert!(o > 0.0 && o < 1e-6, "{o}");
+    assert!(summary(&long)[1].contains("worst clock offset "));
     assert!(s[0].starts_with("baseline8: "), "{s:?}");
     assert!(s[1].starts_with("run 0.6 s: "), "{s:?}");
 }

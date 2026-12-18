@@ -301,7 +301,18 @@ Each step ends with every existing `sysml-net` test passing.
      captures, so TCAM rules do not see them.
 5. **Partly done.**
    - Done: drafts and their warnings, including automatic drafts and the release gate.
-   - Not done: `net-draft` code generation and `net-watch`.
+   - Done: `net-watch`.
+     - `sysml_net::watch` builds one report per save: lowering warnings, drafts,
+       configuration checks and burst bounds, and a short run. `diff` lists the model values
+       that changed (nodes, ports and links matched by name), then what changed with them:
+       warnings, drafts, findings, verdicts and stream figures.
+     - `rsysdsl net-watch` polls the model crate's `.rs` and `Cargo.toml` files. On each save
+       it runs `cargo check`, then the crate's `net-watch-report` binary, and prints the
+       report and the diff. `--once` runs one round; the last report is kept between runs.
+     - The clock offset is reported only when the short run passes the sync settle time.
+     - Tests: `tests/net_watch.rs`, and `sysml-cli/tests/net_watch_cli.rs` with fake check and
+       report commands.
+   - Not done: `net-draft` code generation.
 6. **Not started.**
 
 ## 11. Open questions

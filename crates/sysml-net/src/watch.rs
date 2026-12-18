@@ -51,8 +51,11 @@ pub struct RunDigest {
     pub pass: bool,
     pub requirements: Vec<Verdict>,
     pub streams: Vec<StreamFigures>,
-    /// Worst |offset from the grandmaster| of any gPTP clock after the settle time.
-    pub worst_clock_offset_s: f64,
+    /// Worst |offset from the grandmaster| of any gPTP clock after the settle time; `None`
+    /// when the run ends before the settle time (nothing was measured).
+    pub worst_clock_offset_s: Option<f64>,
+    /// The settle time of the model's sync requirements (0 without one).
+    pub settle_s: f64,
     pub run_warnings: Vec<String>,
 }
 
@@ -106,8 +109,18 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
     spec.sim.duration_s = spec.sim.duration_s.min(short_s.max(1e-3));
     spec.sim.warmup_s = spec.sim.warmup_s.min(spec.sim.duration_s / 2.0);
     spec.sim.trace_level = TraceLevel::Summary;
+    let settle_s = spec
+        .requirements
+        .iter()
+        .filter_map(|q| match q {
+            crate::spec::RequirementSpec::SyncAccuracy { settle_time_s, .. } => {
+                Some(*settle_time_s)
+            }
+            _ => None,
+        })
+        .fold(0.0, f64::max);
     match NetSim::new(spec) {
-        Ok(mut sim) => r.run = Some(digest(&sim.run())),
+        Ok(mut sim) => r.run = Some(digest(&sim.run(), settle_s)),
         Err(e) => r.error = Some(format!("the short run did not start: {e}")),
     }
     r
@@ -124,7 +137,7 @@ fn finding_line(f: &crate::check::Finding) -> String {
     format!("{level} [{}] {}", f.check, f.message)
 }
 
-fn digest(s: &RunSummary) -> RunDigest {
+fn digest(s: &RunSummary, settle_s: f64) -> RunDigest {
     RunDigest {
         duration_s: s.duration_s,
         warmup_s: s.warmup_s,
@@ -149,12 +162,14 @@ fn digest(s: &RunSummary) -> RunDigest {
                 max_latency_s: st.latency_max_s,
             })
             .collect(),
-        worst_clock_offset_s: s
-            .clocks
-            .iter()
-            .filter(|c| c.gptp_member && !c.is_grandmaster)
-            .map(|c| c.max_abs_offset_after_settle_s)
-            .fold(0.0, f64::max),
+        worst_clock_offset_s: (s.duration_s > settle_s).then(|| {
+            s.clocks
+                .iter()
+                .filter(|c| c.gptp_member && !c.is_grandmaster)
+                .map(|c| c.max_abs_offset_after_settle_s)
+                .fold(0.0, f64::max)
+        }),
+        settle_s,
         run_warnings: s.warnings.clone(),
     }
 }
@@ -204,15 +219,22 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
             .filter(|v| !v.pass)
             .map(|v| v.id.as_str())
             .collect();
+        let clocks = match run.worst_clock_offset_s {
+            Some(o) => format!("worst clock offset {}", secs(o)),
+            None => format!(
+                "clock offsets not measured (the run ends before the {} s settle time; \
+                 --short longer)",
+                run.settle_s
+            ),
+        };
         out.push(format!(
-            "run {} s: {}; worst clock offset {}",
+            "run {} s: {}; {clocks}",
             run.duration_s,
             if run.pass {
                 "all requirements pass".to_string()
             } else {
                 format!("failing: {}", failed.join(", "))
             },
-            secs(run.worst_clock_offset_s)
         ));
     }
     out.extend(
@@ -327,11 +349,11 @@ fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
             out.push(format!("- stream {}", o.name));
         }
     }
-    if changed(Some(a.worst_clock_offset_s), Some(b.worst_clock_offset_s)) {
+    if changed(a.worst_clock_offset_s, b.worst_clock_offset_s) {
         out.push(format!(
             "~ worst clock offset: {} -> {}",
-            secs(a.worst_clock_offset_s),
-            secs(b.worst_clock_offset_s)
+            opt_secs(a.worst_clock_offset_s),
+            opt_secs(b.worst_clock_offset_s)
         ));
     }
     set_diff("run warning", &a.run_warnings, &b.run_warnings, out);
