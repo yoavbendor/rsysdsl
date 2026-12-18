@@ -36,6 +36,8 @@ use crate::spec::*;
 use crate::wire;
 
 mod bound;
+mod live;
+pub use live::LiveSim;
 mod mcast;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
@@ -666,6 +668,10 @@ pub struct NetSim {
     /// Multicast groups and the bridges' forwarding tables.
     mcast: Vec<mcast::McastRt>,
     mdb: Vec<mcast::Mdb>,
+    /// Pending events between [`NetSim::start`] and the end of the run.
+    queue: Option<EventQueue<Ev>>,
+    /// True time (ns) the run has reached.
+    now_ns: u64,
 }
 
 /// Packet capture at selected ports (see [`NetSim::capture_ports`]).
@@ -1229,6 +1235,8 @@ impl NetSim {
             settle_ns,
             events_handled: 0,
             warnings,
+            queue: None,
+            now_ns: 0,
         };
         sim.build_multicast();
         Ok(sim)
@@ -1252,6 +1260,44 @@ impl NetSim {
     // ---- run ----
 
     pub fn run(&mut self) -> RunSummary {
+        self.advance_to(self.duration_ns);
+        self.summary()
+    }
+
+    /// True time (s) the run has reached.
+    pub fn now_s(&self) -> f64 {
+        self.now_ns as f64 * 1e-9
+    }
+
+    /// End of the run (s): `sim.duration`.
+    pub fn duration_s(&self) -> f64 {
+        self.duration_ns as f64 * 1e-9
+    }
+
+    /// Handle every event up to and including true time `t_ns` (at most the run's duration),
+    /// starting the run first if needed. Running in pieces gives the same run as one call.
+    pub fn advance_to(&mut self, t_ns: u64) {
+        let end = t_ns.min(self.duration_ns);
+        let mut q = match self.queue.take() {
+            Some(q) => q,
+            None => self.initial_events(),
+        };
+        while q.peek_time().is_some_and(|t| t.0 <= end) {
+            let (t, ev) = q.pop().expect("peeked");
+            self.events_handled += 1;
+            self.now_ns = t.0;
+            self.handle(t.0, ev, &mut q);
+        }
+        self.now_ns = self.now_ns.max(end);
+        self.queue = Some(q);
+    }
+
+    /// Finish the run (to `sim.duration`) and summarize it.
+    pub fn finish(&mut self) -> RunSummary {
+        self.run()
+    }
+
+    fn initial_events(&mut self) -> EventQueue<Ev> {
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {
@@ -1294,15 +1340,7 @@ impl NetSim {
             }
         }
         q.schedule(SimTimeNs(0), Ev::Sample);
-
-        while let Some((t, ev)) = q.pop() {
-            if t.0 > self.duration_ns {
-                break;
-            }
-            self.events_handled += 1;
-            self.handle(t.0, ev, &mut q);
-        }
-        self.summary()
+        q
     }
 
     fn handle(&mut self, now: u64, ev: Ev, q: &mut EventQueue<Ev>) {
