@@ -271,8 +271,7 @@ Each step ends with every existing `sysml-net` test passing.
      - Effect: none a reader can see. Values are published at every law step (before the
        laws run) and at the end of every `run_until`, so whoever reads them reads the run's
        state at that moment. Only `served_bps` is an average over the last law step.
-     - Folding the run state into the instances waits for step 6, when `NetSpec` stops being
-       the simulator's input.
+     - Folding the run state into the instances is step 6.3, deferred.
 3. **Done, with deviations.**
    - Laws are a trait (`Dynamics`), not an attribute marker.
    - They run on a fixed law step, not by lazy integration. Library laws are exact per step.
@@ -315,7 +314,7 @@ Each step ends with every existing `sysml-net` test passing.
      - Tests: `tests/net_watch.rs`, and `sysml-cli/tests/net_watch_cli.rs` with fake check and
        report commands.
    - Not done: `net-draft` code generation.
-6. **In progress.** Order:
+6. **Done except 6.3, which is deferred.** Order:
    1. **Done.** Import: `Network::from_spec` turns any `NetSpec` (from SysML or the
       builder) into a Rust model, with `ImportedPart` keeping each node's part name.
       - `from_spec(spec).to_spec() == spec` is checked over the reference, all 48 builder
@@ -340,8 +339,16 @@ Each step ends with every existing `sysml-net` test passing.
         NIC's queues, interrupt coalescing and hardware timestamping. A non-default NIC
         value gets a "not simulated yet" warning. A stream's DSCP is now on the wire
         (IPv4 TOS, IPv6 traffic class), so TCAM rules can match it.
-   3. The simulator's own run state folds into the instances where that does not slow the
-      per-event path (speed guard).
+   3. **Deferred.** The simulator's own run state folds into the instances where that does
+      not slow the per-event path (speed guard).
+      - Why later: it was planned against a lag that turned out not to exist (see step 2's
+        deviation). Readers of the instances already get the run's current state, so this is
+        an internal refactor of the per-event path with a speed risk and no visible change.
+      - When to pick it up: when a part needs to change its own run state from a law in a way
+        the published copy cannot carry back, or when the SysML path stops building runs from
+        a `NetSpec` alone.
+      - How: one field at a time, each checked against the speed guard (interleaved
+        before/after runs of `examples/speed_probe.rs` and callgrind instruction counts).
 
 ## 11. Open questions
 
