@@ -2680,6 +2680,7 @@ impl NetSim {
                     id,
                     max_loss_ratio,
                     streams: covered,
+                    ..
                 } => {
                     let mut released = 0u64;
                     let mut bad = 0u64;

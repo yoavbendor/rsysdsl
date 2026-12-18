@@ -193,6 +193,7 @@ fn builder_baseline8_is_equivalent_to_net_sensors_ref() {
                     id,
                     max_loss_ratio,
                     streams,
+                    ..
                 } => {
                     let mut n: Vec<_> =
                         streams.iter().map(|i| s.streams[*i].name.clone()).collect();
