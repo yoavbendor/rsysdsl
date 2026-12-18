@@ -260,10 +260,17 @@ Each step ends with every existing `sysml-net` test passing.
 2. **Partly done.**
    - Done: `LiveSim` keeps the model live. It runs in pieces, and model changes made between
      pieces are applied through `NetSim::apply_spec`.
-   - Not done:
-     - simulator objects that wrap instances;
-     - removing the duplicate run state;
-     - `evidence` filled from instances.
+   - Done: run state in the instances. `EthPort.live`, `PtpClock.live` and `Stream.live` are
+     written at every law step, before the laws run, and at the end of every `run_until`.
+     Requirements get `evidence` when the run ends. A law reads its own part's state
+     (`tests/live_state.rs`).
+   - Deviation: the simulator still keeps its own typed run state (`PortRt`, `NodeRt`,
+     `StreamRt`) and publishes it into the instances.
+     - Why: the per-event path stays on flat typed arrays. The instances are behind
+       `Box<dyn NetNode>`, and the SysML import path still builds a run from a `NetSpec` alone.
+     - Effect: the published values lag the run by at most one law step.
+     - Folding the run state into the instances waits for step 6, when `NetSpec` stops being
+       the simulator's input.
 3. **Done, with deviations.**
    - Laws are a trait (`Dynamics`), not an attribute marker.
    - They run on a fixed law step, not by lazy integration. Library laws are exact per step.

@@ -580,6 +580,8 @@ struct StreamRt {
     lost: u64,
     deadline_misses: u64,
     latencies_ns: Vec<u64>,
+    /// The largest of `latencies_ns`.
+    max_latency_ns: Option<u64>,
     max_span_ns: u64,
     id_released: StateId,
     id_delivered: StateId,
@@ -1129,6 +1131,7 @@ impl NetSim {
                 lost: 0,
                 deadline_misses: 0,
                 latencies_ns: Vec::new(),
+                max_latency_ns: None,
                 max_span_ns: 0,
                 id_released: obs.num(format!("{path}.framesReleased"), "1", 0.0),
                 id_delivered: obs.num(format!("{path}.framesDelivered"), "1", 0.0),
@@ -2015,6 +2018,7 @@ impl NetSim {
         if counted {
             s.delivered += 1;
             s.latencies_ns.push(lat);
+            s.max_latency_ns = s.max_latency_ns.max(Some(lat));
             s.max_span_ns = s.max_span_ns.max(done - tr.release_t);
             if s.deadline_ns.is_some_and(|dl| lat > dl) {
                 s.deadline_misses += 1;

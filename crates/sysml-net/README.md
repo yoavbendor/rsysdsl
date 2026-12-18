@@ -368,6 +368,14 @@ elaborated `NetSensorsRef.sysml` field by field and simulates identically
   (crystal drift against temperature). `tests/live_laws.rs` runs a camera whose NIC heats with
   its traffic and whose clock drift follows that temperature, under gPTP.
 
+**Run state in the instances.** The run writes what it has done into the model while it goes:
+`EthPort.live` (queued bytes per queue, frames sent, drops, busy time, bandwidth served),
+`PtpClock.live` (true offset from the grandmaster, frequency correction, servo state, Syncs) and
+`Stream.live` (frames released, delivered and lost, worst latency). The values are written at
+every law step, so a part's law reads its own state, and again at the end of each
+`run_until`. When the run ends, each requirement's `evidence` holds its verdict. These fields
+are never lowered: writing them changes nothing in the run (`tests/live_state.rs`).
+
 **Drafts.** A value not decided yet is a draft. The simulation uses it and reports it as a
 warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
 

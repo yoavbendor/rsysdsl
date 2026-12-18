@@ -3,7 +3,7 @@
 //! model (DESIGN 2026-12-18, step 2).
 
 use super::*;
-use crate::net::{LawInputs, Network, PortLoad};
+use crate::net::{ClockLive, Evidence, LawInputs, Network, PortLive, PortLoad, StreamLive};
 
 /// A simulation that holds its model.
 ///
@@ -26,6 +26,8 @@ pub struct LiveSim {
     next_law_ns: u64,
     /// Each simulator port's busy time at the last law step.
     last_busy_ns: Vec<u64>,
+    /// Each simulator port's served bandwidth over the last law step.
+    last_served: Vec<f64>,
     dyn_ids: HashMap<String, StateId>,
 }
 
@@ -43,9 +45,12 @@ impl LiveSim {
             law_step_ns: s_to_ns(DEFAULT_LAW_STEP_S),
             next_law_ns: s_to_ns(DEFAULT_LAW_STEP_S),
             last_busy_ns: vec![0; ports],
+            last_served: vec![0.0; ports],
             dyn_ids: HashMap::new(),
         };
         live.record_dynamic_values(0);
+        let zeros = vec![0.0; ports];
+        live.publish(&zeros);
         Ok(live)
     }
 
@@ -87,13 +92,29 @@ impl LiveSim {
             self.next_law_ns += self.law_step_ns;
         }
         self.sim.advance_to(target);
+        let served = std::mem::take(&mut self.last_served);
+        self.publish(&served);
+        self.last_served = served;
         Ok(())
     }
 
-    /// Apply model changes, run to the end and summarize.
+    /// Apply model changes, run to the end and summarize. The requirements' `evidence` is
+    /// filled in from the verdicts.
     pub fn finish(&mut self) -> Result<RunSummary, String> {
         self.run_until(self.sim.duration_s())?;
-        Ok(self.sim.finish())
+        let summary = self.sim.finish();
+        for r in &mut self.model.requirements {
+            r.evidence = summary
+                .requirements
+                .iter()
+                .find(|v| v.id == r.id)
+                .map(|v| Evidence {
+                    pass: v.pass,
+                    measured: v.measured.clone(),
+                    limit: v.limit.clone(),
+                });
+        }
+        Ok(summary)
     }
 
     /// The model, the simulator and the change log, for reports after the run.
@@ -124,6 +145,8 @@ impl LiveSim {
         for (i, p) in self.sim.ports.iter().enumerate() {
             self.last_busy_ns[i] = p.busy_ns;
         }
+        // The laws see the run's state as of now.
+        self.publish(&served);
         let ambient_c = self.model.environment.ambient_c;
         for entry in &mut self.model.nodes {
             let Some(ni) = self.sim.spec.node_index(&entry.name) else {
@@ -149,7 +172,61 @@ impl LiveSim {
             });
         }
         self.record_dynamic_values(now);
+        self.last_served = served;
         self.sync()
+    }
+
+    /// Write the run's state into the model's instances: each port's queues, counts and
+    /// served bandwidth, each clock's offset and servo, each stream's deliveries.
+    fn publish(&mut self, served: &[f64]) {
+        let sim = &self.sim;
+        let now = sim.now_ns;
+        let gm_t = sim.gm_time(now);
+        for entry in &mut self.model.nodes {
+            let Some(ni) = sim.spec.node_index(&entry.name) else {
+                continue;
+            };
+            let rt = &sim.nodes[ni];
+            let (ports, clock) = entry.part.device_mut().ports_and_clock();
+            for port in ports {
+                let Some(k) = sim.spec.nodes[ni]
+                    .ports
+                    .iter()
+                    .position(|p| p.name == port.name)
+                else {
+                    continue;
+                };
+                let i = rt.port_base + k;
+                let p = &sim.ports[i];
+                let queue_drops: f64 = p.ids.iter().map(|q| sim.obs.get(q.drops)).sum();
+                port.live = PortLive {
+                    queue_b: p.q_bytes,
+                    tx_frames: p.tx_frames,
+                    drops: (queue_drops + sim.obs.get(p.id_link_drops)) as u64,
+                    busy_s: p.busy_ns as f64 * 1e-9,
+                    served_bps: served.get(i).copied().unwrap_or(0.0),
+                };
+            }
+            clock.live = ClockLive {
+                true_offset_s: (rt.clock.read(now) - gm_t) * 1e-9,
+                freq_adj_ppm: rt.clock.adj_ppm,
+                servo_state: SERVO_STATES[rt.servo.state],
+                syncs: rt.gptp.syncs,
+                max_abs_offset_after_settle_s: rt.max_abs_offset_after_settle,
+            };
+        }
+        for s in &mut self.model.streams {
+            let Some(rt) = sim.spec.streams.iter().position(|x| x.name == s.name) else {
+                continue;
+            };
+            let st = &sim.streams[rt];
+            s.live = StreamLive {
+                released: st.released_counted,
+                delivered: st.delivered,
+                lost: st.lost,
+                max_latency_s: st.max_latency_ns.map(|n| n as f64 * 1e-9),
+            };
+        }
     }
 
     fn record_dynamic_values(&mut self, now: u64) {

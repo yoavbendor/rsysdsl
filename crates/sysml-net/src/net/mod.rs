@@ -159,6 +159,8 @@ pub struct PtpClock {
     pub timestamp_point: TimestampPoint,
     pub timestamp_jitter: Dist,
     pub servo: ClockServo,
+    /// What the run has made of this clock so far (written by [`crate::sim::LiveSim`]).
+    pub live: ClockLive,
 }
 
 impl Default for PtpClock {
@@ -173,6 +175,7 @@ impl Default for PtpClock {
             timestamp_point: TimestampPoint::Phy,
             timestamp_jitter: Dist::default(),
             servo: ClockServo::default(),
+            live: ClockLive::default(),
         }
     }
 }
@@ -258,6 +261,8 @@ pub struct EthPort {
     pub pcp_to_queue: Option<[u8; 8]>,
     /// Configuration checks this port may fail on purpose.
     pub allow: Vec<Allow>,
+    /// What the run has done on this port so far (written by [`crate::sim::LiveSim`]).
+    pub live: PortLive,
 }
 
 impl EthPort {
@@ -283,8 +288,59 @@ impl Default for EthPort {
             native_vlan: 1,
             pcp_to_queue: None,
             allow: Vec::new(),
+            live: PortLive::default(),
         }
     }
+}
+
+// ---- live state: what a run writes into the model's instances (DESIGN §3.3) ----
+//
+// These fields are never lowered: the simulator writes them, the modeller and the part's laws
+// read them. A fresh model (and every run's start) has them at their defaults.
+
+/// A port's run state at the last time the run published it. Counts are since t = 0.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PortLive {
+    /// Bytes waiting in each egress queue.
+    pub queue_b: [u64; 8],
+    pub tx_frames: u64,
+    /// Frames dropped on the way out of this port (full queue, shared buffer, link errors).
+    pub drops: u64,
+    /// Time spent transmitting.
+    pub busy_s: f64,
+    /// Bits per second served over the last law step.
+    pub served_bps: f64,
+}
+
+/// A clock's run state at the last time the run published it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClockLive {
+    /// This clock minus the grandmaster's, now (exact, not a measurement).
+    pub true_offset_s: f64,
+    /// The servo's frequency correction.
+    pub freq_adj_ppm: f64,
+    /// `unlocked`, `locking`, `locked` or `holdover`; empty before the run starts.
+    pub servo_state: &'static str,
+    pub syncs: u64,
+    /// The largest |true offset| seen at a Sync after the settle time.
+    pub max_abs_offset_after_settle_s: f64,
+}
+
+/// A stream's run state at the last time the run published it. Counts are after warmup.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StreamLive {
+    pub released: u64,
+    pub delivered: u64,
+    pub lost: u64,
+    pub max_latency_s: Option<f64>,
+}
+
+/// A requirement's verdict from a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evidence {
+    pub pass: bool,
+    pub measured: String,
+    pub limit: String,
 }
 
 /// `EthLink` between `a` and `b` (node name, port name).
@@ -541,6 +597,20 @@ pub enum DeviceMut<'a> {
     Station(&'a mut EndStation),
 }
 
+impl<'a> DeviceMut<'a> {
+    /// The node's ports and its clock.
+    pub fn ports_and_clock(self) -> (Vec<&'a mut EthPort>, &'a mut PtpClock) {
+        let st = match self {
+            DeviceMut::Bridge(b) => return (b.ports.iter_mut().collect(), &mut b.clock),
+            DeviceMut::Sensor(s) => &mut s.station,
+            DeviceMut::Ecu(e) => &mut e.station,
+            DeviceMut::Actuator(a) => &mut a.station,
+            DeviceMut::Station(s) => s,
+        };
+        (vec![&mut st.eth], &mut st.clock)
+    }
+}
+
 impl<'a> DeviceRef<'a> {
     /// The end-station part of any node but a bridge.
     pub fn station(self) -> Option<&'a EndStation> {
@@ -671,6 +741,8 @@ pub struct Stream {
     pub broadcast: bool,
     /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
     pub allocated: Vec<String>,
+    /// What the run has delivered of this stream so far (written by [`crate::sim::LiveSim`]).
+    pub live: StreamLive,
 }
 
 /// `ControlLoop`.
@@ -704,6 +776,8 @@ pub struct Requirement {
     pub id: String,
     pub by: String,
     pub kind: RequirementKind,
+    /// The run's verdict, filled in when a [`crate::sim::LiveSim`] run ends.
+    pub evidence: Option<Evidence>,
 }
 
 /// `SimulationConfig`.
@@ -838,6 +912,7 @@ impl Network {
             id: id.into(),
             by: by.into(),
             kind,
+            evidence: None,
         });
         self
     }
