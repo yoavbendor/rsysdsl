@@ -33,6 +33,7 @@ pub use crate::spec::{
 };
 
 pub mod lower;
+pub mod packet;
 pub mod reference;
 
 // ---------------------------------------------------------------------------------------------
