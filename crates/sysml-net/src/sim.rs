@@ -2800,19 +2800,18 @@ impl NetSim {
                 }
             }
         };
-        let udp = wire::udp_datagram(&d);
-        let ethertype = if ipv6 { wire::ETH_IPV6 } else { wire::ETH_IPV4 };
         // The VID is the talker port's first VLAN (its `nativeVlan` unless `vlans` says otherwise).
         let vid = self.spec.nodes[s.talker].ports[0].vlans.first().copied();
         let tag = s.vlan.then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
-        let mut b = wire::eth_header(
-            d.dst_mac,
-            check::mac_of(&self.spec, s.talker, 0),
+        let eth = crate::net::packet::EthAddr {
+            dst: d.dst_mac,
+            src: check::mac_of(&self.spec, s.talker, 0),
             tag,
-            ethertype,
-        );
-        b.extend(wire::ip_fragment(&d, &udp, s.mtu, frag));
-        b
+        };
+        // Only this fragment's bytes are generated; the UDP checksum comes from the fill's
+        // cached sums, not from building the whole datagram.
+        let wire_len = (f.bytes as usize).saturating_sub(4);
+        crate::net::packet::Packet::data(eth, &d, s.mtu, frag, wire_len, 0).bytes()
     }
 
     /// Local index of a global port at its node.
