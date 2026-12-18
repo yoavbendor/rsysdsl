@@ -268,7 +268,15 @@ Each step ends with every existing `sysml-net` test passing.
    - Laws are a trait (`Dynamics`), not an attribute marker.
    - They run on a fixed law step, not by lazy integration. Library laws are exact per step.
    - NIC temperature and crystal drift as a function of temperature are both covered.
-4. **In progress.** Header-window packets.
+4. **Partly done.**
+   - Done:
+     - `net::packet::Packet` keeps an eager header window and builds the payload lazily.
+     - The UDP checksum comes from cached fill sums.
+     - Typed fields edit the window, and a TCAM-style `matches` reads it.
+     - Packets are byte-identical to `wire.rs`.
+     - Captures use packets (about 230× less work per 64 kB datagram).
+   - Not done: frames in flight are still the compact `Frame`; classifiers on bytes; the
+     events-per-second guard.
 5. **Partly done.**
    - Done: drafts and their warnings, including automatic drafts and the release gate.
    - Not done: `net-draft` code generation and `net-watch`.
