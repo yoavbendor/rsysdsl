@@ -185,3 +185,35 @@ fn imported_parts_are_editable_models() {
     reference.warnings.clear();
     assert_eq!(changed, reference, "only the two edited values may differ");
 }
+
+/// Values added to the model after the import was written still round-trip: TCAM rules, a
+/// parser depth, an exact clock drift, a NIC shaper and a noisy trunk.
+#[test]
+fn recent_model_values_round_trip() {
+    use sysml_net::net::reference::{baseline8, SensorD128M30, Tsn8PortBridge};
+    let mut net = baseline8();
+    {
+        let sw1 = net.part_mut::<Tsn8PortBridge>("sw1").unwrap();
+        sw1.bridge.parser_depth_b = 64;
+        sw1.bridge.tcam.push(TcamRule {
+            name: "deny".into(),
+            offset: 40,
+            value: vec![0x13, 0x8a],
+            mask: vec![0xff, 0xff],
+            action: TcamAction::SetPcp(2),
+        });
+    }
+    {
+        let d1 = net.part_mut::<SensorD128M30>("d1").unwrap();
+        d1.sensor.station.clock.drift_ppm = Some(-3.5);
+        d1.sensor.station.nic.shaping_rate_bps = Some(300e6);
+    }
+    net.links
+        .iter_mut()
+        .find(|l| l.name == "trunk")
+        .unwrap()
+        .bit_error_rate = 1e-9;
+    let spec = net.to_spec().unwrap();
+    let back = Network::from_spec(&spec).unwrap().to_spec().unwrap();
+    assert_eq!(back, spec);
+}

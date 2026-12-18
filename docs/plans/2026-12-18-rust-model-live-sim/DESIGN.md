@@ -316,9 +316,16 @@ Each step ends with every existing `sysml-net` test passing.
        report commands.
    - Not done: `net-draft` code generation.
 6. **In progress.** Order:
-   1. Import: `Network::from_spec` turns any `NetSpec` (from SysML or the builder) into a
-      Rust model. `from_spec(spec).to_spec() == spec` is the check, over the reference and
-      the builder matrix.
+   1. **Done.** Import: `Network::from_spec` turns any `NetSpec` (from SysML or the
+      builder) into a Rust model, with `ImportedPart` keeping each node's part name.
+      - `from_spec(spec).to_spec() == spec` is checked over the reference, all 48 builder
+        points plus 3 varied ones, and a model with TCAM rules, a parser depth, an exact
+        drift and a NIC shaper (`tests/net_import.rs`).
+      - `NetSpec` now carries the model's control loops and each stream requirement's
+        satisfying element, which it used to drop.
+      - A spec value the model cannot hold returns an error naming the value. Examples: a
+        queue capacity that differs between queues of one node, or a link speed that is not
+        the slower port's.
    2. `net-sim` and the builder run through the imported model (`LiveSim`), so laws, live
       state and drafts work for every network.
    3. The simulator's own run state folds into the instances where that does not slow the
