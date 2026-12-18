@@ -5,12 +5,13 @@ The networked-sensor domain of rsysdsl. It covers time-synchronized sensors (gPT
 fragmentation, and the ECUs and actuators that consume their data. The plan is in
 `docs/plans/2026-12-07-networked-sensors/`.
 
-The SysML v2 text is the source of truth. The simulator reads the IR lifted from it, so every
-parameter is a model value you can edit. Nothing is a hidden constant.
+A network is modelled in Rust (`src/net/`, see "Rust model and live runs" below) or in SysML
+v2 text. Both give the same resolved `NetSpec`, so every parameter is a model value you can
+edit. Nothing is a hidden constant.
 
 ```
-SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> RunSummary
-                                                                      \-> Observer (every state, by SysML path)
+Rust model (sysml_net::net::Network) ------------------to_spec--> NetSpec --sim--> RunSummary
+SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> Observer (every state, by path)
 ```
 
 ## Files
@@ -19,6 +20,8 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> R
 |---|---|
 | `sysml/SysmlStdNet.sysml` | The library. Every simulator knob is an attribute with a visible `default`. |
 | `sysml/NetSensorsRef.sysml` | Baseline8: 8 sensors (2 per class), 2 time-aware bridges, 2 ECUs, 1 actuator. |
+| `src/net/` | The Rust model: the SysmlStdNet vocabulary as typed parts (`mod.rs`), lowering to `NetSpec` (`lower.rs`), Baseline8 in Rust (`reference.rs`), laws (`dynamics.rs`), drafts (`draft.rs`). |
+| `src/sim/live.rs` | `LiveSim`: a run that keeps its Rust model live; mid-run changes and laws. |
 | `src/elaborate.rs` | IR → `NetSpec`: specialization chains, redefinitions, `:> ports` subsetting, `--set` overrides. |
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
@@ -337,6 +340,42 @@ Not covered: credit-based and time-aware shapers in bridges (the simulator runs 
 priority), and multicast groups that overflow a bridge's `multicastEntries` (flooded there by
 the simulator, counted here only on the group's tree). Distributions without a `bound` (normal,
 exponential) are taken at their mean, with a note.
+
+## Rust model and live runs
+
+`sysml_net::net` is the SysmlStdNet vocabulary as Rust types: `Bridge`, `Sensor`, `Ecu`,
+`Actuator`, `EndStation`, `EthPort`, `PtpClock`, `Nic`, `Link`, `Stream`, `GptpDomain`,
+`SimulationConfig`. Each type's `Default` is the library default. A model's own part
+definitions wrap one of them and add fields of their own (a price, a thermal model);
+`net_node!(MyType, field: Kind)` makes them network nodes. `Network::to_spec()` lowers the model
+to the same `NetSpec` the SysML path builds: `net::reference::baseline8()` equals the
+elaborated `NetSensorsRef.sysml` field by field and simulates identically
+(`tests/rust_model.rs`).
+
+`LiveSim` keeps the model during the run:
+
+- `run_until(t)` runs in pieces. Pieces give the same run as one call (`tests/live_sim.rs`).
+- Changing `model_mut()` between pieces takes effect at the time the run has reached. This
+  covers link delay, asymmetry, bit error rate and speed; queue maps and capacities; NIC
+  shapers; bridge buffers and fabric latency; exact clock drift; and the duration.
+  Structural changes are refused.
+- **Laws.** A part that implements `Dynamics` and is declared with
+  `net_node!(T, field: Kind, dynamics)` gets its law called every law step (default 10 ms).
+  The law receives the bandwidth each of its ports served and the ambient temperature. Its
+  dynamic values are recorded under `<system>.<node>.<name>`, and the parameters it changes
+  go into the run.
+- **Library laws.** `ThermalMass` (`C dT/dt = P - (T - Ta)/R`, stepped exactly) and `Tempco`
+  (crystal drift against temperature). `tests/live_laws.rs` runs a camera whose NIC heats with
+  its traffic and whose clock drift follows that temperature, under gPTP.
+
+**Drafts.** A value not decided yet is a draft. The simulation uses it and reports it as a
+warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
+
+- `draft!(net, "path", value, "note")` records one and makes the compiler warn at that line.
+- Two gaps become drafts on their own:
+  - a missing grandmaster: the first capable node is used;
+  - a sensor stream without a period: one frame per period at its frame rate.
+- `to_spec_denying_drafts()` is the release gate (`tests/net_drafts.rs`).
 
 ## Model values only
 

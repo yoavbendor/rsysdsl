@@ -248,6 +248,32 @@ Each step ends with every existing `sysml-net` test passing.
    save.
 6. **SysML becomes import only.** The fixtures stay as the equivalence test.
 
+**Status (2026-12-18).**
+
+1. **Done.**
+   - `sysml_net::net` holds plain typed Rust structs.
+     - Deviation: they do not use the `#[sysml::part]` macros yet.
+     - Units are SI and named in each field (`_s`, `_bps`).
+   - `Network::to_spec` lowers a model to a `NetSpec`.
+     - `baseline8()`'s spec equals the SysML one field by field.
+     - It produces a byte-identical run summary.
+2. **Partly done.**
+   - Done: `LiveSim` keeps the model live. It runs in pieces, and model changes made between
+     pieces are applied through `NetSim::apply_spec`.
+   - Not done:
+     - simulator objects that wrap instances;
+     - removing the duplicate run state;
+     - `evidence` filled from instances.
+3. **Done, with deviations.**
+   - Laws are a trait (`Dynamics`), not an attribute marker.
+   - They run on a fixed law step, not by lazy integration. Library laws are exact per step.
+   - NIC temperature and crystal drift as a function of temperature are both covered.
+4. **In progress.** Header-window packets.
+5. **Partly done.**
+   - Done: drafts and their warnings, including automatic drafts and the release gate.
+   - Not done: `net-draft` code generation and `net-watch`.
+6. **Not started.**
+
 ## 11. Open questions
 
 1. **Units:** keep `Quantity<f64>` with a run-time unit string, or move to compile-time unit
