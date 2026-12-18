@@ -1,0 +1,808 @@
+//! The network model in Rust: typed parts, links, streams and the gPTP domain.
+//!
+//! This is the network vocabulary of `SysmlStdNet` written as Rust types. A model is ordinary
+//! Rust: it compiles, the compiler checks its types, and [`Network::to_spec`] lowers it into the
+//! simulator's resolved [`crate::spec::NetSpec`] with no SysML text in between
+//! (docs/plans/2026-12-18-rust-model-live-sim/DESIGN.md, step 1).
+//!
+//! - Every type's `Default` is the `SysmlStdNet` library default, so a value left alone is the
+//!   library's visible default, never a simulator invention.
+//! - Units are in the field names (`_s`, `_bps`, `_b`, `_hz`, `_ppm`), in SI base units.
+//! - A model's own part definitions wrap a vocabulary type and add what they like (a price, a
+//!   temperature); [`crate::net_node!`] makes them network nodes.
+//!
+//! ```
+//! use sysml_net::net::*;
+//!
+//! #[derive(Debug, Clone)]
+//! struct Camera { sensor: Sensor, price_usd: f64 }
+//! sysml_net::net_node!(Camera, sensor: Sensor);
+//!
+//! let mut cam = Camera { sensor: Sensor::default(), price_usd: 120.0 };
+//! cam.sensor.frame_rate_hz = Some(30.0);
+//! let mut net = Network::new("lab");
+//! net.add_node("cam", cam);
+//! assert_eq!(net.node("cam").unwrap().type_name(), "Camera");
+//! ```
+
+use std::net::IpAddr;
+
+pub use crate::spec::{
+    Allow, BridgeKind, Dist, DistKind, IpVersion, LoopProtection, TimestampPoint, TraceLevel,
+    TxPattern,
+};
+
+pub mod lower;
+pub mod reference;
+
+// ---------------------------------------------------------------------------------------------
+// Enumerations not already in `spec`
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForwardingMode {
+    #[default]
+    StoreAndForward,
+    CutThrough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShaperKind {
+    #[default]
+    StrictPriority,
+    CreditBased,
+    TimeAware,
+    Asynchronous,
+}
+
+impl ShaperKind {
+    /// The `SysmlStdNet` literal.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StrictPriority => "strictPriority",
+            Self::CreditBased => "creditBased",
+            Self::TimeAware => "timeAware",
+            Self::Asynchronous => "asynchronous",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnknownMulticast {
+    #[default]
+    Flood,
+    Drop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Criticality {
+    Sync,
+    Safety,
+    Control,
+    Sensing,
+    Management,
+    #[default]
+    BestEffort,
+}
+
+impl Criticality {
+    /// The `SysmlStdNet` literal (what [`crate::spec::StreamSpec::criticality`] holds).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Safety => "safety",
+            Self::Control => "control",
+            Self::Sensing => "sensing",
+            Self::Management => "management",
+            Self::BestEffort => "bestEffort",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExecutionModel {
+    #[default]
+    EventTriggered,
+    TimeTriggered,
+    LogicalExecutionTime,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clocks and gPTP
+// ---------------------------------------------------------------------------------------------
+
+/// `ClockServo`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockServo {
+    pub kp: f64,
+    pub ki: f64,
+    pub freq_clamp_ppm: f64,
+    pub max_freq_step_ppm: f64,
+    pub step_threshold_s: f64,
+    pub lock_threshold_s: f64,
+    pub lock_count: u32,
+}
+
+impl Default for ClockServo {
+    fn default() -> Self {
+        Self {
+            kp: 0.7,
+            ki: 0.4,
+            freq_clamp_ppm: 500.0,
+            max_freq_step_ppm: 50.0,
+            step_threshold_s: 1e-3,
+            lock_threshold_s: 1e-6,
+            lock_count: 3,
+        }
+    }
+}
+
+/// `PtpClock`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PtpClock {
+    /// |drift| bound; each clock draws its drift in +-bound from (seed, path).
+    pub nominal_drift_ppm: f64,
+    pub drift_wander_ppm_per_s: f64,
+    /// |offset| bound at t = 0 (`initialOffset`).
+    pub initial_offset_s: f64,
+    /// Exact drift; replaces the draw.
+    pub drift_ppm: Option<f64>,
+    /// Exact offset at t = 0; replaces the draw.
+    pub start_offset_s: Option<f64>,
+    pub timestamp_resolution_s: f64,
+    pub timestamp_point: TimestampPoint,
+    pub timestamp_jitter: Dist,
+    pub servo: ClockServo,
+}
+
+impl Default for PtpClock {
+    fn default() -> Self {
+        Self {
+            nominal_drift_ppm: 25.0,
+            drift_wander_ppm_per_s: 0.0,
+            initial_offset_s: 1e-3,
+            drift_ppm: None,
+            start_offset_s: None,
+            timestamp_resolution_s: 8e-9,
+            timestamp_point: TimestampPoint::Phy,
+            timestamp_jitter: Dist::default(),
+            servo: ClockServo::default(),
+        }
+    }
+}
+
+/// `GptpProfile`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GptpProfile {
+    pub domain_number: u8,
+    pub log_sync_interval: i32,
+    pub log_pdelay_req_interval: i32,
+    pub log_announce_interval: i32,
+    pub sync_receipt_timeout: u32,
+    pub allowed_lost_responses: u32,
+    pub neighbor_prop_delay_thresh_s: f64,
+    pub bmca_enabled: bool,
+    pub two_step: bool,
+    pub as_capable_static: bool,
+    pub neighbor_rate_ratio_window: u32,
+    pub ptp_pcp: u8,
+}
+
+impl Default for GptpProfile {
+    fn default() -> Self {
+        Self {
+            domain_number: 0,
+            log_sync_interval: -3,
+            log_pdelay_req_interval: 0,
+            log_announce_interval: 0,
+            sync_receipt_timeout: 3,
+            allowed_lost_responses: 3,
+            neighbor_prop_delay_thresh_s: 8e-7,
+            bmca_enabled: false,
+            two_step: true,
+            as_capable_static: true,
+            neighbor_rate_ratio_window: 8,
+            ptp_pcp: 7,
+        }
+    }
+}
+
+/// `GptpDomain`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GptpDomain {
+    pub name: String,
+    pub profile: GptpProfile,
+    /// The node whose clock is the grandmaster; `None`: the first grandmaster-capable node.
+    pub grandmaster: Option<String>,
+    pub ptp_epoch_s: u64,
+    pub current_utc_offset_s: i32,
+}
+
+impl Default for GptpDomain {
+    fn default() -> Self {
+        Self {
+            name: "gptp".into(),
+            profile: GptpProfile::default(),
+            grandmaster: None,
+            ptp_epoch_s: crate::spec::DEFAULT_PTP_EPOCH_S,
+            current_utc_offset_s: 37,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ports, links, egress, NICs, host stacks
+// ---------------------------------------------------------------------------------------------
+
+/// `EthPort`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EthPort {
+    pub name: String,
+    pub link_speed_bps: f64,
+    pub phy_tx_latency_s: f64,
+    pub phy_rx_latency_s: f64,
+    /// `None`: derived from the model's structure, unique by construction.
+    pub mac: Option<[u8; 6]>,
+    pub ip: Option<IpAddr>,
+    pub prefix_len: Option<u8>,
+    /// VLANs the port carries; empty: `native_vlan` only.
+    pub vlans: Vec<u16>,
+    pub native_vlan: u16,
+    /// The port's own PCP map, used when the node's egress gives none.
+    pub pcp_to_queue: Option<[u8; 8]>,
+    /// Configuration checks this port may fail on purpose.
+    pub allow: Vec<Allow>,
+}
+
+impl EthPort {
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for EthPort {
+    fn default() -> Self {
+        Self {
+            name: "eth".into(),
+            link_speed_bps: 1e9,
+            phy_tx_latency_s: 0.0,
+            phy_rx_latency_s: 0.0,
+            mac: None,
+            ip: None,
+            prefix_len: None,
+            vlans: Vec::new(),
+            native_vlan: 1,
+            pcp_to_queue: None,
+            allow: Vec::new(),
+        }
+    }
+}
+
+/// `EthLink` between `a` and `b` (node name, port name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub name: String,
+    pub a: (String, String),
+    pub b: (String, String),
+    pub propagation_delay_s: f64,
+    pub delay_asymmetry_s: f64,
+    pub bit_error_rate: f64,
+    pub allow: Vec<Allow>,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            a: Default::default(),
+            b: Default::default(),
+            propagation_delay_s: 2.5e-8,
+            delay_asymmetry_s: 0.0,
+            bit_error_rate: 0.0,
+            allow: Vec::new(),
+        }
+    }
+}
+
+/// `EgressPort` (one setting for all of a node's ports).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Egress {
+    pub shaper: ShaperKind,
+    /// `None`: identity (PCP p -> queue p; queue 7 served first).
+    pub pcp_to_queue: Option<[u8; 8]>,
+    pub preemption_enabled: bool,
+    /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
+    pub queue_capacity_b: Option<f64>,
+}
+
+impl Egress {
+    /// A checked [`crate::model::EgressQueuePolicy`] as this node's egress setting.
+    /// Only a uniform capacity is representable here; the first queue's is used.
+    pub fn from_policy(p: &crate::model::EgressQueuePolicy) -> Self {
+        Self {
+            pcp_to_queue: Some(*p.pcp_to_queue()),
+            queue_capacity_b: p.capacities()[0].map(|c| c.bytes() as f64),
+            ..Self::default()
+        }
+    }
+}
+
+/// `Nic`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nic {
+    pub tx_queues: u32,
+    pub interrupt_coalescing_s: f64,
+    pub hw_timestamping: bool,
+    /// Egress token-bucket rate for data; `None`: line rate.
+    pub shaping_rate_bps: Option<f64>,
+    pub shaping_burst_b: f64,
+}
+
+impl Default for Nic {
+    fn default() -> Self {
+        Self {
+            tx_queues: 8,
+            interrupt_coalescing_s: 0.0,
+            hw_timestamping: true,
+            shaping_rate_bps: None,
+            shaping_burst_b: 1542.0,
+        }
+    }
+}
+
+/// `HostStack`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostStack {
+    pub tx_processing: Dist,
+    pub rx_processing: Dist,
+    pub reassembly_timeout_s: f64,
+    pub reassembly_buffer_b: f64,
+}
+
+impl Default for HostStack {
+    fn default() -> Self {
+        Self {
+            tx_processing: Dist::default(),
+            rx_processing: Dist::default(),
+            reassembly_timeout_s: 30.0,
+            reassembly_buffer_b: 4_194_304.0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Nodes
+// ---------------------------------------------------------------------------------------------
+
+/// `Bridge`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bridge {
+    pub kind: BridgeKind,
+    pub forwarding: ForwardingMode,
+    pub fabric_latency: Dist,
+    pub shared_buffer_b: Option<f64>,
+    pub multicast_entries: Option<u32>,
+    pub unknown_multicast: UnknownMulticast,
+    pub loop_protection: LoopProtection,
+    pub allow: Vec<Allow>,
+    pub clock: PtpClock,
+    pub grandmaster_capable: bool,
+    pub ports: Vec<EthPort>,
+    pub egress: Egress,
+}
+
+impl Bridge {
+    /// A default bridge with ports `p1..=pN`.
+    pub fn with_ports(n: usize) -> Self {
+        Self {
+            ports: (1..=n).map(|i| EthPort::named(&format!("p{i}"))).collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self {
+            kind: BridgeKind::TimeAware,
+            forwarding: ForwardingMode::StoreAndForward,
+            fabric_latency: Dist {
+                mean: 2e-6,
+                ..Dist::default()
+            },
+            shared_buffer_b: None,
+            multicast_entries: None,
+            unknown_multicast: UnknownMulticast::Flood,
+            loop_protection: LoopProtection::None,
+            allow: Vec::new(),
+            clock: PtpClock::default(),
+            grandmaster_capable: false,
+            ports: Vec::new(),
+            egress: Egress::default(),
+        }
+    }
+}
+
+/// `EndStation`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EndStation {
+    pub clock: PtpClock,
+    pub grandmaster_capable: bool,
+    pub nic: Nic,
+    pub stack: HostStack,
+    pub eth: EthPort,
+    pub egress: Egress,
+}
+
+/// `ReleaseSpec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    /// No library default: a stream without a period is not simulated (with a warning).
+    pub period_s: Option<f64>,
+    pub phase_s: f64,
+    pub active_fraction: f64,
+    pub pattern: TxPattern,
+    pub lines_per_frame: u32,
+}
+
+impl Default for Release {
+    fn default() -> Self {
+        Self {
+            period_s: None,
+            phase_s: 0.0,
+            active_fraction: 0.9,
+            pattern: TxPattern::PerLineBurst,
+            lines_per_frame: 1,
+        }
+    }
+}
+
+/// `PacketizationSpec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Packetization {
+    pub ip_version: IpVersion,
+    pub mtu_b: f64,
+    pub udp_payload_b: f64,
+    pub vlan_tagged: bool,
+    pub pcp: u8,
+    pub dscp: u8,
+}
+
+impl Default for Packetization {
+    fn default() -> Self {
+        Self {
+            ip_version: IpVersion::Ipv4,
+            mtu_b: 1500.0,
+            udp_payload_b: 1472.0,
+            vlan_tagged: true,
+            pcp: 0,
+            dscp: 0,
+        }
+    }
+}
+
+/// `NetworkedSensor`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sensor {
+    pub station: EndStation,
+    pub frame_rate_hz: Option<f64>,
+    pub avg_data_rate_bps: Option<f64>,
+    pub release: Release,
+    pub packetization: Packetization,
+}
+
+/// `ControlEcu`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ecu {
+    pub station: EndStation,
+    pub cores: Option<u32>,
+}
+
+/// `Actuator`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Actuator {
+    pub station: EndStation,
+    pub command_timeout_s: Option<f64>,
+    pub response_time_s: Option<f64>,
+}
+
+/// A node's vocabulary part, borrowed.
+#[derive(Debug, Clone, Copy)]
+pub enum DeviceRef<'a> {
+    Bridge(&'a Bridge),
+    Sensor(&'a Sensor),
+    Ecu(&'a Ecu),
+    Actuator(&'a Actuator),
+    Station(&'a EndStation),
+}
+
+/// A node's vocabulary part, mutably borrowed.
+#[derive(Debug)]
+pub enum DeviceMut<'a> {
+    Bridge(&'a mut Bridge),
+    Sensor(&'a mut Sensor),
+    Ecu(&'a mut Ecu),
+    Actuator(&'a mut Actuator),
+    Station(&'a mut EndStation),
+}
+
+impl<'a> DeviceRef<'a> {
+    /// The end-station part of any node but a bridge.
+    pub fn station(self) -> Option<&'a EndStation> {
+        match self {
+            Self::Bridge(_) => None,
+            Self::Sensor(s) => Some(&s.station),
+            Self::Ecu(e) => Some(&e.station),
+            Self::Actuator(a) => Some(&a.station),
+            Self::Station(s) => Some(s),
+        }
+    }
+}
+
+/// A network node: a model part whose network behaviour is one vocabulary part.
+///
+/// Implemented for the vocabulary types themselves and, through [`crate::net_node!`], for a
+/// model's own part definitions, which keep any further fields of their own.
+pub trait NetNode: std::fmt::Debug + Send + 'static {
+    /// The part definition's name ([`crate::spec::NodeSpec::type_name`]).
+    fn type_name(&self) -> &str;
+    fn device(&self) -> DeviceRef<'_>;
+    fn device_mut(&mut self) -> DeviceMut<'_>;
+    fn clone_node(&self) -> Box<dyn NetNode>;
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+/// `net_node!(MyType, field: Kind)`: `MyType` is a network node whose `field` is the vocabulary
+/// part of kind `Kind` (`Bridge`, `Sensor`, `Ecu`, `Actuator` or `Station`). Its type name is
+/// `MyType`. `MyType` must be `Debug + Clone + Send + 'static`.
+#[macro_export]
+macro_rules! net_node {
+    ($ty:ident, $field:ident : $kind:ident) => {
+        impl $crate::net::NetNode for $ty {
+            fn type_name(&self) -> &str {
+                stringify!($ty)
+            }
+            fn device(&self) -> $crate::net::DeviceRef<'_> {
+                $crate::net::DeviceRef::$kind(&self.$field)
+            }
+            fn device_mut(&mut self) -> $crate::net::DeviceMut<'_> {
+                $crate::net::DeviceMut::$kind(&mut self.$field)
+            }
+            fn clone_node(&self) -> Box<dyn $crate::net::NetNode> {
+                Box::new(self.clone())
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+    };
+}
+
+macro_rules! vocabulary_node {
+    ($ty:ident, $kind:ident, $def:literal) => {
+        impl NetNode for $ty {
+            fn type_name(&self) -> &str {
+                $def
+            }
+            fn device(&self) -> DeviceRef<'_> {
+                DeviceRef::$kind(self)
+            }
+            fn device_mut(&mut self) -> DeviceMut<'_> {
+                DeviceMut::$kind(self)
+            }
+            fn clone_node(&self) -> Box<dyn NetNode> {
+                Box::new(self.clone())
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+    };
+}
+vocabulary_node!(Bridge, Bridge, "Bridge");
+vocabulary_node!(Sensor, Sensor, "NetworkedSensor");
+vocabulary_node!(Ecu, Ecu, "ControlEcu");
+vocabulary_node!(Actuator, Actuator, "Actuator");
+vocabulary_node!(EndStation, Station, "EndStation");
+
+// ---------------------------------------------------------------------------------------------
+// Traffic, control loops, requirements, simulation settings
+// ---------------------------------------------------------------------------------------------
+
+/// A `#stream` flow from `talker.eth` to `listener.eth`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stream {
+    pub name: String,
+    pub talker: String,
+    pub listener: String,
+    pub criticality: Criticality,
+    pub deadline_s: Option<f64>,
+    /// `None`: the talker's release (a sensor's), else the library default. A value given here
+    /// replaces the talker's whole release.
+    pub release: Option<Release>,
+    /// `None`: the talker's packetization (a sensor's), else the library default.
+    pub packetization: Option<Packetization>,
+    /// `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`.
+    pub bytes_per_frame: Option<f64>,
+    pub group: Option<String>,
+    pub broadcast: bool,
+    /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
+    pub allocated: Vec<String>,
+}
+
+/// `ControlLoop`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ControlLoop {
+    pub name: String,
+    pub controller: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub sample_period_s: Option<f64>,
+    pub execution_model: ExecutionModel,
+    pub delay_compensation: bool,
+    pub max_input_age_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequirementKind {
+    /// `SyncAccuracy`.
+    SyncAccuracy {
+        max_offset_s: f64,
+        settle_time_s: f64,
+    },
+    /// `StreamDeadline`: covers the streams of the satisfying control loop, or the satisfying
+    /// stream.
+    StreamDeadline { max_loss_ratio: f64 },
+}
+
+/// `satisfy <id> by <by>;` with the requirement's values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirement {
+    pub id: String,
+    pub by: String,
+    pub kind: RequirementKind,
+}
+
+/// `SimulationConfig`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimulationConfig {
+    pub duration_s: f64,
+    pub warmup_s: f64,
+    pub seed: u64,
+    pub trace_level: TraceLevel,
+    pub trace_sample_interval_s: f64,
+}
+
+impl Default for SimulationConfig {
+    fn default() -> Self {
+        Self {
+            duration_s: 1.0,
+            warmup_s: 0.0,
+            seed: 1,
+            trace_level: TraceLevel::Events,
+            trace_sample_interval_s: 1e-3,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The network
+// ---------------------------------------------------------------------------------------------
+
+/// A named node of the network.
+#[derive(Debug)]
+pub struct NodeEntry {
+    pub name: String,
+    pub part: Box<dyn NetNode>,
+}
+
+impl Clone for NodeEntry {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            part: self.part.clone_node(),
+        }
+    }
+}
+
+/// The system part: nodes, links, streams, the gPTP domain, control loops and requirements.
+#[derive(Debug, Clone, Default)]
+pub struct Network {
+    pub name: String,
+    pub nodes: Vec<NodeEntry>,
+    pub links: Vec<Link>,
+    pub streams: Vec<Stream>,
+    pub gptp: GptpDomain,
+    pub sim: SimulationConfig,
+    pub loops: Vec<ControlLoop>,
+    pub requirements: Vec<Requirement>,
+}
+
+impl Network {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn add_node(&mut self, name: &str, part: impl NetNode) -> &mut Self {
+        self.nodes.push(NodeEntry {
+            name: name.into(),
+            part: Box::new(part),
+        });
+        self
+    }
+
+    pub fn node(&self, name: &str) -> Option<&dyn NetNode> {
+        self.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .map(|n| n.part.as_ref())
+    }
+
+    pub fn node_mut(&mut self, name: &str) -> Option<&mut (dyn NetNode + 'static)> {
+        self.nodes
+            .iter_mut()
+            .find(|n| n.name == name)
+            .map(|n| n.part.as_mut())
+    }
+
+    /// The node `name` as the model type `T`.
+    pub fn part<T: 'static>(&self, name: &str) -> Option<&T> {
+        self.node(name)?.as_any().downcast_ref()
+    }
+
+    pub fn part_mut<T: 'static>(&mut self, name: &str) -> Option<&mut T> {
+        self.node_mut(name)?.as_any_mut().downcast_mut()
+    }
+
+    /// `interface <name> : EthLink connect a.pa to b.pb` with the library's link defaults.
+    pub fn connect(&mut self, name: &str, a: (&str, &str), b: (&str, &str)) -> &mut Link {
+        self.links.push(Link {
+            name: name.into(),
+            a: (a.0.into(), a.1.into()),
+            b: (b.0.into(), b.1.into()),
+            ..Link::default()
+        });
+        self.links.last_mut().unwrap()
+    }
+
+    /// `#stream flow <name> from talker.eth to listener.eth`.
+    pub fn stream(&mut self, name: &str, talker: &str, listener: &str) -> &mut Stream {
+        self.streams.push(Stream {
+            name: name.into(),
+            talker: talker.into(),
+            listener: listener.into(),
+            ..Stream::default()
+        });
+        self.streams.last_mut().unwrap()
+    }
+
+    /// `allocate <stream> to <link>;` for each link in order.
+    pub fn allocate(&mut self, stream: &str, links: &[&str]) -> &mut Self {
+        if let Some(s) = self.streams.iter_mut().find(|s| s.name == stream) {
+            s.allocated.extend(links.iter().map(|l| l.to_string()));
+        }
+        self
+    }
+
+    pub fn satisfy(&mut self, id: &str, by: &str, kind: RequirementKind) -> &mut Self {
+        self.requirements.push(Requirement {
+            id: id.into(),
+            by: by.into(),
+            kind,
+        });
+        self
+    }
+}
