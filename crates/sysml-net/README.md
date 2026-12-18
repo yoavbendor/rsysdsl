@@ -285,6 +285,9 @@ finding stays in every report, with the reason. An allow without a reason, or na
 check, is ignored with a warning.
 
 - `rsysdsl net-check FILES` prints the findings and exits 1 on an error.
+- `rsysdsl net-import FILES [-o OUT.rs]` writes the imported network as Rust model code
+  (`net::codegen::rust_source`): a function that builds the same `Network`, lowering to the same
+  spec. The checked-in Baseline8 output is `tests/generated/baseline8_import.rs`.
 - `net-sim` prints them too and runs anyway, so a mixup can be simulated with a one-off
   `--set`; the run header lists the findings, allowed ones as the run's intentional faults.
 - `sysml_net_check::check_network!(files = ["model.sysml"], root = "…")` runs the checks while

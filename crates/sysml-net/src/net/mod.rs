@@ -32,6 +32,7 @@ pub use crate::spec::{
     TimestampPoint, TraceLevel, TxPattern,
 };
 
+pub mod codegen;
 pub mod draft;
 pub mod dynamics;
 pub mod import;
