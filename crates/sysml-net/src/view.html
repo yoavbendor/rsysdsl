@@ -162,7 +162,10 @@ tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
 <script id="bundle" type="application/json">/*BUNDLE*/</script>
 <script>
 "use strict";
-const B = JSON.parse(document.getElementById("bundle").textContent);
+// The page draws a bundle. A recorded run comes with every bucket; a live run (`B.live`) starts
+// with none and gets them from `append` while the simulation runs, and its verdicts at `finish`.
+function netView(B) {
+let filled = B.live ? 0 : B.buckets;
 const NS = "http://www.w3.org/2000/svg";
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs, parent) => {
@@ -207,7 +210,7 @@ const badge = (st, text) =>
 // ---------- header ----------
 document.title = B.system + " · net-view";
 $("title").textContent = B.system;
-$("meta").textContent = `${fmtTime(B.duration_s)} simulated · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
+$("meta").textContent = `${fmtTime(B.duration_s)} ${B.live ? "simulating live in this page" : "simulated"} · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
 if (B.captures?.length) {
   $("captures").hidden = false;
   for (const capture of B.captures) {
@@ -224,15 +227,19 @@ if (B.captures?.length) {
     $("capture-files").append(file, ports);
   }
 }
-const reqs = (B.summary && B.summary.requirements) || [];
-$("verdicts").innerHTML = reqs.map((r) => {
-  const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
-  return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span></li>`;
-}).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
+function renderVerdicts() {
+  if (B.live && !B.summary) { $("verdicts").innerHTML = `<li class="sub">Verdicts come when the run ends.</li>`; return; }
+  const reqs = (B.summary && B.summary.requirements) || [];
+  $("verdicts").innerHTML = reqs.map((r) => {
+    const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
+    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span></li>`;
+  }).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
+}
+renderVerdicts();
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
 
 // ---------- state ----------
-let cur = B.buckets - 1;
+let cur = Math.max(0, filled - 1);
 let selected = null; // node index
 const nodeClock = new Map(B.clocks.map((c) => [c.node, c]));
 const nodePorts = B.nodes.map(() => []);
@@ -325,9 +332,14 @@ const clocks = B.clocks.slice().sort((a, b) => (B.nodes[b.node].grandmaster - B.
 const CH = AX + clocks.length * RH + 20;
 clk.setAttribute("viewBox", `0 0 ${LW + CW + 8} ${CH}`);
 const absMax = (c, b) => Math.max(Math.abs(c.offset_min_s[b]), Math.abs(c.offset_max_s[b]));
-let hi = 1e-9;
-for (const c of clocks) for (let b = 0; b < B.buckets; b++) hi = Math.max(hi, absMax(c, b));
-const LO_E = -9, HI_E = Math.max(LO_E + 1, Math.ceil(Math.log10(hi)));
+const LO_E = -9;
+let HI_E = LO_E + 1;
+function scale() {
+  let hi = 1e-9;
+  for (const c of clocks) for (let b = 0; b < filled; b++) hi = Math.max(hi, absMax(c, b));
+  HI_E = Math.max(LO_E + 1, Math.ceil(Math.log10(hi)));
+}
+scale();
 const bx = (b) => LW + (b / B.buckets) * CW;
 const ly = (v) => { // log scale inside a row: 1 ns at the bottom, 10^HI_E at the top
   const e = Math.log10(Math.max(v, 10 ** LO_E));
@@ -343,14 +355,19 @@ for (let i = 0; i <= tTicks; i++) {
   t.textContent = fmtTick((i / tTicks) * B.duration_s);
 }
 const scaleNote = el("text", { x: LW, y: AX - 10, class: "muted" }, gAx);
-scaleNote.textContent = `each row: |offset| on a log scale, 1 ns (row bottom) to ${fmtOff(10 ** HI_E)} (row top); strip below: servo state`;
+const scaleText = () => `each row: |offset| on a log scale, 1 ns (row bottom) to ${fmtOff(10 ** HI_E)} (row top); strip below: servo state`;
+scaleNote.textContent = scaleText();
 if (B.warmup_s > 0) {
   const x = LW + (B.warmup_s / B.duration_s) * CW;
   el("line", { class: "axis", x1: x, x2: x, y1: AX - 4, y2: CH - 18, "stroke-dasharray": "2 2" }, gAx);
   const t = el("text", { x: x + 3, y: AX + 8, class: "muted" }, gAx); t.textContent = "warmup ends";
 }
 const gRows = el("g", {}, clk);
-const rowSel = [];
+let rowSel = [];
+const lastBucket = () => Math.max(0, filled - 1);
+function drawRows() {
+gRows.replaceChildren();
+rowSel = [];
 clocks.forEach((c, r) => {
   const y0 = AX + r * RH;
   const g = el("g", { transform: `translate(0,${y0})` }, gRows);
@@ -360,22 +377,22 @@ clocks.forEach((c, r) => {
   el("line", { class: "axis", x1: LW, x2: LW + CW, y1: RH - SH - 4, y2: RH - SH - 4 }, g);
   // Band: worst |offset| per bucket, as a filled step area with a 2px top line.
   let top = "", area = `M${bx(0)},${ly(0)}`;
-  for (let b = 0; b < B.buckets; b++) {
+  for (let b = 0; b < filled; b++) {
     const y = ly(absMax(c, b));
     top += `${b ? "L" : "M"}${bx(b)},${y}L${bx(b + 1)},${y}`;
     area += `L${bx(b)},${y}L${bx(b + 1)},${y}`;
   }
-  area += `L${bx(B.buckets)},${ly(0)}Z`;
+  area += `L${bx(filled)},${ly(0)}Z`;
   el("path", { d: area }, g).style.fill = "var(--band-1)";
   const ln = el("path", { d: top, fill: "none", "stroke-width": 2, "stroke-linejoin": "round" }, g);
   ln.style.stroke = "var(--series-1)";
   // Servo strip: runs of equal state.
   const gm = B.nodes[c.node].grandmaster;
   let s0 = 0;
-  for (let b = 1; b <= B.buckets; b++) {
-    if (b === B.buckets || c.servo[b] !== c.servo[s0]) {
+  for (let b = 1; b <= filled; b++) {
+    if (b === filled || c.servo[b] !== c.servo[s0]) {
       const st = gm ? GM_STATUS : statusOf(c, s0);
-      const rc = el("rect", { x: bx(s0), y: RH - SH - 2, width: Math.max(0.5, bx(b) - bx(s0) - (b < B.buckets ? 1 : 0)), height: SH, rx: 1 }, g);
+      const rc = el("rect", { x: bx(s0), y: RH - SH - 2, width: Math.max(0.5, bx(b) - bx(s0) - (b < filled ? 1 : 0)), height: SH, rx: 1 }, g);
       rc.style.fill = `var(${st.v})`;
       s0 = b;
     }
@@ -384,7 +401,8 @@ clocks.forEach((c, r) => {
   hit.addEventListener("mousemove", (ev) => {
     const p = clk.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
     const x = p.matrixTransform(clk.getScreenCTM().inverse()).x;
-    const b = Math.min(B.buckets - 1, Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
+    if (!filled) return;
+    const b = Math.min(lastBucket(), Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
     showTip(ev, `<div><b>${esc(B.nodes[c.node].name)}</b> · ${bucketText(b)}</div><div>${badge(statusOf(c, b))}</div>` +
       `<div>offset ${fmtOff(c.offset_min_s[b])} … ${fmtOff(c.offset_max_s[b])}</div><div class="sub">click to move the scrubber here and select</div>`);
   });
@@ -392,10 +410,12 @@ clocks.forEach((c, r) => {
   hit.addEventListener("click", (ev) => {
     const p = clk.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
     const x = p.matrixTransform(clk.getScreenCTM().inverse()).x;
-    if (x >= LW) setBucket(Math.min(B.buckets - 1, Math.max(0, Math.floor(((x - LW) / CW) * B.buckets))));
+    if (x >= LW && filled) setBucket(Math.min(lastBucket(), Math.max(0, Math.floor(((x - LW) / CW) * B.buckets))));
     select(c.node);
   });
 });
+}
+drawRows();
 const cursor = el("line", { class: "cursor", y1: AX - 4, y2: CH - 18 }, clk);
 $("clk-legend").innerHTML =
   `<span class="item"><svg width="22" height="10" style="display:inline;width:22px"><path d="M1 5H21" stroke="var(--series-1)" stroke-width="2"/></svg>worst |offset| in the bucket</span>` +
@@ -425,6 +445,7 @@ function clocksTable(b) {
 function bucketText(b) { return `${fmtTime(b * B.dt_s)} – ${fmtTime(Math.min(B.duration_s, (b + 1) * B.dt_s))}`; }
 function render() {
   const b = cur;
+  if (!filled) { $("time").textContent = "starting the simulation…"; return; }
   $("time").textContent = "t = " + bucketText(b);
   B.links.forEach((l, li) => {
     const u = Math.max(portUtil(l.port_ab, b), portUtil(l.port_ba, b));
@@ -451,15 +472,15 @@ function setBucket(b) { cur = b; scrub.value = b; render(); }
 function select(ni) { selected = selected === ni ? null : ni; render(); }
 
 const scrub = $("scrub");
-scrub.max = B.buckets - 1; scrub.value = cur;
+scrub.max = lastBucket(); scrub.value = cur;
 scrub.addEventListener("input", () => { cur = +scrub.value; render(); });
 let timer = null;
 $("play").addEventListener("click", () => {
   if (timer) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
-  if (cur >= B.buckets - 1) cur = 0;
+  if (cur >= lastBucket()) cur = 0;
   $("play").innerHTML = "&#10074;&#10074; Pause";
   timer = setInterval(() => {
-    if (cur >= B.buckets - 1) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
+    if (cur >= lastBucket()) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
     setBucket(cur + 1);
   }, Math.max(16, 12000 / B.buckets));
 });
@@ -471,10 +492,36 @@ themeBtn.addEventListener("click", () => { document.documentElement.dataset.them
 syncThemeBtn();
 document.addEventListener("keydown", (ev) => {
   if (ev.target === scrub) return;
-  if (ev.key === "ArrowRight") setBucket(Math.min(B.buckets - 1, cur + 1));
+  if (ev.key === "ArrowRight") setBucket(Math.min(lastBucket(), cur + 1));
   if (ev.key === "ArrowLeft") setBucket(Math.max(0, cur - 1));
 });
 render();
+// Buckets of a live run: each row holds one value per port and per clock, in bundle order.
+function append(rows) {
+  const follow = cur >= filled - 1 && !timer;
+  for (const r of rows) {
+    if (filled >= B.buckets) break;
+    B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]); });
+    B.clocks.forEach((c, i) => { c.offset_min_s.push(r.offset_min_s[i]); c.offset_max_s.push(r.offset_max_s[i]); c.servo.push(r.servo[i]); });
+    filled++;
+  }
+  scale(); scaleNote.textContent = scaleText(); drawRows();
+  scrub.max = lastBucket();
+  if (follow) cur = lastBucket();
+  scrub.value = cur;
+  render();
+}
+function finish(summary) {
+  B.summary = summary;
+  renderVerdicts();
+  $("meta").textContent = $("meta").textContent.replace("simulating live in this page", "simulated live in this page");
+}
+return { append, finish, filled: () => filled };
+}
+const bundle = JSON.parse(document.getElementById("bundle").textContent);
+window.netView = netView;
+if (bundle) window.netViewApi = netView(bundle);
 </script>
+<script>/*LIVE*/</script>
 </body>
 </html>

@@ -388,6 +388,17 @@ warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
   - a sensor stream without a period: one frame per period at its frame rate.
 - `to_spec_denying_drafts()` is the release gate (`tests/net_drafts.rs`).
 
+### Live in the browser
+
+`scripts/build-network-live.py model.rs -o live.html` (or `.sysml` files, imported first)
+compiles the model and the simulator into one WebAssembly module and writes one offline page.
+A worker runs the model in a `LiveSim`, `view::LiveView` reads each time bucket from the model's
+live instances, and the `net-view` page draws it while the run goes on. The scrubber follows
+the newest bucket, and the verdicts come at the end. The run can be paused and paced: as fast as
+possible, real time, or slower. The 16-sensor ring (1.9 M events, 3 s simulated) runs in about
+1 s in headless Chromium. The live buckets agree with the recorded viewer
+(`tests/live_view.rs`). See `examples/network_live/README.md`.
+
 ### net-watch
 
 `rsysdsl net-watch` runs on every save of a Rust model crate. It runs `cargo check`, then the

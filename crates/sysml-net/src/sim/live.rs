@@ -98,6 +98,36 @@ impl LiveSim {
         Ok(())
     }
 
+    /// [`Self::run_until`], also publishing the run state into the model every `sample_s` of
+    /// true time on the way and handing the model and the time (s) to `f` each time. This is
+    /// how a viewer follows a run from the model's instances without the cost of re-reading
+    /// the model for changes at every sample.
+    pub fn run_until_sampled(
+        &mut self,
+        t_s: f64,
+        sample_s: f64,
+        mut f: impl FnMut(&Network, f64),
+    ) -> Result<(), String> {
+        self.sync()?;
+        let target = s_to_ns(t_s).min(self.sim.duration_ns);
+        let step = s_to_ns(sample_s).max(1);
+        while self.sim.now_ns < target {
+            let t = (self.sim.now_ns + step).min(target);
+            while self.next_law_ns <= t {
+                let law = self.next_law_ns;
+                self.sim.advance_to(law);
+                self.law_step(law)?;
+                self.next_law_ns += self.law_step_ns;
+            }
+            self.sim.advance_to(t);
+            let served = std::mem::take(&mut self.last_served);
+            self.publish(&served);
+            self.last_served = served;
+            f(&self.model, self.sim.now_s());
+        }
+        Ok(())
+    }
+
     /// Apply model changes, run to the end and summarize. The requirements' `evidence` is
     /// filled in from the verdicts.
     pub fn finish(&mut self) -> Result<RunSummary, String> {

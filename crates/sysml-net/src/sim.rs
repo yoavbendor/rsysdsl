@@ -46,7 +46,8 @@ mod mcast;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
 
-const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
+/// The servo states, in the order the run counts them.
+pub const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
 const UNLOCKED: usize = 0;
 const LOCKING: usize = 1;
 const LOCKED: usize = 2;

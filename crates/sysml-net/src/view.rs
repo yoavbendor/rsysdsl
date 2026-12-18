@@ -34,6 +34,9 @@ pub struct Bundle {
     pub summary: serde_json::Value,
     /// Packet capture outputs written alongside this run.
     pub captures: Vec<CaptureOutput>,
+    /// The buckets arrive while the run goes on ([`LiveView`]); the arrays start empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
@@ -272,8 +275,9 @@ fn fold_bundle(
     states: impl IntoIterator<Item = (u32, String, Vec<String>)>,
     changes: impl FnOnce(&mut dyn FnMut(u64, u32, f64)) -> io::Result<()>,
 ) -> io::Result<Bundle> {
-    let sys = spec.system.clone();
-    let n_buckets = buckets.max(1);
+    let mut bundle = frame(spec, summary, buckets);
+    let sys = bundle.system.clone();
+    let n_buckets = bundle.buckets;
     let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
     let fold = Fold {
         dt: end.div_ceil(n_buckets as u64).max(1),
@@ -281,44 +285,21 @@ fn fold_bundle(
         end,
     };
 
-    // Ports and clocks of the bundle, and the states that feed them.
-    let mut ports = Vec::new();
-    let mut port_ix: HashMap<(usize, String), usize> = HashMap::new();
+    // The states that feed the bundle's ports and clocks.
     let mut wanted: HashMap<String, Role> = HashMap::new();
-    for (ni, n) in spec.nodes.iter().enumerate() {
-        for p in &n.ports {
-            let pi = ports.len();
-            let path = format!("{sys}.{}.egress[{}]", n.name, p.name);
-            wanted.insert(format!("{path}.txBusy"), Role::Busy(pi));
-            wanted.insert(format!("{path}.linkErrors"), Role::Drops(pi));
-            for q in 0..8 {
-                wanted.insert(format!("{path}.queues[{q}].occupancy"), Role::Occupancy(pi));
-                wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
-            }
-            port_ix.insert((ni, p.name.clone()), pi);
-            ports.push(VPort {
-                path,
-                node: ni,
-                name: p.name.clone(),
-                speed_bps: p.link_speed_bps,
-                util: Vec::new(),
-                queue_max_b: Vec::new(),
-                drops: Vec::new(),
-            });
+    for (pi, p) in bundle.ports.iter().enumerate() {
+        let path = &p.path;
+        wanted.insert(format!("{path}.txBusy"), Role::Busy(pi));
+        wanted.insert(format!("{path}.linkErrors"), Role::Drops(pi));
+        for q in 0..8 {
+            wanted.insert(format!("{path}.queues[{q}].occupancy"), Role::Occupancy(pi));
+            wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
         }
     }
-    let mut clocks = Vec::new();
-    for (ni, n) in spec.nodes.iter().enumerate() {
-        let ci = clocks.len();
-        let base = format!("{sys}.{}.clock", n.name);
+    for (ci, c) in bundle.clocks.iter().enumerate() {
+        let base = format!("{sys}.{}.clock", spec.nodes[c.node].name);
         wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
         wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
-        clocks.push(VClock {
-            node: ni,
-            offset_min_s: Vec::new(),
-            offset_max_s: Vec::new(),
-            servo: Vec::new(),
-        });
     }
 
     // State ids -> tracks.
@@ -338,7 +319,7 @@ fn fold_bundle(
         tracks[i] = Some(Track::new(role, 0.0));
     }
 
-    let (np, nc, nb) = (ports.len(), clocks.len(), n_buckets);
+    let (np, nc, nb) = (bundle.ports.len(), bundle.clocks.len(), n_buckets);
     let mut out = Out {
         util: vec![vec![0.0; nb]; np],
         qmax: vec![vec![0.0; nb]; np],
@@ -369,17 +350,51 @@ fn fold_bundle(
             .map(|x| if x.is_finite() { *x as f32 } else { 0.0 })
             .collect()
     };
-    for (pi, p) in ports.iter_mut().enumerate() {
+    for (pi, p) in bundle.ports.iter_mut().enumerate() {
         p.util = f32s(&out.util[pi]);
         p.queue_max_b = f32s(&out.qmax[pi]);
         p.drops = f32s(&out.drops[pi]);
     }
-    for (ci, c) in clocks.iter_mut().enumerate() {
+    for (ci, c) in bundle.clocks.iter_mut().enumerate() {
         c.offset_min_s = f32s(&out.off_min[ci]);
         c.offset_max_s = f32s(&out.off_max[ci]);
         c.servo = out.servo[ci].clone();
     }
+    bundle.servo_states = servo_states;
+    Ok(bundle)
+}
 
+/// The bundle of a network with no buckets filled: topology and layout, and every port and
+/// clock with empty arrays.
+fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
+    let sys = spec.system.clone();
+    let n_buckets = buckets.max(1);
+    let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
+    let dt = end.div_ceil(n_buckets as u64).max(1);
+    let mut ports = Vec::new();
+    let mut port_ix: HashMap<(usize, String), usize> = HashMap::new();
+    for (ni, n) in spec.nodes.iter().enumerate() {
+        for p in &n.ports {
+            port_ix.insert((ni, p.name.clone()), ports.len());
+            ports.push(VPort {
+                path: format!("{sys}.{}.egress[{}]", n.name, p.name),
+                node: ni,
+                name: p.name.clone(),
+                speed_bps: p.link_speed_bps,
+                util: Vec::new(),
+                queue_max_b: Vec::new(),
+                drops: Vec::new(),
+            });
+        }
+    }
+    let clocks = (0..spec.nodes.len())
+        .map(|ni| VClock {
+            node: ni,
+            offset_min_s: Vec::new(),
+            offset_max_s: Vec::new(),
+            servo: Vec::new(),
+        })
+        .collect();
     let links = spec
         .links
         .iter()
@@ -395,21 +410,21 @@ fn fold_bundle(
             }
         })
         .collect();
-
-    Ok(Bundle {
+    Bundle {
         system: sys,
         duration_s: spec.sim.duration_s,
         warmup_s: spec.sim.warmup_s,
-        dt_s: fold.dt as f64 * 1e-9,
+        dt_s: dt as f64 * 1e-9,
         buckets: n_buckets,
         nodes: layout(spec),
         links,
         ports,
         clocks,
-        servo_states,
+        servo_states: Vec::new(),
         summary,
         captures: Vec::new(),
-    })
+        live: false,
+    }
 }
 
 /// Columns by hop distance from the grandmaster (else the first node). In each column, a node
@@ -523,4 +538,174 @@ pub fn html(b: &Bundle) -> String {
     TEMPLATE
         .replacen("/*TITLE*/", &title, 1)
         .replacen("/*BUNDLE*/", &json, 1)
+}
+
+/// The viewer fed from a live run: each bucket is read from the model's instances
+/// ([`crate::net::PortLive`], [`crate::net::ClockLive`]) while the run goes on, so a page can
+/// draw the run as it happens ([`Bundle::live`]).
+///
+/// Within a bucket the run is sampled [`LiveView::SAMPLES_PER_BUCKET`] times: a port's queue
+/// peak and a clock's offset extremes are taken over those samples, while busy time and drops
+/// are exact counts.
+pub struct LiveView {
+    bundle: Bundle,
+    /// Per bundle port: (model node index, port index in that node's ports).
+    port_at: Vec<Option<(usize, usize)>>,
+    /// Per bundle clock: model node index.
+    clock_at: Vec<Option<usize>>,
+    next: usize,
+    last_busy_s: Vec<f64>,
+}
+
+/// One bucket's values, in the order of [`Bundle::ports`] and [`Bundle::clocks`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BucketRow {
+    pub util: Vec<f32>,
+    pub queue_max_b: Vec<f32>,
+    pub drops: Vec<f32>,
+    pub offset_min_s: Vec<f32>,
+    pub offset_max_s: Vec<f32>,
+    pub servo: Vec<u8>,
+}
+
+fn ports_and_clock(
+    d: crate::net::DeviceRef<'_>,
+) -> (Vec<&crate::net::EthPort>, &crate::net::PtpClock) {
+    use crate::net::DeviceRef;
+    let st = match d {
+        DeviceRef::Bridge(b) => return (b.ports.iter().collect(), &b.clock),
+        DeviceRef::Sensor(s) => &s.station,
+        DeviceRef::Ecu(e) => &e.station,
+        DeviceRef::Actuator(a) => &a.station,
+        DeviceRef::Station(s) => s,
+    };
+    (vec![&st.eth], &st.clock)
+}
+
+impl LiveView {
+    pub const SAMPLES_PER_BUCKET: usize = 5;
+
+    pub fn new(live: &crate::sim::LiveSim, buckets: usize) -> Self {
+        let spec = &live.sim().spec;
+        let model = live.model();
+        let mut bundle = frame(spec, serde_json::Value::Null, buckets);
+        bundle.live = true;
+        bundle.servo_states = crate::sim::SERVO_STATES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let node_at = |name: &str| model.nodes.iter().position(|e| e.name == name);
+        let port_at = bundle
+            .ports
+            .iter()
+            .map(|p| {
+                let ni = node_at(&spec.nodes[p.node].name)?;
+                let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
+                Some((ni, ports.iter().position(|q| q.name == p.name)?))
+            })
+            .collect();
+        let clock_at = bundle
+            .clocks
+            .iter()
+            .map(|c| node_at(&spec.nodes[c.node].name))
+            .collect();
+        let np = bundle.ports.len();
+        Self {
+            bundle,
+            port_at,
+            clock_at,
+            next: 0,
+            last_busy_s: vec![0.0; np],
+        }
+    }
+
+    /// The bundle with no buckets filled, to start the page with.
+    pub fn bundle(&self) -> &Bundle {
+        &self.bundle
+    }
+
+    /// Buckets read so far.
+    pub fn filled(&self) -> usize {
+        self.next
+    }
+
+    pub fn done(&self) -> bool {
+        self.next >= self.bundle.buckets
+    }
+
+    /// Run the next `n` buckets (fewer at the end of the run) and return their values.
+    pub fn advance(
+        &mut self,
+        live: &mut crate::sim::LiveSim,
+        n: usize,
+    ) -> Result<Vec<BucketRow>, String> {
+        let mut rows = Vec::new();
+        while rows.len() < n && !self.done() {
+            rows.push(self.bucket(live)?);
+        }
+        Ok(rows)
+    }
+
+    fn bucket(&mut self, live: &mut crate::sim::LiveSim) -> Result<BucketRow, String> {
+        let b = self.next;
+        let dt = self.bundle.dt_s;
+        let start = b as f64 * dt;
+        let end = ((b + 1) as f64 * dt).min(self.bundle.duration_s);
+        let (np, nc) = (self.port_at.len(), self.clock_at.len());
+        let mut qmax = vec![0.0f64; np];
+        let mut omin = vec![f64::INFINITY; nc];
+        let mut omax = vec![f64::NEG_INFINITY; nc];
+        let sample = ((end - start) / Self::SAMPLES_PER_BUCKET as f64).max(1e-9);
+        let (port_at, clock_at) = (&self.port_at, &self.clock_at);
+        live.run_until_sampled(end, sample, |model, _t| {
+            for (pi, at) in port_at.iter().enumerate() {
+                if let Some((ni, k)) = *at {
+                    let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
+                    let q = ports[k].live.queue_b.iter().copied().max().unwrap_or(0);
+                    qmax[pi] = qmax[pi].max(q as f64);
+                }
+            }
+            for (ci, at) in clock_at.iter().enumerate() {
+                if let Some(ni) = *at {
+                    let (_, clock) = ports_and_clock(model.nodes[ni].part.device());
+                    omin[ci] = omin[ci].min(clock.live.true_offset_s);
+                    omax[ci] = omax[ci].max(clock.live.true_offset_s);
+                }
+            }
+        })?;
+        let model = live.model();
+        let mut row = BucketRow::default();
+        let span = (end - start).max(1e-12);
+        for (pi, at) in self.port_at.iter().enumerate() {
+            let (busy, drops) = match *at {
+                Some((ni, k)) => {
+                    let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
+                    (ports[k].live.busy_s, ports[k].live.drops as f64)
+                }
+                None => (0.0, 0.0),
+            };
+            let util = ((busy - self.last_busy_s[pi]) / span).clamp(0.0, 1.0);
+            self.last_busy_s[pi] = busy;
+            row.util.push(util as f32);
+            row.queue_max_b.push(qmax[pi] as f32);
+            row.drops.push(drops as f32);
+        }
+        for (ci, at) in self.clock_at.iter().enumerate() {
+            let servo = at
+                .map(|ni| {
+                    ports_and_clock(model.nodes[ni].part.device())
+                        .1
+                        .live
+                        .servo_state
+                })
+                .and_then(|s| crate::sim::SERVO_STATES.iter().position(|x| *x == s))
+                .unwrap_or(0);
+            let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+            row.offset_min_s.push(finite(omin[ci]));
+            row.offset_max_s.push(finite(omax[ci]));
+            row.servo.push(servo as u8);
+        }
+        self.next += 1;
+        Ok(row)
+    }
 }

@@ -1,0 +1,128 @@
+//! The live viewer reads each bucket from the model's instances while the run goes on
+//! (`view::LiveView`). Its buckets must tell the same story as the viewer built afterwards from
+//! the run's recorded states (`view::from_run`): the same servo states and drops, the same link
+//! load, queue peaks no higher than the recorded ones, and clock offsets of the same size.
+
+use sysml_net::net::reference::baseline8;
+use sysml_net::net::*;
+use sysml_net::sim::LiveSim;
+use sysml_net::spec::TraceLevel;
+use sysml_net::view::{self, BucketRow, LiveView};
+
+const BUCKETS: usize = 120;
+
+fn network() -> Network {
+    let mut net = baseline8();
+    net.sim.duration_s = 1.5;
+    net.sim.warmup_s = 0.5;
+    net.sim.trace_level = TraceLevel::Events;
+    net
+}
+
+fn live_rows() -> (view::Bundle, Vec<BucketRow>, sysml_net::sim::RunSummary) {
+    let mut live = LiveSim::new(network()).unwrap();
+    let mut lv = LiveView::new(&live, BUCKETS);
+    let skeleton = lv.bundle().clone();
+    let mut rows = Vec::new();
+    while !lv.done() {
+        let got = lv.advance(&mut live, 7).unwrap();
+        assert!(!got.is_empty() && got.len() <= 7);
+        rows.extend(got);
+    }
+    let summary = live.finish().unwrap();
+    (skeleton, rows, summary)
+}
+
+#[test]
+fn live_buckets_match_the_recorded_run() {
+    let spec = network().to_spec().unwrap();
+    let (summary, obs) = sysml_net::sim::simulate(spec.clone()).unwrap();
+    let rec = view::from_run(&spec, &summary, &obs, BUCKETS).unwrap();
+    let (skel, rows, live_summary) = live_rows();
+
+    // Same network, same verdicts.
+    assert_eq!(live_summary.requirements.len(), summary.requirements.len());
+    for (a, b) in live_summary.requirements.iter().zip(&summary.requirements) {
+        assert_eq!((a.id.as_str(), a.pass), (b.id.as_str(), b.pass));
+    }
+    // The skeleton is the recorded bundle without its buckets.
+    assert!(skel.live);
+    assert_eq!(skel.buckets, rec.buckets);
+    assert_eq!(skel.dt_s, rec.dt_s);
+    assert_eq!(skel.ports.len(), rec.ports.len());
+    assert_eq!(skel.clocks.len(), rec.clocks.len());
+    assert_eq!(skel.servo_states, rec.servo_states);
+    assert!(skel.ports.iter().all(|p| p.util.is_empty()));
+    assert_eq!(rows.len(), BUCKETS);
+
+    // Ports: drops agree exactly, load closely, queue peaks never above the recorded peak.
+    let mut util_err = 0.0f64;
+    let mut busy_buckets = 0;
+    for (pi, p) in rec.ports.iter().enumerate() {
+        assert_eq!(
+            rows[BUCKETS - 1].drops[pi],
+            p.drops[BUCKETS - 1],
+            "{}",
+            p.path
+        );
+        for b in 0..BUCKETS {
+            util_err += (rows[b].util[pi] - p.util[b]).abs() as f64;
+            assert!(
+                rows[b].queue_max_b[pi] <= p.queue_max_b[b] + 1.0,
+                "{} bucket {b}: live peak {} above recorded {}",
+                p.path,
+                rows[b].queue_max_b[pi],
+                p.queue_max_b[b]
+            );
+            busy_buckets += (p.util[b] > 0.0) as usize;
+        }
+    }
+    assert!(
+        busy_buckets > 100,
+        "the run carries traffic ({busy_buckets} busy buckets)"
+    );
+    let mean_err = util_err / (rec.ports.len() * BUCKETS) as f64;
+    assert!(mean_err < 0.002, "mean link-load difference {mean_err}");
+
+    // Clocks: the servo state at each bucket end agrees, and the worst offset after warmup
+    // has the same size.
+    let warm = (0.5 / rec.dt_s).ceil() as usize + 1;
+    let mut same = 0;
+    for (ci, c) in rec.clocks.iter().enumerate() {
+        for b in 0..BUCKETS {
+            same += (rows[b].servo[ci] == c.servo[b]) as usize;
+        }
+        let worst = |lo: &dyn Fn(usize) -> f32, hi: &dyn Fn(usize) -> f32| {
+            (warm..BUCKETS)
+                .map(|b| lo(b).abs().max(hi(b).abs()))
+                .fold(0.0f32, f32::max)
+        };
+        let live_w = worst(&|b| rows[b].offset_min_s[ci], &|b| rows[b].offset_max_s[ci]);
+        let rec_w = worst(&|b| c.offset_min_s[b], &|b| c.offset_max_s[b]);
+        let name = &rec.nodes[c.node].name;
+        assert!(
+            live_w <= rec_w * 1.1 + 5e-9 && rec_w <= live_w * 1.1 + 5e-9,
+            "{name}: worst offset live {live_w} vs recorded {rec_w}"
+        );
+    }
+    let total = rec.clocks.len() * BUCKETS;
+    assert!(
+        same * 100 >= total * 99,
+        "servo states agree in {same} of {total} buckets"
+    );
+}
+
+#[test]
+fn the_live_page_template_starts_from_a_skeleton() {
+    let mut live = LiveSim::new(network()).unwrap();
+    let lv = LiveView::new(&live, 10);
+    let json = serde_json::to_value(lv.bundle()).unwrap();
+    assert_eq!(json["live"], true);
+    assert!(json["summary"].is_null());
+    // A recorded bundle does not carry the flag.
+    let spec = network().to_spec().unwrap();
+    let (summary, obs) = sysml_net::sim::simulate(spec.clone()).unwrap();
+    let rec = serde_json::to_value(view::from_run(&spec, &summary, &obs, 10).unwrap()).unwrap();
+    assert!(rec.get("live").is_none());
+    live.finish().unwrap();
+}

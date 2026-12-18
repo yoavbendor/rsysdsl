@@ -13,6 +13,7 @@ members = [
     "crates/sysml-net",
     "crates/sysml-net-check",
     "examples/networked_sensors",
+    "examples/network_live",
     "examples/showcase",
     "examples/apollo11_model",
     "examples/apollo11_sim",
