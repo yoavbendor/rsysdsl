@@ -385,6 +385,29 @@ warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
   - a sensor stream without a period: one frame per period at its frame rate.
 - `to_spec_denying_drafts()` is the release gate (`tests/net_drafts.rs`).
 
+### net-watch
+
+`rsysdsl net-watch` runs on every save of a Rust model crate. It runs `cargo check`, then the
+model's report binary, and prints the report and what changed since the last save. The model
+crate provides that binary:
+
+```rust
+// src/bin/net-watch-report.rs
+fn main() {
+    sysml_net::watch::emit(&my_network());
+}
+```
+
+Declare it in the crate's `Cargo.toml` as `[[bin]] name = "net-watch-report"`. Then run the
+loop from the crate's parent directory:
+
+```sh
+rsysdsl net-watch --dir my-model --short 0.5
+```
+
+Add `--once` to run one round and exit. The last report is kept in `target/net-watch/last.json`,
+so the next run shows the diff against it.
+
 **Packets in flight.** Every data frame carries its packet (`net::packet::Packet`). The packet
 holds an eager header window as deep as the deepest bridge `parserDepth` (default 128 B), and
 its payload is built only when read. Captures write these bytes.
