@@ -1,0 +1,444 @@
+//! Model as you simulate (DESIGN 2026-12-18, step 5): one report per save of a Rust model, and
+//! what changed since the last one.
+//!
+//! A model crate gives `rsysdsl net-watch` a binary that builds its [`Network`] and calls
+//! [`emit`]:
+//!
+//! ```no_run
+//! fn main() {
+//!     sysml_net::watch::emit(&sysml_net::net::reference::baseline8());
+//! }
+//! ```
+//!
+//! [`report`] lowers the model, runs the configuration checks and burst bounds, and runs it
+//! for a short time. [`diff`] compares two reports: the model values that changed, then the
+//! warnings, drafts, findings, verdicts and stream figures that changed with them.
+
+use crate::net::Network;
+use crate::sim::{NetSim, RunSummary};
+use crate::spec::TraceLevel;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The line [`emit`] starts its report with, so a binary may print other things too.
+pub const REPORT_PREFIX: &str = "rsysdsl-net-watch-report: ";
+
+/// Default length of the short run, in simulated seconds.
+pub const DEFAULT_SHORT_S: f64 = 1.0;
+
+/// Everything `net-watch` shows for one save of the model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WatchReport {
+    pub system: String,
+    /// The model did not lower: why. Nothing else is filled in.
+    pub error: Option<String>,
+    /// Warnings from lowering, drafts excepted.
+    pub warnings: Vec<String>,
+    /// `draft: <path> = <value> assumed (<note>); fill in`.
+    pub drafts: Vec<String>,
+    /// Configuration checks and burst bounds: `error|warning|allowed [check] message`.
+    pub findings: Vec<String>,
+    pub run: Option<RunDigest>,
+    /// The lowered model, for the list of changed values.
+    pub model: Value,
+}
+
+/// The short run, in the figures a modeller compares between saves.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunDigest {
+    pub duration_s: f64,
+    pub warmup_s: f64,
+    pub pass: bool,
+    pub requirements: Vec<Verdict>,
+    pub streams: Vec<StreamFigures>,
+    /// Worst |offset from the grandmaster| of any gPTP clock after the settle time.
+    pub worst_clock_offset_s: f64,
+    pub run_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub id: String,
+    pub pass: bool,
+    pub measured: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StreamFigures {
+    pub name: String,
+    pub released: u64,
+    pub delivered: u64,
+    pub lost: u64,
+    pub max_latency_s: Option<f64>,
+}
+
+/// Lower `net`, check it, and run it for `short_s` simulated seconds (its own duration if
+/// shorter; warmup at most half the run). The full trace is off.
+pub fn report(net: &Network, short_s: f64) -> WatchReport {
+    let mut r = WatchReport {
+        system: net.name.clone(),
+        ..WatchReport::default()
+    };
+    let mut spec = match net.to_spec() {
+        Ok(s) => s,
+        Err(e) => {
+            r.error = Some(e);
+            return r;
+        }
+    };
+    let (drafts, warnings): (Vec<String>, Vec<String>) = spec
+        .warnings
+        .iter()
+        .cloned()
+        .partition(|w| w.starts_with("draft: "));
+    r.warnings = warnings;
+    r.drafts = drafts;
+    r.model = serde_json::to_value(&spec).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut r.model {
+        // Reported on their own above.
+        for k in ["warnings", "code_defaults", "findings"] {
+            m.remove(k);
+        }
+    }
+    let (findings, _) = crate::check::check_all(&spec);
+    r.findings = findings.iter().map(finding_line).collect();
+
+    spec.sim.duration_s = spec.sim.duration_s.min(short_s.max(1e-3));
+    spec.sim.warmup_s = spec.sim.warmup_s.min(spec.sim.duration_s / 2.0);
+    spec.sim.trace_level = TraceLevel::Summary;
+    match NetSim::new(spec) {
+        Ok(mut sim) => r.run = Some(digest(&sim.run())),
+        Err(e) => r.error = Some(format!("the short run did not start: {e}")),
+    }
+    r
+}
+
+fn finding_line(f: &crate::check::Finding) -> String {
+    let level = if f.allowed.is_some() {
+        "allowed"
+    } else if f.is_error() {
+        "error"
+    } else {
+        "warning"
+    };
+    format!("{level} [{}] {}", f.check, f.message)
+}
+
+fn digest(s: &RunSummary) -> RunDigest {
+    RunDigest {
+        duration_s: s.duration_s,
+        warmup_s: s.warmup_s,
+        pass: s.pass,
+        requirements: s
+            .requirements
+            .iter()
+            .map(|v| Verdict {
+                id: v.id.clone(),
+                pass: v.pass,
+                measured: v.measured.clone(),
+            })
+            .collect(),
+        streams: s
+            .streams
+            .iter()
+            .map(|st| StreamFigures {
+                name: st.name.clone(),
+                released: st.frames_released,
+                delivered: st.frames_delivered,
+                lost: st.frames_lost,
+                max_latency_s: st.latency_max_s,
+            })
+            .collect(),
+        worst_clock_offset_s: s
+            .clocks
+            .iter()
+            .filter(|c| c.gptp_member && !c.is_grandmaster)
+            .map(|c| c.max_abs_offset_after_settle_s)
+            .fold(0.0, f64::max),
+        run_warnings: s.warnings.clone(),
+    }
+}
+
+/// Print `report(net, short)` as one JSON line after [`REPORT_PREFIX`]. The short run's
+/// length comes from `RSYSDSL_NET_WATCH_SHORT_S` (default [`DEFAULT_SHORT_S`]).
+pub fn emit(net: &Network) {
+    let short = std::env::var("RSYSDSL_NET_WATCH_SHORT_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_SHORT_S);
+    let r = report(net, short);
+    println!(
+        "{REPORT_PREFIX}{}",
+        serde_json::to_string(&r).expect("report serializes")
+    );
+}
+
+/// The report in a program's output: the last line that starts with [`REPORT_PREFIX`].
+pub fn parse_output(stdout: &str) -> Result<WatchReport, String> {
+    let line = stdout
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(REPORT_PREFIX))
+        .ok_or_else(|| format!("no line starting with `{}`", REPORT_PREFIX.trim_end()))?;
+    serde_json::from_str(line).map_err(|e| format!("bad report: {e}"))
+}
+
+/// How a report reads on its own: one line per kind, then each finding, draft and failed
+/// verdict.
+pub fn summary(r: &WatchReport) -> Vec<String> {
+    if let Some(e) = &r.error {
+        return vec![format!("error: {e}")];
+    }
+    let errors = r.findings.iter().filter(|f| f.starts_with("error")).count();
+    let mut out = vec![format!(
+        "{}: {} warning(s), {} draft(s), {} finding(s) ({errors} error(s))",
+        r.system,
+        r.warnings.len(),
+        r.drafts.len(),
+        r.findings.len()
+    )];
+    if let Some(run) = &r.run {
+        let failed: Vec<&str> = run
+            .requirements
+            .iter()
+            .filter(|v| !v.pass)
+            .map(|v| v.id.as_str())
+            .collect();
+        out.push(format!(
+            "run {} s: {}; worst clock offset {}",
+            run.duration_s,
+            if run.pass {
+                "all requirements pass".to_string()
+            } else {
+                format!("failing: {}", failed.join(", "))
+            },
+            secs(run.worst_clock_offset_s)
+        ));
+    }
+    out.extend(
+        r.findings
+            .iter()
+            .filter(|f| !f.starts_with("allowed"))
+            .cloned(),
+    );
+    out.extend(r.drafts.iter().cloned());
+    out
+}
+
+/// What changed from `old` to `new`, one line each: model values first (`~ path: a -> b`),
+/// then added (`+`) and removed (`-`) warnings, drafts and findings, then verdicts and stream
+/// figures. Empty when nothing changed. At most `max_model_lines` model values are listed.
+pub fn diff(old: &WatchReport, new: &WatchReport, max_model_lines: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if old.error != new.error {
+        match &new.error {
+            Some(e) => out.push(format!("+ error: {e}")),
+            None => out.push("- error (the model lowers again)".into()),
+        }
+    }
+    let mut values = Vec::new();
+    value_diff("", &old.model, &new.model, &mut values);
+    let n = values.len();
+    out.extend(values.into_iter().take(max_model_lines));
+    if n > max_model_lines {
+        out.push(format!("~ ... {} more model value(s)", n - max_model_lines));
+    }
+    for (what, a, b) in [
+        ("warning", &old.warnings, &new.warnings),
+        ("draft", &old.drafts, &new.drafts),
+        ("finding", &old.findings, &new.findings),
+    ] {
+        set_diff(what, a, b, &mut out);
+    }
+    match (&old.run, &new.run) {
+        (Some(a), Some(b)) => run_diff(a, b, &mut out),
+        (None, Some(_)) => out.push("+ short run".into()),
+        (Some(_), None) => out.push("- short run".into()),
+        (None, None) => {}
+    }
+    out
+}
+
+fn set_diff(what: &str, old: &[String], new: &[String], out: &mut Vec<String>) {
+    for w in new.iter().filter(|w| !old.contains(w)) {
+        out.push(format!("+ {what}: {w}"));
+    }
+    for w in old.iter().filter(|w| !new.contains(w)) {
+        out.push(format!("- {what}: {w}"));
+    }
+}
+
+fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
+    if a.pass != b.pass {
+        out.push(format!(
+            "~ run: {}",
+            if b.pass { "now passes" } else { "now fails" }
+        ));
+    }
+    for v in &b.requirements {
+        match a.requirements.iter().find(|x| x.id == v.id) {
+            Some(o) if o.pass != v.pass => out.push(format!(
+                "~ requirement {}: {} -> {} ({})",
+                v.id,
+                pass_word(o.pass),
+                pass_word(v.pass),
+                v.measured
+            )),
+            Some(o) if o.measured != v.measured => out.push(format!(
+                "~ requirement {}: {} -> {}",
+                v.id, o.measured, v.measured
+            )),
+            Some(_) => {}
+            None => out.push(format!(
+                "+ requirement {}: {} ({})",
+                v.id,
+                pass_word(v.pass),
+                v.measured
+            )),
+        }
+    }
+    for o in &a.requirements {
+        if !b.requirements.iter().any(|v| v.id == o.id) {
+            out.push(format!("- requirement {}", o.id));
+        }
+    }
+    for s in &b.streams {
+        let Some(o) = a.streams.iter().find(|x| x.name == s.name) else {
+            out.push(format!("+ stream {}", s.name));
+            continue;
+        };
+        if o.lost != s.lost || o.delivered != s.delivered {
+            out.push(format!(
+                "~ stream {}: delivered {} -> {}, lost {} -> {}",
+                s.name, o.delivered, s.delivered, o.lost, s.lost
+            ));
+        }
+        if changed(o.max_latency_s, s.max_latency_s) {
+            out.push(format!(
+                "~ stream {}: max latency {} -> {}",
+                s.name,
+                opt_secs(o.max_latency_s),
+                opt_secs(s.max_latency_s)
+            ));
+        }
+    }
+    for o in &a.streams {
+        if !b.streams.iter().any(|s| s.name == o.name) {
+            out.push(format!("- stream {}", o.name));
+        }
+    }
+    if changed(Some(a.worst_clock_offset_s), Some(b.worst_clock_offset_s)) {
+        out.push(format!(
+            "~ worst clock offset: {} -> {}",
+            secs(a.worst_clock_offset_s),
+            secs(b.worst_clock_offset_s)
+        ));
+    }
+    set_diff("run warning", &a.run_warnings, &b.run_warnings, out);
+}
+
+/// Different by more than 1 % (or one is missing).
+fn changed(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() > 0.01 * x.abs().max(y.abs()),
+        (x, y) => x.is_some() != y.is_some(),
+    }
+}
+
+fn pass_word(p: bool) -> &'static str {
+    if p {
+        "pass"
+    } else {
+        "FAIL"
+    }
+}
+
+fn secs(s: f64) -> String {
+    let a = s.abs();
+    if a == 0.0 {
+        "0 s".into()
+    } else if a < 1e-6 {
+        format!("{:.1} ns", s * 1e9)
+    } else if a < 1e-3 {
+        format!("{:.2} us", s * 1e6)
+    } else if a < 1.0 {
+        format!("{:.3} ms", s * 1e3)
+    } else {
+        format!("{s:.3} s")
+    }
+}
+
+fn opt_secs(s: Option<f64>) -> String {
+    s.map_or("-".into(), secs)
+}
+
+/// Changed leaves of two JSON values, as `~ path: old -> new`. Arrays of objects with a `name`
+/// are matched by name, so adding a node does not shift every node after it.
+fn value_diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, va) in x {
+                let p = join(path, k);
+                match y.get(k) {
+                    Some(vb) => value_diff(&p, va, vb, out),
+                    None => out.push(format!("- {p}")),
+                }
+            }
+            for k in y.keys().filter(|k| !x.contains_key(*k)) {
+                out.push(format!("+ {}: {}", join(path, k), short(&y[k])));
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if named(x) && named(y) => {
+            for va in x {
+                let n = va["name"].as_str().unwrap_or_default();
+                let p = format!("{path}[{n}]");
+                match y.iter().find(|vb| vb["name"] == va["name"]) {
+                    Some(vb) => value_diff(&p, va, vb, out),
+                    None => out.push(format!("- {p}")),
+                }
+            }
+            for vb in y {
+                if !x.iter().any(|va| va["name"] == vb["name"]) {
+                    let n = vb["name"].as_str().unwrap_or_default();
+                    out.push(format!("+ {path}[{n}]"));
+                }
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() && !x.is_empty() => {
+            if x.iter().all(|v| !v.is_object() && !v.is_array()) {
+                if x != y {
+                    out.push(format!("~ {path}: {} -> {}", short(a), short(b)));
+                }
+            } else {
+                for (i, (va, vb)) in x.iter().zip(y).enumerate() {
+                    value_diff(&format!("{path}[{i}]"), va, vb, out);
+                }
+            }
+        }
+        _ if a != b => out.push(format!("~ {path}: {} -> {}", short(a), short(b))),
+        _ => {}
+    }
+}
+
+fn named(v: &[Value]) -> bool {
+    !v.is_empty()
+        && v.iter()
+            .all(|e| e.get("name").is_some_and(Value::is_string))
+}
+
+fn join(path: &str, k: &str) -> String {
+    if path.is_empty() {
+        k.to_string()
+    } else {
+        format!("{path}.{k}")
+    }
+}
+
+fn short(v: &Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 80 {
+        format!("{}...", s.chars().take(77).collect::<String>())
+    } else {
+        s
+    }
+}
