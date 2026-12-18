@@ -217,3 +217,21 @@ fn recent_model_values_round_trip() {
     let back = Network::from_spec(&spec).unwrap().to_spec().unwrap();
     assert_eq!(back, spec);
 }
+
+/// `net-sim` and `net-check` run every network through the model: the reference and every
+/// builder point take the model route; a spec the model cannot hold runs as it is, with why.
+#[test]
+fn runs_go_through_the_model() {
+    use sysml_net::net::import::{through_model, Route};
+    let reference =
+        elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default()).unwrap();
+    let (spec, route) = through_model(reference.clone());
+    assert_eq!(route, Route::Model);
+    assert_eq!(spec, reference, "warnings, lift notes included, are kept");
+
+    let mut odd = reference.clone();
+    odd.nodes[0].ports[0].queue_capacity_b[3] = Some(1234.0);
+    let (spec, route) = through_model(odd.clone());
+    assert!(matches!(route, Route::SpecOnly(_)), "{route:?}");
+    assert_eq!(spec, odd);
+}

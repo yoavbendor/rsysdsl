@@ -627,3 +627,37 @@ fn check_covers(
     }
     Ok(())
 }
+
+/// What [`through_model`] did with a spec.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    /// The spec was imported into a model, and the run uses what the model lowers to.
+    Model,
+    /// The model cannot hold the spec (the reason); the run uses the spec as it is.
+    SpecOnly(String),
+}
+
+/// Import `spec` into a Rust model and lower it again, so every run goes through the model.
+/// The elaborator's warnings (such as `lift:` notes, which lowering does not produce) are
+/// kept. When the model cannot hold the spec, the spec is returned unchanged with the reason.
+pub fn through_model(spec: NetSpec) -> (NetSpec, Route) {
+    let net = match Network::from_spec(&spec) {
+        Ok(n) => n,
+        Err(e) => return (spec, Route::SpecOnly(e)),
+    };
+    match net.to_spec() {
+        Ok(mut lowered) => {
+            lowered.warnings.clone_from(&spec.warnings);
+            lowered.code_defaults.clone_from(&spec.code_defaults);
+            lowered.findings.clone_from(&spec.findings);
+            if lowered != spec {
+                return (
+                    spec,
+                    Route::SpecOnly("the imported model lowers to a different spec".into()),
+                );
+            }
+            (lowered, Route::Model)
+        }
+        Err(e) => (spec, Route::SpecOnly(e)),
+    }
+}

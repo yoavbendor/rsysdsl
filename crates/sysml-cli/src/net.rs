@@ -200,7 +200,7 @@ pub struct NetCheckArgs {
 /// shared-buffer overflow). Exit code 1 when any finding is an error not allowed by the model.
 pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     let spec = match elaborate_cli(&a.files, a.root, &a.set) {
-        Ok(s) => s,
+        Ok(s) => through_model(s),
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
@@ -246,6 +246,17 @@ fn elaborate_cli(
         .map(|s| s.parse::<Override>())
         .collect::<Result<Vec<_>, _>>()?;
     elaborate_units(&units, &ElaborateOptions { root, overrides })
+}
+
+/// Every network runs as a Rust model: the elaborated spec is imported into a
+/// [`sysml_net::net::Network`] and lowered again. A spec the model cannot hold runs as it is,
+/// with a note saying why.
+fn through_model(spec: sysml_net::spec::NetSpec) -> sysml_net::spec::NetSpec {
+    let (spec, route) = sysml_net::net::import::through_model(spec);
+    if let sysml_net::net::import::Route::SpecOnly(why) = route {
+        eprintln!("note: run from the spec, not a Rust model: {why}");
+    }
+    spec
 }
 
 /// Findings on stderr as `error[check]` / `warning[check]` / `info[check]` (infos only with
@@ -327,6 +338,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let spec = through_model(spec);
     if a.spec {
         crate::print_json(&spec, pretty);
         return ExitCode::SUCCESS;
@@ -415,7 +427,11 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             }
         };
     // Warnings the simulator adds when it builds the network (routes, multicast tables).
-    for w in summary.warnings.iter().filter(|w| !spec_warnings.contains(w)) {
+    for w in summary
+        .warnings
+        .iter()
+        .filter(|w| !spec_warnings.contains(w))
+    {
         eprintln!("warning: {w}");
     }
     if let (Some(p), Some(c)) = (&a.pcapng, &captured) {
