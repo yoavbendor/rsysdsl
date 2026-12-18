@@ -127,7 +127,8 @@ pub struct Datagram {
     pub release_ns: u64,
     pub payload: u32,
     pub ipv6: bool,
-    pub src_node: usize,
+    pub src_ip4: [u8; 4],
+    pub src_ip6: [u8; 16],
     /// Destination addresses (unicast: the listener's; multicast: the group's).
     pub dst_mac: [u8; 6],
     pub dst_ip4: [u8; 4],
@@ -155,11 +156,11 @@ pub fn udp_datagram(d: &Datagram) -> Vec<u8> {
     u.extend(p);
     // UDP checksum over the pseudo-header (mandatory for IPv6; used for IPv4 too).
     let pseudo = if d.ipv6 {
-        let mut s = sum_words(&ipv6_of(d.src_node)) + sum_words(&d.dst_ip6);
+        let mut s = sum_words(&d.src_ip6) + sum_words(&d.dst_ip6);
         s += len as u32 + 17;
         s
     } else {
-        sum_words(&ipv4_of(d.src_node)) + sum_words(&d.dst_ip4) + 17 + len as u32
+        sum_words(&d.src_ip4) + sum_words(&d.dst_ip4) + 17 + len as u32
     };
     let mut c = checksum(&u, pseudo);
     if c == 0 {
@@ -173,7 +174,7 @@ pub fn udp_datagram(d: &Datagram) -> Vec<u8> {
 pub fn ip_fragment(d: &Datagram, udp: &[u8], mtu: u32, frag: usize) -> Vec<u8> {
     let ident = d.count as u32;
     if d.ipv6 {
-        let (src, dst) = (ipv6_of(d.src_node), d.dst_ip6);
+        let (src, dst) = (d.src_ip6, d.dst_ip6);
         let whole = 40 + udp.len() as u32 <= mtu;
         let mut b = Vec::with_capacity(mtu as usize);
         let (next, body): (u8, Vec<u8>) = if whole {
@@ -213,7 +214,7 @@ pub fn ip_fragment(d: &Datagram, udp: &[u8], mtu: u32, frag: usize) -> Vec<u8> {
         h.extend((ident as u16).to_be_bytes());
         h.extend((u16::from(more) << 13 | (start / 8) as u16).to_be_bytes());
         h.extend([64, 17, 0, 0]);
-        h.extend(ipv4_of(d.src_node));
+        h.extend(d.src_ip4);
         h.extend(d.dst_ip4);
         let c = checksum(&h, 0);
         h[10..12].copy_from_slice(&c.to_be_bytes());
@@ -359,7 +360,8 @@ mod tests {
             release_ns: 1_500_000_123,
             payload,
             ipv6,
-            src_node: 4,
+            src_ip4: ipv4_of(4),
+            src_ip6: ipv6_of(4),
             dst_mac: port_mac(9, 0),
             dst_ip4: ipv4_of(9),
             dst_ip6: ipv6_of(9),

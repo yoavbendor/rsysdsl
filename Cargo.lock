@@ -818,6 +818,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysml-net-check"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "sysml-net",
+]
+
+[[package]]
 name = "sysml-sim"
 version = "0.1.0"
 dependencies = [

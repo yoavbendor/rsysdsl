@@ -258,6 +258,86 @@ The bytes (`src/wire.rs`):
 
 Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
 
+## Configuration checks
+
+`sysml_net::check` runs on every elaborated network (`NetSpec.findings`):
+
+| Check | Finding |
+|---|---|
+| `mac_clash` | one MAC address on two ports in one broadcast domain (same VLAN, connected) |
+| `ip_clash` | one IP address on two interfaces in one broadcast domain |
+| `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
+
+Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),
+else they are derived from the structure (unique by construction). The frames the simulator
+captures carry the same addresses, and the data VLAN tag is the talker port's first VLAN.
+VLAN membership is `EthPort.vlans`, else the port's `nativeVlan` (default 1). The same address
+in two broadcast domains is not flagged. Forwarding is static (from the model's routes): MAC learning and ARP are in the backlog, so a clash is reported but its effect is not simulated yet. The simulator does not run spanning tree:
+`loopProtection` only satisfies the check, and flooding still circulates in a simulated loop.
+
+A finding is an error unless an element it names allows it, with a reason:
+`attribute :>> allow = ("mac_clash: duplicate-MAC fault test");` on a port, or `l2_loop` on a
+link or bridge of the loop, or `--set trunk2.allow='("l2_loop: storm study")'`. An allowed
+finding stays in every report, with the reason. An allow without a reason, or naming an unknown
+check, is ignored with a warning.
+
+- `rsysdsl net-check FILES` prints the findings and exits 1 on an error.
+- `net-sim` prints them too and runs anyway, so a mixup can be simulated with a one-off
+  `--set`; the run header lists the findings, allowed ones as the run's intentional faults.
+- `sysml_net_check::check_network!(files = ["model.sysml"], root = "…")` runs the checks while
+  a crate compiles: every error is a `compile_error!` (`crates/sysml-net-check`).
+
+**Fault variants.** A system part that subsets another (`part storm :> baseline8 { … }`) is the
+base system plus its own members. `part :>> c2 { port :>> eth { … } }` changes one element, so
+the production configuration stays clean and each fault scenario is a small part next to it
+(`tests/config_check.rs`).
+
+## Burst-alignment bounds
+
+`sysml_net::sim::burst_bounds` (PLAN P2) bounds every egress queue without running the
+simulator. It uses the simulator's own setup: routes (shortest or allocated), multicast trees
+and broadcast flooding, frame sizes after IP fragmentation, PCP-to-queue maps, link speeds,
+PHY, cable and fabric latencies, host transmit processing and NIC shapers.
+
+Each queue gets two bounds, in frame bytes (what the simulator's `occupancy` counts):
+
+- **modelled phases** (`backlog_b`): gPTP talkers release on their modelled `phase`, each
+  within the `SyncAccuracy` budget (`maxOffset`); one talker's streams stay locked to each
+  other. Exact over one hyperperiod.
+- **worst alignment** (`worst_backlog_b`): every talker's clock free, so different talkers'
+  bursts line up the worst way (start-up before the clocks settle, lost sync, no gPTP).
+
+The method is network calculus on the exact release pattern: each stream's earliest and latest
+arrival at a queue (its delay range, solved hop by hop with the upstream queues' delay bounds),
+each input link's rate and shaper as an arrival limit, one lower-priority frame of blocking and
+a gPTP allowance. `queue q` is bounded by all queues `>= q` together (strict priority). Periods
+that are almost but not exactly commensurate (`0.033333 [s]` against 100 ms) slide against each
+other; the modelled-phase bound holds for `sim.duration`, and a note says how fast they slide.
+
+| Check | Finding |
+|---|---|
+| `link_overload` | error: the streams' average rate on a port, gPTP included, reaches the link (or the NIC shaper's rate) |
+| `coherent_burst_backlog` | info: where streams from two or more inputs or talkers converge, the backlog and delay bounds |
+| `buffer_overflow_risk` | a queue `capacity` below its bound: error with modelled phases, warning when only the worst alignment overflows; a bridge's `sharedBuffer` below one port's bound: error, below the ports' bounds added up: warning |
+
+On Baseline8 with every sensor sending `singleBurst` at phase 0, the bound at sw1 → ecu1 is
+629.6 kB (the simulator reaches 627 kB; PLAN §1 gives about 608 kB) and sd1's delay bound is
+9.6 ms (§1: about 9.7 ms). `perLineBurst` gives 10 kB there and `paced` 78 kB. Staggering the
+phases (`tests/shaping.rs`) brings it to 64 kB, against 630 kB if the talkers lose sync.
+
+The simulator is the oracle: in every scenario of `tests/burst_bounds.rs` (the three patterns,
+staggered phases, shaped NICs, transparent bridges, a multicast group, a broadcast, several
+seeds) no queue ever holds more than its bound. Allows work as for the configuration checks
+(`allow = ("buffer_overflow_risk: drop study")` on the port, its link or its bridge).
+`net-check` prints all three (infos included) with the per-queue bounds in its JSON, `net-sim`
+prints errors and warnings and puts the bounds in the run header next to the run's queue peaks,
+and `check_network!` fails on the errors.
+
+Not covered: credit-based and time-aware shapers in bridges (the simulator runs strict
+priority), and multicast groups that overflow a bridge's `multicastEntries` (flooded there by
+the simulator, counted here only on the group's tree). Distributions without a `bound` (normal,
+exponential) are taken at their mean, with a note.
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.

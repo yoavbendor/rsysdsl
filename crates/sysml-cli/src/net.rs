@@ -182,6 +182,87 @@ pub struct NetSimArgs {
     capture: Vec<String>,
 }
 
+#[derive(Args)]
+pub struct NetCheckArgs {
+    /// Model `.sysml` files. `SysmlStdNet` is added automatically when no file defines it.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// System part to check (default: the top-level part that holds a GptpDomain).
+    #[arg(long)]
+    root: Option<String>,
+    /// Override model values, as `net-sim --set`.
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    set: Vec<String>,
+}
+
+/// Configuration checks (MAC and IP clashes per broadcast domain, unprotected layer-2 loops)
+/// and burst-alignment bounds (link overload, the backlog where streams converge, queue and
+/// shared-buffer overflow). Exit code 1 when any finding is an error not allowed by the model.
+pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
+    let spec = match elaborate_cli(&a.files, a.root, &a.set) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for w in &spec.warnings {
+        eprintln!("warning: {w}");
+    }
+    let (findings, bounds) = sysml_net::check::check_all(&spec);
+    print_findings(&findings, true);
+    if let Some(b) = &bounds {
+        for n in &b.notes {
+            eprintln!("note: {n}");
+        }
+    }
+    let errors = findings.iter().filter(|f| f.is_error()).count();
+    let allowed = findings.iter().filter(|f| f.allowed.is_some()).count();
+    crate::print_json(
+        &serde_json::json!({
+            "system": spec.system,
+            "errors": errors,
+            "allowed": allowed,
+            "findings": findings,
+            "bounds": bounds,
+        }),
+        pretty,
+    );
+    if errors > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn elaborate_cli(
+    files: &[PathBuf],
+    root: Option<String>,
+    set: &[String],
+) -> Result<sysml_net::spec::NetSpec, String> {
+    let units = net_units(files)?;
+    let overrides = set
+        .iter()
+        .map(|s| s.parse::<Override>())
+        .collect::<Result<Vec<_>, _>>()?;
+    elaborate_units(&units, &ElaborateOptions { root, overrides })
+}
+
+/// Findings on stderr as `error[check]` / `warning[check]` / `info[check]` (infos only with
+/// `info`), allowed ones as notes with their reason.
+fn print_findings(findings: &[sysml_net::check::Finding], info: bool) {
+    use sysml_net::check::Severity;
+    for f in findings {
+        match (&f.allowed, f.severity) {
+            (Some(why), _) => eprintln!("note[{}]: allowed ({why}): {}", f.check, f.message),
+            (None, Severity::Error) => eprintln!("error[{}]: {}", f.check, f.message),
+            (None, Severity::Warning) => eprintln!("warning[{}]: {}", f.check, f.message),
+            (None, Severity::Info) if info => eprintln!("info[{}]: {}", f.check, f.message),
+            (None, Severity::Info) => {}
+        }
+    }
+}
+
 /// Model files plus the bundled SysmlStdNet when none of them defines it.
 pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = Vec::new();
@@ -253,6 +334,10 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     for w in &spec.warnings {
         eprintln!("warning: {w}");
     }
+    // The simulator runs a faulty configuration too (that is how a mixup is studied); errors
+    // are reported, and `net-check` is the gate.
+    let (findings, bounds) = sysml_net::check::check_all(&spec);
+    print_findings(&findings, false);
     if !spec.code_defaults.is_empty() {
         eprintln!(
             "warning: {} value(s) are not in the model or its library; the simulator used:",
@@ -270,6 +355,10 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         "seed": spec.sim.seed,
         "duration_s": spec.sim.duration_s,
         "trace_level": spec.sim.trace_level,
+        // Configuration and burst findings; allowed ones are the run's intentional faults.
+        "findings": findings,
+        // Static per-queue bounds, to compare with the run's queue peaks.
+        "bounds": bounds.as_ref().map(|b| &b.queues),
         // The elaborated network, so a run directory is self-describing (`net-view`).
         "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });

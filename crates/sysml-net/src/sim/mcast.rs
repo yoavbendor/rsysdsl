@@ -35,13 +35,13 @@ pub(super) struct McastRt {
     pub(super) ip4: [u8; 4],
     pub(super) ip6: [u8; 16],
     /// Broadcast: flooded by every bridge, whatever its table.
-    flood: bool,
+    pub(super) flood: bool,
     /// Member streams, the releasing one first.
     members: Vec<usize>,
     /// The talker's egress ports.
     pub(super) first_ports: Vec<u32>,
     /// Egress port -> member streams whose listener is reached through it.
-    below: HashMap<u32, Vec<u32>>,
+    pub(super) below: HashMap<u32, Vec<u32>>,
 }
 
 impl McastRt {
@@ -56,7 +56,7 @@ struct Tree {
     ingress: HashMap<usize, u32>,
     egress: HashMap<usize, Vec<u32>>,
     first: Vec<u32>,
-    below: HashMap<u32, Vec<u32>>,
+    pub(super) below: HashMap<u32, Vec<u32>>,
     members: Vec<usize>,
 }
 

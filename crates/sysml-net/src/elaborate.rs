@@ -582,7 +582,108 @@ fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str
         phy_rx_latency_s: r.f64_or(t, "phyRxLatency", &c, 0.0),
         pcp_to_queue,
         queue_capacity_b: [egress.queue_capacity_b; 8],
+        mac: unquoted(t, "macAddress").and_then(|v| match crate::check::parse_mac(&v) {
+            Some(m) => Some(m),
+            None => {
+                r.warnings.push(format!(
+                    "{c}.macAddress: `{v}` is not a MAC address; derived instead"
+                ));
+                None
+            }
+        }),
+        ip: unquoted(t, "ipAddress").and_then(|v| match v.parse() {
+            Ok(a) => Some(a),
+            Err(_) => {
+                r.warnings.push(format!(
+                    "{c}.ipAddress: `{v}` is not an IP address; derived instead"
+                ));
+                None
+            }
+        }),
+        prefix_len: r
+            .f64(t, "prefixLength", &c)
+            .map(|v| v.clamp(0.0, 128.0) as u8),
+        vlans: vlans(r, t, &c),
+        allow: allows(r, t, &c),
     }
+}
+
+/// A string attribute without its quotes.
+fn unquoted(t: &Feat, path: &str) -> Option<String> {
+    let v = t.raw(path)?.trim().trim_matches('"').trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The items of a SysML list value `(a, "b, c")`: split on commas outside quotes, unquoted.
+fn list_items(raw: &str) -> Vec<String> {
+    let v = raw.trim();
+    let v = v
+        .strip_prefix('(')
+        .and_then(|x| x.strip_suffix(')'))
+        .unwrap_or(v);
+    let (mut items, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for ch in v.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            ',' if !quoted => items.push(std::mem::take(&mut cur)),
+            _ => cur.push(ch),
+        }
+    }
+    items.push(cur);
+    items
+        .into_iter()
+        .map(|i| i.trim().to_string())
+        .filter(|i| !i.is_empty())
+        .collect()
+}
+
+/// `vlans`, else `(nativeVlan)`.
+fn vlans(r: &mut Reader, t: &Feat, c: &str) -> Vec<u16> {
+    let mut out = Vec::new();
+    for item in t.raw("vlans").map(list_items).unwrap_or_default() {
+        match item.parse::<u16>() {
+            Ok(v) if (1..=4094).contains(&v) => out.push(v),
+            _ => r.warnings.push(format!(
+                "{c}.vlans: `{item}` is not a VLAN ID (1..4094); ignored"
+            )),
+        }
+    }
+    if out.is_empty() {
+        out.push(r.f64_or(t, "nativeVlan", c, 1.0).clamp(1.0, 4094.0) as u16);
+    }
+    out
+}
+
+/// `allow = ("mac_clash: reason", ...)`. A reason is required: an allow without one is ignored.
+fn allows(r: &mut Reader, t: &Feat, c: &str) -> Vec<Allow> {
+    t.raw("allow")
+        .map(list_items)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| parse_allow(&item, &format!("{c}.allow"), r.warnings))
+        .collect()
+}
+
+pub(crate) fn parse_allow(item: &str, ctx: &str, warnings: &mut Vec<String>) -> Option<Allow> {
+    let (check, reason) = item.split_once(':').unwrap_or((item, ""));
+    let (check, reason) = (check.trim(), reason.trim());
+    if !crate::check::CHECKS.contains(&check) {
+        warnings.push(format!(
+            "{ctx}: `{check}` is not a configuration check ({}); ignored",
+            crate::check::CHECKS.join(", ")
+        ));
+        return None;
+    }
+    if reason.is_empty() {
+        warnings.push(format!(
+            "{ctx}: `{check}` is allowed without a reason (`{check}: <why>`); ignored"
+        ));
+        return None;
+    }
+    Some(Allow {
+        check: check.to_string(),
+        reason: reason.to_string(),
+    })
 }
 
 fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
@@ -670,6 +771,45 @@ fn split_end(e: &str) -> (String, String) {
 }
 
 /// Elaborate the system part of `model` into a [`NetSpec`].
+/// A system part that subsets another top-level part (`part storm :> baseline8 { … }`): the
+/// base's parts, links, streams, allocations and requirements, then the variant's. A variant
+/// member with the same name, or a redefinition (`part :>> c2 { … }`), merges into the base's
+/// (the value tree applies them in this order, so the variant's values win).
+fn resolve_variant<'a>(
+    ix: &Index<'a>,
+    pu: &'a PartUsage,
+    depth: usize,
+) -> Result<std::borrow::Cow<'a, PartUsage>, String> {
+    use std::borrow::Cow;
+    let Some(base_name) = pu.subsets.first().map(|b| simple(b)) else {
+        return Ok(Cow::Borrowed(pu));
+    };
+    let Some(base) = ix
+        .system_parts
+        .iter()
+        .copied()
+        .find(|p| p.name.as_deref() == Some(base_name))
+    else {
+        return Ok(Cow::Borrowed(pu));
+    };
+    if depth > 16 {
+        return Err(format!(
+            "variant chain through `{base_name}` is too deep (a cycle?)"
+        ));
+    }
+    let mut m = resolve_variant(ix, base, depth + 1)?.into_owned();
+    m.name = pu.name.clone();
+    m.doc = pu.doc.clone().or(m.doc);
+    m.attributes.extend(pu.attributes.iter().cloned());
+    m.nested_parts.extend(pu.nested_parts.iter().cloned());
+    m.ports.extend(pu.ports.iter().cloned());
+    m.connections.extend(pu.connections.iter().cloned());
+    m.flows.extend(pu.flows.iter().cloned());
+    m.allocations.extend(pu.allocations.iter().cloned());
+    m.satisfies.extend(pu.satisfies.iter().cloned());
+    Ok(Cow::Owned(m))
+}
+
 pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, String> {
     let ix = Index::new(model);
     let root: &PartUsage = match &opts.root {
@@ -699,6 +839,9 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             }
         }
     };
+    // A variant (`part storm :> baseline8 { … }`) is its base system plus its own members.
+    let variant = resolve_variant(&ix, root, 0)?;
+    let root: &PartUsage = variant.as_ref();
     let system = root.name.clone().unwrap_or_else(|| "system".into());
 
     // Value tree of the whole system (its type chain, if any, then its own body).
@@ -841,6 +984,20 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                         true
                     }
                 },
+                loop_protection: match r.lit(f, "loopProtection") {
+                    Some("none") => LoopProtection::None,
+                    Some("stp") => LoopProtection::Stp,
+                    Some("rstp") => LoopProtection::Rstp,
+                    Some("mstp") => LoopProtection::Mstp,
+                    Some("erps") => LoopProtection::Erps,
+                    other => {
+                        r.defaulted.push(format!(
+                            "{ctx}.loopProtection = none ({other:?} in the model)"
+                        ));
+                        LoopProtection::None
+                    }
+                },
+                allow: allows(&mut r, f, &ctx),
             })
         } else {
             None
@@ -941,6 +1098,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             delay_asymmetry_s: r.f64_or(&lt, "delayAsymmetry", &ctx, 0.0),
             bit_error_rate: r.f64_or(&lt, "bitErrorRate", &ctx, 0.0),
             speed_bps: speed,
+            allow: allows(&mut r, &lt, &ctx),
         });
     }
     // `--set linkName.attr=v` on links (links are not parts, so the tree does not hold them).
@@ -952,13 +1110,24 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         let Some((first, attr)) = path.split_once('.') else {
             continue;
         };
-        if !matches!(attr, "propagationDelay" | "delayAsymmetry" | "bitErrorRate") {
+        if !matches!(
+            attr,
+            "propagationDelay" | "delayAsymmetry" | "bitErrorRate" | "allow"
+        ) {
             continue;
         }
         let mut hit = false;
         for l in links.iter_mut().filter(|l| glob(first, &l.name)) {
-            let v = parse_quantity(&o.value, None)?;
             hit = true;
+            if attr == "allow" {
+                let ctx = format!("{system}.{}.allow", l.name);
+                l.allow = list_items(&o.value)
+                    .iter()
+                    .filter_map(|i| parse_allow(i, &ctx, r.warnings))
+                    .collect();
+                continue;
+            }
+            let v = parse_quantity(&o.value, None)?;
             match attr {
                 "propagationDelay" => l.propagation_delay_s = v,
                 "delayAsymmetry" => l.delay_asymmetry_s = v,
@@ -1195,7 +1364,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
     }
 
     let code_defaults = std::mem::take(&mut r.defaulted);
-    Ok(NetSpec {
+    let mut spec = NetSpec {
         system,
         nodes,
         links,
@@ -1205,7 +1374,10 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         requirements,
         warnings,
         code_defaults,
-    })
+        findings: Vec::new(),
+    };
+    spec.findings = crate::check::check_config(&spec);
+    Ok(spec)
 }
 
 /// Lift SysML units and elaborate in one step.

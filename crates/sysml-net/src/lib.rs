@@ -9,6 +9,7 @@
 
 pub mod builder;
 pub mod capture;
+pub mod check;
 pub mod columnar;
 pub mod elaborate;
 pub mod model;

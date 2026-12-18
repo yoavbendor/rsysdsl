@@ -121,6 +121,45 @@ pub struct PortSpec {
     pub pcp_to_queue: [u8; 8],
     /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
     pub queue_capacity_b: [Option<f64>; 8],
+    /// `macAddress`; `None`: derived from the model's structure (`wire::port_mac`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<[u8; 6]>,
+    /// `ipAddress` / `prefixLength`; `None`: derived (`wire::ipv4_of` / `ipv6_of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<std::net::IpAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_len: Option<u8>,
+    /// VLANs the port carries (`vlans`, else its `nativeVlan`).
+    #[serde(default = "default_vlans")]
+    pub vlans: Vec<u16>,
+    /// Configuration checks allowed on this port (`allow`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Allow>,
+}
+
+fn default_vlans() -> Vec<u16> {
+    vec![1]
+}
+
+/// `allow = ("mac_clash: <reason>")`: a configuration check (`crate::check`) that may fail on
+/// this element, on purpose, for the stated reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allow {
+    pub check: String,
+    pub reason: String,
+}
+
+/// A bridge's protection against layer-2 loops (`loopProtection`). The simulator does not run
+/// any of these protocols; the configuration check uses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoopProtection {
+    #[default]
+    None,
+    Stp,
+    Rstp,
+    Mstp,
+    Erps,
 }
 
 impl PortSpec {
@@ -145,6 +184,11 @@ pub struct BridgeSpec {
     /// Flood a multicast frame with no table entry to every port but the ingress (else drop).
     #[serde(default = "default_true")]
     pub flood_unknown_multicast: bool,
+    #[serde(default)]
+    pub loop_protection: LoopProtection,
+    /// Configuration checks allowed on this bridge (`allow`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Allow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,6 +236,9 @@ pub struct LinkSpec {
     pub bit_error_rate: f64,
     /// The slower of the two port speeds.
     pub speed_bps: f64,
+    /// Configuration checks allowed on this link (`allow`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Allow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +366,9 @@ pub struct NetSpec {
     /// library gave one (`<path> = <value>`). Empty for a model on the bundled library.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code_defaults: Vec<String>,
+    /// Configuration check results (`crate::check`), allowed ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::check::Finding>,
 }
 
 impl NetSpec {
