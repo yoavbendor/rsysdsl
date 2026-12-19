@@ -550,3 +550,24 @@ def test_round_lists_runs_every_finder_of_step_one_into_one_file(tmp_path, monke
     assert "Pump contains Valve" in text and "d2" not in text  # only the open dispute
     assert "13" in text.split("## truth")[1].split("## ")[0]  # truth flags the value its quote lacks
     assert "shall deliver" in text.split("## req_finder")[1]  # the requirement candidate is listed
+
+
+def test_a_usage_limit_waits_for_the_reset_and_does_not_count_as_a_try(tmp_path):
+    import datetime as dt  # noqa: PLC0415
+    run = lr.Run(round0(tmp_path), None, "agent")
+    outs = iter([(1, "You've hit your 5-hour limit · resets 2:50pm (UTC)"), (0, "modeled")])
+    run.call_agent = lambda cmd, prompt: next(outs)
+    slept = []
+    run.sleep = slept.append
+    run.now = lambda: dt.datetime(2026, 12, 19, 13, 57, tzinfo=dt.timezone.utc)
+    assert run.agent("modeler", 1, "prompt") == 0
+    assert slept == [53 * 60 + 120]  # to 14:50, and two minutes' margin
+    assert [r["rc"] for r in run.log()] == [0]  # only the real call is recorded
+
+
+def test_limit_wait_reads_the_reset_time():
+    import datetime as dt  # noqa: PLC0415
+    at = dt.datetime(2026, 12, 19, 23, 30, tzinfo=dt.timezone.utc)
+    assert lr.limit_wait("You've hit your limit · resets 1am (UTC)", at) == 90 * 60 + 120  # past midnight
+    assert lr.limit_wait("You've hit your limit", at) == 15 * 60  # no time given: try again in a while
+    assert lr.limit_wait("modeled 8 items; the 5-hour limit on X", at) is None

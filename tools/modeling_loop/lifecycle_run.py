@@ -31,8 +31,10 @@ progress, 4 waiting for a human reviewer, 5 no agent command.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -51,6 +53,25 @@ RETRIES = {"modeler": 2, "judge": 2, "reviewer": 2, "ratchet": 1, "judge_prepare
            "first_ready": 2}
 
 
+LIMIT = re.compile(r"hit your (?:[\w-]+ )?limit")
+RESET = re.compile(r"resets (\d{1,2})(?::(\d\d))?\s*([ap]m)\s*\(UTC\)", re.I)
+
+
+def limit_wait(out: str, now: dt.datetime) -> int | None:
+    """Seconds to wait when the agent stopped on its usage limit ("You've hit your 5-hour limit · resets 2:50pm
+    (UTC)"): to the reset and two minutes more, or 15 minutes when no time is given. None: not a usage limit."""
+    if not LIMIT.search(out):
+        return None
+    m = RESET.search(out)
+    if not m:
+        return 15 * 60
+    hour = int(m[1]) % 12 + (12 if m[3].lower() == "pm" else 0)
+    reset = now.replace(hour=hour, minute=int(m[2] or 0), second=0, microsecond=0)
+    if reset <= now:
+        reset += dt.timedelta(days=1)
+    return int((reset - now).total_seconds()) + 120
+
+
 class Run:
     """One driver over one project. `where`, `call_agent` and `run_tool` are replaceable (the tests do)."""
 
@@ -64,6 +85,7 @@ class Run:
         self.brief = brief  # the round brief: BRIEF_ROUND.md (finder-led) or BRIEF_VIBE.md (model-led)
         self.where = lambda: nx.where(self.proj, self.wiki, self.build, no_stop=no_stop)
         self.start = len(self.log())  # the limits count this run's calls: rerunning gives a step new tries
+        self.sleep, self.now = time.sleep, lambda: dt.datetime.now(dt.timezone.utc)
 
     # -- the record ------------------------------------------------------------------------------------------------
     def log(self) -> list[dict]:
@@ -112,6 +134,14 @@ class Run:
         cmd = cmd or self.agent_cmd
         t0 = time.time()
         rc, out = self.call_agent(cmd, prompt)
+        for _ in range(12):  # a usage limit is not a failed try: wait for the reset (at most a few days of them)
+            wait = limit_wait(out, self.now()) if rc != 0 else None
+            if wait is None:
+                break
+            print(f"[{time.strftime('%H:%M:%S')}] {step}: usage limit, waiting {wait // 60} min", flush=True)
+            self.sleep(wait)
+            t0 = time.time()
+            rc, out = self.call_agent(cmd, prompt)
         self.record(step, rnd, rc, time.time() - t0, prompt, out, cmd)
         return rc
 
