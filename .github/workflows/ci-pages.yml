@@ -7,26 +7,31 @@ on:
   pull_request:
     branches:
       - main
+  schedule:
+    - cron: "17 3 * * *" # nightly: the full suite on every supported compiler
   workflow_dispatch:
 
+# One run per branch or PR: a new push to a PR cancels its older run; runs on main finish.
+# Only the Pages deploy shares one group across runs (below).
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # Supported compilers: Rust 1.96.1 through 1.99.1 (the Pages build below pins 1.97.0).
-  # `rust-version = "1.96"` in Cargo.toml makes older compilers fail with a clear message;
-  # this job checks that every supported version builds and passes the full test suite,
-  # including the trybuild compile-fail snapshots.
+  # Supported compilers: Rust 1.96.1 through 1.99.1 (the jobs below pin 1.97.0).
+  # `rust-version = "1.96"` in Cargo.toml makes older compilers fail with a clear message.
+  # A PR checks that the oldest one still compiles everything; main, the nightly run and a run by
+  # hand build and test on both ends of the range, trybuild compile-fail snapshots included.
   toolchain-compat:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.96.1", "1.99.1"]
+        toolchain: ${{ github.event_name == 'pull_request' && fromJSON('["1.96.1"]') || fromJSON('["1.96.1", "1.99.1"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -48,16 +53,20 @@ jobs:
         run: cargo check -p embedded-flight-controller --no-default-features
 
       - name: Run full workspace test suite
+        if: github.event_name != 'pull_request'
         run: cargo test --workspace
 
-  ci-and-build:
+  rust-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy, rustfmt
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -68,13 +77,26 @@ jobs:
       - name: Check #![no_std] Ferrocene embedded flight controller
         run: cargo check -p embedded-flight-controller --no-default-features
 
+      # Lint gates on the network crates, which are clean today. Older crates are not held to them
+      # yet; add a crate here once it is clean (`--no-deps`: only the crates named are linted).
+      - name: Format and clippy (network crates)
+        run: |
+          cargo fmt --check -p sysml-net -p sysml-net-check -p network-live
+          cargo clippy --no-deps -p sysml-net -p sysml-net-check -p network-live --all-targets -- -D warnings
+
       - name: Run full workspace test suite
         run: cargo test --workspace
 
-      - name: Run modeling loop Python unit tests
+      # The modeling lifecycle end to end with the real tools (next.py, ratchet.py with cargo and
+      # rsysdsl lint, judge.py, review.py) over a fixture wiki and crate; only the agent is replayed.
+      - name: Replay the modeling lifecycle (no model calls)
+        env:
+          RSYSDSL_REPLAY_REQUIRED: "1"
+          RSYSDSL_BIN: ${{ github.workspace }}/target/debug/rsysdsl
         run: |
+          cargo build -q -p sysml-cli
           python3 -m pip install --quiet pytest
-          python3 -m pytest tools/modeling_loop -v
+          python3 -m pytest tools/modeling_loop/test_replay_round.py -v
 
       # S7.6 TBD ratchet: no example may gain TBDs (total or per kind) unless its
       # examples/<name>/tbd-baseline.json is raised deliberately in the same commit
@@ -89,6 +111,37 @@ jobs:
         run: |
           cargo run -q -p automotive-aeb --bin emit > /dev/null
           cargo run -q -p px4-fmuv6x --bin emit > /dev/null
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The replay test needs cargo and rsysdsl: it runs in rust-tests.
+      - name: Python unit tests (modeling loop and tools)
+        run: |
+          python3 -m pip install --quiet pytest
+          python3 -m pytest tools/modeling_loop tools/test_trace_watch.py tools/small_model_eval -v \
+            --ignore=tools/modeling_loop/test_replay_round.py
+
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      deployable: ${{ steps.configure.outcome == 'success' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
 
       - name: Build static GitHub Pages showcase
         run: ./scripts/build-pages-site.sh _site
@@ -106,7 +159,6 @@ jobs:
       # WebAssembly; the page runs it in a worker and draws the viewer while the run goes on.
       - name: Build and check the live network page (model + simulator in WebAssembly)
         run: |
-          rustup target add wasm32-unknown-unknown
           python3 scripts/build-network-live.py crates/sysml-net/sysml/NetSensorsRef.sysml -o _site/network-live.html
           python3 scripts/check-network-live.py _site/network-live.html
 
@@ -117,19 +169,31 @@ jobs:
           path: _site
           retention-days: 14
 
+      # Deploying needs the repository's Settings > Pages > Source set to "GitHub Actions". Until it
+      # is, the site is still built, checked and uploaded above, and the run stays green.
       - name: Configure GitHub Pages
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: configure
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+        continue-on-error: true
         uses: actions/configure-pages@v5
 
+      - name: Say why the site is not deployed
+        if: steps.configure.outcome == 'failure'
+        run: echo "::warning::GitHub Pages is not set to deploy from GitHub Actions (Settings > Pages > Source), so this run built and uploaded the site but does not deploy it."
+
       - name: Upload GitHub Pages artifact
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: steps.configure.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
   deploy-pages:
-    needs: ci-and-build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [toolchain-compat, rust-tests, python, pages]
+    if: needs.pages.outputs.deployable == 'true'
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
