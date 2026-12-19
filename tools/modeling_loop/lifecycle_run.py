@@ -122,6 +122,8 @@ class Run:
     # -- prompts ---------------------------------------------------------------------------------------------------
     def fill(self, brief: str, **vals: str) -> str:
         text = (BRIEFS / brief).read_text()
+        # The requirement rules are the same in every modeler brief: one file, put in where <RULES> stands.
+        text = text.replace("<RULES>", (BRIEFS / "RULES.md").read_text().rstrip("\n"))
         # The binary and the build folder the tools use, so the modeler runs the same ones.
         vals = {"RSYSDSL_BIN": nx.RS, "CARGO_TARGET": rt.cargo_target(self.proj), **vals}
         if "N" in vals:  # rounds/r<N>/ is the round's folder, two digits

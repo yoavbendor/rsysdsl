@@ -169,7 +169,8 @@ def _state(stage: str, title: str, blockers: list[str], commands: list[str], **e
 def stage_start(proj: Path, wiki: str) -> dict:
     name = re.sub(r"\W+", "_", proj.resolve().name).strip("_").lower() or "model"
     return _state("1", "start: no crate yet", [f"{proj}/crate does not exist"], step="start", commands=[
-        f"read {LIFECYCLE} (Stage 1); a modeler doing Stages 1-2 works from {SKILL}/lifecycle/BRIEF_FIRST.md",
+        f"read {LIFECYCLE} (Stage 1); a modeler doing Stages 1-2 works from {SKILL}/lifecycle/BRIEF_FIRST.md "
+        f"(lifecycle/RULES.md goes where it says <RULES>)",
         f"read the wiki's main pages under {wiki} and write {proj}/survey.md",
         "several products sharing parts (versions, variants, missions)? then a product line:",
         f"  {RS} new {name} --product-line --dir {proj}/crate   # and write {proj}/crate/PRODUCT_TABLE.md",
@@ -202,7 +203,9 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
 
 def _round_cmds(proj: Path, n: int, cfg: dict) -> list[str]:
     brief = SKILL / "lifecycle/BRIEF_ROUND.md"
-    return [f"give a modeler {brief} with <PROJ>={proj} <N>={n} <WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} "
+    import ratchet as rt  # noqa: PLC0415
+    return [f"give a modeler {brief} with <RULES>={brief.parent / 'RULES.md'} (its text) <PROJ>={proj} <N>={n} "
+            f"<WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} <RSYSDSL_BIN>={RS} <CARGO_TARGET>={rt.cargo_target(proj)} "
             f"<BIN>={cfg['bin']} <K>=8; it writes rounds/r{n:02d}/plan.md and notes.md, and records the finder "
             f"items it decides not to model in {proj}/gap_decisions.jsonl (harvest.py decide)",
             f"python3 {T}/next.py {proj}"]
