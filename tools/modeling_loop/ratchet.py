@@ -238,9 +238,9 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         # the logic count as well (one focused round, not every axis at once)
         bounds_written = (prev.get("requirements", {}).get("numeric_tbd") or 0) > \
             (m.get("requirements", {}).get("numeric_tbd") or 0)
-        # once the model has a constraint, the rule binds only while req_finder can propose one for the unreached
-        # statements: with no two on a shared relation, demanding a constraint invites a made-up rule
-        proposable = ml.get("proposals", 1) or not pc
+        # the rule binds only while req_finder can propose a constraint for the unreached statements: with no two on
+        # a shared relation, demanding one invites a made-up rule (and holding every round stops the run)
+        proposable = ml.get("proposals", 1)
         if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written and proposable:
             # before the first constraint exists, the round is kept but does not count as growth (stalled);
             # once the model has one, a round that adds none is rejected

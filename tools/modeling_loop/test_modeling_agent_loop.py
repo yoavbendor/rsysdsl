@@ -1826,3 +1826,33 @@ def test_a_tbd_decision_may_name_a_whole_element():
     assert harvest.check("tbd", "the deployer", m, None, element="Deployer") == ""
     assert "no #[sysml::tbd]" in harvest.check("tbd", "a radio", m, None, element="Radio")
     assert "neither" in harvest.check("tbd", "x", m, None, element="Nothing")
+
+
+def test_a_value_with_a_custom_unit_marker_is_not_an_open_tbd(tmp_path):
+    import gap_report as gr  # noqa: PLC0415
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Spec.md").write_text("# Spec\n\nThe pack holds 2.6 Ah.\n\nThe card mass is 40 g.\n")
+    model = tmp_path / "m.sysml"
+    model.write_text("""package P {
+    part def Pack {
+        doc /* The pack. */
+        attribute capacity : Real default 2.6 [CustomUnitMetadata::Ah] {
+            doc /* Source: Spec.md (line 3): "2.6 Ah" */
+            @TbdMetadata::TBD {
+                category = "custom_unit";
+                reason = "ampere hour, not an SI base unit";
+            }
+        }
+        attribute mass : Real {
+            @TbdMetadata::TBD {
+                reason = "not stated";
+            }
+        }
+    }
+}
+""")
+    c = gr.Corpus(gr.wiki_kb.Wiki(wiki), gr.parse_model(model.read_text()), set())
+    whats = [g["what"] for g in gr.open_tbds(c)]
+    assert not any("capacity" in w for w in whats), whats
+    assert any("Pack.mass" in w for w in whats), whats
