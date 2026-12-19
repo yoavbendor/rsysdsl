@@ -168,6 +168,9 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     lgs = rf.logic_summary(src)
     m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {
         "unchecked": len(lgs["unchecked"]), "checked": lgs["statements"] - len(lgs["unchecked"])}
+    if lgs["unchecked"]:  # constraints req_finder can propose for them: none means no shared relation to check yet
+        pr = rf.propose_constraints(src)
+        m["logic"]["proposals"] = len(pr["single_valued"]) + len(pr["merge"])
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -235,7 +238,10 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         # the logic count as well (one focused round, not every axis at once)
         bounds_written = (prev.get("requirements", {}).get("numeric_tbd") or 0) > \
             (m.get("requirements", {}).get("numeric_tbd") or 0)
-        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written:
+        # once the model has a constraint, the rule binds only while req_finder can propose one for the unreached
+        # statements: with no two on a shared relation, demanding a constraint invites a made-up rule
+        proposable = ml.get("proposals", 1) or not pc
+        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written and proposable:
             # before the first constraint exists, the round is kept but does not count as growth (stalled);
             # once the model has one, a round that adds none is rejected
             (dec["reasons"] if pc else dec.setdefault("holds", [])).append(

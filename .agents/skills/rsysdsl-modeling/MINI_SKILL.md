@@ -12,9 +12,9 @@ Use this compact guide instead of the full manual when authoring a new model wit
 4. **Never invent numbers or units:**
    - Every numeric `#[sysml::attr]` MUST declare one of: `unit = "<SI>"`, `dimensionless`, `tbd_unit = "reason"`, or `custom_unit = "reason"` (with `unit = "..."`).
    - Missing spec value? Use `tbd_value = "reason"` (NO `default = ...`).
-   - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Convert non-SI source values at compile time with `sysml_dsl::prelude` constants (e.g. `default = 37.0 * WH, unit = "J"`, `default = 6.0 * BAR, unit = "Pa"`, `default = 7.5 * KW, unit = "W"`, `MM`/`CM`/`KM`/`IN`/`FT`/`NM`/`KNOT`/`KM_H`/`TONNE`/`LB`/`KN`/`LBF`/`KW`/`MW`/`PS`/`BHP`/`HP`/`WH`/`KWH`/`BAR`/`PSI`/`ATM`/`MS`/`MIN`/`HOUR`/`DEG`/`KHZ`/`MHZ`/`GHZ`).
+   - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Convert non-SI source values at compile time with `sysml_dsl::prelude` constants (e.g. `default = 37.0 * WH, unit = "J"`, `default = 6.0 * BAR, unit = "Pa"`, `default = 7.5 * KW, unit = "W"`, `MM`/`CM`/`KM`/`IN`/`FT`/`NM`/`KNOT`/`KM_H`/`TONNE`/`LB`/`KN`/`LBF`/`KW`/`MW`/`PS`/`BHP`/`HP`/`WH`/`KWH`/`BAR`/`PSI`/`ATM`/`MS`/`MIN`/`HOUR`/`DAY`/`DEG`/`KHZ`/`MHZ`/`GHZ`).
    - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part] pub impeller: [Impeller; 5]` (exact count is inferred from `[T; N]`; add `mult = "2..5"` only for ranges).
-   - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (a compile error in `--split` crates when missing; a `#[sysml::requirement]` with `#[sysml::rationale("Source: ...")]` already covers its limit attributes).
+   - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (the quote holds no `"`: for a line with quotes in it, such as a CSV row, quote a fragment between them; a compile error in `--split` crates when missing; a `#[sysml::requirement]` with `#[sysml::rationale("Source: ...")]` already covers its limit attributes).
 5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
 
 ---
@@ -178,6 +178,11 @@ Never put every product in one model. Use four layer packages (PATTERNS Pattern 
 | `layer = "core"` | `#[sysml::product_core] pub struct Core { #[sysml::part] pub base_a: BaseA, .. }` (base modules, wired once) |
 | `layer = "features"` | `#[sysml::feature(core = Core)] #[sysml::connect(from = mod_a.out, to = core.base_a.aux_in)] pub struct FeatA { #[sysml::part] pub mod_a: ModA }` |
 | `layer = "products"` | `#[sysml::product(core = Core, features(FeatA), adapt(base_a = BaseAVariantB))] pub struct ProductA {}` |
+
+**Requirements in a product line name only what every product has** (core parts and modules): a product slice
+(`emit --product P`) keeps every requirement, so one that names a part only some products have is unsatisfied in the
+others' slices and the scaffold's `every_product_slice_audits_on_its_own` test fails. Model a passage that binds one
+product as that product's feature structure, and log the requirement item with `harvest.py decide`.
 
 **Before writing Rust, write `PRODUCT_TABLE.md`:** one row per component, one column per product (named as the sources name them), each cell `has` / `lacks` / `unstated` / a count / the other type, with its source. Then place each row (PATTERNS Pattern 11, "Deriving the layers"):
 

@@ -1795,3 +1795,34 @@ def test_the_judge_sees_the_cited_row_whole_and_json_rows_as_cells(tmp_path):
     long = "x " * 400 + "the value 42 W"
     (tmp_path / "p.md").write_text(f"# P\n\n{long}\n", encoding="utf-8")
     assert "42 W" in judge.passage(tmp_path, {"path": "p.md", "line": 3})
+
+
+def test_value_number_reads_numbers_not_names_with_digits():
+    import truth  # noqa: PLC0415
+    assert truth.value_number("5556.5 [kg]") == 5556.5
+    assert truth.value_number("37.0 * WH") == 37.0
+    assert truth.value_number(" 3") == 3.0
+    # an enum or a name that holds digits is text: `stm32` is not the number 32
+    for text in ("ProcessorKind::stm32", "Kind::v2", "\"mk2 radio\"", "B"):
+        assert truth.value_number(text) is None, text
+
+
+def test_a_tbd_decision_may_name_a_whole_element():
+    import gap_report as gr  # noqa: PLC0415
+    import harvest  # noqa: PLC0415
+    m = gr.parse_model("""package P {
+    abstract part def Deployer {
+        doc /* The deployer. */
+        @TbdMetadata::TBD {
+            category = "element";
+            reason = "not described";
+        }
+    }
+    part def Radio {
+        doc /* A radio. */
+    }
+}
+""")
+    assert harvest.check("tbd", "the deployer", m, None, element="Deployer") == ""
+    assert "no #[sysml::tbd]" in harvest.check("tbd", "a radio", m, None, element="Radio")
+    assert "neither" in harvest.check("tbd", "x", m, None, element="Nothing")

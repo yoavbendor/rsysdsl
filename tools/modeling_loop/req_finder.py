@@ -57,9 +57,9 @@ SPEC_PREFIXES = frozenset({
 # `should`, `is to`, `needs to`, ... and each means what the document says (NPAC: `will` is informative; Pontis:
 # `will` binds; a launch-vehicle spec: `will` is what others guarantee). A false candidate costs one read and a
 # `harvest.py decide`; a missed one costs a hole in the model. Which strength an item has is decided per item
-# (strength_hint, then the modeler), never per document.
+# (strength_hint, then the modeler), never per document. `May` before a number is the month (`May 27th`).
 OBLIGATION_WORDS = (
-    r"shall(?:\s+not)?|must(?:\s+not)?|will(?:\s+not)?|should(?:\s+not)?|may(?:\s+not)?|"
+    r"shall(?:\s+not)?|must(?:\s+not)?|will(?:\s+not)?|should(?:\s+not)?|may(?!\s+\d)(?:\s+not)?|"
     r"(?:is|are)\s+responsible\s+for|(?:(?:is|are)\s+)?required\s+to|needs?\s+to|ha(?:s|ve)\s+to|ought\s+to|"
     r"(?:is|are)\s+to\s+be\b|(?:is|are)\s+(?:prohibited|forbidden|not\s+(?:permitted|allowed))|"
     r"(?:as|is)\s+a\s+goal"
@@ -704,6 +704,9 @@ def find(model_path: Path, wiki_dir: Path, log_path: Path | None = None,
             dec_rec = decided.get("req:" + gr.norm(wid))
         if dec_rec is None:
             dec_rec = decided.get("req:" + gr.norm(cand["key"]))
+        if dec_rec is None:  # logged by page and line, under the modeler's own --item text
+            dec_rec = next((decided[k] for p in all_paths for ln in range(cand["line"], max(line_end, cand["line"]) + 1)
+                            if (k := harvest.req_at(p, ln)) in decided), None)
 
         modeled_exact = bool(modeled_by)
         id_drifted = bool(drifted_to) and not modeled_exact

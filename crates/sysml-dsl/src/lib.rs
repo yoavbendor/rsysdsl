@@ -65,6 +65,7 @@ pub mod units {
     pub const MS: f64 = 1e-3;
     pub const MIN: f64 = 60.0;
     pub const HOUR: f64 = 3600.0;
+    pub const DAY: f64 = 86_400.0;
 
     // Angle -> rad
     pub const DEG: f64 = core::f64::consts::PI / 180.0;

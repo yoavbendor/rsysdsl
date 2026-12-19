@@ -13,7 +13,7 @@ Use this skill to incrementally build and validate **System as Code** models in 
 > improvement rounds, stop rule. `python3 tools/modeling_loop/next.py <PROJ> --wiki <WIKI>` prints the stage and the
 > next command at any moment.
 
-> **Using a small/fast LLM (Haiku, Gemma 4, Flash-Lite)?** Read [`MINI_SKILL.md`](MINI_SKILL.md) (about 3,700 tokens, one canonical style) instead of the full reference docs, and run `rsysdsl check <crate-dir> --format markdown` after each edit for 1-line `fix:` hints.
+> **Using a small/fast LLM (Haiku, Gemma 4, Flash-Lite)?** Read [`MINI_SKILL.md`](MINI_SKILL.md) (about 3,800 tokens, one canonical style) instead of the full reference docs, and run `rsysdsl check <crate-dir> --format markdown` after each edit for 1-line `fix:` hints.
 
 ## Progressive Disclosure — Read Only What You Need
 

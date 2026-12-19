@@ -39,7 +39,8 @@ After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it say
    (rule 2 above). Keep a source ID verbatim in
    `#[sysml::requirement(id = "<ID>")]`. A requirement whose part the model lacks gets a `#[sysml::part]` stub
    with `#[sysml::tbd]`; one without numbers is still a requirement (`#[sysml::require_logic("...")]`, or a
-   requirement with a `#[sysml::verification]` and `#[sysml::tbd]`).
+   requirement with `#[sysml::tbd]` on the requirement itself and a `#[sysml::verification]` for it: the tbd
+   marker is not accepted on the verification).
 5. **Check.** `truth.py <model.sysml> <WIKI>` lists no value off its line, lint is clean,
    `rsysdsl audit --files <model.sysml> --stdlib --strict --maturity preliminary` shows your readiness status, and
    `next.py` says "ready to become round 0". Then run the `ratchet.py init` command it prints.

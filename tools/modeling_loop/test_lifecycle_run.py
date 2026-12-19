@@ -393,6 +393,12 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
     assert dec["decision"] == "stalled" and not dec["reasons"] and dec["holds"]
     (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
                                                  "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
+    # no constraint can be proposed for the unreached ones (no shared relation): the logic rule does not bind
+    cur_logic = {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1, "proposals": 0}
+    cur = {**base, "facts": {"part_of": 2}, "n_facts": 2, "requirements": {**req, "open": 25}, "logic": cur_logic}
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "accepted" and not dec["reasons"] and not dec.get("holds"), dec
     # new unreached statements alone do not cost the round when the checked ones grow
     dec = run(25, 10, 6)
     assert dec["decision"] == "accepted", dec["reasons"]

@@ -192,7 +192,8 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
     if blockers:
         mm = proj / "first/model.sysml"
         return _state("2", "first model: build the whole model once", blockers, [
-            f"fix them in {proj}/crate (Stage 2 of {LIFECYCLE}); the checks:",
+            f"fix them in {proj}/crate (Stage 2 of {LIFECYCLE}); the checks, on the model this next.py run emitted "
+            "(an edit to the crate shows there only after the next next.py run):",
             f"  python3 {T}/truth.py {mm} {wiki}",
             f"  {rt.RSYSDSL} lint --files {mm} --strict --format markdown",
             f"python3 {T}/next.py {proj} --wiki {wiki}"], log=log[-1200:], step="first", init=init)

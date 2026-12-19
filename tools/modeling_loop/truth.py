@@ -103,7 +103,7 @@ def quote_numbers(text: str) -> list[float]:
 def value_number(value: str) -> float | None:
     """The number of a model value (`5556.5 [kg]`, `37.0 * WH`, `3`, `2.0e5`); None for a text value."""
     m = re.search(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", value.replace(",", ""))
-    if not m or re.fullmatch(r"\s*\"?[A-Za-z]", value[:2]):
+    if not m or re.match(r"\s*\"?[A-Za-z]", value):  # text or an enum (`Kind::stm32`), not a number
         return None
     return float(m.group(0))
 

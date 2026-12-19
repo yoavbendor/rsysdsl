@@ -261,6 +261,7 @@ pub fn unit_conversion_const(name: &str) -> Option<(f64, &'static str)> {
         "MS" => (1e-3, "s"),
         "MIN" => (60.0, "s"),
         "HOUR" => (3600.0, "s"),
+        "DAY" => (86_400.0, "s"),
         "DEG" => (std::f64::consts::PI / 180.0, "rad"),
         "KHZ" => (1e3, "Hz"),
         "MHZ" => (1e6, "Hz"),
@@ -381,7 +382,7 @@ impl Parse for KvArgs {
                                     "unknown compile-time unit conversion constant `{cname}`\n\
                                      help: supported constants: MM, CM, KM, IN, FT, NM, KNOT, KM_H, G, TONNE, LB, \
                                      KN, LBF, KW, MW, PS, BHP, HP, KJ, MJ, WH, KWH, KPA, MPA, BAR, PSI, ATM, \
-                                     MS, MIN, HOUR, DEG, KHZ, MHZ, GHZ"
+                                     MS, MIN, HOUR, DAY, DEG, KHZ, MHZ, GHZ"
                                 ),
                             ));
                         };

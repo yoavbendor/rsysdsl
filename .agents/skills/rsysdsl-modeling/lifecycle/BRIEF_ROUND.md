@@ -38,7 +38,7 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   --item "<value as gap_report prints it>" --decision <D> ...`: record a finder item you checked and will not model,
   so no later round reads it again. `<D>` and what it needs: `duplicate --element <Element.attr>` (the model has it),
   `contradicted --source <page>.md:<line>` (another passage states another value), `not_a_value --what
-  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr>`
+  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr or Element>`
   (the wiki does not state the value; the attribute is a TBD with that reason); for requirement items from
   `req_finder.py`, pass `--kind req --req <ID>` with `modeled` or `duplicate`, `superseded --source <page>.md:<line>`,
   or `not_a_requirement --about "<why>"`.
@@ -98,8 +98,11 @@ The round:
    every requirement you add or update to the design with `#[sysml::satisfy(..., bind(...))]` or a
    `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
    Keep the product-line structure (Pattern 11); do not rename or remove elements to make room.
-3. Test, emit, lint, truth, and check `rsysdsl audit --files ... --stdlib --strict --maturity preliminary`: all clean,
-   every value you added verified, and no newly added requirement left uncoupled. Fix what breaks.
+3. Check with the ratchet itself: `python3 $T/ratchet.py round <PROJ> <N> --dry` runs what decides your round (test,
+   emit, lint, truth, facts kept, the requirement and logic counts) and prints it without deciding. Fix every line
+   under `"reasons"` (each says what to do) and run it again until there are none; `"progress"` is what the round
+   counts as growth. Then `<RSYSDSL_BIN> audit --files $M --stdlib --strict --maturity preliminary`: no newly added
+   requirement left uncoupled.
 4. Write `<PROJ>/rounds/r<N>/notes.md`: each item, what you changed (element, attribute or construct), the source
    line, and the items you skipped and why. End it with one line, `Lists used up: yes` when every list of step 1
    had nothing left the wiki states (you planned fewer than `<K>` items for that reason), else `Lists used up: no`.
