@@ -16,8 +16,12 @@ Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` i
 `references/ERRORS.md`, `<RSYSDSL>/docs/LOGIC_REQUIREMENTS.md`. You may *run* the tools below but not read their code or anything else of the checkout. No
 web. Write only inside `<PROJ>/crate` and `<PROJ>/rounds/r<N>/`.
 
-Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
+Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`). The first one runs all the lists of
+step 1 at once; the others are those lists one by one, to recheck after an edit:
 
+- `CARGO_TARGET_DIR=<CARGO_TARGET> python3 $T/round_lists.py <PROJ> <N>`: emits `$M` and writes
+  `<PROJ>/rounds/r<N>/lists.md`: the open disputes, coverage, truth, behaviour_finder, gap_report (all items, then
+  values only), req_finder (every open requirement item) and part_finder, each as the line below runs it
 - emit: in `<PROJ>/crate`, `CARGO_TARGET_DIR=<CARGO_TARGET> cargo run -q --offline --bin <BIN> -- -o $M --omit-std`
 - test: `CARGO_TARGET_DIR=<CARGO_TARGET> cargo test -q --offline`; lint: `<RSYSDSL_BIN> lint --files $M --strict --format markdown`
 - `python3 $T/coverage.py $M --open 40`: the questions the model leaves open, by element (structure, values,
@@ -52,8 +56,7 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 
 The round:
 
-1. Emit and run coverage, truth, behaviour_finder, gap_report (with and without `--values`), req_finder and
-   part_finder once. Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do. Two of them are always values
+1. Run `round_lists.py` and read `lists.md` whole. Write `<PROJ>/rounds/r<N>/plan.md`: the `<K>` items you will do. Two of them are always values
    from `gap_report --values`, whatever a-c below hold: the values a reader of a spec sheet expects (masses, thrusts,
    sizes, capacities, counts) on the elements they belong to. One of them is
    always the next batch of the requirements plan in `<PROJ>/survey.md` (when `req_finder.py --section <batch>`

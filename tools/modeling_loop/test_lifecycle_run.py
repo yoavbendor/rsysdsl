@@ -493,3 +493,38 @@ def test_finder_reqs_and_unaddressed_reqs_integration(tmp_path):
 
     (r1 / "plan.md").write_text("1. Model safety supervisor from Current.md (line 5)\n")
     assert lr.nx.unaddressed_reqs(r1, reqs) == []
+
+
+def test_round_lists_runs_every_finder_of_step_one_into_one_file(tmp_path, monkeypatch, capsys):
+    import ratchet  # noqa: PLC0415
+    import round_lists  # noqa: PLC0415
+    proj = round0(tmp_path)
+    wiki = tmp_path / "wiki"
+    (wiki / "Spec.md").write_text("# Spec\n\nThe pump mass is 12 kg.\n\nThe pump shall deliver 40 L/min.\n")
+    (proj / "crate" / "src").mkdir(parents=True)
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "d1", "statement": "Pump contains Valve",
+                                                     "status": "open"}) + "\n"
+                                         + json.dumps({"id": "d2", "status": "resolved"}) + "\n")
+    model = ("package P {\n    part def Pump {\n        doc /* The pump. Source: Spec.md (line 3) */\n"
+             "        attribute mass : Real default 13.0 [kg] {\n"
+             "            doc /* Source: Spec.md (line 3): \"The pump mass is 12 kg\" */\n        }\n    }\n}\n")
+    calls = []
+
+    def fake_cargo(p, args):
+        calls.append(args)
+        Path(args[args.index("-o") + 1]).write_text(model)
+        return 0, ""
+    monkeypatch.setattr(ratchet, "_cargo", fake_cargo)
+    round_lists.main([str(proj), "1"])
+    assert calls and calls[0][:3] == ["run", "--bin", "emit-x"]
+    text = (proj / "rounds/r01/lists.md").read_text()
+    lines = text.splitlines()
+    out = capsys.readouterr().out
+    titles = ["open disputes (1)", "coverage", "truth", "behaviour_finder", "gap_report:", "gap_report --values",
+              "req_finder", "part_finder"]
+    for t in titles:  # every section is there, and the printed line number is its heading
+        n = int(next(ln for ln in out.splitlines() if t in ln).split("line ")[1].split(":")[0])
+        assert lines[n - 1].startswith("## ") and t in lines[n - 1], (t, lines[n - 1])
+    assert "Pump contains Valve" in text and "d2" not in text  # only the open dispute
+    assert "13" in text.split("## truth")[1].split("## ")[0]  # truth flags the value its quote lacks
+    assert "shall deliver" in text.split("## req_finder")[1]  # the requirement candidate is listed
