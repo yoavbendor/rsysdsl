@@ -18,6 +18,7 @@ first model.
 | `harvest.py` | `decide`: record a finder item checked and not modeled in `PROJ/gap_decisions.jsonl` (the reason is checked; the ratchet reopens decisions a later model no longer supports) |
 | `model_from_docs.py` | One command: build the KB with docmem (`scan`, `index`, `scope save`), run the loop, write check/lint/tbd reports |
 | `test_modeling_agent_loop.py` | Unit tests (no LLM, no cargo): `python3 -m pytest tools/modeling_loop` |
+| `test_replay_round.py`, `fixtures/replay/` | The lifecycle end to end with the real tools (next.py, ratchet with cargo and `rsysdsl lint`, judge, review) over a fixture wiki and crate; only the agent is replayed (`fixtures/replay/agent.py`, four recorded rounds: accepted, rejected, reviewer, dispute fixed). Needs cargo and an rsysdsl binary, else skips; CI requires them (`RSYSDSL_REPLAY_REQUIRED=1`) |
 
 docmem is the knowledge-base library the loop calls. Run the loop with a Python that has docmem installed
 (docmem's `.venv`); the loop finds docmem's `MINI_SKILL.md` through the installed package, `$DOCMEM_REPO`, or a
