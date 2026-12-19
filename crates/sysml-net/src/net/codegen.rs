@@ -1049,6 +1049,9 @@ pub fn rust_source(net: &Network, fn_name: &str, source: &str) -> Result<String,
          use sysml_net::net::import::{{ImportedDevice, ImportedPart}};\n\
          use sysml_net::net::*;\n\
          \n\
+         // A literal names only the fields that differ from the default and ends in `..default()`,\n\
+         // which stays harmless where every field happens to differ.\n\
+         #[allow(clippy::needless_update)]\n\
          pub fn {fn_name}() -> Network {{\n\
          \x20   let {mutable}net = Network::new({:?});\n\
          {body}\

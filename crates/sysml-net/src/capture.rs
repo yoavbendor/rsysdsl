@@ -53,7 +53,7 @@ fn option(body: &mut Vec<u8>, code: u16, value: &[u8]) -> std::io::Result<()> {
     body.extend(code.to_le_bytes());
     body.extend(len.to_le_bytes());
     body.extend(value);
-    while body.len() % 4 != 0 {
+    while !body.len().is_multiple_of(4) {
         body.push(0);
     }
     Ok(())
@@ -137,7 +137,7 @@ impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
         body.extend((record.packet.captured_len() as u32).to_le_bytes());
         body.extend(record.packet.original_len().to_le_bytes());
         body.extend(record.packet.bytes());
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(0);
         }
         let flags: u32 = match record.direction {

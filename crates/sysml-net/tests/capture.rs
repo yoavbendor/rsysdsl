@@ -24,7 +24,7 @@ fn capture_reuses_interfaces_and_preserves_truncation_and_time() {
     while at < bytes.len() {
         let kind = word(at);
         let len = word(at + 4) as usize;
-        assert!(len >= 12 && len % 4 == 0);
+        assert!(len >= 12 && len.is_multiple_of(4));
         assert_eq!(word(at + len - 4) as usize, len);
         if kind == 6 {
             assert_eq!(word(at + 8), 0);
