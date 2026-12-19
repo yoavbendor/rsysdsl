@@ -55,12 +55,14 @@ class Run:
     """One driver over one project. `where`, `call_agent` and `run_tool` are replaceable (the tests do)."""
 
     def __init__(self, proj: Path, wiki: str | None, agent_cmd: str, judge_cmd: str = "", review: str = "agent",
-                 max_rounds: int = 20, max_first_attempts: int = 4, timeout: int = 3600, build: bool = True):
+                 max_rounds: int = 20, max_first_attempts: int = 4, timeout: int = 3600, build: bool = True,
+                 brief: str = "BRIEF_ROUND.md", no_stop: bool = False):
         self.proj, self.wiki, self.review = proj, wiki, review
         self.agent_cmd, self.judge_cmd = agent_cmd, judge_cmd or agent_cmd
         self.max_rounds, self.max_first, self.timeout, self.build = max_rounds, max_first_attempts, timeout, build
         self.dir = proj / "run"
-        self.where = lambda: nx.where(self.proj, self.wiki, self.build)
+        self.brief = brief  # the round brief: BRIEF_ROUND.md (finder-led) or BRIEF_VIBE.md (model-led)
+        self.where = lambda: nx.where(self.proj, self.wiki, self.build, no_stop=no_stop)
         self.start = len(self.log())  # the limits count this run's calls: rerunning gives a step new tries
 
     # -- the record ------------------------------------------------------------------------------------------------
@@ -148,7 +150,7 @@ class Run:
 
     def round_prompt(self, n: int) -> str:
         cfg = json.loads((self.proj / "config.json").read_text())
-        return self.fill("BRIEF_ROUND.md", PROJ=self.proj, N=n, WIKI=cfg["wiki"], RSYSDSL=nx.ROOT, BIN=cfg["bin"],
+        return self.fill(self.brief, PROJ=self.proj, N=n, WIKI=cfg["wiki"], RSYSDSL=nx.ROOT, BIN=cfg["bin"],
                          K=8)
 
     def review_prompt(self, n: int) -> str:
@@ -233,6 +235,10 @@ def main():
     ap.add_argument("--max-rounds", type=int, default=20)
     ap.add_argument("--max-first-attempts", type=int, default=4)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per agent call")
+    ap.add_argument("--brief", choices=("round", "vibe"), default="round",
+                    help="the round brief: finder-led (BRIEF_ROUND.md) or model-led (BRIEF_VIBE.md)")
+    ap.add_argument("--no-stop", action="store_true",
+                    help="ignore the stop rule: run rounds until --max-rounds, to see where growth ends")
     ap.add_argument("--no-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if not a.agent_cmd:
@@ -240,7 +246,8 @@ def main():
         sys.exit(5)
     a.proj.mkdir(parents=True, exist_ok=True)
     run = Run(a.proj.resolve(), str(Path(a.wiki).resolve()) if a.wiki else None, a.agent_cmd, a.judge_cmd,
-              a.review, a.max_rounds, a.max_first_attempts, a.timeout, not a.no_build)
+              a.review, a.max_rounds, a.max_first_attempts, a.timeout, not a.no_build,
+              brief="BRIEF_VIBE.md" if a.brief == "vibe" else "BRIEF_ROUND.md", no_stop=a.no_stop)
     sys.exit(run.go())
 
 

@@ -33,6 +33,11 @@ if prompt.startswith("# Brief: one improvement round"):
     Path(rdir, "plan.md").write_text("1. nothing left\n")
     Path(rdir, "notes.md").write_text("Checked every list.\nLists used up: no\n")
     print("modeler done")
+elif prompt.startswith("# Brief: one model-led round"):
+    rdir = re.search(r"Write `([^`]+)/notes\.md`", prompt).group(1)
+    Path(rdir).mkdir(parents=True, exist_ok=True)
+    Path(rdir, "notes.md").write_text("1. model-led: nothing\nNext: more\n")
+    print("modeler done")
 elif prompt.startswith("# Brief: judge"):
     batch = re.search(r"verdict file it names\.", prompt) and None
     out = re.search(r"to `(/[^`]+judge_verdicts\.jsonl)`", prompt).group(1)
@@ -149,6 +154,17 @@ def test_max_rounds_ends_the_run(tmp_path):
     proj = round0(tmp_path)
     assert FakeTools(proj, None, fake_agent(tmp_path), max_rounds=1).go() == 0
     assert {r for _, r in steps(proj)} == {1}
+
+
+def test_no_stop_runs_past_the_stop_rule_with_the_model_led_brief(tmp_path):
+    proj = round0(tmp_path)
+    run = FakeTools(proj, None, fake_agent(tmp_path), max_rounds=4, brief="BRIEF_VIBE.md", no_stop=True)
+    assert run.go() == 0
+    # every fake round stalls: the stop rule would end the run after two (the test above); --no-stop runs all four
+    assert {r for _, r in steps(proj)} == {1, 2, 3, 4}
+    prompt = run.round_prompt(5)
+    assert "model-led" in prompt.lower() and "never stop" in prompt and "<RULES>" not in prompt
+    assert "rounds/r05/notes.md" in prompt and "<PROJ>" not in prompt and "<CARGO_TARGET>" not in prompt
 
 
 def scripted(states):

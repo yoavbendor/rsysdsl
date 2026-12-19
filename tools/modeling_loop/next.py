@@ -244,7 +244,9 @@ def stage_round(proj: Path, rdir: Path, cfg: dict) -> dict | None:
     return None
 
 
-def where(proj: Path, wiki: str | None = None, build: bool = True) -> dict:
+def where(proj: Path, wiki: str | None = None, build: bool = True, no_stop: bool = False) -> dict:
+    """The stage and the next step. `no_stop`: never `done`, a new round follows every finished one (to measure where
+    growth ends, not to decide it)."""
     cfg_p = proj / "config.json"
     if cfg_p.exists():
         cfg = json.loads(cfg_p.read_text())
@@ -259,7 +261,7 @@ def where(proj: Path, wiki: str | None = None, build: bool = True) -> dict:
         return st
     rule = stop_rule(proj)
     n = int(rs[-1].name[1:]) + 1
-    if rule["stop"]:
+    if rule["stop"] and not no_stop:
         return _state("4", "done: the stop rule holds", [], [
             f"the model is as full as the wiki and the tools allow ({rule['why']})",
             "new pages in the wiki, or a new finder: run another round",
