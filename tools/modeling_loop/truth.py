@@ -259,6 +259,12 @@ def _in_vision(wiki: Path, src: dict) -> bool:
     return any(a <= line <= b for a, b in _vision_ranges(str(wiki)).get(src["path"], []))
 
 
+def _signs(text: str) -> str:
+    """Also spell a sign that starts a token: "-X side" -> "-X minusX side" (an axis or face named `MinusX`)."""
+    return re.sub(r"(?<![A-Za-z0-9])([+-])([A-Za-z0-9]+)",
+                  lambda m: m.group(0) + " " + ("plus" if m.group(1) == "+" else "minus") + m.group(2), text)
+
+
 def check_fact(f: dict, wiki: Path) -> dict:
     if not f.get("sources"):
         return {"status": "no_source"}
@@ -275,7 +281,7 @@ def check_fact(f: dict, wiki: Path) -> dict:
             st = "flag_quoted"  # a flag's only support is the line that states the thing it flags
         elif v is None:
             literal = f["value"].split("::")[-1].strip('"')
-            compact = re.sub(r"[^a-z0-9]", "", gr.prose(src["quote"]).lower())
+            compact = re.sub(r"[^a-z0-9]", "", _signs(gr.prose(src["quote"])).lower())
             words = [w for w in gr.norm(" ".join(gr.camel_words(literal)) or literal).split() if len(w) > 2]
             ok = (re.sub(r"[^a-z0-9]", "", literal.lower()) in compact
                   or bool(words) and all(w in compact for w in words))

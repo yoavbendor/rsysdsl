@@ -1867,6 +1867,22 @@ def test_truth_reads_an_enum_value_named_by_a_quoted_label(tmp_path):
         "value_not_in_quote"
 
 
+def test_truth_reads_a_sign_before_an_axis_as_plus_or_minus(tmp_path):
+    t = _truth()
+    (tmp_path / "Bus.md").write_text("# Bus\n\nlocated on the inner wall of the -X side, a non-mission card\n"
+                                    "\nthe antenna on the +Z face\n")
+    wall = {"path": "Bus.md", "line": 3, "quote": "located on the inner wall of the -X side"}
+    face = {"path": "Bus.md", "line": 5, "quote": "the antenna on the +Z face"}
+    assert t.check_fact({"value": "BackplaneLocation::InnerWallMinusX", "sources": [wall]}, tmp_path)["status"] == \
+        "verified_text"
+    assert t.check_fact({"value": "MountingFace::PlusZ", "sources": [face]}, tmp_path)["status"] == "verified_text"
+    assert t.check_fact({"value": "MountingFace::MinusZ", "sources": [face]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+    card = {"path": "Bus.md", "line": 3, "quote": "a non-mission card"}
+    assert t.check_fact({"value": "CardRole::NonMinusMission", "sources": [card]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+
+
 def test_a_decision_may_name_a_state_of_a_state_machine():
     import gap_report as gr  # noqa: PLC0415
     import harvest  # noqa: PLC0415
