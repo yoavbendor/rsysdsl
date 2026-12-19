@@ -152,11 +152,13 @@ def _num(v: str) -> str:
 
 
 def diff(led: dict[str, dict], now: list[dict]) -> dict:
-    """new / changed (a value fact with another value) / lost (an active fact the model no longer states) /
+    """new (revived: also new, a retracted or moved fact the model states again) / changed (a value fact with another value) / lost (an active fact the model no longer states) /
     filled (a TBD whose attribute, or whose element's attribute, now has a value) / renamed (a lost fact whose relation, object, value and sources reappear under another subject)."""
     active = {k: r for k, r in led.items() if r.get("status", "active") == "active"}
     cur = {f["key"]: f for f in now}
-    new = [f for k, f in cur.items() if k not in led]
+    # a fact the model states again after a retraction (or a move): new again, so it is recorded and judged again
+    revived = [(led[k], f) for k, f in cur.items() if k in led and led[k].get("status") in ("retracted", "moved")]
+    new = [f for k, f in cur.items() if k not in led] + [f for _, f in revived]
     changed = [(active[k], f) for k, f in cur.items() if k in active and "value" in f
                and _num(active[k].get("value", "")) != _num(f["value"])]
     lost = [r for k, r in active.items() if k not in cur]
@@ -179,7 +181,7 @@ def diff(led: dict[str, dict], now: list[dict]) -> dict:
         if twin:
             renamed.append((r, twin))
             lost.remove(r)
-    return {"new": new, "changed": changed, "lost": lost, "renamed": renamed, "filled": filled}
+    return {"new": new, "revived": revived, "changed": changed, "lost": lost, "renamed": renamed, "filled": filled}
 
 
 def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
@@ -190,10 +192,14 @@ def update(path: Path, model: Path, rnd: int, write: bool = True) -> dict:
     now = facts(mi.load(model))
     d = diff(led, now)
     recs = []
+    back = {f["key"]: old for old, f in d["revived"]}
     for f in d["new"]:
         if any(f is t for _, t in d["renamed"]):
             continue
-        recs.append(dict(f, status="active", round=rnd))
+        rec = dict(f, status="active", round=rnd)
+        if f["key"] in back:
+            rec.update(revived_from=back[f["key"]].get("round"), retract_reason=back[f["key"]].get("reason", ""))
+        recs.append(rec)
     for old, f in d["changed"]:
         recs.append(dict(f, status="active", round=rnd, was_value=old.get("value"), history=old.get("history", 0) + 1))
     for old, f in d["filled"]:

@@ -276,7 +276,10 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         if d["filled"]:
             dec["progress"].append(f"{len(d['filled'])} TBDs filled: " + ", ".join(o["subject"] for o, _ in d["filled"][:6]))
         dec["ledger"] = {"new": len(d["new"]) - len(d["renamed"]), "changed": len(d["changed"]), "filled": len(d["filled"]),
-                         "renamed": len(d["renamed"]), "lost": len(lost)}
+                         "renamed": len(d["renamed"]), "lost": len(lost), "revived": len(d["revived"])}
+        # facts stated again after a retraction: not a reason to hold the round, but the judge rules on them again
+        dec["revived"] = [{"key": f["key"], "retracted_round": o.get("round"), "reason": o.get("reason", "")}
+                          for o, f in d["revived"]]
         disputes = _disputes(proj)
         open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]
         cur = {f["key"]: f for f in lg.facts(mi.load(rdir / "model.sysml"))}

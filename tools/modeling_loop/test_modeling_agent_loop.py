@@ -1314,6 +1314,29 @@ def test_judge_drains_facts_no_earlier_batch_judged(tmp_path):
     assert "backlog" in (r1 / "judge_batch.md").read_text()
 
 
+def test_a_retracted_fact_added_back_is_recorded_and_judged_again(tmp_path):
+    import judge
+    import model_index
+    proj, ledger, m3 = _judge_proj(tmp_path, 3)
+    led = proj / "ledger.jsonl"
+    for n, text in ((0, m3), (1, _judge_proj(tmp_path, 2)[2]), (2, m3)):  # mass2 in, out (retracted), back
+        rd = proj / "rounds" / f"r{n:02d}"
+        rd.mkdir()
+        (rd / "model.sysml").write_text(text)
+        if n == 1:
+            ledger.retract(led, "has_value|Pump.mass2|", "the passage is about another pump", 1)
+        if n == 2:
+            d = ledger.diff(ledger.read(led), ledger.facts(model_index.load(rd / "model.sysml")))
+            assert [(o["status"], f["key"]) for o, f in d["revived"]] == [("retracted", "has_value|Pump.mass2|")]
+        ledger.update(led, rd / "model.sysml", n)
+    r = ledger.read(led)["has_value|Pump.mass2|"]
+    assert (r["status"], r["round"], r["revived_from"]) == ("active", 2, 1)
+    assert r["retract_reason"] == "the passage is about another pump"
+    batch = judge.prepare(proj, 2, sample=1)
+    assert batch[0]["key"] == "has_value|Pump.mass2|"
+    assert "retracted in round 1: the passage is about another pump" in batch[0]["statement"]
+
+
 def test_judge_passage_pairs_a_wide_rows_cells_with_their_headers(tmp_path):
     import judge
     head = "| Variant | " + " | ".join(f"V{k}" for k in range(20)) + " |"
@@ -1907,3 +1930,46 @@ def test_a_decision_may_name_a_state_of_a_state_machine():
     assert harvest.check("tbd", "what ends quiet", m, None, element="CommsMode.quiet") == ""
     assert "nothing open" in harvest.check("tbd", "x", m, None, element="CommsMode.beaconing")
     assert "StateMachine.state" in harvest.check("duplicate", "x", m, None, element="CommsMode.sleeping")
+
+
+DECIDED_MODEL = """package P {
+    part def Board {
+        doc /* The wheel board. */
+        perform action control : ControlMotor;
+    }
+    part def Kit {
+        doc /* The kit. */
+    }
+    action def ControlMotor {
+        doc /* The board controls its motor. */
+    }
+    action def ReceiveWifi {
+        doc /* WiFi from space. */
+    }
+}
+"""
+
+
+def test_coverage_does_not_list_a_question_already_decided_tbd(tmp_path):
+    import coverage as cv
+    import model_index as mi
+    decisions = [
+        {"id": "a", "decision": "tbd", "element": "Board", "item": "inputs and outputs of ControlMotor"},
+        {"id": "b", "decision": "tbd", "element": "Kit", "item": "which part receives WiFi (ReceiveWifi)"},
+        {"id": "c", "decision": "tbd", "element": "Kit", "item": "what it is connected to"},
+        {"id": "c", "decision": "reopened", "item": "what it is connected to"},
+        # neither decides anything about Kit: "stated" is not "states", and a note is commentary
+        {"id": "d", "decision": "tbd", "element": "Antenna", "item": "only one page places it; Kit is not stated"},
+        {"id": "e", "decision": "tbd", "element": "Kit", "item": "its mass", "note": "r18 retracted the link"},
+    ]
+    ix = mi.index(DECIDED_MODEL)
+    before, after = cv.coverage(ix), cv.coverage(ix, decisions=decisions)
+    assert after["score"] == before["score"]  # the score is the model's: a decision only stops the listing
+    decided = {(r["element"], r["question"]) for r in after["rows"] if r.get("decided")}
+    assert decided == {("ControlMotor", "action_io"), ("ReceiveWifi", "performer")}
+    md = cv.markdown(after, 50)
+    assert "ControlMotor (action): What are its inputs" not in md
+    assert "ReceiveWifi (action): Who performs it?" not in md
+    assert "ReceiveWifi (action): What are its inputs" in md   # decided about its performer only
+    assert "Kit (part): What is it connected to?" in md        # reopened
+    assert "2 open questions already decided TBD" in md
