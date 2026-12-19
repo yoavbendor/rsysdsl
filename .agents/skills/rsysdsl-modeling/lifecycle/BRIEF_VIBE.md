@@ -30,7 +30,7 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
   definitions, wide parts, units)
 - `python3 $T/truth.py $M <WIKI>`: values not on their cited line
 - `python3 $T/harvest.py decide --log <PROJ>/gap_decisions.jsonl --model $M --wiki <WIKI> --path <page>.md --line <L>
-  --item "<what you looked for>" --decision tbd --element <Element or Element.attr>`: record that the wiki leaves
+  --item "<what you looked for>" --decision tbd --element <Element, Element.attr or StateMachine.state>`: record that the wiki leaves
   something open, after you made it a TBD with that reason
 - `python3 $T/ledger.py retract <PROJ>/ledger.jsonl --id <ID> --reason "<why>" --round <N>`: before you remove or
   replace a fact, record why (`ledger.py facts $M` lists facts; the id is in `ledger.jsonl`)

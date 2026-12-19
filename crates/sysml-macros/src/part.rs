@@ -15,7 +15,7 @@ use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Expr, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token};
+use syn::{Expr, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token, Type};
 
 use crate::util::{
     analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
@@ -714,6 +714,8 @@ pub fn expand_part_with(
     let mut field_type_checks = Vec::new();
     let mut redef_checks = Vec::new();
     let mut declared_field_names: Vec<String> = Vec::new();
+    // (Rust name, SysML name, type) of each field: a `connect` end `rover.core.x.y` reaches into a product field
+    let mut declared_fields: Vec<(String, String, Type)> = Vec::new();
 
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
@@ -722,6 +724,7 @@ pub fn expand_part_with(
                 .unwrap_or_else(|| snake_to_camel(&fname_rust));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml_default.clone());
+            declared_fields.push((fname_rust.clone(), fname_sysml_default.clone(), field.ty.clone()));
             let fdoc = extract_doc(&field.attrs);
             let fdoc_tok = quote_opt_str(&fdoc);
 
@@ -1181,8 +1184,10 @@ pub fn expand_part_with(
     let mut conn_checks = Vec::new();
     for c in &connects {
         let aliases = pl.as_ref().map(|c| c.aliases.as_slice()).unwrap_or(&[]);
-        let from_inh = inherited_access(&c.from_expr, aliases, &declared_field_names);
-        let to_inh = inherited_access(&c.to_expr, aliases, &declared_field_names);
+        let from_inh = inherited_access(&c.from_expr, aliases, &declared_field_names)
+            .or_else(|| product_core_access(&c.from_expr, &declared_fields));
+        let to_inh = inherited_access(&c.to_expr, aliases, &declared_field_names)
+            .or_else(|| product_core_access(&c.to_expr, &declared_fields));
         let from_str = c.from_sysml.clone().unwrap_or_else(|| match &from_inh {
             Some((_, s)) => s.clone(),
             None => expr_chain_to_sysml(&c.from_expr),
@@ -1492,6 +1497,41 @@ pub fn expand_part_with(
         #(#exhibit_checks)*
         #pl_extra
     })
+}
+
+/// A `connect` end `rover.core.x.y` where `rover` is a field typed by a product: the product's Rust struct
+/// has no fields for its core's parts, so the access tokens type-check `x.y` against the product's core
+/// (`PlProduct::Core`), and the SysML path is `rover.x.y` (the product specializes its core).
+fn product_core_access(expr: &Expr, fields: &[(String, String, Type)]) -> Option<(TokenStream, String)> {
+    let mut members = Vec::new();
+    let mut cur = expr;
+    while let Expr::Field(ef) = cur {
+        members.push(ef.member.clone());
+        cur = &ef.base;
+    }
+    let Expr::Path(ep) = cur else { return None };
+    let root = ep.path.get_ident()?.to_string();
+    members.reverse();
+    let named = |m: &syn::Member| match m {
+        syn::Member::Named(id) => Some(id.to_string()),
+        syn::Member::Unnamed(_) => None,
+    };
+    if members.len() < 2 || named(&members[0]).as_deref() != Some("core") {
+        return None;
+    }
+    let (_, sysml_root, ty) = fields.iter().find(|(r, _, _)| *r == root)?;
+    let rest = &members[1..];
+    let mut sysml = vec![sysml_root.clone()];
+    sysml.extend(rest.iter().map(|m| match m {
+        syn::Member::Named(id) => snake_to_camel(&id.to_string()),
+        syn::Member::Unnamed(i) => i.index.to_string(),
+    }));
+    let tokens = quote::quote_spanned!(expr.span()=>
+        ::sysml_dsl::core_contracts::pl_inherited::<
+            <#ty as ::sysml_dsl::core_contracts::PlProduct>::Core
+        >() #(.#rest)*
+    );
+    Some((tokens, sysml.join(".")))
 }
 
 /// A `connect` end rooted at a product-line alias (`core.base_a.aux_in`, `feat_a.mod_a.out`)

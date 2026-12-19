@@ -73,6 +73,17 @@ pub trait SysmlEnumCore: 'static {
     const SYSML_NAME: &'static str;
 }
 
+/// The fallback of an enum value's label: a type that `#[sysml::enum_def]` did not make (so has no inherent
+/// `__sysml_label`) has none, and its value keeps the name the attribute macro derived.
+#[doc(hidden)]
+pub trait SysmlEnumLabelFallback {
+    fn __sysml_label(&self) -> Option<&'static str> {
+        None
+    }
+}
+impl<T: ?Sized> SysmlEnumLabelFallback for T {}
+
+
 /// Zero-alloc compile-time marker trait for SysML `action def` types.
 pub trait SysmlActionCore: 'static {
     const SYSML_NAME: &'static str;

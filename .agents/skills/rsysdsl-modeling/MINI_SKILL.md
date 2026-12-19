@@ -125,6 +125,12 @@ pub mod context {
 
 ---
 
+**Behaviour details that are easy to miss:**
+- An action's inputs and outputs are fields marked `#[sysml::in_param]` / `#[sysml::out_param]`, typed by an item
+  (PATTERNS Pattern 3); an output no action takes is a loose end to look up.
+- An enum variant the sources name in a way Rust cannot (`802.11b`) takes `#[sysml::name("802.11b")]`; an attribute
+  set to it refers to it by that name, and the truth check reads it there.
+
 ## Reuse `sysml-std` & Hierarchies (Before Reinventing Parts)
 
 Add `use sysml_std::prelude::*;` (Rust) + the matching `#[sysml::import("SysmlStd...::*")]` (SysML) and specialize instead of copy-pasting:
@@ -179,10 +185,13 @@ Never put every product in one model. Use four layer packages (PATTERNS Pattern 
 | `layer = "features"` | `#[sysml::feature(core = Core)] #[sysml::connect(from = mod_a.out, to = core.base_a.aux_in)] pub struct FeatA { #[sysml::part] pub mod_a: ModA }` |
 | `layer = "products"` | `#[sysml::product(core = Core, features(FeatA), adapt(base_a = BaseAVariantB))] pub struct ProductA {}` |
 
-**Requirements in a product line name only what every product has** (core parts and modules): a product slice
-(`emit --product P`) keeps every requirement, so one that names a part only some products have is unsatisfied in the
-others' slices and the scaffold's `every_product_slice_audits_on_its_own` test fails. Model a passage that binds one
-product as that product's feature structure, and log the requirement item with `harvest.py decide`.
+**What only some products have, and what is outside every product:**
+- A feature's parts connect to the core's parts by path: `#[sysml::connect(from = mod_a.out, to = core.base_a.aux_in)]`.
+- A requirement may concern one product's part: a product's slice (`emit --product P`) drops a requirement whose
+  every satisfier that product lacks, so the others' slices still audit.
+- Something outside every product (a ground station, an operator, a grid) goes in its own package, with a context
+  part that holds a product and it: `#[sysml::connect(from = sat.core.radio.link, to = ground.link)]` reaches the
+  product's core parts through `core`. A slice drops the contexts of the other products.
 
 **Before writing Rust, write `PRODUCT_TABLE.md`:** one row per component, one column per product (named as the sources name them), each cell `has` / `lacks` / `unstated` / a count / the other type, with its source. Then place each row (PATTERNS Pattern 11, "Deriving the layers"):
 

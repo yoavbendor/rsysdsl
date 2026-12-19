@@ -42,7 +42,7 @@ step 1 at once; the others are those lists one by one, to recheck after an edit:
   --item "<value as gap_report prints it>" --decision <D> ...`: record a finder item you checked and will not model,
   so no later round reads it again. `<D>` and what it needs: `duplicate --element <Element.attr>` (the model has it),
   `contradicted --source <page>.md:<line>` (another passage states another value), `not_a_value --what
-  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr or Element>`
+  date|time|id|count|range|rank`, `out_of_scope --about "<what it is about>"`, `modeled --element <Element.attr>`, `tbd --element <Element.attr, Element or StateMachine.state>`
   (the wiki does not state the value; the attribute is a TBD with that reason); for requirement items from
   `req_finder.py`, pass `--kind req --req <ID>` with `modeled` or `duplicate`, `superseded --source <page>.md:<line>`,
   or `not_a_requirement --about "<why>"`.

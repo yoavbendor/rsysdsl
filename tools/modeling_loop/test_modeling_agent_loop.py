@@ -1856,3 +1856,38 @@ def test_a_value_with_a_custom_unit_marker_is_not_an_open_tbd(tmp_path):
     whats = [g["what"] for g in gr.open_tbds(c)]
     assert not any("capacity" in w for w in whats), whats
     assert any("Pack.mass" in w for w in whats), whats
+
+
+def test_truth_reads_an_enum_value_named_by_a_quoted_label(tmp_path):
+    t = _truth()
+    (tmp_path / "Radio.md").write_text("# Radio\n\nan 802.11b-from-space system\n")
+    src = {"path": "Radio.md", "line": 3, "quote": "an 802.11b-from-space system"}
+    assert t.check_fact({"value": "WifiStandard::'802.11b'", "sources": [src]}, tmp_path)["status"] == "verified_text"
+    assert t.check_fact({"value": "WifiStandard::'802.11n'", "sources": [src]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+
+
+def test_a_decision_may_name_a_state_of_a_state_machine():
+    import gap_report as gr  # noqa: PLC0415
+    import harvest  # noqa: PLC0415
+    m = gr.parse_model("""package P {
+    part def Sat {
+        doc /* A satellite. */
+    }
+    state def CommsMode {
+        doc /* Its beacon. */
+        ref part target : Sat;
+        entry;
+        then beaconing;
+        state beaconing;
+        state quiet {
+            doc /* It goes quiet. No exit: the wiki does not say what ends it (TBD). */
+        }
+        transition first beaconing accept RadioSilence then quiet;
+    }
+}
+""")
+    assert harvest.check("duplicate", "beaconing", m, None, element="CommsMode.beaconing") == ""
+    assert harvest.check("tbd", "what ends quiet", m, None, element="CommsMode.quiet") == ""
+    assert "nothing open" in harvest.check("tbd", "x", m, None, element="CommsMode.beaconing")
+    assert "StateMachine.state" in harvest.check("duplicate", "x", m, None, element="CommsMode.sleeping")

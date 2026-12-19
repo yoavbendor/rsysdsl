@@ -783,7 +783,24 @@ pub fn build_attr_usage_tokens(
     let subsets_tok = quote_vec_str(&subsets);
     let redefines_tok = quote_vec_str(&redefines);
     let mult_tok = quote_opt_mult(&mult);
-    let val_tok = quote_opt_str(&value);
+    let enum_path = if kv.get_str("value").or_else(|| kv.get_str("default")).or_else(|| kv.get_str("expr")).is_none() {
+        kv.get_path("value").or_else(|| kv.get_path("default")).filter(|p| enum_literal_value(Some(p.clone())).is_some())
+    } else {
+        None
+    };
+    let val_tok = match (&enum_path, &value) {
+        // an enum variant with `#[sysml::name("802.11b")]` is referred to by that name: `enum_def` gives the label
+        // through an inherent method; any other type falls back to the trait, and to the name derived here
+        (Some(path), Some(v)) => {
+            let ty = path.segments[path.segments.len() - 2].ident.to_string();
+            quote!(::std::option::Option::Some({
+                #[allow(unused_imports)]
+                use ::sysml_dsl::core_contracts::SysmlEnumLabelFallback as _;
+                ::sysml_dsl::ir::__enum_value(#ty, (#path).__sysml_label(), #v)
+            }))
+        }
+        _ => quote_opt_str(&value),
+    };
     let unit_tok = quote_opt_str(&unit);
 
     Ok(quote! {
