@@ -20,6 +20,7 @@ use sysml_lift::lift_sysml_units;
 mod check;
 mod cmd;
 mod net;
+mod net_watch;
 mod product_line_cmd;
 mod scaffold;
 mod trace_log;
@@ -28,7 +29,8 @@ mod trace_log;
 #[command(
     name = "rsysdsl",
     version,
-    about = "Bidirectional Rust DSL <-> SysML v2 (System as Code) CLI"
+    about = "Bidirectional Rust DSL <-> SysML v2 (System as Code) CLI",
+    after_help = COMMAND_GUIDE
 )]
 struct Cli {
     /// Pretty-print JSON output instead of compact single-line JSON.
@@ -50,6 +52,20 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
+
+/// The commands by task, shown after the list. A model author needs only the first group; every
+/// command is in exactly one group (`tests/cli_e2e.rs` checks it).
+const COMMAND_GUIDE: &str = "\
+Commands by task (a model author needs only the first group):
+  Model:        new, check, tbd, trace-matrix, product-matrix
+                (`new` scaffolds a crate; run `check <crate> --format markdown` after each edit:
+                it builds, emits, audits and lints, with a one-line `fix:` per problem)
+  Review:       review, audit, lint, validate, safety-report, blast-radius, codependence, slice
+  Restructure:  elevate, layer
+  Analysis:     budget, trade-study, what-if, refute
+  Simulation:   sim-view, verify, model-check
+  Networks:     net-config, net-check, net-sim, net-query, net-view, net-import, net-watch
+  Interchange:  emit, lift, roundtrip-check, view, reconcile, note";
 
 #[derive(Subcommand)]
 enum Commands {
@@ -760,6 +776,14 @@ enum Commands {
     /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
     NetCheck(net::NetCheckArgs),
 
+    /// Write an imported SysML network as a Rust model: a module whose function builds the same
+    /// network (`sysml_net::net::Network`), so the model's source of truth is code.
+    NetImport(net::NetImportArgs),
+
+    /// Model as you simulate: on every save of a Rust model crate, run the check and the
+    /// model's report binary, then print the report and what changed since the last save.
+    NetWatch(net_watch::NetWatchArgs),
+
     /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
     NetQuery(net::NetQueryArgs),
 
@@ -1051,6 +1075,8 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetConfig(_) => "net-config",
         Commands::NetSim(_) => "net-sim",
         Commands::NetCheck(_) => "net-check",
+        Commands::NetImport(_) => "net-import",
+        Commands::NetWatch(_) => "net-watch",
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
         Commands::BlastRadius { .. } => "blast-radius",
@@ -1414,6 +1440,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::NetConfig(a) => net::cmd_net_config(a),
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
         Commands::NetCheck(a) => net::cmd_net_check(a, pretty),
+        Commands::NetImport(a) => net::cmd_net_import(a),
+        Commands::NetWatch(a) => net_watch::cmd_net_watch(a),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::NetView(a) => net::cmd_net_view(a),
         Commands::BlastRadius {

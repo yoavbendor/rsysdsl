@@ -150,6 +150,8 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
         if srcs:
             sourced.append((r, srcs[:2]))
     rng = random.Random(seed)
+    # a fact added back after a retraction is re-judged first, like a fixed dispute
+    refix |= {r["key"] for r, _ in sourced if r.get("round") == n and r.get("revived_from") is not None}
     rechecks = [x for x in sourced if x[0]["key"] in refix]
     this = [x for x in sourced if x[0]["key"] not in refix and x[0].get("round") == n]
     backlog = [x for x in sourced if x[0]["key"] not in refix and x[0].get("round") != n]
@@ -163,7 +165,11 @@ def prepare(proj: Path, n: int, sample: int = 20, seed: int = 0) -> list[dict]:
     batch = []
     for r, srcs in sourced[:sample]:
         names = {r["subject"].split(".")[0]} | ({r["object"].split("->")[0]} if r["object"] else set())
-        batch.append({"id": r["id"], "key": r["key"], "statement": statement(r, els),
+        said = statement(r, els)
+        if r.get("revived_from") is not None and r.get("round") == n:
+            said += (f" (added back: retracted in round {r['revived_from']}: {r.get('retract_reason', '')}."
+                     " Supported only if the passage states it despite that reason.)")
+        batch.append({"id": r["id"], "key": r["key"], "statement": said,
                       "sources": [{"path": x["path"], "line": x["line"]} for x in srcs],
                       "elements": {k: describe(els[k]) for k in names if k in els},
                       "passages": [passage(wiki, s) for s in srcs]})

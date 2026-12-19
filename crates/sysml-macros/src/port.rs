@@ -103,9 +103,14 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
         .unwrap_or_else(|| item.ident.to_string());
 
     let mut variant_names = Vec::new();
+    let mut label_arms = Vec::new();
     for v in &mut item.variants {
-        let vname = extract_sysml_name_override(&v.attrs)?
-            .unwrap_or_else(|| snake_to_camel(&v.ident.to_string().to_lowercase()));
+        let over = extract_sysml_name_override(&v.attrs)?;
+        if let Some(label) = &over {
+            let vi = &v.ident;
+            label_arms.push(quote!(Self::#vi { .. } => ::std::option::Option::Some(#label),));
+        }
+        let vname = over.unwrap_or_else(|| snake_to_camel(&v.ident.to_string().to_lowercase()));
         variant_names.push(vname);
         v.attrs = strip_sysml_attrs(std::mem::take(&mut v.attrs));
     }
@@ -121,6 +126,18 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
 
         impl ::sysml_dsl::core_contracts::SysmlEnumCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
+        }
+
+        impl #ident {
+            /// The SysML name a `#[sysml::name(..)]` gives this variant (an attribute set to it refers to it so).
+            #[doc(hidden)]
+            #[allow(unreachable_patterns)]
+            pub fn __sysml_label(&self) -> ::std::option::Option<&'static str> {
+                match self {
+                    #(#label_arms)*
+                    _ => ::std::option::Option::None,
+                }
+            }
         }
 
         #rcfg

@@ -33,6 +33,11 @@ if prompt.startswith("# Brief: one improvement round"):
     Path(rdir, "plan.md").write_text("1. nothing left\n")
     Path(rdir, "notes.md").write_text("Checked every list.\nLists used up: no\n")
     print("modeler done")
+elif prompt.startswith("# Brief: one model-led round"):
+    rdir = re.search(r"Write `([^`]+)/notes\.md`", prompt).group(1)
+    Path(rdir).mkdir(parents=True, exist_ok=True)
+    Path(rdir, "notes.md").write_text("1. model-led: nothing\nNext: more\n")
+    print("modeler done")
 elif prompt.startswith("# Brief: judge"):
     batch = re.search(r"verdict file it names\.", prompt) and None
     out = re.search(r"to `(/[^`]+judge_verdicts\.jsonl)`", prompt).group(1)
@@ -101,10 +106,24 @@ def test_the_prompts_are_the_briefs_filled_for_the_round(tmp_path):
     modeler = (proj / "run/001-modeler-r01.prompt.md").read_text()
     assert modeler.startswith("# Brief: one improvement round")
     assert f"{proj}/rounds/r01/plan.md" in modeler and "gap_decisions.jsonl" in modeler
-    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|BIN|K)>", modeler)
+    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|RSYSDSL_BIN|CARGO_TARGET|BIN|K|RULES)>", modeler)
+    # The modeler is given the binary and the build folder the tools use, not fixed paths.
+    assert f"{lr.nx.RS} lint" in modeler and "target/release/rsysdsl" not in modeler.replace(lr.nx.RS, "")
+    assert f"CARGO_TARGET_DIR={lr.rt.cargo_target(proj)} cargo test" in modeler
+    assert "**Requirements and the model: read this before anything else.**" in modeler  # RULES.md
     judge = (proj / "run/004-judge-r01.prompt.md").read_text()
     assert f"{proj}/rounds/r01/judge_batch.md" in judge and "<BATCH>" not in judge and "<OUT>" not in judge
     assert str(tmp_path / "wiki") not in judge  # the judge sees only the batch
+
+
+def test_the_build_folder_follows_cargo_target_dir(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert lr.rt.cargo_target(proj) == proj / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "shared"))
+    assert lr.rt.cargo_target(proj) == tmp_path / "shared"
+    first = FakeTools(proj, str(tmp_path / "wiki"), fake_agent(tmp_path)).fill("BRIEF_FIRST.md", PROJ=proj)
+    assert f"CARGO_TARGET_DIR={tmp_path / 'shared'}" in first and "<CARGO_TARGET>" not in first
 
 
 def test_the_judge_gets_its_own_command(tmp_path):
@@ -135,6 +154,17 @@ def test_max_rounds_ends_the_run(tmp_path):
     proj = round0(tmp_path)
     assert FakeTools(proj, None, fake_agent(tmp_path), max_rounds=1).go() == 0
     assert {r for _, r in steps(proj)} == {1}
+
+
+def test_no_stop_runs_past_the_stop_rule_with_the_model_led_brief(tmp_path):
+    proj = round0(tmp_path)
+    run = FakeTools(proj, None, fake_agent(tmp_path), max_rounds=4, brief="BRIEF_VIBE.md", no_stop=True)
+    assert run.go() == 0
+    # every fake round stalls: the stop rule would end the run after two (the test above); --no-stop runs all four
+    assert {r for _, r in steps(proj)} == {1, 2, 3, 4}
+    prompt = run.round_prompt(5)
+    assert "model-led" in prompt.lower() and "never stop" in prompt and "<RULES>" not in prompt
+    assert "rounds/r05/notes.md" in prompt and "<PROJ>" not in prompt and "<CARGO_TARGET>" not in prompt
 
 
 def scripted(states):
@@ -377,8 +407,20 @@ def test_ratchet_rejects_a_round_without_a_batch_or_with_unrelated_logic(tmp_pat
                                                  "logic": {"statements": 3, "rules": 0, "facts": 0, "unchecked": 3}}))
     dec = run(25, 4, 4)
     assert dec["decision"] == "stalled" and not dec["reasons"] and dec["holds"]
+    # ... unless no constraint can be proposed for them: then the logic rule does not hold the round either
+    cur = {**base, "facts": {"part_of": 2}, "n_facts": 2, "requirements": {**req, "open": 25},
+           "logic": {"statements": 1, "rules": 0, "facts": 0, "unchecked": 1, "proposals": 0}}
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "accepted" and not dec.get("holds"), dec
     (r0 / "metrics.json").write_text(json.dumps({**base, "requirements": {**req, "open": 40},
                                                  "logic": {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1}}))
+    # no constraint can be proposed for the unreached ones (no shared relation): the logic rule does not bind
+    cur_logic = {"statements": 3, "rules": 1, "facts": 0, "unchecked": 1, "proposals": 0}
+    cur = {**base, "facts": {"part_of": 2}, "n_facts": 2, "requirements": {**req, "open": 25}, "logic": cur_logic}
+    monkeypatch.setattr(ratchet, "measure", lambda p, rd, cfg=None: cur)
+    dec = ratchet.decide(proj, 1, dry=True)
+    assert dec["decision"] == "accepted" and not dec["reasons"] and not dec.get("holds"), dec
     # new unreached statements alone do not cost the round when the checked ones grow
     dec = run(25, 10, 6)
     assert dec["decision"] == "accepted", dec["reasons"]
@@ -473,3 +515,59 @@ def test_finder_reqs_and_unaddressed_reqs_integration(tmp_path):
 
     (r1 / "plan.md").write_text("1. Model safety supervisor from Current.md (line 5)\n")
     assert lr.nx.unaddressed_reqs(r1, reqs) == []
+
+
+def test_round_lists_runs_every_finder_of_step_one_into_one_file(tmp_path, monkeypatch, capsys):
+    import ratchet  # noqa: PLC0415
+    import round_lists  # noqa: PLC0415
+    proj = round0(tmp_path)
+    wiki = tmp_path / "wiki"
+    (wiki / "Spec.md").write_text("# Spec\n\nThe pump mass is 12 kg.\n\nThe pump shall deliver 40 L/min.\n")
+    (proj / "crate" / "src").mkdir(parents=True)
+    (proj / "disputes.jsonl").write_text(json.dumps({"id": "d1", "statement": "Pump contains Valve",
+                                                     "status": "open"}) + "\n"
+                                         + json.dumps({"id": "d2", "status": "resolved"}) + "\n")
+    model = ("package P {\n    part def Pump {\n        doc /* The pump. Source: Spec.md (line 3) */\n"
+             "        attribute mass : Real default 13.0 [kg] {\n"
+             "            doc /* Source: Spec.md (line 3): \"The pump mass is 12 kg\" */\n        }\n    }\n}\n")
+    calls = []
+
+    def fake_cargo(p, args):
+        calls.append(args)
+        Path(args[args.index("-o") + 1]).write_text(model)
+        return 0, ""
+    monkeypatch.setattr(ratchet, "_cargo", fake_cargo)
+    round_lists.main([str(proj), "1"])
+    assert calls and calls[0][:3] == ["run", "--bin", "emit-x"]
+    text = (proj / "rounds/r01/lists.md").read_text()
+    lines = text.splitlines()
+    out = capsys.readouterr().out
+    titles = ["open disputes (1)", "coverage", "truth", "behaviour_finder", "gap_report:", "gap_report --values",
+              "req_finder", "part_finder"]
+    for t in titles:  # every section is there, and the printed line number is its heading
+        n = int(next(ln for ln in out.splitlines() if t in ln).split("line ")[1].split(":")[0])
+        assert lines[n - 1].startswith("## ") and t in lines[n - 1], (t, lines[n - 1])
+    assert "Pump contains Valve" in text and "d2" not in text  # only the open dispute
+    assert "13" in text.split("## truth")[1].split("## ")[0]  # truth flags the value its quote lacks
+    assert "shall deliver" in text.split("## req_finder")[1]  # the requirement candidate is listed
+
+
+def test_a_usage_limit_waits_for_the_reset_and_does_not_count_as_a_try(tmp_path):
+    import datetime as dt  # noqa: PLC0415
+    run = lr.Run(round0(tmp_path), None, "agent")
+    outs = iter([(1, "You've hit your 5-hour limit · resets 2:50pm (UTC)"), (0, "modeled")])
+    run.call_agent = lambda cmd, prompt: next(outs)
+    slept = []
+    run.sleep = slept.append
+    run.now = lambda: dt.datetime(2026, 12, 19, 13, 57, tzinfo=dt.timezone.utc)
+    assert run.agent("modeler", 1, "prompt") == 0
+    assert slept == [53 * 60 + 120]  # to 14:50, and two minutes' margin
+    assert [r["rc"] for r in run.log()] == [0]  # only the real call is recorded
+
+
+def test_limit_wait_reads_the_reset_time():
+    import datetime as dt  # noqa: PLC0415
+    at = dt.datetime(2026, 12, 19, 23, 30, tzinfo=dt.timezone.utc)
+    assert lr.limit_wait("You've hit your limit · resets 1am (UTC)", at) == 90 * 60 + 120  # past midnight
+    assert lr.limit_wait("You've hit your limit", at) == 15 * 60  # no time given: try again in a while
+    assert lr.limit_wait("modeled 8 items; the 5-hour limit on X", at) is None

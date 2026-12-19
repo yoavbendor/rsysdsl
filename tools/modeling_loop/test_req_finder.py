@@ -318,6 +318,39 @@ class ReqFinderTests(unittest.TestCase):
             self.assertEqual(reopened[0]["item"], "NVWK-00013")
             self.assertNotIn("req:nvwk 00013", harvest.read_log(log))
 
+    def test_a_req_decision_closes_its_passage_whatever_the_item_text(self):
+        """The modeler logs a passage with --path/--line and its own --item words (`should`, a fragment of the
+        sentence), not req_finder's key: the decision must still close the candidate, or the ratchet keeps
+        counting it open and rejects every round."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            model_path, wiki = self._setup(tmp, POLARION_WIKI, EMPTY_MODEL)
+            log = tmp / "gap_decisions.jsonl"
+            before = req_finder.find(model_path, wiki)
+            qual = next(it for it in before["items"] if "safety supervisor" in it["text"])
+            r = subprocess.run(
+                [sys.executable, str(HERE / "harvest.py"), "decide", "--log", str(log), "--model", str(model_path),
+                 "--wiki", str(wiki), "--path", qual["path"], "--line", str(qual["line"]), "--kind", "req",
+                 "--item", "safety", "--decision", "not_a_requirement", "--about", "background"],
+                capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            after = req_finder.find(model_path, wiki, log_path=log)
+            self.assertNotIn(qual["key"], {it["key"] for it in after["items"]})
+            self.assertEqual(after["summary"]["decided"], 1)
+            self.assertEqual(after["summary"]["open"], before["summary"]["open"] - 1)
+            # reopening the decision opens the passage again
+            d = next(v for k, v in harvest.read_log(log).items() if k.startswith("reqat:"))
+            with log.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"id": d["id"], "decision": "reopened"}) + "\n")
+            self.assertEqual(req_finder.find(model_path, wiki, log_path=log)["summary"]["open"],
+                             before["summary"]["open"])
+
+    def test_the_month_may_is_not_the_modal_verb(self):
+        self.assertIsNone(req_finder.OBLIGATION_SENT.search("It was deployed on May 27th, 2024."))
+        self.assertIsNone(req_finder.OBLIGATION_SENT.search("Launch slipped to May 2025."))
+        self.assertIsNotNone(req_finder.OBLIGATION_SENT.search("The radio may transmit only above 400 km."))
+        self.assertIsNotNone(req_finder.OBLIGATION_SENT.search("The card may not exceed 2 W."))
+
     def test_default_and_project_id_patterns(self):
         ids = req_finder.extract_work_ids
         self.assertEqual(ids("[SRS015] The vehicle shall glide."), ["SRS015"])

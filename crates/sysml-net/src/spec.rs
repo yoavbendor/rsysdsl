@@ -189,6 +189,39 @@ pub struct BridgeSpec {
     /// Configuration checks allowed on this bridge (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+    /// How deep the classifier looks into a frame (`parserDepth`, bytes): packets keep at
+    /// least this many bytes eagerly, and a TCAM rule beyond it never matches.
+    #[serde(default = "default_parser_depth")]
+    pub parser_depth_b: u32,
+    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcam: Vec<TcamRule>,
+}
+
+fn default_parser_depth() -> u32 {
+    128
+}
+
+/// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcamRule {
+    pub name: String,
+    pub offset: u16,
+    pub value: Vec<u8>,
+    pub mask: Vec<u8>,
+    pub action: TcamAction,
+}
+
+/// What a matching TCAM rule does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TcamAction {
+    /// Discard the frame (an ACL deny).
+    Drop,
+    /// Rewrite the frame's VLAN PCP (and its egress queue) to this value.
+    SetPcp(u8),
+    /// Only count it.
+    Count,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,6 +249,20 @@ pub struct NodeSpec {
     /// `None`: the NIC sends at line rate, so a burst leaves back to back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_shaper: Option<ShaperSpec>,
+    /// End stations: the NIC's other values (not simulated yet; see the warnings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nic: Option<NicSpec>,
+    /// ECUs: processor cores (not simulated yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+}
+
+/// A NIC's values beyond its shaper. None is simulated yet: a non-default value is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NicSpec {
+    pub tx_queues: u32,
+    pub interrupt_coalescing_s: f64,
+    pub hw_timestamping: bool,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -253,6 +300,9 @@ pub struct TrafficSpec {
     pub udp_payload_b: f64,
     pub vlan_tagged: bool,
     pub pcp: u8,
+    /// DSCP written into the IPv4 TOS / IPv6 traffic class byte (upper six bits).
+    #[serde(default)]
+    pub dscp: u8,
     pub bytes_per_frame: f64,
 }
 
@@ -347,7 +397,53 @@ pub enum RequirementSpec {
         max_loss_ratio: f64,
         /// Streams the satisfying element covers (a ControlLoop's inputs and outputs).
         streams: Vec<usize>,
+        /// The satisfying element's name, as written in the model (`satisfy <id> by <by>`): a
+        /// control loop named in [`NetSpec::control_loops`], or a stream.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        by: String,
     },
+}
+
+/// A control loop of the model (`part x : ControlLoop`), by node name. The loop is not
+/// simulated yet (PLAN P4); the spec keeps the model's loops so it can be read back into a model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlLoopSpec {
+    pub name: String,
+    pub controller: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_period_s: Option<f64>,
+    /// `eventTriggered`, `timeTriggered` or `logicalExecutionTime` (the SysML literal).
+    #[serde(default = "default_execution_model")]
+    pub execution_model: String,
+    #[serde(default)]
+    pub delay_compensation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_age_s: Option<f64>,
+}
+
+/// Warnings for NIC values off the library default (none of them is simulated yet), as both
+/// the elaborator and the Rust lowering report them.
+pub fn nic_warnings(n: &NicSpec, nx: &str) -> Vec<String> {
+    let mut w = Vec::new();
+    if n.interrupt_coalescing_s != 0.0 {
+        w.push(format!(
+            "{nx}.interruptCoalescing = {} s: interrupt coalescing is not simulated yet",
+            n.interrupt_coalescing_s
+        ));
+    }
+    if !n.hw_timestamping {
+        w.push(format!(
+            "{nx}.hwTimestamping = false: software timestamping is not simulated yet; \
+             timestamps follow clock.timestampPoint"
+        ));
+    }
+    w
+}
+
+fn default_execution_model() -> String {
+    "eventTriggered".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +456,9 @@ pub struct NetSpec {
     pub gptp: GptpSpec,
     pub sim: SimSpec,
     pub requirements: Vec<RequirementSpec>,
+    /// Control loops of the model, by name (see [`ControlLoopSpec`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_loops: Vec<ControlLoopSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet

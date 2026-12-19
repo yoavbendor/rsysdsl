@@ -13,11 +13,13 @@ pub mod check;
 pub mod columnar;
 pub mod elaborate;
 pub mod model;
+pub mod net;
 pub mod observe;
 pub mod packet;
 pub mod sim;
 pub mod spec;
 pub mod view;
+pub mod watch;
 pub mod wire;
 
 /// The `SysmlStdNet` library (SysML v2 text).

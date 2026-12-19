@@ -103,7 +103,7 @@ def quote_numbers(text: str) -> list[float]:
 def value_number(value: str) -> float | None:
     """The number of a model value (`5556.5 [kg]`, `37.0 * WH`, `3`, `2.0e5`); None for a text value."""
     m = re.search(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", value.replace(",", ""))
-    if not m or re.fullmatch(r"\s*\"?[A-Za-z]", value[:2]):
+    if not m or re.match(r"\s*\"?[A-Za-z]", value):  # text or an enum (`Kind::stm32`), not a number
         return None
     return float(m.group(0))
 
@@ -259,6 +259,12 @@ def _in_vision(wiki: Path, src: dict) -> bool:
     return any(a <= line <= b for a, b in _vision_ranges(str(wiki)).get(src["path"], []))
 
 
+def _signs(text: str) -> str:
+    """Also spell a sign that starts a token: "-X side" -> "-X minusX side" (an axis or face named `MinusX`)."""
+    return re.sub(r"(?<![A-Za-z0-9])([+-])([A-Za-z0-9]+)",
+                  lambda m: m.group(0) + " " + ("plus" if m.group(1) == "+" else "minus") + m.group(2), text)
+
+
 def check_fact(f: dict, wiki: Path) -> dict:
     if not f.get("sources"):
         return {"status": "no_source"}
@@ -275,7 +281,7 @@ def check_fact(f: dict, wiki: Path) -> dict:
             st = "flag_quoted"  # a flag's only support is the line that states the thing it flags
         elif v is None:
             literal = f["value"].split("::")[-1].strip('"')
-            compact = re.sub(r"[^a-z0-9]", "", gr.prose(src["quote"]).lower())
+            compact = re.sub(r"[^a-z0-9]", "", _signs(gr.prose(src["quote"])).lower())
             words = [w for w in gr.norm(" ".join(gr.camel_words(literal)) or literal).split() if len(w) > 2]
             ok = (re.sub(r"[^a-z0-9]", "", literal.lower()) in compact
                   or bool(words) and all(w in compact for w in words))

@@ -5,12 +5,13 @@ The networked-sensor domain of rsysdsl. It covers time-synchronized sensors (gPT
 fragmentation, and the ECUs and actuators that consume their data. The plan is in
 `docs/plans/2026-12-07-networked-sensors/`.
 
-The SysML v2 text is the source of truth. The simulator reads the IR lifted from it, so every
-parameter is a model value you can edit. Nothing is a hidden constant.
+A network is modelled in Rust (`src/net/`, see "Rust model and live runs" below) or in SysML
+v2 text. Both give the same resolved `NetSpec`, so every parameter is a model value you can
+edit. Nothing is a hidden constant.
 
 ```
-SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> RunSummary
-                                                                      \-> Observer (every state, by SysML path)
+Rust model (sysml_net::net::Network) ------------------to_spec--> NetSpec --sim--> RunSummary
+SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> Observer (every state, by path)
 ```
 
 ## Files
@@ -19,6 +20,8 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--> NetSpec --sim--> R
 |---|---|
 | `sysml/SysmlStdNet.sysml` | The library. Every simulator knob is an attribute with a visible `default`. |
 | `sysml/NetSensorsRef.sysml` | Baseline8: 8 sensors (2 per class), 2 time-aware bridges, 2 ECUs, 1 actuator. |
+| `src/net/` | The Rust model: the SysmlStdNet vocabulary as typed parts (`mod.rs`), lowering to `NetSpec` (`lower.rs`), Baseline8 in Rust (`reference.rs`), laws (`dynamics.rs`), drafts (`draft.rs`). |
+| `src/sim/live.rs` | `LiveSim`: a run that keeps its Rust model live; mid-run changes and laws. |
 | `src/elaborate.rs` | IR → `NetSpec`: specialization chains, redefinitions, `:> ports` subsetting, `--set` overrides. |
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
@@ -282,6 +285,9 @@ finding stays in every report, with the reason. An allow without a reason, or na
 check, is ignored with a warning.
 
 - `rsysdsl net-check FILES` prints the findings and exits 1 on an error.
+- `rsysdsl net-import FILES [-o OUT.rs]` writes the imported network as Rust model code
+  (`net::codegen::rust_source`): a function that builds the same `Network`, lowering to the same
+  spec. The checked-in Baseline8 output is `tests/generated/baseline8_import.rs`.
 - `net-sim` prints them too and runs anyway, so a mixup can be simulated with a one-off
   `--set`; the run header lists the findings, allowed ones as the run's intentional faults.
 - `sysml_net_check::check_network!(files = ["model.sysml"], root = "…")` runs the checks while
@@ -337,6 +343,101 @@ Not covered: credit-based and time-aware shapers in bridges (the simulator runs 
 priority), and multicast groups that overflow a bridge's `multicastEntries` (flooded there by
 the simulator, counted here only on the group's tree). Distributions without a `bound` (normal,
 exponential) are taken at their mean, with a note.
+
+## Rust model and live runs
+
+`sysml_net::net` is the SysmlStdNet vocabulary as Rust types: `Bridge`, `Sensor`, `Ecu`,
+`Actuator`, `EndStation`, `EthPort`, `PtpClock`, `Nic`, `Link`, `Stream`, `GptpDomain`,
+`SimulationConfig`. Each type's `Default` is the library default. A model's own part
+definitions wrap one of them and add fields of their own (a price, a thermal model);
+`net_node!(MyType, field: Kind)` makes them network nodes. `Network::to_spec()` lowers the model
+to the same `NetSpec` the SysML path builds: `net::reference::baseline8()` equals the
+elaborated `NetSensorsRef.sysml` field by field and simulates identically
+(`tests/rust_model.rs`).
+
+`LiveSim` keeps the model during the run:
+
+- `run_until(t)` runs in pieces. Pieces give the same run as one call (`tests/live_sim.rs`).
+- Changing `model_mut()` between pieces takes effect at the time the run has reached. This
+  covers link delay, asymmetry, bit error rate and speed; queue maps and capacities; NIC
+  shapers; bridge buffers and fabric latency; exact clock drift; and the duration.
+  Structural changes are refused.
+- **Laws.** A part that implements `Dynamics` and is declared with
+  `net_node!(T, field: Kind, dynamics)` gets its law called every law step (default 10 ms).
+  The law receives the bandwidth each of its ports served and the ambient temperature. Its
+  dynamic values are recorded under `<system>.<node>.<name>`, and the parameters it changes
+  go into the run.
+- **Library laws.** `ThermalMass` (`C dT/dt = P - (T - Ta)/R`, stepped exactly) and `Tempco`
+  (crystal drift against temperature). `tests/live_laws.rs` runs a camera whose NIC heats with
+  its traffic and whose clock drift follows that temperature, under gPTP.
+
+**Run state in the instances.** The run writes what it has done into the model while it goes:
+`EthPort.live` (queued bytes per queue, frames sent, drops, busy time, bandwidth served),
+`PtpClock.live` (true offset from the grandmaster, frequency correction, servo state, Syncs) and
+`Stream.live` (frames released, delivered and lost, worst latency). The values are written at
+every law step, so a part's law reads its own state, and again at the end of each
+`run_until`. When the run ends, each requirement's `evidence` holds its verdict. These fields
+are never lowered: writing them changes nothing in the run (`tests/live_state.rs`).
+
+**Drafts.** A value not decided yet is a draft. The simulation uses it and reports it as a
+warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.
+
+- `draft!(net, "path", value, "note")` records one and makes the compiler warn at that line.
+- Two gaps become drafts on their own:
+  - a missing grandmaster: the first capable node is used;
+  - a sensor stream without a period: one frame per period at its frame rate.
+- `to_spec_denying_drafts()` is the release gate (`tests/net_drafts.rs`).
+
+### Live in the browser
+
+`scripts/build-network-live.py model.rs -o live.html` (or `.sysml` files, imported first)
+compiles the model and the simulator into one WebAssembly module and writes one offline page.
+A worker runs the model in a `LiveSim`, `view::LiveView` reads each time bucket from the model's
+live instances, and the `net-view` page draws it while the run goes on. The scrubber follows
+the newest bucket, and the verdicts come at the end. The run can be paused and paced: as fast as
+possible, real time, or slower. The 16-sensor ring (1.9 M events, 3 s simulated) runs in about
+1 s in headless Chromium. The live buckets agree with the recorded viewer
+(`tests/live_view.rs`). See `examples/network_live/README.md`.
+
+### net-watch
+
+`rsysdsl net-watch` runs on every save of a Rust model crate. It runs `cargo check`, then the
+model's report binary, and prints the report and what changed since the last save. The model
+crate provides that binary:
+
+```rust
+// src/bin/net-watch-report.rs
+fn main() {
+    sysml_net::watch::emit(&my_network());
+}
+```
+
+Declare it in the crate's `Cargo.toml` as `[[bin]] name = "net-watch-report"`. Then run the
+loop from the crate's parent directory:
+
+```sh
+rsysdsl net-watch --dir my-model --short 0.5
+```
+
+Add `--once` to run one round and exit. The last report is kept in `target/net-watch/last.json`,
+so the next run shows the diff against it.
+
+**Packets in flight.** Every data frame carries its packet (`net::packet::Packet`). The packet
+holds an eager header window as deep as the deepest bridge `parserDepth` (default 128 B), and
+its payload is built only when read. Captures write these bytes.
+
+Bridge TCAM rules (`Bridge.tcam`: offset, value, mask, action) match them at ingress. The first
+matching rule acts:
+
+- `Drop` loses the frame, logged as `tcam deny`;
+- `SetPcp` rewrites the VLAN tag and the egress queue;
+- `Count` only counts.
+
+A stream's `dscp` is written into the IPv4 TOS and IPv6 traffic class byte, so a rule can
+match it (offset 19 in a tagged IPv4 frame, mask `0xfc`). Hits are recorded under
+`<bridge>.tcam[<rule>].hits`. A rule that reaches past `parserDepth`
+gets a warning and never matches (`tests/tcam.rs`). gPTP frames carry no packet yet, so the
+rules do not see them.
 
 ## Model values only
 

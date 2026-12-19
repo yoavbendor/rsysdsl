@@ -92,6 +92,9 @@ pub mod subsystems {
         /// Source: Pump datasheet › P40 (line 11): "backup pack 37 Wh"
         #[sysml::attr(redefines, default = 37.0 * WH, unit = "J")]
         pub battery_energy: Quantity<f64>,
+        /// Source: Pump datasheet › P40 (line 12): "service every 2 days"
+        #[sysml::attr(default = 2.0 * DAY, unit = "s")]
+        pub service_interval: Quantity<f64>,
         #[sysml::port(redefines)]
         pub out: HydraulicPort,
     }
@@ -138,6 +141,8 @@ fn ergonomics_model_compiles_emits_audits_and_lints_clean() {
     assert!(sysml.contains("7500.0 [W]"), "7.5 * KW -> 7500.0 [W]\n{sysml}");
     assert!(sysml.contains("133200.0 [J]"), "37.0 * WH -> 133200.0 [J]\n{sysml}");
     assert!((subsystems::PumpP40::default().battery_energy.value - 133200.0).abs() < 1e-6);
+    assert!(sysml.contains("172800.0 [s]"), "2.0 * DAY -> 172800.0 [s]\n{sysml}");
+    assert!((subsystems::PumpP40::default().service_interval.value - 2.0 * DAY).abs() < 1e-6);
 
     // Bare and snake_case redefines emitted as camelCase SysML redefinitions
     assert!(sysml.contains(":>> dryMass"), "{sysml}");

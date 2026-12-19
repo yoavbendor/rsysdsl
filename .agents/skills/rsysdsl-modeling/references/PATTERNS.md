@@ -226,6 +226,47 @@ pub struct ControlModule {
 }
 ```
 
+**What an action takes and gives:** an action's fields marked `#[sysml::in_param]` / `#[sysml::out_param]` are
+its inputs and outputs, typed by an item. One action's output feeds another when both name the same item type.
+An action whose output no action takes, or whose input nothing gives, is a loose end to look up in the sources.
+
+```rust
+/// A pressure reading.
+#[sysml::item]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PressureReading {}
+
+/// A command to the valve.
+#[sysml::item]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ValveCommand {}
+
+/// Reads the pressure sensor.
+#[sysml::action]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadPressure {
+    #[sysml::out_param]
+    pub reading: PressureReading,
+}
+
+/// Turns a reading into a valve command.
+#[sysml::action]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegulatePressure {
+    #[sysml::in_param]
+    pub reading: PressureReading,
+    #[sysml::out_param]
+    pub command: ValveCommand,
+}
+
+/// The pump controller reads and regulates.
+#[sysml::part]
+#[sysml::perform(read: ReadPressure)]
+#[sysml::perform(regulate: RegulatePressure)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PumpController {}
+```
+
 ---
 
 ## Pattern 4: Executable Guarded State Machine

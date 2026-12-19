@@ -29,7 +29,7 @@ pub use traits::{
     assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, AnySubject,
     Conjugated, EvaluableRequirement, NoInterfaceEnds, NoStdTransitionError, Performs,
     PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
-    SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlField, SysmlFields,
+    SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlEnumLabelFallback, SysmlField, SysmlFields,
     SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,
     SysmlStateCore, SysmlVerificationCore, ToScalar, Verifies,
 };

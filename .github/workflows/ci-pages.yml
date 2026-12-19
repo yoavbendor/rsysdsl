@@ -102,6 +102,14 @@ jobs:
       - name: Check live simulation pages (headless, every scenario tab)
         run: python3 scripts/check-sim-pages.py _site/sims
 
+      # The reference SysML network, imported to Rust and compiled with the simulator to
+      # WebAssembly; the page runs it in a worker and draws the viewer while the run goes on.
+      - name: Build and check the live network page (model + simulator in WebAssembly)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          python3 scripts/build-network-live.py crates/sysml-net/sysml/NetSensorsRef.sysml -o _site/network-live.html
+          python3 scripts/check-network-live.py _site/network-live.html
+
       - name: Upload showcase artifact for review
         uses: actions/upload-artifact@v4
         with:

@@ -169,7 +169,8 @@ def _state(stage: str, title: str, blockers: list[str], commands: list[str], **e
 def stage_start(proj: Path, wiki: str) -> dict:
     name = re.sub(r"\W+", "_", proj.resolve().name).strip("_").lower() or "model"
     return _state("1", "start: no crate yet", [f"{proj}/crate does not exist"], step="start", commands=[
-        f"read {LIFECYCLE} (Stage 1); a modeler doing Stages 1-2 works from {SKILL}/lifecycle/BRIEF_FIRST.md",
+        f"read {LIFECYCLE} (Stage 1); a modeler doing Stages 1-2 works from {SKILL}/lifecycle/BRIEF_FIRST.md "
+        f"(lifecycle/RULES.md goes where it says <RULES>)",
         f"read the wiki's main pages under {wiki} and write {proj}/survey.md",
         "several products sharing parts (versions, variants, missions)? then a product line:",
         f"  {RS} new {name} --product-line --dir {proj}/crate   # and write {proj}/crate/PRODUCT_TABLE.md",
@@ -191,7 +192,8 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
     if blockers:
         mm = proj / "first/model.sysml"
         return _state("2", "first model: build the whole model once", blockers, [
-            f"fix them in {proj}/crate (Stage 2 of {LIFECYCLE}); the checks:",
+            f"fix them in {proj}/crate (Stage 2 of {LIFECYCLE}); the checks, on the model this next.py run emitted "
+            "(an edit to the crate shows there only after the next next.py run):",
             f"  python3 {T}/truth.py {mm} {wiki}",
             f"  {rt.RSYSDSL} lint --files {mm} --strict --format markdown",
             f"python3 {T}/next.py {proj} --wiki {wiki}"], log=log[-1200:], step="first", init=init)
@@ -202,7 +204,9 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
 
 def _round_cmds(proj: Path, n: int, cfg: dict) -> list[str]:
     brief = SKILL / "lifecycle/BRIEF_ROUND.md"
-    return [f"give a modeler {brief} with <PROJ>={proj} <N>={n} <WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} "
+    import ratchet as rt  # noqa: PLC0415
+    return [f"give a modeler {brief} with <RULES>={brief.parent / 'RULES.md'} (its text) <PROJ>={proj} <N>={n} "
+            f"<WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} <RSYSDSL_BIN>={RS} <CARGO_TARGET>={rt.cargo_target(proj)} "
             f"<BIN>={cfg['bin']} <K>=8; it writes rounds/r{n:02d}/plan.md and notes.md, and records the finder "
             f"items it decides not to model in {proj}/gap_decisions.jsonl (harvest.py decide)",
             f"python3 {T}/next.py {proj}"]
@@ -240,7 +244,9 @@ def stage_round(proj: Path, rdir: Path, cfg: dict) -> dict | None:
     return None
 
 
-def where(proj: Path, wiki: str | None = None, build: bool = True) -> dict:
+def where(proj: Path, wiki: str | None = None, build: bool = True, no_stop: bool = False) -> dict:
+    """The stage and the next step. `no_stop`: never `done`, a new round follows every finished one (to measure where
+    growth ends, not to decide it)."""
     cfg_p = proj / "config.json"
     if cfg_p.exists():
         cfg = json.loads(cfg_p.read_text())
@@ -255,7 +261,7 @@ def where(proj: Path, wiki: str | None = None, build: bool = True) -> dict:
         return st
     rule = stop_rule(proj)
     n = int(rs[-1].name[1:]) + 1
-    if rule["stop"]:
+    if rule["stop"] and not no_stop:
         return _state("4", "done: the stop rule holds", [], [
             f"the model is as full as the wiki and the tools allow ({rule['why']})",
             "new pages in the wiki, or a new finder: run another round",

@@ -748,7 +748,8 @@ def open_tbds(c: Corpus) -> list[dict]:
     for name, el in c.model["elements"].items():
         if el["kind"] != "part" and not el["role"]:
             continue
-        items = [(a, at) for a, at in el["attrs"].items() if at.get("tbd")]
+        # an attribute with a value is not open, whatever TBD block it carries (a `custom_unit` marker on `2.6 Ah`)
+        items = [(a, at) for a, at in el["attrs"].items() if at.get("tbd") and not at.get("value")]
         if el.get("tbd"):
             items.append(("", {"tbd": el["tbd"]}))
         for attr, at in items:

@@ -55,8 +55,14 @@ def _run(cmd: list[str], cwd: Path, env: dict | None = None, timeout: int = 1800
     return p.returncode, (p.stdout + p.stderr)[-4000:]
 
 
+def cargo_target(proj: Path) -> Path:
+    """Where the project's crate builds: `CARGO_TARGET_DIR` when it is set (a shared build directory saves the
+    ~2 GB of dependencies per project), else `<PROJ>/target`. The briefs give the modeler the same folder."""
+    return Path(os.environ.get("CARGO_TARGET_DIR") or proj / "target")
+
+
 def _cargo(proj: Path, args: list[str]) -> tuple[int, str]:
-    env = dict(os.environ, CARGO_TARGET_DIR=str(proj / "target"))
+    env = dict(os.environ, CARGO_TARGET_DIR=str(cargo_target(proj)))
     code, out = _run(["cargo", *args[:1], "-q", "--offline", *args[1:]], proj / "crate", env)
     if code and "--offline" in out:
         code, out = _run(["cargo", *args[:1], "-q", *args[1:]], proj / "crate", env)
@@ -162,6 +168,9 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     lgs = rf.logic_summary(src)
     m["logic"] = {k: lgs[k] for k in ("statements", "rules", "facts", "relations")} | {
         "unchecked": len(lgs["unchecked"]), "checked": lgs["statements"] - len(lgs["unchecked"])}
+    if lgs["unchecked"]:  # constraints req_finder can propose for them: none means no shared relation to check yet
+        pr = rf.propose_constraints(src)
+        m["logic"]["proposals"] = len(pr["single_valued"]) + len(pr["merge"])
     (rdir / "metrics.json").write_text(json.dumps(m, indent=1))
     return m
 
@@ -229,7 +238,10 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         # the logic count as well (one focused round, not every axis at once)
         bounds_written = (prev.get("requirements", {}).get("numeric_tbd") or 0) > \
             (m.get("requirements", {}).get("numeric_tbd") or 0)
-        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written:
+        # the rule binds only while req_finder can propose a constraint for the unreached statements: with no two on
+        # a shared relation, demanding one invites a made-up rule (and holding every round stops the run)
+        proposable = ml.get("proposals", 1)
+        if pl and ml and pl.get("unchecked") and mc <= pc and not bounds_written and proposable:
             # before the first constraint exists, the round is kept but does not count as growth (stalled);
             # once the model has one, a round that adds none is rejected
             (dec["reasons"] if pc else dec.setdefault("holds", [])).append(
@@ -264,7 +276,10 @@ def decide(proj: Path, n: int, dry: bool = False) -> dict:
         if d["filled"]:
             dec["progress"].append(f"{len(d['filled'])} TBDs filled: " + ", ".join(o["subject"] for o, _ in d["filled"][:6]))
         dec["ledger"] = {"new": len(d["new"]) - len(d["renamed"]), "changed": len(d["changed"]), "filled": len(d["filled"]),
-                         "renamed": len(d["renamed"]), "lost": len(lost)}
+                         "renamed": len(d["renamed"]), "lost": len(lost), "revived": len(d["revived"])}
+        # facts stated again after a retraction: not a reason to hold the round, but the judge rules on them again
+        dec["revived"] = [{"key": f["key"], "retracted_round": o.get("round"), "reason": o.get("reason", "")}
+                          for o, f in d["revived"]]
         disputes = _disputes(proj)
         open_disputes = [k for k, r in disputes.items() if r.get("status", "open") == "open"]
         cur = {f["key"]: f for f in lg.facts(mi.load(rdir / "model.sysml"))}

@@ -200,7 +200,7 @@ pub struct NetCheckArgs {
 /// shared-buffer overflow). Exit code 1 when any finding is an error not allowed by the model.
 pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     let spec = match elaborate_cli(&a.files, a.root, &a.set) {
-        Ok(s) => s,
+        Ok(s) => through_model(s),
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
@@ -235,6 +235,71 @@ pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     }
 }
 
+#[derive(Args)]
+pub struct NetImportArgs {
+    /// Model `.sysml` files, as `net-check`. `SysmlStdNet` is added automatically when no file defines it.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// System part to import (default: the top-level part that holds a GptpDomain).
+    #[arg(long)]
+    root: Option<String>,
+    /// Override model values, as `net-sim --set`.
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    set: Vec<String>,
+    /// Name of the generated function (default: the system part's name in snake_case).
+    #[arg(long)]
+    fn_name: Option<String>,
+    /// Output `.rs` file (stdout when omitted).
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+}
+
+/// The elaborated network as Rust model code (`sysml_net::net::codegen`): the model's source of
+/// truth becomes code, and lowering the code gives back the same spec.
+pub fn cmd_net_import(a: NetImportArgs) -> ExitCode {
+    let spec = match elaborate_cli(&a.files, a.root, &a.set) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let net = match sysml_net::net::Network::from_spec(&spec) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let fn_name = a
+        .fn_name
+        .unwrap_or_else(|| sysml_net::net::codegen::fn_name_for(&spec.system));
+    let source = a
+        .files
+        .iter()
+        .map(|f| f.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = match sysml_net::net::codegen::rust_source(&net, &fn_name, &source) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match a.out {
+        Some(out) => {
+            if let Err(e) = fs::write(&out, &text) {
+                eprintln!("error: failed to write '{}': {e}", out.display());
+                return ExitCode::FAILURE;
+            }
+            eprintln!("wrote {} ({} bytes)", out.display(), text.len());
+        }
+        None => print!("{text}"),
+    }
+    ExitCode::SUCCESS
+}
+
 fn elaborate_cli(
     files: &[PathBuf],
     root: Option<String>,
@@ -246,6 +311,17 @@ fn elaborate_cli(
         .map(|s| s.parse::<Override>())
         .collect::<Result<Vec<_>, _>>()?;
     elaborate_units(&units, &ElaborateOptions { root, overrides })
+}
+
+/// Every network runs as a Rust model: the elaborated spec is imported into a
+/// [`sysml_net::net::Network`] and lowered again. A spec the model cannot hold runs as it is,
+/// with a note saying why.
+fn through_model(spec: sysml_net::spec::NetSpec) -> sysml_net::spec::NetSpec {
+    let (spec, route) = sysml_net::net::import::through_model(spec);
+    if let sysml_net::net::import::Route::SpecOnly(why) = route {
+        eprintln!("note: run from the spec, not a Rust model: {why}");
+    }
+    spec
 }
 
 /// Findings on stderr as `error[check]` / `warning[check]` / `info[check]` (infos only with
@@ -327,6 +403,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let spec = through_model(spec);
     if a.spec {
         crate::print_json(&spec, pretty);
         return ExitCode::SUCCESS;
@@ -415,7 +492,11 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             }
         };
     // Warnings the simulator adds when it builds the network (routes, multicast tables).
-    for w in summary.warnings.iter().filter(|w| !spec_warnings.contains(w)) {
+    for w in summary
+        .warnings
+        .iter()
+        .filter(|w| !spec_warnings.contains(w))
+    {
         eprintln!("warning: {w}");
     }
     if let (Some(p), Some(c)) = (&a.pcapng, &captured) {

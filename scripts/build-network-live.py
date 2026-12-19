@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Build one offline HTML page that simulates a network model live in the browser.
+
+The model is a Rust file with one `pub fn <name>() -> Network` (as `rsysdsl net-import`
+writes it), or SysML files, which are imported to Rust first. The model and the simulator are
+compiled to WebAssembly together; the page runs them in a worker and draws the net-view
+viewer bucket by bucket, read from the model's live instances.
+"""
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def import_sysml(root: Path, files: list[Path], out: Path) -> None:
+    subprocess.check_call(
+        ["cargo", "run", "-q", "-p", "sysml-cli", "--", "net-import",
+         *[str(f) for f in files], "-o", str(out)],
+        cwd=root,
+    )
+
+
+def build_wasm(root: Path, model_rs: Path) -> Path:
+    env = dict(os.environ, RSYSDSL_LIVE_MODEL=str(model_rs.resolve()))
+    build = subprocess.check_output([
+        "cargo", "build", "--release", "-p", "network-live", "--lib",
+        "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics",
+    ], cwd=root, env=env, text=True)
+    wasm = [
+        Path(f)
+        for line in build.splitlines()
+        for m in [json.loads(line)]
+        if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "network_live"
+        for f in m["filenames"]
+        if f.endswith(".wasm")
+    ]
+    if len(wasm) != 1:
+        raise SystemExit("cargo did not produce the network_live module")
+    return wasm[0]
+
+
+def page(root: Path, wasm: Path, buckets: int) -> str:
+    template = (root / "crates/sysml-net/src/view.html").read_text(encoding="utf-8")
+    live = (root / "examples/network_live/live.js").read_text(encoding="utf-8")
+    live = (live.replace("__NETWORK_LIVE_WASM_BASE64__", base64.b64encode(wasm.read_bytes()).decode("ascii"))
+                .replace("__BUCKETS__", str(buckets)))
+    for marker in ("/*TITLE*/", "/*BUNDLE*/", "/*LIVE*/"):
+        if template.count(marker) != 1:
+            raise SystemExit(f"view.html: expected one {marker}")
+    return (template.replace("/*TITLE*/", "rsysdsl live simulation")
+                    .replace("/*BUNDLE*/", "null")
+                    .replace("/*LIVE*/", live))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("model", nargs="+", type=Path, help="a model .rs file, or .sysml files")
+    parser.add_argument("-o", "--output", type=Path, required=True, help="the HTML page to write")
+    parser.add_argument("--buckets", type=int, default=600, help="time buckets the run is drawn in")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    models = [m.resolve() for m in args.model]
+    with tempfile.TemporaryDirectory() as tmp:
+        if all(m.suffix == ".rs" for m in models) and len(models) == 1:
+            model_rs = models[0]
+        elif all(m.suffix == ".sysml" for m in models):
+            model_rs = Path(tmp) / "model.rs"
+            import_sysml(root, models, model_rs)
+        else:
+            sys.exit("give one .rs model or one or more .sysml files")
+        wasm = build_wasm(root, model_rs)
+    args.output.write_text(page(root, wasm, args.buckets), encoding="utf-8")
+    print(f"wrote {args.output.resolve()} ({wasm.stat().st_size // 1024} KiB module)")
+
+
+if __name__ == "__main__":
+    main()

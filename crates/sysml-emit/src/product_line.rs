@@ -721,10 +721,90 @@ pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
             packages.push(p);
         }
     }
+    let gone: BTreeSet<String> = idx
+        .defs
+        .iter()
+        .filter(|(n, (_, d))| d.pl.is_some() && !keep.contains(*n))
+        .map(|(n, _)| n.to_string())
+        .collect();
+    drop_dependents(&model.packages, &mut packages, &pl_pkgs, gone, &mut dropped);
     for p in &mut packages {
         p.imports.retain(|i| !dropped.contains(simple_pkg(&i.target)));
     }
     Ok(Model::new(packages))
+}
+
+/// The types a part definition is built on: what it specializes and the types of its usages.
+fn part_def_types(d: &PartDef) -> Vec<String> {
+    fn usage(u: &PartUsage, out: &mut Vec<String>) {
+        out.extend(u.type_names.iter().map(|t| simple(t).to_string()));
+        u.nested_parts.iter().for_each(|n| usage(n, out));
+    }
+    let mut out: Vec<String> = d.specializes.iter().map(|s| simple(s).to_string()).collect();
+    d.parts.iter().for_each(|u| usage(u, &mut out));
+    out
+}
+
+/// Outside the product line's packages, drops what only the dropped part definitions `gone` gave a reason
+/// to be: a part definition built on one of them (a mission context around another product), then a
+/// requirement every satisfier of which is gone (it concerns parts this product lacks; one with no
+/// satisfier stays, as in the full model), the verifications and satisfy statements of such a
+/// requirement, and a package this leaves empty (named in `dropped`, so its imports go too).
+fn drop_dependents(full: &[Package], packages: &mut Vec<Package>, pl_pkgs: &BTreeSet<String>,
+                   mut gone: BTreeSet<String>, dropped: &mut BTreeSet<String>) {
+    // every part definition of the full model: the satisfiers of a requirement include the dropped ones
+    let parts = |pkgs: &[Package]| -> Vec<PartDef> {
+        pkgs.iter().flat_map(|p| p.members.iter()).filter_map(|m| match m {
+            PackageMember::PartDef(d) => Some(d.clone()),
+            _ => None,
+        }).collect()
+    };
+    let all = parts(full);
+    loop {
+        let more: Vec<String> = all.iter()
+            .filter(|d| !gone.contains(&d.name) && part_def_types(d).iter().any(|t| gone.contains(t)))
+            .map(|d| d.name.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        gone.extend(more);
+    }
+    let mut satisfiers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in &all {
+        for s in &d.satisfies {
+            satisfiers.entry(simple(&s.requirement).to_string()).or_default().push(d.name.clone());
+        }
+    }
+    let gone_reqs: BTreeSet<String> = satisfiers.iter()
+        .filter(|(_, by)| by.iter().all(|b| gone.contains(b)))
+        .map(|(r, _)| r.clone())
+        .collect();
+    let req_gone = |r: &str| gone_reqs.contains(simple(r));
+    packages.retain_mut(|p| {
+        if pl_pkgs.contains(&p.name) {
+            return true;
+        }
+        let before = p.members.len();
+        p.members.retain(|m| match m {
+            PackageMember::PartDef(d) => !gone.contains(&d.name),
+            PackageMember::RequirementDef(r) => !gone_reqs.contains(&r.name),
+            PackageMember::VerificationDef(v) => v.verifies.is_empty() || !v.verifies.iter().all(|s| req_gone(&s.requirement)),
+            PackageMember::Satisfy(s) => !req_gone(&s.requirement),
+            _ => true,
+        });
+        for m in &mut p.members {
+            if let PackageMember::PartDef(d) = m {
+                d.satisfies.retain(|s| !req_gone(&s.requirement));
+                d.verifies.retain(|s| !req_gone(&s.requirement));
+            }
+        }
+        if before > 0 && p.members.is_empty() {
+            dropped.insert(p.name.clone());
+            return false;
+        }
+        true
+    });
 }
 
 fn simple_pkg(target: &str) -> &str {

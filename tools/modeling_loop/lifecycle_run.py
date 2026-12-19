@@ -31,8 +31,10 @@ progress, 4 waiting for a human reviewer, 5 no agent command.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -41,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import next as nx  # noqa: E402
+import ratchet as rt  # noqa: E402
 
 T = nx.T
 BRIEFS = nx.SKILL / "lifecycle"
@@ -50,17 +53,39 @@ RETRIES = {"modeler": 2, "judge": 2, "reviewer": 2, "ratchet": 1, "judge_prepare
            "first_ready": 2}
 
 
+LIMIT = re.compile(r"hit your (?:[\w-]+ )?limit")
+RESET = re.compile(r"resets (\d{1,2})(?::(\d\d))?\s*([ap]m)\s*\(UTC\)", re.I)
+
+
+def limit_wait(out: str, now: dt.datetime) -> int | None:
+    """Seconds to wait when the agent stopped on its usage limit ("You've hit your 5-hour limit · resets 2:50pm
+    (UTC)"): to the reset and two minutes more, or 15 minutes when no time is given. None: not a usage limit."""
+    if not LIMIT.search(out):
+        return None
+    m = RESET.search(out)
+    if not m:
+        return 15 * 60
+    hour = int(m[1]) % 12 + (12 if m[3].lower() == "pm" else 0)
+    reset = now.replace(hour=hour, minute=int(m[2] or 0), second=0, microsecond=0)
+    if reset <= now:
+        reset += dt.timedelta(days=1)
+    return int((reset - now).total_seconds()) + 120
+
+
 class Run:
     """One driver over one project. `where`, `call_agent` and `run_tool` are replaceable (the tests do)."""
 
     def __init__(self, proj: Path, wiki: str | None, agent_cmd: str, judge_cmd: str = "", review: str = "agent",
-                 max_rounds: int = 20, max_first_attempts: int = 4, timeout: int = 3600, build: bool = True):
+                 max_rounds: int = 20, max_first_attempts: int = 4, timeout: int = 3600, build: bool = True,
+                 brief: str = "BRIEF_ROUND.md", no_stop: bool = False):
         self.proj, self.wiki, self.review = proj, wiki, review
         self.agent_cmd, self.judge_cmd = agent_cmd, judge_cmd or agent_cmd
         self.max_rounds, self.max_first, self.timeout, self.build = max_rounds, max_first_attempts, timeout, build
         self.dir = proj / "run"
-        self.where = lambda: nx.where(self.proj, self.wiki, self.build)
+        self.brief = brief  # the round brief: BRIEF_ROUND.md (finder-led) or BRIEF_VIBE.md (model-led)
+        self.where = lambda: nx.where(self.proj, self.wiki, self.build, no_stop=no_stop)
         self.start = len(self.log())  # the limits count this run's calls: rerunning gives a step new tries
+        self.sleep, self.now = time.sleep, lambda: dt.datetime.now(dt.timezone.utc)
 
     # -- the record ------------------------------------------------------------------------------------------------
     def log(self) -> list[dict]:
@@ -109,6 +134,14 @@ class Run:
         cmd = cmd or self.agent_cmd
         t0 = time.time()
         rc, out = self.call_agent(cmd, prompt)
+        for _ in range(12):  # a usage limit is not a failed try: wait for the reset (at most a few days of them)
+            wait = limit_wait(out, self.now()) if rc != 0 else None
+            if wait is None:
+                break
+            print(f"[{time.strftime('%H:%M:%S')}] {step}: usage limit, waiting {wait // 60} min", flush=True)
+            self.sleep(wait)
+            t0 = time.time()
+            rc, out = self.call_agent(cmd, prompt)
         self.record(step, rnd, rc, time.time() - t0, prompt, out, cmd)
         return rc
 
@@ -121,6 +154,10 @@ class Run:
     # -- prompts ---------------------------------------------------------------------------------------------------
     def fill(self, brief: str, **vals: str) -> str:
         text = (BRIEFS / brief).read_text()
+        # The requirement rules are the same in every modeler brief: one file, put in where <RULES> stands.
+        text = text.replace("<RULES>", (BRIEFS / "RULES.md").read_text().rstrip("\n"))
+        # The binary and the build folder the tools use, so the modeler runs the same ones.
+        vals = {"RSYSDSL_BIN": nx.RS, "CARGO_TARGET": rt.cargo_target(self.proj), **vals}
         if "N" in vals:  # rounds/r<N>/ is the round's folder, two digits
             text = text.replace("rounds/r<N>", f"rounds/r{int(vals['N']):02d}")
         for k, v in vals.items():
@@ -143,7 +180,7 @@ class Run:
 
     def round_prompt(self, n: int) -> str:
         cfg = json.loads((self.proj / "config.json").read_text())
-        return self.fill("BRIEF_ROUND.md", PROJ=self.proj, N=n, WIKI=cfg["wiki"], RSYSDSL=nx.ROOT, BIN=cfg["bin"],
+        return self.fill(self.brief, PROJ=self.proj, N=n, WIKI=cfg["wiki"], RSYSDSL=nx.ROOT, BIN=cfg["bin"],
                          K=8)
 
     def review_prompt(self, n: int) -> str:
@@ -228,6 +265,10 @@ def main():
     ap.add_argument("--max-rounds", type=int, default=20)
     ap.add_argument("--max-first-attempts", type=int, default=4)
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per agent call")
+    ap.add_argument("--brief", choices=("round", "vibe"), default="round",
+                    help="the round brief: finder-led (BRIEF_ROUND.md) or model-led (BRIEF_VIBE.md)")
+    ap.add_argument("--no-stop", action="store_true",
+                    help="ignore the stop rule: run rounds until --max-rounds, to see where growth ends")
     ap.add_argument("--no-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if not a.agent_cmd:
@@ -235,7 +276,8 @@ def main():
         sys.exit(5)
     a.proj.mkdir(parents=True, exist_ok=True)
     run = Run(a.proj.resolve(), str(Path(a.wiki).resolve()) if a.wiki else None, a.agent_cmd, a.judge_cmd,
-              a.review, a.max_rounds, a.max_first_attempts, a.timeout, not a.no_build)
+              a.review, a.max_rounds, a.max_first_attempts, a.timeout, not a.no_build,
+              brief="BRIEF_VIBE.md" if a.brief == "vibe" else "BRIEF_ROUND.md", no_stop=a.no_stop)
     sys.exit(run.go())
 
 

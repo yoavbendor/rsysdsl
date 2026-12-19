@@ -94,9 +94,15 @@ def item_id(path: str, line: int, item: str) -> str:
     return hashlib.sha1(f"{path}|{line}|{gr.norm(item)}".encode()).hexdigest()[:10]
 
 
+def req_at(path: str, line: int) -> str:
+    """The key of a requirement decision by its passage: req_finder lists a candidate by its passage key, while
+    the modeler logs it with whatever --item text it gives, so the page and line are what both agree on."""
+    return f"reqat:{path}:{line}"
+
+
 def read_log(path: Path | None) -> dict[str, dict]:
     """Decisions by item id; for names also by `name:<normalised name>`, and for requirements also by
-    `req:<normalised item>`."""
+    `req:<normalised item>` and, when logged with --path and --line, by `reqat:<page>:<line>`."""
     out = {}
     if path and path.exists():
         for ln in path.read_text(encoding="utf-8").splitlines():
@@ -108,12 +114,16 @@ def read_log(path: Path | None) -> dict[str, dict]:
                         out.pop("name:" + gr.norm(old["item"]), None)
                     if old and old.get("type") == "req":
                         out.pop("req:" + gr.norm(old["item"]), None)
+                        if old.get("path") and old.get("line"):
+                            out.pop(req_at(old["path"], old["line"]), None)
                     continue
                 out[d["id"]] = d
                 if d.get("type") == "name" and d["decision"] != "modeled":
                     out["name:" + gr.norm(d["item"])] = d
                 if d.get("type") == "req":
                     out["req:" + gr.norm(d["item"])] = d
+                    if d.get("path") and d.get("line"):
+                        out[req_at(d["path"], d["line"])] = d
     return out
 
 
@@ -123,7 +133,7 @@ def recheck(log: Path, model_path: Path, wiki_dir: Path | None) -> list[dict]:
     model = gr.parse_model(model_path.read_text(encoding="utf-8"))
     out = []
     for iid, d in read_log(log).items():
-        if iid.startswith(("name:", "req:")) or not d.get("item"):
+        if iid.startswith(("name:", "req:", "reqat:")) or not d.get("item"):
             continue
         why = check(d["decision"], d["item"], model, wiki_dir, d.get("element", ""), d.get("source", ""),
                     d.get("what", ""), d.get("about", ""), kind=d.get("type", ""), req=d.get("req", ""),
@@ -280,6 +290,21 @@ def _names_element(model: dict, about: str) -> list[str]:
     return sorted(w for w in terms if len(w) > 1 and re.search(rf"\b{re.escape(w)}\b", a))
 
 
+def state_block(model_text: str, element: str) -> str | None:
+    """The text of state `y` of `state def X`, for `--element X.y` (the model parser keeps no states); None when
+    the model has no such state. A snake_case `y` matches the camelCase state too."""
+    machine, _, state = element.partition(".")
+    m = re.search(rf"^(\s*)state def {re.escape(machine)}\b.*?^\1\}}", model_text, re.M | re.S)
+    if not (m and state):
+        return None
+    names = {state, re.sub(r"_(\w)", lambda x: x.group(1).upper(), state)}
+    for name in names:
+        s = re.search(rf"^(\s*)state {re.escape(name)}\b(\s*;|\s*\{{.*?^\1\}})", m.group(0), re.M | re.S)
+        if s:
+            return s.group(0)
+    return None
+
+
 def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element: str = "", source: str = "",
           what: str = "", about: str = "", kind: str = "", req: str = "", passage: str = "") -> str:
     """'' if the reason holds, else why not. Each decision states something the next pass can check.
@@ -331,11 +356,18 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
             return "" if at.get("tbd") and not at.get("value") else f"`{target}` is not a TBD with a reason"
         return f"decision `{decision}` is not valid for a requirement"
 
+    st_block = state_block(model.get("text", ""), element) if "." in element and element.split(".")[0] not in els \
+        else None
+    if st_block is not None and decision in ("modeled", "duplicate"):
+        return ""  # the state is in the model
+    if st_block is not None and decision == "tbd":
+        return "" if "tbd" in st_block.lower() else f"`{element}` says nothing open: put the TBD and its reason in its doc"
     if decision in ("modeled", "duplicate"):
         el, _, attr = element.partition(".")
         at = els.get(el, {}).get("attrs", {}).get(attr)
         if at is None:
-            return f"--element must be Element.attribute of the model; `{element}` is not one"
+            return (f"--element must be Element.attribute (or StateMachine.state) of the model; `{element}` is "
+                    "not one")
         if not at.get("value"):
             return f"`{element}` has no value"
         compact = re.sub(r"[\s,]", "", model["text"].lower())
@@ -368,9 +400,11 @@ def check(decision: str, item: str, model: dict, wiki_dir: Path | None, element:
         return ""
     if decision == "tbd":
         el, _, attr = element.partition(".")
+        if not attr and el in els:  # a whole element left open (`#[sysml::tbd]` on a part)
+            return "" if els[el].get("tbd") else f"`{element}` has no #[sysml::tbd] reason"
         at = els.get(el, {}).get("attrs", {}).get(attr)
         if at is None:
-            return f"--element must be Element.attribute of the model; `{element}` is not one"
+            return f"--element must be an element or Element.attribute of the model; `{element}` is neither"
         return "" if at.get("tbd") and not at.get("value") else f"`{element}` is not a TBD with a reason"
     return f"decision must be one of {', '.join(DECISIONS)}"
 
@@ -412,7 +446,8 @@ def main():
     dc.add_argument("--kind", choices=("value", "name", "req"), default=None,
                     help="item kind (auto-detected if omitted; defaults to value)")
     dc.add_argument("--req", default="", help="modeled / duplicate (--kind req): requirement ID or def name in the model")
-    dc.add_argument("--element", default="", help="modeled / duplicate / tbd: Element.attribute (or requirement name)")
+    dc.add_argument("--element", default="",
+                    help="modeled / duplicate: Element.attribute (or requirement name); tbd: that, or an element")
     dc.add_argument("--source", default="", help="contradicted / superseded: <page>.md:<line> in the wiki")
     dc.add_argument("--what", default="", help=f"not_a_value: one of {', '.join(NOT_A_VALUE)}")
     dc.add_argument("--about", default="", help="out_of_scope / not_a_requirement: what the item is about")

@@ -48,6 +48,34 @@ TBD_WORDS = {
     "requirements": r"\brequirement|shall",
 }
 
+# a TBD decision (harvest.py decide, gap_decisions.jsonl) whose text names one of these words decides that question
+DECIDE_WORDS = TBD_WORDS | {
+    "decomposition": r"made of|consist|component|its parts|sub-?parts",  # not a bare "part": "which part does X"
+    "states": r"\bmodes?\b|state machine|transitions?\b|\bphases?\b|(?:its|which|what) states",  # not "the wiki states"
+    "action_io": r"\binput|output|takes? in|gives? out|param",
+    "performer": r"\bperform|which part|who\b",
+    "order": r"\border|before|after|sequence",
+    "port_flow": r"\bflow|item|carr|signal",
+}
+
+
+def tbd_decisions(rows: list[dict]) -> list[dict]:
+    """The TBD decisions still standing: each id's latest record, when that is a `tbd` (not reopened since)."""
+    last = {}
+    for r in rows:
+        last[r.get("id") or id(r)] = r
+    return [r for r in last.values() if r.get("decision") == "tbd"]
+
+
+def decided(name: str, qid: str, decisions: list[dict]) -> str | None:
+    """The id of a TBD decision about this element's question: filed under the element, or naming it in its item."""
+    for d in decisions:
+        text = str(d.get("item") or "")  # what was looked for; the note is commentary ("r18 retracted the link")
+        names_it = d.get("element", "").split(".")[0] == name or re.search(rf"\b{re.escape(name)}\b", text)
+        if names_it and qid in DECIDE_WORDS and re.search(DECIDE_WORDS[qid], text, re.I):
+            return d.get("id") or "?"
+    return None
+
 
 class Model:
     def __init__(self, ix: dict):
@@ -173,8 +201,11 @@ CATALOGUE = {
 }
 
 
-def coverage(ix: dict, profile: str = "balanced") -> dict:
+def coverage(ix: dict, profile: str = "balanced", decisions: list[dict] | None = None) -> dict:
+    """`decisions`: gap_decisions.jsonl rows. An open question a standing TBD decision answers is marked `decided`
+    and left out of the open list; the score does not change (it measures the model, and the TBD is not in it)."""
     m = Model(ix)
+    standing = tbd_decisions(decisions or [])
     rows = []
     for name, el in m.els.items():
         if el.get("abstract") and classify(el) == "part":
@@ -187,7 +218,10 @@ def coverage(ix: dict, profile: str = "balanced") -> dict:
             tbd = el.get("tbd", "") or ""
             if state == "open" and qid in TBD_WORDS and re.search(TBD_WORDS[qid], tbd, re.I):
                 state = "tbd"
-            rows.append({"element": name, "class": cls, "question": qid, "aspect": aspect, "state": state})
+            row = {"element": name, "class": cls, "question": qid, "aspect": aspect, "state": state}
+            if state == "open" and standing and (dec := decided(name, qid, standing)):
+                row["decided"] = dec
+            rows.append(row)
     by = {a: {"filled": 0, "tbd": 0, "open": 0} for a in ASPECTS}
     byq = defaultdict(lambda: {"filled": 0, "tbd": 0, "open": 0})
     for r in rows:
@@ -224,11 +258,21 @@ def markdown(cov: dict, n_open: int = 20) -> str:
         v = cov["questions"].get(qid)
         if v:
             out.append(f"| {text} ({'/'.join(classes)}) | {aspect} | {v['filled']} | {v['tbd']} | {v['open']} |")
-    opened = [r for r in cov["rows"] if r["state"] == "open"]
+    opened = [r for r in cov["rows"] if r["state"] == "open" and not r.get("decided")]
+    n_dec = sum(1 for r in cov["rows"] if r["state"] == "open" and r.get("decided"))
+    if n_dec:
+        out += ["", f"{n_dec} open questions already decided TBD (gap_decisions.jsonl), not listed: model one only "
+                "with a passage the decision did not have"]
     if opened and n_open:
         out += ["", f"Open, first {min(n_open, len(opened))} of {len(opened)}:"]
         out += [f"- {r['element']} ({r['class']}): {CATALOGUE[r['question']][2]}" for r in opened[:n_open]]
     return "\n".join(out)
+
+
+def read_decisions(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
 def main():
@@ -238,8 +282,11 @@ def main():
     ap.add_argument("--profile", default="balanced", choices=sorted(PROFILES))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--open", type=int, default=20, help="list this many open questions")
+    ap.add_argument("--decisions", type=Path,
+                    help="gap_decisions.jsonl (default: the project's, when the model is PROJ/rounds/rNN/model.sysml)")
     a = ap.parse_args()
-    cov = coverage(mi.load(a.model), a.profile)
+    cov = coverage(mi.load(a.model), a.profile, read_decisions(a.decisions or a.model.resolve().parents[2]
+                                                               / "gap_decisions.jsonl"))
     print(json.dumps({k: v for k, v in cov.items() if k != "rows"} | {"rows": cov["rows"]}, indent=1)
           if a.json else markdown(cov, a.open))
 

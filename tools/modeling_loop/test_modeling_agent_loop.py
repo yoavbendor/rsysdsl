@@ -1314,6 +1314,29 @@ def test_judge_drains_facts_no_earlier_batch_judged(tmp_path):
     assert "backlog" in (r1 / "judge_batch.md").read_text()
 
 
+def test_a_retracted_fact_added_back_is_recorded_and_judged_again(tmp_path):
+    import judge
+    import model_index
+    proj, ledger, m3 = _judge_proj(tmp_path, 3)
+    led = proj / "ledger.jsonl"
+    for n, text in ((0, m3), (1, _judge_proj(tmp_path, 2)[2]), (2, m3)):  # mass2 in, out (retracted), back
+        rd = proj / "rounds" / f"r{n:02d}"
+        rd.mkdir()
+        (rd / "model.sysml").write_text(text)
+        if n == 1:
+            ledger.retract(led, "has_value|Pump.mass2|", "the passage is about another pump", 1)
+        if n == 2:
+            d = ledger.diff(ledger.read(led), ledger.facts(model_index.load(rd / "model.sysml")))
+            assert [(o["status"], f["key"]) for o, f in d["revived"]] == [("retracted", "has_value|Pump.mass2|")]
+        ledger.update(led, rd / "model.sysml", n)
+    r = ledger.read(led)["has_value|Pump.mass2|"]
+    assert (r["status"], r["round"], r["revived_from"]) == ("active", 2, 1)
+    assert r["retract_reason"] == "the passage is about another pump"
+    batch = judge.prepare(proj, 2, sample=1)
+    assert batch[0]["key"] == "has_value|Pump.mass2|"
+    assert "retracted in round 1: the passage is about another pump" in batch[0]["statement"]
+
+
 def test_judge_passage_pairs_a_wide_rows_cells_with_their_headers(tmp_path):
     import judge
     head = "| Variant | " + " | ".join(f"V{k}" for k in range(20)) + " |"
@@ -1795,3 +1818,158 @@ def test_the_judge_sees_the_cited_row_whole_and_json_rows_as_cells(tmp_path):
     long = "x " * 400 + "the value 42 W"
     (tmp_path / "p.md").write_text(f"# P\n\n{long}\n", encoding="utf-8")
     assert "42 W" in judge.passage(tmp_path, {"path": "p.md", "line": 3})
+
+
+def test_value_number_reads_numbers_not_names_with_digits():
+    import truth  # noqa: PLC0415
+    assert truth.value_number("5556.5 [kg]") == 5556.5
+    assert truth.value_number("37.0 * WH") == 37.0
+    assert truth.value_number(" 3") == 3.0
+    # an enum or a name that holds digits is text: `stm32` is not the number 32
+    for text in ("ProcessorKind::stm32", "Kind::v2", "\"mk2 radio\"", "B"):
+        assert truth.value_number(text) is None, text
+
+
+def test_a_tbd_decision_may_name_a_whole_element():
+    import gap_report as gr  # noqa: PLC0415
+    import harvest  # noqa: PLC0415
+    m = gr.parse_model("""package P {
+    abstract part def Deployer {
+        doc /* The deployer. */
+        @TbdMetadata::TBD {
+            category = "element";
+            reason = "not described";
+        }
+    }
+    part def Radio {
+        doc /* A radio. */
+    }
+}
+""")
+    assert harvest.check("tbd", "the deployer", m, None, element="Deployer") == ""
+    assert "no #[sysml::tbd]" in harvest.check("tbd", "a radio", m, None, element="Radio")
+    assert "neither" in harvest.check("tbd", "x", m, None, element="Nothing")
+
+
+def test_a_value_with_a_custom_unit_marker_is_not_an_open_tbd(tmp_path):
+    import gap_report as gr  # noqa: PLC0415
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "Spec.md").write_text("# Spec\n\nThe pack holds 2.6 Ah.\n\nThe card mass is 40 g.\n")
+    model = tmp_path / "m.sysml"
+    model.write_text("""package P {
+    part def Pack {
+        doc /* The pack. */
+        attribute capacity : Real default 2.6 [CustomUnitMetadata::Ah] {
+            doc /* Source: Spec.md (line 3): "2.6 Ah" */
+            @TbdMetadata::TBD {
+                category = "custom_unit";
+                reason = "ampere hour, not an SI base unit";
+            }
+        }
+        attribute mass : Real {
+            @TbdMetadata::TBD {
+                reason = "not stated";
+            }
+        }
+    }
+}
+""")
+    c = gr.Corpus(gr.wiki_kb.Wiki(wiki), gr.parse_model(model.read_text()), set())
+    whats = [g["what"] for g in gr.open_tbds(c)]
+    assert not any("capacity" in w for w in whats), whats
+    assert any("Pack.mass" in w for w in whats), whats
+
+
+def test_truth_reads_an_enum_value_named_by_a_quoted_label(tmp_path):
+    t = _truth()
+    (tmp_path / "Radio.md").write_text("# Radio\n\nan 802.11b-from-space system\n")
+    src = {"path": "Radio.md", "line": 3, "quote": "an 802.11b-from-space system"}
+    assert t.check_fact({"value": "WifiStandard::'802.11b'", "sources": [src]}, tmp_path)["status"] == "verified_text"
+    assert t.check_fact({"value": "WifiStandard::'802.11n'", "sources": [src]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+
+
+def test_truth_reads_a_sign_before_an_axis_as_plus_or_minus(tmp_path):
+    t = _truth()
+    (tmp_path / "Bus.md").write_text("# Bus\n\nlocated on the inner wall of the -X side, a non-mission card\n"
+                                    "\nthe antenna on the +Z face\n")
+    wall = {"path": "Bus.md", "line": 3, "quote": "located on the inner wall of the -X side"}
+    face = {"path": "Bus.md", "line": 5, "quote": "the antenna on the +Z face"}
+    assert t.check_fact({"value": "BackplaneLocation::InnerWallMinusX", "sources": [wall]}, tmp_path)["status"] == \
+        "verified_text"
+    assert t.check_fact({"value": "MountingFace::PlusZ", "sources": [face]}, tmp_path)["status"] == "verified_text"
+    assert t.check_fact({"value": "MountingFace::MinusZ", "sources": [face]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+    card = {"path": "Bus.md", "line": 3, "quote": "a non-mission card"}
+    assert t.check_fact({"value": "CardRole::NonMinusMission", "sources": [card]}, tmp_path)["status"] == \
+        "value_not_in_quote"
+
+
+def test_a_decision_may_name_a_state_of_a_state_machine():
+    import gap_report as gr  # noqa: PLC0415
+    import harvest  # noqa: PLC0415
+    m = gr.parse_model("""package P {
+    part def Sat {
+        doc /* A satellite. */
+    }
+    state def CommsMode {
+        doc /* Its beacon. */
+        ref part target : Sat;
+        entry;
+        then beaconing;
+        state beaconing;
+        state quiet {
+            doc /* It goes quiet. No exit: the wiki does not say what ends it (TBD). */
+        }
+        transition first beaconing accept RadioSilence then quiet;
+    }
+}
+""")
+    assert harvest.check("duplicate", "beaconing", m, None, element="CommsMode.beaconing") == ""
+    assert harvest.check("tbd", "what ends quiet", m, None, element="CommsMode.quiet") == ""
+    assert "nothing open" in harvest.check("tbd", "x", m, None, element="CommsMode.beaconing")
+    assert "StateMachine.state" in harvest.check("duplicate", "x", m, None, element="CommsMode.sleeping")
+
+
+DECIDED_MODEL = """package P {
+    part def Board {
+        doc /* The wheel board. */
+        perform action control : ControlMotor;
+    }
+    part def Kit {
+        doc /* The kit. */
+    }
+    action def ControlMotor {
+        doc /* The board controls its motor. */
+    }
+    action def ReceiveWifi {
+        doc /* WiFi from space. */
+    }
+}
+"""
+
+
+def test_coverage_does_not_list_a_question_already_decided_tbd(tmp_path):
+    import coverage as cv
+    import model_index as mi
+    decisions = [
+        {"id": "a", "decision": "tbd", "element": "Board", "item": "inputs and outputs of ControlMotor"},
+        {"id": "b", "decision": "tbd", "element": "Kit", "item": "which part receives WiFi (ReceiveWifi)"},
+        {"id": "c", "decision": "tbd", "element": "Kit", "item": "what it is connected to"},
+        {"id": "c", "decision": "reopened", "item": "what it is connected to"},
+        # neither decides anything about Kit: "stated" is not "states", and a note is commentary
+        {"id": "d", "decision": "tbd", "element": "Antenna", "item": "only one page places it; Kit is not stated"},
+        {"id": "e", "decision": "tbd", "element": "Kit", "item": "its mass", "note": "r18 retracted the link"},
+    ]
+    ix = mi.index(DECIDED_MODEL)
+    before, after = cv.coverage(ix), cv.coverage(ix, decisions=decisions)
+    assert after["score"] == before["score"]  # the score is the model's: a decision only stops the listing
+    decided = {(r["element"], r["question"]) for r in after["rows"] if r.get("decided")}
+    assert decided == {("ControlMotor", "action_io"), ("ReceiveWifi", "performer")}
+    md = cv.markdown(after, 50)
+    assert "ControlMotor (action): What are its inputs" not in md
+    assert "ReceiveWifi (action): Who performs it?" not in md
+    assert "ReceiveWifi (action): What are its inputs" in md   # decided about its performer only
+    assert "Kit (part): What is it connected to?" in md        # reopened
+    assert "2 open questions already decided TBD" in md

@@ -27,3 +27,15 @@ pub use swhw::{
 };
 pub use traits::*;
 pub use verify::*;
+
+/// The SysML value of an enum attribute: `Type::<label>` when the variant has a `#[sysml::name]` label
+/// (quoted when it is not a plain name, `WifiStandard::'802.11b'`), else the derived `fallback`.
+#[doc(hidden)]
+pub fn __enum_value(ty: &str, label: Option<&str>, fallback: &str) -> String {
+    match label {
+        Some(l) if l.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && l.chars().all(|c| c.is_alphanumeric() || c == '_') => format!("{ty}::{l}"),
+        Some(l) => format!("{ty}::'{}'", l.trim_matches('\'')),
+        None => fallback.to_string(),
+    }
+}

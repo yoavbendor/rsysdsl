@@ -133,6 +133,14 @@ pub struct Datagram {
     pub dst_mac: [u8; 6],
     pub dst_ip4: [u8; 4],
     pub dst_ip6: [u8; 16],
+    /// DSCP (0..63): the upper six bits of the IPv4 TOS / IPv6 traffic class byte.
+    pub dscp: u8,
+}
+
+/// The IPv6 header's first four bytes: version 6, traffic class `dscp << 2`, flow label 0.
+pub fn ipv6_first_word(dscp: u8) -> [u8; 4] {
+    let tc = (dscp & 0x3f) << 2;
+    [0x60 | (tc >> 4), (tc & 0x0f) << 4, 0, 0]
 }
 
 /// The UDP datagram (header + payload) with its checksum.
@@ -190,8 +198,7 @@ pub fn ip_fragment(d: &Datagram, udp: &[u8], mtu: u32, frag: usize) -> Vec<u8> {
             fh.extend(&udp[start..end]);
             (44, fh)
         };
-        b.push(0x60);
-        b.extend([0, 0, 0]);
+        b.extend(ipv6_first_word(d.dscp));
         b.extend((body.len() as u16).to_be_bytes());
         b.push(next);
         b.push(64);
@@ -209,7 +216,7 @@ pub fn ip_fragment(d: &Datagram, udp: &[u8], mtu: u32, frag: usize) -> Vec<u8> {
         };
         let more = end < udp.len();
         let total = 20 + end - start;
-        let mut h = vec![0x45, 0];
+        let mut h = vec![0x45, (d.dscp & 0x3f) << 2];
         h.extend((total as u16).to_be_bytes());
         h.extend((ident as u16).to_be_bytes());
         h.extend((u16::from(more) << 13 | (start / 8) as u16).to_be_bytes());
@@ -365,6 +372,7 @@ mod tests {
             dst_mac: port_mac(9, 0),
             dst_ip4: ipv4_of(9),
             dst_ip6: ipv6_of(9),
+            dscp: 0,
         }
     }
 

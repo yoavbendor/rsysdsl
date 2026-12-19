@@ -384,6 +384,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "network-live"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sysml-net",
+]
+
+[[package]]
 name = "networked-sensors"
 version = "0.1.0"
 dependencies = [

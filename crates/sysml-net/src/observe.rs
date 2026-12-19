@@ -76,11 +76,13 @@ pub enum Note {
     FrameDone,
     /// A bridge had no multicast forwarding entry for the frame's group.
     TableMiss,
+    /// A bridge's TCAM rule discarded the frame.
+    TcamDrop,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 8] = [
+    pub const LITERALS: [&'static str; 9] = [
         "",
         "queue full",
         "shared buffer full",
@@ -89,6 +91,7 @@ impl Note {
         "datagram",
         "frame done",
         "multicast table miss",
+        "tcam deny",
     ];
 }
 

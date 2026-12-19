@@ -1,0 +1,16 @@
+[package]
+name = "network-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A Rust network model and the simulator compiled to WebAssembly, feeding the net-view page live"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sysml-net = { workspace = true }
+serde_json = { workspace = true }
