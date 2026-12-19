@@ -29,7 +29,8 @@ mod trace_log;
 #[command(
     name = "rsysdsl",
     version,
-    about = "Bidirectional Rust DSL <-> SysML v2 (System as Code) CLI"
+    about = "Bidirectional Rust DSL <-> SysML v2 (System as Code) CLI",
+    after_help = COMMAND_GUIDE
 )]
 struct Cli {
     /// Pretty-print JSON output instead of compact single-line JSON.
@@ -51,6 +52,20 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
+
+/// The commands by task, shown after the list. A model author needs only the first group; every
+/// command is in exactly one group (`tests/cli_e2e.rs` checks it).
+const COMMAND_GUIDE: &str = "\
+Commands by task (a model author needs only the first group):
+  Model:        new, check, tbd, trace-matrix, product-matrix
+                (`new` scaffolds a crate; run `check <crate> --format markdown` after each edit:
+                it builds, emits, audits and lints, with a one-line `fix:` per problem)
+  Review:       review, audit, lint, validate, safety-report, blast-radius, codependence, slice
+  Restructure:  elevate, layer
+  Analysis:     budget, trade-study, what-if, refute
+  Simulation:   sim-view, verify, model-check
+  Networks:     net-config, net-check, net-sim, net-query, net-view, net-import, net-watch
+  Interchange:  emit, lift, roundtrip-check, view, reconcile, note";
 
 #[derive(Subcommand)]
 enum Commands {
