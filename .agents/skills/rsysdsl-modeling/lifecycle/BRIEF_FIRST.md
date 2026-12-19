@@ -6,7 +6,8 @@ You build an rsysdsl model of the wiki `<WIKI>` (one markdown page per source do
 `Page.md` and that heading). Your only source of facts is the wiki: never a value, unit, part or requirement it
 does not state. Write only inside `<PROJ>`. Read the skill: `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md`,
 `LIFECYCLE.md`, `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11) and `references/ERRORS.md` when the compiler
-complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDSL>/target/release/rsysdsl`.
+complains. Tools are in `T=<RSYSDSL>/tools/modeling_loop`; `rsysdsl` is `<RSYSDSL_BIN>`. Run every cargo command
+of the crate with `CARGO_TARGET_DIR=<CARGO_TARGET>` (the checks build there too).
 
 **Requirements and the model: read this before anything else.**
 

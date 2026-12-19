@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import next as nx  # noqa: E402
+import ratchet as rt  # noqa: E402
 
 T = nx.T
 BRIEFS = nx.SKILL / "lifecycle"
@@ -121,6 +122,8 @@ class Run:
     # -- prompts ---------------------------------------------------------------------------------------------------
     def fill(self, brief: str, **vals: str) -> str:
         text = (BRIEFS / brief).read_text()
+        # The binary and the build folder the tools use, so the modeler runs the same ones.
+        vals = {"RSYSDSL_BIN": nx.RS, "CARGO_TARGET": rt.cargo_target(self.proj), **vals}
         if "N" in vals:  # rounds/r<N>/ is the round's folder, two digits
             text = text.replace("rounds/r<N>", f"rounds/r{int(vals['N']):02d}")
         for k, v in vals.items():

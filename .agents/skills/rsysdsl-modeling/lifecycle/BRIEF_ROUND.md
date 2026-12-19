@@ -80,8 +80,8 @@ web. Write only inside `<PROJ>/crate` and `<PROJ>/rounds/r<N>/`.
 
 Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`):
 
-- emit: in `<PROJ>/crate`, `CARGO_TARGET_DIR=<PROJ>/target cargo run -q --offline --bin <BIN> -- -o $M --omit-std`
-- test: `CARGO_TARGET_DIR=<PROJ>/target cargo test -q --offline`; lint: `<RSYSDSL>/target/release/rsysdsl lint --files $M --strict --format markdown`
+- emit: in `<PROJ>/crate`, `CARGO_TARGET_DIR=<CARGO_TARGET> cargo run -q --offline --bin <BIN> -- -o $M --omit-std`
+- test: `CARGO_TARGET_DIR=<CARGO_TARGET> cargo test -q --offline`; lint: `<RSYSDSL_BIN> lint --files $M --strict --format markdown`
 - `python3 $T/coverage.py $M --open 40`: the questions the model leaves open, by element (structure, values,
   interfaces, behaviour, requirements)
 - `python3 $T/behaviour_finder.py $M <WIKI> --top 15`: passages that describe what happens (order, states,

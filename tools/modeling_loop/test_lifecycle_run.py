@@ -101,10 +101,23 @@ def test_the_prompts_are_the_briefs_filled_for_the_round(tmp_path):
     modeler = (proj / "run/001-modeler-r01.prompt.md").read_text()
     assert modeler.startswith("# Brief: one improvement round")
     assert f"{proj}/rounds/r01/plan.md" in modeler and "gap_decisions.jsonl" in modeler
-    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|BIN|K)>", modeler)
+    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|RSYSDSL_BIN|CARGO_TARGET|BIN|K)>", modeler)
+    # The modeler is given the binary and the build folder the tools use, not fixed paths.
+    assert f"{lr.nx.RS} lint" in modeler and "target/release/rsysdsl" not in modeler.replace(lr.nx.RS, "")
+    assert f"CARGO_TARGET_DIR={lr.rt.cargo_target(proj)} cargo test" in modeler
     judge = (proj / "run/004-judge-r01.prompt.md").read_text()
     assert f"{proj}/rounds/r01/judge_batch.md" in judge and "<BATCH>" not in judge and "<OUT>" not in judge
     assert str(tmp_path / "wiki") not in judge  # the judge sees only the batch
+
+
+def test_the_build_folder_follows_cargo_target_dir(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert lr.rt.cargo_target(proj) == proj / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "shared"))
+    assert lr.rt.cargo_target(proj) == tmp_path / "shared"
+    first = FakeTools(proj, str(tmp_path / "wiki"), fake_agent(tmp_path)).fill("BRIEF_FIRST.md", PROJ=proj)
+    assert f"CARGO_TARGET_DIR={tmp_path / 'shared'}" in first and "<CARGO_TARGET>" not in first
 
 
 def test_the_judge_gets_its_own_command(tmp_path):

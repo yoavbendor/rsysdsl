@@ -55,8 +55,14 @@ def _run(cmd: list[str], cwd: Path, env: dict | None = None, timeout: int = 1800
     return p.returncode, (p.stdout + p.stderr)[-4000:]
 
 
+def cargo_target(proj: Path) -> Path:
+    """Where the project's crate builds: `CARGO_TARGET_DIR` when it is set (a shared build directory saves the
+    ~2 GB of dependencies per project), else `<PROJ>/target`. The briefs give the modeler the same folder."""
+    return Path(os.environ.get("CARGO_TARGET_DIR") or proj / "target")
+
+
 def _cargo(proj: Path, args: list[str]) -> tuple[int, str]:
-    env = dict(os.environ, CARGO_TARGET_DIR=str(proj / "target"))
+    env = dict(os.environ, CARGO_TARGET_DIR=str(cargo_target(proj)))
     code, out = _run(["cargo", *args[:1], "-q", "--offline", *args[1:]], proj / "crate", env)
     if code and "--offline" in out:
         code, out = _run(["cargo", *args[:1], "-q", *args[1:]], proj / "crate", env)
