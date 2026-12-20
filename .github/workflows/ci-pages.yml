@@ -20,6 +20,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # cargo fetches git dependencies with the git CLI, so the credential the step below sets is used
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
   # Supported compilers: Rust 1.96.1 through 1.99.1 (the jobs below pin 1.97.0).
   # `rust-version = "1.96"` in Cargo.toml makes older compilers fail with a clear message.
@@ -40,6 +44,20 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
+
+      # The workspace depends on the private yoavbendor/rnanoarrow (Cargo.toml); the workflow's own token
+      # reads only this repository. RNANOARROW_TOKEN is a fine-grained token with read access to that
+      # repository's contents (Settings > Secrets and variables > Actions).
+      - name: Let cargo read the private rnanoarrow repository
+        env:
+          RNANOARROW_TOKEN: ${{ secrets.RNANOARROW_TOKEN }}
+        run: |
+          if [ -z "$RNANOARROW_TOKEN" ]; then
+            echo "::error::Secret RNANOARROW_TOKEN is not set: cargo cannot fetch the private rnanoarrow dependency."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${RNANOARROW_TOKEN}@github.com/yoavbendor/rnanoarrow".insteadOf \
+            "https://github.com/yoavbendor/rnanoarrow"
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -67,6 +85,20 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: clippy, rustfmt
+
+      # The workspace depends on the private yoavbendor/rnanoarrow (Cargo.toml); the workflow's own token
+      # reads only this repository. RNANOARROW_TOKEN is a fine-grained token with read access to that
+      # repository's contents (Settings > Secrets and variables > Actions).
+      - name: Let cargo read the private rnanoarrow repository
+        env:
+          RNANOARROW_TOKEN: ${{ secrets.RNANOARROW_TOKEN }}
+        run: |
+          if [ -z "$RNANOARROW_TOKEN" ]; then
+            echo "::error::Secret RNANOARROW_TOKEN is not set: cargo cannot fetch the private rnanoarrow dependency."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${RNANOARROW_TOKEN}@github.com/yoavbendor/rnanoarrow".insteadOf \
+            "https://github.com/yoavbendor/rnanoarrow"
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -129,6 +161,9 @@ jobs:
   pages:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pages: read # Configure Pages reads the repository's Pages settings (a private repository needs this)
     outputs:
       deployable: ${{ steps.configure.outcome == 'success' }}
     steps:
@@ -139,6 +174,20 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.0
         with:
           targets: wasm32-unknown-unknown
+
+      # The workspace depends on the private yoavbendor/rnanoarrow (Cargo.toml); the workflow's own token
+      # reads only this repository. RNANOARROW_TOKEN is a fine-grained token with read access to that
+      # repository's contents (Settings > Secrets and variables > Actions).
+      - name: Let cargo read the private rnanoarrow repository
+        env:
+          RNANOARROW_TOKEN: ${{ secrets.RNANOARROW_TOKEN }}
+        run: |
+          if [ -z "$RNANOARROW_TOKEN" ]; then
+            echo "::error::Secret RNANOARROW_TOKEN is not set: cargo cannot fetch the private rnanoarrow dependency."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${RNANOARROW_TOKEN}@github.com/yoavbendor/rnanoarrow".insteadOf \
+            "https://github.com/yoavbendor/rnanoarrow"
 
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -169,8 +218,9 @@ jobs:
           path: _site
           retention-days: 14
 
-      # Deploying needs the repository's Settings > Pages > Source set to "GitHub Actions". Until it
-      # is, the site is still built, checked and uploaded above, and the run stays green.
+      # Deploying needs the repository's Settings > Pages > Source set to "GitHub Actions" (it is). If
+      # Configure Pages fails anyway, the site is still built, checked and uploaded above, the run stays
+      # green, and the warning below says so.
       - name: Configure GitHub Pages
         id: configure
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
@@ -179,7 +229,7 @@ jobs:
 
       - name: Say why the site is not deployed
         if: steps.configure.outcome == 'failure'
-        run: echo "::warning::GitHub Pages is not set to deploy from GitHub Actions (Settings > Pages > Source), so this run built and uploaded the site but does not deploy it."
+        run: echo "::warning::Configure Pages failed (see its log), so this run built and uploaded the site but does not deploy it."
 
       - name: Upload GitHub Pages artifact
         if: steps.configure.outcome == 'success'
