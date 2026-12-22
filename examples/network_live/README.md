@@ -67,3 +67,23 @@ python3 scripts/build-network-live.py examples/network_live/models/tcam_two_swit
 ```
 
 Open the HTML in a browser to see the same Rust model run in WebAssembly.
+
+## ECU + Logger PC + MIPI CSI-2 reference model (`ecu_logger_mipi.rs`)
+
+`models/ecu_logger_mipi.rs` (`pub fn model() -> Network`) combines Phases 1–3 in one
+automotive architecture:
+
+- `logger_pc`: 2 Ethernet ports (`eth0` VLANs `[100, 300]`, `eth1` VLANs `[100, 200]`),
+  2 port-bound gPTP client clocks (`clock` in `veh_domain`, `clock_b` in `aux_domain`), and a
+  `HostStack` RX/storage sink budget.
+- `ecu_perception`: 4 staggered MIPI CSI-2 cameras (`csi0..csi3`), reactive pipelines emitting
+  VLAN 100 multicast camera logging (`cam_log` to `logger_pc.eth0` and `logger_pc.eth1`), VLAN 200
+  unicast perception objects to `ecu_fusion`, VLAN 300 health, and `gptp_relay` to `mcu_actuator`.
+- `ecu_fusion`: Domain A (`veh_domain`) Grandmaster with an `EthStream`-triggered pipeline
+  emitting VLAN 200 control commands to `mcu_actuator` and VLAN 100 `fusion_log` multicast.
+- `mcu_aux_gm`: Domain B (`aux_domain`) Grandmaster sending VLAN 200 status to `logger_pc.eth1`.
+
+```sh
+python3 scripts/build-network-live.py examples/network_live/models/ecu_logger_mipi.rs -o /tmp/ecu-logger-mipi.html
+```
+
