@@ -65,6 +65,7 @@ pub struct VLink {
     pub a: usize,
     pub b: usize,
     pub speed_bps: f64,
+    pub propagation_delay_s: f64,
     /// Egress port of each end in [`Bundle::ports`] (a -> b, b -> a), when the run has it.
     pub port_ab: Option<usize>,
     pub port_ba: Option<usize>,
@@ -422,6 +423,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
                 a: l.a.0,
                 b: l.b.0,
                 speed_bps: l.speed_bps,
+                propagation_delay_s: l.propagation_delay_s,
                 port_ab: port_ix.get(&(l.a.0, pname(l.a))).copied(),
                 port_ba: port_ix.get(&(l.b.0, pname(l.b))).copied(),
             }

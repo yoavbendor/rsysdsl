@@ -26,9 +26,32 @@ Open the page directly; it needs no server.
 - **Same results.** The live buckets agree with the viewer built afterwards from the recorded
   run (`crates/sysml-net/tests/live_view.rs`), and the verdicts equal a plain run's
   (`tests/live.rs`). `scripts/check-network-live.py` checks a built page in headless Chromium.
-- **Limits.** Within a bucket, queue peaks and clock offset extremes come from five samples, so
-  a peak shorter than a fifth of a bucket can be missed; busy time and drops are exact.
+- **Limits.** Within a bucket, clock offset extremes come from five samples. Queue peaks, busy
+  time and drops are exact.
 
+## Change the network in the page
+
+Every live page has a **Port** panel. Pick a port in its list or in the port table to see its
+settings and queues, and to:
+
+- **Edit the cable.** Change the link speed (both ends) and the delay, or connect a free port to a
+  free port of another node. The run restarts with the edit. The edits are kept in the page's
+  address, so a link to the page carries them.
+- **Capture.** Saves the 20 ms before the shown time as pcapng, both ends of the cable. The page
+  replays the run from 0 with the same edits and loads, so a late capture takes longer.
+- **Export the model.** Saves the edited network as Rust, ready for `build-network-live.py`. Load
+  changes are not part of the model.
+
+`--rolling` makes a page that runs on in real time until you stop it, and keeps the last
+`--buckets` buckets of 50 ms. If the model has multicast streams, you can raise their load (up to
+32×) while it runs. Several `.rs` files make one page with a model selector:
+
+```sh
+python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs -o /tmp/live.html
+```
+
+The controls are in `controls.js` and reach the simulation (`live.js`) through the window events
+listed at its top. A page with controls of its own can replace that file.
 
 ## Synthetic TCAM example
 

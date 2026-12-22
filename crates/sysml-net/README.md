@@ -431,7 +431,27 @@ matching rule acts:
 
 - `Drop` loses the frame, logged as `tcam deny`;
 - `SetPcp` rewrites the VLAN tag and the egress queue;
+- `SetQueue` picks the egress queue and leaves the packet as it is;
+- `Forward` picks one egress port, and optionally the queue and a new VLAN ID;
+- `ForwardVector` picks several ports, each with its queue and VLAN tag edit, alone or combined
+  with the L2 tables' choice, and can add a mirror copy (needs `Bridge.l2`);
 - `Count` only counts.
+
+A rule can be limited to some ingress ports, and `Bridge.tcam_only` drops every frame no rule
+forwards.
+
+**L2 tables.** With `Bridge.l2` (`L2Forwarding`), the bridge forwards by VLAN membership and MAC
+tables instead of the stream's route: untagged frames enter through a port's PVID, unicast goes to
+the static or learned port, and flooding goes only to the ports listed for it. Ingress meters,
+priority maps and per-port tagging are also there (`tests/l2_forwarding.rs`). For such a bridge the
+loop and address checks read these tables, not the ports' `vlans`.
+
+**Static gPTP tree.** `GptpDomain.sync_links` names the links that carry synchronization and their
+master ends. Empty: the tree is found from the topology (`tests/ptp_tree.rs`).
+
+These settings exist in Rust network models only; SysML import does not read them yet. The queue
+bounds follow each stream's route and PCP, so they are withheld, with a note, when a bridge has
+`l2` or a rule that changes the port or queue. Use the simulated queue peaks there.
 
 A stream's `dscp` is written into the IPv4 TOS and IPv6 traffic class byte, so a rule can
 match it (offset 19 in a tagged IPv4 frame, mask `0xfc`). Hits are recorded under

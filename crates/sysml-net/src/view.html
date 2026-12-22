@@ -109,6 +109,12 @@ th { color: var(--text-secondary); font-weight: 500; }
 tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 @media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+#ports-table tr[data-port] { cursor: pointer; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; }
+select, input[type=number] { font: inherit; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
+input[type=number] { width: 8em; }
+[hidden] { display: none !important; }
 .empty { color: var(--text-secondary); font-style: italic; }
 </style>
 </head>
@@ -157,6 +163,14 @@ tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
       <div id="clocks-table"></div>
     </section>
   </div>
+  <section class="panel" id="port-panel" aria-labelledby="port-h" hidden>
+    <div class="panel-head">
+      <h2 id="port-h">Port</h2>
+      <label class="sub">inspect <select id="port-select"></select></label>
+    </div>
+    <div id="port-detail"></div>
+    <div id="port-actions"></div>
+  </section>
   <div class="tip" id="tip" role="tooltip"></div>
 </div>
 <script id="bundle" type="application/json">/*BUNDLE*/</script>
@@ -430,17 +444,57 @@ $("clk-legend").innerHTML =
   [STATUS.locked, STATUS.locking, STATUS.holdover, STATUS.unlocked].map((s) => `<span class="item">${badge(s)}</span>`).join("");
 
 // ---------- tables ----------
+const linkOf = (i) => B.links.find((l) => l.port_ab === i || l.port_ba === i);
+// A cabled port runs at its link's speed, which may be below its own.
+const portRate = (i) => { const l = linkOf(i); return l ? l.speed_bps : B.ports[i].speed_bps; };
 function portsTable(b) {
   const sel = selected;
   const list = B.ports.map((p, i) => i).filter((i) => sel == null || B.ports[i].node === sel);
   if (!list.length) return `<p class="empty">${esc(B.nodes[sel].name)} has no egress ports.</p>`;
   const rowsHtml = list.map((i) => {
     const p = B.ports[i], d = portDropsIn(i, b);
-    return `<tr class="${p.node === sel ? "sel" : ""}"><td>${esc(B.nodes[p.node].name)}.${esc(p.name)}</td><td>${fmtRate(p.speed_bps)}</td>` +
+    return `<tr data-port="${i}" class="${i === port || p.node === sel ? "sel" : ""}"><td>${esc(B.nodes[p.node].name)}.${esc(p.name)}</td><td>${fmtRate(portRate(i))}</td>` +
       `<td>${fmtPct(p.util[b])}</td><td>${fmtBytes(p.queue_max_b[b])}</td><td>${p.drops[b]}${d > 0 ? " " + badge({ v: "--critical", icon: "✕" }, "+" + d) : ""}</td></tr>`;
   }).join("");
   return `<table><thead><tr><th>port</th><th>speed</th><th>busy</th><th>queue max</th><th>drops (total)</th></tr></thead><tbody>${rowsHtml}</tbody></table>` +
     (sel != null ? `<p class="sub">Showing ${esc(B.nodes[sel].name)}. <button id="clear">Show all ports</button></p>` : "");
+}
+// One port in detail: its settings, and each queue where the run has them (a live page).
+let port = null;
+const portName = (i) => B.nodes[B.ports[i].node].name + "." + B.ports[i].name;
+function portDetail(i, b) {
+  const p = B.ports[i], l = linkOf(i);
+  const peer = l && (l.port_ab === i ? l.port_ba : l.port_ab);
+  const facts = [
+    l ? `cable ${esc(l.name)} to ${esc(peer == null ? B.nodes[l.port_ab === i ? l.b : l.a].name : portName(peer))}, ${fmtOff(l.propagation_delay_s)}` : "not connected",
+    fmtRate(portRate(i)) + (portRate(i) < p.speed_bps ? ` (the port can do ${fmtRate(p.speed_bps)})` : ""), "VLANs " + (p.vlans.join(", ") || "none"),
+  ];
+  if (p.shared_buffer_b != null) facts.push("shared buffer " + fmtBytes(p.shared_buffer_b));
+  if (p.frame_size_limits) facts.push(`frames up to ${p.frame_size_limits.tx} B`);
+  const queues = p.queue_peak_b && [7, 6, 5, 4, 3, 2, 1, 0].map((q) => {
+    const pcps = p.pcp_to_queue.flatMap((to, pcp) => to === q ? [pcp] : []).join(", ");
+    return `<tr><td>${q}</td><td>${pcps || "–"}</td><td>${fmtBytes(p.queue_end_b[b][q])}</td><td>${fmtBytes(p.queue_peak_b[b][q])}</td>` +
+      `<td>${p.queue_capacity_b[q] == null ? "–" : fmtBytes(p.queue_capacity_b[q])}</td></tr>`;
+  }).join("");
+  return `<p class="sub">${facts.join(" · ")}</p>` + (queues ? `<table><thead><tr><th>queue (7 is served first)</th><th>PCP</th><th>waiting at the end</th><th>peak</th><th>capacity</th></tr></thead><tbody>${queues}</tbody></table>` : "");
+}
+function selectPort(i) {
+  port = i;
+  $("port-select").value = i;
+  if (selected !== B.ports[i].node) select(B.ports[i].node); else render();
+}
+if (B.live && B.ports.length) {
+  $("port-panel").hidden = false;
+  B.ports.forEach((p, i) => $("port-select").add(new Option(portName(i), i)));
+  port = Math.max(0, B.ports.findIndex((p, i) => B.links.some((l) => l.port_ab === i || l.port_ba === i)));
+  $("port-select").value = port;
+  $("port-select").addEventListener("change", (ev) => selectPort(+ev.target.value));
+  // The table is redrawn while the run goes on, so a click may lose the row it started on.
+  $("ports-table").addEventListener("pointerdown", (ev) => {
+    const row = ev.target.closest("tr[data-port]");
+    if (row) selectPort(+row.dataset.port);
+    else if (ev.target.id === "clear") select(null);
+  });
 }
 function clocksTable(b) {
   const rowsHtml = clocks.map((c) =>
@@ -475,15 +529,25 @@ function render() {
   clocks.forEach((c, r) => rowSel[r].setAttribute("visibility", c.node === selected ? "visible" : "hidden"));
   $("ports-table").innerHTML = portsTable(b);
   $("clocks-table").innerHTML = clocksTable(b);
+  if (port != null) {
+    $("port-detail").innerHTML = portDetail(port, b);
+    // `now`: the end of the drawn bucket.
+    window.dispatchEvent(new CustomEvent("network-port", { detail: { port, bundle: B, now: B.start_s + Math.min(B.duration_s, (b + 1) * B.dt_s) } }));
+  }
   const clr = $("clear"); if (clr) clr.onclick = () => select(null);
 }
 function setBucket(b) { cur = B.rolling ? lastBucket() : b; scrub.value = cur; render(); }
-function select(ni) { selected = selected === ni ? null : ni; render(); }
+function select(ni) {
+  selected = selected === ni ? null : ni;
+  render();
+  window.dispatchEvent(new CustomEvent("network-selection", { detail: selected }));
+}
 
 const scrub = $("scrub");
 scrub.max = lastBucket(); scrub.value = cur;
 scrub.addEventListener("input", () => { cur = +scrub.value; render(); });
 let timer = null;
+$("play").hidden = !!B.rolling; // it replays a recorded or bounded run
 $("play").addEventListener("click", () => {
   if (timer) { clearInterval(timer); timer = null; $("play").innerHTML = "&#9654; Play"; return; }
   if (cur >= lastBucket()) cur = 0;
@@ -522,7 +586,7 @@ function append(rows) {
     B.ports.forEach((p, i) => {
       if (skip) p.drops_before_window = rows[skip - 1].drops[i];
       else if (old) p.drops_before_window = p.drops[old - 1];
-      [p.util, p.queue_max_b, p.drops].forEach(a => a.splice(0, old));
+      [p.util, p.queue_max_b, p.drops, p.queue_end_b || [], p.queue_peak_b || []].forEach(a => a.splice(0, old));
     });
     B.clocks.forEach(c => [c.offset_min_s, c.offset_max_s, c.servo].forEach(a => a.splice(0, old)));
     rows = rows.slice(skip);
@@ -532,7 +596,8 @@ function append(rows) {
   }
   for (const r of rows) {
     if (filled >= B.buckets) break;
-    B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]); });
+    B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]);
+      (p.queue_end_b ||= []).push(r.queue_end_b[i]); (p.queue_peak_b ||= []).push(r.queue_peak_b[i]); });
     B.clocks.forEach((c, i) => { c.offset_min_s.push(r.offset_min_s[i]); c.offset_max_s.push(r.offset_max_s[i]); c.servo.push(r.servo[i]); });
     filled++;
   }

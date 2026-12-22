@@ -3,17 +3,19 @@
 (() => {
   "use strict";
   const WASM = "__NETWORK_LIVE_WASM_BASE64__";
-  const BOARD = 0;
+  // The page's address keeps the model and the edits: #board=1&scenario=[...]
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const BOARD = Number(hash.get("board") ?? 0);
   const BUCKETS = __BUCKETS__;
   const rolling = document.documentElement.dataset.runMode === "rolling";
   const scenario = document.documentElement.hasAttribute("data-scenario-editor");
   let edits = [];
-  if (scenario && location.hash.startsWith("#scenario=")) {
+  if (scenario && hash.has("scenario")) {
     try {
-      const parsed = JSON.parse(decodeURIComponent(location.hash.slice(10)));
+      const parsed = JSON.parse(hash.get("scenario"));
       if (Array.isArray(parsed)) edits = parsed;
     } catch {
-      // An invalid location fragment leaves the compiled board at its defaults.
+      // An invalid location fragment leaves the compiled model at its defaults.
     }
   }
   const adjustableLoad = rolling && document.documentElement.hasAttribute("data-multicast-load");
@@ -111,7 +113,7 @@ onmessage = async ({ data }) => {
     `<option value="0">As fast as possible</option><option value="1">Real time</option>` +
     `<option value="0.1">0.1× real time</option><option value="0.01">0.01× real time</option></select></label>` +
     (adjustableLoad ? `<label class="sub">Load target <select id="live-load-target" disabled>
-      <option value="">Choose a sensor</option>
+      <option value="">Choose a source</option>
     </select></label><label class="sub">Offered load <select id="live-multicast-load" disabled>
       <option value="" hidden>Mixed</option>${
       [1, 1.25, 1.5, 2, 4, 8, 16, 32].map(n => `<option value="${n}">${n}×</option>`).join("")
@@ -169,9 +171,10 @@ onmessage = async ({ data }) => {
   if (scenario) {
     const exportButton = document.getElementById("export-model");
     window.addEventListener("network-edit", ({ detail }) => {
-      const fragment = detail === null ? "" : "#scenario=" + encodeURIComponent(JSON.stringify([...edits, detail]));
+      if (detail === null) hash.delete("scenario");
+      else hash.set("scenario", JSON.stringify([...edits, detail]));
       const url = new URL(location.href);
-      url.hash = fragment;
+      url.hash = hash.toString();
       history.replaceState(null, "", url);
       location.reload();
     });
@@ -199,9 +202,9 @@ onmessage = async ({ data }) => {
     target.disabled = done || loadPending;
     load.disabled = done || loadPending || !selected;
     if (!selected) {
-      loadStatus.textContent = "Choose a load target or click a sensor or its switch port.";
+      loadStatus.textContent = "Choose a multicast source here or click it in the topology.";
     } else if (selected === String(allSources)) {
-      loadStatus.textContent = current === "" ? "Range sensors have individual load settings." : `All range sensors · ${current}×`;
+      loadStatus.textContent = current === "" ? "The sources have different loads." : `All multicast sources · ${current}×`;
     } else if (source) {
       const rate = (source[2] * current / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 });
       loadStatus.textContent = `${source[1].replaceAll("_", " ")} · ${current}× · ${rate} Mb/s offered payload`;
@@ -224,17 +227,27 @@ onmessage = async ({ data }) => {
   }
   worker.onmessage = ({ data }) => {
     if (disposed) return;
-    if (data.error) { stop("error: " + data.error); return; }
+    if (data.error) {
+      stop("error: " + data.error);
+      if (!view && edits.length) { // the edits may be the reason, and the port panel never opened
+        const undo = document.createElement("button");
+        undo.textContent = "Undo all edits";
+        undo.onclick = () => window.dispatchEvent(new CustomEvent("network-edit", { detail: null }));
+        bar.append(undo);
+      }
+      return;
+    }
     if (data.init) {
       if (load) {
         data.init.bundle.load_sources = data.init.load_sources;
-        target.add(new Option("All range sensors", allSources));
+        target.add(new Option("All multicast sources", allSources));
         for (const source of data.init.load_sources) {
           sourceDetails.set(source[0], source);
           sourceLoads.set(source[0], 1);
           target.add(new Option(source[1].replaceAll("_", " "), source[0]));
         }
         syncLoadControl();
+        if (!sourceDetails.size) target.parentElement.hidden = load.parentElement.hidden = loadStatus.hidden = true;
       }
       data.init.bundle.scenario_edits = edits;
       view = window.netView(data.init.bundle);
