@@ -606,6 +606,58 @@ fn default_execution_model() -> String {
     "eventTriggered".into()
 }
 
+fn default_active_fraction() -> f64 {
+    0.8
+}
+
+fn default_decimation() -> u32 {
+    1
+}
+
+/// A MIPI CSI-2 camera channel into an ECU port.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MipiChannelSpec {
+    pub name: String,
+    pub camera: String,
+    pub ecu: String,
+    pub port: String,
+    #[serde(default)]
+    pub virtual_channel: u8,
+    pub lanes: u8,
+    pub lane_rate_bps: f64,
+    pub frame_rate_hz: f64,
+    #[serde(default)]
+    pub phase_s: f64,
+    #[serde(default = "default_active_fraction")]
+    pub active_fraction: f64,
+    pub bytes_per_frame: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_fifo_bytes: Option<f64>,
+}
+
+/// What triggers a reactive ECU processing pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PipelineTrigger {
+    MipiChannel { channel: String },
+    EthStream { stream: String },
+}
+
+/// A reactive ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSpec {
+    pub name: String,
+    pub ecu: String,
+    pub trigger: PipelineTrigger,
+    #[serde(default)]
+    pub processing_delay: Dist,
+    #[serde(default = "default_decimation")]
+    pub decimation: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_in_flight: Option<u32>,
+    pub emits: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetSpec {
     /// Qualified name of the system part (state paths start with it).
@@ -623,6 +675,12 @@ pub struct NetSpec {
     /// Control loops of the model, by name (see [`ControlLoopSpec`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_loops: Vec<ControlLoopSpec>,
+    /// MIPI CSI-2 camera channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mipi_channels: Vec<MipiChannelSpec>,
+    /// Reactive ECU processing pipelines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<PipelineSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet

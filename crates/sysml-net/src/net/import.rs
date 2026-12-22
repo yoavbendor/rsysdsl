@@ -84,6 +84,8 @@ impl Network {
         let (loops, requirements) = import_requirements(spec)?;
         net.loops = loops;
         net.requirements = requirements;
+        net.mipi_channels = spec.mipi_channels.clone();
+        net.pipelines = spec.pipelines.clone();
         Ok(net)
     }
 }

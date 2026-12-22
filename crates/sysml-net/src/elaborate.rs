@@ -1045,6 +1045,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 rx_processing: r.dist(st, "rxProcessing", &sx),
                 reassembly_timeout_s: r.f64_or(st, "reassemblyTimeout", &sx, 30.0),
                 reassembly_buffer_b: r.f64_or(st, "reassemblyBuffer", &sx, 4_194_304.0),
+                rx_sink_rate_bps: r.f64(st, "rxSinkRate", &sx),
+                rx_sink_buffer_b: r.f64(st, "rxSinkBuffer", &sx),
             },
             None => HostStack::none(),
         };
@@ -1395,6 +1397,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         sim,
         requirements,
         control_loops,
+        mipi_channels: Vec::new(),
+        pipelines: Vec::new(),
         warnings,
         code_defaults,
         findings: Vec::new(),

@@ -471,6 +471,12 @@ fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
     if old.sim != new.sim {
         return "the simulation settings".into();
     }
+    if old.mipi_channels != new.mipi_channels {
+        return "the MIPI channels".into();
+    }
+    if old.pipelines != new.pipelines {
+        return "the pipelines".into();
+    }
     "the requirements".into()
 }
 
