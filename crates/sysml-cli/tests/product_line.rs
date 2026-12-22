@@ -107,6 +107,8 @@ fn pl_rules_fire_on_a_broken_product_line() {
     let has = |code: &str, el: &str| f.iter().any(|x| x.code == code && x.element == el);
     assert!(has("PL001", "Spare"), "{f:#?}");
     assert!(has("PL006", "Same"), "{f:#?}");
+    let hint = format!("{:?}", f.iter().find(|x| x.code == "PL006"));
+    assert!(hint.contains("add an enum attribute"), "{hint}");
     assert!(has("PL002", "Empty"), "{f:#?}");
     assert!(has("PL003", "Other"), "{f:#?}");
     assert!(has("PL007", "P1"), "{f:#?}");

@@ -302,6 +302,14 @@ def test_review_dossier_always_reemits_the_sysml(tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8") == "fresh" and md == "" and report["findings"] == []
 
 
+def test_a_built_rsysdsl_is_used_instead_of_compiling_it_again(tmp_path):
+    exe = tmp_path / "rsysdsl"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert loop._rsysdsl_cmd(str(exe)) == [str(exe)]
+    assert loop._rsysdsl_cmd(str(tmp_path / "none"))[:2] == ["cargo", "run"]
+
+
 def test_rsysdsl_bin_is_pinned_not_chosen_by_mtime(tmp_path):
     repo = tmp_path / "repo"
     rel, dbg = repo / "target" / "release" / "rsysdsl", repo / "target" / "debug" / "rsysdsl"
@@ -1973,3 +1981,130 @@ def test_coverage_does_not_list_a_question_already_decided_tbd(tmp_path):
     assert "ReceiveWifi (action): What are its inputs" in md   # decided about its performer only
     assert "Kit (part): What is it connected to?" in md        # reopened
     assert "2 open questions already decided TBD" in md
+
+
+# --- the Anthropic loop against a stand-in server ---
+
+THINK = {"type": "thinking", "thinking": "", "signature": "sig"}
+
+
+def _use(i, name="run_docmem", **args):
+    return {"type": "tool_use", "id": i, "name": name, "input": args}
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """Plays back (content, stop_reason[, usage]) or (http status, message); keeps the request bodies."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    state = {"bodies": [], "replies": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            state["bodies"].append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            reply = state["replies"].pop(0)
+            if isinstance(reply[0], int):
+                code, out = reply[0], {"error": {"message": reply[1]}}
+            else:
+                usage = reply[2] if len(reply) > 2 else {"input_tokens": 10, "output_tokens": 5}
+                code, out = 200, {"content": reply[0], "stop_reason": reply[1], "usage": usage}
+            raw = json.dumps(out).encode()
+            self.send_response(code)
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(loop.time, "sleep", lambda s: None)
+    state["base"] = f"http://127.0.0.1:{server.server_port}"
+    yield state
+    server.shutdown()
+
+
+def _run_api(api, replies, result="ok", **kw):
+    api["replies"] = list(replies)
+    args = argparse.Namespace(**{"api_key": "k", "api_base": api["base"], "model": "claude-haiku-5-5", "provider": "anthropic",
+                                 "max_tokens": 1000, "max_steps": 20, "review_model": None, "effort": None, **kw})
+    events, calls = [], []
+
+    def tool(name, a):
+        calls.append(name)
+        return name == "finish", result
+
+    loop._run_anthropic_loop(args, "system", "task", tool, events.append)
+    return args, events, calls
+
+
+def test_the_conversation_only_grows_and_new_models_get_no_temperature(api):
+    _run_api(api, [([THINK, _use("a")], "tool_use"), ([THINK, _use("b")], "tool_use"), ([_use("c", "finish")], "tool_use")],
+             effort="high")
+    first, second, third = api["bodies"]
+    assert "temperature" not in first and first["output_config"] == {"effort": "high"}
+    assert third["messages"][:3] == second["messages"] and third["messages"][1]["content"][0] == THINK
+    _run_api(api, [([_use("c", "finish")], "tool_use")], model="claude-haiku-4-5")
+    assert api["bodies"][-1]["temperature"] == 0 and "output_config" not in api["bodies"][-1]
+
+
+def test_compaction_drops_all_thinking_and_then_waits(api):
+    """Thinking is valid only while everything before it is unchanged, so an edited history goes without it."""
+    turns = [([THINK, _use(str(i))], "tool_use", {"input_tokens": 9000, "output_tokens": 5}) for i in range(14)]
+    _, events, _ = _run_api(api, [*turns, ([_use("z", "finish")], "tool_use")], result="x" * 3000, context_budget=5000)
+    at = [e["step"] for e in events if e.get("event") == "compacted"]
+    assert len(at) >= 2 and all(b - a >= loop.COMPACT_EVERY for a, b in zip(at, at[1:]))
+    after = api["bodies"][at[0]]["messages"]  # the request after the compaction
+    assert "thinking" not in json.dumps(after) and loop._STUB in json.dumps(after)
+    assert all(m["content"] for m in after)
+    assert "thinking" in json.dumps(api["bodies"][at[0] + 1]["messages"])  # reasoning from then on is kept
+
+
+def test_a_turn_of_only_thinking_is_not_left_empty():
+    msgs = [{"role": "user", "content": "t"}, {"role": "assistant", "content": [dict(THINK)]}]
+    loop._drop_thinking(msgs)
+    assert [b["type"] for b in msgs[1]["content"]] == ["text"]
+
+
+def test_the_cost_cap_uses_the_models_own_prices(api):
+    use = {"input_tokens": 50_000, "output_tokens": 10_000}
+    args, _, _ = _run_api(api, [([_use("a")], "tool_use", use), ([_use("b", "finish")], "tool_use", use)], max_usd=0.05)
+    assert args._usd == pytest.approx(0.02)  # 2 x (0.005 + 0.005); at the prices of the model before, the cap cut it after one step
+    assert loop._prices("claude-haiku-5-5", None, 150_000)[0] == 0.5  # long prompts cost more
+    assert loop._prices("claude-haiku-5-5", "3,15,3.75,0.3", 150_000) == (3, 15, 3.75, 0.3)
+    assert loop._prices("some-model", None, 1) is None
+    with pytest.raises(SystemExit, match="--prices"):
+        _run_api(api, [], model="some-model", max_usd=1)
+
+
+def test_a_refusal_ends_the_run_and_runs_nothing(api):
+    _, events, calls = _run_api(api, [([_use("a")], "refusal")])
+    assert calls == [] and events[-1]["event"] == "refusal"
+
+
+def test_the_model_is_told_before_its_steps_run_out(api):
+    _, events, _ = _run_api(api, [([_use(str(i))], "tool_use") for i in range(5)], max_steps=5)
+    told = [i for i, b in enumerate(api["bodies"]) if "steps left" in json.dumps(b["messages"][-1])]
+    assert told == [2] and events[-1]["event"] == "max_steps"
+
+
+def test_server_errors_are_retried_and_bad_requests_are_not(api):
+    _, _, calls = _run_api(api, [(500, "oops"), (529, "overloaded"), ([_use("a", "finish")], "tool_use")])
+    assert calls == ["finish"]
+    with pytest.raises(Exception, match="400"):
+        _run_api(api, [(400, "credit balance is too low")])
+
+
+def test_the_review_call_leaves_room_for_thinking(api):
+    api["replies"] = [([THINK, {"type": "text", "text": "fine"}], "end_turn")]
+    args = argparse.Namespace(api_key="k", api_base=api["base"], model="claude-haiku-5-5", provider="anthropic", review_model=None)
+    assert loop._one_shot(args, "s", "u")[0] == "fine" and api["bodies"][-1]["max_tokens"] == 64000
+    args.provider = "openai"
+    assert loop._max_tokens(args) == 32768
+
+
+def test_claude_over_the_openai_route_is_warned_about():
+    assert "--provider anthropic" in loop._route_warning("openai", "claude-haiku-5-5")
+    assert loop._route_warning("anthropic", "claude-haiku-5-5") is None and loop._route_warning("openai", "gemma4:e2b") is None

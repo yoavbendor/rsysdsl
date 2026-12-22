@@ -65,13 +65,13 @@ fn live_buckets_match_the_recorded_run() {
             "{}",
             p.path
         );
-        for b in 0..BUCKETS {
-            util_err += (rows[b].util[pi] - p.util[b]).abs() as f64;
+        for (b, row) in rows.iter().enumerate().take(BUCKETS) {
+            util_err += (row.util[pi] - p.util[b]).abs() as f64;
             assert!(
-                rows[b].queue_max_b[pi] <= p.queue_max_b[b] + 1.0,
+                row.queue_max_b[pi] <= p.queue_max_b[b] + 1.0,
                 "{} bucket {b}: live peak {} above recorded {}",
                 p.path,
-                rows[b].queue_max_b[pi],
+                row.queue_max_b[pi],
                 p.queue_max_b[b]
             );
             busy_buckets += (p.util[b] > 0.0) as usize;
@@ -89,8 +89,8 @@ fn live_buckets_match_the_recorded_run() {
     let warm = (0.5 / rec.dt_s).ceil() as usize + 1;
     let mut same = 0;
     for (ci, c) in rec.clocks.iter().enumerate() {
-        for b in 0..BUCKETS {
-            same += (rows[b].servo[ci] == c.servo[b]) as usize;
+        for (b, row) in rows.iter().enumerate().take(BUCKETS) {
+            same += (row.servo[ci] == c.servo[b]) as usize;
         }
         let worst = |lo: &dyn Fn(usize) -> f32, hi: &dyn Fn(usize) -> f32| {
             (warm..BUCKETS)

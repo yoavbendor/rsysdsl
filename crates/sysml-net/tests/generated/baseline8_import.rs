@@ -3,6 +3,9 @@
 use sysml_net::net::import::{ImportedDevice, ImportedPart};
 use sysml_net::net::*;
 
+// A literal names only the fields that differ from the default and ends in `..default()`,
+// which stays harmless where every field happens to differ.
+#[allow(clippy::needless_update)]
 pub fn baseline8() -> Network {
     let mut net = Network::new("baseline8");
     let part = ImportedPart {

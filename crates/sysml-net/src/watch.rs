@@ -5,9 +5,8 @@
 //! [`emit`]:
 //!
 //! ```no_run
-//! fn main() {
-//!     sysml_net::watch::emit(&sysml_net::net::reference::baseline8());
-//! }
+//! // the binary's `fn main`:
+//! sysml_net::watch::emit(&sysml_net::net::reference::baseline8());
 //! ```
 //!
 //! [`report`] lowers the model, runs the configuration checks and burst bounds, and runs it

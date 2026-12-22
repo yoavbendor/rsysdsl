@@ -96,15 +96,21 @@ def snapshot(proj: Path, rdir: Path, name: str = "src.tar") -> None:
                 t.add(proj / "crate" / name, arcname=name)
 
 
+def touch_sources(crate: Path) -> None:
+    """Give the crate's files the time now, so the next build compiles them. Cargo decides by file times, and a
+    crate it has seen under the same package name (the same project restored, or another project with the same
+    name in a shared CARGO_TARGET_DIR: cargo gives both the same build identity) counts as built when its files
+    are older than that build: it would measure the other source's binary."""
+    for f in crate.rglob("*"):
+        if f.is_file() and "target" not in f.relative_to(crate).parts:
+            os.utime(f)
+
+
 def restore(proj: Path, rdir: Path) -> None:
     shutil.rmtree(proj / "crate" / "src", ignore_errors=True)
     with tarfile.open(rdir / "src.tar") as t:
         t.extractall(proj / "crate", filter="data")
-    # extracted files keep their old mtimes, which cargo reads as "unchanged": it would keep the rejected
-    # round's build. Touch them so the next build compiles the restored source.
-    for f in (proj / "crate").rglob("*"):
-        if f.is_file() and "target" not in f.relative_to(proj / "crate").parts:
-            os.utime(f)
+    touch_sources(proj / "crate")  # extracted files keep their old times: the rejected round's build would stay
 
 
 def requirement_metrics(model_text: str, patterns=None) -> dict:
@@ -134,6 +140,7 @@ def measure(proj: Path, rdir: Path, cfg: dict | None = None) -> dict:
     cfg = cfg or config(proj)
     rdir.mkdir(parents=True, exist_ok=True)
     m: dict = {"gates": {}}
+    touch_sources(proj / "crate")  # build this source, whatever was built last under its package name
     code, out = _cargo(proj, ["test"])
     m["gates"]["build"] = code == 0
     model = rdir / "model.sysml"

@@ -7,8 +7,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CARDS = Path("/home/user/docmem/docs/eval/2026-12-06-product-corpora/harness/oresat_cards.py")
-# Haiku 5.5 and 4.5 list prices per million tokens: input, output, cache write, cache read
-PRICES = {"claude-haiku-5-5": (1.0, 5.0, 1.25, 0.10), "claude-haiku-4-5": (1.0, 5.0, 1.25, 0.10)}
+sys.path.insert(0, str(HERE.parents[2] / "tools" / "modeling_loop"))
+import modeling_agent_loop as loop  # noqa: E402  (each model's prices)
 
 
 def emit(crate: Path) -> Path:
@@ -25,6 +25,7 @@ def emit(crate: Path) -> Path:
 
 def cost(log_dir: Path) -> dict:
     tin = tout = cw = cr = 0
+    usd = 0.0
     steps, model = 0, None
     tr = log_dir / "transcript.jsonl"
     if not tr.exists() and (log_dir / "transcript.jsonl.gz").exists():
@@ -38,9 +39,9 @@ def cost(log_dir: Path) -> dict:
         if "input_tokens" in u:
             tin += u.get("input_tokens", 0); tout += u.get("output_tokens", 0)
             cw += u.get("cache_creation_input_tokens", 0) or 0; cr += u.get("cache_read_input_tokens", 0) or 0
+            prices = loop._prices(model or "", None, loop._prompt_tokens(u))
+            usd += loop._usage_usd(u, prices) if prices else 0.0
             steps += rec.get("kind") != "code_review"
-    p = PRICES.get(model or "", (1.0, 5.0, 1.25, 0.10))
-    usd = (tin * p[0] + tout * p[1] + cw * p[2] + cr * p[3]) / 1e6
     return {"model": model, "steps": steps, "input_tokens": tin + cw + cr, "output_tokens": tout, "usd": round(usd, 3)}
 
 
@@ -49,7 +50,7 @@ def main():
     ap.add_argument("crate", type=Path)
     ap.add_argument("log_dir", type=Path)
     ap.add_argument("--configs", type=Path, default=Path("/home/user/work/oresat/oresat-configs/oresat_configs"))
-    ap.add_argument("--rsysdsl", default=str(HERE.parents[2] / "target" / "debug" / "rsysdsl"))
+    ap.add_argument("--rsysdsl", default=str(HERE.parents[2] / "target" / "release" / "rsysdsl"))
     a = ap.parse_args()
     out = {"run": a.crate.name}
     console = (a.log_dir / "console.log").read_text() if (a.log_dir / "console.log").exists() else ""

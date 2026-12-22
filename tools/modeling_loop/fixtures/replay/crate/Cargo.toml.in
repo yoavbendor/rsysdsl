@@ -1,0 +1,17 @@
+[package]
+name = "kestrel-buoy"
+version = "0.1.0"
+edition = "2021"
+description = "Replay-test fixture: a small model the lifecycle loop's real tools run over"
+
+[workspace]
+
+[[bin]]
+name = "emit-kestrel-buoy"
+path = "src/bin/emit.rs"
+
+# @RSYSDSL@ is the checkout the test runs from (test_replay_round.py fills it in).
+[dependencies]
+sysml-dsl = { path = "@RSYSDSL@/crates/sysml-dsl" }
+sysml-std = { path = "@RSYSDSL@/crates/sysml-std" }
+sysml-emit = { path = "@RSYSDSL@/crates/sysml-emit" }

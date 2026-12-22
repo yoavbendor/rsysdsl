@@ -92,7 +92,7 @@
 | `PL004` product-specific parts (info) | A product adds its own parts | Fine for one product (a SW capability, an approval sticker); if several products need it, make it a product feature. |
 | `PL005` product edits a module in place (warning) | A product redefines the inside of a core usage | Make the change a `#[sysml::module(variant_of = ..)]` and pick it with `adapt(...)`. |
 | `product-matrix` (or a parts check) shows a product with parts it does not have, inherited through `variant_of` | The "variant" is a different design, not a modified version: a variant keeps every part of its base | Drop `variant_of` and the core usage; one feature per design, each `excludes(..)` the others, each product selects one (PATTERNS Pattern 11, "different designs"). |
-| `PL006` module variant changes nothing (warning) | A variant with no redefinition | Redefine what differs, or use the module itself. |
+| `PL006` module variant changes nothing (warning) | A variant with no redefinition | Redefine what differs, or, if the module has no attribute for the difference (a processor type), add an enum attribute to it and redefine that; else use the module itself. |
 | `PL007` requires / excludes / other core (error, lifted models) | Same as R3/R4, found in `.sysml` input | Fix the product's feature list. |
 | `PL008` identical products (warning) | Two products with the same parts, attribute values and satisfied requirements | Merge them, or model what tells them apart: a feature, a module variant, a product-specific part, or (same hardware, other use) the product's own attributes, e.g. `destination: Destination`. |
 
