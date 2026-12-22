@@ -88,11 +88,12 @@ pub enum Note {
     IngressFrameTooLarge,
     EgressFrameTooLarge,
     IngressRateLimited,
+    StorageBufferFull,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 16] = [
+    pub const LITERALS: [&'static str; 17] = [
         "",
         "queue full",
         "shared buffer full",
@@ -109,6 +110,7 @@ impl Note {
         "ingress frame too large",
         "egress frame too large",
         "ingress rate limited",
+        "storage buffer full",
     ];
 }
 

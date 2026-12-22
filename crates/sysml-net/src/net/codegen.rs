@@ -353,6 +353,8 @@ fn host_stack(v: &HostStack) -> String {
         rx_processing: dist,
         reassembly_timeout_s: float,
         reassembly_buffer_b: float,
+        rx_sink_rate_bps: |r| some(r, float),
+        rx_sink_buffer_b: |b| some(b, float),
     } not written {});
     lit("HostStack", f)
 }
@@ -836,6 +838,54 @@ fn draft_stmt(d: &Draft) -> String {
     format!("    net.drafts.push({});\n", nest(&value))
 }
 
+fn mipi_channel_stmt(ch: &MipiChannelSpec) -> String {
+    let value = lit_all(
+        "MipiChannelSpec",
+        vec![
+            ("name", text(&ch.name)),
+            ("camera", text(&ch.camera)),
+            ("ecu", text(&ch.ecu)),
+            ("port", text(&ch.port)),
+            ("virtual_channel", int(&ch.virtual_channel)),
+            ("lanes", int(&ch.lanes)),
+            ("lane_rate_bps", float(&ch.lane_rate_bps)),
+            ("frame_rate_hz", float(&ch.frame_rate_hz)),
+            ("phase_s", float(&ch.phase_s)),
+            ("active_fraction", float(&ch.active_fraction)),
+            ("bytes_per_frame", float(&ch.bytes_per_frame)),
+            ("rx_fifo_bytes", some(&ch.rx_fifo_bytes, float)),
+        ],
+    );
+    format!("    net.mipi_channel({});\n", nest(&value))
+}
+
+fn pipeline_trigger(t: &PipelineTrigger) -> String {
+    match t {
+        PipelineTrigger::MipiChannel { channel } => {
+            lit_all("PipelineTrigger::MipiChannel", vec![("channel", text(channel))])
+        }
+        PipelineTrigger::EthStream { stream } => {
+            lit_all("PipelineTrigger::EthStream", vec![("stream", text(stream))])
+        }
+    }
+}
+
+fn pipeline_stmt(p: &PipelineSpec) -> String {
+    let value = lit_all(
+        "PipelineSpec",
+        vec![
+            ("name", text(&p.name)),
+            ("ecu", text(&p.ecu)),
+            ("trigger", pipeline_trigger(&p.trigger)),
+            ("processing_delay", dist(&p.processing_delay)),
+            ("decimation", int(&p.decimation)),
+            ("max_in_flight", some(&p.max_in_flight, int)),
+            ("emits", list(&p.emits, text)),
+        ],
+    );
+    format!("    net.pipeline({});\n", nest(&value))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The module
 // ---------------------------------------------------------------------------------------------
@@ -858,6 +908,12 @@ fn body(net: &Network) -> Result<String, String> {
     }
     for s in &net.streams {
         b.push_str(&stream_stmt(s));
+    }
+    for ch in &net.mipi_channels {
+        b.push_str(&mipi_channel_stmt(ch));
+    }
+    for p in &net.pipelines {
+        b.push_str(&pipeline_stmt(p));
     }
     b.push_str(&assign("net.gptp", &gptp_fields(&net.gptp)));
     for d in &net.other_domains {

@@ -31,8 +31,9 @@ use std::net::IpAddr;
 pub use crate::spec::{
     Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, GptpSyncLink, IngressMeter,
     IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
-    MirrorEnvelope, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
-    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
+    MipiChannelSpec, MirrorEnvelope, PipelineSpec, PipelineTrigger, PortVectorMode,
+    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint,
+    TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
 };
 
 pub mod codegen;
@@ -692,6 +693,10 @@ pub struct HostStack {
     pub rx_processing: Dist,
     pub reassembly_timeout_s: f64,
     pub reassembly_buffer_b: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_sink_rate_bps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_sink_buffer_b: Option<f64>,
 }
 
 impl HostStack {
@@ -702,6 +707,8 @@ impl HostStack {
             rx_processing: Dist::default(),
             reassembly_timeout_s: 0.0,
             reassembly_buffer_b: 0.0,
+            rx_sink_rate_bps: None,
+            rx_sink_buffer_b: None,
         }
     }
 }
@@ -713,6 +720,8 @@ impl Default for HostStack {
             rx_processing: Dist::default(),
             reassembly_timeout_s: 30.0,
             reassembly_buffer_b: 4_194_304.0,
+            rx_sink_rate_bps: None,
+            rx_sink_buffer_b: None,
         }
     }
 }
@@ -1265,6 +1274,8 @@ pub struct Network {
     pub sim: SimulationConfig,
     pub loops: Vec<ControlLoop>,
     pub requirements: Vec<Requirement>,
+    pub mipi_channels: Vec<MipiChannelSpec>,
+    pub pipelines: Vec<PipelineSpec>,
     pub environment: Environment,
     /// Values and parts not decided yet; reported as warnings.
     pub drafts: Vec<Draft>,
@@ -1395,6 +1406,16 @@ impl Network {
             kind,
             evidence: None,
         });
+        self
+    }
+
+    pub fn mipi_channel(&mut self, ch: MipiChannelSpec) -> &mut Self {
+        self.mipi_channels.push(ch);
+        self
+    }
+
+    pub fn pipeline(&mut self, p: PipelineSpec) -> &mut Self {
+        self.pipelines.push(p);
         self
     }
 }
