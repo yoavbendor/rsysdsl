@@ -15,7 +15,7 @@
 #
 #   # 2. Native Anthropic API (Claude Haiku):
 #   export ANTHROPIC_API_KEY="..."
-#   ./tools/modeling_loop/modeling_agent_loop.sh --provider anthropic --model claude-haiku-4-5 ...
+#   ./tools/modeling_loop/modeling_agent_loop.sh --provider anthropic --model claude-haiku-5-5 --effort high ...
 #
 #   # 3. Google AI Studio (Gemini Flash):
 #   export GEMINI_API_KEY="..."

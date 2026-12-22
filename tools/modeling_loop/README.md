@@ -36,6 +36,11 @@ $DM/.venv/bin/python tools/modeling_loop/model_from_docs.py --docs ~/specs/pumps
   --work ~/work/pumps --model claude-haiku-5-5
 ```
 
+Running Claude: use `--provider anthropic`. An OpenAI-compatible bridge does not hand the model's reasoning back from step to
+step. The loop sends the whole conversation unchanged each step; a compaction (`--context-budget`, or a full context window)
+costs the model its reasoning so far, so leave the budget off unless a run needs it. `--effort high` makes the model think
+more. `--max-usd` uses the model's own prices; give `--prices` for a model the loop does not know.
+
 Keep examples in these files on invented products: `crates/sysml-cli/tests/no_eval_domain_terms.rs` fails on
 eval-corpus names in this folder (test files excepted).
 
