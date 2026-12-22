@@ -1165,6 +1165,11 @@ def _rsysdsl_bin(repo: Path, explicit: str | None = None, env: Mapping[str, str]
     return "rsysdsl"
 
 
+def _rsysdsl_cmd(exe: str) -> list[str]:
+    """How to run `rsysdsl` from its checkout: the chosen binary, or through cargo when there is none yet."""
+    return [exe] if shutil.which(exe) else ["cargo", "run", "-q", "--bin", "rsysdsl", "--"]
+
+
 def _actionable_review_findings(report: dict) -> list[dict]:
     """Return the error and warning findings. Info findings never gate `finish` (see `_info_review_findings`)."""
     out = []
@@ -1714,7 +1719,7 @@ def main(argv: list[str] | None = None) -> None:
     if not (a.crate_dir / "Cargo.toml").exists():
         print(f"[setup] Scaffolding {a.crate_name} at {a.crate_dir}...", flush=True)
         subprocess.run(
-            ["cargo", "run", "-q", "--bin", "rsysdsl", "--", "new", "--dir", str(a.crate_dir), a.crate_name, "--split"]
+            _rsysdsl_cmd(a.rsysdsl_exe) + ["new", "--dir", str(a.crate_dir), a.crate_name, "--split"]
             + (["--product-line"] if pl else []),
             cwd=str(a.rsysdsl_repo), env=rsys_env, check=True,
         )

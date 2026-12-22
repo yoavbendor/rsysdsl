@@ -302,6 +302,14 @@ def test_review_dossier_always_reemits_the_sysml(tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8") == "fresh" and md == "" and report["findings"] == []
 
 
+def test_a_built_rsysdsl_is_used_instead_of_compiling_it_again(tmp_path):
+    exe = tmp_path / "rsysdsl"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert loop._rsysdsl_cmd(str(exe)) == [str(exe)]
+    assert loop._rsysdsl_cmd(str(tmp_path / "none"))[:2] == ["cargo", "run"]
+
+
 def test_rsysdsl_bin_is_pinned_not_chosen_by_mtime(tmp_path):
     repo = tmp_path / "repo"
     rel, dbg = repo / "target" / "release" / "rsysdsl", repo / "target" / "debug" / "rsysdsl"
