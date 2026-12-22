@@ -355,6 +355,17 @@ to the same `NetSpec` the SysML path builds: `net::reference::baseline8()` equal
 elaborated `NetSensorsRef.sysml` field by field and simulates identically
 (`tests/rust_model.rs`).
 
+**One description per setting.** `NetSpec` holds the model's own `EthPort`, `PtpClock` and
+`HostStack`, resolved: defaults filled in, bad VLAN IDs dropped, the queue map given. To add a
+port, clock or host stack setting:
+
+1. Add the field and its default in `src/net/mod.rs`.
+2. Give it a writer in `src/net/codegen.rs`; the code does not compile without one.
+3. Read it in `src/elaborate.rs` if SysML models should be able to set it.
+
+Bridges, NICs, links, streams and gPTP settings still have their own `*Spec` types, copied field
+by field in `lower.rs` and `import.rs`.
+
 `LiveSim` keeps the model during the run:
 
 - `run_until(t)` runs in pieces. Pieces give the same run as one call (`tests/live_sim.rs`).

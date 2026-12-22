@@ -124,7 +124,7 @@ fn exact_drift_and_start_offset_replace_the_draw_for_that_clock_only() {
     let set = spec_with(&[base[0], base[1], &drift, &offset]);
     let ni = set.node_index(&node).unwrap();
     assert_eq!(set.nodes[ni].clock.drift_ppm, Some(12.5));
-    assert!((set.nodes[ni].clock.initial_offset_s.unwrap() - 2e-4).abs() < 1e-12);
+    assert!((set.nodes[ni].clock.start_offset_s.unwrap() - 2e-4).abs() < 1e-12);
     assert_eq!(set.warnings, spec.warnings, "the settings add no warning");
 
     let (a, _) = sysml_net::sim::simulate(spec).unwrap();

@@ -3,6 +3,7 @@
 //! Every field comes from a SysmlStdNet attribute (model value, or the library default). All
 //! quantities are SI: seconds, bit/s for rates, bytes for sizes.
 
+use crate::net::{EthPort, HostStack, PtpClock};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,62 +84,30 @@ impl Default for Dist {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ServoSpec {
-    pub kp: f64,
-    pub ki: f64,
-    pub freq_clamp_ppm: f64,
-    pub max_freq_step_ppm: f64,
-    pub step_threshold_s: f64,
-    pub lock_threshold_s: f64,
-    pub lock_count: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClockSpec {
-    pub drift_bound_ppm: f64,
-    /// Exact drift (ppm) when the model gives one; else drawn in +-`drift_bound_ppm`.
-    #[serde(default)]
-    pub drift_ppm: Option<f64>,
-    /// Exact offset (s) at t = 0 when the model gives one; else drawn in +-the bound.
-    #[serde(default)]
-    pub initial_offset_s: Option<f64>,
-    pub drift_wander_ppm_per_s: f64,
-    pub initial_offset_bound_s: f64,
-    pub timestamp_resolution_s: f64,
-    pub timestamp_point: TimestampPoint,
-    pub timestamp_jitter: Dist,
-    pub servo: ServoSpec,
-}
-
+/// A port of the network as it runs: the model's own [`EthPort`], resolved, and what the node
+/// gives it. Reads and writes like the `EthPort` it holds.
+///
+/// Resolved means: `vlans` has at least one valid ID (so `native_vlan` is at its default),
+/// `pcp_to_queue` is given, and `live` is at its default.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortSpec {
-    pub name: String,
-    pub link_speed_bps: f64,
-    pub phy_tx_latency_s: f64,
-    pub phy_rx_latency_s: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gptp_vlan: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_size_limits: Option<FrameSizeLimits>,
-    /// PCP -> queue (identity unless the model says otherwise). Queue 7 is served first.
-    pub pcp_to_queue: [u8; 8],
+    #[serde(flatten)]
+    pub port: EthPort,
     /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
     pub queue_capacity_b: [Option<f64>; 8],
-    /// `macAddress`; `None`: derived from the model's structure (`wire::port_mac`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac: Option<[u8; 6]>,
-    /// `ipAddress` / `prefixLength`; `None`: derived (`wire::ipv4_of` / `ipv6_of`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ip: Option<std::net::IpAddr>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix_len: Option<u8>,
-    /// VLANs the port carries (`vlans`, else its `nativeVlan`).
-    #[serde(default = "default_vlans")]
-    pub vlans: Vec<u16>,
-    /// Configuration checks allowed on this port (`allow`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<Allow>,
+}
+
+impl std::ops::Deref for PortSpec {
+    type Target = EthPort;
+    fn deref(&self) -> &EthPort {
+        &self.port
+    }
+}
+
+impl std::ops::DerefMut for PortSpec {
+    fn deref_mut(&mut self) -> &mut EthPort {
+        &mut self.port
+    }
 }
 
 /// Ethernet wire lengths in bytes, including the FCS and excluding preamble and IFG.
@@ -147,10 +116,6 @@ pub struct FrameSizeLimits {
     pub rx_untagged: u32,
     pub rx_tagged: u32,
     pub tx: u32,
-}
-
-fn default_vlans() -> Vec<u16> {
-    vec![1]
 }
 
 /// `allow = ("mac_clash: <reason>")`: a configuration check (`crate::check`) that may fail on
@@ -177,7 +142,7 @@ pub enum LoopProtection {
 impl PortSpec {
     /// Lower a checked Rust model policy into the legacy simulator fields.
     pub fn apply_queue_policy(&mut self, policy: &crate::model::EgressQueuePolicy) {
-        self.pcp_to_queue = *policy.pcp_to_queue();
+        self.port.pcp_to_queue = Some(*policy.pcp_to_queue());
         self.queue_capacity_b = policy.capacities().map(|c| c.map(|b| b.bytes() as f64));
     }
 }
@@ -422,22 +387,14 @@ pub enum VlanEdit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HostSpec {
-    pub tx_processing: Dist,
-    pub rx_processing: Dist,
-    pub reassembly_timeout_s: f64,
-    pub reassembly_buffer_b: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeSpec {
     pub name: String,
     pub kind: NodeKind,
     pub type_name: String,
-    pub clock: ClockSpec,
+    pub clock: PtpClock,
     pub ports: Vec<PortSpec>,
     pub bridge: Option<BridgeSpec>,
-    pub host: HostSpec,
+    pub host: HostStack,
     /// Sensors: average data rate (bit/s) and frame rate (Hz).
     pub avg_data_rate_bps: Option<f64>,
     pub frame_rate_hz: Option<f64>,

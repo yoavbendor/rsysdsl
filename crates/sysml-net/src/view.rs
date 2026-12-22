@@ -393,7 +393,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
                 name: p.name.clone(),
                 speed_bps: p.link_speed_bps,
                 vlans: p.vlans.clone(),
-                pcp_to_queue: p.pcp_to_queue,
+                pcp_to_queue: p.queue_map(),
                 queue_capacity_b: p.queue_capacity_b,
                 shared_buffer_b: n.bridge.as_ref().and_then(|b| b.shared_buffer_b),
                 frame_size_limits: p.frame_size_limits,

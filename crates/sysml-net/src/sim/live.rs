@@ -553,10 +553,11 @@ impl NetSim {
             for (pi, (p, q)) in a.ports.iter().zip(&b.ports).enumerate() {
                 let rt = &mut self.ports[self.nodes[ni].port_base + pi];
                 if p.pcp_to_queue != q.pcp_to_queue {
-                    rt.pcp_to_queue = q.pcp_to_queue;
+                    rt.pcp_to_queue = q.queue_map();
                     out.push(format!(
                         "{path}.{}.pcpToQueue = {:?}",
-                        q.name, q.pcp_to_queue
+                        q.name,
+                        q.queue_map()
                     ));
                 }
                 if p.queue_capacity_b != q.queue_capacity_b {

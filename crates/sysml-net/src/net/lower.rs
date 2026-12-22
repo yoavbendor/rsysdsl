@@ -8,13 +8,9 @@
 
 use super::*;
 use crate::spec::{
-    BridgeSpec, ClockSpec, ControlLoopSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NicSpec,
-    NodeKind, NodeSpec, PortSpec, RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec,
-    TrafficSpec,
+    BridgeSpec, ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NicSpec, NodeKind, NodeSpec,
+    PortSpec, RequirementSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
-
-/// Identity PCP -> queue map (`PCP p -> queue p`, queue 7 served first).
-const IDENTITY_PCP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 impl Network {
     /// Lower the model into the simulator's resolved specification.
@@ -254,12 +250,7 @@ fn lower_bridge(
         clock,
         ports,
         bridge: Some(bridge),
-        host: HostSpec {
-            tx_processing: Dist::default(),
-            rx_processing: Dist::default(),
-            reassembly_timeout_s: 0.0,
-            reassembly_buffer_b: 0.0,
-        },
+        host: HostStack::none(),
         avg_data_rate_bps: None,
         frame_rate_hz: None,
         grandmaster_capable: b.grandmaster_capable,
@@ -296,12 +287,7 @@ fn lower_station(
         clock,
         ports,
         bridge: None,
-        host: HostSpec {
-            tx_processing: st.stack.tx_processing,
-            rx_processing: st.stack.rx_processing,
-            reassembly_timeout_s: st.stack.reassembly_timeout_s,
-            reassembly_buffer_b: st.stack.reassembly_buffer_b,
-        },
+        host: st.stack.clone(),
         avg_data_rate_bps: sensor.and_then(|s| s.avg_data_rate_bps),
         frame_rate_hz: sensor.and_then(|s| s.frame_rate_hz),
         grandmaster_capable: st.grandmaster_capable,
@@ -381,23 +367,20 @@ fn tcam_rules(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Vec<crate::spec::Tc
     out
 }
 
-/// `port_spec` of the elaborator. The node's egress setting wins over the port's own PCP map.
+/// The model's port, resolved as [`PortSpec`] says. The node's egress setting wins over the
+/// port's own PCP map.
 fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortSpec {
     let c = format!("{ctx}.{}", p.name);
     PortSpec {
-        name: p.name.clone(),
-        link_speed_bps: p.link_speed_bps,
-        phy_tx_latency_s: p.phy_tx_latency_s,
-        phy_rx_latency_s: p.phy_rx_latency_s,
-        gptp_vlan: p.gptp_vlan,
-        frame_size_limits: p.frame_size_limits,
-        pcp_to_queue: eg.pcp_to_queue.or(p.pcp_to_queue).unwrap_or(IDENTITY_PCP),
+        port: EthPort {
+            vlans: lower_vlans(p, &c, w),
+            native_vlan: EthPort::default().native_vlan,
+            prefix_len: p.prefix_len.map(|v| v.min(128)),
+            pcp_to_queue: Some(eg.pcp_to_queue.unwrap_or(p.queue_map())),
+            live: Default::default(),
+            ..p.clone()
+        },
         queue_capacity_b: [eg.queue_capacity_b; 8],
-        mac: p.mac,
-        ip: p.ip,
-        prefix_len: p.prefix_len.map(|v| v.min(128)),
-        vlans: lower_vlans(p, &c, w),
-        allow: p.allow.clone(),
     }
 }
 
@@ -450,31 +433,15 @@ fn lower_shaper(
     })
 }
 
-fn lower_clock(c: &PtpClock, cx: &str, w: &mut Vec<String>) -> ClockSpec {
+fn lower_clock(c: &PtpClock, cx: &str, w: &mut Vec<String>) -> PtpClock {
     if c.timestamp_point == TimestampPoint::Software {
         w.push(format!(
             "{cx}.timestampPoint = software: stack timestamping latency is not simulated yet; timestamps are taken at the MAC"
         ));
     }
-    let s = &c.servo;
-    ClockSpec {
-        drift_bound_ppm: c.nominal_drift_ppm,
-        drift_ppm: c.drift_ppm,
-        initial_offset_s: c.start_offset_s,
-        drift_wander_ppm_per_s: c.drift_wander_ppm_per_s,
-        initial_offset_bound_s: c.initial_offset_s,
-        timestamp_resolution_s: c.timestamp_resolution_s,
-        timestamp_point: c.timestamp_point,
-        timestamp_jitter: c.timestamp_jitter,
-        servo: ServoSpec {
-            kp: s.kp,
-            ki: s.ki,
-            freq_clamp_ppm: s.freq_clamp_ppm,
-            max_freq_step_ppm: s.max_freq_step_ppm,
-            step_threshold_s: s.step_threshold_s,
-            lock_threshold_s: s.lock_threshold_s,
-            lock_count: s.lock_count,
-        },
+    PtpClock {
+        live: Default::default(),
+        ..c.clone()
     }
 }
 
