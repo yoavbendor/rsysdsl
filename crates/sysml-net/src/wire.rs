@@ -257,6 +257,7 @@ pub enum PtpMsg {
         origin_ns: f64,
         correction_ns: f64,
         rate_ratio: f64,
+        time_base: TimeBase,
     },
     PdelayReq,
     /// Request receipt timestamp t2 (responder time, ns) and the requester's port identity.
@@ -269,6 +270,15 @@ pub enum PtpMsg {
         t3_ns: f64,
         requester: ([u8; 8], u16),
     },
+}
+
+/// What a Follow_Up says about jumps of the grandmaster's time (802.1AS 11.4.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TimeBase {
+    /// gmTimeBaseIndicator: counts the jumps.
+    pub indicator: u16,
+    /// lastGmPhaseChange (ns).
+    pub last_phase_change_ns: f64,
 }
 
 /// Header values common to a node's gPTP messages.
@@ -340,7 +350,11 @@ pub fn ptp_message(msg: &PtpMsg, h: &PtpHeader) -> Vec<u8> {
     b.push(interval);
     match msg {
         PtpMsg::Sync => b.extend([0; 10]), // two-step: originTimestamp reserved
-        PtpMsg::FollowUp { rate_ratio, .. } => {
+        PtpMsg::FollowUp {
+            rate_ratio,
+            time_base,
+            ..
+        } => {
             b.extend(ts);
             // Follow_Up information TLV (802.1AS 11.4.4.3).
             b.extend(0x0003u16.to_be_bytes()); // ORGANIZATION_EXTENSION
@@ -348,8 +362,11 @@ pub fn ptp_message(msg: &PtpMsg, h: &PtpHeader) -> Vec<u8> {
             b.extend([0x00, 0x80, 0xc2, 0x00, 0x00, 0x01]);
             let csro = ((rate_ratio - 1.0) * 2f64.powi(41)).round() as i32;
             b.extend(csro.to_be_bytes());
-            // gmTimeBaseIndicator, lastGmPhaseChange, scaledLastGmFreqChange (fixed GM: 0)
-            b.extend([0; 2 + 12 + 4]);
+            b.extend(time_base.indicator.to_be_bytes());
+            // lastGmPhaseChange: ScaledNs, a 96-bit signed count of 2^-16 ns.
+            let phase = (time_base.last_phase_change_ns * 65536.0).round() as i128;
+            b.extend(&phase.to_be_bytes()[4..]);
+            b.extend([0; 4]); // scaledLastGmFreqChange
         }
         PtpMsg::PdelayReq => b.extend([0; 20]),
         PtpMsg::PdelayResp { requester, .. } | PtpMsg::PdelayRespFu { requester, .. } => {
@@ -462,6 +479,10 @@ mod tests {
                 origin_ns: 2_000_000_005.25,
                 correction_ns: 1.5,
                 rate_ratio: 1.0 + 1e-6,
+                time_base: TimeBase {
+                    indicator: 2,
+                    last_phase_change_ns: -1.5,
+                },
             },
             &h,
         );
@@ -477,6 +498,11 @@ mod tests {
         assert_eq!(&fu[44..48], &[0, 3, 0, 28]);
         let csro = i32::from_be_bytes(fu[54..58].try_into().unwrap());
         assert_eq!(csro, (1e-6 * 2f64.powi(41)).round() as i32);
+        // gmTimeBaseIndicator, then lastGmPhaseChange: -1.5 ns as a signed count of 2^-16 ns.
+        assert_eq!(&fu[58..60], &2u16.to_be_bytes());
+        let mut phase = [0xffu8; 12];
+        phase[4..].copy_from_slice(&(-98304i64).to_be_bytes());
+        assert_eq!(&fu[60..72], &phase);
         // A clock that starts behind the epoch reads a little less, never 0.
         let r = ptp_message(
             &PtpMsg::PdelayResp {

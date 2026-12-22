@@ -113,9 +113,30 @@ pub fn ipv6_of(spec: &NetSpec, node: usize) -> [u8; 16] {
         .unwrap_or_else(|| wire::ipv6_of(node))
 }
 
-/// gPTP clockIdentity: the node's port-0 MAC as EUI-64.
-pub fn clock_identity(spec: &NetSpec, node: usize) -> [u8; 8] {
-    let m = mac_of(spec, node, 0);
+/// The IPv4 address a node uses on port `port`: that port's own, else the node's.
+pub fn port_ipv4_of(spec: &NetSpec, node: usize, port: usize) -> [u8; 4] {
+    match spec.nodes[node].ports[port].ip {
+        Some(IpAddr::V4(a)) => a.octets(),
+        _ => ipv4_of(spec, node),
+    }
+}
+
+/// The IPv6 address a node uses on port `port`: that port's own, else the node's.
+pub fn port_ipv6_of(spec: &NetSpec, node: usize, port: usize) -> [u8; 16] {
+    match spec.nodes[node].ports[port].ip {
+        Some(IpAddr::V6(a)) => a.octets(),
+        _ => ipv6_of(spec, node),
+    }
+}
+
+/// gPTP clockIdentity of the clock behind a node's port `port`, as EUI-64: from the MAC of the
+/// port the clock is tied to, or of port 0 for the node's main clock.
+pub fn clock_identity(spec: &NetSpec, node: usize, port: usize) -> [u8; 8] {
+    let own = match spec.nodes[node].clock_of_port(port) {
+        0 => 0,
+        _ => port,
+    };
+    let m = mac_of(spec, node, own);
     [m[0], m[1], m[2], 0xff, 0xfe, m[3], m[4], m[5]]
 }
 

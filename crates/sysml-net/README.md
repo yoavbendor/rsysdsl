@@ -21,6 +21,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 | `sysml/SysmlStdNet.sysml` | The library. Every simulator knob is an attribute with a visible `default`. |
 | `sysml/NetSensorsRef.sysml` | Baseline8: 8 sensors (2 per class), 2 time-aware bridges, 2 ECUs, 1 actuator. |
 | `src/net/` | The Rust model: the SysmlStdNet vocabulary as typed parts (`mod.rs`), lowering to `NetSpec` (`lower.rs`), Baseline8 in Rust (`reference.rs`), laws (`dynamics.rs`), drafts (`draft.rs`). |
+| `src/sim/domains.rs` | gPTP domains: trees, a clock per node and domain, time steps. |
 | `src/sim/live.rs` | `LiveSim`: a run that keeps its Rust model live; mid-run changes and laws. |
 | `src/elaborate.rs` | IR → `NetSpec`: specialization chains, redefinitions, `:> ports` subsetting, `--set` overrides. |
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
@@ -89,6 +90,10 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - Time-aware bridges correct for residence time and rate ratio. Transparent bridges forward gPTP like data, so their queueing becomes time error.
   - A PI servo with the `unlocked → locking → locked → holdover` state machine and the sync receipt timeout.
   - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh` (upstream: Sync is taken; downstream: Sync is sent), and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
+  - The fixed roles above are the automotive profile (`AutomotiveGptpProfile`, the default): no
+    Announce and no best-clock selection. `StandardGptpProfile` has the 802.1AS defaults; its
+    BMCA is not simulated, so the grandmaster stays the modelled one and the run warns.
+  - Several domains at once, and several clocks per node: see [Several clocks](#several-clocks).
 - **Traffic.**
   - Release patterns: `paced`, `perLineBurst`, `singleBurst`, over `activeFraction` of each period.
   - UDP datagrams of `udpPayloadPerDatagram`. IPv4 fragments at 1480 B; IPv6 uses a fragment header, at 1448 B.
@@ -356,7 +361,7 @@ elaborated `NetSensorsRef.sysml` field by field and simulates identically
 (`tests/rust_model.rs`).
 
 **One description per setting.** `NetSpec` holds the model's own `EthPort`, `PtpClock`,
-`HostStack`, `Bridge` and `Nic`, resolved: defaults filled in, bad VLAN IDs and TCAM rules
+`HostStack`, `Bridge`, `Nic` and `GptpDomain`, resolved: defaults filled in, bad VLAN IDs and TCAM rules
 dropped, the queue map given. To add a setting to one of these:
 
 1. Add the field and its default in `src/net/mod.rs`.
@@ -366,7 +371,10 @@ dropped, the queue map given. To add a setting to one of these:
 In a resolved network a bridge's ports, queues, clock and grandmaster ability and a NIC's shaper
 are at the node (`NodeSpec`); read them there, not in `NodeSpec.bridge` or `NodeSpec.nic`.
 
-Links, streams, gPTP and simulation settings still have their own `*Spec` types, copied field by
+A resolved domain is `GptpSpec`: the profile is at `spec.gptp.profile`, and `grandmaster` is the
+node's index.
+
+Links, streams and simulation settings still have their own `*Spec` types, copied field by
 field in `lower.rs` and `import.rs`.
 
 `LiveSim` keeps the model during the run:
@@ -483,6 +491,55 @@ match it (offset 19 in a tagged IPv4 frame, mask `0xfc`). Hits are recorded unde
 gets a warning and never matches (`tests/tcam.rs`). gPTP frames carry no packet yet, so the
 rules do not see them.
 
+## Several clocks
+
+A vehicle often has two time bases: one on UTC from a GPS receiver, which may jump, and a
+monotonic one for sensors, ECUs and logs. Each is a gPTP domain with its own grandmaster, tree and
+profile (`domainNumber`, Sync interval, timeouts, asCapable rule):
+
+```sysml
+part utc : GptpDomain {
+    ref :>> grandmaster = gps.clock;
+    :>> timeSource = TimeSource::external;                       // true time, not the crystal
+    :>> timeStep = -0.004 [s]; :>> timeStepAt = 20.0 [s];        // a GPS correction
+}
+part mono : GptpDomain {
+    ref :>> grandmaster = safety.clock;
+    attribute :>> profile : AutomotiveGptpProfile { :>> domainNumber = 1; :>> logSyncInterval = -5; }
+}
+part logger : EndStation {
+    port eth1 : EthPort;                                         // next to the inherited `eth`
+    part clock1 : PtpClock { :>> ethPort = "eth1"; }             // the clock of that port
+    attribute :>> timeDomain = "mono";                           // what its applications use
+}
+```
+
+In Rust: `Network::gptp` and `Network::other_domains`, `EndStation::other_ports`, `other_clocks`
+and `time_domain`. The domain with the lowest number is the main one.
+
+- **A clock is a part of its node, tied to a port.** It has its own oscillator and servo, stamps
+  that port's gPTP messages and is synchronized through it. Ports without one use the node's
+  `clock`. A station does not forward between its ports.
+- **A node is in the domains that reach it:** one, several or none. A clock's `domains` limits it
+  to the named ones. One port can also carry several domains; its clock then keeps a time for
+  each, on one oscillator.
+- **Applications** release and stamp on `timeDomain`; without it, on the first domain that
+  reaches the node.
+- **Nothing couples the domains.** A node in two records the difference between its clocks
+  (`<node>.crossOffset[<domain>]`), as a logger would for converting offline, and the summary's
+  `cross_domain` says how far that record is from the true difference.
+- **Pdelay** is measured once per link and serves all its domains, with `domainNumber` 0 on the
+  wire when there are several. The settings of the first domain on the link apply; each domain
+  judges asCapable by its own profile.
+- **A time step** sets the Follow_Up's gmTimeBaseIndicator and lastGmPhaseChange.
+- **Streams** on a node with several ports use the port the flow names (`to logger.eth1`).
+- **States:** the main domain under `<node>.<clock>`, another under
+  `<node>.<clock>.domains[<name>]`. The summary's `clocks` has a row per node and domain, and a
+  `SyncAccuracy` requirement is checked in the domain that satisfies it.
+
+A clock is synchronized through one port per domain: the same domain on two ports of a node, as
+for redundancy, is not simulated. (`tests/gptp_domains.rs`)
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.
@@ -502,7 +559,7 @@ The simulator reports each of these as a warning; none is ignored silently.
 | CBS / TAS shapers | P3 |
 | 802.3br preemption | P3 |
 | Cut-through forwarding | P3 |
-| BMCA | P3 |
+| Announce and BMCA (`bmcaEnabled`) | P3 |
 | Closed control loops | P4 |
 | Prefixed units (G8) | — |
 

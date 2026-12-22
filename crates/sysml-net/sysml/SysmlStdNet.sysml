@@ -66,6 +66,10 @@ library package SysmlStdNet {
         enum timeAware;      // 802.1Qbv TAS (gate control list)
         enum asynchronous;   // 802.1Qcr ATS
     }
+    enum def TimeSource {
+        doc /* What keeps a grandmaster's time: its own oscillator, or an external reference such as GPS (true time). */
+        enum oscillator; enum external;
+    }
     enum def ServoState { enum unlocked; enum locking; enum locked; enum holdover; }
     enum def ExecutionModel {
         doc /* When a controller reads inputs and writes outputs. */
@@ -115,11 +119,13 @@ library package SysmlStdNet {
         attribute timestampPoint : TimestampPoint default TimestampPoint::phy;
         attribute timestampJitter : DurationDistribution;
         part servo : ClockServo;
+        attribute domains : String[0..*];                        // names of the GptpDomains it follows; absent: every domain that reaches its port
+        attribute ethPort : String[0..1];                        // a further clock of an end station: the name of the port it is tied to
     }
 
     attribute def GptpProfile {
-        doc /* One gPTP domain, P2P (peer delay) mechanism. Intervals are log2 seconds as in 802.1AS. */
-        attribute domainNumber : Natural default 0;
+        doc /* How one gPTP domain runs: P2P (peer delay) mechanism, fixed grandmaster. Intervals are log2 seconds as in 802.1AS. */
+        attribute domainNumber : Natural default 0;             // 0 to 127, different for every domain
         attribute logSyncInterval : Integer default -3;
         attribute logPdelayReqInterval : Integer default 0;
         attribute logAnnounceInterval : Integer default 0;
@@ -133,10 +139,25 @@ library package SysmlStdNet {
         attribute ptpPcp : Natural default 7;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
     }
 
+    attribute def AutomotiveGptpProfile :> GptpProfile {
+        doc /* Automotive gPTP: fixed grandmaster and port roles, no Announce, no best-clock selection, ports asCapable from start-up. */
+        attribute :>> bmcaEnabled default false;
+        attribute :>> asCapableStatic default true;
+    }
+
+    attribute def StandardGptpProfile :> GptpProfile {
+        doc /* IEEE 802.1AS: ports become asCapable from Pdelay. Announce and best-clock selection are not simulated (a warning says so). */
+        attribute :>> bmcaEnabled default true;
+        attribute :>> asCapableStatic default false;
+    }
+
     part def GptpDomain {
-        doc /* The single shared time domain. `grandmaster` names the GM clock (static profile). */
+        doc /* One time domain. A system may hold several, each with its own profile and domainNumber; the lowest domainNumber is the main one. `grandmaster` names the GM clock. */
         attribute profile : GptpProfile;
         ref grandmaster : PtpClock;
+        attribute timeSource : TimeSource default TimeSource::oscillator; // what keeps the grandmaster's time
+        attribute timeStep : DurationValue[0..1];          // the grandmaster's time jumps by this (a GPS correction); absent: monotonic
+        attribute timeStepAt : DurationValue default 0.0 [s]; // when it jumps
         attribute ptpEpoch : Real default 1767225637.0;    // PTP (TAI) seconds the GM reads at simulation start (2026-01-01 UTC)
         attribute currentUtcOffset : Integer default 37;  // TAI - UTC seconds; hosts stamp data in UTC
     }
@@ -236,7 +257,10 @@ library package SysmlStdNet {
     }
 
     part def EndStation {
-        doc /* Any network node with its own clock (sensor, ECU, actuator). */
+        doc /* Any network node with its own clock (sensor, ECU, actuator).
+             * Further ports (`port eth1 : EthPort`) may have their own clocks: `part clock1 : PtpClock { :>> ethPort = "eth1"; }`.
+             * Ports without one use `clock`. A station does not forward between its ports. */
+        attribute timeDomain : String[0..1]; // name of the GptpDomain whose time its applications use; absent: the first (lowest domainNumber) that reaches it
         part clock : PtpClock;
         ref :>> localClock = clock;
         attribute isGrandmasterCapable : Boolean default false;

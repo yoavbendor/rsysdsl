@@ -13,20 +13,21 @@ pub(super) struct TimingTree {
 impl TimingTree {
     pub(super) fn from_model(
         spec: &NetSpec,
+        dom: usize,
         nodes: &[NodeRt],
         ports: &[PortRt],
     ) -> Result<Option<Self>, String> {
-        if spec.gptp.sync_links.is_empty() {
+        let g = spec.domain(dom);
+        if g.sync_links.is_empty() {
             return Ok(None);
         }
-        let error = |detail: &str| format!("{}.{}: {detail}", spec.system, spec.gptp.name);
-        if spec.gptp.bmca_enabled || !spec.gptp.two_step {
+        let error = |detail: &str| format!("{}.{}: {detail}", spec.system, g.name);
+        if g.profile.bmca_enabled || !g.profile.two_step {
             return Err(error(
                 "an explicit timing tree requires static two-step gPTP",
             ));
         }
-        let gm = spec
-            .gptp
+        let gm = g
             .grandmaster
             .filter(|&node| node < nodes.len())
             .ok_or_else(|| error("an explicit timing tree requires a grandmaster"))?;
@@ -35,7 +36,7 @@ impl TimingTree {
             slaves: HashSet::new(),
             intervals_ns: HashMap::new(),
         };
-        for binding in &spec.gptp.sync_links {
+        for binding in &g.sync_links {
             let (index, link) = spec
                 .links
                 .iter()
@@ -108,20 +109,27 @@ impl TimingTree {
         self.masters.get(&link) == Some(&node)
     }
 
-    pub(super) fn pdelay(&self, port: usize, default: u64) -> u64 {
-        self.intervals_ns.get(&port).copied().unwrap_or(default)
+    pub(super) fn pdelay(&self, port: usize) -> Option<u64> {
+        self.intervals_ns.get(&port).copied()
     }
 
-    pub(super) fn check_reachable(&self, spec: &NetSpec, seen: &[bool]) -> Result<(), String> {
+    pub(super) fn check_reachable(
+        &self,
+        spec: &NetSpec,
+        dom: usize,
+        seen: &[Option<usize>],
+    ) -> Result<(), String> {
         if let Some((node, _)) = spec
             .nodes
             .iter()
             .enumerate()
-            .find(|(i, _)| self.slaves.contains(i) && !seen[*i])
+            .find(|(i, _)| self.slaves.contains(i) && seen[*i].is_none())
         {
             return Err(format!(
                 "{}.{}: {} is unreachable in the configured timing tree",
-                spec.system, spec.gptp.name, spec.nodes[node].name
+                spec.system,
+                spec.domain(dom).name,
+                spec.nodes[node].name
             ));
         }
         Ok(())

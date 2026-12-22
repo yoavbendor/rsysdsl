@@ -122,7 +122,7 @@ fn structural_changes_are_refused() {
         "{e}"
     );
     let mut s = sim.spec.clone();
-    s.gptp.log_sync_interval = -2;
+    s.gptp.profile.log_sync_interval = -2;
     assert!(sim.apply_spec(&s).unwrap_err().contains("gPTP"));
     let mut s = sim.spec.clone();
     s.sim.duration_s = 0.05;

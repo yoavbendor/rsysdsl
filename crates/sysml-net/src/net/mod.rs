@@ -183,6 +183,18 @@ pub struct ClockServo {
     pub lock_count: u32,
 }
 
+/// A further clock of an end station: a subcomponent with its own oscillator and servo, tied to
+/// one of the station's Ethernet ports (a NIC's hardware clock). It timestamps that port's gPTP
+/// messages and is synchronized through it. Ports without one use the station's main clock.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PortClock {
+    pub name: String,
+    /// The name of the port it is tied to.
+    pub port: String,
+    #[serde(flatten)]
+    pub clock: PtpClock,
+}
+
 impl Default for ClockServo {
     fn default() -> Self {
         Self {
@@ -217,6 +229,9 @@ pub struct PtpClock {
     pub timestamp_point: TimestampPoint,
     pub timestamp_jitter: Dist,
     pub servo: ClockServo,
+    /// The gPTP domains this clock follows, by name. Empty: every domain that reaches its port.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
     /// What the run has made of this clock so far (written by [`crate::sim::LiveSim`]).
     #[serde(skip)]
     pub live: Live<ClockLive>,
@@ -234,26 +249,86 @@ impl Default for PtpClock {
             timestamp_point: TimestampPoint::Phy,
             timestamp_jitter: Dist::default(),
             servo: ClockServo::default(),
+            domains: Vec::new(),
             live: Live::default(),
         }
     }
 }
 
-/// `GptpProfile`.
-#[derive(Debug, Clone, PartialEq)]
+/// `GptpProfile`: how one gPTP domain runs. Each domain has its own, so profiles can be mixed.
+///
+/// The grandmaster and the port roles are fixed: the simulator sends no Announce messages and
+/// runs no best-clock selection (BMCA). That is the automotive profile, [`Self::automotive`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GptpProfile {
+    /// 0 to 127, different for every domain of a network.
+    #[serde(default)]
     pub domain_number: u8,
     pub log_sync_interval: i32,
     pub log_pdelay_req_interval: i32,
+    /// Kept for the model; no Announce is simulated.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub log_announce_interval: i32,
     pub sync_receipt_timeout: u32,
     pub allowed_lost_responses: u32,
     pub neighbor_prop_delay_thresh_s: f64,
+    /// Not simulated: a warning says so and the grandmaster stays fixed.
     pub bmca_enabled: bool,
     pub two_step: bool,
+    /// Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
+    /// only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
+    /// delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
+    #[serde(default = "default_true")]
     pub as_capable_static: bool,
+    /// Pdelay exchanges the neighborRateRatio estimate spans.
+    #[serde(rename = "nrr_window", default = "default_nrr_window")]
     pub neighbor_rate_ratio_window: u32,
+    /// Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS)
+    /// unless the port has a `gptp_vlan`.
     pub ptp_pcp: u8,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_nrr_window() -> u32 {
+    8
+}
+fn default_ptp_epoch_s() -> u64 {
+    crate::spec::DEFAULT_PTP_EPOCH_S
+}
+fn default_utc_offset_s() -> i32 {
+    37
+}
+
+impl GptpProfile {
+    /// Automotive gPTP: a fixed grandmaster and fixed port roles, no Announce, no best-clock
+    /// selection, and ports that are asCapable from start-up. Also the default.
+    pub fn automotive() -> Self {
+        Self::default()
+    }
+
+    /// IEEE 802.1AS: ports become asCapable once Pdelay has measured their link. Its Announce
+    /// messages and best-clock selection are not simulated: a warning says so, and the
+    /// grandmaster is the domain's [`GptpDomain::grandmaster`].
+    pub fn standard() -> Self {
+        Self {
+            bmca_enabled: true,
+            as_capable_static: false,
+            ..Self::default()
+        }
+    }
+
+    /// This profile in domain `number`.
+    pub fn in_domain(self, number: u8) -> Self {
+        Self {
+            domain_number: number,
+            ..self
+        }
+    }
 }
 
 impl Default for GptpProfile {
@@ -275,15 +350,65 @@ impl Default for GptpProfile {
     }
 }
 
-/// `GptpDomain`.
-#[derive(Debug, Clone, PartialEq)]
+/// What keeps a grandmaster's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeSource {
+    /// Its own oscillator, with the clock's drift and start offset.
+    #[default]
+    Oscillator,
+    /// An external reference such as GPS: true time.
+    External,
+}
+
+impl TimeSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oscillator => "oscillator",
+            Self::External => "external",
+        }
+    }
+    fn is_oscillator(&self) -> bool {
+        *self == Self::Oscillator
+    }
+}
+
+/// A jump of a grandmaster's time.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TimeStep {
+    pub at_s: f64,
+    /// Positive: forwards.
+    pub by_s: f64,
+}
+
+/// `GptpDomain`: one time base with its grandmaster, its tree and its profile. A saved network
+/// has the profile's values beside the domain's own, and the grandmaster as a node index.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GptpDomain {
     pub name: String,
+    #[serde(flatten)]
     pub profile: GptpProfile,
-    /// The node whose clock is the grandmaster; `None`: the first grandmaster-capable node.
+    /// The node whose clock is the grandmaster, or one of its further clocks
+    /// (`ecu1.clockB`); `None`: the first grandmaster-capable node.
+    #[serde(skip)]
     pub grandmaster: Option<String>,
+    /// The links that carry Sync, each with its master end: the whole tree, fixed. Empty: the
+    /// shortest paths from the grandmaster.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_links: Vec<GptpSyncLink>,
+    /// What keeps the grandmaster's time.
+    #[serde(default, skip_serializing_if = "TimeSource::is_oscillator")]
+    pub time_source: TimeSource,
+    /// Jumps of the grandmaster's time during the run (a GPS correction, a manual set). The
+    /// domain is monotonic without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_steps: Vec<TimeStep>,
+    /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
+    /// timestamp on the wire is this plus the node's local time.
+    #[serde(default = "default_ptp_epoch_s")]
     pub ptp_epoch_s: u64,
+    /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
+    #[serde(rename = "utc_offset_s", default = "default_utc_offset_s")]
     pub current_utc_offset_s: i32,
 }
 
@@ -294,6 +419,8 @@ impl Default for GptpDomain {
             profile: GptpProfile::default(),
             grandmaster: None,
             sync_links: Vec::new(),
+            time_source: TimeSource::Oscillator,
+            time_steps: Vec::new(),
             ptp_epoch_s: crate::spec::DEFAULT_PTP_EPOCH_S,
             current_utc_offset_s: 37,
         }
@@ -683,10 +810,18 @@ impl Default for Bridge {
 pub struct EndStation {
     pub clock: PtpClock,
     pub grandmaster_capable: bool,
+    /// The shaper applies to each port.
     pub nic: Nic,
     pub stack: HostStack,
     pub eth: EthPort,
     pub egress: Egress,
+    /// Further Ethernet ports. The station does not forward between its ports.
+    pub other_ports: Vec<EthPort>,
+    /// Further clocks, each tied to a port.
+    pub other_clocks: Vec<PortClock>,
+    /// The gPTP domain whose time the station's applications use, by name; `None`: the first
+    /// domain that reaches it.
+    pub time_domain: Option<String>,
 }
 
 /// `ReleaseSpec`.
@@ -782,7 +917,18 @@ pub enum DeviceMut<'a> {
 }
 
 impl<'a> DeviceMut<'a> {
-    /// The node's ports and its clock.
+    /// The end-station part of any node but a bridge.
+    pub fn station_mut(self) -> Option<&'a mut EndStation> {
+        match self {
+            Self::Bridge(_) => None,
+            Self::Sensor(s) => Some(&mut s.station),
+            Self::Ecu(e) => Some(&mut e.station),
+            Self::Actuator(a) => Some(&mut a.station),
+            Self::Station(s) => Some(s),
+        }
+    }
+
+    /// The node's ports and its main clock.
     pub fn ports_and_clock(self) -> (Vec<&'a mut EthPort>, &'a mut PtpClock) {
         let st = match self {
             DeviceMut::Bridge(b) => return (b.ports.iter_mut().collect(), &mut b.clock),
@@ -791,11 +937,23 @@ impl<'a> DeviceMut<'a> {
             DeviceMut::Actuator(a) => &mut a.station,
             DeviceMut::Station(s) => s,
         };
-        (vec![&mut st.eth], &mut st.clock)
+        let ports = std::iter::once(&mut st.eth).chain(&mut st.other_ports);
+        (ports.collect(), &mut st.clock)
     }
 }
 
 impl<'a> DeviceRef<'a> {
+    /// The node's ports and its main clock.
+    pub fn ports_and_clock(self) -> (Vec<&'a EthPort>, Option<&'a PtpClock>) {
+        match self {
+            Self::Bridge(b) => (b.ports.iter().collect(), Some(&b.clock)),
+            other => other.station().map_or((Vec::new(), None), |st| {
+                let ports = std::iter::once(&st.eth).chain(&st.other_ports);
+                (ports.collect(), Some(&st.clock))
+            }),
+        }
+    }
+
     /// The end-station part of any node but a bridge.
     pub fn station(self) -> Option<&'a EndStation> {
         match self {
@@ -816,6 +974,28 @@ pub enum ImportedDevice {
     Ecu(Ecu),
     Actuator(Actuator),
     Station(EndStation),
+}
+
+impl ImportedDevice {
+    pub fn device(&self) -> DeviceRef<'_> {
+        match self {
+            Self::Bridge(d) => DeviceRef::Bridge(d),
+            Self::Sensor(d) => DeviceRef::Sensor(d),
+            Self::Ecu(d) => DeviceRef::Ecu(d),
+            Self::Actuator(d) => DeviceRef::Actuator(d),
+            Self::Station(d) => DeviceRef::Station(d),
+        }
+    }
+
+    pub fn device_mut(&mut self) -> DeviceMut<'_> {
+        match self {
+            Self::Bridge(d) => DeviceMut::Bridge(d),
+            Self::Sensor(d) => DeviceMut::Sensor(d),
+            Self::Ecu(d) => DeviceMut::Ecu(d),
+            Self::Actuator(d) => DeviceMut::Actuator(d),
+            Self::Station(d) => DeviceMut::Station(d),
+        }
+    }
 }
 
 impl From<DeviceRef<'_>> for ImportedDevice {
@@ -945,6 +1125,8 @@ vocabulary_node!(EndStation, Station, "EndStation");
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stream {
     pub name: String,
+    /// The talker, and its port when it has several: `ecu1` or `ecu1.eth1`. The same for the
+    /// listener. Without a port the shortest path decides.
     pub talker: String,
     pub listener: String,
     pub criticality: Criticality,
@@ -1044,14 +1226,19 @@ impl Clone for NodeEntry {
     }
 }
 
-/// The system part: nodes, links, streams, the gPTP domain, control loops and requirements.
+/// The system part: nodes, links, streams, the gPTP domains, control loops and requirements.
 #[derive(Debug, Clone, Default)]
 pub struct Network {
     pub name: String,
     pub nodes: Vec<NodeEntry>,
     pub links: Vec<Link>,
     pub streams: Vec<Stream>,
+    /// The main gPTP domain: a node both reach uses this one's time, unless its `time_domain`
+    /// names another.
     pub gptp: GptpDomain,
+    /// Further gPTP domains, each with its own grandmaster, tree and profile. Nothing couples
+    /// domains; a node may be in one, several or none.
+    pub other_domains: Vec<GptpDomain>,
     pub sim: SimulationConfig,
     pub loops: Vec<ControlLoop>,
     pub requirements: Vec<Requirement>,
@@ -1125,6 +1312,19 @@ impl Network {
             .into_iter()
             .find(|p| p.name == port)
             .ok_or_else(|| format!("node `{node}` has no port `{port}`"))
+    }
+
+    /// Every gPTP domain, the main one first.
+    pub fn domains(&self) -> impl Iterator<Item = &GptpDomain> {
+        std::iter::once(&self.gptp).chain(&self.other_domains)
+    }
+
+    /// The gPTP domain called `name`.
+    pub fn domain_mut(&mut self, name: &str) -> Result<&mut GptpDomain, String> {
+        std::iter::once(&mut self.gptp)
+            .chain(&mut self.other_domains)
+            .find(|d| d.name == name)
+            .ok_or_else(|| format!("no gPTP domain `{name}`"))
     }
 
     /// The clock of the node `node`.

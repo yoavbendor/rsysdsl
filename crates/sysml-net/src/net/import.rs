@@ -11,7 +11,8 @@
 use super::lower::covered_streams;
 use super::*;
 use crate::spec::{
-    LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec, StreamSpec, TrafficSpec,
+    GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec, StreamSpec,
+    TrafficSpec,
 };
 
 /// A node of an imported spec: the part definition's name and its vocabulary part.
@@ -34,22 +35,10 @@ impl NetNode for ImportedPart {
         false
     }
     fn device(&self) -> DeviceRef<'_> {
-        match &self.device {
-            ImportedDevice::Bridge(b) => DeviceRef::Bridge(b),
-            ImportedDevice::Sensor(s) => DeviceRef::Sensor(s),
-            ImportedDevice::Ecu(e) => DeviceRef::Ecu(e),
-            ImportedDevice::Actuator(a) => DeviceRef::Actuator(a),
-            ImportedDevice::Station(st) => DeviceRef::Station(st),
-        }
+        self.device.device()
     }
     fn device_mut(&mut self) -> DeviceMut<'_> {
-        match &mut self.device {
-            ImportedDevice::Bridge(b) => DeviceMut::Bridge(b),
-            ImportedDevice::Sensor(s) => DeviceMut::Sensor(s),
-            ImportedDevice::Ecu(e) => DeviceMut::Ecu(e),
-            ImportedDevice::Actuator(a) => DeviceMut::Actuator(a),
-            ImportedDevice::Station(st) => DeviceMut::Station(st),
-        }
+        self.device.device_mut()
     }
     fn clone_node(&self) -> Box<dyn NetNode> {
         Box::new(self.clone())
@@ -85,7 +74,12 @@ impl Network {
         }
         net.links = import_links(spec)?;
         net.streams = import_streams(spec)?;
-        net.gptp = import_gptp(spec)?;
+        net.gptp = import_gptp(spec, &spec.gptp)?;
+        net.other_domains = spec
+            .other_domains
+            .iter()
+            .map(|g| import_gptp(spec, g))
+            .collect::<Result<_, _>>()?;
         net.sim = import_sim(spec);
         let (loops, requirements) = import_requirements(spec)?;
         net.loops = loops;
@@ -164,6 +158,12 @@ fn import_node(n: &NodeSpec) -> Result<ImportedPart, String> {
 /// A bridge: its ports, its forwarding settings and its clock. Lowering gives a bridge no host
 /// stack, no data rate and no NIC shaper, so a spec with one of those cannot come from a model.
 fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
+    if !n.other_clocks.is_empty() || n.time_domain.is_some() {
+        return Err(format!(
+            "{}: a bridge has one clock and no applications",
+            n.name
+        ));
+    }
     if n.host != HostStack::none() || n.egress_shaper.is_some() {
         return Err(format!(
             "{}: a bridge has no host stack or NIC shaper",
@@ -191,22 +191,28 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
     })
 }
 
-/// An end station (a sensor, ECU, actuator or plain station): its one port, its NIC shaper,
-/// its host stack and its clock.
+/// An end station (a sensor, ECU, actuator or plain station): its ports, its NIC shaper, its
+/// host stack and its clocks. `eth` is the port of that name, else the first.
 fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
-    let [port] = n.ports.as_slice() else {
-        return Err(format!(
-            "{}: an end station has one port, the spec has {}",
-            n.name,
-            n.ports.len()
-        ));
-    };
+    let mut ports = n
+        .ports
+        .iter()
+        .map(import_port)
+        .collect::<Result<Vec<_>, _>>()?;
+    if ports.is_empty() {
+        return Err(format!("{}: an end station has at least one port", n.name));
+    }
+    let eth = ports.iter().position(|p| p.name == "eth").unwrap_or(0);
+    let eth = ports.remove(eth);
     Ok(EndStation {
         clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
         nic: import_nic(n)?,
         stack: n.host.clone(),
-        eth: import_port(port)?,
+        eth,
+        other_ports: ports,
+        other_clocks: n.other_clocks.clone(),
+        time_domain: n.time_domain.clone(),
         egress: Egress {
             queue_capacity_b: queue_capacity(&n.ports)?,
             ..Egress::default()
@@ -335,6 +341,16 @@ fn import_streams(spec: &NetSpec) -> Result<Vec<Stream>, String> {
         .collect()
 }
 
+/// A stream end as the model names it.
+fn end_name(spec: &NetSpec, node: usize, port: Option<usize>) -> Result<String, String> {
+    let name = node_name(spec, node)?;
+    let Some(port) = port else { return Ok(name) };
+    match spec.nodes[node].ports.get(port) {
+        Some(p) => Ok(format!("{name}.{}", p.name)),
+        None => Err(format!("{name} has no port {port}")),
+    }
+}
+
 /// A stream. Its release, packetization and bytes per frame are its own (the talker's are not
 /// consulted), and its allocation is the link names in order.
 fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
@@ -356,8 +372,8 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
     }
     Ok(Stream {
         name: s.name.clone(),
-        talker: node_name(spec, s.talker)?,
-        listener: node_name(spec, s.listener)?,
+        talker: end_name(spec, s.talker, s.talker_port)?,
+        listener: end_name(spec, s.listener, s.listener_port)?,
         criticality: parse_criticality(&s.criticality)?,
         deadline_s: s.deadline_s,
         release: Some(import_release(&s.traffic)),
@@ -414,10 +430,18 @@ fn parse_criticality(s: &str) -> Result<Criticality, String> {
 /// The gPTP domain. The grandmaster is named, so lowering reports no draft for it. With none
 /// named, lowering picks the first capable node, so a spec with no grandmaster and a capable
 /// node cannot come from a model.
-fn import_gptp(spec: &NetSpec) -> Result<GptpDomain, String> {
-    let g = &spec.gptp;
+fn import_gptp(spec: &NetSpec, g: &GptpSpec) -> Result<GptpDomain, String> {
     let grandmaster = match g.grandmaster {
-        Some(i) => Some(node_name(spec, i)?),
+        Some(i) => {
+            let name = node_name(spec, i)?;
+            Some(match g.grandmaster_clock {
+                0 => name,
+                k => match spec.nodes[i].other_clocks.get(k - 1) {
+                    Some(c) => format!("{name}.{}", c.name),
+                    None => return Err(format!("{}: {name} has no clock {k}", g.name)),
+                },
+            })
+        }
         None if spec.nodes.iter().any(|n| n.grandmaster_capable) => {
             return Err(format!(
                 "{}: no grandmaster, yet a node is grandmaster capable",
@@ -427,25 +451,8 @@ fn import_gptp(spec: &NetSpec) -> Result<GptpDomain, String> {
         None => None,
     };
     Ok(GptpDomain {
-        name: g.name.clone(),
-        profile: GptpProfile {
-            domain_number: g.domain_number,
-            log_sync_interval: g.log_sync_interval,
-            log_pdelay_req_interval: g.log_pdelay_req_interval,
-            sync_receipt_timeout: g.sync_receipt_timeout,
-            allowed_lost_responses: g.allowed_lost_responses,
-            neighbor_prop_delay_thresh_s: g.neighbor_prop_delay_thresh_s,
-            bmca_enabled: g.bmca_enabled,
-            two_step: g.two_step,
-            as_capable_static: g.as_capable_static,
-            neighbor_rate_ratio_window: g.nrr_window,
-            ptp_pcp: g.ptp_pcp,
-            ..GptpProfile::default()
-        },
         grandmaster,
-        sync_links: g.sync_links.clone(),
-        ptp_epoch_s: g.ptp_epoch_s,
-        current_utc_offset_s: g.utc_offset_s,
+        ..g.domain.clone()
     })
 }
 
@@ -495,9 +502,15 @@ fn import_requirements(spec: &NetSpec) -> Result<(Vec<ControlLoop>, Vec<Requirem
                 id,
                 max_offset_s,
                 settle_time_s,
+                domain,
             } => reqs.push(Requirement {
                 id: id.clone(),
-                by: spec.gptp.name.clone(),
+                by: spec
+                    .domains()
+                    .nth(*domain)
+                    .ok_or_else(|| format!("requirement {id}: no gPTP domain {domain}"))?
+                    .name
+                    .clone(),
                 kind: RequirementKind::SyncAccuracy {
                     max_offset_s: *max_offset_s,
                     settle_time_s: *settle_time_s,

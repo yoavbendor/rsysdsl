@@ -3,7 +3,7 @@
 //! Every field comes from a SysmlStdNet attribute (model value, or the library default). All
 //! quantities are SI: seconds, bit/s for rates, bytes for sizes.
 
-use crate::net::{Bridge, EthPort, HostStack, Nic, PtpClock};
+use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +354,12 @@ pub struct NodeSpec {
     pub kind: NodeKind,
     pub type_name: String,
     pub clock: PtpClock,
+    /// End stations: further clocks, each tied to a port.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_clocks: Vec<PortClock>,
+    /// End stations: the gPTP domain whose time applications use, when the model names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_domain: Option<String>,
     pub ports: Vec<PortSpec>,
     /// Bridges: the model's own [`Bridge`], resolved. What the node holds is at its default in it:
     /// the ports and their queues, the clock and the grandmaster ability.
@@ -422,6 +428,12 @@ pub struct StreamSpec {
     pub name: String,
     pub talker: usize,
     pub listener: usize,
+    /// The talker's and the listener's port, when the node has several and the model names one.
+    /// `None`: whichever is on the shortest path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talker_port: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener_port: Option<usize>,
     pub criticality: String,
     pub deadline_s: Option<f64>,
     pub traffic: TrafficSpec,
@@ -442,39 +454,61 @@ pub struct StreamSpec {
     pub broadcast: bool,
 }
 
+/// A gPTP domain as the simulator runs it: the model's own [`GptpDomain`] with its grandmaster
+/// resolved to a node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GptpSpec {
-    pub name: String,
+    /// Resolved: the grandmaster is given by index (below) and is `None` in here, the priority is
+    /// at most 7 and the rate ratio window at least 2.
+    #[serde(flatten)]
+    pub domain: GptpDomain,
+    /// The grandmaster's index in [`NetSpec::nodes`]; `None`: nothing synchronizes.
     pub grandmaster: Option<usize>,
-    /// An explicit directed synchronization tree. Empty uses topology discovery.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sync_links: Vec<GptpSyncLink>,
-    pub log_sync_interval: i32,
-    pub log_pdelay_req_interval: i32,
-    pub sync_receipt_timeout: u32,
-    pub allowed_lost_responses: u32,
-    pub neighbor_prop_delay_thresh_s: f64,
-    pub bmca_enabled: bool,
-    pub two_step: bool,
-    /// Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS).
-    pub ptp_pcp: u8,
-    #[serde(default)]
-    pub domain_number: u8,
-    /// Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
-    /// only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
-    /// delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
-    #[serde(default = "default_true")]
-    pub as_capable_static: bool,
-    /// Pdelay exchanges the neighborRateRatio estimate spans.
-    #[serde(default = "default_nrr_window")]
-    pub nrr_window: u32,
-    /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
-    /// timestamp on the wire is this plus the node's local time.
-    #[serde(default = "default_ptp_epoch_s")]
-    pub ptp_epoch_s: u64,
-    /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
-    #[serde(default = "default_utc_offset_s")]
-    pub utc_offset_s: i32,
+    /// Which of its clocks: 0 is the main one, 1.. are its [`NodeSpec::other_clocks`].
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub grandmaster_clock: usize,
+}
+
+impl GptpSpec {
+    /// Resolve a domain; `path` is its model path (for the warnings).
+    pub(crate) fn resolve(
+        mut domain: GptpDomain,
+        grandmaster: Option<(usize, usize)>,
+        path: &str,
+        warnings: &mut Vec<String>,
+    ) -> Self {
+        let p = &mut domain.profile;
+        if p.bmca_enabled {
+            warnings.push(format!(
+                "{path}.profile.bmcaEnabled: BMCA is not simulated yet; using the static grandmaster"
+            ));
+        }
+        if !p.two_step {
+            warnings.push(format!(
+                "{path}.profile.twoStep = false: simulated as two-step"
+            ));
+        }
+        p.ptp_pcp = p.ptp_pcp.min(7);
+        p.neighbor_rate_ratio_window = p.neighbor_rate_ratio_window.max(2);
+        domain.grandmaster = None;
+        Self {
+            domain,
+            grandmaster: grandmaster.map(|g| g.0),
+            grandmaster_clock: grandmaster.map_or(0, |g| g.1),
+        }
+    }
+}
+
+impl std::ops::Deref for GptpSpec {
+    type Target = GptpDomain;
+    fn deref(&self) -> &GptpDomain {
+        &self.domain
+    }
+}
+impl std::ops::DerefMut for GptpSpec {
+    fn deref_mut(&mut self) -> &mut GptpDomain {
+        &mut self.domain
+    }
 }
 
 /// Select the master end of a physical link in a static gPTP domain.
@@ -489,19 +523,6 @@ pub struct GptpSyncLink {
 
 /// 2026-01-01T00:00:00 UTC on the PTP timescale (TAI = UTC + 37 s).
 pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
-
-fn default_ptp_epoch_s() -> u64 {
-    DEFAULT_PTP_EPOCH_S
-}
-fn default_true() -> bool {
-    true
-}
-fn default_nrr_window() -> u32 {
-    8
-}
-fn default_utc_offset_s() -> i32 {
-    37
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimSpec {
@@ -520,6 +541,9 @@ pub enum RequirementSpec {
         id: String,
         max_offset_s: f64,
         settle_time_s: f64,
+        /// The domain it applies to (an index for [`NetSpec::domain`]).
+        #[serde(default, skip_serializing_if = "is_first")]
+        domain: usize,
     },
     StreamDeadline {
         id: String,
@@ -582,7 +606,11 @@ pub struct NetSpec {
     pub nodes: Vec<NodeSpec>,
     pub links: Vec<LinkSpec>,
     pub streams: Vec<StreamSpec>,
+    /// The main gPTP domain (domain 0 of [`Self::domain`]).
     pub gptp: GptpSpec,
+    /// Further gPTP domains (1, 2, ... of [`Self::domain`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_domains: Vec<GptpSpec>,
     pub sim: SimSpec,
     pub requirements: Vec<RequirementSpec>,
     /// Control loops of the model, by name (see [`ControlLoopSpec`]).
@@ -599,7 +627,88 @@ pub struct NetSpec {
     pub findings: Vec<crate::check::Finding>,
 }
 
+fn is_first(d: &usize) -> bool {
+    *d == 0
+}
+
+impl NodeSpec {
+    /// The main clock, then the further ones.
+    pub fn clocks(&self) -> impl Iterator<Item = &PtpClock> {
+        std::iter::once(&self.clock).chain(self.other_clocks.iter().map(|c| &c.clock))
+    }
+
+    /// Clock `i`'s name: `clock` for the main one.
+    pub fn clock_name(&self, i: usize) -> &str {
+        match i {
+            0 => "clock",
+            _ => &self.other_clocks[i - 1].name,
+        }
+    }
+
+    /// The clock that timestamps port `port`: the one tied to it, else the main one.
+    pub fn clock_of_port(&self, port: usize) -> usize {
+        let name = &self.ports[port].name;
+        self.other_clocks
+            .iter()
+            .position(|c| c.port == *name)
+            .map_or(0, |i| i + 1)
+    }
+}
+
 impl NetSpec {
+    /// A stream end (`ecu1`, `ecu1.eth1`): the node, and the port when the node has several. An
+    /// unknown port of such a node is an error; `Ok(None)`: no such node.
+    pub(crate) fn find_end(
+        nodes: &[NodeSpec],
+        end: &str,
+    ) -> Result<Option<(usize, Option<usize>)>, String> {
+        let end = end.trim();
+        let (node, port) = match end.split_once('.') {
+            Some((n, p)) => (n, Some(p)),
+            None => (end, None),
+        };
+        let Some(i) = nodes.iter().position(|n| n.name == node) else {
+            return Ok(None);
+        };
+        let ports = &nodes[i].ports;
+        let Some(port) = port.filter(|_| ports.len() > 1) else {
+            return Ok(Some((i, None)));
+        };
+        match ports.iter().position(|p| p.name == port) {
+            Some(k) => Ok(Some((i, Some(k)))),
+            None => Err(format!("`{node}` has no port `{port}`")),
+        }
+    }
+
+    /// The node, and the clock of it, that a grandmaster reference (`ecu1`, `ecu1.clock`,
+    /// `ecu1.clockB`) names.
+    pub(crate) fn find_clock(nodes: &[NodeSpec], name: &str) -> Option<(usize, usize)> {
+        let (node, clock) = name.split_once('.').unwrap_or((name, "clock"));
+        let n = nodes.iter().position(|n| n.name == node)?;
+        if matches!(clock, "clock" | "localClock") {
+            return Some((n, 0));
+        }
+        let k = nodes[n].other_clocks.iter().position(|c| c.name == clock)?;
+        Some((n, k + 1))
+    }
+
+    /// Every gPTP domain, the main one first.
+    pub fn domains(&self) -> impl Iterator<Item = &GptpSpec> {
+        std::iter::once(&self.gptp).chain(&self.other_domains)
+    }
+
+    /// Domain `i`: 0 is the main one.
+    pub fn domain(&self, i: usize) -> &GptpSpec {
+        match i {
+            0 => &self.gptp,
+            _ => &self.other_domains[i - 1],
+        }
+    }
+
+    pub fn domain_index(&self, name: &str) -> Option<usize> {
+        self.domains().position(|d| d.name == name)
+    }
+
     pub fn node_index(&self, name: &str) -> Option<usize> {
         self.nodes.iter().position(|n| n.name == name)
     }

@@ -220,8 +220,18 @@ fn ptp_clock(v: &PtpClock) -> String {
         timestamp_point: variant("TimestampPoint"),
         timestamp_jitter: dist,
         servo: clock_servo,
+        domains: |d| list(d, text),
     } not written { live });
     lit("PtpClock", f)
+}
+
+fn port_clock(v: &PortClock) -> String {
+    let f = fields!(v, PortClock {
+        name: text,
+        port: text,
+        clock: ptp_clock,
+    } not written {});
+    lit("PortClock", f)
 }
 
 fn gptp_profile(v: &GptpProfile) -> String {
@@ -257,6 +267,16 @@ fn gptp_fields(v: &GptpDomain) -> Fields {
                         ("master_log_pdelay", some(&link.master_log_pdelay, int)),
                         ("slave_log_pdelay", some(&link.slave_log_pdelay, int)),
                     ],
+                )
+            })
+        },
+        time_source: variant("TimeSource"),
+        time_steps: |s| {
+            list(s, |s| {
+                format!(
+                    "TimeStep {{ at_s: {}, by_s: {} }}",
+                    float(&s.at_s),
+                    float(&s.by_s)
                 )
             })
         },
@@ -585,6 +605,9 @@ fn station(v: &EndStation) -> String {
         stack: host_stack,
         eth: eth_port,
         egress: egress,
+        other_ports: |p| list(p, eth_port),
+        other_clocks: |c| list(c, port_clock),
+        time_domain: |d| some(d, text),
     } not written {});
     lit("EndStation", f)
 }
@@ -826,6 +849,12 @@ fn body(net: &Network) -> Result<String, String> {
         b.push_str(&stream_stmt(s));
     }
     b.push_str(&assign("net.gptp", &gptp_fields(&net.gptp)));
+    for d in &net.other_domains {
+        b.push_str(&format!(
+            "    net.other_domains.push({});\n",
+            nest(&lit("GptpDomain", gptp_fields(d)))
+        ));
+    }
     b.push_str(&assign("net.sim", &sim_fields(&net.sim)));
     b.push_str(&assign(
         "net.environment",
