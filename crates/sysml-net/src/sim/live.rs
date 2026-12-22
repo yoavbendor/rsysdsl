@@ -357,7 +357,11 @@ impl LiveSim {
         for law in &mut self.map.laws {
             match law.diff(self.model.nodes[law.model_ix].part.as_ref()) {
                 Diff::Same => {}
-                Diff::Drift(d) => drifts.push((law.sim_ix, d)),
+                Diff::Drifts(ds) => {
+                    for (clk, d) in ds {
+                        drifts.push((law.sim_ix, clk, d));
+                    }
+                }
                 Diff::Other => other = true,
             }
         }
@@ -365,14 +369,16 @@ impl LiveSim {
             self.sync()?;
         } else {
             // The simulator's node order, as `apply_spec` reports changes.
-            drifts.sort_unstable_by_key(|&(ni, _)| ni);
+            drifts.sort_unstable_by_key(|&(ni, clk, _)| (ni, clk));
             let now = self.sim.now_s();
-            for (ni, d) in drifts {
-                self.sim.spec.nodes[ni].clock.drift_ppm = d;
-                if let Some(d) = d {
-                    let change = self.sim.set_drift(ni, d);
-                    self.changes.push((now, change));
+            for (ni, clk, d) in drifts {
+                if clk == 0 {
+                    self.sim.spec.nodes[ni].clock.drift_ppm = d;
+                } else {
+                    self.sim.spec.nodes[ni].other_clocks[clk - 1].clock.drift_ppm = d;
                 }
+                let change = self.sim.set_clock_drift(ni, clk, d);
+                self.changes.push((now, change));
             }
         }
         debug_assert!(
@@ -413,6 +419,9 @@ fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
     for (a, b) in from.nodes.iter().zip(to.nodes.iter_mut()) {
         b.egress_shaper = a.egress_shaper;
         b.clock.drift_ppm = a.clock.drift_ppm;
+        for (ac, bc) in a.other_clocks.iter().zip(b.other_clocks.iter_mut()) {
+            bc.clock.drift_ppm = ac.clock.drift_ppm;
+        }
         if let (Some(x), Some(y)) = (&a.bridge, &mut b.bridge) {
             y.shared_buffer_b = x.shared_buffer_b;
             y.fabric_latency = x.fabric_latency;
@@ -466,17 +475,23 @@ fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
 }
 
 impl NetSim {
-    /// Give node `ni`'s main oscillator the exact drift `d` from now on; returns the change-log line.
-    fn set_drift(&mut self, ni: usize, d: f64) -> String {
+    /// Give node `ni`'s clock `clk` (`0` = main clock, `1..` = `other_clocks`) the exact drift
+    /// `d`, or restore its initial sampled drift when `d` is `None`. Returns the change-log line.
+    fn set_clock_drift(&mut self, ni: usize, clk: usize, d: Option<f64>) -> String {
         let now = self.now_ns;
         let n = &mut self.nodes[ni];
-        let delta = d - n.oscs[0].drift_ppm;
-        n.add_drift(now, 0, delta);
-        n.oscs[0].drift_ppm = d;
-        format!(
-            "{}.{}.clock.driftPpm = {d}",
-            self.spec.system, self.spec.nodes[ni].name
-        )
+        let target = d.unwrap_or(n.drawn_drifts[clk]);
+        let delta = target - n.oscs[clk].drift_ppm;
+        n.add_drift(now, clk, delta);
+        n.oscs[clk].drift_ppm = target;
+        let cname = self.spec.nodes[ni].clock_name(clk);
+        match d {
+            Some(d) => format!("{}.{}.{cname}.driftPpm = {d}", self.spec.system, self.spec.nodes[ni].name),
+            None => format!(
+                "{}.{}.{cname}.driftPpm = none ({target} ppm)",
+                self.spec.system, self.spec.nodes[ni].name
+            ),
+        }
     }
 
     /// Take the values of `new` that may change during a run: link propagation delay,
@@ -534,8 +549,11 @@ impl NetSim {
                 out.push(format!("{path}.nic shaper: {:?}", b.egress_shaper));
             }
             if a.clock.drift_ppm != b.clock.drift_ppm {
-                if let Some(d) = b.clock.drift_ppm {
-                    out.push(self.set_drift(ni, d));
+                out.push(self.set_clock_drift(ni, 0, b.clock.drift_ppm));
+            }
+            for (k, (ac, bc)) in a.other_clocks.iter().zip(&b.other_clocks).enumerate() {
+                if ac.clock.drift_ppm != bc.clock.drift_ppm {
+                    out.push(self.set_clock_drift(ni, k + 1, bc.clock.drift_ppm));
                 }
             }
             if let (Some(x), Some(y)) = (&a.bridge, &b.bridge) {
@@ -565,6 +583,13 @@ impl NetSim {
                     out.push(format!(
                         "{path}.{}.queues.capacity = {:?} B",
                         q.name, q.queue_capacity_b[0]
+                    ));
+                }
+                if p.link_speed_bps != q.link_speed_bps && rt.peer.is_none() {
+                    rt.speed_bps = q.link_speed_bps;
+                    out.push(format!(
+                        "{path}.{}.linkSpeed = {} bit/s",
+                        q.name, q.link_speed_bps
                     ));
                 }
             }

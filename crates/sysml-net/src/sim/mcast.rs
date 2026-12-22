@@ -138,11 +138,13 @@ impl NetSim {
                     Some(format!("its UDP socket differs from {}'s", lead.name))
                 } else if sp.group_mac != lead.group_mac {
                     Some(format!("its group MAC differs from {}'s", lead.name))
-                } else if t
-                    .members
-                    .iter()
-                    .any(|&o| self.streams[o].listener == s.listener)
-                {
+                } else if t.members.iter().any(|&o| {
+                    let so = &self.spec.streams[self.streams[o].spec_ix];
+                    self.streams[o].listener == s.listener
+                        && (sp.listener_port.is_none()
+                            || so.listener_port.is_none()
+                            || sp.listener_port == so.listener_port)
+                }) {
                     Some(format!(
                         "{} already listens to the group",
                         self.nodes[s.listener].name
@@ -226,6 +228,16 @@ impl NetSim {
                 below: t.below,
             });
         }
+        for n in 0..self.nodes.len() {
+            if self.nodes[n].bridge.is_none() {
+                let path = self.nodes[n].path.clone();
+                self.mdb[n].id_unwanted = Some(self.obs.num(
+                    format!("{path}.stack.unwantedFrames"),
+                    "1",
+                    0.0,
+                ));
+            }
+        }
         if !self.mcast.is_empty() {
             self.limit_tables();
             self.warn_if_flooding_can_loop();
@@ -269,12 +281,6 @@ impl NetSim {
     fn limit_tables(&mut self) {
         for n in 0..self.nodes.len() {
             let Some(b) = &self.nodes[n].bridge else {
-                let path = self.nodes[n].path.clone();
-                self.mdb[n].id_unwanted = Some(self.obs.num(
-                    format!("{path}.stack.unwantedFrames"),
-                    "1",
-                    0.0,
-                ));
                 continue;
             };
             let cap = b.multicast_entries.map(|c| c as usize);
@@ -309,6 +315,14 @@ impl NetSim {
                 "1",
                 0.0,
             ));
+        }
+    }
+
+    pub(super) fn record_unwanted(&mut self, now: u64, node: usize) {
+        let t = &mut self.mdb[node];
+        t.unwanted += 1;
+        if let Some(id) = t.id_unwanted {
+            self.obs.set(now, id, t.unwanted as f64);
         }
     }
 
@@ -393,29 +407,42 @@ impl NetSim {
             }
             return;
         }
-        let member = self.mcast[g]
-            .members
-            .iter()
-            .copied()
-            .find(|&m| self.streams[m].listener == node);
-        if member.is_none() {
-            let t = &mut self.mdb[node];
-            t.unwanted += 1;
-            if let Some(id) = t.id_unwanted {
-                self.obs.set(now, id, t.unwanted as f64);
-            }
+        let local_port = self.local_port(port);
+        let member = self.mcast[g].members.iter().copied().find(|&m| {
+            let sp = &self.spec.streams[self.streams[m].spec_ix];
+            self.streams[m].listener == node
+                && sp.listener_port.is_none_or(|expected| expected == local_port)
+        });
+        let Some(m) = member else {
+            self.record_unwanted(now, node);
             self.settle_copy(now, &frame, None);
             return;
+        };
+        if !self.end_station_vlan_admits(node, port, &frame) {
+            self.record_unwanted(now, node);
+            let at = self.nodes[node].loc;
+            self.log(
+                now,
+                EventKind::Drop,
+                at,
+                &frame,
+                0,
+                0.0,
+                Note::VlanAdmissionDrop,
+            );
+            if self.copies.is_some() {
+                self.settle_copy(now, &frame, None);
+            } else if let Payload::Data { frame: k, .. } = frame.payload {
+                self.lose_frame(now, m, k);
+            }
+            return;
         }
-        if let (
-            Some(m),
-            Payload::Data {
-                frame: k,
-                dgram,
-                nfrags,
-                ..
-            },
-        ) = (member, frame.payload)
+        if let Payload::Data {
+            frame: k,
+            dgram,
+            nfrags,
+            ..
+        } = frame.payload
         {
             if self.settle_copy(now, &frame, Some(m)) {
                 self.on_data_rx(now, node, m as u32, k, dgram, nfrags, &frame, q);

@@ -854,6 +854,7 @@ pub struct Packetization {
     pub mtu_b: f64,
     pub udp_payload_b: f64,
     pub vlan_tagged: bool,
+    pub vid: Option<u16>,
     pub pcp: u8,
     pub dscp: u8,
 }
@@ -865,6 +866,7 @@ impl Default for Packetization {
             mtu_b: 1500.0,
             udp_payload_b: 1472.0,
             vlan_tagged: true,
+            vid: None,
             pcp: 0,
             dscp: 0,
         }

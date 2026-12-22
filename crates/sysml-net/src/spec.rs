@@ -416,6 +416,9 @@ pub struct TrafficSpec {
     pub mtu_b: f64,
     pub udp_payload_b: f64,
     pub vlan_tagged: bool,
+    /// Optional explicit 802.1Q VLAN ID; overrides the talker port's first VLAN when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
     pub pcp: u8,
     /// DSCP written into the IPv4 TOS / IPv6 traffic class byte (upper six bits).
     #[serde(default)]

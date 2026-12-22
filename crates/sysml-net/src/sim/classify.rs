@@ -242,9 +242,16 @@ impl NetSim {
                         return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
                     }
                     if let Some(vid) = vlan {
-                        if !Arc::make_mut(frame.pkt.as_mut().unwrap()).set_vlan_id(*vid) {
+                        let packet = Arc::make_mut(frame.pkt.as_mut().unwrap());
+                        let ok = if packet.vlan().is_some() {
+                            packet.set_vlan_id(*vid)
+                        } else {
+                            packet.insert_vlan(*vid, frame.pcp.min(7))
+                        };
+                        if !ok {
                             return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
                         }
+                        frame.bytes = (packet.wire_len() + 4) as u32;
                     }
                     frame.queue_override = queue.or(frame.queue_override);
                     return Ingress::Forward {

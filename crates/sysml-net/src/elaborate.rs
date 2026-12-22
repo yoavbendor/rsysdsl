@@ -785,6 +785,7 @@ fn traffic(r: &mut Reader, rel: &Feat, pk: &Feat, ctx: &str, bytes: f64) -> Opti
         mtu_b: r.f64_or(pk, "mtu", &px, 1500.0),
         udp_payload_b: r.f64_or(pk, "udpPayloadPerDatagram", &px, 1472.0).max(1.0),
         vlan_tagged: r.bool_or(pk, "vlanTagged", &px, true),
+        vid: r.f64(pk, "vid", &px).map(|v| v.clamp(0.0, 4094.0) as u16),
         pcp: r.f64_or(pk, "pcp", &px, 0.0).clamp(0.0, 7.0) as u8,
         dscp: r.f64(pk, "dscp", &px).unwrap_or(0.0).clamp(0.0, 63.0) as u8,
         bytes_per_frame: bytes,

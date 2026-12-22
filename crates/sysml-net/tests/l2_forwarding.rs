@@ -191,6 +191,7 @@ fn tcam_redirect_checks_membership_of_the_rewritten_vlan() {
             },
         });
         let mut net = fixture(bridge, 1, OTHER);
+        net.port_mut("dest", "eth").unwrap().vlans = vec![1, 21];
         stream(&mut net, "data", "source", "dest", 0.001, true);
         let (summary, packets) = run(net);
         assert_eq!(packets.len(), if allowed { 2 } else { 1 });
