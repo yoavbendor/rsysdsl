@@ -143,6 +143,9 @@ impl NetNode for EcuPart {
     fn type_name(&self) -> &str {
         "Ecu"
     }
+    fn has_laws(&self) -> bool {
+        false
+    }
     fn device(&self) -> DeviceRef<'_> {
         DeviceRef::Ecu(&self.ecu)
     }

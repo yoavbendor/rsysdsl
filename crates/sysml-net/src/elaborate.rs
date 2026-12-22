@@ -13,6 +13,9 @@ use sysml_ir::{
     PortUsage, RequirementUsage,
 };
 
+use crate::net::{
+    Bridge, ClockServo, Egress, EthPort, HostStack, Nic, PtpClock, ShaperKind, UnknownMulticast,
+};
 use crate::spec::*;
 
 /// One resolved feature: its value (raw text and unit), its type, and its sub-features.
@@ -575,15 +578,12 @@ fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str
                 .and_then(|v| parse_pcp_to_queue(r, v, &format!("{c}.pcpToQueue")))
         })
         .unwrap_or([0, 1, 2, 3, 4, 5, 6, 7]);
-    PortSpec {
+    let port = EthPort {
         name: name.to_string(),
         link_speed_bps: r.f64_or(t, "linkSpeed", &c, 1.0e9),
         phy_tx_latency_s: r.f64_or(t, "phyTxLatency", &c, 0.0),
         phy_rx_latency_s: r.f64_or(t, "phyRxLatency", &c, 0.0),
-        gptp_vlan: None,
-        frame_size_limits: None,
-        pcp_to_queue,
-        queue_capacity_b: [egress.queue_capacity_b; 8],
+        pcp_to_queue: Some(pcp_to_queue),
         mac: unquoted(t, "macAddress").and_then(|v| match crate::check::parse_mac(&v) {
             Some(m) => Some(m),
             None => {
@@ -607,6 +607,11 @@ fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str
             .map(|v| v.clamp(0.0, 128.0) as u8),
         vlans: vlans(r, t, &c),
         allow: allows(r, t, &c),
+        ..EthPort::default()
+    };
+    PortSpec {
+        port,
+        queue_capacity_b: [egress.queue_capacity_b; 8],
     }
 }
 
@@ -688,7 +693,7 @@ pub(crate) fn parse_allow(item: &str, ctx: &str, warnings: &mut Vec<String>) -> 
     })
 }
 
-fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
+fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> PtpClock {
     let empty = Feat::default();
     let c = t.get("clock").unwrap_or(&empty);
     let cx = format!("{ctx}.clock");
@@ -710,16 +715,16 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
             TimestampPoint::Phy
         }
     };
-    ClockSpec {
-        drift_bound_ppm: r.f64_or(c, "nominalDriftPpm", &cx, 25.0),
+    PtpClock {
+        nominal_drift_ppm: r.f64_or(c, "nominalDriftPpm", &cx, 25.0),
         drift_ppm: r.f64(c, "driftPpm", &cx),
-        initial_offset_s: r.f64(c, "startOffset", &cx),
+        start_offset_s: r.f64(c, "startOffset", &cx),
         drift_wander_ppm_per_s: r.f64_or(c, "driftWanderPpmPerS", &cx, 0.0),
-        initial_offset_bound_s: r.f64_or(c, "initialOffset", &cx, 1e-3),
+        initial_offset_s: r.f64_or(c, "initialOffset", &cx, 1e-3),
         timestamp_resolution_s: r.f64_or(c, "timestampResolution", &cx, 8e-9),
         timestamp_point: tsp,
         timestamp_jitter: r.dist(c, "timestampJitter", &cx),
-        servo: ServoSpec {
+        servo: ClockServo {
             kp: r.f64_or(s, "kp", &sx, 0.7),
             ki: r.f64_or(s, "ki", &sx, 0.4),
             freq_clamp_ppm: r.f64_or(s, "freqClampPpm", &sx, 500.0),
@@ -728,6 +733,7 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> ClockSpec {
             lock_threshold_s: r.f64_or(s, "lockThreshold", &sx, 1e-6),
             lock_count: r.f64_or(s, "lockCount", &sx, 3.0) as u32,
         },
+        live: Default::default(),
     }
 }
 
@@ -943,10 +949,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         }
         let bridge = if kind == NodeKind::Bridge {
             let fwd = r.lit(f, "forwarding");
-            let shaper = r
-                .lit(f, "egress.shaper")
-                .unwrap_or("strictPriority")
-                .to_string();
+            let shaper = r.lit(f, "egress.shaper").unwrap_or("strictPriority");
             if shaper != "strictPriority" {
                 r.warnings.push(format!(
                     "{ctx}.egress.shaper = {shaper}: only strictPriority is simulated yet"
@@ -963,28 +966,32 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                     "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"
                 ));
             }
-            Some(BridgeSpec {
+            Some(Bridge {
                 kind: if r.lit(f, "kind") == Some("transparent") {
                     BridgeKind::Transparent
                 } else {
                     BridgeKind::TimeAware
                 },
-                cut_through: fwd == Some("cutThrough"),
+                forwarding: (fwd == Some("cutThrough")).into(),
                 fabric_latency: r.dist(f, "fabricLatency", &ctx),
                 shared_buffer_b: r.f64(f, "sharedBuffer", &ctx),
-                shaper,
-                preemption,
+                egress: Egress {
+                    // A name that is no shaper (warned about above) is the default.
+                    shaper: ShaperKind::parse(shaper).unwrap_or_default(),
+                    preemption_enabled: preemption,
+                    ..Egress::default()
+                },
                 multicast_entries: r
                     .f64(f, "multicastEntries", &ctx)
                     .map(|v| v.max(0.0).round() as u32),
-                flood_unknown_multicast: match r.lit(f, "unknownMulticast") {
-                    Some("drop") => false,
-                    Some("flood") => true,
+                unknown_multicast: match r.lit(f, "unknownMulticast") {
+                    Some("drop") => UnknownMulticast::Drop,
+                    Some("flood") => UnknownMulticast::Flood,
                     other => {
                         r.defaulted.push(format!(
                             "{ctx}.unknownMulticast = flood ({other:?} in the model)"
                         ));
-                        true
+                        UnknownMulticast::Flood
                     }
                 },
                 loop_protection: match r.lit(f, "loopProtection") {
@@ -1002,9 +1009,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 },
                 allow: allows(&mut r, f, &ctx),
                 parser_depth_b: r.f64_or(f, "parserDepth", &ctx, 128.0).clamp(14.0, 65535.0) as u32,
-                tcam: Vec::new(),
-                tcam_only: false,
-                l2: None,
+                ..Bridge::default()
             })
         } else {
             None
@@ -1012,18 +1017,13 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         // Bridges have no host stack: nothing of theirs is read or simulated as one.
         let sx = format!("{ctx}.stack");
         let host = match f.get("stack") {
-            Some(st) => HostSpec {
+            Some(st) => HostStack {
                 tx_processing: r.dist(st, "txProcessing", &sx),
                 rx_processing: r.dist(st, "rxProcessing", &sx),
                 reassembly_timeout_s: r.f64_or(st, "reassemblyTimeout", &sx, 30.0),
                 reassembly_buffer_b: r.f64_or(st, "reassemblyBuffer", &sx, 4_194_304.0),
             },
-            None => HostSpec {
-                tx_processing: Dist::default(),
-                rx_processing: Dist::default(),
-                reassembly_timeout_s: 0.0,
-                reassembly_buffer_b: 0.0,
-            },
+            None => HostStack::none(),
         };
         let egress_shaper = f.get("nic").and_then(|nic| {
             let nx = format!("{ctx}.nic");
@@ -1419,11 +1419,12 @@ fn control_loop_spec(r: &mut Reader, name: &str, f: &Feat, system: &str) -> Cont
 
 /// A NIC's values beyond its shaper (library defaults: 8 queues, no coalescing, hardware
 /// timestamps). None is simulated yet; a value off the default is reported.
-fn nic_spec(r: &mut Reader, nic: &Feat, nx: &str) -> NicSpec {
-    let n = NicSpec {
+fn nic_spec(r: &mut Reader, nic: &Feat, nx: &str) -> Nic {
+    let n = Nic {
         tx_queues: r.f64(nic, "txQueues", nx).unwrap_or(8.0).max(0.0) as u32,
         interrupt_coalescing_s: r.f64(nic, "interruptCoalescing", nx).unwrap_or(0.0),
         hw_timestamping: nic.raw("hwTimestamping") != Some("false"),
+        ..Nic::default()
     };
     r.warnings.extend(crate::spec::nic_warnings(&n, nx));
     n

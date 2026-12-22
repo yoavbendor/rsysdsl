@@ -36,6 +36,19 @@ fn put<T: PartialEq>(
     }
 }
 
+/// The fields of `$v` that differ from their type's default, in the order written here. Every
+/// field of the type must be named, so a new one cannot be left out of the generated code by
+/// mistake: it does not compile until it is given a writer or listed as not written.
+macro_rules! fields {
+    ($v:expr, $ty:ident { $($f:ident: $show:expr,)* } not written { $($skip:ident),* }) => {{
+        let $ty { $($f: _,)* $($skip: _,)* } = $v;
+        let d = $ty::default();
+        let mut out = Fields::new();
+        $(put(&mut out, stringify!($f), &$v.$f, &d.$f, $show);)*
+        out
+    }};
+}
+
 /// Indents the lines after the first by four spaces: an expression placed one level deeper.
 fn nest(text: &str) -> String {
     text.replace('\n', "\n    ")
@@ -173,204 +186,68 @@ fn allow_lit(a: &Allow) -> String {
 // ---------------------------------------------------------------------------------------------
 
 fn dist(v: &Dist) -> String {
-    let d = Dist::default();
-    let mut f = Fields::new();
-    put(&mut f, "kind", &v.kind, &d.kind, variant("DistKind"));
-    put(&mut f, "mean", &v.mean, &d.mean, float);
-    put(&mut f, "spread", &v.spread, &d.spread, float);
-    put(&mut f, "bound", &v.bound, &d.bound, float);
+    let f = fields!(v, Dist {
+        kind: variant("DistKind"),
+        mean: float,
+        spread: float,
+        bound: float,
+    } not written {});
     lit("Dist", f)
 }
 
 fn clock_servo(v: &ClockServo) -> String {
-    let d = ClockServo::default();
-    let mut f = Fields::new();
-    put(&mut f, "kp", &v.kp, &d.kp, float);
-    put(&mut f, "ki", &v.ki, &d.ki, float);
-    put(
-        &mut f,
-        "freq_clamp_ppm",
-        &v.freq_clamp_ppm,
-        &d.freq_clamp_ppm,
-        float,
-    );
-    put(
-        &mut f,
-        "max_freq_step_ppm",
-        &v.max_freq_step_ppm,
-        &d.max_freq_step_ppm,
-        float,
-    );
-    put(
-        &mut f,
-        "step_threshold_s",
-        &v.step_threshold_s,
-        &d.step_threshold_s,
-        float,
-    );
-    put(
-        &mut f,
-        "lock_threshold_s",
-        &v.lock_threshold_s,
-        &d.lock_threshold_s,
-        float,
-    );
-    put(&mut f, "lock_count", &v.lock_count, &d.lock_count, int);
+    let f = fields!(v, ClockServo {
+        kp: float,
+        ki: float,
+        freq_clamp_ppm: float,
+        max_freq_step_ppm: float,
+        step_threshold_s: float,
+        lock_threshold_s: float,
+        lock_count: int,
+    } not written {});
     lit("ClockServo", f)
 }
 
 /// A clock. Its run state (`live`) is not written.
 fn ptp_clock(v: &PtpClock) -> String {
-    let d = PtpClock::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "nominal_drift_ppm",
-        &v.nominal_drift_ppm,
-        &d.nominal_drift_ppm,
-        float,
-    );
-    put(
-        &mut f,
-        "drift_wander_ppm_per_s",
-        &v.drift_wander_ppm_per_s,
-        &d.drift_wander_ppm_per_s,
-        float,
-    );
-    put(
-        &mut f,
-        "initial_offset_s",
-        &v.initial_offset_s,
-        &d.initial_offset_s,
-        float,
-    );
-    put(&mut f, "drift_ppm", &v.drift_ppm, &d.drift_ppm, |o| {
-        some(o, float)
-    });
-    put(
-        &mut f,
-        "start_offset_s",
-        &v.start_offset_s,
-        &d.start_offset_s,
-        |o| some(o, float),
-    );
-    put(
-        &mut f,
-        "timestamp_resolution_s",
-        &v.timestamp_resolution_s,
-        &d.timestamp_resolution_s,
-        float,
-    );
-    put(
-        &mut f,
-        "timestamp_point",
-        &v.timestamp_point,
-        &d.timestamp_point,
-        variant("TimestampPoint"),
-    );
-    put(
-        &mut f,
-        "timestamp_jitter",
-        &v.timestamp_jitter,
-        &d.timestamp_jitter,
-        dist,
-    );
-    put(&mut f, "servo", &v.servo, &d.servo, clock_servo);
+    let f = fields!(v, PtpClock {
+        nominal_drift_ppm: float,
+        drift_wander_ppm_per_s: float,
+        initial_offset_s: float,
+        drift_ppm: |o| some(o, float),
+        start_offset_s: |o| some(o, float),
+        timestamp_resolution_s: float,
+        timestamp_point: variant("TimestampPoint"),
+        timestamp_jitter: dist,
+        servo: clock_servo,
+    } not written { live });
     lit("PtpClock", f)
 }
 
 fn gptp_profile(v: &GptpProfile) -> String {
-    let d = GptpProfile::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "domain_number",
-        &v.domain_number,
-        &d.domain_number,
-        int,
-    );
-    put(
-        &mut f,
-        "log_sync_interval",
-        &v.log_sync_interval,
-        &d.log_sync_interval,
-        int,
-    );
-    put(
-        &mut f,
-        "log_pdelay_req_interval",
-        &v.log_pdelay_req_interval,
-        &d.log_pdelay_req_interval,
-        int,
-    );
-    put(
-        &mut f,
-        "log_announce_interval",
-        &v.log_announce_interval,
-        &d.log_announce_interval,
-        int,
-    );
-    put(
-        &mut f,
-        "sync_receipt_timeout",
-        &v.sync_receipt_timeout,
-        &d.sync_receipt_timeout,
-        int,
-    );
-    put(
-        &mut f,
-        "allowed_lost_responses",
-        &v.allowed_lost_responses,
-        &d.allowed_lost_responses,
-        int,
-    );
-    put(
-        &mut f,
-        "neighbor_prop_delay_thresh_s",
-        &v.neighbor_prop_delay_thresh_s,
-        &d.neighbor_prop_delay_thresh_s,
-        float,
-    );
-    put(
-        &mut f,
-        "bmca_enabled",
-        &v.bmca_enabled,
-        &d.bmca_enabled,
-        boolean,
-    );
-    put(&mut f, "two_step", &v.two_step, &d.two_step, boolean);
-    put(
-        &mut f,
-        "as_capable_static",
-        &v.as_capable_static,
-        &d.as_capable_static,
-        boolean,
-    );
-    put(
-        &mut f,
-        "neighbor_rate_ratio_window",
-        &v.neighbor_rate_ratio_window,
-        &d.neighbor_rate_ratio_window,
-        int,
-    );
-    put(&mut f, "ptp_pcp", &v.ptp_pcp, &d.ptp_pcp, int);
+    let f = fields!(v, GptpProfile {
+        domain_number: int,
+        log_sync_interval: int,
+        log_pdelay_req_interval: int,
+        log_announce_interval: int,
+        sync_receipt_timeout: int,
+        allowed_lost_responses: int,
+        neighbor_prop_delay_thresh_s: float,
+        bmca_enabled: boolean,
+        two_step: boolean,
+        as_capable_static: boolean,
+        neighbor_rate_ratio_window: int,
+        ptp_pcp: int,
+    } not written {});
     lit("GptpProfile", f)
 }
 
 fn gptp_fields(v: &GptpDomain) -> Fields {
-    let d = GptpDomain::default();
-    let mut f = Fields::new();
-    put(&mut f, "name", &v.name, &d.name, text);
-    put(&mut f, "profile", &v.profile, &d.profile, gptp_profile);
-    put(&mut f, "grandmaster", &v.grandmaster, &d.grandmaster, |g| {
-        some(g, text)
-    });
-    put(
-        &mut f,
-        "sync_links",
-        &v.sync_links,
-        &d.sync_links,
-        |links| {
+    fields!(v, GptpDomain {
+        name: text,
+        profile: gptp_profile,
+        grandmaster: |g| some(g, text),
+        sync_links: |links| {
             list(links, |link| {
                 lit_all(
                     "GptpSyncLink",
@@ -383,50 +260,19 @@ fn gptp_fields(v: &GptpDomain) -> Fields {
                 )
             })
         },
-    );
-    put(&mut f, "ptp_epoch_s", &v.ptp_epoch_s, &d.ptp_epoch_s, int);
-    put(
-        &mut f,
-        "current_utc_offset_s",
-        &v.current_utc_offset_s,
-        &d.current_utc_offset_s,
-        int,
-    );
-    f
+        ptp_epoch_s: int,
+        current_utc_offset_s: int,
+    } not written {})
 }
 
 /// A port. Its run state (`live`) is not written.
 fn eth_port(v: &EthPort) -> String {
-    let d = EthPort::default();
-    let mut f = Fields::new();
-    put(&mut f, "name", &v.name, &d.name, text);
-    put(
-        &mut f,
-        "link_speed_bps",
-        &v.link_speed_bps,
-        &d.link_speed_bps,
-        float,
-    );
-    put(
-        &mut f,
-        "phy_tx_latency_s",
-        &v.phy_tx_latency_s,
-        &d.phy_tx_latency_s,
-        float,
-    );
-    put(
-        &mut f,
-        "phy_rx_latency_s",
-        &v.phy_rx_latency_s,
-        &d.phy_rx_latency_s,
-        float,
-    );
-    put(
-        &mut f,
-        "frame_size_limits",
-        &v.frame_size_limits,
-        &d.frame_size_limits,
-        |limits| {
+    let f = fields!(v, EthPort {
+        name: text,
+        link_speed_bps: float,
+        phy_tx_latency_s: float,
+        phy_rx_latency_s: float,
+        frame_size_limits: |limits| {
             some(limits, |l| {
                 lit_all(
                     "FrameSizeLimits",
@@ -438,157 +284,56 @@ fn eth_port(v: &EthPort) -> String {
                 )
             })
         },
-    );
-    put(&mut f, "mac", &v.mac, &d.mac, |m| some(m, |m| arr(m, hex)));
-    put(&mut f, "ip", &v.ip, &d.ip, |a| some(a, ip));
-    put(&mut f, "prefix_len", &v.prefix_len, &d.prefix_len, |p| {
-        some(p, int)
-    });
-    put(&mut f, "vlans", &v.vlans, &d.vlans, |x| list(x, int));
-    put(&mut f, "native_vlan", &v.native_vlan, &d.native_vlan, int);
-    put(&mut f, "gptp_vlan", &v.gptp_vlan, &d.gptp_vlan, |v| {
-        some(v, int)
-    });
-    put(
-        &mut f,
-        "pcp_to_queue",
-        &v.pcp_to_queue,
-        &d.pcp_to_queue,
-        |p| some(p, |a| arr(a, int)),
-    );
-    put(&mut f, "allow", &v.allow, &d.allow, |a| list(a, allow_lit));
+        mac: |m| some(m, |m| arr(m, hex)),
+        ip: |a| some(a, ip),
+        prefix_len: |p| some(p, int),
+        vlans: |x| list(x, int),
+        native_vlan: int,
+        gptp_vlan: |v| some(v, int),
+        pcp_to_queue: |p| some(p, |a| arr(a, int)),
+        allow: |a| list(a, allow_lit),
+    } not written { live });
     lit("EthPort", f)
 }
 
 /// The fields of a link that `connect` does not set (its name and ends are its arguments).
 fn link_fields(v: &Link) -> Fields {
-    let d = Link::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "propagation_delay_s",
-        &v.propagation_delay_s,
-        &d.propagation_delay_s,
-        float,
-    );
-    put(
-        &mut f,
-        "delay_asymmetry_s",
-        &v.delay_asymmetry_s,
-        &d.delay_asymmetry_s,
-        float,
-    );
-    put(
-        &mut f,
-        "bit_error_rate",
-        &v.bit_error_rate,
-        &d.bit_error_rate,
-        float,
-    );
-    put(&mut f, "allow", &v.allow, &d.allow, |a| list(a, allow_lit));
-    f
+    fields!(v, Link {
+        propagation_delay_s: float,
+        delay_asymmetry_s: float,
+        bit_error_rate: float,
+        allow: |a| list(a, allow_lit),
+    } not written { name, a, b })
 }
 
 fn egress(v: &Egress) -> String {
-    let d = Egress::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "shaper",
-        &v.shaper,
-        &d.shaper,
-        variant("ShaperKind"),
-    );
-    put(
-        &mut f,
-        "pcp_to_queue",
-        &v.pcp_to_queue,
-        &d.pcp_to_queue,
-        |p| some(p, |a| arr(a, int)),
-    );
-    put(
-        &mut f,
-        "preemption_enabled",
-        &v.preemption_enabled,
-        &d.preemption_enabled,
-        boolean,
-    );
-    put(
-        &mut f,
-        "queue_capacity_b",
-        &v.queue_capacity_b,
-        &d.queue_capacity_b,
-        |c| some(c, float),
-    );
+    let f = fields!(v, Egress {
+        shaper: variant("ShaperKind"),
+        pcp_to_queue: |p| some(p, |a| arr(a, int)),
+        preemption_enabled: boolean,
+        queue_capacity_b: |c| some(c, float),
+    } not written {});
     lit("Egress", f)
 }
 
 fn nic(v: &Nic) -> String {
-    let d = Nic::default();
-    let mut f = Fields::new();
-    put(&mut f, "tx_queues", &v.tx_queues, &d.tx_queues, int);
-    put(
-        &mut f,
-        "interrupt_coalescing_s",
-        &v.interrupt_coalescing_s,
-        &d.interrupt_coalescing_s,
-        float,
-    );
-    put(
-        &mut f,
-        "hw_timestamping",
-        &v.hw_timestamping,
-        &d.hw_timestamping,
-        boolean,
-    );
-    put(
-        &mut f,
-        "shaping_rate_bps",
-        &v.shaping_rate_bps,
-        &d.shaping_rate_bps,
-        |r| some(r, float),
-    );
-    put(
-        &mut f,
-        "shaping_burst_b",
-        &v.shaping_burst_b,
-        &d.shaping_burst_b,
-        float,
-    );
+    let f = fields!(v, Nic {
+        tx_queues: int,
+        interrupt_coalescing_s: float,
+        hw_timestamping: boolean,
+        shaping_rate_bps: |r| some(r, float),
+        shaping_burst_b: float,
+    } not written {});
     lit("Nic", f)
 }
 
 fn host_stack(v: &HostStack) -> String {
-    let d = HostStack::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "tx_processing",
-        &v.tx_processing,
-        &d.tx_processing,
-        dist,
-    );
-    put(
-        &mut f,
-        "rx_processing",
-        &v.rx_processing,
-        &d.rx_processing,
-        dist,
-    );
-    put(
-        &mut f,
-        "reassembly_timeout_s",
-        &v.reassembly_timeout_s,
-        &d.reassembly_timeout_s,
-        float,
-    );
-    put(
-        &mut f,
-        "reassembly_buffer_b",
-        &v.reassembly_buffer_b,
-        &d.reassembly_buffer_b,
-        float,
-    );
+    let f = fields!(v, HostStack {
+        tx_processing: dist,
+        rx_processing: dist,
+        reassembly_timeout_s: float,
+        reassembly_buffer_b: float,
+    } not written {});
     lit("HostStack", f)
 }
 
@@ -811,209 +556,87 @@ fn tcam_rule(v: &TcamRule) -> String {
 }
 
 fn bridge(v: &Bridge) -> String {
-    let d = Bridge::default();
-    let mut f = Fields::new();
-    put(&mut f, "kind", &v.kind, &d.kind, variant("BridgeKind"));
-    put(
-        &mut f,
-        "forwarding",
-        &v.forwarding,
-        &d.forwarding,
-        variant("ForwardingMode"),
-    );
-    put(
-        &mut f,
-        "fabric_latency",
-        &v.fabric_latency,
-        &d.fabric_latency,
-        dist,
-    );
-    put(
-        &mut f,
-        "shared_buffer_b",
-        &v.shared_buffer_b,
-        &d.shared_buffer_b,
-        |b| some(b, float),
-    );
-    put(
-        &mut f,
-        "multicast_entries",
-        &v.multicast_entries,
-        &d.multicast_entries,
-        |m| some(m, int),
-    );
-    put(
-        &mut f,
-        "unknown_multicast",
-        &v.unknown_multicast,
-        &d.unknown_multicast,
-        variant("UnknownMulticast"),
-    );
-    put(
-        &mut f,
-        "loop_protection",
-        &v.loop_protection,
-        &d.loop_protection,
-        variant("LoopProtection"),
-    );
-    put(&mut f, "allow", &v.allow, &d.allow, |a| list(a, allow_lit));
-    put(&mut f, "clock", &v.clock, &d.clock, ptp_clock);
-    put(
-        &mut f,
-        "grandmaster_capable",
-        &v.grandmaster_capable,
-        &d.grandmaster_capable,
-        boolean,
-    );
-    put(&mut f, "ports", &v.ports, &d.ports, |p| list(p, eth_port));
-    put(&mut f, "egress", &v.egress, &d.egress, egress);
-    put(
-        &mut f,
-        "parser_depth_b",
-        &v.parser_depth_b,
-        &d.parser_depth_b,
-        int,
-    );
-    put(&mut f, "tcam", &v.tcam, &d.tcam, |t| list(t, tcam_rule));
-    put(&mut f, "tcam_only", &v.tcam_only, &d.tcam_only, boolean);
-    put(&mut f, "l2", &v.l2, &d.l2, |l2| some(l2, l2_forwarding));
+    let f = fields!(v, Bridge {
+        kind: variant("BridgeKind"),
+        forwarding: variant("ForwardingMode"),
+        fabric_latency: dist,
+        shared_buffer_b: |b| some(b, float),
+        multicast_entries: |m| some(m, int),
+        unknown_multicast: variant("UnknownMulticast"),
+        loop_protection: variant("LoopProtection"),
+        allow: |a| list(a, allow_lit),
+        clock: ptp_clock,
+        grandmaster_capable: boolean,
+        ports: |p| list(p, eth_port),
+        egress: egress,
+        parser_depth_b: int,
+        tcam: |t| list(t, tcam_rule),
+        tcam_only: boolean,
+        l2: |l2| some(l2, l2_forwarding),
+    } not written {});
     lit("Bridge", f)
 }
 
 fn station(v: &EndStation) -> String {
-    let d = EndStation::default();
-    let mut f = Fields::new();
-    put(&mut f, "clock", &v.clock, &d.clock, ptp_clock);
-    put(
-        &mut f,
-        "grandmaster_capable",
-        &v.grandmaster_capable,
-        &d.grandmaster_capable,
-        boolean,
-    );
-    put(&mut f, "nic", &v.nic, &d.nic, nic);
-    put(&mut f, "stack", &v.stack, &d.stack, host_stack);
-    put(&mut f, "eth", &v.eth, &d.eth, eth_port);
-    put(&mut f, "egress", &v.egress, &d.egress, egress);
+    let f = fields!(v, EndStation {
+        clock: ptp_clock,
+        grandmaster_capable: boolean,
+        nic: nic,
+        stack: host_stack,
+        eth: eth_port,
+        egress: egress,
+    } not written {});
     lit("EndStation", f)
 }
 
 fn release(v: &Release) -> String {
-    let d = Release::default();
-    let mut f = Fields::new();
-    put(&mut f, "period_s", &v.period_s, &d.period_s, |p| {
-        some(p, float)
-    });
-    put(&mut f, "phase_s", &v.phase_s, &d.phase_s, float);
-    put(
-        &mut f,
-        "active_fraction",
-        &v.active_fraction,
-        &d.active_fraction,
-        float,
-    );
-    put(
-        &mut f,
-        "pattern",
-        &v.pattern,
-        &d.pattern,
-        variant("TxPattern"),
-    );
-    put(
-        &mut f,
-        "lines_per_frame",
-        &v.lines_per_frame,
-        &d.lines_per_frame,
-        int,
-    );
+    let f = fields!(v, Release {
+        period_s: |p| some(p, float),
+        phase_s: float,
+        active_fraction: float,
+        pattern: variant("TxPattern"),
+        lines_per_frame: int,
+    } not written {});
     lit("Release", f)
 }
 
 fn packetization(v: &Packetization) -> String {
-    let d = Packetization::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "ip_version",
-        &v.ip_version,
-        &d.ip_version,
-        variant("IpVersion"),
-    );
-    put(&mut f, "mtu_b", &v.mtu_b, &d.mtu_b, float);
-    put(
-        &mut f,
-        "udp_payload_b",
-        &v.udp_payload_b,
-        &d.udp_payload_b,
-        float,
-    );
-    put(
-        &mut f,
-        "vlan_tagged",
-        &v.vlan_tagged,
-        &d.vlan_tagged,
-        boolean,
-    );
-    put(&mut f, "pcp", &v.pcp, &d.pcp, int);
-    put(&mut f, "dscp", &v.dscp, &d.dscp, int);
+    let f = fields!(v, Packetization {
+        ip_version: variant("IpVersion"),
+        mtu_b: float,
+        udp_payload_b: float,
+        vlan_tagged: boolean,
+        pcp: int,
+        dscp: int,
+    } not written {});
     lit("Packetization", f)
 }
 
 fn sensor(v: &Sensor) -> String {
-    let d = Sensor::default();
-    let mut f = Fields::new();
-    put(&mut f, "station", &v.station, &d.station, station);
-    put(
-        &mut f,
-        "frame_rate_hz",
-        &v.frame_rate_hz,
-        &d.frame_rate_hz,
-        |r| some(r, float),
-    );
-    put(
-        &mut f,
-        "avg_data_rate_bps",
-        &v.avg_data_rate_bps,
-        &d.avg_data_rate_bps,
-        |r| some(r, float),
-    );
-    put(&mut f, "release", &v.release, &d.release, release);
-    put(
-        &mut f,
-        "packetization",
-        &v.packetization,
-        &d.packetization,
-        packetization,
-    );
+    let f = fields!(v, Sensor {
+        station: station,
+        frame_rate_hz: |r| some(r, float),
+        avg_data_rate_bps: |r| some(r, float),
+        release: release,
+        packetization: packetization,
+    } not written {});
     lit("Sensor", f)
 }
 
 fn ecu(v: &Ecu) -> String {
-    let d = Ecu::default();
-    let mut f = Fields::new();
-    put(&mut f, "station", &v.station, &d.station, station);
-    put(&mut f, "cores", &v.cores, &d.cores, |c| some(c, int));
+    let f = fields!(v, Ecu {
+        station: station,
+        cores: |c| some(c, int),
+    } not written {});
     lit("Ecu", f)
 }
 
 fn actuator(v: &Actuator) -> String {
-    let d = Actuator::default();
-    let mut f = Fields::new();
-    put(&mut f, "station", &v.station, &d.station, station);
-    put(
-        &mut f,
-        "command_timeout_s",
-        &v.command_timeout_s,
-        &d.command_timeout_s,
-        |t| some(t, float),
-    );
-    put(
-        &mut f,
-        "response_time_s",
-        &v.response_time_s,
-        &d.response_time_s,
-        |t| some(t, float),
-    );
+    let f = fields!(v, Actuator {
+        station: station,
+        command_timeout_s: |t| some(t, float),
+        response_time_s: |t| some(t, float),
+    } not written {});
     lit("Actuator", f)
 }
 
@@ -1076,48 +699,17 @@ fn link_stmt(l: &Link) -> String {
 }
 
 fn stream_fields(v: &Stream) -> Fields {
-    let d = Stream::default();
-    let mut f = Fields::new();
-    put(
-        &mut f,
-        "criticality",
-        &v.criticality,
-        &d.criticality,
-        variant("Criticality"),
-    );
-    put(&mut f, "deadline_s", &v.deadline_s, &d.deadline_s, |x| {
-        some(x, float)
-    });
-    put(&mut f, "release", &v.release, &d.release, |r| {
-        some(r, release)
-    });
-    put(
-        &mut f,
-        "packetization",
-        &v.packetization,
-        &d.packetization,
-        |p| some(p, packetization),
-    );
-    put(
-        &mut f,
-        "bytes_per_frame",
-        &v.bytes_per_frame,
-        &d.bytes_per_frame,
-        |b| some(b, float),
-    );
-    put(&mut f, "group", &v.group, &d.group, |g| some(g, text));
-    put(&mut f, "group_mac", &v.group_mac, &d.group_mac, |mac| {
-        some(mac, |v| arr(v, hex))
-    });
-    put(
-        &mut f,
-        "udp_multicast_v4",
-        &v.udp_multicast_v4,
-        &d.udp_multicast_v4,
-        |s| some(s, |(address, port)| format!("({address:?}, {port})")),
-    );
-    put(&mut f, "broadcast", &v.broadcast, &d.broadcast, boolean);
-    f
+    fields!(v, Stream {
+        criticality: variant("Criticality"),
+        deadline_s: |x| some(x, float),
+        release: |r| some(r, release),
+        packetization: |p| some(p, packetization),
+        bytes_per_frame: |b| some(b, float),
+        group: |g| some(g, text),
+        group_mac: |mac| some(mac, |v| arr(v, hex)),
+        udp_multicast_v4: |s| some(s, |(address, port)| format!("({address:?}, {port})")),
+        broadcast: boolean,
+    } not written { name, talker, listener, allocated, live })
 }
 
 /// `let s = net.stream(..);`, the stream's own values, and its allocation (`allocate`).
@@ -1140,70 +732,32 @@ fn stream_stmt(s: &Stream) -> String {
 // ---------------------------------------------------------------------------------------------
 
 fn sim_fields(v: &SimulationConfig) -> Fields {
-    let d = SimulationConfig::default();
-    let mut f = Fields::new();
-    put(&mut f, "duration_s", &v.duration_s, &d.duration_s, float);
-    put(&mut f, "warmup_s", &v.warmup_s, &d.warmup_s, float);
-    put(&mut f, "seed", &v.seed, &d.seed, int);
-    put(
-        &mut f,
-        "trace_level",
-        &v.trace_level,
-        &d.trace_level,
-        variant("TraceLevel"),
-    );
-    put(
-        &mut f,
-        "trace_sample_interval_s",
-        &v.trace_sample_interval_s,
-        &d.trace_sample_interval_s,
-        float,
-    );
-    f
+    fields!(v, SimulationConfig {
+        duration_s: float,
+        warmup_s: float,
+        seed: int,
+        trace_level: variant("TraceLevel"),
+        trace_sample_interval_s: float,
+    } not written {})
 }
 
 fn environment_fields(v: &Environment) -> Fields {
-    let d = Environment::default();
-    let mut f = Fields::new();
-    put(&mut f, "ambient_c", &v.ambient_c, &d.ambient_c, float);
-    f
+    fields!(v, Environment {
+        ambient_c: float,
+    } not written {})
 }
 
 fn loop_stmt(l: &ControlLoop) -> String {
-    let d = ControlLoop::default();
-    let mut f = Fields::new();
-    put(&mut f, "name", &l.name, &d.name, text);
-    put(&mut f, "controller", &l.controller, &d.controller, text);
-    put(&mut f, "inputs", &l.inputs, &d.inputs, |x| list(x, text));
-    put(&mut f, "outputs", &l.outputs, &d.outputs, |x| list(x, text));
-    put(
-        &mut f,
-        "sample_period_s",
-        &l.sample_period_s,
-        &d.sample_period_s,
-        |p| some(p, float),
-    );
-    put(
-        &mut f,
-        "execution_model",
-        &l.execution_model,
-        &d.execution_model,
-        variant("ExecutionModel"),
-    );
-    put(
-        &mut f,
-        "delay_compensation",
-        &l.delay_compensation,
-        &d.delay_compensation,
-        boolean,
-    );
-    put(
-        &mut f,
-        "max_input_age_s",
-        &l.max_input_age_s,
-        &d.max_input_age_s,
-        |a| some(a, float),
-    );
+    let f = fields!(l, ControlLoop {
+        name: text,
+        controller: text,
+        inputs: |x| list(x, text),
+        outputs: |x| list(x, text),
+        sample_period_s: |p| some(p, float),
+        execution_model: variant("ExecutionModel"),
+        delay_compensation: boolean,
+        max_input_age_s: |a| some(a, float),
+    } not written {});
     format!("    net.loops.push({});\n", nest(&lit("ControlLoop", f)))
 }
 

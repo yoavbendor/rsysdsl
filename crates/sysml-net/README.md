@@ -355,18 +355,38 @@ to the same `NetSpec` the SysML path builds: `net::reference::baseline8()` equal
 elaborated `NetSensorsRef.sysml` field by field and simulates identically
 (`tests/rust_model.rs`).
 
+**One description per setting.** `NetSpec` holds the model's own `EthPort`, `PtpClock`,
+`HostStack`, `Bridge` and `Nic`, resolved: defaults filled in, bad VLAN IDs and TCAM rules
+dropped, the queue map given. To add a setting to one of these:
+
+1. Add the field and its default in `src/net/mod.rs`.
+2. Give it a writer in `src/net/codegen.rs`; the code does not compile without one.
+3. Read it in `src/elaborate.rs` if SysML models should be able to set it.
+
+In a resolved network a bridge's ports, queues, clock and grandmaster ability and a NIC's shaper
+are at the node (`NodeSpec`); read them there, not in `NodeSpec.bridge` or `NodeSpec.nic`.
+
+Links, streams, gPTP and simulation settings still have their own `*Spec` types, copied field by
+field in `lower.rs` and `import.rs`.
+
 `LiveSim` keeps the model during the run:
 
 - `run_until(t)` runs in pieces. Pieces give the same run as one call (`tests/live_sim.rs`).
-- Changing `model_mut()` between pieces takes effect at the time the run has reached. This
-  covers link delay, asymmetry, bit error rate and speed; queue maps and capacities; NIC
-  shapers; bridge buffers and fabric latency; exact clock drift; and the duration.
-  Structural changes are refused.
+- `edit(|net| { ... })` changes the model between pieces. The change applies at once, at the
+  time the run has reached, and the call returns what changed. This covers link delay,
+  asymmetry, bit error rate and speed; queue maps and capacities; NIC shapers; bridge buffers
+  and fabric latency; exact clock drift; and the duration. Structural changes are refused.
+  If the closure fails or the change is refused, the model is left as it was and the run is
+  not touched (`tests/live_edit.rs`). `Network::link_mut`, `stream_mut`, `port_mut` and
+  `clock_mut` find what to change, and name what is missing.
+- `model_mut()` is deprecated. Its changes wait for the next `run_until`, and a refused
+  change stays in the model.
 - **Laws.** A part that implements `Dynamics` and is declared with
   `net_node!(T, field: Kind, dynamics)` gets its law called every law step (default 10 ms).
   The law receives the bandwidth each of its ports served and the ambient temperature. Its
   dynamic values are recorded under `<system>.<node>.<name>`, and the parameters it changes
-  go into the run.
+  go into the run. A node written by hand may override `NetNode::has_laws` to return `false`
+  when it has no law; the run then skips it at law steps. The default is `true`.
 - **Library laws.** `ThermalMass` (`C dT/dt = P - (T - Ta)/R`, stepped exactly) and `Tempco`
   (crystal drift against temperature). `tests/live_laws.rs` runs a camera whose NIC heats with
   its traffic and whose clock drift follows that temperature, under gPTP.
@@ -374,10 +394,14 @@ elaborated `NetSensorsRef.sysml` field by field and simulates identically
 **Run state in the instances.** The run writes what it has done into the model while it goes:
 `EthPort.live` (queued bytes per queue, frames sent, drops, busy time, bandwidth served),
 `PtpClock.live` (true offset from the grandmaster, frequency correction, servo state, Syncs) and
-`Stream.live` (frames released, delivered and lost, worst latency). The values are written at
-every law step, so a part's law reads its own state, and again at the end of each
-`run_until`. When the run ends, each requirement's `evidence` holds its verdict. These fields
-are never lowered: writing them changes nothing in the run (`tests/live_state.rs`).
+`Stream.live` (frames released, delivered and lost, worst latency).
+
+- A node with a law has its values written at every law step, before the law runs. So a law
+  reads its own part's state.
+- All nodes and streams have their values written at the end of each `run_until`, at each
+  `run_until_sampled` sample, after `edit` and when the run is created.
+- The values are read-only. Writing a value in them does not compile.
+- When the run ends, each requirement's `evidence` holds its verdict.
 
 **Drafts.** A value not decided yet is a draft. The simulation uses it and reports it as a
 warning, never an error: `draft: <path> = <value> assumed (<note>); fill in`.

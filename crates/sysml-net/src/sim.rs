@@ -33,6 +33,7 @@ use sysml_sim::des::{EventQueue, SimTimeNs};
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;
+use crate::net::{Bridge, ClockServo, HostStack, UnknownMulticast};
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
 use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
@@ -46,6 +47,7 @@ mod live;
 pub use live::LiveSim;
 
 mod mcast;
+mod model_map;
 mod timing_tree;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
@@ -184,7 +186,7 @@ fn capture(osc: &Clock, clock: &Clock, t: u64, rng: &mut Rng) -> (f64, f64) {
 
 #[derive(Debug, Clone)]
 struct Servo {
-    spec: ServoSpec,
+    spec: ClockServo,
     state: usize,
     integral_ppm: f64,
     consecutive_in_lock: u32,
@@ -537,11 +539,11 @@ struct NodeRt {
     servo: Servo,
     rng: Rng,
     port_base: usize,
-    bridge: Option<BridgeSpec>,
+    bridge: Option<Bridge>,
     l2: Option<l2::L2Runtime>,
     shared_cap: Option<u64>,
     shared_used: u64,
-    host: HostSpec,
+    host: HostStack,
     reasm: HashMap<(u32, u32, u32), Reasm>,
     reasm_used: u64,
     gptp: GptpRt,
@@ -895,10 +897,10 @@ impl NetSim {
             let path = format!("{sys}.{}", n.name);
             let mut rng = Rng::for_path(seed, &format!("{path}.clock"));
             // Both draws always happen, so setting one exact value leaves every other draw as it was.
-            let drawn_drift = rng.symmetric(n.clock.drift_bound_ppm);
-            let drawn_off = rng.symmetric(n.clock.initial_offset_bound_s);
+            let drawn_drift = rng.symmetric(n.clock.nominal_drift_ppm);
+            let drawn_off = rng.symmetric(n.clock.initial_offset_s);
             let drift = n.clock.drift_ppm.unwrap_or(drawn_drift);
-            let off0 = n.clock.initial_offset_s.unwrap_or(drawn_off) * 1e9;
+            let off0 = n.clock.start_offset_s.unwrap_or(drawn_off) * 1e9;
             let clock = Clock {
                 base_t: 0,
                 base_l: off0,
@@ -947,7 +949,7 @@ impl NetSim {
                     phy_rx_ns: s_to_ns(p.phy_rx_latency_s),
                     ts_at_phy: n.clock.timestamp_point == TimestampPoint::Phy,
                     ber: 0.0,
-                    pcp_to_queue: p.pcp_to_queue,
+                    pcp_to_queue: p.queue_map(),
                     cap_b: cap,
                     frame_size_limits: p.frame_size_limits,
                     queues: Default::default(),

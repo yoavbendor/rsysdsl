@@ -126,7 +126,11 @@ fn a_warmer_ambient_mid_run_raises_the_temperature() {
     plain.finish().unwrap();
     let mut live = LiveSim::new(network(2.0)).unwrap();
     live.run_until(1.0).unwrap();
-    live.model_mut().environment.ambient_c = 45.0;
+    live.edit(|net| {
+        net.environment.ambient_c = 45.0;
+        Ok(())
+    })
+    .unwrap();
     live.finish().unwrap();
     let rise = camera(&live).nic_thermal.temperature_c - camera(&plain).nic_thermal.temperature_c;
     // One second at tau = 0.5 s: 20 K * (1 - e^-2).

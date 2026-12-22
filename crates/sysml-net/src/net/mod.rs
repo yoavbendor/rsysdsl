@@ -25,6 +25,7 @@
 //! assert_eq!(net.node("cam").unwrap().type_name(), "Camera");
 //! ```
 
+use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub use crate::spec::{
@@ -49,14 +50,33 @@ pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
 // Enumerations not already in `spec`
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Saved as "is it cut-through".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum ForwardingMode {
     #[default]
     StoreAndForward,
     CutThrough,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl From<bool> for ForwardingMode {
+    fn from(cut_through: bool) -> Self {
+        if cut_through {
+            Self::CutThrough
+        } else {
+            Self::StoreAndForward
+        }
+    }
+}
+
+impl From<ForwardingMode> for bool {
+    fn from(m: ForwardingMode) -> bool {
+        m == ForwardingMode::CutThrough
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ShaperKind {
     #[default]
     StrictPriority,
@@ -66,6 +86,18 @@ pub enum ShaperKind {
 }
 
 impl ShaperKind {
+    /// The kind with this `SysmlStdNet` literal.
+    pub fn parse(literal: &str) -> Option<Self> {
+        [
+            Self::StrictPriority,
+            Self::CreditBased,
+            Self::TimeAware,
+            Self::Asynchronous,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == literal)
+    }
+
     /// The `SysmlStdNet` literal.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -77,11 +109,29 @@ impl ShaperKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Saved as "is it flooded".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum UnknownMulticast {
     #[default]
     Flood,
     Drop,
+}
+
+impl From<bool> for UnknownMulticast {
+    fn from(flood: bool) -> Self {
+        if flood {
+            Self::Flood
+        } else {
+            Self::Drop
+        }
+    }
+}
+
+impl From<UnknownMulticast> for bool {
+    fn from(m: UnknownMulticast) -> bool {
+        m == UnknownMulticast::Flood
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -122,7 +172,7 @@ pub enum ExecutionModel {
 // ---------------------------------------------------------------------------------------------
 
 /// `ClockServo`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClockServo {
     pub kp: f64,
     pub ki: f64,
@@ -147,24 +197,29 @@ impl Default for ClockServo {
     }
 }
 
-/// `PtpClock`.
-#[derive(Debug, Clone, PartialEq)]
+/// `PtpClock`. A saved network keeps its older names for three of the values (`rename`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PtpClock {
     /// |drift| bound; each clock draws its drift in +-bound from (seed, path).
+    #[serde(rename = "drift_bound_ppm")]
     pub nominal_drift_ppm: f64,
     pub drift_wander_ppm_per_s: f64,
     /// |offset| bound at t = 0 (`initialOffset`).
+    #[serde(rename = "initial_offset_bound_s")]
     pub initial_offset_s: f64,
     /// Exact drift; replaces the draw.
+    #[serde(default)]
     pub drift_ppm: Option<f64>,
     /// Exact offset at t = 0; replaces the draw.
+    #[serde(rename = "initial_offset_s", default)]
     pub start_offset_s: Option<f64>,
     pub timestamp_resolution_s: f64,
     pub timestamp_point: TimestampPoint,
     pub timestamp_jitter: Dist,
     pub servo: ClockServo,
     /// What the run has made of this clock so far (written by [`crate::sim::LiveSim`]).
-    pub live: ClockLive,
+    #[serde(skip)]
+    pub live: Live<ClockLive>,
 }
 
 impl Default for PtpClock {
@@ -179,7 +234,7 @@ impl Default for PtpClock {
             timestamp_point: TimestampPoint::Phy,
             timestamp_jitter: Dist::default(),
             servo: ClockServo::default(),
-            live: ClockLive::default(),
+            live: Live::default(),
         }
     }
 }
@@ -250,31 +305,60 @@ impl Default for GptpDomain {
 // ---------------------------------------------------------------------------------------------
 
 /// `EthPort`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EthPort {
     pub name: String,
     pub link_speed_bps: f64,
     pub phy_tx_latency_s: f64,
     pub phy_rx_latency_s: f64,
     /// Optional 802.1Q tag used by gPTP messages on this modeled port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gptp_vlan: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_size_limits: Option<FrameSizeLimits>,
     /// `None`: derived from the model's structure, unique by construction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<[u8; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<IpAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_len: Option<u8>,
     /// VLANs the port carries; empty: `native_vlan` only.
+    #[serde(default = "default_vlans")]
     pub vlans: Vec<u16>,
+    #[serde(default = "default_vlan", skip_serializing_if = "is_default_vlan")]
     pub native_vlan: u16,
-    /// The port's own PCP map, used when the node's egress gives none.
+    /// The port's own PCP -> queue map, used when the node's egress gives none; `None`: identity.
+    #[serde(default)]
     pub pcp_to_queue: Option<[u8; 8]>,
     /// Configuration checks this port may fail on purpose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
     /// What the run has done on this port so far (written by [`crate::sim::LiveSim`]).
-    pub live: PortLive,
+    #[serde(skip)]
+    pub live: Live<PortLive>,
+}
+
+/// PCP `p` -> queue `p`; queue 7 is served first.
+const IDENTITY_PCP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+fn default_vlan() -> u16 {
+    1
+}
+
+fn default_vlans() -> Vec<u16> {
+    vec![default_vlan()]
+}
+
+fn is_default_vlan(v: &u16) -> bool {
+    *v == default_vlan()
 }
 
 impl EthPort {
+    /// The PCP -> queue map in use.
+    pub fn queue_map(&self) -> [u8; 8] {
+        self.pcp_to_queue.unwrap_or(IDENTITY_PCP)
+    }
     pub fn named(name: &str) -> Self {
         Self {
             name: name.into(),
@@ -296,10 +380,10 @@ impl Default for EthPort {
             ip: None,
             prefix_len: None,
             vlans: Vec::new(),
-            native_vlan: 1,
+            native_vlan: default_vlan(),
             pcp_to_queue: None,
             allow: Vec::new(),
-            live: PortLive::default(),
+            live: Live::default(),
         }
     }
 }
@@ -308,6 +392,47 @@ impl Default for EthPort {
 //
 // These fields are never lowered: the simulator writes them, the modeller and the part's laws
 // read them. A fresh model (and every run's start) has them at their defaults.
+
+/// Run state held in the model. It reads like a `T` but cannot be written outside this crate.
+///
+/// ```
+/// use sysml_net::net::EthPort;
+/// let port = EthPort::default();
+/// assert_eq!(port.live.tx_frames, 0);
+/// ```
+///
+/// ```compile_fail
+/// use sysml_net::net::EthPort;
+/// let mut port = EthPort::default();
+/// port.live.tx_frames = 1;
+/// ```
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Live<T>(T);
+
+impl<T> Live<T> {
+    pub(crate) fn set(&mut self, value: T) {
+        self.0 = value;
+    }
+}
+
+impl<T> std::ops::Deref for Live<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Live<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: PartialEq> PartialEq<T> for Live<T> {
+    fn eq(&self, other: &T) -> bool {
+        self.0 == *other
+    }
+}
 
 /// A port's run state at the last time the run published it. Counts are since t = 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -380,14 +505,18 @@ impl Default for Link {
     }
 }
 
-/// `EgressPort` (one setting for all of a node's ports).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// `EgressPort` (one setting for all of a node's ports). A saved network has the queue map and the
+/// capacities at each port instead.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Egress {
     pub shaper: ShaperKind,
     /// `None`: identity (PCP p -> queue p; queue 7 served first).
+    #[serde(skip)]
     pub pcp_to_queue: Option<[u8; 8]>,
+    #[serde(rename = "preemption")]
     pub preemption_enabled: bool,
     /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
+    #[serde(skip)]
     pub queue_capacity_b: Option<f64>,
 }
 
@@ -403,14 +532,17 @@ impl Egress {
     }
 }
 
-/// `Nic`.
-#[derive(Debug, Clone, PartialEq)]
+/// `Nic`. A saved network has the shaper at the node instead.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Nic {
     pub tx_queues: u32,
     pub interrupt_coalescing_s: f64,
     pub hw_timestamping: bool,
     /// Egress token-bucket rate for data; `None`: line rate.
+    #[serde(skip)]
     pub shaping_rate_bps: Option<f64>,
+    #[serde(skip)]
     pub shaping_burst_b: f64,
 }
 
@@ -427,12 +559,24 @@ impl Default for Nic {
 }
 
 /// `HostStack`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostStack {
     pub tx_processing: Dist,
     pub rx_processing: Dist,
     pub reassembly_timeout_s: f64,
     pub reassembly_buffer_b: f64,
+}
+
+impl HostStack {
+    /// What a node without a host stack (a bridge) has.
+    pub(crate) fn none() -> Self {
+        Self {
+            tx_processing: Dist::default(),
+            rx_processing: Dist::default(),
+            reassembly_timeout_s: 0.0,
+            reassembly_buffer_b: 0.0,
+        }
+    }
 }
 
 impl Default for HostStack {
@@ -450,29 +594,52 @@ impl Default for HostStack {
 // Nodes
 // ---------------------------------------------------------------------------------------------
 
-/// `Bridge`.
-#[derive(Debug, Clone, PartialEq)]
+/// `Bridge`. A saved network has the ports, the clock and the grandmaster ability at the node
+/// instead, and older names for two of the values (`rename`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bridge {
     pub kind: BridgeKind,
+    #[serde(rename = "cut_through")]
     pub forwarding: ForwardingMode,
     pub fabric_latency: Dist,
     pub shared_buffer_b: Option<f64>,
+    /// Multicast forwarding table size (entries); `None`: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multicast_entries: Option<u32>,
+    /// What to do with a multicast frame no table entry matches.
+    #[serde(rename = "flood_unknown_multicast", default)]
     pub unknown_multicast: UnknownMulticast,
+    #[serde(default)]
     pub loop_protection: LoopProtection,
+    /// Configuration checks this bridge may fail on purpose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+    #[serde(skip)]
     pub clock: PtpClock,
+    #[serde(skip)]
     pub grandmaster_capable: bool,
+    #[serde(skip)]
     pub ports: Vec<EthPort>,
+    #[serde(flatten)]
     pub egress: Egress,
-    /// How deep the classifier looks into a frame (bytes).
+    /// How deep the classifier looks into a frame (bytes): packets keep at least this many bytes
+    /// eagerly, and a TCAM rule beyond it never matches.
+    #[serde(default = "default_parser_depth")]
     pub parser_depth_b: u32,
-    /// Classifier rules on the frame's bytes, checked in order at ingress.
+    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match
+    /// acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tcam: Vec<TcamRule>,
     /// Require a TCAM egress decision for data crossing this bridge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tcam_only: bool,
     /// VLAN admission and MAC forwarding on TCAM rules without an egress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l2: Option<L2Forwarding>,
+}
+
+fn default_parser_depth() -> u32 {
+    128
 }
 
 impl Bridge {
@@ -503,7 +670,7 @@ impl Default for Bridge {
             grandmaster_capable: false,
             ports: Vec::new(),
             egress: Egress::default(),
-            parser_depth_b: 128,
+            parser_depth_b: default_parser_depth(),
             tcam: Vec::new(),
             tcam_only: false,
             l2: None,
@@ -641,6 +808,28 @@ impl<'a> DeviceRef<'a> {
     }
 }
 
+/// A node's vocabulary part, owned: one variant per [`DeviceRef`] kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportedDevice {
+    Bridge(Bridge),
+    Sensor(Sensor),
+    Ecu(Ecu),
+    Actuator(Actuator),
+    Station(EndStation),
+}
+
+impl From<DeviceRef<'_>> for ImportedDevice {
+    fn from(d: DeviceRef<'_>) -> Self {
+        match d {
+            DeviceRef::Bridge(b) => Self::Bridge(b.clone()),
+            DeviceRef::Sensor(s) => Self::Sensor(s.clone()),
+            DeviceRef::Ecu(e) => Self::Ecu(e.clone()),
+            DeviceRef::Actuator(a) => Self::Actuator(a.clone()),
+            DeviceRef::Station(s) => Self::Station(s.clone()),
+        }
+    }
+}
+
 /// A network node: a model part whose network behaviour is one vocabulary part.
 ///
 /// Implemented for the vocabulary types themselves and, through [`crate::net_node!`], for a
@@ -653,6 +842,12 @@ pub trait NetNode: std::fmt::Debug + Send + 'static {
     fn clone_node(&self) -> Box<dyn NetNode>;
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// Whether a run must step this node's laws. `false` promises that [`Self::step_laws`] does
+    /// nothing and that no dynamic value depends on run state: a [`crate::sim::LiveSim`] then
+    /// skips the node at law steps. The default `true` is always safe.
+    fn has_laws(&self) -> bool {
+        true
+    }
     /// Advance the node's dynamic values over a law step (see [`Dynamics`]); none by default.
     fn step_laws(&mut self, _inputs: &LawInputs) {}
     /// The node's dynamic values (see [`Dynamics`]); none by default.
@@ -678,7 +873,11 @@ macro_rules! net_node {
         );
     };
     ($ty:ident, $field:ident : $kind:ident) => {
-        $crate::net_node!(@impl $ty, $field: $kind,);
+        $crate::net_node!(@impl $ty, $field: $kind,
+            fn has_laws(&self) -> bool {
+                false
+            }
+        );
     };
     (@impl $ty:ident, $field:ident : $kind:ident, $($extra:item)*) => {
         impl $crate::net::NetNode for $ty {
@@ -710,6 +909,9 @@ macro_rules! vocabulary_node {
         impl NetNode for $ty {
             fn type_name(&self) -> &str {
                 $def
+            }
+            fn has_laws(&self) -> bool {
+                false
             }
             fn device(&self) -> DeviceRef<'_> {
                 DeviceRef::$kind(self)
@@ -762,7 +964,7 @@ pub struct Stream {
     /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
     pub allocated: Vec<String>,
     /// What the run has delivered of this stream so far (written by [`crate::sim::LiveSim`]).
-    pub live: StreamLive,
+    pub live: Live<StreamLive>,
 }
 
 /// `ControlLoop`.
@@ -895,6 +1097,42 @@ impl Network {
 
     pub fn part_mut<T: 'static>(&mut self, name: &str) -> Option<&mut T> {
         self.node_mut(name)?.as_any_mut().downcast_mut()
+    }
+
+    /// The link called `name`.
+    pub fn link_mut(&mut self, name: &str) -> Result<&mut Link, String> {
+        self.links
+            .iter_mut()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("no link `{name}`"))
+    }
+
+    /// The stream called `name`.
+    pub fn stream_mut(&mut self, name: &str) -> Result<&mut Stream, String> {
+        self.streams
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("no stream `{name}`"))
+    }
+
+    /// The port `port` of the node `node`.
+    pub fn port_mut(&mut self, node: &str, port: &str) -> Result<&mut EthPort, String> {
+        let part = self
+            .node_mut(node)
+            .ok_or_else(|| format!("no node `{node}`"))?;
+        let (ports, _) = part.device_mut().ports_and_clock();
+        ports
+            .into_iter()
+            .find(|p| p.name == port)
+            .ok_or_else(|| format!("node `{node}` has no port `{port}`"))
+    }
+
+    /// The clock of the node `node`.
+    pub fn clock_mut(&mut self, node: &str) -> Result<&mut PtpClock, String> {
+        let part = self
+            .node_mut(node)
+            .ok_or_else(|| format!("no node `{node}`"))?;
+        Ok(part.device_mut().ports_and_clock().1)
     }
 
     /// `interface <name> : EthLink connect a.pa to b.pb` with the library's link defaults.

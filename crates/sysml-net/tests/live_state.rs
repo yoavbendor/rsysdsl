@@ -21,7 +21,7 @@ fn stream<'a>(net: &'a Network, name: &str) -> &'a Stream {
 
 fn trunk_port(net: &Network) -> PortLive {
     let sw1 = net.part::<Tsn8PortBridge>("sw1").unwrap();
-    sw1.bridge
+    *sw1.bridge
         .ports
         .iter()
         .find(|p| p.name == "p8")

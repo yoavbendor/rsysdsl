@@ -63,7 +63,7 @@ fn reference_model_has_no_queue_capacity_and_identity_pcp_map() {
     for n in spec.nodes.iter().filter(|n| n.bridge.is_some()) {
         for p in &n.ports {
             assert_eq!(p.queue_capacity_b, [None; 8], "{}.{}", n.name, p.name);
-            assert_eq!(p.pcp_to_queue, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(p.queue_map(), [0, 1, 2, 3, 4, 5, 6, 7]);
         }
     }
     assert!(

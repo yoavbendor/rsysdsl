@@ -74,17 +74,7 @@ pub fn apply(net: &mut Network, edits: &[Edit]) -> Result<(), String> {
         }
         if edit.rate_bps > 0.0 {
             for (_, _, (node, port)) in std::iter::once(first).chain(second) {
-                let node = net
-                    .nodes
-                    .iter_mut()
-                    .find(|entry| &entry.name == node)
-                    .ok_or("edited node is missing from the model")?;
-                let (mut device_ports, _) = node.part.device_mut().ports_and_clock();
-                let port = device_ports
-                    .iter_mut()
-                    .find(|candidate| &candidate.name == port)
-                    .ok_or("edited port is missing from the model")?;
-                port.link_speed_bps = edit.rate_bps;
+                net.port_mut(node, port)?.link_speed_bps = edit.rate_bps;
             }
         }
     }

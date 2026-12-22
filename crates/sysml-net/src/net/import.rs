@@ -11,8 +11,7 @@
 use super::lower::covered_streams;
 use super::*;
 use crate::spec::{
-    ClockSpec, HostSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
-    StreamSpec, TrafficSpec,
+    LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec, StreamSpec, TrafficSpec,
 };
 
 /// A node of an imported spec: the part definition's name and its vocabulary part.
@@ -25,19 +24,14 @@ pub struct ImportedPart {
     pub device: ImportedDevice,
 }
 
-/// The vocabulary part of an [`ImportedPart`], one variant per [`DeviceRef`] kind.
-#[derive(Debug, Clone)]
-pub enum ImportedDevice {
-    Bridge(Bridge),
-    Sensor(Sensor),
-    Ecu(Ecu),
-    Actuator(Actuator),
-    Station(EndStation),
-}
+pub use super::ImportedDevice;
 
 impl NetNode for ImportedPart {
     fn type_name(&self) -> &str {
         &self.type_name
+    }
+    fn has_laws(&self) -> bool {
+        false
     }
     fn device(&self) -> DeviceRef<'_> {
         match &self.device {
@@ -170,13 +164,7 @@ fn import_node(n: &NodeSpec) -> Result<ImportedPart, String> {
 /// A bridge: its ports, its forwarding settings and its clock. Lowering gives a bridge no host
 /// stack, no data rate and no NIC shaper, so a spec with one of those cannot come from a model.
 fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
-    let zero_host = HostSpec {
-        tx_processing: Dist::default(),
-        rx_processing: Dist::default(),
-        reassembly_timeout_s: 0.0,
-        reassembly_buffer_b: 0.0,
-    };
-    if n.host != zero_host || n.egress_shaper.is_some() {
+    if n.host != HostStack::none() || n.egress_shaper.is_some() {
         return Err(format!(
             "{}: a bridge has no host stack or NIC shaper",
             n.name
@@ -192,35 +180,14 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
         .map(import_port)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Bridge {
-        kind: b.kind,
-        forwarding: if b.cut_through {
-            ForwardingMode::CutThrough
-        } else {
-            ForwardingMode::StoreAndForward
-        },
-        fabric_latency: b.fabric_latency,
-        shared_buffer_b: b.shared_buffer_b,
-        multicast_entries: b.multicast_entries,
-        unknown_multicast: if b.flood_unknown_multicast {
-            UnknownMulticast::Flood
-        } else {
-            UnknownMulticast::Drop
-        },
-        loop_protection: b.loop_protection,
-        allow: b.allow.clone(),
-        clock: import_clock(&n.clock),
+        clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
         ports,
         egress: Egress {
-            shaper: parse_shaper(&b.shaper)?,
-            pcp_to_queue: None,
-            preemption_enabled: b.preemption,
             queue_capacity_b: queue_capacity(&n.ports)?,
+            ..b.egress.clone()
         },
-        parser_depth_b: b.parser_depth_b,
-        tcam: b.tcam.clone(),
-        tcam_only: b.tcam_only,
-        l2: b.l2.clone(),
+        ..b.clone()
     })
 }
 
@@ -235,15 +202,10 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
         ));
     };
     Ok(EndStation {
-        clock: import_clock(&n.clock),
+        clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
         nic: import_nic(n)?,
-        stack: HostStack {
-            tx_processing: n.host.tx_processing,
-            rx_processing: n.host.rx_processing,
-            reassembly_timeout_s: n.host.reassembly_timeout_s,
-            reassembly_buffer_b: n.host.reassembly_buffer_b,
-        },
+        stack: n.host.clone(),
         eth: import_port(port)?,
         egress: Egress {
             queue_capacity_b: queue_capacity(&n.ports)?,
@@ -255,12 +217,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
 /// The NIC's token bucket. Lowering turns a shaper that is not positive off, so one cannot come
 /// from a model.
 fn import_nic(n: &NodeSpec) -> Result<Nic, String> {
-    let mut nic = Nic::default();
-    if let Some(v) = n.nic {
-        nic.tx_queues = v.tx_queues;
-        nic.interrupt_coalescing_s = v.interrupt_coalescing_s;
-        nic.hw_timestamping = v.hw_timestamping;
-    }
+    let mut nic = n.nic.unwrap_or_default();
     if let Some(s) = n.egress_shaper {
         if !(s.rate_bps > 0.0 && s.burst_b > 0.0) {
             return Err(format!(
@@ -286,22 +243,7 @@ fn import_port(p: &PortSpec) -> Result<EthPort, String> {
             p.name
         ));
     }
-    Ok(EthPort {
-        name: p.name.clone(),
-        link_speed_bps: p.link_speed_bps,
-        phy_tx_latency_s: p.phy_tx_latency_s,
-        phy_rx_latency_s: p.phy_rx_latency_s,
-        gptp_vlan: p.gptp_vlan,
-        frame_size_limits: p.frame_size_limits,
-        mac: p.mac,
-        ip: p.ip,
-        prefix_len: p.prefix_len,
-        vlans: p.vlans.clone(),
-        native_vlan: p.vlans[0],
-        pcp_to_queue: Some(p.pcp_to_queue),
-        allow: p.allow.clone(),
-        live: PortLive::default(),
-    })
+    Ok(p.port.clone())
 }
 
 /// The one queue capacity of a node's egress. Lowering gives every queue of every port of a node
@@ -328,41 +270,6 @@ fn queue_capacity(ports: &[PortSpec]) -> Result<Option<f64>, String> {
         }
     }
     Ok(common.flatten())
-}
-
-fn import_clock(c: &ClockSpec) -> PtpClock {
-    PtpClock {
-        nominal_drift_ppm: c.drift_bound_ppm,
-        drift_wander_ppm_per_s: c.drift_wander_ppm_per_s,
-        initial_offset_s: c.initial_offset_bound_s,
-        drift_ppm: c.drift_ppm,
-        start_offset_s: c.initial_offset_s,
-        timestamp_resolution_s: c.timestamp_resolution_s,
-        timestamp_point: c.timestamp_point,
-        timestamp_jitter: c.timestamp_jitter,
-        servo: ClockServo {
-            kp: c.servo.kp,
-            ki: c.servo.ki,
-            freq_clamp_ppm: c.servo.freq_clamp_ppm,
-            max_freq_step_ppm: c.servo.max_freq_step_ppm,
-            step_threshold_s: c.servo.step_threshold_s,
-            lock_threshold_s: c.servo.lock_threshold_s,
-            lock_count: c.servo.lock_count,
-        },
-        live: ClockLive::default(),
-    }
-}
-
-fn parse_shaper(s: &str) -> Result<ShaperKind, String> {
-    [
-        ShaperKind::StrictPriority,
-        ShaperKind::CreditBased,
-        ShaperKind::TimeAware,
-        ShaperKind::Asynchronous,
-    ]
-    .into_iter()
-    .find(|k| k.as_str() == s)
-    .ok_or_else(|| format!("`{s}` is not a shaper kind"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -461,7 +368,7 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
         udp_multicast_v4: s.udp_multicast_v4,
         broadcast: s.broadcast,
         allocated,
-        live: StreamLive::default(),
+        live: Default::default(),
     })
 }
 

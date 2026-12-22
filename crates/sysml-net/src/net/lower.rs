@@ -8,13 +8,9 @@
 
 use super::*;
 use crate::spec::{
-    BridgeSpec, ClockSpec, ControlLoopSpec, GptpSpec, HostSpec, LinkSpec, NetSpec, NicSpec,
-    NodeKind, NodeSpec, PortSpec, RequirementSpec, ServoSpec, ShaperSpec, SimSpec, StreamSpec,
-    TrafficSpec,
+    ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
+    ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
-
-/// Identity PCP -> queue map (`PCP p -> queue p`, queue 7 served first).
-const IDENTITY_PCP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 impl Network {
     /// Lower the model into the simulator's resolved specification.
@@ -245,7 +241,7 @@ fn lower_bridge(
         .into_iter()
         .map(|p| lower_port(p, &b.egress, ctx, w))
         .collect();
-    let bridge = bridge_spec(b, ctx, w);
+    let bridge = lower_bridge_settings(b, ctx, w);
     let clock = lower_clock(&b.clock, &format!("{ctx}.clock"), w);
     NodeSpec {
         name: name.into(),
@@ -254,12 +250,7 @@ fn lower_bridge(
         clock,
         ports,
         bridge: Some(bridge),
-        host: HostSpec {
-            tx_processing: Dist::default(),
-            rx_processing: Dist::default(),
-            reassembly_timeout_s: 0.0,
-            reassembly_buffer_b: 0.0,
-        },
+        host: HostStack::none(),
         avg_data_rate_bps: None,
         frame_rate_hz: None,
         grandmaster_capable: b.grandmaster_capable,
@@ -283,10 +274,10 @@ fn lower_station(
     let ports = vec![lower_port(&st.eth, &st.egress, ctx, w)];
     let egress_shaper = lower_shaper(st, sensor, ctx, w);
     let clock = lower_clock(&st.clock, &format!("{ctx}.clock"), w);
-    let nic = NicSpec {
-        tx_queues: st.nic.tx_queues,
-        interrupt_coalescing_s: st.nic.interrupt_coalescing_s,
-        hw_timestamping: st.nic.hw_timestamping,
+    let nic = Nic {
+        shaping_rate_bps: None,
+        shaping_burst_b: Nic::default().shaping_burst_b,
+        ..st.nic
     };
     w.extend(crate::spec::nic_warnings(&nic, &format!("{ctx}.nic")));
     NodeSpec {
@@ -296,12 +287,7 @@ fn lower_station(
         clock,
         ports,
         bridge: None,
-        host: HostSpec {
-            tx_processing: st.stack.tx_processing,
-            rx_processing: st.stack.rx_processing,
-            reassembly_timeout_s: st.stack.reassembly_timeout_s,
-            reassembly_buffer_b: st.stack.reassembly_buffer_b,
-        },
+        host: st.stack.clone(),
         avg_data_rate_bps: sensor.and_then(|s| s.avg_data_rate_bps),
         frame_rate_hz: sensor.and_then(|s| s.frame_rate_hz),
         grandmaster_capable: st.grandmaster_capable,
@@ -319,7 +305,8 @@ fn sorted_ports(ports: &[EthPort]) -> Vec<&EthPort> {
     v
 }
 
-fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
+/// The bridge without what its node holds, as [`NodeSpec::bridge`] says.
+fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
     let shaper = b.egress.shaper;
     if shaper != ShaperKind::StrictPriority {
         w.push(format!(
@@ -327,33 +314,28 @@ fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
             shaper.as_str()
         ));
     }
-    let cut_through = b.forwarding == ForwardingMode::CutThrough;
-    if cut_through {
+    if b.forwarding == ForwardingMode::CutThrough {
         w.push(format!(
             "{ctx}.forwarding = cutThrough: simulated as storeAndForward for now"
         ));
     }
-    let preemption = b.egress.preemption_enabled;
-    if preemption {
+    if b.egress.preemption_enabled {
         w.push(format!(
             "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"
         ));
     }
-    BridgeSpec {
-        kind: b.kind,
-        cut_through,
-        fabric_latency: b.fabric_latency,
-        shared_buffer_b: b.shared_buffer_b,
-        shaper: shaper.as_str().into(),
-        preemption,
-        multicast_entries: b.multicast_entries,
-        flood_unknown_multicast: b.unknown_multicast == UnknownMulticast::Flood,
-        loop_protection: b.loop_protection,
-        allow: b.allow.clone(),
+    Bridge {
+        clock: PtpClock::default(),
+        grandmaster_capable: false,
+        ports: Vec::new(),
+        egress: Egress {
+            pcp_to_queue: None,
+            queue_capacity_b: None,
+            ..b.egress.clone()
+        },
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
         tcam: tcam_rules(b, ctx, w),
-        tcam_only: b.tcam_only,
-        l2: b.l2.clone(),
+        ..b.clone()
     }
 }
 
@@ -381,23 +363,20 @@ fn tcam_rules(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Vec<crate::spec::Tc
     out
 }
 
-/// `port_spec` of the elaborator. The node's egress setting wins over the port's own PCP map.
+/// The model's port, resolved as [`PortSpec`] says. The node's egress setting wins over the
+/// port's own PCP map.
 fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortSpec {
     let c = format!("{ctx}.{}", p.name);
     PortSpec {
-        name: p.name.clone(),
-        link_speed_bps: p.link_speed_bps,
-        phy_tx_latency_s: p.phy_tx_latency_s,
-        phy_rx_latency_s: p.phy_rx_latency_s,
-        gptp_vlan: p.gptp_vlan,
-        frame_size_limits: p.frame_size_limits,
-        pcp_to_queue: eg.pcp_to_queue.or(p.pcp_to_queue).unwrap_or(IDENTITY_PCP),
+        port: EthPort {
+            vlans: lower_vlans(p, &c, w),
+            native_vlan: EthPort::default().native_vlan,
+            prefix_len: p.prefix_len.map(|v| v.min(128)),
+            pcp_to_queue: Some(eg.pcp_to_queue.unwrap_or(p.queue_map())),
+            live: Default::default(),
+            ..p.clone()
+        },
         queue_capacity_b: [eg.queue_capacity_b; 8],
-        mac: p.mac,
-        ip: p.ip,
-        prefix_len: p.prefix_len.map(|v| v.min(128)),
-        vlans: lower_vlans(p, &c, w),
-        allow: p.allow.clone(),
     }
 }
 
@@ -450,31 +429,15 @@ fn lower_shaper(
     })
 }
 
-fn lower_clock(c: &PtpClock, cx: &str, w: &mut Vec<String>) -> ClockSpec {
+fn lower_clock(c: &PtpClock, cx: &str, w: &mut Vec<String>) -> PtpClock {
     if c.timestamp_point == TimestampPoint::Software {
         w.push(format!(
             "{cx}.timestampPoint = software: stack timestamping latency is not simulated yet; timestamps are taken at the MAC"
         ));
     }
-    let s = &c.servo;
-    ClockSpec {
-        drift_bound_ppm: c.nominal_drift_ppm,
-        drift_ppm: c.drift_ppm,
-        initial_offset_s: c.start_offset_s,
-        drift_wander_ppm_per_s: c.drift_wander_ppm_per_s,
-        initial_offset_bound_s: c.initial_offset_s,
-        timestamp_resolution_s: c.timestamp_resolution_s,
-        timestamp_point: c.timestamp_point,
-        timestamp_jitter: c.timestamp_jitter,
-        servo: ServoSpec {
-            kp: s.kp,
-            ki: s.ki,
-            freq_clamp_ppm: s.freq_clamp_ppm,
-            max_freq_step_ppm: s.max_freq_step_ppm,
-            step_threshold_s: s.step_threshold_s,
-            lock_threshold_s: s.lock_threshold_s,
-            lock_count: s.lock_count,
-        },
+    PtpClock {
+        live: Default::default(),
+        ..c.clone()
     }
 }
 
