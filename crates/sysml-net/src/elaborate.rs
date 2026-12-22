@@ -580,6 +580,8 @@ fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str
         link_speed_bps: r.f64_or(t, "linkSpeed", &c, 1.0e9),
         phy_tx_latency_s: r.f64_or(t, "phyTxLatency", &c, 0.0),
         phy_rx_latency_s: r.f64_or(t, "phyRxLatency", &c, 0.0),
+        gptp_vlan: None,
+        frame_size_limits: None,
         pcp_to_queue,
         queue_capacity_b: [egress.queue_capacity_b; 8],
         mac: unquoted(t, "macAddress").and_then(|v| match crate::check::parse_mac(&v) {
@@ -1001,6 +1003,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 allow: allows(&mut r, f, &ctx),
                 parser_depth_b: r.f64_or(f, "parserDepth", &ctx, 128.0).clamp(14.0, 65535.0) as u32,
                 tcam: Vec::new(),
+                tcam_only: false,
+                l2: None,
             })
         } else {
             None
@@ -1219,6 +1223,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             traffic: tr,
             allocated_links: Vec::new(),
             broadcast: r.bool_or(&merged, "broadcast", &ctx, false),
+            group_mac: None,
+            udp_multicast_v4: None,
             group: merged
                 .raw("group")
                 .map(|g| g.trim().trim_matches('"').to_string())
@@ -1258,6 +1264,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         ));
     }
     let gptp = GptpSpec {
+        sync_links: Vec::new(),
         name: gname.clone(),
         grandmaster: grandmaster.or_else(|| nodes.iter().position(|n| n.grandmaster_capable)),
         log_sync_interval: r.f64_or(gp, "logSyncInterval", &px, -3.0) as i32,

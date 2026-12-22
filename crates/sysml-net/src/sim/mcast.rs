@@ -37,7 +37,7 @@ pub(super) struct McastRt {
     /// Broadcast: flooded by every bridge, whatever its table.
     pub(super) flood: bool,
     /// Member streams, the releasing one first.
-    members: Vec<usize>,
+    pub(super) members: Vec<usize>,
     /// The talker's egress ports.
     pub(super) first_ports: Vec<u32>,
     /// Egress port -> member streams whose listener is reached through it.
@@ -134,6 +134,10 @@ impl NetSim {
                 );
                 let why = if sp.traffic != lead.traffic {
                     Some(format!("its traffic differs from {}'s", lead.name))
+                } else if sp.udp_multicast_v4 != lead.udp_multicast_v4 {
+                    Some(format!("its UDP socket differs from {}'s", lead.name))
+                } else if sp.group_mac != lead.group_mac {
+                    Some(format!("its group MAC differs from {}'s", lead.name))
                 } else if t
                     .members
                     .iter()
@@ -165,9 +169,23 @@ impl NetSim {
             }
             let gi = self.mcast.len();
             let ipv6 = matches!(self.streams[t.members[0]].ip, IpVersion::Ipv6);
-            let mac = wire::group_mac(gi, ipv6);
+            let ip4 = lead
+                .udp_multicast_v4
+                .map_or_else(|| wire::group_ipv4(gi), |s| s.0);
+            let mac = lead.group_mac.unwrap_or_else(|| {
+                if lead.udp_multicast_v4.is_some() {
+                    [0x01, 0x00, 0x5e, ip4[1] & 0x7f, ip4[2], ip4[3]]
+                } else {
+                    wire::group_mac(gi, ipv6)
+                }
+            });
             for (node, ports) in t.egress {
-                self.mdb[node].table.insert(mac, ports);
+                let outputs = self.mdb[node].table.entry(mac).or_default();
+                for port in ports {
+                    if !outputs.contains(&port) {
+                        outputs.push(port);
+                    }
+                }
             }
             for (i, &m) in t.members.iter().enumerate() {
                 self.streams[m].mcast = Some((gi as u16, i == 0));
@@ -175,7 +193,7 @@ impl NetSim {
             self.mcast.push(McastRt {
                 name: key.1,
                 mac,
-                ip4: wire::group_ipv4(gi),
+                ip4,
                 ip6: wire::group_ipv6(gi),
                 flood: false,
                 members: t.members,
@@ -261,9 +279,10 @@ impl NetSim {
             let cap = b.multicast_entries.map(|c| c as usize);
             let path = self.nodes[n].path.clone();
             let mut kept = 0;
+            let mut seen = std::collections::HashSet::new();
             for g in 0..self.mcast.len() {
                 let mac = self.mcast[g].mac;
-                if !self.mdb[n].table.contains_key(&mac) {
+                if !seen.insert(mac) || !self.mdb[n].table.contains_key(&mac) {
                     continue;
                 }
                 if cap.is_some_and(|c| kept >= c) {
@@ -341,6 +360,21 @@ impl NetSim {
                         .collect()
                 }
             };
+            let mut frame = frame;
+            if let Some(hops) = frame.switch_hops.as_mut() {
+                if *hops == 0 {
+                    self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                    return;
+                }
+                *hops -= 1;
+            }
+            if let Some(copies) = &mut self.copies {
+                copies.branch(&frame, outs.len());
+            }
+            if outs.is_empty() {
+                self.settle_copy(now, &frame, None);
+                return;
+            }
             let lat = {
                 let n = &mut self.nodes[node];
                 match &n.bridge {
@@ -369,6 +403,7 @@ impl NetSim {
             if let Some(id) = t.id_unwanted {
                 self.obs.set(now, id, t.unwanted as f64);
             }
+            self.settle_copy(now, &frame, None);
             return;
         }
         if let (
@@ -381,7 +416,9 @@ impl NetSim {
             },
         ) = (member, frame.payload)
         {
-            self.on_data_rx(now, node, m as u32, k, dgram, nfrags, &frame, q);
+            if self.settle_copy(now, &frame, Some(m)) {
+                self.on_data_rx(now, node, m as u32, k, dgram, nfrags, &frame, q);
+            }
         }
     }
 }

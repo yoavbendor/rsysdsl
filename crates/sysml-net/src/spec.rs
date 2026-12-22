@@ -117,6 +117,10 @@ pub struct PortSpec {
     pub link_speed_bps: f64,
     pub phy_tx_latency_s: f64,
     pub phy_rx_latency_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gptp_vlan: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_size_limits: Option<FrameSizeLimits>,
     /// PCP -> queue (identity unless the model says otherwise). Queue 7 is served first.
     pub pcp_to_queue: [u8; 8],
     /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
@@ -135,6 +139,14 @@ pub struct PortSpec {
     /// Configuration checks allowed on this port (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+}
+
+/// Ethernet wire lengths in bytes, including the FCS and excluding preamble and IFG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameSizeLimits {
+    pub rx_untagged: u32,
+    pub rx_tagged: u32,
+    pub tx: u32,
 }
 
 fn default_vlans() -> Vec<u16> {
@@ -196,6 +208,114 @@ pub struct BridgeSpec {
     /// Classifier rules on the frame's bytes, checked in order at ingress; the first match acts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tcam: Vec<TcamRule>,
+    /// Require a TCAM egress decision for data crossing this bridge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tcam_only: bool,
+    /// When present, data forwarding is resolved from VLANs and the MAC table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l2: Option<L2Forwarding>,
+}
+
+/// VLAN-aware unicast forwarding for a bridge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L2Forwarding {
+    /// VID 0 denotes an internal untagged domain, admitted only through a PVID.
+    pub vlans: std::collections::BTreeMap<u16, VlanDomain>,
+    /// Per-member wire policy. Missing entries preserve the packet's tag.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub egress_tags:
+        std::collections::BTreeMap<u16, std::collections::BTreeMap<String, VlanTagMode>>,
+    /// Untagged and priority-tagged ingress is admitted only on ports with a PVID.
+    pub pvids: std::collections::BTreeMap<String, u16>,
+    pub static_entries: Vec<StaticMacEntry>,
+    /// Tagged ingress PCP-to-queue overrides, evaluated before TCAM actions.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ingress_priority: std::collections::BTreeMap<String, IngressPriority>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ingress_meters: std::collections::BTreeMap<String, Vec<IngressMeter>>,
+    /// Mirror framing per physical port. Other data uses ordinary Ethernet.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mirror_envelopes: std::collections::BTreeMap<String, MirrorEnvelope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub static_groups: Vec<StaticGroupEntry>,
+    /// Eligible egress ports for unknown unicast, still limited to VLAN members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flood_unknown_unicast: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flood_unknown_multicast: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flood_broadcast: Vec<String>,
+    pub learning: Option<MacLearning>,
+}
+
+/// An eight-byte monitor envelope that replaces a customer VLAN tag.
+/// The prefix includes the outer EtherType, two marker bytes and two control
+/// bytes. The last two bytes of the envelope carry the original VLAN TCI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorEnvelope {
+    pub prefix: [u8; 6],
+}
+
+/// A VLAN's physical membership and shared forwarding database ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VlanDomain {
+    pub fid: u16,
+    pub ports: Vec<String>,
+}
+
+/// An ingress token bucket with an exact rational bit rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngressMeter {
+    pub traffic: MeterTraffic,
+    pub rate_numerator_bps: u64,
+    pub rate_denominator: u32,
+    pub burst_bytes: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeterTraffic {
+    Broadcast,
+    KnownMulticast,
+}
+
+/// Optional queue override for each PCP, with an explicit DEI policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngressPriority {
+    pub queues: [Option<u8>; 8],
+    pub include_dei: bool,
+}
+
+/// Wire tagging for a physical member of a VLAN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VlanTagMode {
+    Tagged,
+    Untagged,
+}
+
+/// A permanent unicast destination in the forwarding database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticMacEntry {
+    pub fid: u16,
+    pub mac: [u8; 6],
+    pub port: String,
+}
+
+/// A configured multicast group within a forwarding database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticGroupEntry {
+    pub fid: u16,
+    pub mac: [u8; 6],
+    pub ports: Vec<String>,
+}
+
+/// Bounded dynamic unicast learning. Static entries have separate storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacLearning {
+    pub capacity: u32,
+    pub age_ns: u64,
+    pub prevent_moves: bool,
 }
 
 fn default_parser_depth() -> u32 {
@@ -206,6 +326,21 @@ fn default_parser_depth() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TcamRule {
     pub name: String,
+    /// Empty matches any ingress port.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ingress_ports: Vec<String>,
+    /// Match the normalized control key of a framed monitor copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_envelope: bool,
+    /// Reserve four zero bytes at the tag position of an untagged frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub normalize_untagged: bool,
+    /// Optional switch counter shared with other rules on the same bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter: Option<u16>,
+    /// Select an internal VID and rewrite the outer tag before VLAN admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_vlan: Option<u16>,
     pub offset: u16,
     pub value: Vec<u8>,
     pub mask: Vec<u8>,
@@ -213,15 +348,77 @@ pub struct TcamRule {
 }
 
 /// What a matching TCAM rule does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TcamAction {
     /// Discard the frame (an ACL deny).
     Drop,
     /// Rewrite the frame's VLAN PCP (and its egress queue) to this value.
     SetPcp(u8),
+    /// Override the queue without changing the wire PCP or choosing an egress.
+    SetQueue(u8),
+    /// Select a single egress for a unicast frame, with optional queue override
+    /// and replacement of an existing 802.1Q VID.
+    Forward {
+        port: String,
+        queue: Option<u8>,
+        vlan: Option<u16>,
+    },
+    /// Combine explicit output ports with the VLAN bridge's L2 decision.
+    ForwardVector {
+        mode: PortVectorMode,
+        /// Permit a matched explicit vector to transmit through its ingress.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_ingress: bool,
+        outputs: Vec<TcamEgress>,
+        /// Queue override for every output without a per-port override.
+        queue: Option<u8>,
+        /// An observational copy. It cannot satisfy a stream listener.
+        mirror: Option<TcamEgress>,
+    },
     /// Only count it.
     Count,
+}
+
+/// How the TCAM port vector modifies the destination set from the VLAN bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PortVectorMode {
+    Replace,
+    Add,
+    Intersect,
+}
+
+/// Wire and queue settings of one TCAM output copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TcamEgress {
+    pub port: String,
+    pub queue: Option<u8>,
+    pub tag: VlanEdit,
+}
+
+/// Edits to a single 802.1Q header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VlanEdit {
+    /// Use the port's VLAN tagging policy when one is configured.
+    Preserve,
+    /// Preserve the wire tag even when the port has a default policy.
+    KeepWire,
+    /// Suppress this egress copy.
+    Drop,
+    /// Wrap the original wire frame with an 802.1ad service tag.
+    PushService {
+        vid: Option<u16>,
+    },
+    /// Ensure the admitted VLAN is tagged on egress.
+    Tag,
+    Replace(u16),
+    Insert {
+        vid: u16,
+        pcp: u8,
+    },
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,6 +517,11 @@ pub struct StreamSpec {
     /// replicated by the bridges' multicast forwarding tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Optional wire MAC for an explicitly configured multicast group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_mac: Option<[u8; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_multicast_v4: Option<([u8; 4], u16)>,
     /// Sent to the broadcast address and flooded by every bridge; `listener` is the end station
     /// whose delivery is tracked, every other end station receives and discards it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -330,6 +532,9 @@ pub struct StreamSpec {
 pub struct GptpSpec {
     pub name: String,
     pub grandmaster: Option<usize>,
+    /// An explicit directed synchronization tree. Empty uses topology discovery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_links: Vec<GptpSyncLink>,
     pub log_sync_interval: i32,
     pub log_pdelay_req_interval: i32,
     pub sync_receipt_timeout: u32,
@@ -356,6 +561,16 @@ pub struct GptpSpec {
     /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
     #[serde(default = "default_utc_offset_s")]
     pub utc_offset_s: i32,
+}
+
+/// Select the master end of a physical link in a static gPTP domain.
+/// The opposite end is the slave. Both ends initiate Pdelay independently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GptpSyncLink {
+    pub link: String,
+    pub master: String,
+    pub master_log_pdelay: Option<i32>,
+    pub slave_log_pdelay: Option<i32>,
 }
 
 /// 2026-01-01T00:00:00 UTC on the PTP timescale (TAI = UTC + 37 s).

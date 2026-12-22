@@ -164,7 +164,7 @@ tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
 "use strict";
 // The page draws a bundle. A recorded run comes with every bucket; a live run (`B.live`) starts
 // with none and gets them from `append` while the simulation runs, and its verdicts at `finish`.
-function netView(B) {
+function netView(B, renderDetails = () => true) {
 let filled = B.live ? 0 : B.buckets;
 const NS = "http://www.w3.org/2000/svg";
 const $ = (id) => document.getElementById(id);
@@ -210,7 +210,10 @@ const badge = (st, text) =>
 // ---------- header ----------
 document.title = B.system + " · net-view";
 $("title").textContent = B.system;
-$("meta").textContent = `${fmtTime(B.duration_s)} ${B.live ? "simulating live in this page" : "simulated"} · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
+B.start_s = 0;
+$("meta").textContent = B.rolling
+  ? `Live from t = 0 · last ${fmtTime(B.duration_s)} retained · ${B.nodes.length} nodes · ${B.links.length} links`
+  : `${fmtTime(B.duration_s)} ${B.live ? "simulating live in this page" : "simulated"} · warmup ${fmtTime(B.warmup_s)} · ${B.buckets} buckets of ${fmtTime(B.dt_s)} · ${B.nodes.length} nodes · ${B.links.length} links`;
 if (B.captures?.length) {
   $("captures").hidden = false;
   for (const capture of B.captures) {
@@ -260,7 +263,7 @@ const SEQ = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => "--seq-" + i);
 // Any load takes at least step 1, so a busy link never looks idle; an idle link shows only its gray base.
 const utilVar = (u) => SEQ[Math.min(7, Math.max(1, Math.ceil(u * 7)))];
 const portUtil = (pi, b) => pi == null ? 0 : B.ports[pi].util[b];
-const portDropsIn = (pi, b) => pi == null ? 0 : B.ports[pi].drops[b] - (b > 0 ? B.ports[pi].drops[b - 1] : 0);
+const portDropsIn = (pi, b) => pi == null ? 0 : B.ports[pi].drops[b] - (b > 0 ? B.ports[pi].drops[b - 1] : (B.ports[pi].drops_before_window || 0));
 
 // ---------- topology ----------
 const topo = $("topo");
@@ -348,12 +351,17 @@ const ly = (v) => { // log scale inside a row: 1 ns at the bottom, 10^HI_E at th
 // Time along the bottom; the offset scale is stated once above the rows.
 const gAx = el("g", {}, clk);
 const tTicks = 10;
+const timeLabels = [];
 for (let i = 0; i <= tTicks; i++) {
   const x = LW + (i / tTicks) * CW;
   el("line", { class: "grid", x1: x, x2: x, y1: AX - 4, y2: CH - 18 }, gAx);
   const t = el("text", { x, y: CH - 4, "text-anchor": i === 0 ? "start" : i === tTicks ? "end" : "middle", class: "muted" }, gAx);
-  t.textContent = fmtTick((i / tTicks) * B.duration_s);
+  timeLabels.push(t);
 }
+function updateTicks() {
+  timeLabels.forEach((t, i) => { t.textContent = fmtTick(B.start_s + (i / tTicks) * B.duration_s); });
+}
+updateTicks();
 const scaleNote = el("text", { x: LW, y: AX - 10, class: "muted" }, gAx);
 const scaleText = () => `each row: |offset| on a log scale, 1 ns (row bottom) to ${fmtOff(10 ** HI_E)} (row top); strip below: servo state`;
 scaleNote.textContent = scaleText();
@@ -404,7 +412,7 @@ clocks.forEach((c, r) => {
     if (!filled) return;
     const b = Math.min(lastBucket(), Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
     showTip(ev, `<div><b>${esc(B.nodes[c.node].name)}</b> · ${bucketText(b)}</div><div>${badge(statusOf(c, b))}</div>` +
-      `<div>offset ${fmtOff(c.offset_min_s[b])} … ${fmtOff(c.offset_max_s[b])}</div><div class="sub">click to move the scrubber here and select</div>`);
+      `<div>offset ${fmtOff(c.offset_min_s[b])} … ${fmtOff(c.offset_max_s[b])}</div><div class="sub">${B.rolling ? "click to select the clock" : "click to inspect this time and select the clock"}</div>`);
   });
   hit.addEventListener("mouseleave", hideTip);
   hit.addEventListener("click", (ev) => {
@@ -442,11 +450,12 @@ function clocksTable(b) {
 }
 
 // ---------- update ----------
-function bucketText(b) { return `${fmtTime(b * B.dt_s)} – ${fmtTime(Math.min(B.duration_s, (b + 1) * B.dt_s))}`; }
+function bucketText(b) { return `${fmtTime(B.start_s + b * B.dt_s)} – ${fmtTime(B.start_s + Math.min(B.duration_s, (b + 1) * B.dt_s))}`; }
 function render() {
   const b = cur;
   if (!filled) { $("time").textContent = "starting the simulation…"; return; }
   $("time").textContent = "t = " + bucketText(b);
+  if (!renderDetails()) return;
   B.links.forEach((l, li) => {
     const u = Math.max(portUtil(l.port_ab, b), portUtil(l.port_ba, b));
     linkEls[li].line.style.stroke = u > 0 ? `var(${utilVar(u)})` : "none";
@@ -468,7 +477,7 @@ function render() {
   $("clocks-table").innerHTML = clocksTable(b);
   const clr = $("clear"); if (clr) clr.onclick = () => select(null);
 }
-function setBucket(b) { cur = b; scrub.value = b; render(); }
+function setBucket(b) { cur = B.rolling ? lastBucket() : b; scrub.value = cur; render(); }
 function select(ni) { selected = selected === ni ? null : ni; render(); }
 
 const scrub = $("scrub");
@@ -491,32 +500,53 @@ const syncThemeBtn = () => { themeBtn.textContent = isDark() ? "Light" : "Dark";
 themeBtn.addEventListener("click", () => { document.documentElement.dataset.theme = isDark() ? "light" : "dark"; syncThemeBtn(); });
 syncThemeBtn();
 document.addEventListener("keydown", (ev) => {
-  if (ev.target === scrub) return;
+  if (B.rolling || ev.target === scrub) return;
   if (ev.key === "ArrowRight") setBucket(Math.min(lastBucket(), cur + 1));
   if (ev.key === "ArrowLeft") setBucket(Math.max(0, cur - 1));
 });
 render();
 // Buckets of a live run: each row holds one value per port and per clock, in bundle order.
+function refreshDetails() {
+  if (renderDetails()) {
+    if (B.rolling) updateTicks();
+    scale(); scaleNote.textContent = scaleText(); drawRows();
+  }
+  render();
+}
 function append(rows) {
-  const follow = cur >= filled - 1 && !timer;
+  const follow = B.rolling || (cur >= filled - 1 && !timer);
+  if (B.rolling && filled + rows.length > B.buckets) {
+    const expired = filled + rows.length - B.buckets;
+    const old = Math.min(filled, expired);
+    const skip = expired - old;
+    B.ports.forEach((p, i) => {
+      if (skip) p.drops_before_window = rows[skip - 1].drops[i];
+      else if (old) p.drops_before_window = p.drops[old - 1];
+      [p.util, p.queue_max_b, p.drops].forEach(a => a.splice(0, old));
+    });
+    B.clocks.forEach(c => [c.offset_min_s, c.offset_max_s, c.servo].forEach(a => a.splice(0, old)));
+    rows = rows.slice(skip);
+    B.start_s += expired * B.dt_s;
+    filled -= old;
+    cur = Math.max(0, cur - expired);
+  }
   for (const r of rows) {
     if (filled >= B.buckets) break;
     B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]); });
     B.clocks.forEach((c, i) => { c.offset_min_s.push(r.offset_min_s[i]); c.offset_max_s.push(r.offset_max_s[i]); c.servo.push(r.servo[i]); });
     filled++;
   }
-  scale(); scaleNote.textContent = scaleText(); drawRows();
   scrub.max = lastBucket();
   if (follow) cur = lastBucket();
   scrub.value = cur;
-  render();
+  refreshDetails();
 }
 function finish(summary) {
   B.summary = summary;
   renderVerdicts();
   $("meta").textContent = $("meta").textContent.replace("simulating live in this page", "simulated live in this page");
 }
-return { append, finish, filled: () => filled };
+return { append, finish, filled: () => filled, refreshDetails };
 }
 const bundle = JSON.parse(document.getElementById("bundle").textContent);
 window.netView = netView;

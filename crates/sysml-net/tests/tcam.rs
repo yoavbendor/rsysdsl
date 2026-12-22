@@ -33,6 +33,11 @@ fn on_stream(spec: &NetSpec, stream: &str, name: &str, action: TcamAction) -> Tc
     let si = spec.streams.iter().position(|s| s.name == stream).unwrap();
     TcamRule {
         name: name.into(),
+        ingress_ports: Vec::new(),
+        match_envelope: false,
+        normalize_untagged: false,
+        counter: None,
+        ingress_vlan: None,
         offset: UDP_DST_AT,
         value: (wire::UDP_DST_BASE + si as u16).to_be_bytes().to_vec(),
         mask: vec![0xff, 0xff],
@@ -223,6 +228,11 @@ fn dscp_is_on_the_wire_and_a_rule_can_match_it() {
     let mut net = marked();
     bridge(&mut net, "sw1").tcam.push(TcamRule {
         name: "dropEf".into(),
+        ingress_ports: Vec::new(),
+        match_envelope: false,
+        normalize_untagged: false,
+        counter: None,
+        ingress_vlan: None,
         offset: 19,
         value: vec![46 << 2],
         mask: vec![0xfc],

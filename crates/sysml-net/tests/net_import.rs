@@ -197,6 +197,11 @@ fn recent_model_values_round_trip() {
         sw1.bridge.parser_depth_b = 64;
         sw1.bridge.tcam.push(TcamRule {
             name: "deny".into(),
+            ingress_ports: Vec::new(),
+            match_envelope: false,
+            normalize_untagged: false,
+            counter: None,
+            ingress_vlan: None,
             offset: 40,
             value: vec![0x13, 0x8a],
             mask: vec![0xff, 0xff],

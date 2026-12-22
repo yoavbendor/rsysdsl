@@ -58,6 +58,7 @@ fn live_buckets_match_the_recorded_run() {
     // Ports: drops agree exactly, load closely, queue peaks never above the recorded peak.
     let mut util_err = 0.0f64;
     let mut busy_buckets = 0;
+    let mut transient_queue = false;
     for (pi, p) in rec.ports.iter().enumerate() {
         assert_eq!(
             rows[BUCKETS - 1].drops[pi],
@@ -67,6 +68,14 @@ fn live_buckets_match_the_recorded_run() {
         );
         for (b, row) in rows.iter().enumerate().take(BUCKETS) {
             util_err += (row.util[pi] - p.util[b]).abs() as f64;
+            for (peak, end) in row.queue_peak_b[pi].into_iter().zip(row.queue_end_b[pi]) {
+                assert!(
+                    peak >= end,
+                    "{} bucket {b}: {end} B waiting exceeds peak {peak} B",
+                    p.path
+                );
+                transient_queue |= peak > 0 && end == 0;
+            }
             assert!(
                 row.queue_max_b[pi] <= p.queue_max_b[b] + 1.0,
                 "{} bucket {b}: live peak {} above recorded {}",
@@ -80,6 +89,10 @@ fn live_buckets_match_the_recorded_run() {
     assert!(
         busy_buckets > 100,
         "the run carries traffic ({busy_buckets} busy buckets)"
+    );
+    assert!(
+        transient_queue,
+        "the viewer should show queues that empty before the bucket ends"
     );
     let mean_err = util_err / (rec.ports.len() * BUCKETS) as f64;
     assert!(mean_err < 0.002, "mean link-load difference {mean_err}");

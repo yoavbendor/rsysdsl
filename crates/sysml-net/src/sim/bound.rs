@@ -382,7 +382,14 @@ impl NetSim {
     /// gPTP frames' long-term rate on a port (bytes/ns).
     fn ptp_rate(&self) -> f64 {
         let per_sync = 2.0 * PTP_FRAME_WIRE_B / self.sync_interval_ns.max(1) as f64;
-        let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / self.pdelay_interval_ns.max(1) as f64;
+        let interval = self
+            .nodes
+            .iter()
+            .flat_map(|n| &n.gptp.pdelay)
+            .map(|p| p.interval_ns)
+            .min()
+            .unwrap_or_else(|| s_to_ns(2f64.powi(self.spec.gptp.log_pdelay_req_interval)).max(1));
+        let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / interval as f64;
         per_sync + per_pdelay
     }
 

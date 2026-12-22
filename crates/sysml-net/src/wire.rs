@@ -126,6 +126,7 @@ pub struct Datagram {
     /// The sender's UTC clock when it released the datagram (ns since 1970).
     pub release_ns: u64,
     pub payload: u32,
+    pub udp_destination_port: Option<u16>,
     pub ipv6: bool,
     pub src_ip4: [u8; 4],
     pub src_ip6: [u8; 16],
@@ -143,12 +144,19 @@ pub fn ipv6_first_word(dscp: u8) -> [u8; 4] {
     [0x60 | (tc >> 4), (tc & 0x0f) << 4, 0, 0]
 }
 
+impl Datagram {
+    pub(crate) fn udp_dst(&self) -> u16 {
+        self.udp_destination_port
+            .unwrap_or_else(|| UDP_DST_BASE.wrapping_add(self.stream as u16))
+    }
+}
+
 /// The UDP datagram (header + payload) with its checksum.
 pub fn udp_datagram(d: &Datagram) -> Vec<u8> {
     let len = 8 + d.payload as usize;
     let mut u = Vec::with_capacity(len);
     u.extend((UDP_SRC_BASE.wrapping_add(d.stream as u16)).to_be_bytes());
-    u.extend((UDP_DST_BASE.wrapping_add(d.stream as u16)).to_be_bytes());
+    u.extend(d.udp_dst().to_be_bytes());
     u.extend((len as u16).to_be_bytes());
     u.extend([0, 0]);
     let mut p = Vec::with_capacity(d.payload as usize);
@@ -366,6 +374,7 @@ mod tests {
             count: 42,
             release_ns: 1_500_000_123,
             payload,
+            udp_destination_port: None,
             ipv6,
             src_ip4: ipv4_of(4),
             src_ip6: ipv6_of(4),

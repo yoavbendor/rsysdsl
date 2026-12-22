@@ -365,6 +365,25 @@ fn gptp_fields(v: &GptpDomain) -> Fields {
     put(&mut f, "grandmaster", &v.grandmaster, &d.grandmaster, |g| {
         some(g, text)
     });
+    put(
+        &mut f,
+        "sync_links",
+        &v.sync_links,
+        &d.sync_links,
+        |links| {
+            list(links, |link| {
+                lit_all(
+                    "GptpSyncLink",
+                    vec![
+                        ("link", text(&link.link)),
+                        ("master", text(&link.master)),
+                        ("master_log_pdelay", some(&link.master_log_pdelay, int)),
+                        ("slave_log_pdelay", some(&link.slave_log_pdelay, int)),
+                    ],
+                )
+            })
+        },
+    );
     put(&mut f, "ptp_epoch_s", &v.ptp_epoch_s, &d.ptp_epoch_s, int);
     put(
         &mut f,
@@ -402,6 +421,24 @@ fn eth_port(v: &EthPort) -> String {
         &d.phy_rx_latency_s,
         float,
     );
+    put(
+        &mut f,
+        "frame_size_limits",
+        &v.frame_size_limits,
+        &d.frame_size_limits,
+        |limits| {
+            some(limits, |l| {
+                lit_all(
+                    "FrameSizeLimits",
+                    vec![
+                        ("rx_untagged", int(&l.rx_untagged)),
+                        ("rx_tagged", int(&l.rx_tagged)),
+                        ("tx", int(&l.tx)),
+                    ],
+                )
+            })
+        },
+    );
     put(&mut f, "mac", &v.mac, &d.mac, |m| some(m, |m| arr(m, hex)));
     put(&mut f, "ip", &v.ip, &d.ip, |a| some(a, ip));
     put(&mut f, "prefix_len", &v.prefix_len, &d.prefix_len, |p| {
@@ -409,6 +446,9 @@ fn eth_port(v: &EthPort) -> String {
     });
     put(&mut f, "vlans", &v.vlans, &d.vlans, |x| list(x, int));
     put(&mut f, "native_vlan", &v.native_vlan, &d.native_vlan, int);
+    put(&mut f, "gptp_vlan", &v.gptp_vlan, &d.gptp_vlan, |v| {
+        some(v, int)
+    });
     put(
         &mut f,
         "pcp_to_queue",
@@ -552,15 +592,220 @@ fn host_stack(v: &HostStack) -> String {
     lit("HostStack", f)
 }
 
+fn tcam_egress(output: &TcamEgress) -> String {
+    let tag = match output.tag {
+        VlanEdit::PushService { vid } => {
+            lit_all("VlanEdit::PushService", vec![("vid", some(&vid, int))])
+        }
+        VlanEdit::Insert { vid, pcp } => lit_all(
+            "VlanEdit::Insert",
+            vec![("vid", int(&vid)), ("pcp", int(&pcp))],
+        ),
+        other => variant("VlanEdit")(&other),
+    };
+    lit_all(
+        "TcamEgress",
+        vec![
+            ("port", text(&output.port)),
+            ("queue", some(&output.queue, int)),
+            ("tag", tag),
+        ],
+    )
+}
+
+fn tcam_action(action: &TcamAction) -> String {
+    match action {
+        TcamAction::Forward { port, queue, vlan } => lit_all(
+            "TcamAction::Forward",
+            vec![
+                ("port", text(port)),
+                ("queue", some(queue, int)),
+                ("vlan", some(vlan, int)),
+            ],
+        ),
+        TcamAction::ForwardVector {
+            mode,
+            allow_ingress,
+            outputs,
+            queue,
+            mirror,
+        } => lit_all(
+            "TcamAction::ForwardVector",
+            vec![
+                ("mode", variant("PortVectorMode")(mode)),
+                ("allow_ingress", boolean(allow_ingress)),
+                ("outputs", list(outputs, tcam_egress)),
+                ("queue", some(queue, int)),
+                ("mirror", some(mirror, tcam_egress)),
+            ],
+        ),
+        _ => variant("TcamAction")(action),
+    }
+}
+
+fn l2_forwarding(value: &L2Forwarding) -> String {
+    let vlans = value
+        .vlans
+        .iter()
+        .map(|(vid, domain)| {
+            let domain = lit_all(
+                "VlanDomain",
+                vec![
+                    ("fid", int(&domain.fid)),
+                    ("ports", list(&domain.ports, text)),
+                ],
+            );
+            format!("({vid}, {domain})")
+        })
+        .collect::<Vec<_>>();
+    let pvids = value
+        .pvids
+        .iter()
+        .map(|(port, vid)| format!("({}, {vid})", text(port)))
+        .collect::<Vec<_>>();
+    let map = |entries: &[String]| {
+        format!(
+            "std::collections::BTreeMap::from({})",
+            arr(entries, Clone::clone)
+        )
+    };
+    let envelopes = value
+        .mirror_envelopes
+        .iter()
+        .map(|(port, envelope)| {
+            let format = lit_all(
+                "MirrorEnvelope",
+                vec![("prefix", arr(&envelope.prefix, hex))],
+            );
+            format!("({}, {format})", text(port))
+        })
+        .collect::<Vec<_>>();
+    lit_all(
+        "L2Forwarding",
+        vec![
+            ("vlans", map(&vlans)),
+            (
+                "egress_tags",
+                map(&value
+                    .egress_tags
+                    .iter()
+                    .map(|(vid, ports)| {
+                        let entries = ports
+                            .iter()
+                            .map(|(port, mode)| {
+                                format!("({}, {})", text(port), variant("VlanTagMode")(mode))
+                            })
+                            .collect::<Vec<_>>();
+                        format!("({vid}, {})", map(&entries))
+                    })
+                    .collect::<Vec<_>>()),
+            ),
+            ("mirror_envelopes", map(&envelopes)),
+            ("pvids", map(&pvids)),
+            (
+                "ingress_priority",
+                map(&value
+                    .ingress_priority
+                    .iter()
+                    .map(|(port, priority)| {
+                        let fields = lit_all(
+                            "IngressPriority",
+                            vec![
+                                ("queues", arr(&priority.queues, |queue| some(queue, int))),
+                                ("include_dei", boolean(&priority.include_dei)),
+                            ],
+                        );
+                        format!("({}, {fields})", text(port))
+                    })
+                    .collect::<Vec<_>>()),
+            ),
+            (
+                "ingress_meters",
+                map(&value
+                    .ingress_meters
+                    .iter()
+                    .map(|(port, meters)| {
+                        let meters = list(meters, |meter| {
+                            lit_all(
+                                "IngressMeter",
+                                vec![
+                                    ("traffic", variant("MeterTraffic")(&meter.traffic)),
+                                    ("rate_numerator_bps", int(&meter.rate_numerator_bps)),
+                                    ("rate_denominator", int(&meter.rate_denominator)),
+                                    ("burst_bytes", int(&meter.burst_bytes)),
+                                ],
+                            )
+                        });
+                        format!("({}, {meters})", text(port))
+                    })
+                    .collect::<Vec<_>>()),
+            ),
+            (
+                "static_entries",
+                list(&value.static_entries, |entry| {
+                    lit_all(
+                        "StaticMacEntry",
+                        vec![
+                            ("fid", int(&entry.fid)),
+                            ("mac", arr(&entry.mac, hex)),
+                            ("port", text(&entry.port)),
+                        ],
+                    )
+                }),
+            ),
+            (
+                "static_groups",
+                list(&value.static_groups, |entry| {
+                    lit_all(
+                        "StaticGroupEntry",
+                        vec![
+                            ("fid", int(&entry.fid)),
+                            ("mac", arr(&entry.mac, hex)),
+                            ("ports", list(&entry.ports, text)),
+                        ],
+                    )
+                }),
+            ),
+            (
+                "flood_unknown_unicast",
+                list(&value.flood_unknown_unicast, text),
+            ),
+            (
+                "flood_unknown_multicast",
+                list(&value.flood_unknown_multicast, text),
+            ),
+            ("flood_broadcast", list(&value.flood_broadcast, text)),
+            (
+                "learning",
+                some(&value.learning, |learning| {
+                    lit_all(
+                        "MacLearning",
+                        vec![
+                            ("capacity", int(&learning.capacity)),
+                            ("age_ns", int(&learning.age_ns)),
+                            ("prevent_moves", boolean(&learning.prevent_moves)),
+                        ],
+                    )
+                }),
+            ),
+        ],
+    )
+}
+
 fn tcam_rule(v: &TcamRule) -> String {
     lit_all(
         "TcamRule",
         vec![
             ("name", text(&v.name)),
+            ("ingress_ports", list(&v.ingress_ports, text)),
+            ("match_envelope", boolean(&v.match_envelope)),
+            ("normalize_untagged", boolean(&v.normalize_untagged)),
+            ("counter", some(&v.counter, int)),
+            ("ingress_vlan", some(&v.ingress_vlan, int)),
             ("offset", int(&v.offset)),
             ("value", list(&v.value, hex)),
             ("mask", list(&v.mask, hex)),
-            ("action", variant("TcamAction")(&v.action)),
+            ("action", tcam_action(&v.action)),
         ],
     )
 }
@@ -630,6 +875,8 @@ fn bridge(v: &Bridge) -> String {
         int,
     );
     put(&mut f, "tcam", &v.tcam, &d.tcam, |t| list(t, tcam_rule));
+    put(&mut f, "tcam_only", &v.tcam_only, &d.tcam_only, boolean);
+    put(&mut f, "l2", &v.l2, &d.l2, |l2| some(l2, l2_forwarding));
     lit("Bridge", f)
 }
 
@@ -859,6 +1106,16 @@ fn stream_fields(v: &Stream) -> Fields {
         |b| some(b, float),
     );
     put(&mut f, "group", &v.group, &d.group, |g| some(g, text));
+    put(&mut f, "group_mac", &v.group_mac, &d.group_mac, |mac| {
+        some(mac, |v| arr(v, hex))
+    });
+    put(
+        &mut f,
+        "udp_multicast_v4",
+        &v.udp_multicast_v4,
+        &d.udp_multicast_v4,
+        |s| some(s, |(address, port)| format!("({address:?}, {port})")),
+    );
     put(&mut f, "broadcast", &v.broadcast, &d.broadcast, boolean);
     f
 }

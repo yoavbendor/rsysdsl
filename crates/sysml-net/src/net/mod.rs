@@ -28,8 +28,10 @@
 use std::net::IpAddr;
 
 pub use crate::spec::{
-    Allow, BridgeKind, Dist, DistKind, IpVersion, LoopProtection, TcamAction, TcamRule,
-    TimestampPoint, TraceLevel, TxPattern,
+    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, GptpSyncLink, IngressMeter,
+    IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
+    MirrorEnvelope, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
+    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
 };
 
 pub mod codegen;
@@ -225,6 +227,7 @@ pub struct GptpDomain {
     pub profile: GptpProfile,
     /// The node whose clock is the grandmaster; `None`: the first grandmaster-capable node.
     pub grandmaster: Option<String>,
+    pub sync_links: Vec<GptpSyncLink>,
     pub ptp_epoch_s: u64,
     pub current_utc_offset_s: i32,
 }
@@ -235,6 +238,7 @@ impl Default for GptpDomain {
             name: "gptp".into(),
             profile: GptpProfile::default(),
             grandmaster: None,
+            sync_links: Vec::new(),
             ptp_epoch_s: crate::spec::DEFAULT_PTP_EPOCH_S,
             current_utc_offset_s: 37,
         }
@@ -252,6 +256,9 @@ pub struct EthPort {
     pub link_speed_bps: f64,
     pub phy_tx_latency_s: f64,
     pub phy_rx_latency_s: f64,
+    /// Optional 802.1Q tag used by gPTP messages on this modeled port.
+    pub gptp_vlan: Option<u16>,
+    pub frame_size_limits: Option<FrameSizeLimits>,
     /// `None`: derived from the model's structure, unique by construction.
     pub mac: Option<[u8; 6]>,
     pub ip: Option<IpAddr>,
@@ -283,6 +290,8 @@ impl Default for EthPort {
             link_speed_bps: 1e9,
             phy_tx_latency_s: 0.0,
             phy_rx_latency_s: 0.0,
+            gptp_vlan: None,
+            frame_size_limits: None,
             mac: None,
             ip: None,
             prefix_len: None,
@@ -460,6 +469,10 @@ pub struct Bridge {
     pub parser_depth_b: u32,
     /// Classifier rules on the frame's bytes, checked in order at ingress.
     pub tcam: Vec<TcamRule>,
+    /// Require a TCAM egress decision for data crossing this bridge.
+    pub tcam_only: bool,
+    /// VLAN admission and MAC forwarding on TCAM rules without an egress.
+    pub l2: Option<L2Forwarding>,
 }
 
 impl Bridge {
@@ -492,6 +505,8 @@ impl Default for Bridge {
             egress: Egress::default(),
             parser_depth_b: 128,
             tcam: Vec::new(),
+            tcam_only: false,
+            l2: None,
         }
     }
 }
@@ -740,6 +755,9 @@ pub struct Stream {
     /// `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`.
     pub bytes_per_frame: Option<f64>,
     pub group: Option<String>,
+    pub group_mac: Option<[u8; 6]>,
+    /// Explicit IPv4 multicast address and UDP destination port.
+    pub udp_multicast_v4: Option<([u8; 4], u16)>,
     pub broadcast: bool,
     /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
     pub allocated: Vec<String>,

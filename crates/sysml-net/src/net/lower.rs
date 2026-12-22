@@ -128,6 +128,7 @@ impl Network {
         let spec = GptpSpec {
             name: g.name.clone(),
             grandmaster,
+            sync_links: g.sync_links.clone(),
             log_sync_interval: p.log_sync_interval,
             log_pdelay_req_interval: p.log_pdelay_req_interval,
             sync_receipt_timeout: p.sync_receipt_timeout,
@@ -351,6 +352,8 @@ fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
         allow: b.allow.clone(),
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
         tcam: tcam_rules(b, ctx, w),
+        tcam_only: b.tcam_only,
+        l2: b.l2.clone(),
     }
 }
 
@@ -386,6 +389,8 @@ fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortS
         link_speed_bps: p.link_speed_bps,
         phy_tx_latency_s: p.phy_tx_latency_s,
         phy_rx_latency_s: p.phy_rx_latency_s,
+        gptp_vlan: p.gptp_vlan,
+        frame_size_limits: p.frame_size_limits,
         pcp_to_queue: eg.pcp_to_queue.or(p.pcp_to_queue).unwrap_or(IDENTITY_PCP),
         queue_capacity_b: [eg.queue_capacity_b; 8],
         mac: p.mac,
@@ -639,6 +644,8 @@ fn lower_streams(
             allocated_links: Vec::new(),
             broadcast: s.broadcast,
             group: s.group.clone().filter(|g| !g.is_empty()),
+            group_mac: s.group_mac,
+            udp_multicast_v4: s.udp_multicast_v4,
         });
     }
     out
