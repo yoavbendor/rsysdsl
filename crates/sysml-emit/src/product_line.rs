@@ -535,7 +535,7 @@ fn lint_modules(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
         if is_variant && !changes {
             out.push(finding("PL006", LintSeverity::Warning, idx, &m.name,
                 format!("module variant `{}` changes nothing of `{}`", m.name, m.pl.as_ref().and_then(|p| p.variant_of.clone()).unwrap_or_default()),
-                "Redefine what differs (`#[sysml::attr(redefines = ...)]`, `#[sysml::part(redefines)]`), or use the module itself."));
+                "Redefine what differs (`#[sysml::attr(redefines = ...)]`, `#[sysml::part(redefines)]`). If the module has no attribute for it (a processor type, a supplier), add an enum attribute to the module and redefine it in the variant: `#[sysml::attr(redefines = \"processor\", default = Processor::B)]`. If nothing differs, use the module itself."));
         }
     }
 }

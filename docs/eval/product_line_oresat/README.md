@@ -84,6 +84,16 @@ MCX-N variants, and its extra solar modules come through the `ExtraSolarMcxn` fe
 | h45pl3 | claude-haiku-4-5 | yes | 0.967 | 7/7 / 10/11 / 8/10 | 9 | 2 | 0 | 5 | 7 | 11 | 18 | 33 | $0.47 |
 | h45long2 | claude-haiku-4-5 | yes | 0.62 (0.828 as OreSat1) | 4/7 / 6/11 / 0/10 | 6 | 2 | 0 | 6 | 14 | 43 | 26 | 53 | $1.02 |
 | h45long3 | claude-haiku-4-5 | yes | 0.989 | 7/7 / 10/11 / 10/10 | 9 | 3 | 3 | 6 | 7 | 16 | 9 | 49 | $0.69 |
+| live_1222 | claude-haiku-5-5 | yes | 1.0 | 7/7 / 11/11 / 10/10 | 10 | 4 | 0 | 6 | 12 | 13 | 2 | 33 | $0.23 |
+
+live_1222 (2026-12-22) is the first live run after the loop's fixes for Haiku 5.5 (default effort, `--max-usd 1`):
+
+- The costs of the h55 runs above were counted at Haiku 4.5's prices, up to ten times too high. Their token logs were not
+  kept, so they cannot be recomputed; only live_1222's $0.23 is comparable with a bill.
+- 16 of its 34 model calls had a prompt over 100k tokens, where Haiku 5.5 costs five times as much: $0.19 of the $0.23.
+- All 11 quotes in the model are word for word in the source pages.
+- It has no MCX-N variants. It wrote two, lint PL006 said they change nothing, and it did not find out that the base card
+  needs a `processor` attribute first. The lint's fix hint now says so (not yet tried in a run).
 
 - **Haiku 5.5 matches the golden model's structure in all three runs.** Every card is in the right layer, on the
   right products. It differs from the golden model in depth, not shape:

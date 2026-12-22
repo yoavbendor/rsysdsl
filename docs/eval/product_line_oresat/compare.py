@@ -141,7 +141,7 @@ def main():
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--models", type=Path, default=Path("/home/user/work/models"))
     ap.add_argument("--logs", type=Path, default=Path("/home/user/work/runs"))
-    ap.add_argument("--rsysdsl", default=str(HERE.parents[2] / "target" / "debug" / "rsysdsl"))
+    ap.add_argument("--rsysdsl", default=str(HERE.parents[2] / "target" / "release" / "rsysdsl"))
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
     rows = [score_run(r, a.models, a.logs, a.rsysdsl) for r in a.runs]
