@@ -28,3 +28,19 @@ Open the page directly; it needs no server.
   (`tests/live.rs`). `scripts/check-network-live.py` checks a built page in headless Chromium.
 - **Limits.** Within a bucket, queue peaks and clock offset extremes come from five samples, so
   a peak shorter than a fifth of a bucket can be missed; busy time and drops are exact.
+
+
+## Synthetic TCAM example
+
+Two switches classify a tagged IPv4 UDP stream and rewrite its VLAN from
+101 to 202 on the trunk, then to 303 toward the listener. The second switch
+requires VLAN 202 at ingress. The example checks timed delivery against
+a 1 ms deadline.
+
+```sh
+cargo run -p sysml-net --example tcam_two_switch -- /tmp/tcam-two-switch.pcapng
+tshark -r /tmp/tcam-two-switch.pcapng -T fields -e frame.interface_name -e vlan.id
+python3 scripts/build-network-live.py examples/network_live/models/tcam_two_switch.rs -o /tmp/tcam-two-switch.html
+```
+
+Open the HTML in a browser to see the same Rust model run in WebAssembly.
