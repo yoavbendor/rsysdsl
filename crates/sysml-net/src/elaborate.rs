@@ -954,6 +954,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             NodeKind::Sensor
         } else if ix.is_a(ty, "ControlEcu") {
             NodeKind::Ecu
+        } else if ix.is_a(ty, "Mcu") {
+            NodeKind::Mcu
         } else if ix.is_a(ty, "Actuator") {
             NodeKind::Actuator
         } else if ix.is_a(ty, "EndStation") {
@@ -1091,6 +1093,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 .get("nic")
                 .map(|nic| nic_spec(&mut r, nic, &format!("{ctx}.nic"))),
             cores: r.f64(f, "cores", &ctx).map(|c| c.max(0.0) as u32),
+            gptp_relay: kind != NodeKind::Bridge && f.raw("gptpRelay") == Some("true"),
         });
     }
     let node_ix = |n: &str| nodes.iter().position(|x| x.name == n);
