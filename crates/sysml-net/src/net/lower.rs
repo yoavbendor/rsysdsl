@@ -77,6 +77,8 @@ impl Network {
             sim,
             requirements,
             control_loops,
+            mipi_channels: self.mipi_channels.clone(),
+            pipelines: self.pipelines.clone(),
             warnings,
             code_defaults: Vec::new(),
             findings: Vec::new(),
