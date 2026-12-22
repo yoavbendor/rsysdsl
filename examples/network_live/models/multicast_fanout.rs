@@ -1,0 +1,57 @@
+//! Two sources, each multicasting to two displays over 100 Mb/s links, and a free switch port.
+//! In a rolling page, raise a source's load until the displays' switch ports drop frames, then
+//! give those links a higher speed.
+use sysml_net::net::reference::EcuPart;
+use sysml_net::net::{Bridge, Egress, Network, Packetization, Release, RequirementKind};
+
+pub fn multicast_fanout() -> Network {
+    let mut net = Network::new("fanout");
+    net.add_node(
+        "sw",
+        Bridge {
+            egress: Egress {
+                queue_capacity_b: Some(64_000.0),
+                ..Egress::default()
+            },
+            ..Bridge::with_ports(6)
+        },
+    );
+    for (i, name) in ["cam1", "cam2", "display1", "display2"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut ecu = EcuPart::default();
+        ecu.ecu.station.eth.link_speed_bps = 100e6;
+        net.add_node(name, ecu);
+        let port = format!("p{}", i + 1);
+        net.connect(name, (name, "eth"), ("sw", &port))
+            .propagation_delay_s = 50e-9;
+    }
+    net.add_node("spare", EcuPart::default());
+    for (cam, phase_s) in [("cam1", 0.0), ("cam2", 0.001)] {
+        for display in ["display1", "display2"] {
+            let name = format!("{cam}To{display}");
+            let stream = net.stream(&name, cam, display);
+            stream.group = Some(cam.into());
+            stream.bytes_per_frame = Some(10_000.0);
+            stream.deadline_s = Some(0.005);
+            stream.release = Some(Release {
+                period_s: Some(0.01),
+                phase_s,
+                ..Release::default()
+            });
+            stream.packetization = Some(Packetization::default());
+            net.satisfy(
+                &format!("{name}Delivered"),
+                &name,
+                RequirementKind::StreamDeadline {
+                    max_loss_ratio: 0.0,
+                },
+            );
+        }
+    }
+    net.gptp.grandmaster = Some("sw".into());
+    net.sim.duration_s = 2.0;
+    net.sim.warmup_s = 0.0;
+    net
+}

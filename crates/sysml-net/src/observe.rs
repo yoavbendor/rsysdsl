@@ -48,11 +48,12 @@ pub enum EventKind {
     FrameDone,
     PtpTx,
     PtpRx,
+    MirrorReceive,
 }
 
 impl EventKind {
     /// Dictionary values of the `kind` column, in discriminant order (the JSONL names).
-    pub const LITERALS: [&'static str; 7] = [
+    pub const LITERALS: [&'static str; 8] = [
         "enqueue",
         "transmit",
         "drop",
@@ -60,6 +61,7 @@ impl EventKind {
         "frameDone",
         "ptpTx",
         "ptpRx",
+        "mirrorReceive",
     ];
 }
 
@@ -78,11 +80,19 @@ pub enum Note {
     TableMiss,
     /// A bridge's TCAM rule discarded the frame.
     TcamDrop,
+    /// A modeled TCAM egress could not forward or deliver the packet.
+    TcamForwardingDrop,
+    VlanAdmissionDrop,
+    L2ForwardingDrop,
+    UnexpectedListener,
+    IngressFrameTooLarge,
+    EgressFrameTooLarge,
+    IngressRateLimited,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 9] = [
+    pub const LITERALS: [&'static str; 16] = [
         "",
         "queue full",
         "shared buffer full",
@@ -92,6 +102,13 @@ impl Note {
         "frame done",
         "multicast table miss",
         "tcam deny",
+        "tcam forwarding drop",
+        "vlan admission drop",
+        "l2 forwarding drop",
+        "unexpected listener",
+        "ingress frame too large",
+        "egress frame too large",
+        "ingress rate limited",
     ];
 }
 

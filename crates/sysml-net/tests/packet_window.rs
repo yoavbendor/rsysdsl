@@ -20,6 +20,7 @@ fn datagram(payload: u32, ipv6: bool, seed: u32) -> Datagram {
         count: 1000 + u64::from(seed) * 977,
         release_ns: 1_767_225_637_123_456_789 + u64::from(seed) * 12_345,
         payload,
+        udp_destination_port: None,
         ipv6,
         src_ip4: ipv4_of(4),
         src_ip6: ipv6_of(4),
@@ -404,4 +405,18 @@ fn ports(d: &Datagram) -> (u16, u16) {
         wire::UDP_SRC_BASE + d.stream as u16,
         wire::UDP_DST_BASE + d.stream as u16,
     )
+}
+
+#[test]
+fn configured_udp_destination_is_encoded_in_lazy_and_eager_packets() {
+    let mut d = datagram(8192, false, 0);
+    d.udp_destination_port = Some(5004);
+    d.dst_ip4 = [233, 252, 0, 1];
+    let udp = wire::udp_datagram(&d);
+    let tag = Some((0, 100));
+    let eth = eth_for(&d, tag);
+    let packet = Packet::data(eth, &d, 1500, 0, 1518, DEFAULT_WINDOW);
+    assert_eq!(packet.udp_ports().unwrap().1, 5004);
+    assert_eq!(packet.bytes(), reference(&d, &udp, 1500, 0, tag, 1518));
+    assert_eq!(udp_checksum(&d).to_be_bytes(), udp[6..8]);
 }

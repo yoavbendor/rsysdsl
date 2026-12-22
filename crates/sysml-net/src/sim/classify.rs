@@ -1,54 +1,277 @@
-//! Bridge classifiers on packet bytes: TCAM rules match the frame's header window at ingress,
-//! at the bridge's `parserDepth`, and drop, re-mark or count it.
+//! First-match classification and egress selection on a bridge's packet bytes.
 
 use super::*;
-use crate::spec::TcamAction;
+use crate::spec::{PortVectorMode, TcamAction, TcamEgress, VlanEdit};
+
+pub(super) enum Ingress {
+    Continue,
+    Drop,
+    Forward {
+        port: usize,
+        rewrote_vlan: bool,
+    },
+    Vector {
+        mode: PortVectorMode,
+        allow_ingress: bool,
+        outputs: Vec<TcamEgress>,
+        mirror: Option<TcamEgress>,
+    },
+}
+
+pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
+    let Some(bridge) = &node.bridge else {
+        return Ok(());
+    };
+    let has_port = |name: &str| node.ports.iter().any(|p| p.name == name);
+    for rule in &bridge.tcam {
+        let invalid_ingress = rule.ingress_ports.iter().any(|p| !has_port(p));
+        let valid_output = |output: &TcamEgress| {
+            has_port(&output.port)
+                && output.queue.is_none_or(|q| q <= 7)
+                && match output.tag {
+                    VlanEdit::Preserve
+                    | VlanEdit::KeepWire
+                    | VlanEdit::Tag
+                    | VlanEdit::Remove
+                    | VlanEdit::Drop => true,
+                    VlanEdit::PushService { vid } => {
+                        vid.is_none_or(|vid| (1..=4094).contains(&vid))
+                    }
+                    VlanEdit::Replace(vid) => vid <= 4094,
+                    VlanEdit::Insert { vid, pcp } => vid <= 4094 && pcp <= 7,
+                }
+        };
+        let invalid_action = match &rule.action {
+            TcamAction::Forward { port, queue, vlan } => {
+                !has_port(port) || queue.is_some_and(|q| q > 7) || vlan.is_some_and(|v| v > 4094)
+            }
+            TcamAction::ForwardVector {
+                outputs,
+                queue,
+                mirror,
+                ..
+            } => {
+                let mut seen = std::collections::BTreeSet::new();
+                bridge.l2.is_none()
+                    || queue.is_some_and(|q| q > 7)
+                    || outputs
+                        .iter()
+                        .any(|o| !valid_output(o) || !seen.insert(&o.port))
+                    || mirror.as_ref().is_some_and(|o| !valid_output(o))
+            }
+            TcamAction::SetQueue(queue) => *queue > 7,
+            _ => false,
+        };
+        let invalid_ingress_vlan = rule.ingress_vlan.is_some_and(|vid| {
+            vid == 0
+                || rule.match_envelope
+                || matches!(rule.action, TcamAction::Drop)
+                || !bridge
+                    .l2
+                    .as_ref()
+                    .is_some_and(|l2| l2.vlans.contains_key(&vid))
+        });
+        if invalid_ingress
+            || invalid_action
+            || invalid_ingress_vlan
+            || (rule.match_envelope && rule.normalize_untagged)
+        {
+            return Err(format!(
+                "{}.tcam[{}]: invalid port, queue or VLAN",
+                node.name, rule.name
+            ));
+        }
+    }
+    Ok(())
+}
 
 impl NetSim {
-    /// Apply the ingress bridge's TCAM rules to `frame`; the first matching rule acts.
-    /// Returns false when the frame was dropped. Frames without a packet (gPTP) and end
-    /// stations pass unchanged.
-    pub(super) fn classify(&mut self, now: u64, port: usize, frame: &mut Frame) -> bool {
+    pub(super) fn classifier_hit(
+        &self,
+        port: usize,
+        frame: &Frame,
+        envelope_key: Option<&[u8]>,
+    ) -> Option<usize> {
         let node = self.ports[port].node;
-        let Some(b) = self.nodes[node].bridge.as_ref() else {
-            return true;
-        };
-        if b.tcam.is_empty() {
-            return true;
-        }
-        let Some(pkt) = frame.pkt.as_ref() else {
-            return true;
-        };
+        let b = self.nodes[node].bridge.as_ref()?;
+        let pkt = frame.pkt.as_ref()?;
+        let ingress = &self.ports[port].name;
         let depth = b.parser_depth_b as usize;
-        let hit = b.tcam.iter().position(|r| {
-            r.offset as usize + r.value.len() <= depth
-                && pkt.matches(r.offset as usize, &r.value, &r.mask)
-        });
-        let Some(i) = hit else {
-            return true;
+        b.tcam.iter().position(|r| {
+            let begin = r.offset as usize;
+            let end = begin + r.value.len();
+            (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
+                && end <= depth
+                && r.match_envelope == envelope_key.is_some()
+                && match envelope_key {
+                    Some(key) => key.get(begin..end).is_some_and(|bytes| {
+                        bytes
+                            .iter()
+                            .zip(&r.value)
+                            .zip(&r.mask)
+                            .all(|((&byte, &value), &mask)| byte & mask == value & mask)
+                    }),
+                    None if r.normalize_untagged && pkt.vlan().is_none() => {
+                        let wire = pkt.window();
+                        wire.len() >= 14
+                            && end <= wire.len() + 4
+                            && r.value.len() == r.mask.len()
+                            && (begin..end).zip(&r.value).zip(&r.mask).all(
+                                |((i, &value), &mask)| {
+                                    let byte = match i {
+                                        0..12 => wire[i],
+                                        12..16 => 0,
+                                        _ => wire[i - 4],
+                                    };
+                                    byte & mask == value & mask
+                                },
+                            )
+                    }
+                    None => pkt.matches(begin, &r.value, &r.mask),
+                }
+        })
+    }
+
+    pub(super) fn rewrite_ingress_vlan(
+        &self,
+        node: usize,
+        frame: &mut Frame,
+        hit: Option<usize>,
+    ) -> Result<Option<Arc<Packet>>, ()> {
+        let Some(rule) = hit.and_then(|i| self.nodes[node].bridge.as_ref()?.tcam.get(i)) else {
+            return Ok(None);
         };
-        let action = b.tcam[i].action;
-        let id = self.nodes[node].tcam_ids[i];
-        self.obs.add(now, id, 1.0);
-        match action {
-            TcamAction::Count => true,
-            TcamAction::SetPcp(p) => {
-                let p = p.min(7);
-                if let Some(pkt) = frame.pkt.as_mut() {
-                    if Arc::make_mut(pkt).set_pcp(p) {
-                        frame.pcp = p;
+        let Some(vid) = rule.ingress_vlan else {
+            return Ok(None);
+        };
+        let packet = frame
+            .pkt
+            .as_mut()
+            .expect("classifier hit on an Ethernet frame");
+        let original = match &rule.action {
+            TcamAction::ForwardVector {
+                outputs, mirror, ..
+            } if outputs
+                .iter()
+                .chain(mirror.iter())
+                .any(|o| matches!(o.tag, VlanEdit::PushService { .. })) =>
+            {
+                Some(Arc::clone(packet))
+            }
+            _ => None,
+        };
+        let packet = Arc::make_mut(packet);
+        let rewritten = if packet.vlan().is_some() {
+            packet.set_vlan_id(vid)
+        } else {
+            frame.pcp = 0;
+            packet.insert_vlan(vid, 0)
+        };
+        if !rewritten {
+            return Err(());
+        }
+        frame.bytes = (packet.wire_len() + 4) as u32;
+        Ok(original)
+    }
+
+    pub(super) fn classify(
+        &mut self,
+        now: u64,
+        port: usize,
+        frame: &mut Frame,
+        hit: Option<usize>,
+    ) -> Ingress {
+        let node = self.ports[port].node;
+        let (Some(b), Some(_)) = (self.nodes[node].bridge.as_ref(), frame.pkt.as_ref()) else {
+            return Ingress::Continue;
+        };
+        if let Some(i) = hit {
+            self.obs.add(now, self.nodes[node].tcam_ids[i], 1.0);
+            let rule = &b.tcam[i];
+            if !matches!(rule.action, TcamAction::Drop) {
+                if let Some(id) = rule
+                    .counter
+                    .and_then(|counter| self.nodes[node].tcam_counters.get(&counter))
+                {
+                    self.obs.add(now, *id, 1.0);
+                }
+            }
+            match &rule.action {
+                TcamAction::Count => {}
+                TcamAction::SetQueue(queue) => frame.queue_override = Some(*queue),
+                TcamAction::SetPcp(pcp) => {
+                    let pcp = (*pcp).min(7);
+                    if Arc::make_mut(frame.pkt.as_mut().unwrap()).set_pcp(pcp) {
+                        frame.pcp = pcp;
+                        frame.queue_override = None;
                     }
                 }
-                true
-            }
-            TcamAction::Drop => {
-                let at = self.nodes[node].loc;
-                self.log(now, EventKind::Drop, at, frame, 0, 0.0, Note::TcamDrop);
-                if let Some(up) = self.ports[port].peer {
-                    self.mark_lost(now, frame, up);
+                TcamAction::Drop => return self.switch_discard(now, port, frame, Note::TcamDrop),
+                TcamAction::ForwardVector {
+                    mode,
+                    allow_ingress,
+                    outputs,
+                    queue,
+                    mirror,
+                } => {
+                    frame.queue_override = queue.or(frame.queue_override);
+                    return Ingress::Vector {
+                        mode: *mode,
+                        allow_ingress: *allow_ingress,
+                        outputs: outputs.clone(),
+                        mirror: mirror.clone(),
+                    };
                 }
-                false
+                TcamAction::Forward {
+                    port: out,
+                    queue,
+                    vlan,
+                } => {
+                    let base = self.nodes[node].port_base;
+                    let index = self.spec.nodes[node]
+                        .ports
+                        .iter()
+                        .position(|p| p.name == *out)
+                        .expect("validated TCAM egress");
+                    let egress = base + index;
+                    if frame.switch_hops == Some(0)
+                        || egress == port
+                        || self.ports[egress].peer.is_none()
+                        || (frame.mcast != 0 && b.l2.is_none())
+                    {
+                        return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
+                    }
+                    if let Some(vid) = vlan {
+                        if !Arc::make_mut(frame.pkt.as_mut().unwrap()).set_vlan_id(*vid) {
+                            return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
+                        }
+                    }
+                    frame.queue_override = queue.or(frame.queue_override);
+                    return Ingress::Forward {
+                        port: egress,
+                        rewrote_vlan: vlan.is_some(),
+                    };
+                }
             }
         }
+        if b.tcam_only || (b.l2.is_none() && frame.switch_hops.is_some() && frame.mcast == 0) {
+            return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
+        }
+        Ingress::Continue
+    }
+
+    pub(super) fn switch_discard(
+        &mut self,
+        now: u64,
+        port: usize,
+        frame: &Frame,
+        reason: Note,
+    ) -> Ingress {
+        let at = self.nodes[self.ports[port].node].loc;
+        self.log(now, EventKind::Drop, at, frame, 0, 0.0, reason);
+        if let Some(upstream) = self.ports[port].peer {
+            self.mark_lost(now, frame, upstream);
+        }
+        Ingress::Drop
     }
 }

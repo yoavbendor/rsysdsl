@@ -54,6 +54,16 @@ impl LiveSim {
         Ok(live)
     }
 
+    /// Capture both directions at the matching modeled ports.
+    pub fn capture_ports(&mut self, globs: &[String], sink: Box<dyn CaptureSink>) -> Vec<String> {
+        self.sim.capture_ports(globs, sink)
+    }
+
+    /// Flush capture records, including ones still held for timestamp ordering.
+    pub fn finish_capture(&mut self) -> std::io::Result<u64> {
+        self.sim.finish_capture()
+    }
+
     /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
     pub fn with_law_step(mut self, step_s: f64) -> Self {
         self.law_step_ns = s_to_ns(step_s).max(1);
@@ -76,8 +86,81 @@ impl LiveSim {
         &self.sim
     }
 
+    /// Check the resolved network used by this run and report analytic queue
+    /// backlog and delay bounds when the analysis can model its traffic.
+    pub fn check_network(&self) -> (Vec<crate::check::Finding>, Option<super::BurstReport>) {
+        crate::check::check_all(&self.sim.spec)
+    }
+
     pub fn now_s(&self) -> f64 {
         self.sim.now_s()
+    }
+
+    /// Multicast source node indices, names and nominal payload bit rates.
+    /// Count each multicast group's transmission once, regardless of listener count.
+    pub fn multicast_sources(&self) -> Vec<(usize, &str, f64)> {
+        let mut rates = std::collections::BTreeMap::new();
+        for stream in &self.sim.streams {
+            if matches!(stream.mcast, Some((_, true))) {
+                let traffic = &self.sim.spec.streams[stream.spec_ix].traffic;
+                *rates.entry(stream.talker).or_insert(0.0) +=
+                    8.0 * traffic.bytes_per_frame / traffic.period_s;
+            }
+        }
+        rates
+            .into_iter()
+            .map(|(node, rate)| (node, self.sim.spec.nodes[node].name.as_str(), rate))
+            .collect()
+    }
+
+    /// Adjust all multicast sources from each source's next frame release.
+    pub fn set_multicast_load(&mut self, multiplier: f64) -> Result<(), String> {
+        self.set_multicast_source_load(None, multiplier)
+    }
+
+    /// Adjust one multicast source, or all sources when no node is specified.
+    /// The node index refers to the run's model. Already scheduled datagrams
+    /// keep their release times.
+    pub fn set_multicast_source_load(
+        &mut self,
+        talker: Option<usize>,
+        multiplier: f64,
+    ) -> Result<(), String> {
+        if !(1.0..=32.0).contains(&multiplier) {
+            return Err("multicast load must be between 1× and 32×".into());
+        }
+        let mut found = false;
+        let mut changed = false;
+        for stream in &mut self.sim.streams {
+            if stream.mcast.is_some() && talker.is_none_or(|node| node == stream.talker) {
+                found = true;
+                if stream.load_multiplier.unwrap_or(1.0) != multiplier {
+                    stream.load_multiplier = Some(multiplier);
+                    changed = true;
+                }
+            }
+        }
+        if !found && talker.is_some() {
+            return Err("selected node is not a multicast source".into());
+        }
+        if changed {
+            let source = talker.map_or("all multicast sources", |node| {
+                self.sim.spec.nodes[node].name.as_str()
+            });
+            self.changes
+                .push((self.now_s(), format!("{source} load = {multiplier}×")));
+        }
+        Ok(())
+    }
+
+    /// Return egress queue peaks since the last read, seeding the next interval
+    /// with the bytes still waiting. The order matches the simulator's ports.
+    pub(crate) fn take_queue_peaks(&mut self) -> Vec<[u64; 8]> {
+        self.sim
+            .ports
+            .iter_mut()
+            .map(|port| std::mem::replace(&mut port.queue_peaks_b, port.q_bytes))
+            .collect()
     }
 
     /// Apply model changes, then run to true time `t_s`, running the model's laws every law
@@ -145,6 +228,28 @@ impl LiveSim {
                 });
         }
         Ok(summary)
+    }
+
+    /// Stop a continuing run at its current simulation time.
+    pub fn stop(&mut self) -> Result<RunSummary, String> {
+        self.model.sim.duration_s = self.now_s();
+        self.finish()
+    }
+
+    /// Limit the observer data retained by a long-running visual preview.
+    /// The cumulative delivery and clock counters are kept. Reported latency
+    /// percentiles use the most recent retained deliveries.
+    pub fn trim_preview_samples(&mut self) {
+        for stream in &mut self.sim.streams {
+            let discard = stream.latencies_ns.len().saturating_sub(4096);
+            if discard != 0 {
+                stream.latencies_ns.drain(..discard);
+            }
+            let cutoff = self.sim.now_ns.saturating_sub(60_000_000_000);
+            stream
+                .frames
+                .retain(|_, frame| !frame.lost || frame.release_t >= cutoff);
+        }
     }
 
     /// The model, the simulator and the change log, for reports after the run.

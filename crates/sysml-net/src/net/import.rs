@@ -219,6 +219,8 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
         },
         parser_depth_b: b.parser_depth_b,
         tcam: b.tcam.clone(),
+        tcam_only: b.tcam_only,
+        l2: b.l2.clone(),
     })
 }
 
@@ -289,6 +291,8 @@ fn import_port(p: &PortSpec) -> Result<EthPort, String> {
         link_speed_bps: p.link_speed_bps,
         phy_tx_latency_s: p.phy_tx_latency_s,
         phy_rx_latency_s: p.phy_rx_latency_s,
+        gptp_vlan: p.gptp_vlan,
+        frame_size_limits: p.frame_size_limits,
         mac: p.mac,
         ip: p.ip,
         prefix_len: p.prefix_len,
@@ -453,6 +457,8 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
         packetization: Some(import_packetization(&s.traffic)),
         bytes_per_frame: Some(s.traffic.bytes_per_frame),
         group: s.group.clone(),
+        group_mac: s.group_mac,
+        udp_multicast_v4: s.udp_multicast_v4,
         broadcast: s.broadcast,
         allocated,
         live: StreamLive::default(),
@@ -530,6 +536,7 @@ fn import_gptp(spec: &NetSpec) -> Result<GptpDomain, String> {
             ..GptpProfile::default()
         },
         grandmaster,
+        sync_links: g.sync_links.clone(),
         ptp_epoch_s: g.ptp_epoch_s,
         current_utc_offset_s: g.utc_offset_s,
     })

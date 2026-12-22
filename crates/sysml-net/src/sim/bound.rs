@@ -281,10 +281,36 @@ fn cell_max(c: &[f64], alpha: &[Alpha], rate: f64, lo: f64, hi: f64, kinks: &mut
     best
 }
 
+/// Whether frames may leave this bridge by another port or queue than their route and PCP say.
+fn chooses_egress_or_queue(b: &BridgeSpec) -> bool {
+    b.l2.is_some()
+        || b.tcam
+            .iter()
+            .any(|r| !matches!(r.action, TcamAction::Drop | TcamAction::Count))
+}
+
 impl NetSim {
     /// See the module documentation.
     pub fn burst_report(&self) -> BurstReport {
         let mut notes = Vec::new();
+        // The analysis follows each stream's route and its PCP's queue. One bridge that decides
+        // otherwise changes the load of every queue behind it, so no bound would be safe.
+        let own: Vec<String> = self
+            .spec
+            .nodes
+            .iter()
+            .filter(|n| n.bridge.as_ref().is_some_and(chooses_egress_or_queue))
+            .map(|n| format!("{}.{}", self.spec.system, n.name))
+            .collect();
+        if !own.is_empty() {
+            return BurstReport {
+                notes: vec![format!(
+                    "no queue bounds: {} choose(s) the egress port or queue by L2 tables or TCAM rules, which this analysis does not follow; use the simulated queue peaks",
+                    own.join(", ")
+                )],
+                ..Default::default()
+            };
+        }
         let flows = self.bound_flows(&mut notes);
         let steady = self.solve(&flows, false, &mut notes);
         let worst = self.solve(&flows, true, &mut notes);
@@ -382,7 +408,14 @@ impl NetSim {
     /// gPTP frames' long-term rate on a port (bytes/ns).
     fn ptp_rate(&self) -> f64 {
         let per_sync = 2.0 * PTP_FRAME_WIRE_B / self.sync_interval_ns.max(1) as f64;
-        let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / self.pdelay_interval_ns.max(1) as f64;
+        let interval = self
+            .nodes
+            .iter()
+            .flat_map(|n| &n.gptp.pdelay)
+            .map(|p| p.interval_ns)
+            .min()
+            .unwrap_or_else(|| s_to_ns(2f64.powi(self.spec.gptp.log_pdelay_req_interval)).max(1));
+        let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / interval as f64;
         per_sync + per_pdelay
     }
 

@@ -30,6 +30,7 @@ pub struct Bundle {
     pub ports: Vec<VPort>,
     pub clocks: Vec<VClock>,
     pub servo_states: Vec<String>,
+    pub ptp_domain: u8,
     /// The run summary (verdicts and KPIs), as written in `run.json`.
     pub summary: serde_json::Value,
     /// Packet capture outputs written alongside this run.
@@ -37,6 +38,8 @@ pub struct Bundle {
     /// The buckets arrive while the run goes on ([`LiveView`]); the arrays start empty.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rolling: bool,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
@@ -62,6 +65,7 @@ pub struct VLink {
     pub a: usize,
     pub b: usize,
     pub speed_bps: f64,
+    pub propagation_delay_s: f64,
     /// Egress port of each end in [`Bundle::ports`] (a -> b, b -> a), when the run has it.
     pub port_ab: Option<usize>,
     pub port_ba: Option<usize>,
@@ -73,6 +77,13 @@ pub struct VPort {
     pub node: usize,
     pub name: String,
     pub speed_bps: f64,
+    pub vlans: Vec<u16>,
+    pub pcp_to_queue: [u8; 8],
+    pub queue_capacity_b: [Option<f64>; 8],
+    pub shared_buffer_b: Option<f64>,
+    pub frame_size_limits: Option<crate::spec::FrameSizeLimits>,
+    pub phy_tx_latency_s: f64,
+    pub phy_rx_latency_s: f64,
     /// Fraction of the bucket the port was transmitting.
     pub util: Vec<f32>,
     /// Highest occupancy (bytes) of any of its queues during the bucket.
@@ -381,6 +392,13 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
                 node: ni,
                 name: p.name.clone(),
                 speed_bps: p.link_speed_bps,
+                vlans: p.vlans.clone(),
+                pcp_to_queue: p.pcp_to_queue,
+                queue_capacity_b: p.queue_capacity_b,
+                shared_buffer_b: n.bridge.as_ref().and_then(|b| b.shared_buffer_b),
+                frame_size_limits: p.frame_size_limits,
+                phy_tx_latency_s: p.phy_tx_latency_s,
+                phy_rx_latency_s: p.phy_rx_latency_s,
                 util: Vec::new(),
                 queue_max_b: Vec::new(),
                 drops: Vec::new(),
@@ -405,6 +423,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
                 a: l.a.0,
                 b: l.b.0,
                 speed_bps: l.speed_bps,
+                propagation_delay_s: l.propagation_delay_s,
                 port_ab: port_ix.get(&(l.a.0, pname(l.a))).copied(),
                 port_ba: port_ix.get(&(l.b.0, pname(l.b))).copied(),
             }
@@ -421,9 +440,11 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         ports,
         clocks,
         servo_states: Vec::new(),
+        ptp_domain: spec.gptp.domain_number,
         summary,
         captures: Vec::new(),
         live: false,
+        rolling: false,
     }
 }
 
@@ -561,6 +582,8 @@ pub struct LiveView {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BucketRow {
     pub util: Vec<f32>,
+    pub queue_end_b: Vec<[u64; 8]>,
+    pub queue_peak_b: Vec<[u64; 8]>,
     pub queue_max_b: Vec<f32>,
     pub drops: Vec<f32>,
     pub offset_min_s: Vec<f32>,
@@ -619,6 +642,15 @@ impl LiveView {
         }
     }
 
+    /// A fixed-sized rolling display of a continuing simulation.
+    pub fn rolling(live: &crate::sim::LiveSim, buckets: usize) -> Self {
+        let mut view = Self::new(live, buckets);
+        view.bundle.rolling = true;
+        view.bundle.dt_s = 0.05;
+        view.bundle.duration_s = buckets as f64 * view.bundle.dt_s;
+        view
+    }
+
     /// The bundle with no buckets filled, to start the page with.
     pub fn bundle(&self) -> &Bundle {
         &self.bundle
@@ -630,7 +662,7 @@ impl LiveView {
     }
 
     pub fn done(&self) -> bool {
-        self.next >= self.bundle.buckets
+        !self.bundle.rolling && self.next >= self.bundle.buckets
     }
 
     /// Run the next `n` buckets (fewer at the end of the run) and return their values.
@@ -650,21 +682,18 @@ impl LiveView {
         let b = self.next;
         let dt = self.bundle.dt_s;
         let start = b as f64 * dt;
-        let end = ((b + 1) as f64 * dt).min(self.bundle.duration_s);
-        let (np, nc) = (self.port_at.len(), self.clock_at.len());
-        let mut qmax = vec![0.0f64; np];
+        let boundary = (b + 1) as f64 * dt;
+        let end = if self.bundle.rolling {
+            boundary
+        } else {
+            boundary.min(self.bundle.duration_s)
+        };
+        let nc = self.clock_at.len();
         let mut omin = vec![f64::INFINITY; nc];
         let mut omax = vec![f64::NEG_INFINITY; nc];
         let sample = ((end - start) / Self::SAMPLES_PER_BUCKET as f64).max(1e-9);
-        let (port_at, clock_at) = (&self.port_at, &self.clock_at);
+        let clock_at = &self.clock_at;
         live.run_until_sampled(end, sample, |model, _t| {
-            for (pi, at) in port_at.iter().enumerate() {
-                if let Some((ni, k)) = *at {
-                    let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
-                    let q = ports[k].live.queue_b.iter().copied().max().unwrap_or(0);
-                    qmax[pi] = qmax[pi].max(q as f64);
-                }
-            }
             for (ci, at) in clock_at.iter().enumerate() {
                 if let Some(ni) = *at {
                     let (_, clock) = ports_and_clock(model.nodes[ni].part.device());
@@ -673,21 +702,23 @@ impl LiveView {
                 }
             }
         })?;
+        // Both lists enumerate each spec node's ports in order.
+        let queue_peaks = live.take_queue_peaks();
         let model = live.model();
         let mut row = BucketRow::default();
         let span = (end - start).max(1e-12);
         for (pi, at) in self.port_at.iter().enumerate() {
-            let (busy, drops) = match *at {
-                Some((ni, k)) => {
-                    let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
-                    (ports[k].live.busy_s, ports[k].live.drops as f64)
-                }
-                None => (0.0, 0.0),
-            };
+            let port = at
+                .map(|(ni, k)| ports_and_clock(model.nodes[ni].part.device()).0[k].live)
+                .unwrap_or_default();
+            let (busy, drops) = (port.busy_s, port.drops as f64);
+            row.queue_end_b.push(port.queue_b);
+            row.queue_peak_b.push(queue_peaks[pi]);
             let util = ((busy - self.last_busy_s[pi]) / span).clamp(0.0, 1.0);
             self.last_busy_s[pi] = busy;
             row.util.push(util as f32);
-            row.queue_max_b.push(qmax[pi] as f32);
+            row.queue_max_b
+                .push(queue_peaks[pi].into_iter().max().unwrap_or(0) as f32);
             row.drops.push(drops as f32);
         }
         for (ci, at) in self.clock_at.iter().enumerate() {

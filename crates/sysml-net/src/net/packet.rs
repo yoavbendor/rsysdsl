@@ -199,6 +199,65 @@ impl Packet {
         true
     }
 
+    /// Replace an existing 802.1Q VID, preserving PCP and DEI.
+    pub fn set_vlan_id(&mut self, vid: u16) -> bool {
+        if vid > 4094 || self.eth_len() != 18 || self.window.len() < 18 {
+            return false;
+        }
+        let tci = (be16(&self.window, 14) & 0xf000) | vid;
+        self.window[14..16].copy_from_slice(&tci.to_be_bytes());
+        if let Some((pcp, _)) = self.eth.tag {
+            self.eth.tag = Some((pcp, vid));
+        }
+        true
+    }
+
+    /// Insert one 802.1Q tag before the EtherType of an untagged frame.
+    pub fn insert_vlan(&mut self, vid: u16, pcp: u8) -> bool {
+        if vid > 4094
+            || pcp > 7
+            || self.window.len() < 14
+            || matches!(self.ethertype(), 0x8100 | 0x88a8 | 0x9100)
+            || self.vlan().is_some()
+        {
+            return false;
+        }
+        let mut bytes = self.bytes();
+        let [hi, lo] = ((u16::from(pcp) << 13) | vid).to_be_bytes();
+        bytes.splice(12..12, [0x81, 0, hi, lo]);
+        *self = Self::whole(bytes);
+        true
+    }
+
+    /// Wrap ordinary Ethernet with an outer 802.1ad tag, preserving the original wire frame.
+    pub(crate) fn with_service_tag(&self, vid: u16) -> Option<Self> {
+        if !(1..=4094).contains(&vid)
+            || self.window.len() < 14
+            || matches!(self.ethertype(), 0 | 0x8100 | 0x88a8 | 0x9100)
+        {
+            return None;
+        }
+        let mut bytes = self.bytes();
+        let [hi, lo] = vid.to_be_bytes();
+        bytes.splice(12..12, [0x88, 0xa8, hi, lo]);
+        Some(Self::whole(bytes))
+    }
+
+    /// Strip one 802.1Q tag. Preserve payload bytes and the Ethernet minimum.
+    pub fn remove_vlan(&mut self) -> bool {
+        if self.vlan().is_none()
+            || self.window.len() < 18
+            || matches!(self.ethertype(), 0x8100 | 0x88a8 | 0x9100)
+        {
+            return false;
+        }
+        let mut bytes = self.bytes();
+        bytes.drain(12..16);
+        bytes.resize(bytes.len().max(60), 0);
+        *self = Self::whole(bytes);
+        true
+    }
+
     /// The ethertype (0 if the window is too short).
     pub fn ethertype(&self) -> u16 {
         let o = self.eth_len();
@@ -426,7 +485,7 @@ fn udp_header(d: &Datagram, csum: u16) -> [u8; 8] {
     let len = (8 + d.payload) as u16;
     let mut h = [0u8; 8];
     h[0..2].copy_from_slice(&(wire::UDP_SRC_BASE.wrapping_add(d.stream as u16)).to_be_bytes());
-    h[2..4].copy_from_slice(&(wire::UDP_DST_BASE.wrapping_add(d.stream as u16)).to_be_bytes());
+    h[2..4].copy_from_slice(&d.udp_dst().to_be_bytes());
     h[4..6].copy_from_slice(&len.to_be_bytes());
     h[6..8].copy_from_slice(&csum.to_be_bytes());
     h
@@ -501,7 +560,7 @@ pub fn udp_checksum(d: &Datagram) -> u16 {
     s += 17 + len;
     // UDP header with a zero checksum field: its words are the ports and the length.
     s += u64::from(wire::UDP_SRC_BASE.wrapping_add(d.stream as u16));
-    s += u64::from(wire::UDP_DST_BASE.wrapping_add(d.stream as u16));
+    s += u64::from(d.udp_dst());
     s += len;
     let m = meta(d);
     s += sum_words(&m[..(d.payload as usize).min(24)]);
