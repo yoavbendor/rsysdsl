@@ -25,8 +25,14 @@ def import_sysml(root: Path, files: list[Path], out: Path) -> None:
     )
 
 
-def build_wasm(root: Path, model_rs: Path) -> Path:
-    env = dict(os.environ, RSYSDSL_LIVE_MODEL=str(model_rs.resolve()))
+def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | None = None) -> Path:
+    env = os.environ.copy()
+    env.pop("RSYSDSL_LIVE_MODEL", None)
+    env.pop("RSYSDSL_LIVE_MODELS", None)
+    if model_list is not None:
+        env["RSYSDSL_LIVE_MODELS"] = str(model_list.resolve())
+    elif model_rs is not None:
+        env["RSYSDSL_LIVE_MODEL"] = str(model_rs.resolve())
     build = subprocess.check_output([
         "cargo", "build", "--release", "-p", "network-live", "--lib",
         "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics",
