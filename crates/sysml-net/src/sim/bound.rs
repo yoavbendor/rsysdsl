@@ -281,10 +281,36 @@ fn cell_max(c: &[f64], alpha: &[Alpha], rate: f64, lo: f64, hi: f64, kinks: &mut
     best
 }
 
+/// Whether frames may leave this bridge by another port or queue than their route and PCP say.
+fn chooses_egress_or_queue(b: &BridgeSpec) -> bool {
+    b.l2.is_some()
+        || b.tcam
+            .iter()
+            .any(|r| !matches!(r.action, TcamAction::Drop | TcamAction::Count))
+}
+
 impl NetSim {
     /// See the module documentation.
     pub fn burst_report(&self) -> BurstReport {
         let mut notes = Vec::new();
+        // The analysis follows each stream's route and its PCP's queue. One bridge that decides
+        // otherwise changes the load of every queue behind it, so no bound would be safe.
+        let own: Vec<String> = self
+            .spec
+            .nodes
+            .iter()
+            .filter(|n| n.bridge.as_ref().is_some_and(chooses_egress_or_queue))
+            .map(|n| format!("{}.{}", self.spec.system, n.name))
+            .collect();
+        if !own.is_empty() {
+            return BurstReport {
+                notes: vec![format!(
+                    "no queue bounds: {} choose(s) the egress port or queue by L2 tables or TCAM rules, which this analysis does not follow; use the simulated queue peaks",
+                    own.join(", ")
+                )],
+                ..Default::default()
+            };
+        }
         let flows = self.bound_flows(&mut notes);
         let steady = self.solve(&flows, false, &mut notes);
         let worst = self.solve(&flows, true, &mut notes);

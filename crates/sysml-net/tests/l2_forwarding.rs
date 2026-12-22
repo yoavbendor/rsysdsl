@@ -553,3 +553,59 @@ fn a_mirror_to_the_listener_does_not_count_as_delivery() {
             .any(|q| q.path == "net.sw.egress[p2].queues[7]" && q.frames == 1));
     }
 }
+
+#[test]
+fn queue_bounds_are_withheld_when_a_bridge_chooses_the_port_or_queue() {
+    let bounds = |bridge: Bridge| {
+        let mut net = fixture(bridge, 1, OTHER);
+        stream(&mut net, "data", "source", "dest", 0.001, true);
+        sysml_net::sim::burst_bounds(&net.to_spec().unwrap()).unwrap()
+    };
+    let rule = |action| Bridge {
+        tcam: vec![TcamRule {
+            action,
+            ..vector_rule(PortVectorMode::Replace, vec![], None, 27)
+        }],
+        ..Bridge::with_ports(3)
+    };
+    for bridge in [Bridge::with_ports(3), rule(TcamAction::Count)] {
+        assert!(!bounds(bridge).queues.is_empty());
+    }
+    for bridge in [static_switch(), rule(TcamAction::SetQueue(6))] {
+        let report = bounds(bridge);
+        assert!(report.queues.is_empty(), "{:?}", report.queues);
+        assert!(report.notes[0].contains("net.sw"), "{:?}", report.notes);
+    }
+}
+
+#[test]
+fn the_loop_check_reads_the_l2_tables() {
+    // Two parallel cables between two switches. The ports' own VLAN lists say VLAN 1 on both.
+    let findings = |second: u16| {
+        let bridge = || Bridge {
+            l2: Some(L2Forwarding {
+                vlans: [(5, domain(1, &["p1"]))].into(),
+                ..L2Forwarding::default()
+            }),
+            ..Bridge::with_ports(2)
+        };
+        let mut net = Network::new("net");
+        for name in ["a", "b"] {
+            let mut bridge = bridge();
+            let vlans = &mut bridge.l2.as_mut().unwrap().vlans;
+            vlans
+                .entry(second)
+                .or_insert_with(|| domain(2, &[]))
+                .ports
+                .push("p2".into());
+            net.add_node(name, bridge);
+        }
+        net.connect("one", ("a", "p1"), ("b", "p1"));
+        net.connect("two", ("a", "p2"), ("b", "p2"));
+        net.to_spec().unwrap().findings
+    };
+    assert_eq!(findings(6), []);
+    let found = findings(5);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].message.contains("VLAN 5"), "{found:?}");
+}

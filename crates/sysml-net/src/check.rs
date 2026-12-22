@@ -164,7 +164,13 @@ impl<'a> Graph<'a> {
         let vlans = spec
             .nodes
             .iter()
-            .flat_map(|n| n.ports.iter().flat_map(|p| p.vlans.iter().copied()))
+            .flat_map(|n| {
+                let l2 = n.bridge.as_ref().and_then(|b| b.l2.as_ref());
+                let ports = n.ports.iter().filter(move |_| l2.is_none());
+                l2.into_iter()
+                    .flat_map(|l2| l2.vlans.keys().copied())
+                    .chain(ports.flat_map(|p| p.vlans.iter().copied()))
+            })
             .collect();
         Graph { spec, base, vlans }
     }
@@ -183,7 +189,13 @@ impl<'a> Graph<'a> {
         self.spec.nodes.len() + self.base.last().map_or(0, |b| b + 1) + 64
     }
     fn carries(&self, (node, port): (usize, usize), v: u16) -> bool {
-        self.spec.nodes[node].ports[port].vlans.contains(&v)
+        let n = &self.spec.nodes[node];
+        let p = &n.ports[port];
+        // With an L2 configuration, that is what the switch forwards by, not the port's own list.
+        match n.bridge.as_ref().and_then(|b| b.l2.as_ref()) {
+            Some(l2) => l2.vlans.get(&v).is_some_and(|d| d.ports.contains(&p.name)),
+            None => p.vlans.contains(&v),
+        }
     }
     /// The links that carry VLAN `v` (both ends are members).
     fn links_in(&self, v: u16) -> impl Iterator<Item = usize> + '_ {
