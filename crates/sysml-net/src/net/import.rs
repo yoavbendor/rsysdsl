@@ -143,6 +143,10 @@ fn import_node(n: &NodeSpec) -> Result<ImportedPart, String> {
             station: import_station(n)?,
             cores: n.cores,
         }),
+        NodeKind::Mcu => ImportedDevice::Mcu(Mcu {
+            station: import_station(n)?,
+            cores: n.cores,
+        }),
         NodeKind::Actuator => ImportedDevice::Actuator(Actuator {
             station: import_station(n)?,
             ..Actuator::default()
@@ -163,6 +167,9 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
             "{}: a bridge has one clock and no applications",
             n.name
         ));
+    }
+    if n.gptp_relay {
+        return Err(format!("{}: a bridge does not use gptp_relay", n.name));
     }
     if n.host != HostStack::none() || n.egress_shaper.is_some() {
         return Err(format!(
@@ -191,7 +198,7 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
     })
 }
 
-/// An end station (a sensor, ECU, actuator or plain station): its ports, its NIC shaper, its
+/// An end station (a sensor, ECU, MCU, actuator or plain station): its ports, its NIC shaper, its
 /// host stack and its clocks. `eth` is the port of that name, else the first.
 fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
     let mut ports = n
@@ -207,6 +214,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
     Ok(EndStation {
         clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
+        gptp_relay: n.gptp_relay,
         nic: import_nic(n)?,
         stack: n.host.clone(),
         eth,

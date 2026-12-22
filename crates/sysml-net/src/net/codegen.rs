@@ -601,6 +601,7 @@ fn station(v: &EndStation) -> String {
     let f = fields!(v, EndStation {
         clock: ptp_clock,
         grandmaster_capable: boolean,
+        gptp_relay: boolean,
         nic: nic,
         stack: host_stack,
         eth: eth_port,
@@ -655,6 +656,14 @@ fn ecu(v: &Ecu) -> String {
     lit("Ecu", f)
 }
 
+fn mcu(v: &Mcu) -> String {
+    let f = fields!(v, Mcu {
+        station: station,
+        cores: |c| some(c, int),
+    } not written {});
+    lit("Mcu", f)
+}
+
 fn actuator(v: &Actuator) -> String {
     let f = fields!(v, Actuator {
         station: station,
@@ -674,6 +683,7 @@ fn device(d: &ImportedDevice) -> String {
         ImportedDevice::Bridge(b) => format!("ImportedDevice::Bridge({})", bridge(b)),
         ImportedDevice::Sensor(s) => format!("ImportedDevice::Sensor({})", sensor(s)),
         ImportedDevice::Ecu(e) => format!("ImportedDevice::Ecu({})", ecu(e)),
+        ImportedDevice::Mcu(m) => format!("ImportedDevice::Mcu({})", mcu(m)),
         ImportedDevice::Actuator(a) => format!("ImportedDevice::Actuator({})", actuator(a)),
         ImportedDevice::Station(s) => format!("ImportedDevice::Station({})", station(s)),
     }

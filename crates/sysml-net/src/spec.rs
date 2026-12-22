@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub enum NodeKind {
     Sensor,
     Ecu,
+    Mcu,
     Actuator,
     EndStation,
     Bridge,
@@ -377,9 +378,12 @@ pub struct NodeSpec {
     /// values are not simulated yet (see [`nic_warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nic: Option<Nic>,
-    /// ECUs: processor cores (not simulated yet).
+    /// ECUs and MCUs: processor cores (not simulated yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u32>,
+    /// End stations: relay gPTP Sync/Follow_Up as a boundary clock without L2 data switching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gptp_relay: bool,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
