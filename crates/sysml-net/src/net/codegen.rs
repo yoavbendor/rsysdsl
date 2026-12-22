@@ -629,6 +629,7 @@ fn packetization(v: &Packetization) -> String {
         mtu_b: float,
         udp_payload_b: float,
         vlan_tagged: boolean,
+        vid: |v| some(v, int),
         pcp: int,
         dscp: int,
     } not written {});

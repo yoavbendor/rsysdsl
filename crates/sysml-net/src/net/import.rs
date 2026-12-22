@@ -404,6 +404,7 @@ fn import_packetization(t: &TrafficSpec) -> Packetization {
         mtu_b: t.mtu_b,
         udp_payload_b: t.udp_payload_b,
         vlan_tagged: t.vlan_tagged,
+        vid: t.vid,
         pcp: t.pcp,
         dscp: t.dscp,
     }

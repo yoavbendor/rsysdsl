@@ -638,6 +638,7 @@ fn traffic(rel: &Release, pk: &Packetization, bytes: f64) -> Option<TrafficSpec>
         mtu_b: pk.mtu_b,
         udp_payload_b: pk.udp_payload_b.max(1.0),
         vlan_tagged: pk.vlan_tagged,
+        vid: pk.vid,
         pcp: pk.pcp.min(7),
         dscp: pk.dscp.min(63),
         bytes_per_frame: bytes,

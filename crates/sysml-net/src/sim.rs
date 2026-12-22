@@ -182,19 +182,20 @@ fn capture(osc: &Clock, clock: &Clock, t: u64, rng: &mut Rng) -> (f64, f64) {
     (osc.stamp(t, jitter_ns), clock.stamp(t, jitter_ns))
 }
 
-/// The oscillator of a modelled clock at the start of the run.
-fn oscillator(c: &PtpClock, rng: &mut Rng) -> Clock {
+/// The oscillator of a modelled clock at the start of the run (and its unoverridden drawn drift).
+fn oscillator(c: &PtpClock, rng: &mut Rng) -> (Clock, f64) {
     // Both draws always happen, so setting one exact value leaves every other draw as it was.
     let drawn_drift = rng.symmetric(c.nominal_drift_ppm);
     let drawn_off = rng.symmetric(c.initial_offset_s);
-    Clock {
+    let osc = Clock {
         base_t: 0,
         base_l: c.start_offset_s.unwrap_or(drawn_off) * 1e9,
         drift_ppm: c.drift_ppm.unwrap_or(drawn_drift),
         adj_ppm: 0.0,
         res_ns: c.timestamp_resolution_s * 1e9,
         jitter: c.timestamp_jitter,
-    }
+    };
+    (osc, drawn_drift)
 }
 
 #[derive(Debug, Clone)]
@@ -526,6 +527,8 @@ struct NodeRt {
     /// egress, residence) is taken on it, as 802.1AS's LocalClock.
     /// One per clock of the node: the main one, then those tied to a port.
     oscs: Vec<Clock>,
+    /// Unoverridden sampled drift (ppm) for each oscillator, restored if `drift_ppm` is cleared.
+    drawn_drifts: Vec<f64>,
     /// The node's time in every gPTP domain: the oscillator, steered by that domain's servo.
     domains: Vec<domains::NodeDomain>,
     /// The domain whose clock applications release frames on.
@@ -899,10 +902,14 @@ impl NetSim {
             classify::validate(n)?;
             let path = format!("{sys}.{}", n.name);
             let mut rng = Rng::for_path(seed, &format!("{path}.clock"));
-            let mut oscs = vec![oscillator(&n.clock, &mut rng)];
+            let (osc0, drawn0) = oscillator(&n.clock, &mut rng);
+            let mut oscs = vec![osc0];
+            let mut drawn_drifts = vec![drawn0];
             for c in &n.other_clocks {
                 let mut rng = Rng::for_path(seed, &format!("{path}.{}", c.name));
-                oscs.push(oscillator(&c.clock, &mut rng));
+                let (osc, drawn) = oscillator(&c.clock, &mut rng);
+                oscs.push(osc);
+                drawn_drifts.push(drawn);
             }
             let port_base = ports.len();
             let l2 = l2::L2Runtime::new(n, port_base)?;
@@ -1034,6 +1041,7 @@ impl NetSim {
             nodes.push(NodeRt {
                 name: n.name.clone(),
                 oscs,
+                drawn_drifts,
                 domains: node_domains,
                 app_domain: app_domains[ni],
                 pdelay: Vec::new(),
@@ -1140,6 +1148,11 @@ impl NetSim {
         // ---- streams ----
         let mut streams = Vec::new();
         for (spec_ix, s) in spec.streams.iter().enumerate() {
+            if let Some(vid) = s.traffic.vid {
+                if vid > 4094 {
+                    return Err(format!("{sys}.{}: invalid VLAN ID {vid}", s.name));
+                }
+            }
             if let Some((ip, port)) = s.udp_multicast_v4 {
                 if !(224..=239).contains(&ip[0])
                     || port == 0
@@ -1210,7 +1223,7 @@ impl NetSim {
                 dgram_group,
                 ip: s.traffic.ip_version,
                 mtu: s.traffic.mtu_b as u32,
-                vlan: s.traffic.vlan_tagged,
+                vlan: s.traffic.vlan_tagged || s.traffic.vid.is_some(),
                 deadline_ns: s.deadline_s.map(s_to_ns),
                 frames: HashMap::new(),
                 released: 0,
@@ -2036,13 +2049,32 @@ impl NetSim {
                 nfrags,
                 ..
             } => {
-                if frame.switch_hops.is_some() && self.streams[stream as usize].listener != node {
+                let si = stream as usize;
+                let local = self.local_port(port);
+                let expected_port = self.spec.streams[self.streams[si].spec_ix].listener_port;
+                if self.streams[si].listener != node
+                    || expected_port.is_some_and(|expected| expected != local)
+                {
+                    self.record_unwanted(now, node);
                     self.switch_discard(now, port, &frame, Note::UnexpectedListener);
-                } else if self.settle_copy(now, &frame, Some(stream as usize)) {
+                } else if !self.end_station_vlan_admits(node, port, &frame) {
+                    self.record_unwanted(now, node);
+                    self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
+                } else if self.settle_copy(now, &frame, Some(si)) {
                     self.on_data_rx(now, node, stream, k, dgram, nfrags, &frame, q);
                 }
             }
         }
+    }
+
+    fn end_station_vlan_admits(&self, node: usize, port: usize, frame: &Frame) -> bool {
+        let local = self.local_port(port);
+        let vlans = &self.spec.nodes[node].ports[local].vlans;
+        frame
+            .pkt
+            .as_ref()
+            .and_then(|pkt| pkt.vlan_id())
+            .is_none_or(|vid| vlans.is_empty() || vlans.contains(&vid))
     }
 
     fn bridge_egress(&mut self, now: u64, port: usize, frame: Frame, q: &mut EventQueue<Ev>) {
@@ -3002,6 +3034,7 @@ impl NetSim {
             + s.groups.get(group).map_or(0.0, |g| g.0);
         let release_ns = self.utc_release_ns(s.talker, local);
         let (from, to) = self.stream_ports(s);
+        let t = &self.spec.streams[s.spec_ix].traffic;
         let ipv6 = matches!(s.ip, IpVersion::Ipv6);
         let d = wire::Datagram {
             stream: si as u32,
@@ -3019,7 +3052,7 @@ impl NetSim {
             dst_mac: check::mac_of(&self.spec, s.listener, to),
             dst_ip4: check::port_ipv4_of(&self.spec, s.listener, to),
             dst_ip6: check::port_ipv6_of(&self.spec, s.listener, to),
-            dscp: self.spec.streams[si].traffic.dscp,
+            dscp: t.dscp,
         };
         let d = match mcast {
             0 => d,
@@ -3033,9 +3066,12 @@ impl NetSim {
                 }
             }
         };
-        // The VID is the talker port's first VLAN (its `nativeVlan` unless `vlans` says otherwise).
-        let vid = self.spec.nodes[s.talker].ports[from].vlans.first().copied();
-        let tag = s.vlan.then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
+        // The VID is the stream's explicit VID, else the talker port's first VLAN.
+        let vid = t
+            .vid
+            .or_else(|| self.spec.nodes[s.talker].ports[from].vlans.first().copied());
+        let tag = (t.vlan_tagged || t.vid.is_some())
+            .then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
         let eth = EthAddr {
             dst: d.dst_mac,
             src: check::mac_of(&self.spec, s.talker, from),

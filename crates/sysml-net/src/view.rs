@@ -96,6 +96,9 @@ pub struct VPort {
 #[derive(Debug, Clone, Serialize)]
 pub struct VClock {
     pub node: usize,
+    /// Name of the port clock when not the node's main `clock`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
     /// Extremes of the true offset from the grandmaster (s) during the bucket.
     pub offset_min_s: Vec<f32>,
     pub offset_max_s: Vec<f32>,
@@ -307,11 +310,41 @@ fn fold_bundle(
             wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
         }
     }
-    let shown = main_clock_domains(spec);
+    let reach = crate::sim::domains::reach(spec);
+    let app = crate::sim::domains::time_domains(spec, &reach)
+        .unwrap_or_else(|_| vec![0; spec.nodes.len()]);
     for (ci, c) in bundle.clocks.iter().enumerate() {
-        let base = clock_path(spec, c.node, 0, shown[c.node]);
-        wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
-        wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
+        let ni = c.node;
+        let clk = match &c.clock {
+            None => 0,
+            Some(name) => spec.nodes[ni]
+                .other_clocks
+                .iter()
+                .position(|oc| &oc.name == name)
+                .map_or(0, |k| k + 1),
+        };
+        let gptp_capable = spec.nodes[ni]
+            .bridge
+            .as_ref()
+            .is_none_or(|b| b.kind == crate::spec::BridgeKind::TimeAware);
+        let dom_and_clk = if reach[app[ni]][ni] == Some(clk) && (app[ni] == 0 || gptp_capable) {
+            Some((app[ni], clk))
+        } else if let Some(d) = reach
+            .iter()
+            .enumerate()
+            .position(|(d, r)| r[ni] == Some(clk) && (d == 0 || gptp_capable))
+        {
+            Some((d, clk))
+        } else if clk == 0 && reach[0][ni].is_none() {
+            Some((0, 0))
+        } else {
+            None
+        };
+        if let Some((dom, reg_clk)) = dom_and_clk {
+            let base = clock_path(spec, ni, reg_clk, dom);
+            wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
+            wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
+        }
     }
 
     // State ids -> tracks.
@@ -406,14 +439,25 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
             });
         }
     }
-    let clocks = (0..spec.nodes.len())
-        .map(|ni| VClock {
+    let mut clocks = Vec::new();
+    for (ni, n) in spec.nodes.iter().enumerate() {
+        clocks.push(VClock {
             node: ni,
+            clock: None,
             offset_min_s: Vec::new(),
             offset_max_s: Vec::new(),
             servo: Vec::new(),
-        })
-        .collect();
+        });
+        for oc in &n.other_clocks {
+            clocks.push(VClock {
+                node: ni,
+                clock: Some(oc.name.clone()),
+                offset_min_s: Vec::new(),
+                offset_max_s: Vec::new(),
+                servo: Vec::new(),
+            });
+        }
+    }
     let links = spec
         .links
         .iter()
@@ -574,8 +618,8 @@ pub struct LiveView {
     bundle: Bundle,
     /// Per bundle port: (model node index, port index in that node's ports).
     port_at: Vec<Option<(usize, usize)>>,
-    /// Per bundle clock: model node index.
-    clock_at: Vec<Option<usize>>,
+    /// Per bundle clock: `(model node index, clock index where 0 is main and 1.. is other_clocks)`.
+    clock_at: Vec<Option<(usize, usize)>>,
     next: usize,
     last_busy_s: Vec<f64>,
 }
@@ -591,6 +635,17 @@ pub struct BucketRow {
     pub offset_min_s: Vec<f32>,
     pub offset_max_s: Vec<f32>,
     pub servo: Vec<u8>,
+}
+
+fn node_clock(node: &dyn crate::net::NetNode, clk: usize) -> Option<&crate::net::PtpClock> {
+    if clk == 0 {
+        node.device().ports_and_clock().1
+    } else {
+        node.device()
+            .station()
+            .and_then(|st| st.other_clocks.get(clk - 1))
+            .map(|c| &c.clock)
+    }
 }
 
 impl LiveView {
@@ -618,7 +673,21 @@ impl LiveView {
         let clock_at = bundle
             .clocks
             .iter()
-            .map(|c| node_at(&spec.nodes[c.node].name))
+            .map(|c| {
+                let ni = node_at(&spec.nodes[c.node].name)?;
+                let clk = match &c.clock {
+                    None => 0,
+                    Some(name) => model.nodes[ni]
+                        .part
+                        .device()
+                        .station()?
+                        .other_clocks
+                        .iter()
+                        .position(|oc| &oc.name == name)?
+                        + 1,
+                };
+                Some((ni, clk))
+            })
             .collect();
         let np = bundle.ports.len();
         Self {
@@ -683,8 +752,8 @@ impl LiveView {
         let clock_at = &self.clock_at;
         live.run_until_sampled(end, sample, |model, _t| {
             for (ci, at) in clock_at.iter().enumerate() {
-                if let Some(ni) = *at {
-                    let (_, Some(clock)) = model.nodes[ni].part.device().ports_and_clock() else {
+                if let Some((ni, clk)) = *at {
+                    let Some(clock) = node_clock(model.nodes[ni].part.as_ref(), clk) else {
                         continue;
                     };
                     omin[ci] = omin[ci].min(clock.live.true_offset_s);
@@ -713,7 +782,7 @@ impl LiveView {
         }
         for (ci, at) in self.clock_at.iter().enumerate() {
             let servo = at
-                .and_then(|ni| model.nodes[ni].part.device().ports_and_clock().1)
+                .and_then(|(ni, clk)| node_clock(model.nodes[ni].part.as_ref(), clk))
                 .map(|clock| clock.live.servo_state)
                 .and_then(|s| crate::sim::SERVO_STATES.iter().position(|x| *x == s))
                 .unwrap_or(0);

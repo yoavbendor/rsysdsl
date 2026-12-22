@@ -38,8 +38,8 @@ pub(super) struct LawNode {
 /// How a law node differs from what the run has of it.
 pub(super) enum Diff {
     Same,
-    /// Only the exact clock drift.
-    Drift(Option<f64>),
+    /// Only exact clock drifts (`0` = main clock, `1..` = `other_clocks`).
+    Drifts(Vec<(usize, Option<f64>)>),
     Other,
 }
 
@@ -179,7 +179,7 @@ impl LawNode {
     }
 
     /// Compare `part` with the copy, which takes over `part`'s run state (never lowered) and
-    /// its clock drift.
+    /// its clock drifts.
     pub(super) fn diff(&mut self, part: &dyn NetNode) -> Diff {
         let now = part.device();
         if part.type_name() != self.type_name {
@@ -189,13 +189,31 @@ impl LawNode {
         if same(&self.device, now) {
             return Diff::Same;
         }
-        let (Some(copy), Some(model)) = (clock_of(&mut self.device), drift_of(now)) else {
-            return Diff::Other;
-        };
-        copy.drift_ppm = model;
+        let mut changed = Vec::new();
+        if let (Some(copy), Some(model)) = (clock_of(&mut self.device), drift_of(now)) {
+            if copy.drift_ppm != model {
+                copy.drift_ppm = model;
+                changed.push((0, model));
+            }
+        }
+        if let (Some(copy_st), Some(now_st)) = (self.device.device_mut().station_mut(), now.station()) {
+            if copy_st.other_clocks.len() == now_st.other_clocks.len() {
+                for (k, (cc, nc)) in copy_st
+                    .other_clocks
+                    .iter_mut()
+                    .zip(&now_st.other_clocks)
+                    .enumerate()
+                {
+                    if cc.name == nc.name && cc.port == nc.port && cc.clock.drift_ppm != nc.clock.drift_ppm {
+                        cc.clock.drift_ppm = nc.clock.drift_ppm;
+                        changed.push((k + 1, nc.clock.drift_ppm));
+                    }
+                }
+            }
+        }
         // A NaN never compares equal, so it takes the full path and its checks.
-        if same(&self.device, now) {
-            Diff::Drift(model)
+        if !changed.is_empty() && same(&self.device, now) {
+            Diff::Drifts(changed)
         } else {
             Diff::Other
         }

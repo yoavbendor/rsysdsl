@@ -258,7 +258,8 @@ function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 // ---------- state ----------
 let cur = Math.max(0, filled - 1);
 let selected = null; // node index
-const nodeClock = new Map(B.clocks.map((c) => [c.node, c]));
+const nodeClock = new Map();
+B.clocks.forEach((c) => { if (!nodeClock.has(c.node)) nodeClock.set(c.node, c); });
 const nodePorts = B.nodes.map(() => []);
 B.ports.forEach((p, i) => nodePorts[p.node].push(i));
 const tip = $("tip");
@@ -395,7 +396,7 @@ clocks.forEach((c, r) => {
   const g = el("g", { transform: `translate(0,${y0})` }, gRows);
   rowSel.push(el("rect", { class: "row-sel", x: 0, y: 0, width: LW + CW, height: RH - 2, visibility: "hidden" }, g));
   const name = el("text", { x: LW - 8, y: (RH - SH) / 2 + 2, "text-anchor": "end" }, g);
-  name.textContent = B.nodes[c.node].name + (B.nodes[c.node].grandmaster ? " ★" : "");
+  name.textContent = B.nodes[c.node].name + (c.clock ? "." + c.clock : "") + (B.nodes[c.node].grandmaster && !c.clock ? " ★" : "");
   el("line", { class: "axis", x1: LW, x2: LW + CW, y1: RH - SH - 4, y2: RH - SH - 4 }, g);
   // Band: worst |offset| per bucket, as a filled step area with a 2px top line.
   let top = "", area = `M${bx(0)},${ly(0)}`;
@@ -498,7 +499,7 @@ if (B.live && B.ports.length) {
 }
 function clocksTable(b) {
   const rowsHtml = clocks.map((c) =>
-    `<tr class="${c.node === selected ? "sel" : ""}"><td>${esc(B.nodes[c.node].name)}</td><td>${badge(statusOf(c, b))}</td>` +
+    `<tr class="${c.node === selected ? "sel" : ""}"><td>${esc(B.nodes[c.node].name + (c.clock ? "." + c.clock : ""))}</td><td>${badge(statusOf(c, b))}</td>` +
     `<td>${fmtOff(c.offset_min_s[b])}</td><td>${fmtOff(c.offset_max_s[b])}</td></tr>`).join("");
   return `<table><thead><tr><th>clock</th><th>servo</th><th>offset min</th><th>offset max</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
 }

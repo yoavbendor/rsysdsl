@@ -186,6 +186,11 @@ impl Packet {
         }
     }
 
+    /// VID of the 802.1Q tag, `None` when untagged.
+    pub fn vlan_id(&self) -> Option<u16> {
+        self.vlan().map(|(_, vid)| vid)
+    }
+
     /// Set the tag's PCP (the VID is kept). `false` if the frame is untagged.
     pub fn set_pcp(&mut self, pcp: u8) -> bool {
         if self.eth_len() != 18 || self.window.len() < 16 {
