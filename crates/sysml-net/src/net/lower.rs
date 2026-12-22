@@ -28,7 +28,12 @@ impl Network {
         let links = lower_links(&self.links, &nodes, &system, &mut warnings);
         let mut streams = lower_streams(&self.streams, &order, &nodes, &system, &mut warnings);
         allocate(&mut streams, &links, &self.streams, &system, &mut warnings);
-        let gptp = self.lower_gptp(&nodes, &system, &mut warnings);
+        let gptp = Self::lower_gptp(&self.gptp, &nodes, &system, &mut warnings);
+        let other_domains = self
+            .other_domains
+            .iter()
+            .map(|g| Self::lower_gptp(g, &nodes, &system, &mut warnings))
+            .collect();
         let sim = self.lower_sim();
         if !self.loops.is_empty() {
             let mut names: Vec<&str> = self.loops.iter().map(|l| l.name.as_str()).collect();
@@ -68,6 +73,7 @@ impl Network {
             links,
             streams,
             gptp,
+            other_domains,
             sim,
             requirements,
             control_loops,
@@ -89,21 +95,25 @@ impl Network {
         }
     }
 
-    fn lower_gptp(&self, nodes: &[NodeSpec], system: &str, w: &mut Vec<String>) -> GptpSpec {
-        let g = &self.gptp;
-        let p = &g.profile;
+    fn lower_gptp(
+        g: &GptpDomain,
+        nodes: &[NodeSpec],
+        system: &str,
+        w: &mut Vec<String>,
+    ) -> GptpSpec {
         let gx = format!("{system}.{}", g.name);
-        let px = format!("{gx}.profile");
-        let named = g.grandmaster.as_ref().map(|n| (n, node_ix(nodes, n)));
-        if let Some((_, None)) = named {
+        let named = g
+            .grandmaster
+            .as_ref()
+            .map(|n| NetSpec::find_clock(nodes, n));
+        if named == Some(None) {
             w.push(format!("{gx}.grandmaster does not name a network node"));
         }
-        let grandmaster = named
-            .and_then(|(_, ix)| ix)
-            .or_else(|| nodes.iter().position(|n| n.grandmaster_capable));
+        let first = nodes.iter().position(|n| n.grandmaster_capable);
+        let grandmaster = named.flatten().or(first.map(|i| (i, 0)));
         if g.grandmaster.is_none() {
             let d = match grandmaster {
-                Some(i) => super::Draft {
+                Some((i, _)) => super::Draft {
                     path: format!("{gx}.grandmaster"),
                     value: nodes[i].name.clone(),
                     note: "the first grandmaster-capable node".into(),
@@ -116,33 +126,7 @@ impl Network {
             };
             w.push(d.warning());
         }
-        if p.bmca_enabled {
-            w.push(format!(
-                "{px}.bmcaEnabled: BMCA is not simulated yet; using the static grandmaster"
-            ));
-        }
-        let spec = GptpSpec {
-            name: g.name.clone(),
-            grandmaster,
-            sync_links: g.sync_links.clone(),
-            log_sync_interval: p.log_sync_interval,
-            log_pdelay_req_interval: p.log_pdelay_req_interval,
-            sync_receipt_timeout: p.sync_receipt_timeout,
-            allowed_lost_responses: p.allowed_lost_responses,
-            neighbor_prop_delay_thresh_s: p.neighbor_prop_delay_thresh_s,
-            bmca_enabled: p.bmca_enabled,
-            two_step: p.two_step,
-            ptp_pcp: p.ptp_pcp.min(7),
-            domain_number: p.domain_number,
-            as_capable_static: p.as_capable_static,
-            nrr_window: p.neighbor_rate_ratio_window.max(2),
-            ptp_epoch_s: g.ptp_epoch_s,
-            utc_offset_s: g.current_utc_offset_s,
-        };
-        if !p.two_step {
-            w.push(format!("{px}.twoStep = false: simulated as two-step"));
-        }
-        spec
+        GptpSpec::resolve(g.clone(), grandmaster, &gx, w)
     }
 
     fn lower_sim(&self) -> SimSpec {
@@ -171,6 +155,7 @@ impl Network {
                     id: r.id.clone(),
                     max_offset_s,
                     settle_time_s,
+                    domain: self.domains().position(|d| d.name == r.by).unwrap_or(0),
                 },
                 RequirementKind::StreamDeadline { max_loss_ratio } => {
                     RequirementSpec::StreamDeadline {
@@ -249,6 +234,8 @@ fn lower_bridge(
         type_name,
         clock,
         ports,
+        other_clocks: Vec::new(),
+        time_domain: None,
         bridge: Some(bridge),
         host: HostStack::none(),
         avg_data_rate_bps: None,
@@ -271,7 +258,12 @@ fn lower_station(
     ctx: &str,
     w: &mut Vec<String>,
 ) -> NodeSpec {
-    let ports = vec![lower_port(&st.eth, &st.egress, ctx, w)];
+    let mut ports = vec![st.eth.clone()];
+    ports.extend(st.other_ports.iter().cloned());
+    let ports = sorted_ports(&ports)
+        .into_iter()
+        .map(|p| lower_port(p, &st.egress, ctx, w))
+        .collect();
     let egress_shaper = lower_shaper(st, sensor, ctx, w);
     let clock = lower_clock(&st.clock, &format!("{ctx}.clock"), w);
     let nic = Nic {
@@ -286,6 +278,15 @@ fn lower_station(
         type_name,
         clock,
         ports,
+        other_clocks: st
+            .other_clocks
+            .iter()
+            .map(|c| PortClock {
+                clock: lower_clock(&c.clock, &format!("{ctx}.{}", c.name), w),
+                ..c.clone()
+            })
+            .collect(),
+        time_domain: st.time_domain.clone(),
         bridge: None,
         host: st.stack.clone(),
         avg_data_rate_bps: sensor.and_then(|s| s.avg_data_rate_bps),
@@ -554,9 +555,17 @@ fn lower_streams(
     let mut out = Vec::new();
     for s in model {
         let ctx = format!("{system}.{}", s.name);
-        let (Some(ti), Some(li)) = (node_ix(nodes, &s.talker), node_ix(nodes, &s.listener)) else {
-            w.push(format!("{ctx}: talker or listener is not a network node"));
-            continue;
+        let ends = [&s.talker, &s.listener].map(|e| NetSpec::find_end(nodes, e));
+        let ((ti, talker_port), (li, listener_port)) = match ends {
+            [Ok(Some(t)), Ok(Some(l))] => (t, l),
+            [Err(e), _] | [_, Err(e)] => {
+                w.push(format!("{ctx}: {e}; stream not simulated"));
+                continue;
+            }
+            _ => {
+                w.push(format!("{ctx}: talker or listener is not a network node"));
+                continue;
+            }
         };
         let t = talker_of(order[ti].part.as_ref());
         let bytes = match (s.bytes_per_frame, t.avg_data_rate_bps, t.frame_rate_hz) {
@@ -601,6 +610,8 @@ fn lower_streams(
             name: s.name.clone(),
             talker: ti,
             listener: li,
+            talker_port,
+            listener_port,
             criticality: s.criticality.as_str().into(),
             deadline_s: s.deadline_s,
             traffic,

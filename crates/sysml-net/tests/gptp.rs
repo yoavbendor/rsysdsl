@@ -54,7 +54,7 @@ fn sync_receipt_timeout_sets_when_a_slave_enters_holdover() {
             "sim.traceLevel=events",
             &format!("gptp.profile.syncReceiptTimeout={timeout}"),
         ]);
-        assert_eq!(s.gptp.sync_receipt_timeout.to_string(), timeout);
+        assert_eq!(s.gptp.profile.sync_receipt_timeout.to_string(), timeout);
         lossy(&mut s, "d1", 2.0e-4);
         holdover_entries(s, "d1")
     };

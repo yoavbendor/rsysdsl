@@ -70,10 +70,9 @@ impl ModelMap {
     /// Write the run's state into the model's instances: each port's queues, counts and
     /// served bandwidth, each clock's offset and servo, each stream's deliveries.
     pub(super) fn publish(&self, model: &mut Network, sim: &NetSim, served: &[f64]) {
-        let gm_t = sim.gm_time(sim.now_ns);
         for (entry, map) in model.nodes.iter_mut().zip(&self.nodes) {
             if let Some(map) = map {
-                publish_node(entry, map, sim, served, gm_t);
+                publish_node(entry, map, sim, served);
             }
         }
         for (s, at) in model.streams.iter_mut().zip(&self.streams) {
@@ -90,10 +89,9 @@ impl ModelMap {
 
     /// [`Self::publish`] for the law nodes only: all a law can read is its own part.
     pub(super) fn publish_law_nodes(&self, model: &mut Network, sim: &NetSim, served: &[f64]) {
-        let gm_t = sim.gm_time(sim.now_ns);
         for law in &self.laws {
             if let Some(map) = &self.nodes[law.model_ix] {
-                publish_node(&mut model.nodes[law.model_ix], map, sim, served, gm_t);
+                publish_node(&mut model.nodes[law.model_ix], map, sim, served);
             }
         }
     }
@@ -104,22 +102,15 @@ fn node_map(entry: &NodeEntry, sim: &NetSim) -> Option<NodeMap> {
     let base = sim.nodes[ni].port_base;
     let spec_ports = &sim.spec.nodes[ni].ports;
     let at = |name: &str| spec_ports.iter().position(|p| p.name == name);
-    let ports = match entry.part.device() {
-        DeviceRef::Bridge(b) => b
-            .ports
-            .iter()
-            .map(|p| at(&p.name).map(|k| base + k))
-            .collect(),
-        other => other
-            .station()
-            .map(|st| at(&st.eth.name).map(|k| base + k))
-            .into_iter()
-            .collect(),
-    };
+    let (ports, _) = entry.part.device().ports_and_clock();
+    let ports = ports
+        .iter()
+        .map(|p| at(&p.name).map(|k| base + k))
+        .collect();
     Some(NodeMap { sim: ni, ports })
 }
 
-fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f64], gm_t: f64) {
+fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f64]) {
     let rt = &sim.nodes[map.sim];
     let (ports, clock) = entry.part.device_mut().ports_and_clock();
     for (port, at) in ports.into_iter().zip(&map.ports) {
@@ -134,13 +125,29 @@ fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f6
             served_bps: served.get(i).copied().unwrap_or(0.0),
         });
     }
-    clock.live.set(ClockLive {
-        true_offset_s: (rt.clock.read(sim.now_ns) - gm_t) * 1e-9,
-        freq_adj_ppm: rt.clock.adj_ppm,
-        servo_state: SERVO_STATES[rt.servo.state],
-        syncs: rt.gptp.syncs,
-        max_abs_offset_after_settle_s: rt.max_abs_offset_after_settle,
-    });
+    clock.live.set(clock_live(rt, 0, sim));
+    if let Some(st) = entry.part.device_mut().station_mut() {
+        for c in &mut st.other_clocks {
+            let clocks = &sim.spec.nodes[map.sim].other_clocks;
+            if let Some(k) = clocks.iter().position(|x| x.name == c.name) {
+                c.clock.live.set(clock_live(rt, k + 1, sim));
+            }
+        }
+    }
+}
+
+/// What clock `clk` of a node shows (see [`NodeRt::shown`]).
+fn clock_live(rt: &NodeRt, clk: usize, sim: &NetSim) -> ClockLive {
+    let nd = rt.shown(clk);
+    let dom = rt.domains.iter().position(|d| std::ptr::eq(d, nd));
+    ClockLive {
+        true_offset_s: (nd.clock.read(sim.now_ns) - sim.gm_time(dom.unwrap_or(0), sim.now_ns))
+            * 1e-9,
+        freq_adj_ppm: nd.clock.adj_ppm,
+        servo_state: SERVO_STATES[nd.servo.state],
+        syncs: nd.syncs,
+        max_abs_offset_after_settle_s: nd.max_abs_offset_after_settle,
+    }
 }
 
 impl LawNode {
@@ -224,28 +231,17 @@ fn drift_of(now: DeviceRef<'_>) -> Option<Option<f64>> {
 }
 
 fn take_live(copy: &mut ImportedDevice, now: DeviceRef<'_>) {
-    let (ports, clock) = match copy {
-        ImportedDevice::Bridge(b) => (b.ports.as_mut_slice(), &mut b.clock),
-        ImportedDevice::Sensor(s) => station(&mut s.station),
-        ImportedDevice::Ecu(e) => station(&mut e.station),
-        ImportedDevice::Actuator(a) => station(&mut a.station),
-        ImportedDevice::Station(s) => station(s),
-    };
-    let (now_ports, now_clock) = match now {
-        DeviceRef::Bridge(b) => (b.ports.as_slice(), &b.clock),
-        other => match other.station() {
-            Some(st) => (std::slice::from_ref(&st.eth), &st.clock),
-            None => return,
-        },
-    };
-    for (c, n) in ports.iter_mut().zip(now_ports) {
+    if let (Some(copy), Some(now)) = (copy.device_mut().station_mut(), now.station()) {
+        for (c, n) in copy.other_clocks.iter_mut().zip(&now.other_clocks) {
+            c.clock.live = n.clock.live;
+        }
+    }
+    let (ports, clock) = copy.device_mut().ports_and_clock();
+    let (now_ports, now_clock) = now.ports_and_clock();
+    for (c, n) in ports.into_iter().zip(now_ports) {
         c.live = n.live;
     }
-    clock.live = now_clock.live;
-}
-
-fn station(
-    st: &mut crate::net::EndStation,
-) -> (&mut [crate::net::EthPort], &mut crate::net::PtpClock) {
-    (std::slice::from_mut(&mut st.eth), &mut st.clock)
+    if let Some(now) = now_clock {
+        clock.live = now.live;
+    }
 }

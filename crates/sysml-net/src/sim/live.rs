@@ -456,8 +456,8 @@ fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
     if old.streams.len() != new.streams.len() {
         return "the set of streams".into();
     }
-    if old.gptp != new.gptp {
-        return "the gPTP domain".into();
+    if old.gptp != new.gptp || old.other_domains != new.other_domains {
+        return "the gPTP domains".into();
     }
     if old.sim != new.sim {
         return "the simulation settings".into();
@@ -466,15 +466,13 @@ fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
 }
 
 impl NetSim {
-    /// Give node `ni`'s oscillator the exact drift `d` from now on; returns the change-log line.
+    /// Give node `ni`'s main oscillator the exact drift `d` from now on; returns the change-log line.
     fn set_drift(&mut self, ni: usize, d: f64) -> String {
         let now = self.now_ns;
         let n = &mut self.nodes[ni];
-        let delta = d - n.osc.drift_ppm;
-        n.osc.rebase(now);
-        n.osc.drift_ppm = d;
-        n.clock.rebase(now);
-        n.clock.drift_ppm += delta;
+        let delta = d - n.oscs[0].drift_ppm;
+        n.add_drift(now, 0, delta);
+        n.oscs[0].drift_ppm = d;
         format!(
             "{}.{}.clock.driftPpm = {d}",
             self.spec.system, self.spec.nodes[ni].name

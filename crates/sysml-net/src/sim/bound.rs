@@ -88,9 +88,10 @@ pub fn burst_bounds(spec: &NetSpec) -> Result<BurstReport, String> {
     Ok(sim.burst_report())
 }
 
-/// The gPTP frames a port may carry back to back: Sync and Follow_Up, a Pdelay_Req, and the
+/// The gPTP frames a port may carry back to back: Sync and Follow_Up per domain, a Pdelay_Req, and the
 /// Pdelay_Resp and Pdelay_Resp_Follow_Up answering the neighbour's.
-const PTP_BURST_FRAMES: f64 = 5.0;
+const PTP_SYNC_FRAMES: f64 = 2.0;
+const PTP_PDELAY_FRAMES: f64 = 3.0;
 /// Upper bound on a gPTP frame on the wire (the largest, Follow_Up with the 802.1AS TLV, is
 /// 90 B plus 20 B preamble and gap).
 const PTP_FRAME_WIRE_B: f64 = 128.0;
@@ -117,6 +118,8 @@ struct Flow {
     tx: (f64, f64),
     /// gPTP-synchronised talker with a sync budget (ns).
     eps: Option<f64>,
+    /// The gPTP domain its talker releases on.
+    time_domain: usize,
     /// Egress ports, parents first: (port, the upstream egress port).
     hops: Vec<(usize, Option<usize>)>,
 }
@@ -407,28 +410,39 @@ impl NetSim {
 
     /// gPTP frames' long-term rate on a port (bytes/ns).
     fn ptp_rate(&self) -> f64 {
-        let per_sync = 2.0 * PTP_FRAME_WIRE_B / self.sync_interval_ns.max(1) as f64;
+        let per_sync: f64 = self
+            .domains
+            .iter()
+            .map(|d| PTP_SYNC_FRAMES * PTP_FRAME_WIRE_B / d.sync_interval_ns.max(1) as f64)
+            .sum();
         let interval = self
             .nodes
             .iter()
-            .flat_map(|n| &n.gptp.pdelay)
+            .flat_map(|n| &n.pdelay)
             .map(|p| p.interval_ns)
             .min()
-            .unwrap_or_else(|| s_to_ns(2f64.powi(self.spec.gptp.log_pdelay_req_interval)).max(1));
+            .unwrap_or_else(|| {
+                s_to_ns(2f64.powi(self.spec.gptp.profile.log_pdelay_req_interval)).max(1)
+            });
         let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / interval as f64;
         per_sync + per_pdelay
     }
 
     fn bound_flows(&self, notes: &mut Vec<String>) -> Vec<Flow> {
-        let eps = self
-            .spec
-            .requirements
-            .iter()
-            .filter_map(|r| match r {
-                RequirementSpec::SyncAccuracy { max_offset_s, .. } => Some(max_offset_s * 1e9),
-                _ => None,
-            })
-            .reduce(f64::max);
+        let budget = |dom: usize| {
+            self.spec
+                .requirements
+                .iter()
+                .filter_map(|r| match r {
+                    RequirementSpec::SyncAccuracy {
+                        max_offset_s,
+                        domain,
+                        ..
+                    } if *domain == dom => Some(max_offset_s * 1e9),
+                    _ => None,
+                })
+                .reduce(f64::max)
+        };
         let mut out = Vec::new();
         for (si, s) in self.streams.iter().enumerate() {
             if matches!(s.mcast, Some((_, false))) {
@@ -480,7 +494,8 @@ impl NetSim {
                 active: (s.period_local_ns * t.active_fraction).max(1.0),
                 max_frame: max_frame as f64,
                 tx,
-                eps: if talker.gptp.member { eps } else { None },
+                eps: budget(talker.app_domain).filter(|_| talker.app().member),
+                time_domain: talker.app_domain,
                 hops,
             });
         }
@@ -682,7 +697,8 @@ impl NetSim {
         } else {
             0.0
         };
-        let extra = blocking + shaped + PTP_BURST_FRAMES * PTP_FRAME_WIRE_B;
+        let ptp_frames = PTP_SYNC_FRAMES * self.domains.len() as f64 + PTP_PDELAY_FRAMES;
+        let extra = blocking + shaped + ptp_frames * PTP_FRAME_WIRE_B;
         // Busy period bound: every flow at most one period's bytes plus its rate over τ + jitter.
         let sigma: f64 = ins
             .iter()
@@ -690,10 +706,10 @@ impl NetSim {
             .map(|&(fi, lo, hi)| flows[fi].total + flows[fi].rate_bps() / 8e9 * (hi - lo))
             .sum();
         let horizon = (sigma + extra) / (rate - rho) + 1.0;
-        // Clock domains: one per talker, all gPTP talkers together in the steady state.
+        // Independent clocks: one per talker; in the steady state one per gPTP domain.
         let domain = |f: &Flow| -> usize {
             if !worst && f.eps.is_some() {
-                usize::MAX
+                usize::MAX - f.time_domain
             } else {
                 f.talker
             }

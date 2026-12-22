@@ -14,7 +14,8 @@ use sysml_ir::{
 };
 
 use crate::net::{
-    Bridge, ClockServo, Egress, EthPort, HostStack, Nic, PtpClock, ShaperKind, UnknownMulticast,
+    Bridge, ClockServo, Egress, EthPort, GptpDomain, GptpProfile, HostStack, Nic, PortClock,
+    PtpClock, ShaperKind, TimeSource, TimeStep, UnknownMulticast,
 };
 use crate::spec::*;
 
@@ -695,8 +696,26 @@ pub(crate) fn parse_allow(item: &str, ctx: &str, warnings: &mut Vec<String>) -> 
 
 fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> PtpClock {
     let empty = Feat::default();
-    let c = t.get("clock").unwrap_or(&empty);
-    let cx = format!("{ctx}.clock");
+    clock_values(r, t.get("clock").unwrap_or(&empty), format!("{ctx}.clock"))
+}
+
+/// An end station's further clocks: its parts of type `PtpClock`, each tied to a port.
+fn port_clocks(r: &mut Reader, ix: &Index, node: &Feat, ctx: &str) -> Vec<PortClock> {
+    node.kids
+        .iter()
+        .filter(|(name, f)| {
+            *name != "clock" && f.is_part && f.ty.as_deref().is_some_and(|t| ix.is_a(t, "PtpClock"))
+        })
+        .map(|(name, f)| PortClock {
+            name: name.clone(),
+            port: unquoted(f, "ethPort").unwrap_or_default(),
+            clock: clock_values(r, f, format!("{ctx}.{name}")),
+        })
+        .collect()
+}
+
+fn clock_values(r: &mut Reader, c: &Feat, cx: String) -> PtpClock {
+    let empty = Feat::default();
     let s = c.get("servo").unwrap_or(&empty);
     let sx = format!("{cx}.servo");
     let tsp = match r.lit(c, "timestampPoint") {
@@ -733,6 +752,7 @@ fn clock_spec(r: &mut Reader, t: &Feat, ctx: &str) -> PtpClock {
             lock_threshold_s: r.f64_or(s, "lockThreshold", &sx, 1e-6),
             lock_count: r.f64_or(s, "lockCount", &sx, 3.0) as u32,
         },
+        domains: c.raw("domains").map(list_items).unwrap_or_default(),
         live: Default::default(),
     }
 }
@@ -906,7 +926,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
 
     // ---- nodes ----
     let mut nodes = Vec::new();
-    let mut gptp_feat: Option<(String, &Feat)> = None;
+    let mut gptp_feats: Vec<(String, &Feat)> = Vec::new();
     let mut sim_feat: Option<&Feat> = None;
     let mut loops: Vec<(String, &Feat)> = Vec::new();
     for (name, f) in &sys.kids {
@@ -916,7 +936,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         }
         let ctx = format!("{system}.{name}");
         if ix.is_a(ty, "GptpDomain") {
-            gptp_feat = Some((name.clone(), f));
+            gptp_feats.push((name.clone(), f));
             continue;
         }
         if ix.is_a(ty, "SimulationConfig") {
@@ -1051,6 +1071,14 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             kind,
             type_name: ty.to_string(),
             clock: clock_spec(&mut r, f, &ctx),
+            other_clocks: match kind {
+                NodeKind::Bridge => Vec::new(),
+                _ => port_clocks(&mut r, &ix, f, &ctx),
+            },
+            time_domain: match kind {
+                NodeKind::Bridge => None,
+                _ => unquoted(f, "timeDomain"),
+            },
             ports,
             bridge,
             host,
@@ -1171,11 +1199,18 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             continue;
         };
         let (tn, _) = split_end(from);
-        let (ln, _) = split_end(to);
-        let (Some(ti), Some(li)) = (node_ix(&tn), node_ix(&ln)) else {
-            r.warnings
-                .push(format!("{ctx}: talker or listener is not a network node"));
-            continue;
+        let ends = [from, to].map(|e| NetSpec::find_end(&nodes, e));
+        let ((ti, talker_port), (li, listener_port)) = match ends {
+            [Ok(Some(t)), Ok(Some(l))] => (t, l),
+            [Err(e), _] | [_, Err(e)] => {
+                r.warnings.push(format!("{ctx}: {e}; stream not simulated"));
+                continue;
+            }
+            _ => {
+                r.warnings
+                    .push(format!("{ctx}: talker or listener is not a network node"));
+                continue;
+            }
         };
         let body = ix.body_tree(&fl.attributes);
         let mut merged = stream_def.clone();
@@ -1215,6 +1250,8 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
             name,
             talker: ti,
             listener: li,
+            talker_port,
+            listener_port,
             criticality: r
                 .lit(&merged, "criticality")
                 .unwrap_or("bestEffort")
@@ -1243,50 +1280,19 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         }
     }
 
-    // ---- gPTP domain ----
+    // ---- gPTP domains ----
     let empty = Feat::default();
-    let (gname, gf) = gptp_feat.unwrap_or_else(|| ("gptp".into(), &empty));
-    let gx = format!("{system}.{gname}");
-    let gp = gf.get("profile").unwrap_or(&empty);
-    let px = format!("{gx}.profile");
-    let grandmaster = gf.raw("grandmaster").and_then(|v| {
-        let (n, _) = split_end(v);
-        node_ix(&n)
-    });
-    if gf.raw("grandmaster").is_some() && grandmaster.is_none() {
-        r.warnings
-            .push(format!("{gx}.grandmaster does not name a network node"));
+    if gptp_feats.is_empty() {
+        gptp_feats.push(("gptp".into(), &empty));
     }
-    let bmca = r.bool_or(gp, "bmcaEnabled", &px, false);
-    if bmca {
-        r.warnings.push(format!(
-            "{px}.bmcaEnabled: BMCA is not simulated yet; using the static grandmaster"
-        ));
-    }
-    let gptp = GptpSpec {
-        sync_links: Vec::new(),
-        name: gname.clone(),
-        grandmaster: grandmaster.or_else(|| nodes.iter().position(|n| n.grandmaster_capable)),
-        log_sync_interval: r.f64_or(gp, "logSyncInterval", &px, -3.0) as i32,
-        log_pdelay_req_interval: r.f64_or(gp, "logPdelayReqInterval", &px, 0.0) as i32,
-        sync_receipt_timeout: r.f64_or(gp, "syncReceiptTimeout", &px, 3.0) as u32,
-        allowed_lost_responses: r.f64_or(gp, "allowedLostResponses", &px, 3.0) as u32,
-        neighbor_prop_delay_thresh_s: r.f64_or(gp, "neighborPropDelayThresh", &px, 8e-7),
-        bmca_enabled: bmca,
-        two_step: r.bool_or(gp, "twoStep", &px, true),
-        ptp_pcp: r.f64_or(gp, "ptpPcp", &px, 7.0).clamp(0.0, 7.0) as u8,
-        domain_number: r.f64_or(gp, "domainNumber", &px, 0.0).clamp(0.0, 255.0) as u8,
-        as_capable_static: r.bool_or(gp, "asCapableStatic", &px, true),
-        nrr_window: r.f64_or(gp, "neighborRateRatioWindow", &px, 8.0).max(2.0) as u32,
-        ptp_epoch_s: r
-            .f64_or(gf, "ptpEpoch", &gx, crate::spec::DEFAULT_PTP_EPOCH_S as f64)
-            .max(0.0) as u64,
-        utc_offset_s: r.f64_or(gf, "currentUtcOffset", &gx, 37.0) as i32,
-    };
-    if !gptp.two_step {
-        r.warnings
-            .push(format!("{px}.twoStep = false: simulated as two-step"));
-    }
+    let mut domains: Vec<GptpSpec> = gptp_feats
+        .iter()
+        .map(|(name, f)| gptp_spec(&mut r, name, f, &system, &nodes))
+        .collect();
+    // The main domain is the one with the lowest number.
+    domains.sort_by_key(|d| d.profile.domain_number);
+    let gptp = domains.remove(0);
+    let other_domains = domains;
 
     // ---- simulation config ----
     let sf = sim_feat.unwrap_or(&empty);
@@ -1343,6 +1349,10 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 id: ru.name.clone(),
                 max_offset_s: r.f64_or(&t, "maxOffset", &rx, 1e-6),
                 settle_time_s: r.f64_or(&t, "settleTime", &rx, 0.0),
+                domain: std::iter::once(&gptp)
+                    .chain(&other_domains)
+                    .position(|d| &d.name == by)
+                    .unwrap_or(0),
             });
         } else if is_req("StreamDeadline") {
             // Streams covered: those of a satisfying ControlLoop (inputs -> controller ->
@@ -1377,6 +1387,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         links,
         streams,
         gptp,
+        other_domains,
         sim,
         requirements,
         control_loops,
@@ -1386,6 +1397,61 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
     };
     spec.findings = crate::check::check_config(&spec);
     Ok(spec)
+}
+
+/// A `GptpDomain` part's values.
+fn gptp_spec(r: &mut Reader, name: &str, f: &Feat, system: &str, nodes: &[NodeSpec]) -> GptpSpec {
+    let empty = Feat::default();
+    let gx = format!("{system}.{name}");
+    let p = f.get("profile").unwrap_or(&empty);
+    let px = format!("{gx}.profile");
+    let named = f
+        .raw("grandmaster")
+        .map(|v| NetSpec::find_clock(nodes, v.trim()));
+    if named == Some(None) {
+        r.warnings
+            .push(format!("{gx}.grandmaster does not name a network node"));
+    }
+    let grandmaster = named.flatten().or_else(|| {
+        let first = nodes.iter().position(|n| n.grandmaster_capable)?;
+        Some((first, 0))
+    });
+    let profile = GptpProfile {
+        domain_number: r.f64_or(p, "domainNumber", &px, 0.0).clamp(0.0, 255.0) as u8,
+        log_sync_interval: r.f64_or(p, "logSyncInterval", &px, -3.0) as i32,
+        log_pdelay_req_interval: r.f64_or(p, "logPdelayReqInterval", &px, 0.0) as i32,
+        log_announce_interval: r.f64_or(p, "logAnnounceInterval", &px, 0.0) as i32,
+        sync_receipt_timeout: r.f64_or(p, "syncReceiptTimeout", &px, 3.0) as u32,
+        allowed_lost_responses: r.f64_or(p, "allowedLostResponses", &px, 3.0) as u32,
+        neighbor_prop_delay_thresh_s: r.f64_or(p, "neighborPropDelayThresh", &px, 8e-7),
+        bmca_enabled: r.bool_or(p, "bmcaEnabled", &px, false),
+        two_step: r.bool_or(p, "twoStep", &px, true),
+        as_capable_static: r.bool_or(p, "asCapableStatic", &px, true),
+        neighbor_rate_ratio_window: r.f64_or(p, "neighborRateRatioWindow", &px, 8.0) as u32,
+        ptp_pcp: r.f64_or(p, "ptpPcp", &px, 7.0).clamp(0.0, 7.0) as u8,
+    };
+    let domain = GptpDomain {
+        name: name.to_string(),
+        profile,
+        time_source: match r.lit(f, "timeSource") {
+            Some("external") => TimeSource::External,
+            _ => TimeSource::Oscillator,
+        },
+        time_steps: r
+            .f64(f, "timeStep", &gx)
+            .map(|by_s| TimeStep {
+                at_s: r.f64_or(f, "timeStepAt", &gx, 0.0),
+                by_s,
+            })
+            .into_iter()
+            .collect(),
+        ptp_epoch_s: r
+            .f64_or(f, "ptpEpoch", &gx, crate::spec::DEFAULT_PTP_EPOCH_S as f64)
+            .max(0.0) as u64,
+        current_utc_offset_s: r.f64_or(f, "currentUtcOffset", &gx, 37.0) as i32,
+        ..GptpDomain::default()
+    };
+    GptpSpec::resolve(domain, grandmaster, &gx, r.warnings)
 }
 
 /// A `ControlLoop` part's values as the spec holds them: its controller and its inputs and

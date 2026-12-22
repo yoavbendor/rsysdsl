@@ -99,7 +99,7 @@ fn model_changes_flow_into_the_spec() {
     assert_eq!(node(&spec, "d2").egress_shaper, None);
     let trunk = spec.links.iter().find(|l| l.name == "trunk").unwrap();
     assert_eq!(trunk.propagation_delay_s, 7.5e-8);
-    assert_eq!(spec.gptp.log_sync_interval, -2);
+    assert_eq!(spec.gptp.profile.log_sync_interval, -2);
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::sim::domains::{clock_path, main_clock_domains};
 use crate::spec::{NetSpec, NodeKind};
 
 /// Default number of time buckets.
@@ -287,7 +288,6 @@ fn fold_bundle(
     changes: impl FnOnce(&mut dyn FnMut(u64, u32, f64)) -> io::Result<()>,
 ) -> io::Result<Bundle> {
     let mut bundle = frame(spec, summary, buckets);
-    let sys = bundle.system.clone();
     let n_buckets = bundle.buckets;
     let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
     let fold = Fold {
@@ -307,8 +307,9 @@ fn fold_bundle(
             wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
         }
     }
+    let shown = main_clock_domains(spec);
     for (ci, c) in bundle.clocks.iter().enumerate() {
-        let base = format!("{sys}.{}.clock", spec.nodes[c.node].name);
+        let base = clock_path(spec, c.node, 0, shown[c.node]);
         wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
         wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
     }
@@ -440,7 +441,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         ports,
         clocks,
         servo_states: Vec::new(),
-        ptp_domain: spec.gptp.domain_number,
+        ptp_domain: spec.gptp.profile.domain_number,
         summary,
         captures: Vec::new(),
         live: false,
@@ -532,13 +533,14 @@ fn layout(spec: &NetSpec) -> Vec<VNode> {
     }
     let top = row.iter().copied().fold(f64::INFINITY, f64::min);
     let top = if top.is_finite() { top } else { 0.0 };
+    let shown = main_clock_domains(spec);
     spec.nodes
         .iter()
         .enumerate()
         .map(|(i, nd)| VNode {
             name: nd.name.clone(),
             kind: nd.kind,
-            grandmaster: Some(i) == spec.gptp.grandmaster,
+            grandmaster: Some(i) == spec.domain(shown[i]).grandmaster,
             x: depth[i] as f64,
             y: row[i] - top,
         })
@@ -591,20 +593,6 @@ pub struct BucketRow {
     pub servo: Vec<u8>,
 }
 
-fn ports_and_clock(
-    d: crate::net::DeviceRef<'_>,
-) -> (Vec<&crate::net::EthPort>, &crate::net::PtpClock) {
-    use crate::net::DeviceRef;
-    let st = match d {
-        DeviceRef::Bridge(b) => return (b.ports.iter().collect(), &b.clock),
-        DeviceRef::Sensor(s) => &s.station,
-        DeviceRef::Ecu(e) => &e.station,
-        DeviceRef::Actuator(a) => &a.station,
-        DeviceRef::Station(s) => s,
-    };
-    (vec![&st.eth], &st.clock)
-}
-
 impl LiveView {
     pub const SAMPLES_PER_BUCKET: usize = 5;
 
@@ -623,7 +611,7 @@ impl LiveView {
             .iter()
             .map(|p| {
                 let ni = node_at(&spec.nodes[p.node].name)?;
-                let (ports, _) = ports_and_clock(model.nodes[ni].part.device());
+                let (ports, _) = model.nodes[ni].part.device().ports_and_clock();
                 Some((ni, ports.iter().position(|q| q.name == p.name)?))
             })
             .collect();
@@ -696,7 +684,9 @@ impl LiveView {
         live.run_until_sampled(end, sample, |model, _t| {
             for (ci, at) in clock_at.iter().enumerate() {
                 if let Some(ni) = *at {
-                    let (_, clock) = ports_and_clock(model.nodes[ni].part.device());
+                    let (_, Some(clock)) = model.nodes[ni].part.device().ports_and_clock() else {
+                        continue;
+                    };
                     omin[ci] = omin[ci].min(clock.live.true_offset_s);
                     omax[ci] = omax[ci].max(clock.live.true_offset_s);
                 }
@@ -709,7 +699,7 @@ impl LiveView {
         let span = (end - start).max(1e-12);
         for (pi, at) in self.port_at.iter().enumerate() {
             let port = at
-                .map(|(ni, k)| ports_and_clock(model.nodes[ni].part.device()).0[k].live)
+                .map(|(ni, k)| model.nodes[ni].part.device().ports_and_clock().0[k].live)
                 .unwrap_or_default();
             let (busy, drops) = (port.busy_s, port.drops as f64);
             row.queue_end_b.push(port.queue_b);
@@ -723,12 +713,8 @@ impl LiveView {
         }
         for (ci, at) in self.clock_at.iter().enumerate() {
             let servo = at
-                .map(|ni| {
-                    ports_and_clock(model.nodes[ni].part.device())
-                        .1
-                        .live
-                        .servo_state
-                })
+                .and_then(|ni| model.nodes[ni].part.device().ports_and_clock().1)
+                .map(|clock| clock.live.servo_state)
                 .and_then(|s| crate::sim::SERVO_STATES.iter().position(|x| *x == s))
                 .unwrap_or(0);
             let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
