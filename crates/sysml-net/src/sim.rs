@@ -457,16 +457,24 @@ struct ShaperRt {
     wake: Option<u64>,
 }
 
-/// 802.1AS asCapable of a link end in one domain (fixed true with `asCapableStatic`).
+/// 802.1AS asCapable and neighborRateRatio of a link end in one domain (fixed true with `asCapableStatic`).
 struct AsCapable {
     domain: usize,
     on: bool,
+    nrr: f64,
     id: Option<StateId>,
 }
 
 impl PdelayRt {
     fn capable(&self, dom: usize) -> bool {
         self.as_capable.iter().all(|a| a.domain != dom || a.on)
+    }
+
+    fn nrr_for(&self, dom: usize) -> f64 {
+        self.as_capable
+            .iter()
+            .find(|a| a.domain == dom)
+            .map_or(self.nrr, |a| a.nrr)
     }
 }
 
@@ -2345,7 +2353,7 @@ impl NetSim {
         }
         let (mld, nrr) = self.nodes[node]
             .up_pd(dom)
-            .map(|p| (p.mld_ns, p.nrr))
+            .map(|p| (p.mld_ns, p.nrr_for(dom)))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let mut out = Vec::new();
@@ -2444,26 +2452,42 @@ impl NetSim {
                     return;
                 };
                 let pd = &mut self.nodes[node].pdelay[ix];
-                let window = self
-                    .spec
-                    .domain(pd.domain)
-                    .profile
-                    .neighbor_rate_ratio_window;
                 let (Some(t1), Some(t4)) = (pd.t1, pd.t4) else {
                     return;
                 };
                 if pd.seq != seq {
                     return;
                 }
+                let max_window = pd
+                    .as_capable
+                    .iter()
+                    .map(|a| self.spec.domain(a.domain).profile.neighbor_rate_ratio_window)
+                    .max()
+                    .unwrap_or(2)
+                    .max(2) as usize;
                 pd.history.push_back((t3, t4));
-                if pd.history.len() > window as usize {
+                while pd.history.len() > max_window {
                     pd.history.pop_front();
                 }
                 if pd.history.len() >= 2 {
-                    let (a3, a4) = pd.history[0];
-                    if t4 > a4 {
-                        pd.nrr = (t3 - a3) / (t4 - a4);
+                    for a in &mut pd.as_capable {
+                        let w = self
+                            .spec
+                            .domain(a.domain)
+                            .profile
+                            .neighbor_rate_ratio_window
+                            .max(2) as usize;
+                        let start = pd.history.len().saturating_sub(w);
+                        let (a3, a4) = pd.history[start];
+                        if t4 > a4 {
+                            a.nrr = (t3 - a3) / (t4 - a4);
+                        }
                     }
+                    pd.nrr = pd
+                        .as_capable
+                        .iter()
+                        .find(|a| a.domain == pd.domain)
+                        .map_or(pd.nrr, |a| a.nrr);
                 }
                 pd.mld_ns = (((t4 - t1) * pd.nrr - (t3 - pd.t2)) / 2.0).max(0.0);
                 pd.outstanding = false;
@@ -2560,7 +2584,7 @@ impl NetSim {
     ) {
         let (mld, nrr) = self.nodes[node]
             .up_pd(dom)
-            .map(|p| (p.mld_ns, p.nrr))
+            .map(|p| (p.mld_ns, p.nrr_for(dom)))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let gm_at_rx = origin + corr + rr_cum * mld;

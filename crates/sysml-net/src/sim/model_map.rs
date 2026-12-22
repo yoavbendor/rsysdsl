@@ -225,6 +225,7 @@ fn same(copy: &ImportedDevice, now: DeviceRef<'_>) -> bool {
         (ImportedDevice::Bridge(a), DeviceRef::Bridge(b)) => a == b,
         (ImportedDevice::Sensor(a), DeviceRef::Sensor(b)) => a == b,
         (ImportedDevice::Ecu(a), DeviceRef::Ecu(b)) => a == b,
+        (ImportedDevice::Mcu(a), DeviceRef::Mcu(b)) => a == b,
         (ImportedDevice::Actuator(a), DeviceRef::Actuator(b)) => a == b,
         (ImportedDevice::Station(a), DeviceRef::Station(b)) => a == b,
         _ => false,
@@ -236,6 +237,7 @@ fn clock_of(copy: &mut ImportedDevice) -> Option<&mut crate::net::PtpClock> {
         ImportedDevice::Bridge(b) => &mut b.clock,
         ImportedDevice::Sensor(s) => &mut s.station.clock,
         ImportedDevice::Ecu(e) => &mut e.station.clock,
+        ImportedDevice::Mcu(m) => &mut m.station.clock,
         ImportedDevice::Actuator(a) => &mut a.station.clock,
         ImportedDevice::Station(s) => &mut s.clock,
     })

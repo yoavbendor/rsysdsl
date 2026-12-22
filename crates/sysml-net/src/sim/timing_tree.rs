@@ -63,16 +63,24 @@ impl TimingTree {
                     binding.link
                 )));
             }
-            if (master.0 != gm && spec.nodes[master.0].bridge.is_none())
-                || [master.0, slave.0].iter().any(|&i| {
-                    spec.nodes[i]
-                        .bridge
-                        .as_ref()
-                        .is_some_and(|bridge| bridge.kind != BridgeKind::TimeAware)
-                })
+            let is_transparent = |i: usize| {
+                spec.nodes[i]
+                    .bridge
+                    .as_ref()
+                    .is_some_and(|bridge| bridge.kind != BridgeKind::TimeAware)
+            };
+            let can_relay = |i: usize| {
+                spec.nodes[i]
+                    .bridge
+                    .as_ref()
+                    .map_or(spec.nodes[i].gptp_relay, |b| b.kind == BridgeKind::TimeAware)
+            };
+            if (master.0 != gm && !can_relay(master.0))
+                || is_transparent(master.0)
+                || is_transparent(slave.0)
             {
                 return Err(error(&format!(
-                    "{} requires a time-aware bridge for synchronization relay",
+                    "{} requires a time-aware bridge or gptp_relay station for synchronization relay",
                     binding.link
                 )));
             }
