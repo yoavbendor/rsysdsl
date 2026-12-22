@@ -103,7 +103,10 @@ pub fn step(n: usize) -> Result<(String, bool), String> {
         if run.rolling {
             let needed = run.live.now_s() + n as f64 * run.view.bundle().dt_s;
             if needed + 1.0 >= run.live.sim().duration_s() {
-                run.live.model_mut().sim.duration_s = needed + 60.0;
+                run.live.edit(|net| {
+                    net.sim.duration_s = needed + 60.0;
+                    Ok(())
+                })?;
             }
         }
         let rows = run.view.advance(&mut run.live, n)?;

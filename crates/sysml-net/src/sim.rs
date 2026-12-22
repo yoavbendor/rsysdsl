@@ -46,6 +46,7 @@ mod live;
 pub use live::LiveSim;
 
 mod mcast;
+mod model_map;
 mod timing_tree;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};

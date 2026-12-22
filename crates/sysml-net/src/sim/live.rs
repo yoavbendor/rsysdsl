@@ -2,8 +2,9 @@
 //! read and changed between steps of the run, and the simulator takes each change from the
 //! model (DESIGN 2026-12-18, step 2).
 
+use super::model_map::{Diff, ModelMap};
 use super::*;
-use crate::net::{ClockLive, Evidence, LawInputs, Network, PortLive, PortLoad, StreamLive};
+use crate::net::{Evidence, LawInputs, Network};
 
 /// A simulation that holds its model.
 ///
@@ -13,7 +14,11 @@ use crate::net::{ClockLive, Evidence, LawInputs, Network, PortLive, PortLoad, St
 ///
 /// let mut live = LiveSim::new(baseline8()).unwrap();
 /// live.run_until(3.0).unwrap();
-/// live.model_mut().links.iter_mut().find(|l| l.name == "trunk").unwrap().bit_error_rate = 1e-7;
+/// live.edit(|net| {
+///     net.link_mut("trunk")?.bit_error_rate = 1e-7;
+///     Ok(())
+/// })
+/// .unwrap();
 /// live.run_until(5.0).unwrap(); // the trunk is noisy from t = 3 s
 /// let summary = live.finish().unwrap();
 /// ```
@@ -28,7 +33,10 @@ pub struct LiveSim {
     last_busy_ns: Vec<u64>,
     /// Each simulator port's served bandwidth over the last law step.
     last_served: Vec<f64>,
-    dyn_ids: HashMap<String, StateId>,
+    /// Where each model instance is in the simulator.
+    map: ModelMap,
+    /// The model may differ from the run; the next `run_until` takes it in.
+    dirty: bool,
 }
 
 /// Default law step: 10 ms.
@@ -38,6 +46,7 @@ impl LiveSim {
     pub fn new(model: Network) -> Result<Self, String> {
         let sim = NetSim::new(model.to_spec()?)?;
         let ports = sim.ports.len();
+        let map = ModelMap::new(&model, &sim);
         let mut live = Self {
             model,
             sim,
@@ -46,11 +55,11 @@ impl LiveSim {
             next_law_ns: s_to_ns(DEFAULT_LAW_STEP_S),
             last_busy_ns: vec![0; ports],
             last_served: vec![0.0; ports],
-            dyn_ids: HashMap::new(),
+            map,
+            dirty: false,
         };
         live.record_dynamic_values(0);
-        let zeros = vec![0.0; ports];
-        live.publish(&zeros);
+        live.publish_all();
         Ok(live)
     }
 
@@ -76,9 +85,35 @@ impl LiveSim {
         &self.model
     }
 
+    /// Change the model now, at the time the run has reached, and return what changed in the
+    /// run (also added to [`Self::changes`]).
+    ///
+    /// Either all of the edit applies or none of it: if `f` fails, the model cannot be lowered,
+    /// or the run cannot take the change, the model is left as it was and the run is untouched.
+    pub fn edit(
+        &mut self,
+        f: impl FnOnce(&mut Network) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let before = self.model.clone();
+        match f(&mut self.model).and_then(|()| self.sync()) {
+            Ok(changed) => {
+                self.publish_all();
+                Ok(changed)
+            }
+            Err(e) => {
+                self.model = before;
+                Err(e)
+            }
+        }
+    }
+
     /// Change the model; the change takes effect at the next [`Self::run_until`] or
-    /// [`Self::finish`], at the time the run has reached.
+    /// [`Self::finish`], at the time the run has reached. A refused change stays in the model.
+    #[deprecated(
+        note = "use `edit`: it applies the change at once, or undoes it and returns the error"
+    )]
     pub fn model_mut(&mut self) -> &mut Network {
+        self.dirty = true;
         &mut self.model
     }
 
@@ -166,7 +201,7 @@ impl LiveSim {
     /// Apply model changes, then run to true time `t_s`, running the model's laws every law
     /// step on the way.
     pub fn run_until(&mut self, t_s: f64) -> Result<(), String> {
-        self.sync()?;
+        self.sync_if_dirty()?;
         let target = s_to_ns(t_s).min(self.sim.duration_ns);
         while self.next_law_ns <= target {
             let t = self.next_law_ns;
@@ -175,23 +210,20 @@ impl LiveSim {
             self.next_law_ns += self.law_step_ns;
         }
         self.sim.advance_to(target);
-        let served = std::mem::take(&mut self.last_served);
-        self.publish(&served);
-        self.last_served = served;
+        self.publish_all();
         Ok(())
     }
 
     /// [`Self::run_until`], also publishing the run state into the model every `sample_s` of
     /// true time on the way and handing the model and the time (s) to `f` each time. This is
-    /// how a viewer follows a run from the model's instances without the cost of re-reading
-    /// the model for changes at every sample.
+    /// how a viewer follows a run from the model's instances.
     pub fn run_until_sampled(
         &mut self,
         t_s: f64,
         sample_s: f64,
         mut f: impl FnMut(&Network, f64),
     ) -> Result<(), String> {
-        self.sync()?;
+        self.sync_if_dirty()?;
         let target = s_to_ns(t_s).min(self.sim.duration_ns);
         let step = s_to_ns(sample_s).max(1);
         while self.sim.now_ns < target {
@@ -203,9 +235,7 @@ impl LiveSim {
                 self.next_law_ns += self.law_step_ns;
             }
             self.sim.advance_to(t);
-            let served = std::mem::take(&mut self.last_served);
-            self.publish(&served);
-            self.last_served = served;
+            self.publish_all();
             f(&self.model, self.sim.now_s());
         }
         Ok(())
@@ -232,7 +262,11 @@ impl LiveSim {
 
     /// Stop a continuing run at its current simulation time.
     pub fn stop(&mut self) -> Result<RunSummary, String> {
-        self.model.sim.duration_s = self.now_s();
+        let now = self.now_s();
+        self.edit(|model| {
+            model.sim.duration_s = now;
+            Ok(())
+        })?;
         self.finish()
     }
 
@@ -257,16 +291,26 @@ impl LiveSim {
         (self.model, self.sim, self.changes)
     }
 
-    fn sync(&mut self) -> Result<(), String> {
-        let spec = self.model.to_spec()?;
-        let now = self.sim.now_s();
-        for c in self.sim.apply_spec(&spec)? {
-            self.changes.push((now, c));
+    fn sync_if_dirty(&mut self) -> Result<(), String> {
+        if self.dirty {
+            self.sync()?;
         }
         Ok(())
     }
 
-    /// Feed each node's laws what its ports served since the last step, record the dynamic
+    /// Lower the whole model and take it into the run.
+    fn sync(&mut self) -> Result<Vec<String>, String> {
+        let spec = self.model.to_spec()?;
+        let now = self.sim.now_s();
+        let changed = self.sim.apply_spec(&spec)?;
+        self.changes
+            .extend(changed.iter().map(|c| (now, c.clone())));
+        self.map = ModelMap::new(&self.model, &self.sim);
+        self.dirty = false;
+        Ok(changed)
+    }
+
+    /// Feed each law node what its ports served since the last step, record the dynamic
     /// values, and take what the laws changed into the run.
     fn law_step(&mut self, now: u64) -> Result<(), String> {
         let dt_ns = self.law_step_ns;
@@ -281,99 +325,83 @@ impl LiveSim {
             self.last_busy_ns[i] = p.busy_ns;
         }
         // The laws see the run's state as of now.
-        self.publish(&served);
+        self.map
+            .publish_law_nodes(&mut self.model, &self.sim, &served);
         let ambient_c = self.model.environment.ambient_c;
-        for entry in &mut self.model.nodes {
-            let Some(ni) = self.sim.spec.node_index(&entry.name) else {
-                continue;
-            };
-            let n = &self.sim.spec.nodes[ni];
-            let base = self.sim.nodes[ni].port_base;
-            let ports: Vec<PortLoad> = n
-                .ports
-                .iter()
-                .enumerate()
-                .map(|(k, p)| PortLoad {
-                    port: p.name.clone(),
-                    tx_bps: served[base + k],
-                    rx_bps: self.sim.ports[base + k].peer.map_or(0.0, |q| served[q]),
-                })
-                .collect();
-            entry.part.step_laws(&LawInputs {
+        for law in &mut self.map.laws {
+            law.set_loads(&self.sim, &served);
+            self.model.nodes[law.model_ix].part.step_laws(&LawInputs {
                 t_s: now as f64 * 1e-9,
                 dt_s,
                 ambient_c,
-                ports: &ports,
+                ports: &law.loads,
             });
         }
         self.record_dynamic_values(now);
         self.last_served = served;
-        self.sync()
+        let taken = self.take_law_changes();
+        if taken.is_err() {
+            // The model now differs from the run: the next `run_until` reports it again.
+            self.dirty = true;
+            self.map = ModelMap::new(&self.model, &self.sim);
+            self.publish_all();
+        }
+        taken
     }
 
-    /// Write the run's state into the model's instances: each port's queues, counts and
-    /// served bandwidth, each clock's offset and servo, each stream's deliveries.
-    fn publish(&mut self, served: &[f64]) {
-        let sim = &self.sim;
-        let now = sim.now_ns;
-        let gm_t = sim.gm_time(now);
-        for entry in &mut self.model.nodes {
-            let Some(ni) = sim.spec.node_index(&entry.name) else {
-                continue;
-            };
-            let rt = &sim.nodes[ni];
-            let (ports, clock) = entry.part.device_mut().ports_and_clock();
-            for port in ports {
-                let Some(k) = sim.spec.nodes[ni]
-                    .ports
-                    .iter()
-                    .position(|p| p.name == port.name)
-                else {
-                    continue;
-                };
-                let i = rt.port_base + k;
-                let p = &sim.ports[i];
-                let queue_drops: f64 = p.ids.iter().map(|q| sim.obs.get(q.drops)).sum();
-                port.live = PortLive {
-                    queue_b: p.q_bytes,
-                    tx_frames: p.tx_frames,
-                    drops: (queue_drops + sim.obs.get(p.id_link_drops)) as u64,
-                    busy_s: p.busy_ns as f64 * 1e-9,
-                    served_bps: served.get(i).copied().unwrap_or(0.0),
-                };
+    /// Take into the run what the laws changed in their nodes. A change of exact clock drifts
+    /// alone is applied directly; anything else lowers the whole model.
+    fn take_law_changes(&mut self) -> Result<(), String> {
+        let mut drifts = Vec::new();
+        let mut other = false;
+        for law in &mut self.map.laws {
+            match law.diff(self.model.nodes[law.model_ix].part.as_ref()) {
+                Diff::Same => {}
+                Diff::Drift(d) => drifts.push((law.sim_ix, d)),
+                Diff::Other => other = true,
             }
-            clock.live = ClockLive {
-                true_offset_s: (rt.clock.read(now) - gm_t) * 1e-9,
-                freq_adj_ppm: rt.clock.adj_ppm,
-                servo_state: SERVO_STATES[rt.servo.state],
-                syncs: rt.gptp.syncs,
-                max_abs_offset_after_settle_s: rt.max_abs_offset_after_settle,
-            };
         }
-        for s in &mut self.model.streams {
-            let Some(rt) = sim.spec.streams.iter().position(|x| x.name == s.name) else {
-                continue;
-            };
-            let st = &sim.streams[rt];
-            s.live = StreamLive {
-                released: st.released_counted,
-                delivered: st.delivered,
-                lost: st.lost,
-                max_latency_s: st.max_latency_ns.map(|n| n as f64 * 1e-9),
-            };
+        if other {
+            self.sync()?;
+        } else {
+            // The simulator's node order, as `apply_spec` reports changes.
+            drifts.sort_unstable_by_key(|&(ni, _)| ni);
+            let now = self.sim.now_s();
+            for (ni, d) in drifts {
+                self.sim.spec.nodes[ni].clock.drift_ppm = d;
+                if let Some(d) = d {
+                    let change = self.sim.set_drift(ni, d);
+                    self.changes.push((now, change));
+                }
+            }
         }
+        debug_assert!(
+            self.model.to_spec().as_ref() == Ok(&self.sim.spec),
+            "the run differs from the model after a law step"
+        );
+        Ok(())
+    }
+
+    /// Write the run's state into every node and stream of the model.
+    fn publish_all(&mut self) {
+        self.map
+            .publish(&mut self.model, &self.sim, &self.last_served);
     }
 
     fn record_dynamic_values(&mut self, now: u64) {
-        let sys = self.sim.spec.system.clone();
-        for entry in &self.model.nodes {
+        for (i, entry) in self.model.nodes.iter().enumerate() {
             for v in entry.part.dynamic_values() {
-                let path = format!("{sys}.{}.{}", entry.name, v.name);
                 let obs = &mut self.sim.obs;
-                let id = *self
-                    .dyn_ids
-                    .entry(path.clone())
-                    .or_insert_with(|| obs.num(path, v.unit, v.value));
+                let ids = &mut self.map.dyn_ids[i];
+                let id = match ids.iter().find(|(name, _)| *name == v.name) {
+                    Some(&(_, id)) => id,
+                    None => {
+                        let path = format!("{}.{}.{}", self.sim.spec.system, entry.name, v.name);
+                        let id = obs.num(path, v.unit, v.value);
+                        ids.push((v.name, id));
+                        id
+                    }
+                };
                 obs.set(now, id, v.value);
             }
         }
@@ -438,6 +466,21 @@ fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
 }
 
 impl NetSim {
+    /// Give node `ni`'s oscillator the exact drift `d` from now on; returns the change-log line.
+    fn set_drift(&mut self, ni: usize, d: f64) -> String {
+        let now = self.now_ns;
+        let n = &mut self.nodes[ni];
+        let delta = d - n.osc.drift_ppm;
+        n.osc.rebase(now);
+        n.osc.drift_ppm = d;
+        n.clock.rebase(now);
+        n.clock.drift_ppm += delta;
+        format!(
+            "{}.{}.clock.driftPpm = {d}",
+            self.spec.system, self.spec.nodes[ni].name
+        )
+    }
+
     /// Take the values of `new` that may change during a run: link propagation delay,
     /// asymmetry, bit error rate and speed; port queue maps and capacities; NIC shapers; bridge
     /// shared buffers and fabric latency; exact clock drift; the run's duration. Anything else
@@ -494,13 +537,7 @@ impl NetSim {
             }
             if a.clock.drift_ppm != b.clock.drift_ppm {
                 if let Some(d) = b.clock.drift_ppm {
-                    let n = &mut self.nodes[ni];
-                    let delta = d - n.osc.drift_ppm;
-                    n.osc.rebase(now);
-                    n.osc.drift_ppm = d;
-                    n.clock.rebase(now);
-                    n.clock.drift_ppm += delta;
-                    out.push(format!("{path}.clock.driftPpm = {d}"));
+                    out.push(self.set_drift(ni, d));
                 }
             }
             if let (Some(x), Some(y)) = (&a.bridge, &b.bridge) {

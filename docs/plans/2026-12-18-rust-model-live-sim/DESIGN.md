@@ -260,6 +260,8 @@ Each step ends with every existing `sysml-net` test passing.
 2. **Partly done.**
    - Done: `LiveSim` keeps the model live. It runs in pieces, and model changes made between
      pieces are applied through `NetSim::apply_spec`.
+   - Update (2026-12-22): changes go through `LiveSim::edit`, run values are read-only, and
+     only nodes with laws are published at law steps.
    - Done: run state in the instances. `EthPort.live`, `PtpClock.live` and `Stream.live` are
      written at every law step, before the laws run, and at the end of every `run_until`.
      Requirements get `evidence` when the run ends. A law reads its own part's state

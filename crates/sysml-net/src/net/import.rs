@@ -25,19 +25,14 @@ pub struct ImportedPart {
     pub device: ImportedDevice,
 }
 
-/// The vocabulary part of an [`ImportedPart`], one variant per [`DeviceRef`] kind.
-#[derive(Debug, Clone)]
-pub enum ImportedDevice {
-    Bridge(Bridge),
-    Sensor(Sensor),
-    Ecu(Ecu),
-    Actuator(Actuator),
-    Station(EndStation),
-}
+pub use super::ImportedDevice;
 
 impl NetNode for ImportedPart {
     fn type_name(&self) -> &str {
         &self.type_name
+    }
+    fn has_laws(&self) -> bool {
+        false
     }
     fn device(&self) -> DeviceRef<'_> {
         match &self.device {
@@ -300,7 +295,7 @@ fn import_port(p: &PortSpec) -> Result<EthPort, String> {
         native_vlan: p.vlans[0],
         pcp_to_queue: Some(p.pcp_to_queue),
         allow: p.allow.clone(),
-        live: PortLive::default(),
+        live: Default::default(),
     })
 }
 
@@ -349,7 +344,7 @@ fn import_clock(c: &ClockSpec) -> PtpClock {
             lock_threshold_s: c.servo.lock_threshold_s,
             lock_count: c.servo.lock_count,
         },
-        live: ClockLive::default(),
+        live: Default::default(),
     }
 }
 
@@ -461,7 +456,7 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
         udp_multicast_v4: s.udp_multicast_v4,
         broadcast: s.broadcast,
         allocated,
-        live: StreamLive::default(),
+        live: Default::default(),
     })
 }
 

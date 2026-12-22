@@ -164,7 +164,7 @@ pub struct PtpClock {
     pub timestamp_jitter: Dist,
     pub servo: ClockServo,
     /// What the run has made of this clock so far (written by [`crate::sim::LiveSim`]).
-    pub live: ClockLive,
+    pub live: Live<ClockLive>,
 }
 
 impl Default for PtpClock {
@@ -179,7 +179,7 @@ impl Default for PtpClock {
             timestamp_point: TimestampPoint::Phy,
             timestamp_jitter: Dist::default(),
             servo: ClockServo::default(),
-            live: ClockLive::default(),
+            live: Live::default(),
         }
     }
 }
@@ -271,7 +271,7 @@ pub struct EthPort {
     /// Configuration checks this port may fail on purpose.
     pub allow: Vec<Allow>,
     /// What the run has done on this port so far (written by [`crate::sim::LiveSim`]).
-    pub live: PortLive,
+    pub live: Live<PortLive>,
 }
 
 impl EthPort {
@@ -299,7 +299,7 @@ impl Default for EthPort {
             native_vlan: 1,
             pcp_to_queue: None,
             allow: Vec::new(),
-            live: PortLive::default(),
+            live: Live::default(),
         }
     }
 }
@@ -308,6 +308,47 @@ impl Default for EthPort {
 //
 // These fields are never lowered: the simulator writes them, the modeller and the part's laws
 // read them. A fresh model (and every run's start) has them at their defaults.
+
+/// Run state held in the model. It reads like a `T` but cannot be written outside this crate.
+///
+/// ```
+/// use sysml_net::net::EthPort;
+/// let port = EthPort::default();
+/// assert_eq!(port.live.tx_frames, 0);
+/// ```
+///
+/// ```compile_fail
+/// use sysml_net::net::EthPort;
+/// let mut port = EthPort::default();
+/// port.live.tx_frames = 1;
+/// ```
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Live<T>(T);
+
+impl<T> Live<T> {
+    pub(crate) fn set(&mut self, value: T) {
+        self.0 = value;
+    }
+}
+
+impl<T> std::ops::Deref for Live<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Live<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: PartialEq> PartialEq<T> for Live<T> {
+    fn eq(&self, other: &T) -> bool {
+        self.0 == *other
+    }
+}
 
 /// A port's run state at the last time the run published it. Counts are since t = 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -641,6 +682,28 @@ impl<'a> DeviceRef<'a> {
     }
 }
 
+/// A node's vocabulary part, owned: one variant per [`DeviceRef`] kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportedDevice {
+    Bridge(Bridge),
+    Sensor(Sensor),
+    Ecu(Ecu),
+    Actuator(Actuator),
+    Station(EndStation),
+}
+
+impl From<DeviceRef<'_>> for ImportedDevice {
+    fn from(d: DeviceRef<'_>) -> Self {
+        match d {
+            DeviceRef::Bridge(b) => Self::Bridge(b.clone()),
+            DeviceRef::Sensor(s) => Self::Sensor(s.clone()),
+            DeviceRef::Ecu(e) => Self::Ecu(e.clone()),
+            DeviceRef::Actuator(a) => Self::Actuator(a.clone()),
+            DeviceRef::Station(s) => Self::Station(s.clone()),
+        }
+    }
+}
+
 /// A network node: a model part whose network behaviour is one vocabulary part.
 ///
 /// Implemented for the vocabulary types themselves and, through [`crate::net_node!`], for a
@@ -653,6 +716,12 @@ pub trait NetNode: std::fmt::Debug + Send + 'static {
     fn clone_node(&self) -> Box<dyn NetNode>;
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// Whether a run must step this node's laws. `false` promises that [`Self::step_laws`] does
+    /// nothing and that no dynamic value depends on run state: a [`crate::sim::LiveSim`] then
+    /// skips the node at law steps. The default `true` is always safe.
+    fn has_laws(&self) -> bool {
+        true
+    }
     /// Advance the node's dynamic values over a law step (see [`Dynamics`]); none by default.
     fn step_laws(&mut self, _inputs: &LawInputs) {}
     /// The node's dynamic values (see [`Dynamics`]); none by default.
@@ -678,7 +747,11 @@ macro_rules! net_node {
         );
     };
     ($ty:ident, $field:ident : $kind:ident) => {
-        $crate::net_node!(@impl $ty, $field: $kind,);
+        $crate::net_node!(@impl $ty, $field: $kind,
+            fn has_laws(&self) -> bool {
+                false
+            }
+        );
     };
     (@impl $ty:ident, $field:ident : $kind:ident, $($extra:item)*) => {
         impl $crate::net::NetNode for $ty {
@@ -710,6 +783,9 @@ macro_rules! vocabulary_node {
         impl NetNode for $ty {
             fn type_name(&self) -> &str {
                 $def
+            }
+            fn has_laws(&self) -> bool {
+                false
             }
             fn device(&self) -> DeviceRef<'_> {
                 DeviceRef::$kind(self)
@@ -762,7 +838,7 @@ pub struct Stream {
     /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
     pub allocated: Vec<String>,
     /// What the run has delivered of this stream so far (written by [`crate::sim::LiveSim`]).
-    pub live: StreamLive,
+    pub live: Live<StreamLive>,
 }
 
 /// `ControlLoop`.
@@ -895,6 +971,42 @@ impl Network {
 
     pub fn part_mut<T: 'static>(&mut self, name: &str) -> Option<&mut T> {
         self.node_mut(name)?.as_any_mut().downcast_mut()
+    }
+
+    /// The link called `name`.
+    pub fn link_mut(&mut self, name: &str) -> Result<&mut Link, String> {
+        self.links
+            .iter_mut()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("no link `{name}`"))
+    }
+
+    /// The stream called `name`.
+    pub fn stream_mut(&mut self, name: &str) -> Result<&mut Stream, String> {
+        self.streams
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("no stream `{name}`"))
+    }
+
+    /// The port `port` of the node `node`.
+    pub fn port_mut(&mut self, node: &str, port: &str) -> Result<&mut EthPort, String> {
+        let part = self
+            .node_mut(node)
+            .ok_or_else(|| format!("no node `{node}`"))?;
+        let (ports, _) = part.device_mut().ports_and_clock();
+        ports
+            .into_iter()
+            .find(|p| p.name == port)
+            .ok_or_else(|| format!("node `{node}` has no port `{port}`"))
+    }
+
+    /// The clock of the node `node`.
+    pub fn clock_mut(&mut self, node: &str) -> Result<&mut PtpClock, String> {
+        let part = self
+            .node_mut(node)
+            .ok_or_else(|| format!("no node `{node}`"))?;
+        Ok(part.device_mut().ports_and_clock().1)
     }
 
     /// `interface <name> : EthLink connect a.pa to b.pb` with the library's link defaults.
