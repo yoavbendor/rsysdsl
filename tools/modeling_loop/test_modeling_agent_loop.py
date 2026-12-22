@@ -2189,8 +2189,19 @@ def test_openai_a_full_window_is_compacted_and_the_files_sent_again(api):
         assert loop._STUB in sent[3]["content"] and sent[-1]["content"].endswith("FILES NOW")
         assert [m["content"] for m in sent[:2]] == ["system", "task"]
         assert json.loads(sent[2]["tool_calls"][0]["function"]["arguments"])["files"] == {"core.rs": "[file content elided]"}
+    _run_openai(api, [(_call(), "tool_calls"), (400, "maximum context length"), OA_FINISH], result="x" * 9000)
+    assert len(api["bodies"][-1]["messages"][-1]["content"]) < 400  # the newest result was the one too many
     with pytest.raises(loop._ApiError):  # nothing to shorten: say so, do not try for ever
         _run_openai(api, [(400, "maximum context length is 10 tokens")])
+
+
+def test_openai_a_reply_cut_by_the_window_makes_room(api):
+    """Seen with llama.cpp: a full window ends the reply with "length", long before max_tokens."""
+    for written, room in ((40, True), (1000, False)):
+        _, events, _ = _run_openai(api, [*[(_call(i=f"c{i}"), "tool_calls") for i in range(3)], (
+            {"role": "assistant", "content": "I wi"}, "length", {"prompt_tokens": 7000, "completion_tokens": written}), OA_FINISH], result="x" * 3000)
+        assert any(e.get("reason") == "reply_cut" for e in events) is room
+        assert (loop._STUB in json.dumps(api["bodies"][-1])) is room
 
 
 def test_openai_budget_steps_and_cost(api):

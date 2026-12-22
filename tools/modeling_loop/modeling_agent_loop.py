@@ -1497,7 +1497,8 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
             except _ApiError as exc:
                 n = 0
                 if _too_long(exc.body):
-                    n = next((k for keep in (8, 4, 2, 1) if (k := _compact_openai(messages, keep))), 0)
+                    # down to 0: in a small window the newest tool result alone can be too much
+                    n = next((k for keep in (8, 4, 2, 1, 0) if (k := _compact_openai(messages, keep))), 0)
                 if not n:
                     print(f"  [error] {exc}", flush=True)
                     if _too_long(exc.body):
@@ -1537,8 +1538,14 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
         messages.append(msg)
         cut = choice.get("finish_reason") == "length"
         if cut:
-            log_ev({"step": step, "event": "max_tokens", "tool_uses": tool_names})
-            print(f"[agent] Step {step}: hit max_tokens ({_max_tokens(args)}); asking the model to retry concisely.", flush=True)
+            # "length" also means that the window was full before the limit was reached. Then room is needed, not brevity.
+            written = usage["output_tokens"]
+            if 0 < written < _max_tokens(args) and step - compacted_at >= COMPACT_EVERY and (n := _compact_openai(messages, 2)):
+                compacted_at = step
+                print(f"[agent] Step {step}: reply cut after {written} tokens, the window is full; compacted {n} blocks", flush=True)
+                log_ev({"step": step, "event": "compacted", "blocks": n, "reason": "reply_cut"})
+            log_ev({"step": step, "event": "max_tokens", "tool_uses": tool_names, "output_tokens": written})
+            print(f"[agent] Step {step}: reply cut (--max-tokens {_max_tokens(args)}); asking the model to retry concisely.", flush=True)
         if not tool_calls:
             if not cut and not _nudge(args, step, log_ev):
                 break
