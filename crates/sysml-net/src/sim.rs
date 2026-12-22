@@ -33,7 +33,7 @@ use sysml_sim::des::{EventQueue, SimTimeNs};
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;
-use crate::net::{ClockServo, HostStack};
+use crate::net::{Bridge, ClockServo, HostStack, UnknownMulticast};
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
 use crate::packet::{PacketBytes, PacketProvenance};
 use crate::spec::*;
@@ -539,7 +539,7 @@ struct NodeRt {
     servo: Servo,
     rng: Rng,
     port_base: usize,
-    bridge: Option<BridgeSpec>,
+    bridge: Option<Bridge>,
     l2: Option<l2::L2Runtime>,
     shared_cap: Option<u64>,
     shared_used: u64,

@@ -255,8 +255,8 @@ Each step ends with every existing `sysml-net` test passing.
      - Deviation: they do not use the `#[sysml::part]` macros yet.
      - Units are SI and named in each field (`_s`, `_bps`).
    - `Network::to_spec` lowers a model to a `NetSpec`.
-     - Update (2026-12-22): `NetSpec` holds the model's own ports, clocks and host stacks
-       instead of copies of them (`tests/shared_types.rs`).
+     - Update (2026-12-22): `NetSpec` holds the model's own ports, clocks, host stacks,
+       bridges and NICs instead of copies of them (`tests/shared_types.rs`).
      - `baseline8()`'s spec equals the SysML one field by field.
      - It produces a byte-identical run summary.
 2. **Partly done.**

@@ -282,7 +282,7 @@ fn cell_max(c: &[f64], alpha: &[Alpha], rate: f64, lo: f64, hi: f64, kinks: &mut
 }
 
 /// Whether frames may leave this bridge by another port or queue than their route and PCP say.
-fn chooses_egress_or_queue(b: &BridgeSpec) -> bool {
+fn chooses_egress_or_queue(b: &Bridge) -> bool {
     b.l2.is_some()
         || b.tcam
             .iter()

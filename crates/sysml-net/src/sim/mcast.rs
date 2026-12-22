@@ -235,10 +235,11 @@ impl NetSim {
     /// Flooding without a spanning tree circulates in a loop: warn when the links form one.
     fn warn_if_flooding_can_loop(&mut self) {
         let can_flood = self.mcast.iter().any(|g| g.flood)
-            || self
-                .nodes
-                .iter()
-                .any(|n| n.bridge.as_ref().is_some_and(|b| b.flood_unknown_multicast));
+            || self.nodes.iter().any(|n| {
+                n.bridge
+                    .as_ref()
+                    .is_some_and(|b| b.unknown_multicast == UnknownMulticast::Flood)
+            });
         if !can_flood {
             return;
         }
@@ -287,7 +288,7 @@ impl NetSim {
                 }
                 if cap.is_some_and(|c| kept >= c) {
                     self.mdb[n].table.remove(&mac);
-                    let fate = if b.flood_unknown_multicast {
+                    let fate = if b.unknown_multicast == UnknownMulticast::Flood {
                         "flooded to every other port"
                     } else {
                         "dropped"
@@ -342,7 +343,7 @@ impl NetSim {
                         || self.nodes[node]
                             .bridge
                             .as_ref()
-                            .is_some_and(|b| b.flood_unknown_multicast);
+                            .is_some_and(|b| b.unknown_multicast == UnknownMulticast::Flood);
                     if !flood {
                         let at = self.nodes[node].loc;
                         self.log(now, EventKind::Drop, at, &frame, 0, 0.0, Note::TableMiss);

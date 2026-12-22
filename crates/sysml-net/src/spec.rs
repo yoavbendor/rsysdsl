@@ -3,7 +3,7 @@
 //! Every field comes from a SysmlStdNet attribute (model value, or the library default). All
 //! quantities are SI: seconds, bit/s for rates, bytes for sizes.
 
-use crate::net::{EthPort, HostStack, PtpClock};
+use crate::net::{Bridge, EthPort, HostStack, Nic, PtpClock};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,40 +147,6 @@ impl PortSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BridgeSpec {
-    pub kind: BridgeKind,
-    pub cut_through: bool,
-    pub fabric_latency: Dist,
-    pub shared_buffer_b: Option<f64>,
-    pub shaper: String,
-    pub preemption: bool,
-    /// Multicast forwarding table size (entries); `None` = unlimited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub multicast_entries: Option<u32>,
-    /// Flood a multicast frame with no table entry to every port but the ingress (else drop).
-    #[serde(default = "default_true")]
-    pub flood_unknown_multicast: bool,
-    #[serde(default)]
-    pub loop_protection: LoopProtection,
-    /// Configuration checks allowed on this bridge (`allow`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<Allow>,
-    /// How deep the classifier looks into a frame (`parserDepth`, bytes): packets keep at
-    /// least this many bytes eagerly, and a TCAM rule beyond it never matches.
-    #[serde(default = "default_parser_depth")]
-    pub parser_depth_b: u32,
-    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match acts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tcam: Vec<TcamRule>,
-    /// Require a TCAM egress decision for data crossing this bridge.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tcam_only: bool,
-    /// When present, data forwarding is resolved from VLANs and the MAC table.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub l2: Option<L2Forwarding>,
-}
-
 /// VLAN-aware unicast forwarding for a bridge.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L2Forwarding {
@@ -281,10 +247,6 @@ pub struct MacLearning {
     pub capacity: u32,
     pub age_ns: u64,
     pub prevent_moves: bool,
-}
-
-fn default_parser_depth() -> u32 {
-    128
 }
 
 /// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
@@ -393,7 +355,9 @@ pub struct NodeSpec {
     pub type_name: String,
     pub clock: PtpClock,
     pub ports: Vec<PortSpec>,
-    pub bridge: Option<BridgeSpec>,
+    /// Bridges: the model's own [`Bridge`], resolved. What the node holds is at its default in it:
+    /// the ports and their queues, the clock and the grandmaster ability.
+    pub bridge: Option<Bridge>,
     pub host: HostStack,
     /// Sensors: average data rate (bit/s) and frame rate (Hz).
     pub avg_data_rate_bps: Option<f64>,
@@ -403,20 +367,13 @@ pub struct NodeSpec {
     /// `None`: the NIC sends at line rate, so a burst leaves back to back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_shaper: Option<ShaperSpec>,
-    /// End stations: the NIC's other values (not simulated yet; see the warnings).
+    /// End stations: the NIC. Its shaper is `egress_shaper` and at its default in here; the other
+    /// values are not simulated yet (see [`nic_warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nic: Option<NicSpec>,
+    pub nic: Option<Nic>,
     /// ECUs: processor cores (not simulated yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u32>,
-}
-
-/// A NIC's values beyond its shaper. None is simulated yet: a non-default value is reported.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NicSpec {
-    pub tx_queues: u32,
-    pub interrupt_coalescing_s: f64,
-    pub hw_timestamping: bool,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -597,7 +554,7 @@ pub struct ControlLoopSpec {
 
 /// Warnings for NIC values off the library default (none of them is simulated yet), as both
 /// the elaborator and the Rust lowering report them.
-pub fn nic_warnings(n: &NicSpec, nx: &str) -> Vec<String> {
+pub fn nic_warnings(n: &Nic, nx: &str) -> Vec<String> {
     let mut w = Vec::new();
     if n.interrupt_coalescing_s != 0.0 {
         w.push(format!(

@@ -13,7 +13,9 @@ use sysml_ir::{
     PortUsage, RequirementUsage,
 };
 
-use crate::net::{ClockServo, EthPort, HostStack, PtpClock};
+use crate::net::{
+    Bridge, ClockServo, Egress, EthPort, HostStack, Nic, PtpClock, ShaperKind, UnknownMulticast,
+};
 use crate::spec::*;
 
 /// One resolved feature: its value (raw text and unit), its type, and its sub-features.
@@ -947,10 +949,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
         }
         let bridge = if kind == NodeKind::Bridge {
             let fwd = r.lit(f, "forwarding");
-            let shaper = r
-                .lit(f, "egress.shaper")
-                .unwrap_or("strictPriority")
-                .to_string();
+            let shaper = r.lit(f, "egress.shaper").unwrap_or("strictPriority");
             if shaper != "strictPriority" {
                 r.warnings.push(format!(
                     "{ctx}.egress.shaper = {shaper}: only strictPriority is simulated yet"
@@ -967,28 +966,32 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                     "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"
                 ));
             }
-            Some(BridgeSpec {
+            Some(Bridge {
                 kind: if r.lit(f, "kind") == Some("transparent") {
                     BridgeKind::Transparent
                 } else {
                     BridgeKind::TimeAware
                 },
-                cut_through: fwd == Some("cutThrough"),
+                forwarding: (fwd == Some("cutThrough")).into(),
                 fabric_latency: r.dist(f, "fabricLatency", &ctx),
                 shared_buffer_b: r.f64(f, "sharedBuffer", &ctx),
-                shaper,
-                preemption,
+                egress: Egress {
+                    // A name that is no shaper (warned about above) is the default.
+                    shaper: ShaperKind::parse(shaper).unwrap_or_default(),
+                    preemption_enabled: preemption,
+                    ..Egress::default()
+                },
                 multicast_entries: r
                     .f64(f, "multicastEntries", &ctx)
                     .map(|v| v.max(0.0).round() as u32),
-                flood_unknown_multicast: match r.lit(f, "unknownMulticast") {
-                    Some("drop") => false,
-                    Some("flood") => true,
+                unknown_multicast: match r.lit(f, "unknownMulticast") {
+                    Some("drop") => UnknownMulticast::Drop,
+                    Some("flood") => UnknownMulticast::Flood,
                     other => {
                         r.defaulted.push(format!(
                             "{ctx}.unknownMulticast = flood ({other:?} in the model)"
                         ));
-                        true
+                        UnknownMulticast::Flood
                     }
                 },
                 loop_protection: match r.lit(f, "loopProtection") {
@@ -1006,9 +1009,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 },
                 allow: allows(&mut r, f, &ctx),
                 parser_depth_b: r.f64_or(f, "parserDepth", &ctx, 128.0).clamp(14.0, 65535.0) as u32,
-                tcam: Vec::new(),
-                tcam_only: false,
-                l2: None,
+                ..Bridge::default()
             })
         } else {
             None
@@ -1418,11 +1419,12 @@ fn control_loop_spec(r: &mut Reader, name: &str, f: &Feat, system: &str) -> Cont
 
 /// A NIC's values beyond its shaper (library defaults: 8 queues, no coalescing, hardware
 /// timestamps). None is simulated yet; a value off the default is reported.
-fn nic_spec(r: &mut Reader, nic: &Feat, nx: &str) -> NicSpec {
-    let n = NicSpec {
+fn nic_spec(r: &mut Reader, nic: &Feat, nx: &str) -> Nic {
+    let n = Nic {
         tx_queues: r.f64(nic, "txQueues", nx).unwrap_or(8.0).max(0.0) as u32,
         interrupt_coalescing_s: r.f64(nic, "interruptCoalescing", nx).unwrap_or(0.0),
         hw_timestamping: nic.raw("hwTimestamping") != Some("false"),
+        ..Nic::default()
     };
     r.warnings.extend(crate::spec::nic_warnings(&n, nx));
     n

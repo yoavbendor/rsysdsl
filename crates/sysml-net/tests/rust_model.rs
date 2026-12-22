@@ -152,7 +152,10 @@ fn lowering_warns_like_elaborate() {
         .filter(|w| !w.starts_with("draft: "))
         .collect();
     assert_eq!(others.len(), expected.len(), "{:#?}", spec.warnings);
-    assert!(node(&spec, "sw").bridge.as_ref().unwrap().cut_through);
+    assert_eq!(
+        node(&spec, "sw").bridge.as_ref().unwrap().forwarding,
+        ForwardingMode::CutThrough
+    );
     assert!(spec.links.is_empty(), "both links are ignored");
 }
 

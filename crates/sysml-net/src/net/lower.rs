@@ -8,8 +8,8 @@
 
 use super::*;
 use crate::spec::{
-    BridgeSpec, ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NicSpec, NodeKind, NodeSpec,
-    PortSpec, RequirementSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
+    ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
+    ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
 
 impl Network {
@@ -241,7 +241,7 @@ fn lower_bridge(
         .into_iter()
         .map(|p| lower_port(p, &b.egress, ctx, w))
         .collect();
-    let bridge = bridge_spec(b, ctx, w);
+    let bridge = lower_bridge_settings(b, ctx, w);
     let clock = lower_clock(&b.clock, &format!("{ctx}.clock"), w);
     NodeSpec {
         name: name.into(),
@@ -274,10 +274,10 @@ fn lower_station(
     let ports = vec![lower_port(&st.eth, &st.egress, ctx, w)];
     let egress_shaper = lower_shaper(st, sensor, ctx, w);
     let clock = lower_clock(&st.clock, &format!("{ctx}.clock"), w);
-    let nic = NicSpec {
-        tx_queues: st.nic.tx_queues,
-        interrupt_coalescing_s: st.nic.interrupt_coalescing_s,
-        hw_timestamping: st.nic.hw_timestamping,
+    let nic = Nic {
+        shaping_rate_bps: None,
+        shaping_burst_b: Nic::default().shaping_burst_b,
+        ..st.nic
     };
     w.extend(crate::spec::nic_warnings(&nic, &format!("{ctx}.nic")));
     NodeSpec {
@@ -305,7 +305,8 @@ fn sorted_ports(ports: &[EthPort]) -> Vec<&EthPort> {
     v
 }
 
-fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
+/// The bridge without what its node holds, as [`NodeSpec::bridge`] says.
+fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
     let shaper = b.egress.shaper;
     if shaper != ShaperKind::StrictPriority {
         w.push(format!(
@@ -313,33 +314,28 @@ fn bridge_spec(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> BridgeSpec {
             shaper.as_str()
         ));
     }
-    let cut_through = b.forwarding == ForwardingMode::CutThrough;
-    if cut_through {
+    if b.forwarding == ForwardingMode::CutThrough {
         w.push(format!(
             "{ctx}.forwarding = cutThrough: simulated as storeAndForward for now"
         ));
     }
-    let preemption = b.egress.preemption_enabled;
-    if preemption {
+    if b.egress.preemption_enabled {
         w.push(format!(
             "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"
         ));
     }
-    BridgeSpec {
-        kind: b.kind,
-        cut_through,
-        fabric_latency: b.fabric_latency,
-        shared_buffer_b: b.shared_buffer_b,
-        shaper: shaper.as_str().into(),
-        preemption,
-        multicast_entries: b.multicast_entries,
-        flood_unknown_multicast: b.unknown_multicast == UnknownMulticast::Flood,
-        loop_protection: b.loop_protection,
-        allow: b.allow.clone(),
+    Bridge {
+        clock: PtpClock::default(),
+        grandmaster_capable: false,
+        ports: Vec::new(),
+        egress: Egress {
+            pcp_to_queue: None,
+            queue_capacity_b: None,
+            ..b.egress.clone()
+        },
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
         tcam: tcam_rules(b, ctx, w),
-        tcam_only: b.tcam_only,
-        l2: b.l2.clone(),
+        ..b.clone()
     }
 }
 

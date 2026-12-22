@@ -50,14 +50,33 @@ pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
 // Enumerations not already in `spec`
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Saved as "is it cut-through".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum ForwardingMode {
     #[default]
     StoreAndForward,
     CutThrough,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+impl From<bool> for ForwardingMode {
+    fn from(cut_through: bool) -> Self {
+        if cut_through {
+            Self::CutThrough
+        } else {
+            Self::StoreAndForward
+        }
+    }
+}
+
+impl From<ForwardingMode> for bool {
+    fn from(m: ForwardingMode) -> bool {
+        m == ForwardingMode::CutThrough
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ShaperKind {
     #[default]
     StrictPriority,
@@ -67,6 +86,18 @@ pub enum ShaperKind {
 }
 
 impl ShaperKind {
+    /// The kind with this `SysmlStdNet` literal.
+    pub fn parse(literal: &str) -> Option<Self> {
+        [
+            Self::StrictPriority,
+            Self::CreditBased,
+            Self::TimeAware,
+            Self::Asynchronous,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == literal)
+    }
+
     /// The `SysmlStdNet` literal.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -78,11 +109,29 @@ impl ShaperKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Saved as "is it flooded".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum UnknownMulticast {
     #[default]
     Flood,
     Drop,
+}
+
+impl From<bool> for UnknownMulticast {
+    fn from(flood: bool) -> Self {
+        if flood {
+            Self::Flood
+        } else {
+            Self::Drop
+        }
+    }
+}
+
+impl From<UnknownMulticast> for bool {
+    fn from(m: UnknownMulticast) -> bool {
+        m == UnknownMulticast::Flood
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -456,14 +505,18 @@ impl Default for Link {
     }
 }
 
-/// `EgressPort` (one setting for all of a node's ports).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// `EgressPort` (one setting for all of a node's ports). A saved network has the queue map and the
+/// capacities at each port instead.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Egress {
     pub shaper: ShaperKind,
     /// `None`: identity (PCP p -> queue p; queue 7 served first).
+    #[serde(skip)]
     pub pcp_to_queue: Option<[u8; 8]>,
+    #[serde(rename = "preemption")]
     pub preemption_enabled: bool,
     /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
+    #[serde(skip)]
     pub queue_capacity_b: Option<f64>,
 }
 
@@ -479,14 +532,17 @@ impl Egress {
     }
 }
 
-/// `Nic`.
-#[derive(Debug, Clone, PartialEq)]
+/// `Nic`. A saved network has the shaper at the node instead.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Nic {
     pub tx_queues: u32,
     pub interrupt_coalescing_s: f64,
     pub hw_timestamping: bool,
     /// Egress token-bucket rate for data; `None`: line rate.
+    #[serde(skip)]
     pub shaping_rate_bps: Option<f64>,
+    #[serde(skip)]
     pub shaping_burst_b: f64,
 }
 
@@ -538,29 +594,52 @@ impl Default for HostStack {
 // Nodes
 // ---------------------------------------------------------------------------------------------
 
-/// `Bridge`.
-#[derive(Debug, Clone, PartialEq)]
+/// `Bridge`. A saved network has the ports, the clock and the grandmaster ability at the node
+/// instead, and older names for two of the values (`rename`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bridge {
     pub kind: BridgeKind,
+    #[serde(rename = "cut_through")]
     pub forwarding: ForwardingMode,
     pub fabric_latency: Dist,
     pub shared_buffer_b: Option<f64>,
+    /// Multicast forwarding table size (entries); `None`: unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multicast_entries: Option<u32>,
+    /// What to do with a multicast frame no table entry matches.
+    #[serde(rename = "flood_unknown_multicast", default)]
     pub unknown_multicast: UnknownMulticast,
+    #[serde(default)]
     pub loop_protection: LoopProtection,
+    /// Configuration checks this bridge may fail on purpose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+    #[serde(skip)]
     pub clock: PtpClock,
+    #[serde(skip)]
     pub grandmaster_capable: bool,
+    #[serde(skip)]
     pub ports: Vec<EthPort>,
+    #[serde(flatten)]
     pub egress: Egress,
-    /// How deep the classifier looks into a frame (bytes).
+    /// How deep the classifier looks into a frame (bytes): packets keep at least this many bytes
+    /// eagerly, and a TCAM rule beyond it never matches.
+    #[serde(default = "default_parser_depth")]
     pub parser_depth_b: u32,
-    /// Classifier rules on the frame's bytes, checked in order at ingress.
+    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match
+    /// acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tcam: Vec<TcamRule>,
     /// Require a TCAM egress decision for data crossing this bridge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tcam_only: bool,
     /// VLAN admission and MAC forwarding on TCAM rules without an egress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l2: Option<L2Forwarding>,
+}
+
+fn default_parser_depth() -> u32 {
+    128
 }
 
 impl Bridge {
@@ -591,7 +670,7 @@ impl Default for Bridge {
             grandmaster_capable: false,
             ports: Vec::new(),
             egress: Egress::default(),
-            parser_depth_b: 128,
+            parser_depth_b: default_parser_depth(),
             tcam: Vec::new(),
             tcam_only: false,
             l2: None,

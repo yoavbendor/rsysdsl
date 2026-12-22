@@ -180,35 +180,14 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
         .map(import_port)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Bridge {
-        kind: b.kind,
-        forwarding: if b.cut_through {
-            ForwardingMode::CutThrough
-        } else {
-            ForwardingMode::StoreAndForward
-        },
-        fabric_latency: b.fabric_latency,
-        shared_buffer_b: b.shared_buffer_b,
-        multicast_entries: b.multicast_entries,
-        unknown_multicast: if b.flood_unknown_multicast {
-            UnknownMulticast::Flood
-        } else {
-            UnknownMulticast::Drop
-        },
-        loop_protection: b.loop_protection,
-        allow: b.allow.clone(),
         clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
         ports,
         egress: Egress {
-            shaper: parse_shaper(&b.shaper)?,
-            pcp_to_queue: None,
-            preemption_enabled: b.preemption,
             queue_capacity_b: queue_capacity(&n.ports)?,
+            ..b.egress.clone()
         },
-        parser_depth_b: b.parser_depth_b,
-        tcam: b.tcam.clone(),
-        tcam_only: b.tcam_only,
-        l2: b.l2.clone(),
+        ..b.clone()
     })
 }
 
@@ -238,12 +217,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
 /// The NIC's token bucket. Lowering turns a shaper that is not positive off, so one cannot come
 /// from a model.
 fn import_nic(n: &NodeSpec) -> Result<Nic, String> {
-    let mut nic = Nic::default();
-    if let Some(v) = n.nic {
-        nic.tx_queues = v.tx_queues;
-        nic.interrupt_coalescing_s = v.interrupt_coalescing_s;
-        nic.hw_timestamping = v.hw_timestamping;
-    }
+    let mut nic = n.nic.unwrap_or_default();
     if let Some(s) = n.egress_shaper {
         if !(s.rate_bps > 0.0 && s.burst_b > 0.0) {
             return Err(format!(
@@ -296,18 +270,6 @@ fn queue_capacity(ports: &[PortSpec]) -> Result<Option<f64>, String> {
         }
     }
     Ok(common.flatten())
-}
-
-fn parse_shaper(s: &str) -> Result<ShaperKind, String> {
-    [
-        ShaperKind::StrictPriority,
-        ShaperKind::CreditBased,
-        ShaperKind::TimeAware,
-        ShaperKind::Asynchronous,
-    ]
-    .into_iter()
-    .find(|k| k.as_str() == s)
-    .ok_or_else(|| format!("`{s}` is not a shaper kind"))
 }
 
 // ---------------------------------------------------------------------------------------------

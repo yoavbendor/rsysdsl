@@ -1,6 +1,7 @@
-//! The resolved network holds the model's own ports, clocks and host stacks
+//! The resolved network holds the model's own ports, clocks, host stacks, bridges and NICs
 //! (`spec::PortSpec`, `spec::NodeSpec`), so a setting is described once.
 
+use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::net::reference::baseline8;
 use sysml_net::net::*;
 use sysml_net::spec::{FrameSizeLimits, NetSpec};
@@ -110,4 +111,146 @@ fn a_saved_network_keeps_its_names_and_reads_back() {
     );
     let text = serde_json::to_string(&spec).unwrap();
     assert_eq!(serde_json::from_str::<NetSpec>(&text).unwrap(), spec);
+}
+
+/// Every setting of a bridge away from its default.
+fn bridge(ports: Vec<EthPort>) -> Bridge {
+    let mut l2 = L2Forwarding::default();
+    let domain = VlanDomain {
+        fid: 1,
+        ports: ports.iter().map(|p| p.name.clone()).collect(),
+    };
+    l2.vlans.insert(1, domain);
+    Bridge {
+        kind: BridgeKind::Transparent,
+        forwarding: ForwardingMode::CutThrough,
+        fabric_latency: Dist {
+            mean: 5e-6,
+            ..Dist::default()
+        },
+        shared_buffer_b: Some(1e5),
+        multicast_entries: Some(3),
+        unknown_multicast: UnknownMulticast::Drop,
+        loop_protection: LoopProtection::Rstp,
+        allow: vec![Allow {
+            check: "l2_loop".into(),
+            reason: "test".into(),
+        }],
+        clock: PtpClock {
+            drift_ppm: Some(2.0),
+            ..PtpClock::default()
+        },
+        grandmaster_capable: true,
+        ports,
+        egress: Egress {
+            shaper: ShaperKind::CreditBased,
+            pcp_to_queue: None,
+            preemption_enabled: true,
+            queue_capacity_b: Some(4e4),
+        },
+        parser_depth_b: 64,
+        tcam: vec![TcamRule {
+            name: "deny".into(),
+            ingress_ports: Vec::new(),
+            match_envelope: false,
+            normalize_untagged: false,
+            counter: None,
+            ingress_vlan: None,
+            offset: 0,
+            value: vec![1],
+            mask: vec![255],
+            action: TcamAction::Drop,
+        }],
+        tcam_only: true,
+        l2: Some(l2),
+    }
+}
+
+#[test]
+fn a_bridge_and_a_nic_reach_the_run_and_come_back_whole() {
+    let mut net = baseline8();
+    let resolved = net.to_spec().unwrap();
+    let sw2 = &resolved.nodes[resolved.node_index("sw2").unwrap()];
+    // Ports as a resolved network has them, so that they come back unchanged.
+    let model = bridge(sw2.ports.iter().map(|p| p.port.clone()).collect());
+    let nic = Nic {
+        tx_queues: 4,
+        interrupt_coalescing_s: 1e-5,
+        hw_timestamping: false,
+        shaping_rate_bps: Some(4e8),
+        shaping_burst_b: 3000.0,
+    };
+    for n in &mut net.nodes {
+        if n.name == "sw2" {
+            n.part = Box::new(model.clone());
+        }
+        if let ("d1", DeviceMut::Sensor(s)) = (n.name.as_str(), n.part.device_mut()) {
+            s.station.nic = nic;
+        }
+    }
+    let spec = net.to_spec().unwrap();
+    let sw2 = &spec.nodes[spec.node_index("sw2").unwrap()];
+    let resolved = Bridge {
+        clock: PtpClock::default(),
+        grandmaster_capable: false,
+        ports: Vec::new(),
+        egress: Egress {
+            queue_capacity_b: None,
+            ..model.egress.clone()
+        },
+        ..model.clone()
+    };
+    assert_eq!(sw2.bridge.as_ref(), Some(&resolved));
+    assert_eq!(sw2.clock, model.clock);
+    assert!(sw2.grandmaster_capable);
+
+    let back = Network::from_spec(&spec).unwrap();
+    let DeviceRef::Bridge(b) = back.node("sw2").unwrap().device() else {
+        panic!("sw2 is a bridge");
+    };
+    assert_eq!(b, &model);
+    let d1 = back.node("d1").unwrap().device();
+    assert_eq!(d1.station().unwrap().nic, nic);
+
+    let text = serde_json::to_string(&spec).unwrap();
+    assert_eq!(serde_json::from_str::<NetSpec>(&text).unwrap(), spec);
+    let json = serde_json::to_value(sw2.bridge.as_ref().unwrap()).unwrap();
+    let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        [
+            "allow",
+            "cut_through",
+            "fabric_latency",
+            "flood_unknown_multicast",
+            "kind",
+            "l2",
+            "loop_protection",
+            "multicast_entries",
+            "parser_depth_b",
+            "preemption",
+            "shaper",
+            "shared_buffer_b",
+            "tcam",
+            "tcam_only"
+        ]
+    );
+    assert_eq!(json["cut_through"], true);
+    assert_eq!(json["flood_unknown_multicast"], false);
+    assert_eq!(json["shaper"], "creditBased");
+}
+
+#[test]
+fn an_unknown_shaper_name_is_reported_and_simulated_as_strict_priority() {
+    let opts = ElaborateOptions {
+        overrides: vec!["sw1.egress.shaper=bogus".parse().unwrap()],
+        ..ElaborateOptions::default()
+    };
+    let spec = elaborate_units(&sysml_net::reference_units(), &opts).unwrap();
+    let sw1 = &spec.nodes[spec.node_index("sw1").unwrap()];
+    let shaper = sw1.bridge.as_ref().unwrap().egress.shaper;
+    assert_eq!(shaper, ShaperKind::StrictPriority);
+    let warned = |w: &&String| w.contains("sw1.egress.shaper = bogus");
+    assert_eq!(spec.warnings.iter().filter(warned).count(), 1);
+    assert!(Network::from_spec(&spec).is_ok());
 }
