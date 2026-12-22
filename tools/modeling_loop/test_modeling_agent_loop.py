@@ -2006,6 +2006,9 @@ def api(monkeypatch):
             reply = state["replies"].pop(0)
             if isinstance(reply[0], int):
                 code, out = reply[0], {"error": {"message": reply[1]}}
+            elif self.path.endswith("/chat/completions"):
+                out = {"choices": [{"message": reply[0], "finish_reason": reply[1]}], "usage": reply[2] if len(reply) > 2 else {}}
+                code = 200
             else:
                 usage = reply[2] if len(reply) > 2 else {"input_tokens": 10, "output_tokens": 5}
                 code, out = 200, {"content": reply[0], "stop_reason": reply[1], "usage": usage}
@@ -2108,3 +2111,109 @@ def test_the_review_call_leaves_room_for_thinking(api):
 def test_claude_over_the_openai_route_is_warned_about():
     assert "--provider anthropic" in loop._route_warning("openai", "claude-haiku-5-5")
     assert loop._route_warning("anthropic", "claude-haiku-5-5") is None and loop._route_warning("openai", "gemma4:e2b") is None
+
+
+# --- the OpenAI loop against the same stand-in server ---
+
+def _call(name="run_docmem", arguments='{"args": ["find", "x"]}', i="c1"):
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": i, "type": "function", "function": {"name": name, "arguments": arguments}}]}
+
+
+OA_FINISH = (_call("finish", '{"summary": "ok"}'), "tool_calls")
+
+
+def _run_openai(api, replies, result="ok", **kw):
+    api["replies"] = list(replies)
+    args = argparse.Namespace(**{"api_key": "k", "api_base": api["base"], "model": "local", "provider": "openai", "max_tokens": 1000,
+                                 "max_steps": 20, "review_model": None, "reasoning_effort": None, **kw})
+    events, calls = [], []
+
+    def tool(name, a):
+        calls.append((name, a))
+        return name == "finish", result
+
+    loop._run_openai_loop(args, "system", "task", tool, events.append)
+    return args, events, calls
+
+
+def test_openai_text_without_a_call_is_reminded_twice(api):
+    text = ({"role": "assistant", "content": "I am done.", "tool_calls": []}, "stop")
+    _, _, calls = _run_openai(api, [text, text, OA_FINISH])
+    assert [c[0] for c in calls] == ["finish"]
+    sent = api["bodies"][-1]["messages"]
+    assert sent[-1] == {"role": "user", "content": loop._NUDGE} and "tool_calls" not in sent[2]
+    _, events, calls = _run_openai(api, [text, text, text])
+    assert calls == [] and events[-1]["event"] == "no_tool_call"
+
+
+def test_openai_bad_arguments_are_explained_and_never_sent_back(api):
+    """A server that parses the arguments of earlier calls would refuse every later request."""
+    _, events, calls = _run_openai(api, [
+        (_call(arguments='{"args": ["find"'), "tool_calls"), (_call(arguments="[1]"), "tool_calls"),
+        (_call("no_such_tool", "{}"), "tool_calls"), (_call("write_files", '{"files": "x"}'), "tool_calls"), OA_FINISH])
+    assert [c[0] for c in calls] == ["finish"] and sum(e.get("event") == "bad_tool_call" for e in events) == 4
+    sent = api["bodies"][-1]["messages"]
+    told = [m["content"] for m in sent if m["role"] == "tool"]
+    for text, want in zip(told, ("not valid JSON", "must be a JSON object", "there is no tool", "`files` of `write_files`"), strict=True):
+        assert want in text
+    for m in sent:
+        for tc in m.get("tool_calls") or []:
+            json.loads(tc["function"]["arguments"])
+
+
+def test_openai_arguments_sent_as_text_or_object_are_repaired(api):
+    _, _, calls = _run_openai(api, [
+        (_call("write_files", json.dumps({"files": json.dumps({"core.rs": "code"})})), "tool_calls"),
+        (_call(arguments='{"args": "find battery"}'), "tool_calls"), (_call(arguments={"args": ["find"]}), "tool_calls"), OA_FINISH])
+    assert [a for _, a in calls[:3]] == [{"files": {"core.rs": "code"}}, {"args": ["find battery"]}, {"args": ["find"]}]
+    assert all(isinstance(tc["function"]["arguments"], str) for m in api["bodies"][-1]["messages"] for tc in m.get("tool_calls") or [])
+
+
+def test_openai_a_cut_reply_runs_nothing(api):
+    _, _, calls = _run_openai(api, [(_call("write_files", '{"files": {"core.rs": "half'), "length"), (_call(), "length"),
+                                    ({"role": "assistant", "content": "thinking..."}, "length"), OA_FINISH])
+    assert [c[0] for c in calls] == ["finish"]
+    sent = api["bodies"][-1]["messages"]
+    assert "cut off" in sent[3]["content"] and "cut off" in sent[5]["content"] and "before any tool call" in sent[-1]["content"]
+
+
+def test_openai_a_full_window_is_compacted_and_the_files_sent_again(api):
+    big = json.dumps({"files": {"core.rs": "y" * 5000}})
+    turns = [(_call("write_files", big, f"c{i}"), "tool_calls") for i in range(6)]
+    for refusal in ("This model's maximum context length is 8192 tokens. However, you requested 9000 tokens",
+                    "the request exceeds the available context size, try increasing it"):
+        _, events, _ = _run_openai(api, [*turns, (400, refusal), OA_FINISH], result="x" * 3000, _current_files=lambda: "FILES NOW")
+        sent = api["bodies"][-1]["messages"]
+        assert [e["reason"] for e in events if e.get("event") == "compacted"] == ["context_window"]
+        assert loop._STUB in sent[3]["content"] and sent[-1]["content"].endswith("FILES NOW")
+        assert [m["content"] for m in sent[:2]] == ["system", "task"]
+        assert json.loads(sent[2]["tool_calls"][0]["function"]["arguments"])["files"] == {"core.rs": "[file content elided]"}
+    with pytest.raises(loop._ApiError):  # nothing to shorten: say so, do not try for ever
+        _run_openai(api, [(400, "maximum context length is 10 tokens")])
+
+
+def test_openai_budget_steps_and_cost(api):
+    use = {"prompt_tokens": 9000, "completion_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 8000}}
+    _, events, _ = _run_openai(api, [(_call(), "tool_calls", use)] * 14 + [OA_FINISH], result="x" * 3000, context_budget=5000)
+    at = [e["step"] for e in events if e.get("event") == "compacted"]
+    assert len(at) >= 2 and all(b - a >= loop.COMPACT_EVERY for a, b in zip(at, at[1:]))
+    api["bodies"].clear()
+    args, events, _ = _run_openai(api, [(_call(), "tool_calls")] * 5, max_steps=5)
+    assert [i for i, b in enumerate(api["bodies"]) if "steps left" in b["messages"][-1]["content"]] == [2]
+    assert events[-1]["event"] == "max_steps" and args._step == 5
+    args, events, _ = _run_openai(api, [(_call(), "tool_calls", use)] * 2, max_usd=0.008, prices="1,5,0,0.1")
+    assert args._usd == pytest.approx(2 * 0.0068) and events[-1]["event"] == "max_usd"
+    with pytest.raises(SystemExit, match="--prices"):
+        _run_openai(api, [], max_usd=1)
+
+
+def test_openai_ids_are_filled_in_filters_stop_and_errors_are_retried(api):
+    two = _call(i="")
+    two["tool_calls"].append({"function": {"name": "run_docmem", "arguments": ""}})
+    _, _, calls = _run_openai(api, [(500, "oops"), (two, "tool_calls"), OA_FINISH])
+    sent = api["bodies"][-1]["messages"]
+    ids = [tc["id"] for tc in sent[2]["tool_calls"]]
+    assert len(set(ids)) == 2 and all(ids) and [m["tool_call_id"] for m in sent[3:]] == ids and len(calls) == 3
+    _, events, calls = _run_openai(api, [(_call(), "content_filter")])
+    assert calls == [] and events[-1]["event"] == "refusal"

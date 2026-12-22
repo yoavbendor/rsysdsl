@@ -22,9 +22,9 @@ corporate gateway (`DOCMEM_API_BASE` + `DOCMEM_AUTH=token-cmd` + `DOCMEM_CA_BUND
 (`GEMINI_API_KEY`), a local server (Ollama, llama.cpp).
 
 HOW IT IS BUILT. `main` prepares the crate, the prompts and `exec_tool`, which runs the tools and holds every modeling rule.
-`_run_anthropic_loop` and `_run_openai_loop` only carry the conversation, and take the same arguments. The Anthropic one is
-the complete one; the OpenAI one is simpler and the place to merge in a harness of your own. What each does, how to
-merge, and the rules to keep: HARNESS.md in this folder.
+`_run_anthropic_loop` and `_run_openai_loop` only carry the conversation; they take the same arguments and guard the run in the
+same way. A harness of your own for a local server fits into the OpenAI one. What differs, how to merge, and the rules to
+keep: HARNESS.md in this folder.
 """
 
 from __future__ import annotations
@@ -493,27 +493,51 @@ def _http_timeout() -> float:
     return float(os.environ.get("MODELING_HTTP_TIMEOUT", "600"))
 
 
-def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
-    """POST a chat/completions request using stdlib urllib (zero external deps, DOCMEM_CA_BUNDLE aware)."""
+class _ApiError(Exception):
+    """The model's server refused a request."""
+
+    def __init__(self, code: int, body: str):
+        super().__init__(f"HTTP {code}: {body[:500]}")
+        self.code, self.body = code, body
+
+
+def _post(url: str, headers, body: dict, retry_timeout: bool = True) -> dict:
+    """POST with the standard library. Overload, server errors and lost connections are retried, anything else is an `_ApiError`.
+
+    A 400 is not retried: the same request would fail again. The one the loops can repair is a prompt that is too long.
+    ``headers`` is a function, called for each try, because a token from a command can expire while we wait."""
+    import http.client
+    import urllib.error
     import urllib.request
 
-    url = api_base.rstrip("/") + "/chat/completions"
-    token = _resolve_api_token(api_key)
-    ctx = _ssl_context()
-    timeout = _http_timeout()
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    for attempt in range(4):
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    ctx, raw = _ssl_context(), json.dumps(body).encode("utf-8")
+    for attempt in range(6):
+        req = urllib.request.Request(url, data=raw, headers={"content-type": "application/json", **headers()})
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=_http_timeout(), context=ctx) as r:
                 return json.load(r)
-        except Exception as exc:
-            if attempt == 3 or not any(c in str(exc) for c in ("429", "503", "529")):
+        except urllib.error.HTTPError as exc:
+            err = _ApiError(exc.code, exc.read().decode("utf-8", "replace"))
+            if exc.code not in (408, 429, 500, 502, 503, 504, 529) or _too_long(err.body):
+                raise err from None
+        except TimeoutError as exc:
+            if not retry_timeout:
                 raise
+            err = exc
+        except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as exc:
+            err = exc
+        if attempt < 5:
             wait = 5 * (attempt + 1)
-            print(f"  [retry] transient {exc}; sleeping {wait}s...", flush=True)
+            print(f"  [retry] transient {str(err)[:200]}; sleeping {wait}s...", flush=True)
             time.sleep(wait)
-    raise SystemExit("modeling_agent_loop: exhausted retries on 429/503")
+    raise err
+
+
+def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
+    """POST a chat/completions request. A reply that takes longer than MODELING_HTTP_TIMEOUT (600 s) is not asked for again: a
+    slow local model would only be as slow the next time."""
+    return _post(api_base.rstrip("/") + "/chat/completions",
+                 lambda: {"Authorization": f"Bearer {_resolve_api_token(api_key)}"}, body, retry_timeout=False)
 
 
 # Used for --max-usd and the cost in progress.jsonl. A wrong price stops a run too early or too late, so check these when a model is added.
@@ -539,6 +563,30 @@ def _spend(args, model: str, usage: dict) -> None:
     args._usd = getattr(args, "_usd", 0.0) + (_usage_usd(usage, prices) if prices else 0.0)
 
 
+def _cap_reached(args, step: int, log_ev) -> bool:
+    """The run has cost what --max-usd allows. It is checked before a step, so the last step can go a little over."""
+    max_usd = getattr(args, "max_usd", None)
+    if not max_usd or args._usd < max_usd:
+        return False
+    print(f"[agent] stopping: spent ${args._usd:.2f} >= --max-usd {max_usd}", flush=True)
+    log_ev({"step": step, "event": "max_usd", "usd": round(args._usd, 3)})
+    return True
+
+
+def _start_spend(args) -> None:
+    args._usd = 0.0
+    if getattr(args, "max_usd", None) and not _prices(args.model, getattr(args, "prices", None), 0):
+        raise SystemExit(f"modeling_agent_loop: no prices known for {args.model}; --max-usd needs --prices too")
+
+
+def _openai_usage(usage: dict) -> dict:
+    """OpenAI's token counts under Anthropic's names, for `_spend` and `_prompt_tokens`. OpenAI counts the cached tokens as part of the
+    prompt, Anthropic beside it. A server that sends no counts gives zeros."""
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+    return {"input_tokens": (usage.get("prompt_tokens") or 0) - cached, "cache_read_input_tokens": cached,
+            "output_tokens": usage.get("completion_tokens") or 0}
+
+
 def _takes_temperature(model: str) -> bool:
     """Claude models up to 4.6 take temperature 0; later ones, Haiku 5.5 among them, refuse the request when it is sent."""
     return re.match(r"claude-(3|(haiku|sonnet|opus)-4(-[0-6])?(-\d{8})?$)", model) is not None
@@ -552,43 +600,13 @@ def _route_warning(provider: str, model: str) -> str | None:
             "Use --provider anthropic for Claude (HARNESS.md).")
 
 
-class _ApiError(Exception):
-    """The Anthropic API refused a request."""
-
-    def __init__(self, code: int, body: str):
-        super().__init__(f"HTTP {code}: {body[:500]}")
-        self.code, self.body = code, body
-
-
 def _anthropic_post(args, body: dict) -> dict:
-    """POST /v1/messages; overload, server errors and lost connections are retried, anything else is an `_ApiError`.
-
-    A 400 is not retried: the same request would fail again. The one the loop can repair is a prompt that is too long."""
-    import urllib.error
-    import urllib.request
-
+    """POST /v1/messages."""
     api_key = args.api_key or os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         raise SystemExit("modeling_agent_loop: --provider anthropic requires ANTHROPIC_API_KEY or --api-key")
     base = (args.api_base or os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
-    ctx, raw = _ssl_context(), json.dumps(body).encode("utf-8")
-    for attempt in range(6):
-        req = urllib.request.Request(f"{base}/v1/messages", data=raw, headers={
-            "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=_http_timeout(), context=ctx) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as exc:
-            err = _ApiError(exc.code, exc.read().decode("utf-8", "replace"))
-            if exc.code not in (408, 429, 500, 502, 503, 504, 529):
-                raise err from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            err = exc
-        if attempt < 5:
-            wait = 5 * (attempt + 1)
-            print(f"  [retry] transient {str(err)[:200]}; sleeping {wait}s...", flush=True)
-            time.sleep(wait)
-    raise err
+    return _post(f"{base}/v1/messages", lambda: {"x-api-key": api_key, "anthropic-version": "2023-06-01"}, body)
 
 
 def _max_tokens(args) -> int:
@@ -620,6 +638,7 @@ def _one_shot(args, system: str, user: str) -> tuple[str, dict]:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         },
     )
+    _spend(args, args.review_model or args.model, _openai_usage(data.get("usage") or {}))
     msg = (data.get("choices") or [{}])[0].get("message") or {}
     return (msg.get("content") or "").strip(), data.get("usage") or {}
 
@@ -1343,69 +1362,220 @@ def _extract_rust(raw: str) -> str:
     return txt.strip() + "\n"
 
 
+# What the code says to the model, the same on both routes.
+_NUDGE = ("You replied without a tool call, so nothing happened. Only tool calls act. If the model is done, "
+          "call `finish` (for a coverage list with nothing in scope, `finish` again is the right answer); "
+          "otherwise continue with `edit_file` / `write_files`.")
+_LAST_STEPS = ("Only 3 steps left. Make the check pass with what you have, then "
+               "call `finish`; put what is missing in its open issues.")
+_FILES_AGAIN = ("Context compacted: earlier tool outputs and file contents were shortened. The package files "
+                "as they are now:\n\n")
+
+
+def _cut_note(args, had_call: bool) -> str:
+    return (f"Your previous response hit the {_max_tokens(args)}-token output limit"
+            + (" and the tool call was cut off" if had_call else " before any tool call")
+            + ". Do not draft the code in your reasoning: think briefly, then put the code "
+              "directly into `write_files` (or a small `edit_file`).")
+
+
+def _nudge(args, step: int, log_ev) -> bool:
+    """Whether to remind the model to call a tool: twice in a run, then its text is taken as the end."""
+    if getattr(args, "_nudges", 0) >= 2:
+        print("[agent] Model returned text without tool calls; stopping.", flush=True)
+        log_ev({"step": step, "event": "no_tool_call"})
+        return False
+    args._nudges = getattr(args, "_nudges", 0) + 1
+    print("[agent] Model returned text without tool calls; nudging it to call a tool.", flush=True)
+    log_ev({"step": step, "event": "nudge"})
+    return True
+
+
+def _openai_call(tools: list[dict], tc: dict) -> tuple[str, dict, str | None]:
+    """(tool, arguments, what is wrong) of one tool call. Weaker models get arguments wrong in ways that can be repaired or
+    explained; neither should end the run. ``tc`` stays in the conversation, so its arguments are made valid JSON here: some
+    servers parse them again with every later request, and would refuse all of them."""
+    fn = tc.get("function") or {}
+    tc["function"] = fn
+    name, raw = fn.get("name") or "", fn.get("arguments")
+    try:
+        args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+        problem = None if isinstance(args, dict) else "the arguments must be a JSON object"
+    except (ValueError, TypeError) as exc:
+        args, problem = {}, f"the arguments are not valid JSON ({exc})"
+    if problem:
+        fn["arguments"] = "{}"
+        return name, {}, f"ERROR: nothing was run: {problem}. Call `{name}` again with valid JSON."
+    if not isinstance(raw, str) or not raw.strip():
+        fn["arguments"] = json.dumps(args)
+    schema = next((t["function"]["parameters"] for t in tools if t["function"]["name"] == name), None)
+    if schema is None:
+        return name, args, f"ERROR: there is no tool `{name}`. Tools: {', '.join(t['function']['name'] for t in tools)}."
+    kinds = {"object": dict, "array": list}
+    for key, prop in schema.get("properties", {}).items():
+        want = kinds.get(prop.get("type"))
+        if want is None or key not in args or isinstance(args[key], want):
+            continue
+        value = args[key]
+        if isinstance(value, str):  # an object or a list sent as text
+            try:
+                value = json.loads(value)
+            except ValueError:
+                if want is list and (prop.get("items") or {}).get("type") == "string":
+                    value = [value]
+        if not isinstance(value, want):
+            return name, args, f"ERROR: nothing was run: `{key}` of `{name}` must be a JSON {prop['type']}."
+        args[key] = value
+    return name, args, None
+
+
+def _compact_openai(messages: list[dict], keep_last: int = 8) -> int:
+    """`_compact_messages` for the OpenAI format: messages[0] is the system prompt and messages[1] the task."""
+    n = 0
+    for msg in messages[2:max(2, len(messages) - keep_last)]:
+        text = msg.get("content")
+        limit = {"tool": 400, "user": 2000}.get(msg.get("role"))
+        if limit and isinstance(text, str) and len(text) > limit:
+            msg["content"] = text[:200] + "\n" + _STUB
+            n += 1
+        for tc in msg.get("tool_calls") or []:
+            fn = tc["function"]
+            if fn.get("name") not in ("write_files", "edit_file") or len(fn["arguments"]) <= 600:
+                continue
+            args = json.loads(fn["arguments"])  # valid: `_openai_call` has seen to it
+            if isinstance(args.get("files"), dict):
+                args["files"] = {f: "[file content elided]" for f in args["files"]}
+            for k in args.keys() - {"files", "file"}:
+                args[k] = str(args[k])[:120] + " [elided]"
+            if not isinstance(args.get("files", {}), dict):
+                args["files"] = {}
+            fn["arguments"] = json.dumps(args)
+            n += 1
+    return n
+
+
 def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
     """The conversation over an OpenAI-compatible server. Not for Claude: see `_run_anthropic_loop`.
 
     ``exec_tool(name, arguments)`` returns (done, text) and holds all modeling rules, so this function only carries messages.
 
-    It is simpler than the Anthropic loop. Not handled yet, and a good place for what another harness does well:
-    - a reply without a tool call ends the run (the other loop reminds the model twice);
-    - tool arguments that are not valid JSON raise, though weaker models do send them;
-    - `finish_reason` is not read, so a reply cut at max_tokens is taken as complete;
-    - a full context window ends the run; there is no notice before the steps run out; `args._step` is not set."""
+    It guards the same things as the Anthropic loop, and two more that matter for local models: arguments that are not what the
+    tool expects (`_openai_call`), and strict chat templates. Some templates refuse a user message right after a tool message, so notes
+    from the code are added to the last tool result instead."""
     api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
     if not api_base and os.environ.get("GEMINI_API_KEY"):
         api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
     if not api_base:
         raise SystemExit("modeling_agent_loop: set --api-base or DOCMEM_API_BASE (or use --provider anthropic)")
 
+    _start_spend(args)
+    compacted_at = -COMPACT_EVERY
+    files = getattr(args, "_current_files", None)
+    tools = _tools(args, anthropic=False)
+    # Appending only is a good rule here too: servers reuse their work for an unchanged beginning.
     messages: list[dict] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    base_body: dict = {"model": args.model, "max_tokens": _max_tokens(args), "tools": tools}
+    if "claude" not in args.model or _takes_temperature(args.model):
+        base_body["temperature"] = 0
+    if args.reasoning_effort:
+        base_body["reasoning_effort"] = args.reasoning_effort
 
     for step in range(1, args.max_steps + 1):
+        args._step = step
+        if _cap_reached(args, step, log_ev):
+            break
         print(f"[agent] Step {step}/{args.max_steps}: calling {args.model}...", flush=True)
         t0 = time.perf_counter()
-        body: dict = {
-            "model": args.model,
-            "temperature": 0,
-            "max_tokens": _max_tokens(args),
-            "tools": _tools(args, anthropic=False),
-            "messages": messages,
-        }
-        if "claude" in args.model and not _takes_temperature(args.model):
-            del body["temperature"]
-        if args.reasoning_effort:
-            body["reasoning_effort"] = args.reasoning_effort
+        resend = files
+        while True:
+            try:
+                data = _openai_chat_post(api_base, args.api_key, {**base_body, "messages": messages})
+                break
+            except _ApiError as exc:
+                n = 0
+                if _too_long(exc.body):
+                    n = next((k for keep in (8, 4, 2, 1) if (k := _compact_openai(messages, keep))), 0)
+                if not n:
+                    print(f"  [error] {exc}", flush=True)
+                    if _too_long(exc.body):
+                        print(f"  [hint] prompt and --max-tokens ({_max_tokens(args)}) must fit in the server's context window "
+                              "together: lower --max-tokens or give the server a larger window.", flush=True)
+                    raise
+                if resend and messages[-1]["role"] == "tool":
+                    messages[-1]["content"] += "\n\n" + _FILES_AGAIN + resend()
+                    resend = None  # once, also when more has to be shortened
+                compacted_at = step
+                print(f"[agent] Step {step}: prompt over the model's context window; compacted {n} blocks", flush=True)
+                log_ev({"step": step, "event": "compacted", "blocks": n, "reason": "context_window"})
 
-        data = _openai_chat_post(api_base, args.api_key, body)
         dt = round(time.perf_counter() - t0, 2)
-        msg = (data.get("choices") or [{}])[0].get("message") or {}
+        choice = (data.get("choices") or [{}])[0]
+        # The whole message is kept, with fields we do not know (Gemini's thought_signature, a server's reasoning_content).
+        msg = choice.get("message") or {}
         tool_calls = msg.get("tool_calls") or []
         raw_usage = data.get("usage") or {}
-        usage = {
-            "prompt_tokens": raw_usage.get("prompt_tokens"),
-            "completion_tokens": raw_usage.get("completion_tokens"),
-        }
-        # OpenAI's usage has other names than Anthropic's, so the price functions below do not apply here
+        usage = _openai_usage(raw_usage)
+        _spend(args, args.model, usage)
         tool_names = [(tc.get("function") or {}).get("name", "") for tc in tool_calls]
-        print(f"[agent] Step {step}: {dt}s | tok={usage} | tools={tool_names}", flush=True)
-        log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": tool_names})
+        shown = {k: raw_usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
+        print(f"[agent] Step {step}: {dt}s | tok={shown} | tools={tool_names}", flush=True)
+        log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": shown, "tools": tool_names})
+        _transcript(args, {"step": step, "kind": "response", "stop_reason": choice.get("finish_reason"), "content": msg,
+                           "usage": raw_usage})
 
-        # Preserve full assistant message dict (including Gemini thought_signature on tool_calls)
-        messages.append(msg)
-        if not tool_calls:
-            print("[agent] Model returned text without tool calls; stopping.", flush=True)
+        if choice.get("finish_reason") == "content_filter":
+            print("[agent] The server's content filter stopped the reply; stopping.", flush=True)
+            log_ev({"step": step, "event": "refusal", "details": "content_filter"})
             break
+        msg.setdefault("role", "assistant")
+        if not tool_calls:
+            msg.pop("tool_calls", None)  # servers refuse an empty list
+            msg["content"] = msg.get("content") or "(no reply)"
+        messages.append(msg)
+        cut = choice.get("finish_reason") == "length"
+        if cut:
+            log_ev({"step": step, "event": "max_tokens", "tool_uses": tool_names})
+            print(f"[agent] Step {step}: hit max_tokens ({_max_tokens(args)}); asking the model to retry concisely.", flush=True)
+        if not tool_calls:
+            if not cut and not _nudge(args, step, log_ev):
+                break
+            messages.append({"role": "user", "content": _cut_note(args, False) if cut else _NUDGE})
+            continue
 
-        for tc in tool_calls:
-            fn = (tc.get("function") or {}).get("name", "")
-            fn_args = json.loads((tc.get("function") or {}).get("arguments") or "{}")
-            done, result = exec_tool(fn, fn_args)
-            if done:
-                return
-            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
+        results = []
+        for i, tc in enumerate(tool_calls):
+            tc["id"] = tc.get("id") or f"call_{step}_{i}"  # some servers send none, and each result must name its call
+            fn, fn_args, problem = _openai_call(tools, tc)
+            if cut:  # also a call that looks complete: the model had more to say
+                result = _cut_note(args, True)
+            elif problem:
+                log_ev({"step": step, "event": "bad_tool_call", "tool": fn, "problem": problem[:300]})
+                print(f"  [tool] {problem[:200]}", flush=True)
+                result = problem
+            else:
+                done, result = exec_tool(fn, fn_args)
+                if done:
+                    return
+            results.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+        if args.max_steps - step == 3:
+            results[-1]["content"] += "\n\n" + _LAST_STEPS
+        budget = getattr(args, "context_budget", 0) or 0
+        if budget and _prompt_tokens(usage) > budget and step - compacted_at >= COMPACT_EVERY:
+            n = _compact_openai(messages)
+            if n:
+                compacted_at = step
+                if files:
+                    results[-1]["content"] += "\n\n" + _FILES_AGAIN + files()
+                print(f"[agent] Step {step}: prompt {_prompt_tokens(usage)} tokens > {budget}; compacted {n} blocks", flush=True)
+                log_ev({"step": step, "event": "compacted", "blocks": n, "prompt_tokens": _prompt_tokens(usage)})
+        messages += results
+        _transcript(args, {"step": step, "kind": "tool_results", "content": results})
+    else:
+        print(f"[agent] stopping: all {args.max_steps} steps used without `finish`", flush=True)
+        log_ev({"step": args.max_steps, "event": "max_steps"})
 
 
 def _transcript(args, record: dict) -> None:
@@ -1492,7 +1662,7 @@ def _token_count(text: str) -> int:
 def _too_long(err_body: str) -> bool:
     """The API refused the prompt for its length (it is over the model's context window)."""
     t = err_body.lower()
-    return "prompt is too long" in t or ("context" in t and ("too long" in t or "exceed" in t))
+    return "prompt is too long" in t or "maximum context length" in t or "exceed_context_size" in t or ("context" in t and ("too long" in t or "exceed" in t))
 
 
 def _compact_to_fit(messages: list[dict], files) -> int:
@@ -1504,9 +1674,7 @@ def _compact_to_fit(messages: list[dict], files) -> int:
             _drop_thinking(messages)
             last = messages[-1]
             if files and last.get("role") == "user" and isinstance(last.get("content"), list):
-                last["content"].append({"type": "text", "text": (
-                    "Context compacted: earlier tool outputs and file contents were shortened. The package files "
-                    "as they are now:\n\n" + files())})
+                last["content"].append({"type": "text", "text": _FILES_AGAIN + files()})
             return n
     return 0
 
@@ -1522,11 +1690,8 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
       The prompt cache has the same condition, and most of each request is cached.
     - No temperature and no thinking budget: Haiku 5.5 refuses them. `--effort` is the control.
     - A tool call from a cut reply is never run; its input can be half a file."""
-    max_usd = getattr(args, "max_usd", None)
-    if max_usd and not _prices(args.model, getattr(args, "prices", None), 0):
-        raise SystemExit(f"modeling_agent_loop: no prices known for {args.model}; --max-usd needs --prices too")
+    _start_spend(args)
     messages: list[dict] = [{"role": "user", "content": user_prompt}]
-    args._usd = 0.0
     compacted_at = -COMPACT_EVERY
     cache = getattr(args, "cache", "on") == "on"
     # Everything but `messages` stays the same for the whole run, and `messages` only grows (but for a compaction):
@@ -1551,9 +1716,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
 
     for step in range(1, args.max_steps + 1):
         args._step = step
-        if max_usd and args._usd >= max_usd:
-            print(f"[agent] stopping: spent ${args._usd:.2f} >= --max-usd {max_usd}", flush=True)
-            log_ev({"step": step, "event": "max_usd", "usd": round(args._usd, 3)})
+        if _cap_reached(args, step, log_ev):
             break
         print(f"[agent] Step {step}/{args.max_steps}: calling Anthropic {args.model}...", flush=True)
         t0 = time.perf_counter()
@@ -1589,27 +1752,16 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         if cut:
             log_ev({"step": step, "event": "max_tokens", "tool_uses": [b["name"] for b in tool_uses]})
             print(f"[agent] Step {step}: hit max_tokens ({_max_tokens(args)}); asking the model to retry concisely.", flush=True)
-            note = (f"Your previous response hit the {_max_tokens(args)}-token output limit"
-                    + (" before any tool call" if not tool_uses else " and the tool call was cut off")
-                    + ". Do not draft the code in your reasoning: think briefly, then put the code "
-                      "directly into `write_files` (or a small `edit_file`).")
+            note = _cut_note(args, bool(tool_uses))
             if not tool_uses:
                 messages.append({"role": "user", "content": note})
                 continue
         if not tool_uses:
             # the model sometimes says what it did, or that it is done, instead of calling `finish`
-            nudges = getattr(args, "_nudges", 0)
-            if nudges < 2:
-                args._nudges = nudges + 1
-                print("[agent] Model returned text without tool calls; nudging it to call a tool.", flush=True)
-                log_ev({"step": step, "event": "nudge"})
-                messages.append({"role": "user", "content": (
-                    "You replied without a tool call, so nothing happened. Only tool calls act. If the model is done, "
-                    "call `finish` (for a coverage list with nothing in scope, `finish` again is the right answer); "
-                    "otherwise continue with `edit_file` / `write_files`.")})
-                continue
-            print("[agent] Model returned text without tool calls; stopping.", flush=True)
-            break
+            if not _nudge(args, step, log_ev):
+                break
+            messages.append({"role": "user", "content": _NUDGE})
+            continue
 
         # every tool_use needs its tool_result in the very next message, all together, also those that were not run
         tool_results = []
@@ -1623,8 +1775,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                 return
             tool_results.append({"type": "tool_result", "tool_use_id": b["id"], "content": result})
         if args.max_steps - step == 3:
-            tool_results.append({"type": "text", "text": "Only 3 steps left. Make the check pass with what you have, then "
-                                                         "call `finish`; put what is missing in its open issues."})
+            tool_results.append({"type": "text", "text": _LAST_STEPS})
         budget = getattr(args, "context_budget", 0) or 0
         if budget and _prompt_tokens(usage) > budget and step - compacted_at >= COMPACT_EVERY:
             n = _compact_messages(messages)
@@ -1633,9 +1784,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                 compacted_at = step
             files = getattr(args, "_current_files", None)
             if n and files:
-                tool_results.append({"type": "text", "text": (
-                    "Context compacted: earlier tool outputs and file contents were shortened. The package files "
-                    "as they are now:\n\n" + files())})
+                tool_results.append({"type": "text", "text": _FILES_AGAIN + files()})
             if n:
                 print(f"[agent] Step {step}: prompt {_prompt_tokens(usage)} tokens > {budget}; compacted {n} blocks", flush=True)
                 log_ev({"step": step, "event": "compacted", "blocks": n, "prompt_tokens": _prompt_tokens(usage)})
@@ -1672,12 +1821,12 @@ def main(argv: list[str] | None = None) -> None:
                     help="output limit of one reply, thinking included (default: 64000 for the anthropic provider, else 32768)")
     ap.add_argument("--max-steps", type=int, default=40)
     ap.add_argument("--max-usd", type=float, default=None,
-                    help="anthropic provider: stop once the run's estimated cost reaches this many dollars")
+                    help="stop once the run's estimated cost reaches this many dollars")
     ap.add_argument("--prices", default=None,
-                    help="anthropic provider: $ per million tokens for input, output, cache write, cache read "
-                         "(default: the known prices of the model), for --max-usd and progress.jsonl")
+                    help="$ per million tokens for input, output, cache write, cache read "
+                         "(default: the known prices of a Claude model; any other needs this for --max-usd), for --max-usd and progress.jsonl")
     ap.add_argument("--context-budget", type=_token_count, default=0,
-                    help="anthropic provider: when a prompt exceeds this many tokens (120k, 2M, 20M ...), shorten "
+                    help="when a prompt exceeds this many tokens (120k, 2M, 20M ...), shorten "
                          "earlier tool outputs and file contents and send the current files again. Default none: "
                          "the conversation grows until the model's context window refuses it, and only then is it "
                          "compacted (and the step retried)")
