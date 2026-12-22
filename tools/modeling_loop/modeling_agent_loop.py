@@ -574,12 +574,16 @@ def _anthropic_post(args, body: dict) -> dict:
     raise err
 
 
-def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str, dict]:
+def _max_tokens(args) -> int:
+    """The output limit of one reply. Thinking counts toward it, and only tokens that are used cost anything."""
+    return getattr(args, "max_tokens", None) or (64000 if args.provider == "anthropic" else 32768)
+
+
+def _one_shot(args, system: str, user: str) -> tuple[str, dict]:
     """A single tool-free model call (code review). Returns (text, usage)."""
     if args.provider == "anthropic":
         model = args.review_model or args.model
-        # thinking counts toward max_tokens: with a small limit the text can be cut off or missing
-        data = _anthropic_post(args, {"model": model, "max_tokens": max(max_tokens, 16000), "system": system,
+        data = _anthropic_post(args, {"model": model, "max_tokens": _max_tokens(args), "system": system,
                                       "messages": [{"role": "user", "content": user}]})
         _spend(args, model, data.get("usage") or {})
         text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
@@ -594,7 +598,7 @@ def _one_shot(args, system: str, user: str, max_tokens: int = 4000) -> tuple[str
         args.api_key,
         {
             "model": args.review_model or args.model,
-            "max_tokens": max_tokens,
+            "max_tokens": _max_tokens(args),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         },
     )
@@ -1334,7 +1338,7 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
         body: dict = {
             "model": args.model,
             "temperature": 0,
-            "max_tokens": args.max_tokens,
+            "max_tokens": _max_tokens(args),
             "tools": _tools(args, anthropic=False),
             "messages": messages,
         }
@@ -1483,7 +1487,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
     # the prompt cache and the model's thinking blocks both hold only for an unchanged beginning.
     base_body = {
         "model": args.model,
-        "max_tokens": args.max_tokens,
+        "max_tokens": _max_tokens(args),
         "system": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}] if cache else system_prompt,
         "tools": _tools(args, anthropic=True),
     }
@@ -1536,8 +1540,8 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         cut = data.get("stop_reason") == "max_tokens"
         if cut:
             log_ev({"step": step, "event": "max_tokens", "tool_uses": [b["name"] for b in tool_uses]})
-            print(f"[agent] Step {step}: hit max_tokens ({args.max_tokens}); asking the model to retry concisely.", flush=True)
-            note = (f"Your previous response hit the {args.max_tokens}-token output limit"
+            print(f"[agent] Step {step}: hit max_tokens ({_max_tokens(args)}); asking the model to retry concisely.", flush=True)
+            note = (f"Your previous response hit the {_max_tokens(args)}-token output limit"
                     + (" before any tool call" if not tool_uses else " and the tool call was cut off")
                     + ". Do not draft the code in your reasoning: think briefly, then put the code "
                       "directly into `write_files` (or a small `edit_file`).")
@@ -1613,7 +1617,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None,
                     help="anthropic provider: how much the model thinks (default: the model's own, medium for Claude Haiku 5.5; "
                          "Claude Haiku 4.5 does not take it)")
-    ap.add_argument("--max-tokens", type=int, default=32768)
+    ap.add_argument("--max-tokens", type=int, default=None,
+                    help="output limit of one reply, thinking included (default: 64000 for the anthropic provider, else 32768)")
     ap.add_argument("--max-steps", type=int, default=40)
     ap.add_argument("--max-usd", type=float, default=None,
                     help="anthropic provider: stop once the run's estimated cost reaches this many dollars")

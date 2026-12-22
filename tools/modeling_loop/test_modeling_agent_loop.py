@@ -2092,4 +2092,6 @@ def test_server_errors_are_retried_and_bad_requests_are_not(api):
 def test_the_review_call_leaves_room_for_thinking(api):
     api["replies"] = [([THINK, {"type": "text", "text": "fine"}], "end_turn")]
     args = argparse.Namespace(api_key="k", api_base=api["base"], model="claude-haiku-5-5", provider="anthropic", review_model=None)
-    assert loop._one_shot(args, "s", "u")[0] == "fine" and api["bodies"][-1]["max_tokens"] >= 16000
+    assert loop._one_shot(args, "s", "u")[0] == "fine" and api["bodies"][-1]["max_tokens"] == 64000
+    args.provider = "openai"
+    assert loop._max_tokens(args) == 32768
