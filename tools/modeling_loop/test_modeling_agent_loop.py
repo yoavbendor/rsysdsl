@@ -2103,3 +2103,8 @@ def test_the_review_call_leaves_room_for_thinking(api):
     assert loop._one_shot(args, "s", "u")[0] == "fine" and api["bodies"][-1]["max_tokens"] == 64000
     args.provider = "openai"
     assert loop._max_tokens(args) == 32768
+
+
+def test_claude_over_the_openai_route_is_warned_about():
+    assert "--provider anthropic" in loop._route_warning("openai", "claude-haiku-5-5")
+    assert loop._route_warning("anthropic", "claude-haiku-5-5") is None and loop._route_warning("openai", "gemma4:e2b") is None

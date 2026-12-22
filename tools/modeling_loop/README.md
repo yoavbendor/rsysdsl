@@ -36,7 +36,9 @@ $DM/.venv/bin/python tools/modeling_loop/model_from_docs.py --docs ~/specs/pumps
   --work ~/work/pumps --model claude-haiku-5-5
 ```
 
-Running Claude: use `--provider anthropic`. An OpenAI-compatible bridge does not hand the model's reasoning back from step to
+**Bringing in a harness of your own** (for example for a local OpenAI-compatible server): read [`HARNESS.md`](HARNESS.md).
+
+Running Claude: use `--provider anthropic`. An OpenAI-compatible bridge usually does not hand the model's reasoning back from step to
 step. The loop sends the whole conversation unchanged each step; a compaction (`--context-budget`, or a full context window)
 costs the model its reasoning so far, so leave the budget off unless a run needs it. `--effort high` makes the model think
 more. `--max-usd` uses the model's own prices; give `--prices` for a model the loop does not know.

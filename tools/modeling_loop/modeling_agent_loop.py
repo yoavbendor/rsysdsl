@@ -16,9 +16,15 @@ The pipeline on one page (phases, tools, what each check guarantees): rsysdsl do
 docmem is the knowledge-base library the loop calls: its `docmem` CLI and Python package (LLM client,
 variant tagging) must be installed, e.g. run this script with docmem's venv Python.
 
-Supports any OpenAI-compatible gateway (corporate `DOCMEM_API_BASE` + `DOCMEM_AUTH=token-cmd`
-+ `DOCMEM_CA_BUNDLE`, Google AI Studio `GEMINI_API_KEY`, local Ollama) as well as native
-Anthropic API (`--provider anthropic` with `ANTHROPIC_API_KEY`).
+WHICH ROUTE. For Claude Haiku (and every other Claude) use the Anthropic API: `--provider anthropic` with
+`ANTHROPIC_API_KEY`. It must be said, because the default is `openai`. Everything else goes over `--provider openai`: a
+corporate gateway (`DOCMEM_API_BASE` + `DOCMEM_AUTH=token-cmd` + `DOCMEM_CA_BUNDLE`), Google AI Studio
+(`GEMINI_API_KEY`), a local server (Ollama, llama.cpp).
+
+HOW IT IS BUILT. `main` prepares the crate, the prompts and `exec_tool`, which runs the tools and holds every modeling rule.
+`_run_anthropic_loop` and `_run_openai_loop` only carry the conversation, and take the same arguments. The Anthropic one is
+the complete one; the OpenAI one is simpler and the place to merge in a harness of your own. What each does, how to
+merge, and the rules to keep: HARNESS.md in this folder.
 """
 
 from __future__ import annotations
@@ -510,6 +516,7 @@ def _openai_chat_post(api_base: str, api_key: str | None, body: dict) -> dict:
     raise SystemExit("modeling_agent_loop: exhausted retries on 429/503")
 
 
+# Used for --max-usd and the cost in progress.jsonl. A wrong price stops a run too early or too late, so check these when a model is added.
 # Dollars per million tokens: input, output, cache write (5 minutes), cache read. A second row holds for longer prompts.
 _PRICES = {
     "claude-haiku-5-5": (100_000, (0.10, 0.50, 0.125, 0.01), (0.50, 2.50, 0.625, 0.05)),
@@ -533,8 +540,16 @@ def _spend(args, model: str, usage: dict) -> None:
 
 
 def _takes_temperature(model: str) -> bool:
-    """Claude models up to 4.6 take temperature 0; later ones refuse any setting."""
+    """Claude models up to 4.6 take temperature 0; later ones, Haiku 5.5 among them, refuse the request when it is sent."""
     return re.match(r"claude-(3|(haiku|sonnet|opus)-4(-[0-6])?(-\d{8})?$)", model) is not None
+
+
+def _route_warning(provider: str, model: str) -> str | None:
+    """Claude on the wrong route: easy to do, because `--provider` is `openai` unless it is given."""
+    if provider == "anthropic" or "claude" not in model:
+        return None
+    return (f"{model} runs over the OpenAI-compatible route, which can lose its reasoning between steps. "
+            "Use --provider anthropic for Claude (HARNESS.md).")
 
 
 class _ApiError(Exception):
@@ -546,7 +561,9 @@ class _ApiError(Exception):
 
 
 def _anthropic_post(args, body: dict) -> dict:
-    """POST /v1/messages; overload, server errors and lost connections are retried, anything else is an `_ApiError`."""
+    """POST /v1/messages; overload, server errors and lost connections are retried, anything else is an `_ApiError`.
+
+    A 400 is not retried: the same request would fail again. The one the loop can repair is a prompt that is too long."""
     import urllib.error
     import urllib.request
 
@@ -575,7 +592,8 @@ def _anthropic_post(args, body: dict) -> dict:
 
 
 def _max_tokens(args) -> int:
-    """The output limit of one reply. Thinking counts toward it, and only tokens that are used cost anything."""
+    """The output limit of one reply. Thinking counts toward it, and only tokens that are used cost anything, so it is generous: with
+    4000 the thinking could use it up and the text came back empty."""
     return getattr(args, "max_tokens", None) or (64000 if args.provider == "anthropic" else 32768)
 
 
@@ -1326,6 +1344,15 @@ def _extract_rust(raw: str) -> str:
 
 
 def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
+    """The conversation over an OpenAI-compatible server. Not for Claude: see `_run_anthropic_loop`.
+
+    ``exec_tool(name, arguments)`` returns (done, text) and holds all modeling rules, so this function only carries messages.
+
+    It is simpler than the Anthropic loop. Not handled yet, and a good place for what another harness does well:
+    - a reply without a tool call ends the run (the other loop reminds the model twice);
+    - tool arguments that are not valid JSON raise, though weaker models do send them;
+    - `finish_reason` is not read, so a reply cut at max_tokens is taken as complete;
+    - a full context window ends the run; there is no notice before the steps run out; `args._step` is not set."""
     api_base = args.api_base or os.environ.get("DOCMEM_API_BASE")
     if not api_base and os.environ.get("GEMINI_API_KEY"):
         api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -1361,6 +1388,7 @@ def _run_openai_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_
             "prompt_tokens": raw_usage.get("prompt_tokens"),
             "completion_tokens": raw_usage.get("completion_tokens"),
         }
+        # OpenAI's usage has other names than Anthropic's, so the price functions below do not apply here
         tool_names = [(tc.get("function") or {}).get("name", "") for tc in tool_calls]
         print(f"[agent] Step {step}: {dt}s | tok={usage} | tools={tool_names}", flush=True)
         log_ev({"step": step, "provider": "openai", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": tool_names})
@@ -1406,7 +1434,10 @@ _STUB = "[earlier output removed to keep the context small; run the tool again i
 
 
 def _compact_messages(messages: list[dict], keep_last: int = 8) -> int:
-    """Shorten every turn but the first (the task) and the last ``keep_last``: tool results longer than a few
+    """The last resort when a conversation is too big: it costs the model its reasoning and the cache. The caller must call
+    `_drop_thinking` after it, because it edits earlier turns.
+
+    Shorten every turn but the first (the task) and the last ``keep_last``: tool results longer than a few
     hundred characters become a stub, and the file contents in earlier `write_files` / `edit_file` calls are
     elided (the current files are sent again after a compaction). Returns how many blocks were shortened."""
     n = 0
@@ -1481,6 +1512,16 @@ def _compact_to_fit(messages: list[dict], files) -> int:
 
 
 def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, log_ev) -> None:
+    """The conversation over the Anthropic Messages API. This is the route for Claude Haiku.
+
+    The model runs free: it chooses its tools and calls `finish` when it is done. The code only guards: `exec_tool` checks
+    every write and decides whether `finish` counts, and this function handles cost, cut replies, refusals and the window.
+
+    What makes it work with Haiku 5.5, and must stay when this is changed:
+    - Append only. The model's thinking blocks go back unchanged, and one is valid only while everything before it is unchanged.
+      The prompt cache has the same condition, and most of each request is cached.
+    - No temperature and no thinking budget: Haiku 5.5 refuses them. `--effort` is the control.
+    - A tool call from a cut reply is never run; its input can be half a file."""
     max_usd = getattr(args, "max_usd", None)
     if max_usd and not _prices(args.model, getattr(args, "prices", None), 0):
         raise SystemExit(f"modeling_agent_loop: no prices known for {args.model}; --max-usd needs --prices too")
@@ -1500,6 +1541,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         # automatic caching moves the breakpoint to the end of the growing conversation each step
         base_body["cache_control"] = {"type": "ephemeral"}
     if getattr(args, "effort", None):
+        # unset, the model uses its own default (medium for Haiku 5.5); Haiku 4.5 refuses the field
         base_body["output_config"] = {"effort": args.effort}
     if getattr(args, "trace_thinking", False):
         # summarized reasoning, so transcript.jsonl shows why each call was made
@@ -1537,10 +1579,11 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
         log_ev({"step": step, "provider": "anthropic", "model": args.model, "llm_seconds": dt, "usage": usage, "tools": [b["name"] for b in tool_uses]})
         _transcript(args, {"step": step, "kind": "response", "stop_reason": data.get("stop_reason"), "content": blocks, "usage": usage})
 
-        if data.get("stop_reason") == "refusal":
+        if data.get("stop_reason") == "refusal":  # arrives as a normal reply (HTTP 200); asking again would not help
             print("[agent] The model declined the request; stopping.", flush=True)
             log_ev({"step": step, "event": "refusal", "details": data.get("stop_details")})
             break
+        # every block as it came, thinking included; the API refuses an empty message
         messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no reply)"}]})
         cut = data.get("stop_reason") == "max_tokens"
         if cut:
@@ -1554,6 +1597,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
                 messages.append({"role": "user", "content": note})
                 continue
         if not tool_uses:
+            # the model sometimes says what it did, or that it is done, instead of calling `finish`
             nudges = getattr(args, "_nudges", 0)
             if nudges < 2:
                 args._nudges = nudges + 1
@@ -1567,6 +1611,7 @@ def _run_anthropic_loop(args, system_prompt: str, user_prompt: str, exec_tool, l
             print("[agent] Model returned text without tool calls; stopping.", flush=True)
             break
 
+        # every tool_use needs its tool_result in the very next message, all together, also those that were not run
         tool_results = []
         for b in tool_uses:
             if cut:
@@ -1614,11 +1659,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--exclude-note", default="", help="optional hard exclusion instruction (e.g. 'Exclude the legacy product family')")
     ap.add_argument("--seed-facts", type=Path, default=None, help="optional JSON file of pre-mined verified facts (`mined_state.json` or `kg.json`)")
     ap.add_argument("--log-dir", type=Path, required=True, help="directory for docmem_trace.jsonl, rsysdsl_trace.jsonl, agent_trace.jsonl")
-    ap.add_argument("--provider", choices=("openai", "anthropic"), default="openai", help="openai (corporate gateway / Gemini / Ollama) or anthropic (native Claude API)")
+    ap.add_argument("--provider", choices=("openai", "anthropic"), default="openai", help="anthropic for Claude Haiku and every other Claude; openai (default) for a corporate gateway, Gemini, Ollama "
+                         "or another OpenAI-compatible server. See HARNESS.md")
     ap.add_argument("--api-base", default=None, help="API base URL (defaults to DOCMEM_API_BASE or GEMINI/Anthropic default)")
     ap.add_argument("--api-key", default=None, help="API key (defaults to DOCMEM_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY)")
-    ap.add_argument("--model", required=True, help="model ID (e.g. claude-haiku-4-5, gpt-6-luna, gemini-flash-latest)")
-    ap.add_argument("--reasoning-effort", default=None, help="optional reasoning_effort (e.g. low, none)")
+    ap.add_argument("--model", required=True, help="model ID (e.g. claude-haiku-5-5, gpt-6-luna, gemini-flash-latest)")
+    ap.add_argument("--reasoning-effort", default=None, help="openai provider: optional reasoning_effort (e.g. low, none); for Claude use --effort")
     ap.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), default=None,
                     help="anthropic provider: how much the model thinks (default: the model's own, medium for Claude Haiku 5.5; "
                          "Claude Haiku 4.5 does not take it)")
@@ -2130,6 +2176,8 @@ def main(argv: list[str] | None = None) -> None:
         a.transcript_path = a.log_dir / "transcript.jsonl"
         _transcript(a, {"step": 0, "kind": "prompts", "system": system_prompt, "user": user_prompt,
                         "model": a.model, "max_steps": a.max_steps})
+        if note := _route_warning(a.provider, a.model):
+            print(f"[setup] warning: {note}", flush=True)
         if a.provider == "anthropic":
             _run_anthropic_loop(a, system_prompt, user_prompt, exec_tool, log_ev)
         else:
