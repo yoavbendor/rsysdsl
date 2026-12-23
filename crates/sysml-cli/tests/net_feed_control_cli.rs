@@ -426,7 +426,8 @@ fn spawn_with_tcp_control(extra: &[&str], stdin: Stdio) -> (std::process::Child,
         }
         line.clear();
     }
-    panic!("no control address");
+    let status = child.wait();
+    panic!("no control address: {status:?}");
 }
 
 struct Agent {

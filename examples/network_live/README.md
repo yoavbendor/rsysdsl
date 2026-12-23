@@ -53,6 +53,96 @@ python3 scripts/build-network-live.py --rolling examples/network_live/models/*.r
 The controls are in `controls.js` and reach the simulation (`live.js`) through the window events
 listed at its top. A page with controls of its own can replace that file.
 
+## Feed real packets and control the run
+
+A run can take packets from outside (a sensor, a capture, another program) in place of a modeled
+port's own traffic, and scripts or AI agents can inspect and change it while it goes on. Both work
+the same way in a native run (`net-sim`) and in the page (through `net-serve`).
+
+### Native: `rsysdsl net-sim`
+
+```sh
+rsysdsl net-sim crates/sysml-net/sysml/NetSensorsRef.sysml \
+  --feed drive.pcapng --feed-map cam0=a1.eth --speed 1 \
+  --control unix:/tmp/sim.sock --start-paused
+```
+
+`--feed` takes a pcapng file, a named pipe or `-` (stdin). `--feed-map` says which modeled port
+sends an interface's packets. A run that is paused or slower than its producer stops reading, and
+the pipe holds the producer; no packet is dropped.
+
+### In the page: `rsysdsl net-serve`
+
+```sh
+python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs -o site/live.html
+rsysdsl net-serve --dir site
+# Each sensor posts its own pcapng stream, as long as it likes.
+sensor-program | curl -T - -X POST http://127.0.0.1:8765/ingest/cam0
+```
+
+Then open the page with the addresses of the server's two WebSockets:
+
+```text
+http://127.0.0.1:8765/live.html?board=0&ws=ws://127.0.0.1:8765/ws/sim&control=ws://127.0.0.1:8765/ws/control&feed_map=cam0=<node>.<port>
+```
+
+| Parameter | Meaning |
+|---|---|
+| `ws` | Where packets come from (`/ws/sim`). |
+| `control` | Where agents' commands come from (`/ws/control`). |
+| `feed_map` | `IF=NODE.PORT[:MODE[:PTP]]`, several with commas or repeated. `IF` is the name after `/ingest/`, or `*`. `MODE`: `replace` (default) silences the port's modeled traffic, `overlay` adds to it. `PTP`: `channel` (default), `passthrough` or `drop`, for the gPTP frames below. |
+| `feed_scale` | Divides the time between packets: 2 replays a capture twice as fast. |
+| `token` | The server's `--token`. Escape it as in any URL (`+` is `%2B`). |
+| `board` | Which model of a page with several. |
+
+The **Feed .pcapng** button feeds a file without a server, through the same `feed_map`, or out of
+the network's first port if there is none.
+
+What to expect:
+
+- **Time.** The first mapped packet is due at simulation time 0, or now for a loaded file. The run
+  never passes the time up to which all packets have arrived.
+- **Several sensors** are merged by timestamp, so their clocks must agree. One that is connected
+  and sends nothing holds the others back for `--merge-hold-ms` (200 ms). A packet that is later
+  than that is moved to the time already sent, and counted in `/health` as `late_frames`.
+- **A slow or paused page** holds the sensors (their `POST` blocks). `--drop-on-backpressure` drops
+  instead.
+- **Reload** the page when you like: the new page gets the interface headers and the packets from
+  there on, and agents reach the new page. With two pages open, the newest has the feed and control.
+- **gPTP.** With `channel`, the device's gPTP frames take part in the model's time sync, and the
+  model's answers go back: `--feed-out FILE` on either command. `passthrough` forwards them as
+  data, `drop` ignores them.
+
+### Agents
+
+`agent_control_example.py` is a client for all three transports in plain Python. It reads the
+schema, tries a patch, applies it, steps, sets the speed and resumes:
+
+```sh
+python3 examples/network_live/agent_control_example.py unix:/tmp/sim.sock --link trunk
+python3 examples/network_live/agent_control_example.py ws://127.0.0.1:8765/ws/control
+```
+
+Use its `Control` class for more, e.g. `sim.set("links.trunk.bit_error_rate", 1e-6)` or
+`sim("step", dt_s=0.01)`; `sim("get_schema")` lists what can change while the run goes on, and
+`sim("hello")` all commands. In the page itself, `networkLiveControl({v: 1, op: "get_state"})` does
+the same. The page shows what agents do: steps, pauses, speed, restarts and the end.
+
+### Limits
+
+- **A patch pauses the run** while the network checks run again: 0.16 s for Baseline8 in a release
+  build, 2 s in a debug build.
+- **The end of the feed does not end the page's run**, since more sensors can connect. Use Stop.
+- **Another network.** If an agent loads one with other nodes or ports, the page keeps drawing the
+  one before it and says so.
+- **Security.** Without `--token`, any program on the machine, and any web page open in its
+  browser, can reach the server. Set a token when that matters, and before binding to anything but
+  `127.0.0.1`.
+- `net-serve` ignores pcapng's Simple Packet Blocks, which have no timestamp.
+
+`scripts/check-network-live.py PAGE.html --serve target/release/rsysdsl` checks all of this in
+headless Chromium.
+
 ## Synthetic TCAM example
 
 Two switches classify a tagged IPv4 UDP stream and rewrite its VLAN from

@@ -215,6 +215,7 @@ jobs:
           python3 scripts/check-network-live.py _site/network-live.html
           python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs -o _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html
+          python3 scripts/check-network-live.py _site/network-live-rolling.html --serve target/release/rsysdsl
 
       - name: Upload showcase artifact for review
         uses: actions/upload-artifact@v4
