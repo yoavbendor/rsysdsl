@@ -51,9 +51,11 @@ pub use live::LiveSim;
 
 mod mcast;
 mod model_map;
+mod pipeline;
 mod timing_tree;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
+pub use pipeline::{MipiChannelSummary, PipelineSummary};
 
 /// The servo states, in the order the run counts them.
 pub const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
@@ -401,6 +403,28 @@ enum Ev {
         node: u32,
         key: (u32, u32, u32),
     },
+    MipiFrameStart {
+        channel: u32,
+        k: u64,
+    },
+    MipiFrameEnd {
+        channel: u32,
+        origin_ns: u64,
+        transfer_ns: u64,
+    },
+    PipelineTriggerEth {
+        stream: u32,
+        origin_ns: u64,
+    },
+    PipelineTick {
+        pipeline: u32,
+        k: u64,
+    },
+    PipelineComplete {
+        pipeline: u32,
+        origin_ns: u64,
+        proc_ns: u64,
+    },
 }
 
 // ------------------------------------------------------------------------------------------
@@ -457,16 +481,24 @@ struct ShaperRt {
     wake: Option<u64>,
 }
 
-/// 802.1AS asCapable of a link end in one domain (fixed true with `asCapableStatic`).
+/// 802.1AS asCapable and neighborRateRatio of a link end in one domain (fixed true with `asCapableStatic`).
 struct AsCapable {
     domain: usize,
     on: bool,
+    nrr: f64,
     id: Option<StateId>,
 }
 
 impl PdelayRt {
     fn capable(&self, dom: usize) -> bool {
         self.as_capable.iter().all(|a| a.domain != dom || a.on)
+    }
+
+    fn nrr_for(&self, dom: usize) -> f64 {
+        self.as_capable
+            .iter()
+            .find(|a| a.domain == dom)
+            .map_or(self.nrr, |a| a.nrr)
     }
 }
 
@@ -542,6 +574,7 @@ struct NodeRt {
     shared_cap: Option<u64>,
     shared_used: u64,
     host: HostStack,
+    rx_sink: Option<pipeline::RxSinkRt>,
     reasm: HashMap<(u32, u32, u32), Reasm>,
     reasm_used: u64,
     id_shared: Option<StateId>,
@@ -554,6 +587,7 @@ struct NodeRt {
 
 struct FrameTrack {
     release_t: u64,
+    origin_ns: Option<u64>,
     remaining: u32,
     lost: bool,
     /// True release time of each datagram group (u64::MAX until released).
@@ -568,6 +602,8 @@ struct StreamRt {
     spec_ix: usize,
     /// Multicast group index, and whether this stream releases the group's frames.
     mcast: Option<(u16, bool)>,
+    pipeline_triggered: bool,
+    next_k: u32,
     what: WhatId,
     talker: usize,
     listener: usize,
@@ -592,6 +628,7 @@ struct StreamRt {
     lost: u64,
     deadline_misses: u64,
     latencies_ns: Vec<u64>,
+    e2e_latencies_ns: Vec<u64>,
     /// The largest of `latencies_ns`.
     max_latency_ns: Option<u64>,
     max_span_ns: u64,
@@ -701,6 +738,13 @@ pub struct NetSim {
     /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
     /// stays small); append-only, a few hundred entries per simulated second.
     ptp_vals: Vec<[f64; 3]>,
+    mipi_channels: Vec<pipeline::MipiChannelRt>,
+    mipi_fifo_ports: Vec<f64>,
+    pipelines: Vec<pipeline::PipelineRt>,
+    mipi_to_pipelines: Vec<Vec<usize>>,
+    stream_to_pipelines: Vec<Vec<usize>>,
+    mipi_to_inputs: Vec<Vec<(usize, usize)>>,
+    stream_to_inputs: Vec<Vec<(usize, usize)>>,
 }
 
 /// Packet capture at selected ports (see [`NetSim::capture_ports`]).
@@ -782,6 +826,12 @@ pub struct StreamSummary {
     /// Multicast group the stream was sent in (one transmission for all its listeners).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multicast_group: Option<String>,
+    /// End-to-end mean latency from pipeline origin timestamp (`origin_ns`), when emitted by a pipeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub e2e_mean_s: Option<f64>,
+    /// End-to-end max latency from pipeline origin timestamp (`origin_ns`), when emitted by a pipeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub e2e_max_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -865,6 +915,10 @@ pub struct RequirementVerdict {
     pub limit: String,
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RunSummary {
     pub system: String,
@@ -880,6 +934,12 @@ pub struct RunSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cross_domain: Vec<CrossDomainSummary>,
     pub ports: Vec<PortSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mipi_channels: Vec<MipiChannelSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<PipelineSummary>,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub storage_drops: u64,
     pub requirements: Vec<RequirementVerdict>,
     pub pass: bool,
     pub warnings: Vec<String>,
@@ -890,6 +950,7 @@ impl NetSim {
         let sys = spec.system.clone();
         let seed = spec.sim.seed;
         domains::validate(&spec)?;
+        pipeline::validate(&spec)?;
         let reach = domains::reach(&spec);
         let app_domains = domains::time_domains(&spec, &reach)?;
         let mut obs = Observer::new(spec.sim.trace_level, s_to_ns(spec.sim.warmup_s));
@@ -1038,6 +1099,17 @@ impl NetSim {
                     domains::NodeDomain::new(clk, oscs[clk].clone(), servo, member, ids)
                 })
                 .collect();
+            let rx_sink = (n.bridge.is_none())
+                .then_some(n.host.rx_sink_rate_bps)
+                .flatten()
+                .map(|rate_bps| pipeline::RxSinkRt {
+                    rate_bps,
+                    buffer_b: n.host.rx_sink_buffer_b.unwrap_or(1_000_000.0),
+                    queued_b: 0.0,
+                    last_ns: 0,
+                    drops: 0,
+                    id_drops: obs.num(format!("{path}.stack.storageDrops"), "1", 0.0),
+                });
             nodes.push(NodeRt {
                 name: n.name.clone(),
                 oscs,
@@ -1062,6 +1134,7 @@ impl NetSim {
                 l2,
                 shared_used: 0,
                 host: n.host.clone(),
+                rx_sink,
                 reasm: HashMap::new(),
                 reasm_used: 0,
                 tcam_ids,
@@ -1210,6 +1283,8 @@ impl NetSim {
                 name: s.name.clone(),
                 spec_ix,
                 mcast: None,
+                pipeline_triggered: false,
+                next_k: 0,
                 what: obs.what(&s.name),
                 talker: s.talker,
                 listener: s.listener,
@@ -1232,6 +1307,7 @@ impl NetSim {
                 lost: 0,
                 deadline_misses: 0,
                 latencies_ns: Vec::new(),
+                e2e_latencies_ns: Vec::new(),
                 max_latency_ns: None,
                 max_span_ns: 0,
                 id_released: obs.num(format!("{path}.framesReleased"), "1", 0.0),
@@ -1286,6 +1362,13 @@ impl NetSim {
             now_ns: 0,
             window_depth: 0,
             ptp_vals: Vec::new(),
+            mipi_channels: Vec::new(),
+            mipi_fifo_ports: Vec::new(),
+            pipelines: Vec::new(),
+            mipi_to_pipelines: Vec::new(),
+            stream_to_pipelines: Vec::new(),
+            mipi_to_inputs: Vec::new(),
+            stream_to_inputs: Vec::new(),
         };
         sim.window_depth = sim
             .spec
@@ -1295,6 +1378,7 @@ impl NetSim {
             .max()
             .unwrap_or(crate::net::packet::DEFAULT_WINDOW);
         sim.build_multicast();
+        sim.build_pipelines();
         Ok(sim)
     }
 
@@ -1355,8 +1439,8 @@ impl NetSim {
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {
-            if matches!(s.mcast, Some((_, false))) {
-                continue; // released by its multicast group's first stream
+            if s.pipeline_triggered || matches!(s.mcast, Some((_, false))) {
+                continue; // triggered by a pipeline or released by its multicast group's leader
             }
             let c = &self.nodes[s.talker].app().clock;
             let l0 = c.read(0);
@@ -1372,6 +1456,8 @@ impl NetSim {
                 },
             );
         }
+        self.schedule_initial_mipi(&mut q);
+        self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
@@ -1417,13 +1503,34 @@ impl NetSim {
             Ev::SyncWatch { node, dom } => self.on_sync_watch(now, node as usize, dom as usize, q),
             Ev::Sample => self.on_sample(now, q),
             Ev::ReasmTimeout { node, key } => self.on_reasm_timeout(now, node as usize, key),
+            Ev::MipiFrameStart { channel, k } => self.on_mipi_frame_start(now, channel, k, q),
+            Ev::MipiFrameEnd {
+                channel,
+                origin_ns,
+                transfer_ns,
+            } => self.on_mipi_frame_end(now, channel, origin_ns, transfer_ns, q),
+            Ev::PipelineTriggerEth { stream, origin_ns } => {
+                self.trigger_eth_pipelines(now, stream as usize, origin_ns, q)
+            }
+            Ev::PipelineTick { pipeline, k } => self.on_pipeline_tick(now, pipeline, k, q),
+            Ev::PipelineComplete {
+                pipeline,
+                origin_ns,
+                proc_ns,
+            } => self.on_pipeline_complete(now, pipeline, origin_ns, proc_ns, q),
         }
     }
 
     // ---- traffic ----
 
     /// Start tracking frame `k` of stream `si` (released now).
-    fn track_frame(&mut self, now: u64, si: usize, k: u32) {
+    fn track_frame_with_origin(
+        &mut self,
+        now: u64,
+        si: usize,
+        k: u32,
+        origin_ns: Option<u64>,
+    ) {
         let counted = now >= self.obs.stats_from_ns;
         let s = &mut self.streams[si];
         s.released += 1;
@@ -1434,6 +1541,7 @@ impl NetSim {
             k,
             FrameTrack {
                 release_t: now,
+                origin_ns,
                 remaining: s.dgram_count,
                 lost: false,
                 group_release: vec![u64::MAX; s.groups.len()],
@@ -1444,9 +1552,43 @@ impl NetSim {
         self.obs.set(now, id, v);
     }
 
+    fn release_stream_once(
+        &mut self,
+        now: u64,
+        si: usize,
+        origin_ns: u64,
+        q: &mut EventQueue<Ev>,
+    ) {
+        let k = self.streams[si].next_k;
+        self.streams[si].next_k += 1;
+        for m in self.members(si) {
+            self.track_frame_with_origin(now, m, k, Some(origin_ns));
+        }
+        let s = &self.streams[si];
+        let clock = self.nodes[s.talker].app().clock.clone();
+        let base = clock.read(now);
+        let scale = s.load_multiplier.map_or(1.0, |load| load.recip());
+        for (g, (off, _)) in s.groups.iter().enumerate() {
+            let t = if *off == 0.0 {
+                now
+            } else {
+                clock.true_at(base + off * scale).max(now)
+            };
+            q.schedule(
+                SimTimeNs(t),
+                Ev::GroupRelease {
+                    stream: si as u32,
+                    k,
+                    group: g as u32,
+                    release_t: now,
+                },
+            );
+        }
+    }
+
     fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
         for m in self.members(si as usize) {
-            self.track_frame(now, m, k);
+            self.track_frame_with_origin(now, m, k, None);
         }
         let s = &self.streams[si as usize];
         let clock = self.nodes[s.talker].app().clock.clone();
@@ -1506,9 +1648,7 @@ impl NetSim {
             .map(|(_, d)| d.len() as u32)
             .sum();
         let dgrams = s.groups[g as usize].1.clone();
-        let release_stamp = s
-            .load_multiplier
-            .is_some()
+        let release_stamp = (s.load_multiplier.is_some() || s.pipeline_triggered)
             .then(|| self.utc_release_ns(s.talker, self.nodes[s.talker].app().clock.read(now)));
         let tx_delay = {
             let node = &mut self.nodes[s.talker];
@@ -2110,7 +2250,33 @@ impl NetSim {
         frame: &Frame,
         q: &mut EventQueue<Ev>,
     ) {
+        if !self.accept_rx_sink(now, node, frame.bytes as f64) {
+            if nfrags > 1 {
+                if let Some(r) = self.nodes[node].reasm.get_mut(&(si, k, d)) {
+                    r.dead = true;
+                }
+            }
+            let at = self.nodes[node].loc_stack;
+            self.log(
+                now,
+                EventKind::Drop,
+                at,
+                frame,
+                0,
+                0.0,
+                Note::StorageBufferFull,
+            );
+            self.lose_frame(now, si as usize, k);
+            return;
+        }
         if nfrags > 1 {
+            if self.streams[si as usize]
+                .frames
+                .get(&k)
+                .is_some_and(|tr| tr.lost)
+            {
+                return;
+            }
             let key = (si, k, d);
             let n = &mut self.nodes[node];
             let cap = n.host.reassembly_buffer_b as u64;
@@ -2203,6 +2369,9 @@ impl NetSim {
             s.latencies_ns.push(lat);
             s.max_latency_ns = s.max_latency_ns.max(Some(lat));
             s.max_span_ns = s.max_span_ns.max(done - tr.release_t);
+            if let Some(orig) = tr.origin_ns {
+                s.e2e_latencies_ns.push(done.saturating_sub(orig));
+            }
             if s.deadline_ns.is_some_and(|dl| lat > dl) {
                 s.deadline_misses += 1;
             }
@@ -2230,6 +2399,22 @@ impl NetSim {
                 lat,
                 span,
             );
+        }
+        if !self.stream_to_pipelines[si as usize].is_empty()
+            || !self.stream_to_inputs[si as usize].is_empty()
+        {
+            let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);
+            if done <= now {
+                self.trigger_eth_pipelines(now, si as usize, origin_ns, q);
+            } else {
+                q.schedule(
+                    SimTimeNs(done),
+                    Ev::PipelineTriggerEth {
+                        stream: si,
+                        origin_ns,
+                    },
+                );
+            }
         }
     }
 
@@ -2345,7 +2530,7 @@ impl NetSim {
         }
         let (mld, nrr) = self.nodes[node]
             .up_pd(dom)
-            .map(|p| (p.mld_ns, p.nrr))
+            .map(|p| (p.mld_ns, p.nrr_for(dom)))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let mut out = Vec::new();
@@ -2444,26 +2629,42 @@ impl NetSim {
                     return;
                 };
                 let pd = &mut self.nodes[node].pdelay[ix];
-                let window = self
-                    .spec
-                    .domain(pd.domain)
-                    .profile
-                    .neighbor_rate_ratio_window;
                 let (Some(t1), Some(t4)) = (pd.t1, pd.t4) else {
                     return;
                 };
                 if pd.seq != seq {
                     return;
                 }
+                let max_window = pd
+                    .as_capable
+                    .iter()
+                    .map(|a| self.spec.domain(a.domain).profile.neighbor_rate_ratio_window)
+                    .max()
+                    .unwrap_or(2)
+                    .max(2) as usize;
                 pd.history.push_back((t3, t4));
-                if pd.history.len() > window as usize {
+                while pd.history.len() > max_window {
                     pd.history.pop_front();
                 }
                 if pd.history.len() >= 2 {
-                    let (a3, a4) = pd.history[0];
-                    if t4 > a4 {
-                        pd.nrr = (t3 - a3) / (t4 - a4);
+                    for a in &mut pd.as_capable {
+                        let w = self
+                            .spec
+                            .domain(a.domain)
+                            .profile
+                            .neighbor_rate_ratio_window
+                            .max(2) as usize;
+                        let start = pd.history.len().saturating_sub(w);
+                        let (a3, a4) = pd.history[start];
+                        if t4 > a4 {
+                            a.nrr = (t3 - a3) / (t4 - a4);
+                        }
                     }
+                    pd.nrr = pd
+                        .as_capable
+                        .iter()
+                        .find(|a| a.domain == pd.domain)
+                        .map_or(pd.nrr, |a| a.nrr);
                 }
                 pd.mld_ns = (((t4 - t1) * pd.nrr - (t3 - pd.t2)) / 2.0).max(0.0);
                 pd.outstanding = false;
@@ -2560,7 +2761,7 @@ impl NetSim {
     ) {
         let (mld, nrr) = self.nodes[node]
             .up_pd(dom)
-            .map(|p| (p.mld_ns, p.nrr))
+            .map(|p| (p.mld_ns, p.nrr_for(dom)))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
         let gm_at_rx = origin + corr + rr_cum * mld;
@@ -2698,9 +2899,22 @@ impl NetSim {
                     })
                     .count() as u64;
             }
+            let e2e_mean_s = (!s.e2e_latencies_ns.is_empty()).then(|| {
+                s.e2e_latencies_ns.iter().map(|x| *x as f64).sum::<f64>()
+                    / s.e2e_latencies_ns.len() as f64
+                    * 1e-9
+            });
+            let e2e_max_s = s
+                .e2e_latencies_ns
+                .iter()
+                .copied()
+                .max()
+                .map(|x| x as f64 * 1e-9);
             let sp = &self.spec.streams.iter().find(|x| x.name == s.name).unwrap();
             streams.push(StreamSummary {
                 multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
+                e2e_mean_s,
+                e2e_max_s,
                 name: s.name.clone(),
                 talker: self.nodes[s.talker].name.clone(),
                 listener: self.nodes[s.listener].name.clone(),
@@ -2869,6 +3083,9 @@ impl NetSim {
             clocks,
             cross_domain: self.cross_summaries(),
             ports,
+            mipi_channels: self.mipi_summaries(),
+            pipelines: self.pipeline_summaries(),
+            storage_drops: self.total_storage_drops(),
             requirements: reqs,
             warnings: self.warnings.clone(),
         }

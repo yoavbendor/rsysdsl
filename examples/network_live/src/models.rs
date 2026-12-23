@@ -1,0 +1,12 @@
+//! Reference network models shipped with `network_live`.
+
+#[path = "../models/ecu_logger_mipi.rs"]
+pub mod ecu_logger_mipi;
+#[path = "../models/harmonic_burst_lab.rs"]
+pub mod harmonic_burst_lab;
+#[path = "../models/multi_ecu_adas_logger.rs"]
+pub mod multi_ecu_adas_logger;
+#[path = "../models/multicast_fanout.rs"]
+pub mod multicast_fanout;
+#[path = "../models/tcam_two_switch.rs"]
+pub mod tcam_two_switch;

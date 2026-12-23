@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub enum NodeKind {
     Sensor,
     Ecu,
+    Mcu,
     Actuator,
     EndStation,
     Bridge,
@@ -377,9 +378,12 @@ pub struct NodeSpec {
     /// values are not simulated yet (see [`nic_warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nic: Option<Nic>,
-    /// ECUs: processor cores (not simulated yet).
+    /// ECUs and MCUs: processor cores (not simulated yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u32>,
+    /// End stations: relay gPTP Sync/Follow_Up as a boundary clock without L2 data switching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gptp_relay: bool,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -602,6 +606,107 @@ fn default_execution_model() -> String {
     "eventTriggered".into()
 }
 
+fn default_active_fraction() -> f64 {
+    0.8
+}
+
+fn default_decimation() -> u32 {
+    1
+}
+
+/// How a camera or periodic ECU pipeline schedules its frame ticks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum FrameSync {
+    #[default]
+    FreeRunning,
+    DomainClock {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
+    ExternalSync {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
+}
+
+impl FrameSync {
+    pub fn is_free_running(&self) -> bool {
+        matches!(self, Self::FreeRunning)
+    }
+}
+
+/// A MIPI CSI-2 camera channel into an ECU port.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MipiChannelSpec {
+    pub name: String,
+    pub camera: String,
+    pub ecu: String,
+    pub port: String,
+    #[serde(default)]
+    pub virtual_channel: u8,
+    pub lanes: u8,
+    pub lane_rate_bps: f64,
+    pub frame_rate_hz: f64,
+    #[serde(default)]
+    pub phase_s: f64,
+    #[serde(default = "default_active_fraction")]
+    pub active_fraction: f64,
+    pub bytes_per_frame: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_fifo_bytes: Option<f64>,
+    #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
+    pub sync: FrameSync,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_ppm: Option<f64>,
+}
+
+/// An input source sampled by a periodic ECU processing pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PipelineInput {
+    MipiChannel { channel: String },
+    EthStream { stream: String },
+}
+
+/// What triggers a reactive or periodic ECU processing pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PipelineTrigger {
+    MipiChannel {
+        channel: String,
+    },
+    EthStream {
+        stream: String,
+    },
+    Periodic {
+        fps: f64,
+        #[serde(default)]
+        phase_s: f64,
+        #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
+        sync: FrameSync,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<PipelineInput>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_fresh_input: bool,
+    },
+}
+
+/// A reactive or periodic ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSpec {
+    pub name: String,
+    pub ecu: String,
+    pub trigger: PipelineTrigger,
+    #[serde(default)]
+    pub processing_delay: Dist,
+    #[serde(default = "default_decimation")]
+    pub decimation: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_in_flight: Option<u32>,
+    pub emits: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetSpec {
     /// Qualified name of the system part (state paths start with it).
@@ -619,6 +724,12 @@ pub struct NetSpec {
     /// Control loops of the model, by name (see [`ControlLoopSpec`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub control_loops: Vec<ControlLoopSpec>,
+    /// MIPI CSI-2 camera channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mipi_channels: Vec<MipiChannelSpec>,
+    /// Reactive ECU processing pipelines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<PipelineSpec>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet

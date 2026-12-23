@@ -29,10 +29,11 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub use crate::spec::{
-    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, GptpSyncLink, IngressMeter,
+    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IngressMeter,
     IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
-    MirrorEnvelope, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
-    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
+    MipiChannelSpec, MirrorEnvelope, PipelineInput, PipelineSpec, PipelineTrigger, PortVectorMode,
+    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint,
+    TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
 };
 
 pub mod codegen;
@@ -692,6 +693,10 @@ pub struct HostStack {
     pub rx_processing: Dist,
     pub reassembly_timeout_s: f64,
     pub reassembly_buffer_b: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_sink_rate_bps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_sink_buffer_b: Option<f64>,
 }
 
 impl HostStack {
@@ -702,6 +707,8 @@ impl HostStack {
             rx_processing: Dist::default(),
             reassembly_timeout_s: 0.0,
             reassembly_buffer_b: 0.0,
+            rx_sink_rate_bps: None,
+            rx_sink_buffer_b: None,
         }
     }
 }
@@ -713,6 +720,8 @@ impl Default for HostStack {
             rx_processing: Dist::default(),
             reassembly_timeout_s: 30.0,
             reassembly_buffer_b: 4_194_304.0,
+            rx_sink_rate_bps: None,
+            rx_sink_buffer_b: None,
         }
     }
 }
@@ -806,10 +815,13 @@ impl Default for Bridge {
 }
 
 /// `EndStation`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct EndStation {
     pub clock: PtpClock,
     pub grandmaster_capable: bool,
+    /// Relay gPTP `Sync`/`Follow_Up` as a boundary clock without L2 data switching.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gptp_relay: bool,
     /// The shaper applies to each port.
     pub nic: Nic,
     pub stack: HostStack,
@@ -890,6 +902,14 @@ pub struct Ecu {
     pub cores: Option<u32>,
 }
 
+/// `Mcu`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Mcu {
+    pub station: EndStation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+}
+
 /// `Actuator`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Actuator {
@@ -904,6 +924,7 @@ pub enum DeviceRef<'a> {
     Bridge(&'a Bridge),
     Sensor(&'a Sensor),
     Ecu(&'a Ecu),
+    Mcu(&'a Mcu),
     Actuator(&'a Actuator),
     Station(&'a EndStation),
 }
@@ -914,6 +935,7 @@ pub enum DeviceMut<'a> {
     Bridge(&'a mut Bridge),
     Sensor(&'a mut Sensor),
     Ecu(&'a mut Ecu),
+    Mcu(&'a mut Mcu),
     Actuator(&'a mut Actuator),
     Station(&'a mut EndStation),
 }
@@ -925,6 +947,7 @@ impl<'a> DeviceMut<'a> {
             Self::Bridge(_) => None,
             Self::Sensor(s) => Some(&mut s.station),
             Self::Ecu(e) => Some(&mut e.station),
+            Self::Mcu(m) => Some(&mut m.station),
             Self::Actuator(a) => Some(&mut a.station),
             Self::Station(s) => Some(s),
         }
@@ -936,6 +959,7 @@ impl<'a> DeviceMut<'a> {
             DeviceMut::Bridge(b) => return (b.ports.iter_mut().collect(), &mut b.clock),
             DeviceMut::Sensor(s) => &mut s.station,
             DeviceMut::Ecu(e) => &mut e.station,
+            DeviceMut::Mcu(m) => &mut m.station,
             DeviceMut::Actuator(a) => &mut a.station,
             DeviceMut::Station(s) => s,
         };
@@ -962,6 +986,7 @@ impl<'a> DeviceRef<'a> {
             Self::Bridge(_) => None,
             Self::Sensor(s) => Some(&s.station),
             Self::Ecu(e) => Some(&e.station),
+            Self::Mcu(m) => Some(&m.station),
             Self::Actuator(a) => Some(&a.station),
             Self::Station(s) => Some(s),
         }
@@ -974,6 +999,7 @@ pub enum ImportedDevice {
     Bridge(Bridge),
     Sensor(Sensor),
     Ecu(Ecu),
+    Mcu(Mcu),
     Actuator(Actuator),
     Station(EndStation),
 }
@@ -984,6 +1010,7 @@ impl ImportedDevice {
             Self::Bridge(d) => DeviceRef::Bridge(d),
             Self::Sensor(d) => DeviceRef::Sensor(d),
             Self::Ecu(d) => DeviceRef::Ecu(d),
+            Self::Mcu(d) => DeviceRef::Mcu(d),
             Self::Actuator(d) => DeviceRef::Actuator(d),
             Self::Station(d) => DeviceRef::Station(d),
         }
@@ -994,6 +1021,7 @@ impl ImportedDevice {
             Self::Bridge(d) => DeviceMut::Bridge(d),
             Self::Sensor(d) => DeviceMut::Sensor(d),
             Self::Ecu(d) => DeviceMut::Ecu(d),
+            Self::Mcu(d) => DeviceMut::Mcu(d),
             Self::Actuator(d) => DeviceMut::Actuator(d),
             Self::Station(d) => DeviceMut::Station(d),
         }
@@ -1006,6 +1034,7 @@ impl From<DeviceRef<'_>> for ImportedDevice {
             DeviceRef::Bridge(b) => Self::Bridge(b.clone()),
             DeviceRef::Sensor(s) => Self::Sensor(s.clone()),
             DeviceRef::Ecu(e) => Self::Ecu(e.clone()),
+            DeviceRef::Mcu(m) => Self::Mcu(m.clone()),
             DeviceRef::Actuator(a) => Self::Actuator(a.clone()),
             DeviceRef::Station(s) => Self::Station(s.clone()),
         }
@@ -1039,8 +1068,8 @@ pub trait NetNode: std::fmt::Debug + Send + 'static {
 }
 
 /// `net_node!(MyType, field: Kind)`: `MyType` is a network node whose `field` is the vocabulary
-/// part of kind `Kind` (`Bridge`, `Sensor`, `Ecu`, `Actuator` or `Station`). Its type name is
-/// `MyType`. `MyType` must be `Debug + Clone + Send + 'static`. With a trailing `, dynamics`,
+/// part of kind `Kind` (`Bridge`, `Sensor`, `Ecu`, `Mcu`, `Actuator` or `Station`). Its type name
+/// is `MyType`. `MyType` must be `Debug + Clone + Send + 'static`. With a trailing `, dynamics`,
 /// `MyType` also implements [`Dynamics`] and its laws run in a [`crate::sim::LiveSim`].
 #[macro_export]
 macro_rules! net_node {
@@ -1116,6 +1145,7 @@ macro_rules! vocabulary_node {
 vocabulary_node!(Bridge, Bridge, "Bridge");
 vocabulary_node!(Sensor, Sensor, "NetworkedSensor");
 vocabulary_node!(Ecu, Ecu, "ControlEcu");
+vocabulary_node!(Mcu, Mcu, "Mcu");
 vocabulary_node!(Actuator, Actuator, "Actuator");
 vocabulary_node!(EndStation, Station, "EndStation");
 
@@ -1244,6 +1274,8 @@ pub struct Network {
     pub sim: SimulationConfig,
     pub loops: Vec<ControlLoop>,
     pub requirements: Vec<Requirement>,
+    pub mipi_channels: Vec<MipiChannelSpec>,
+    pub pipelines: Vec<PipelineSpec>,
     pub environment: Environment,
     /// Values and parts not decided yet; reported as warnings.
     pub drafts: Vec<Draft>,
@@ -1374,6 +1406,16 @@ impl Network {
             kind,
             evidence: None,
         });
+        self
+    }
+
+    pub fn mipi_channel(&mut self, ch: MipiChannelSpec) -> &mut Self {
+        self.mipi_channels.push(ch);
+        self
+    }
+
+    pub fn pipeline(&mut self, p: PipelineSpec) -> &mut Self {
+        self.pipelines.push(p);
         self
     }
 }

@@ -366,11 +366,22 @@ impl NetSim {
                         }
                         return;
                     }
-                    // Every connected port of this bridge but the one it came in on.
+                    // Every connected port of this bridge (except ingress) that admits the frame's VLAN.
                     let base = self.nodes[node].port_base;
+                    let frame_vid = frame.pkt.as_deref().and_then(|pkt| pkt.vlan_id());
                     (base..self.ports.len())
                         .take_while(|&p| self.ports[p].node == node)
-                        .filter(|&p| p != port && self.ports[p].peer.is_some())
+                        .filter(|&p| {
+                            if p == port || self.ports[p].peer.is_none() {
+                                return false;
+                            }
+                            let Some(vid) = frame_vid else {
+                                return true;
+                            };
+                            let local = p - base;
+                            let vlans = &self.spec.nodes[node].ports[local].vlans;
+                            vlans.is_empty() || vlans.contains(&vid)
+                        })
                         .map(|p| p as u32)
                         .collect()
                 }
@@ -387,7 +398,11 @@ impl NetSim {
                 copies.branch(&frame, outs.len());
             }
             if outs.is_empty() {
-                self.settle_copy(now, &frame, None);
+                if self.copies.is_some() {
+                    self.settle_copy(now, &frame, None);
+                } else if let Some(up) = self.ports[port].peer {
+                    self.mark_lost(now, &frame, up);
+                }
                 return;
             }
             let lat = {

@@ -77,6 +77,8 @@ impl Network {
             sim,
             requirements,
             control_loops,
+            mipi_channels: self.mipi_channels.clone(),
+            pipelines: self.pipelines.clone(),
             warnings,
             code_defaults: Vec::new(),
             findings: Vec::new(),
@@ -198,6 +200,11 @@ fn lower_node(entry: &NodeEntry, system: &str, w: &mut Vec<String>) -> NodeSpec 
             n.cores = e.cores;
             n
         }
+        DeviceRef::Mcu(m) => {
+            let mut n = lower_station(name, type_name, NodeKind::Mcu, &m.station, None, &ctx, w);
+            n.cores = m.cores;
+            n
+        }
         DeviceRef::Actuator(a) => lower_station(
             name,
             type_name,
@@ -244,10 +251,11 @@ fn lower_bridge(
         egress_shaper: None,
         nic: None,
         cores: None,
+        gptp_relay: false,
     }
 }
 
-/// An end station (sensor, ECU, actuator or plain station): its one port, its NIC shaper,
+/// An end station (sensor, ECU, MCU, actuator or plain station): its ports, its NIC shaper,
 /// then its clock. Only a sensor carries an average data rate and a frame rate.
 fn lower_station(
     name: &str,
@@ -295,6 +303,7 @@ fn lower_station(
         egress_shaper,
         nic: Some(nic),
         cores: None,
+        gptp_relay: st.gptp_relay,
     }
 }
 

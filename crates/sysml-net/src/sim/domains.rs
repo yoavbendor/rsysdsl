@@ -238,14 +238,34 @@ pub(crate) fn reach(spec: &NetSpec) -> Reach {
         if g.sync_links.is_empty() {
             return Tree::new(spec, &adj, None, d, gm).seen;
         }
-        for l in &spec.links {
-            if g.sync_links.iter().any(|s| s.link == l.name) {
-                for (n, p) in [l.a, l.b] {
-                    seen[n] = Some(spec.nodes[n].clock_of_port(p));
+        let mut q = VecDeque::from([gm]);
+        seen[gm] = Some(g.grandmaster_clock);
+        while let Some(u) = q.pop_front() {
+            if u != gm && !can_relay_sync_tree(spec, u) {
+                continue;
+            }
+            for &(_port, v, link) in &adj[u] {
+                let l = &spec.links[link];
+                if !g
+                    .sync_links
+                    .iter()
+                    .any(|s| s.link == l.name && s.master == spec.nodes[u].name)
+                {
+                    continue;
+                }
+                let (out, into) = if l.a.0 == u {
+                    (l.a.1, l.b.1)
+                } else {
+                    (l.b.1, l.a.1)
+                };
+                let served = seen[u] == Some(spec.nodes[u].clock_of_port(out));
+                let clk = spec.nodes[v].clock_of_port(into);
+                if seen[v].is_none() && served && !clock_excluded(spec, &g.name, v, clk) {
+                    seen[v] = Some(clk);
+                    q.push_back(v);
                 }
             }
         }
-        seen[gm] = Some(g.grandmaster_clock);
         seen
     };
     spec.domains().enumerate().map(one).collect()
@@ -562,7 +582,24 @@ fn gptp_capable(spec: &NetSpec, i: usize) -> bool {
         .is_none_or(|b| b.kind == BridgeKind::TimeAware)
 }
 
-/// A domain's tree: shortest paths from the grandmaster, through bridges only.
+fn can_relay(spec: &NetSpec, i: usize) -> bool {
+    spec.nodes[i].kind == NodeKind::Bridge || spec.nodes[i].gptp_relay
+}
+
+fn can_relay_sync_tree(spec: &NetSpec, i: usize) -> bool {
+    spec.nodes[i]
+        .bridge
+        .as_ref()
+        .map_or(spec.nodes[i].gptp_relay, |b| b.kind == BridgeKind::TimeAware)
+}
+
+// A gPTP clock outside the domain does not pass its Sync on; a transparent bridge does.
+fn clock_excluded(spec: &NetSpec, d_name: &str, v: usize, clk: usize) -> bool {
+    let only = spec.nodes[v].clocks().nth(clk).map(|c| &c.domains);
+    gptp_capable(spec, v) && only.is_some_and(|o| !o.is_empty() && !o.iter().any(|x| x == d_name))
+}
+
+/// A domain's tree: shortest paths from the grandmaster, through bridges and `gptp_relay` stations.
 struct Tree {
     gm: usize,
     /// (parent node, egress port parent -> child).
@@ -582,11 +619,6 @@ impl Tree {
     ) -> Self {
         let n = spec.nodes.len();
         let g = spec.domain(d);
-        // A gPTP clock outside the domain does not pass its Sync on; a transparent bridge does.
-        let excluded = |v: usize, clk: usize| {
-            let only = spec.nodes[v].clocks().nth(clk).map(|c| &c.domains);
-            gptp_capable(spec, v) && only.is_some_and(|o| !o.is_empty() && !o.contains(&g.name))
-        };
         // The local ports of a link at `u` and at `v`.
         let ends = |link: usize, u: usize| {
             let l = &spec.links[link];
@@ -606,17 +638,17 @@ impl Tree {
         tree.seen[gm] = Some(g.grandmaster_clock);
         while let Some(u) = q.pop_front() {
             tree.order.push(u);
-            if u != gm && spec.nodes[u].kind != NodeKind::Bridge {
+            if u != gm && !can_relay(spec, u) {
                 continue;
             }
             for &(port, v, link) in &adj[u] {
                 let (out, into) = ends(link, u);
                 let clk = spec.nodes[v].clock_of_port(into);
-                // A grandmaster clock serves the ports it is behind.
-                let served = u != gm || spec.nodes[u].clock_of_port(out) == g.grandmaster_clock;
+                // Only ports driven by the clock reaching `u` (or the GM clock) relay downstream.
+                let served = tree.seen[u] == Some(spec.nodes[u].clock_of_port(out));
                 if tree.seen[v].is_none()
                     && served
-                    && !excluded(v, clk)
+                    && !clock_excluded(spec, &g.name, v, clk)
                     && timing.is_none_or(|t| t.is_master(link, u))
                 {
                     tree.seen[v] = Some(clk);
@@ -723,6 +755,7 @@ fn link_end(
         domain: d,
         // 802.1AS: not asCapable until Pdelay has measured the link.
         on: g.profile.as_capable_static,
+        nrr: 1.0,
         id: (!g.profile.as_capable_static).then(|| {
             let within = match d {
                 0 => String::new(),
@@ -952,7 +985,7 @@ impl NetSim {
                     last_sync_s: nd.servo.last_sync_t.map(|t| t as f64 * 1e-9),
                     max_abs_offset_after_settle_s: nd.max_abs_offset_after_settle,
                     mean_link_delay_s: pd.map(|p| p.mld_ns * 1e-9),
-                    neighbor_rate_ratio: pd.map(|p| p.nrr),
+                    neighbor_rate_ratio: pd.map(|p| p.nrr_for(dom)),
                     pdelay_lost: pd.map(|p| p.lost).unwrap_or(0),
                 });
             }

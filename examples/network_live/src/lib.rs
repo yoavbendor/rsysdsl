@@ -14,6 +14,7 @@ pub mod model {
     include!(concat!(env!("OUT_DIR"), "/model.rs"));
 }
 
+pub mod models;
 mod scenario;
 
 struct Run {
