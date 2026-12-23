@@ -20,6 +20,7 @@ use sysml_lift::lift_sysml_units;
 mod check;
 mod cmd;
 mod net;
+mod net_control;
 mod net_watch;
 mod product_line_cmd;
 mod scaffold;

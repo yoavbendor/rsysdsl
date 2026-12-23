@@ -354,6 +354,169 @@ impl LiveSim {
         }
     }
 
+    /// Stream this run's observer logs into a run directory (`parquet` / `arrows` / `jsonl`).
+    pub fn stream_to(
+        &mut self,
+        dir: &std::path::Path,
+        fmt: crate::columnar::RunFormat,
+    ) -> Result<(), String> {
+        self.sim
+            .obs
+            .stream_to(dir, fmt)
+            .map_err(|e| format!("failed to create run directory '{}': {e}", dir.display()))
+    }
+
+    /// Drain queued frames from `feeder` up to `target_ns` (clamped by the feeder's horizon and
+    /// run duration) and advance the simulation to that timestamp. Returns the number of frames
+    /// injected.
+    pub fn step_with_feed(
+        &mut self,
+        feeder: &mut crate::feed::PcapNgFeeder,
+        target_ns: u64,
+    ) -> Result<usize, String> {
+        let clamped = target_ns
+            .min(feeder.sim_horizon_ns())
+            .min(self.sim.duration_ns);
+        let injected = feeder.drain_into(self, clamped)?;
+        if clamped > self.sim.now_ns {
+            self.run_until(clamped as f64 * 1e-9)?;
+        }
+        Ok(injected)
+    }
+
+    /// Run a simulation fed by a streaming PCAPNG `reader` (file, pipe, FIFO, or stdin),
+    /// optionally writing outbound channeled gPTP + [`crate::feed::SyncCredit`] PCAPNG blocks to
+    /// `writer`, paced by `opts.speed`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn run_with_feed<R: std::io::Read + Send + 'static>(
+        &mut self,
+        mut reader: R,
+        mut writer: Option<&mut dyn std::io::Write>,
+        config: crate::feed::FeedConfig,
+        opts: crate::feed::FeedRunOptions,
+    ) -> Result<(RunSummary, crate::feed::FeedStats), String> {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        enum Chunk {
+            Bytes(Vec<u8>),
+            Eof,
+            Err(String),
+        }
+
+        let mut feeder = crate::feed::PcapNgFeeder::new(config)?;
+        feeder.apply_port_modes(self)?;
+        feeder.attach_ptp_egress(self);
+        let pacer = crate::feed::SpeedPacer::new(opts.speed, 0, self.sim.now_ns)?;
+        let step_ns = opts.step_ns.max(1);
+        let poll_dur = Duration::from_millis(opts.poll_sleep_ms.max(1));
+        let chunk_sz = opts.read_chunk_bytes.max(1024);
+
+        let (tx, rx) = mpsc::sync_channel::<Chunk>(64);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; chunk_sz];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(Chunk::Eof);
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(Chunk::Bytes(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Chunk::Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let wall_start = Instant::now();
+        let mut reader_done = false;
+        loop {
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    Chunk::Bytes(b) => {
+                        feeder.push_bytes(&b)?;
+                    }
+                    Chunk::Eof => {
+                        feeder.mark_eof();
+                        reader_done = true;
+                    }
+                    Chunk::Err(e) => return Err(format!("PCAPNG feed read error: {e}")),
+                }
+            }
+
+            let wall_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+            let duration_ns = self.sim.duration_ns;
+            let horizon_ns = feeder.sim_horizon_ns();
+            let target_ns = pacer.target_sim_ns(wall_ns, horizon_ns, duration_ns);
+            if target_ns > self.sim.now_ns {
+                let slice_ns = self.sim.now_ns.saturating_add(step_ns).min(target_ns);
+                self.step_with_feed(&mut feeder, slice_ns)?;
+            } else if horizon_ns == self.sim.now_ns {
+                feeder.drain_into(self, self.sim.now_ns)?;
+            }
+
+            if let Some(w) = writer.as_deref_mut() {
+                let out = feeder.poll_tx_bytes(self, opts.speed, false);
+                if !out.is_empty() {
+                    w.write_all(&out).map_err(|e| e.to_string())?;
+                    w.flush().map_err(|e| e.to_string())?;
+                }
+            }
+
+            if self.sim.now_ns >= duration_ns {
+                break;
+            }
+
+            if target_ns <= self.sim.now_ns {
+                let wait = if opts.speed > 0.0 && horizon_ns > self.sim.now_ns {
+                    let next_sim = self.sim.now_ns.saturating_add(step_ns).min(horizon_ns);
+                    let w_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    let sleep_ns = pacer.sleep_ns_until(w_ns, next_sim);
+                    Duration::from_nanos(sleep_ns).min(poll_dur)
+                } else {
+                    poll_dur
+                };
+                if reader_done {
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
+                    }
+                } else {
+                    match rx.recv_timeout(wait) {
+                        Ok(Chunk::Bytes(b)) => {
+                            feeder.push_bytes(&b)?;
+                        }
+                        Ok(Chunk::Eof) => {
+                            feeder.mark_eof();
+                            reader_done = true;
+                        }
+                        Ok(Chunk::Err(e)) => return Err(format!("PCAPNG feed read error: {e}")),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            feeder.mark_eof();
+                            reader_done = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let summary = self.finish()?;
+        if let Some(w) = writer {
+            let out = feeder.poll_tx_bytes(self, opts.speed, true);
+            if !out.is_empty() {
+                w.write_all(&out).map_err(|e| e.to_string())?;
+                w.flush().map_err(|e| e.to_string())?;
+            }
+        }
+        Ok((summary, feeder.stats()))
+    }
+
     /// The model, the simulator and the change log, for reports after the run.
     pub fn into_parts(self) -> (Network, NetSim, Vec<(f64, String)>) {
         (self.model, self.sim, self.changes)

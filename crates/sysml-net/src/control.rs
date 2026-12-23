@@ -274,6 +274,25 @@ impl ControlSession {
         &mut self.live
     }
 
+    /// Consume the control session and return its underlying [`LiveSim`].
+    pub fn into_live(self) -> LiveSim {
+        self.live
+    }
+
+    /// Set the paused state directly (used by hosts starting in `--start-paused` mode).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Set the replay speed multiplier (`0.0` = as fast as possible).
+    pub fn set_speed(&mut self, speed: f64) -> Result<(), String> {
+        if !speed.is_finite() || speed < 0.0 {
+            return Err(format!("speed must be finite and >= 0, got {speed}"));
+        }
+        self.speed = speed;
+        Ok(())
+    }
+
     pub fn feeder(&self) -> Option<&PcapNgFeeder> {
         self.feeder.as_ref()
     }
