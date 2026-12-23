@@ -436,17 +436,26 @@ impl LiveSim {
 
         let wall_start = Instant::now();
         let mut reader_done = false;
+        // Reserve enough frame headroom for a full chunk of minimum-sized Ethernet frames.
+        let min_frame_headroom = (chunk_sz / 64).clamp(16, 1024);
         loop {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    Chunk::Bytes(b) => {
+            while feeder.can_accept(chunk_sz, min_frame_headroom) {
+                match rx.try_recv() {
+                    Ok(Chunk::Bytes(b)) => {
                         feeder.push_bytes(&b)?;
                     }
-                    Chunk::Eof => {
+                    Ok(Chunk::Eof) => {
                         feeder.mark_eof();
                         reader_done = true;
+                        break;
                     }
-                    Chunk::Err(e) => return Err(format!("PCAPNG feed read error: {e}")),
+                    Ok(Chunk::Err(e)) => return Err(format!("PCAPNG feed read error: {e}")),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        feeder.mark_eof();
+                        reader_done = true;
+                        break;
+                    }
                 }
             }
 
@@ -482,7 +491,7 @@ impl LiveSim {
                 } else {
                     poll_dur
                 };
-                if reader_done {
+                if reader_done || !feeder.can_accept(chunk_sz, min_frame_headroom) {
                     if !wait.is_zero() {
                         std::thread::sleep(wait);
                     }

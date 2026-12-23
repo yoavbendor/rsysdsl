@@ -5,7 +5,8 @@
   const WASM = "__NETWORK_LIVE_WASM_BASE64__";
   // The page's address keeps the model and the edits: #board=1&scenario=[...]
   const hash = new URLSearchParams(location.hash.slice(1));
-  const BOARD = Number(hash.get("board") ?? 0);
+  const query = new URLSearchParams(location.search);
+  const BOARD = Number(hash.get("board") ?? query.get("board") ?? 0);
   const BUCKETS = __BUCKETS__;
   const rolling = document.documentElement.dataset.runMode === "rolling";
   const scenario = document.documentElement.hasAttribute("data-scenario-editor");
@@ -20,15 +21,155 @@
   }
   const adjustableLoad = rolling && document.documentElement.hasAttribute("data-multicast-load");
 
+  function parseFeedMaps(rawList) {
+    const ports = [];
+    for (const raw of rawList) {
+      for (const entry of raw.split(",").map(s => s.trim()).filter(Boolean)) {
+        const eq = entry.indexOf("=");
+        if (eq <= 0) continue;
+        const if_name = entry.slice(0, eq).trim();
+        const parts = entry.slice(eq + 1).split(":");
+        const np = parts[0].split(".");
+        if (np.length !== 2) continue;
+        const mode = (parts[1] || "replace").toLowerCase();
+        const ptp = (parts[2] || "channel").toLowerCase();
+        ports.push({
+          if_name,
+          node: np[0].trim(),
+          port: np[1].trim(),
+          mode: mode === "overlay" ? "overlay" : "replace",
+          ptp: ptp === "passthrough" || ptp === "pass_through" ? "pass_through" : ptp === "drop" ? "drop" : "channel",
+          default_pcp: 0,
+          rewrite: null,
+        });
+      }
+    }
+    return ports;
+  }
+
+  const wsUrl = query.get("ws") || hash.get("ws") || "";
+  const controlUrl = query.get("control") || hash.get("control") || "";
+  const feedToken = query.get("token") || hash.get("token") || "";
+  const feedScale = Number(query.get("feed_scale") || hash.get("feed_scale") || 1) || 1;
+  const feedMaps = parseFeedMaps([...query.getAll("feed_map"), ...hash.getAll("feed_map")]);
+  const withToken = url => {
+    if (!url || !feedToken) return url;
+    const u = new URL(url, location.href);
+    if (!u.searchParams.has("token")) u.searchParams.set("token", feedToken);
+    return u.toString();
+  };
+
   const workerCode = `
 let api, paused = false, speed = 0, dtS = 0, t0 = 0, simAt = 0, chunk = 2, timer, complete = false, awaitingDraw = false;
-const text = () => new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.output_ptr(), api.output_len()));
+let feedActive = false, simWs = null, ctrlWs = null;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const text = () => dec.decode(new Uint8Array(api.memory.buffer, api.output_ptr(), api.output_len()));
 function call(status) { const out = text(); if (status === 1) throw new Error(out); return out; }
+function writeInput(bytes) {
+  const ptr = api.live_input_ptr(bytes.length);
+  new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes);
+  return bytes.length;
+}
+function callWithStr(fn, str) { return call(fn(writeInput(enc.encode(str)))); }
+function sendFeedTx(force = false) {
+  if (!feedActive || !simWs || simWs.readyState !== 1) return;
+  const n = api.live_feed_poll_tx(speed, force ? 1 : 0);
+  if (n > 0) {
+    const out = new Uint8Array(api.memory.buffer, api.tx_ptr(), n).slice();
+    api.tx_release();
+    simWs.send(out.buffer);
+  }
+}
+function configureFeed(cfg) {
+  const stats = JSON.parse(callWithStr(api.live_feed_configure, JSON.stringify(cfg)));
+  feedActive = true;
+  postMessage({ feedStatus: "feed configured (" + (cfg.ports || []).length + " port(s))" });
+  return stats;
+}
+function connectSimWs(url, cfg) {
+  if (cfg) configureFeed(cfg);
+  if (simWs) try { simWs.close(); } catch {}
+  simWs = new WebSocket(url);
+  simWs.binaryType = "arraybuffer";
+  simWs.onopen = () => {
+    postMessage({ feedStatus: "WS feed connected" });
+    sendFeedTx(true);
+  };
+  simWs.onmessage = ev => {
+    if (!(ev.data instanceof ArrayBuffer) || !feedActive) return;
+    try {
+      const bytes = new Uint8Array(ev.data);
+      const info = JSON.parse(call(api.live_feed_push(writeInput(bytes))));
+      sendFeedTx(false);
+      if (!paused && !complete && !awaitingDraw) schedule(0);
+      if (info.dropped_backpressure > 0) {
+        postMessage({ feedStatus: "WS feed (dropped " + info.dropped_backpressure + ")" });
+      }
+    } catch (error) {
+      postMessage({ feedStatus: "WS feed error: " + String(error.message || error) });
+    }
+  };
+  simWs.onclose = () => {
+    if (feedActive) {
+      try { call(api.live_feed_mark_eof()); } catch {}
+      postMessage({ feedStatus: "WS feed closed (EOF)" });
+      if (!paused && !complete && !awaitingDraw) schedule(0);
+    }
+  };
+  simWs.onerror = () => postMessage({ feedStatus: "WS feed error" });
+}
+function handleControlText(raw) {
+  const respText = callWithStr(api.live_control, raw);
+  try {
+    const parsed = JSON.parse(raw);
+    const resp = JSON.parse(respText);
+    if (resp.ok && parsed && typeof parsed.op === "string") {
+      const op = parsed.op;
+      if (op === "pause") {
+        paused = true;
+        postMessage({ paused, now: simAt });
+        clearTimeout(timer);
+      } else if (op === "resume") {
+        paused = false;
+        postMessage({ paused, now: simAt });
+        t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0);
+        schedule();
+      } else if (op === "set_speed" && typeof parsed.speed === "number") {
+        speed = parsed.speed;
+        t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0);
+        if (!paused) schedule();
+      } else if (op === "feed.configure") {
+        feedActive = true;
+      }
+    }
+  } catch {}
+  return respText;
+}
+function connectControlWs(url) {
+  if (ctrlWs) try { ctrlWs.close(); } catch {}
+  const sep = url.includes("?") ? "&" : "?";
+  const target = url.includes("role=") ? url : url + sep + "role=sim";
+  ctrlWs = new WebSocket(target);
+  ctrlWs.onopen = () => postMessage({ controlStatus: "control WS connected" });
+  ctrlWs.onmessage = ev => {
+    if (typeof ev.data !== "string") return;
+    try {
+      const reply = handleControlText(ev.data);
+      if (ctrlWs && ctrlWs.readyState === 1) ctrlWs.send(reply);
+    } catch (error) {
+      if (ctrlWs && ctrlWs.readyState === 1) {
+        ctrlWs.send(JSON.stringify({ v: 1, id: "", ok: false, error: { code: "internal", message: String(error.message || error) } }));
+      }
+    }
+  };
+  ctrlWs.onclose = () => postMessage({ controlStatus: "control WS closed" });
+}
 function schedule(ms = 0) { clearTimeout(timer); timer = setTimeout(loop, ms); }
 function finish() {
   if (complete) return;
   complete = true;
   clearTimeout(timer);
+  sendFeedTx(true);
   postMessage({ summary: JSON.parse(call(api.live_finish())) });
 }
 function loop() {
@@ -40,6 +181,11 @@ function loop() {
     const count = speed > 0 ? Math.min(chunk, Math.max(1, Math.floor((started - t0) / 1000 * speed / dtS) - Math.round(simAt / dtS))) : chunk;
     const status = api.live_step(count);
     const rows = JSON.parse(call(status));
+    if (feedActive) sendFeedTx(false);
+    if (rows.length === 0 && status === 0 && feedActive) {
+      schedule(5);
+      return;
+    }
     simAt += rows.length * dtS;
     awaitingDraw = true;
     postMessage({ rows, now: simAt });
@@ -79,8 +225,24 @@ onmessage = async ({ data }) => {
       const init = JSON.parse(call(data.rolling ? api.live_init_rolling(data.buckets) : api.live_init(data.buckets)));
       dtS = init.bundle.dt_s;
       postMessage({ init });
+      if (data.wsUrl) connectSimWs(data.wsUrl, data.feedConfig);
+      if (data.controlUrl) connectControlWs(data.controlUrl);
       t0 = performance.now();
       schedule();
+    } else if (data.feedFile) {
+      const { config, bytes, name } = data.feedFile;
+      configureFeed(config);
+      const u8 = new Uint8Array(bytes);
+      const CHUNK = 65536;
+      for (let off = 0; off < u8.length; off += CHUNK) {
+        call(api.live_feed_push(writeInput(u8.subarray(off, Math.min(u8.length, off + CHUNK)))));
+      }
+      call(api.live_feed_mark_eof());
+      postMessage({ feedStatus: "loaded " + name + " (" + u8.length + " B)" });
+      if (!paused && !complete && !awaitingDraw) schedule(0);
+    } else if (data.controlReq) {
+      const { id, json } = data.controlReq;
+      postMessage({ controlResp: { id, json: handleControlText(json) } });
     } else if (data.drew) {
       awaitingDraw = false;
       if (!complete && !paused) schedule();
@@ -112,12 +274,15 @@ onmessage = async ({ data }) => {
     `<label class="sub">Simulation speed <select id="live-speed" aria-label="Simulation speed">` +
     `<option value="0">As fast as possible</option><option value="1">Real time</option>` +
     `<option value="0.1">0.1× real time</option><option value="0.01">0.01× real time</option></select></label>` +
+    `<button id="live-feed-btn" type="button" disabled>Feed .pcapng</button>` +
+    `<input id="live-feed-file" type="file" accept=".pcapng,.pcap" hidden>` +
     (adjustableLoad ? `<label class="sub">Load target <select id="live-load-target" disabled>
       <option value="">Choose a source</option>
     </select></label><label class="sub">Offered load <select id="live-multicast-load" disabled>
       <option value="" hidden>Mixed</option>${
       [1, 1.25, 1.5, 2, 4, 8, 16, 32].map(n => `<option value="${n}">${n}×</option>`).join("")
     }</select></label><span class="sub" id="live-load-status" role="status"></span>` : "") +
+    `<span class="sub" id="live-feed-status" role="status"></span>` +
     `<span class="sub" id="live-status" role="status">loading the model…</span>`;
   const root = document.getElementById("root");
   root.insertBefore(bar, root.children[1]);
@@ -252,9 +417,19 @@ onmessage = async ({ data }) => {
       data.init.bundle.scenario_edits = edits;
       view = window.netView(data.init.bundle);
       pauseBtn.disabled = speed.disabled = false;
+      if (feedBtn) feedBtn.disabled = false;
       if (document.hidden) worker.postMessage({ paused: true });
       status.textContent = "running";
       status.title = (data.init.warnings || []).join("\n");
+    }
+    if (data.feedStatus && feedStatus) feedStatus.textContent = data.feedStatus;
+    if (data.controlStatus && feedStatus) feedStatus.textContent = data.controlStatus;
+    if (data.controlResp) {
+      const resolve = pendingControls.get(data.controlResp.id);
+      if (resolve) {
+        pendingControls.delete(data.controlResp.id);
+        resolve(JSON.parse(data.controlResp.json));
+      }
     }
     if (data.loadApplied && load && !done) {
       const change = data.loadApplied;
@@ -281,6 +456,38 @@ onmessage = async ({ data }) => {
         `${data.summary.events} events · ${failed ? failed + " requirement(s) failed" : "all requirements pass"}`);
     }
   };
+  const feedBtn = document.getElementById("live-feed-btn");
+  const feedFile = document.getElementById("live-feed-file");
+  const feedStatus = document.getElementById("live-feed-status");
+  const pendingControls = new Map();
+  let controlSeq = 0;
+  window.networkLiveControl = req => new Promise(resolve => {
+    const id = "ui_" + (++controlSeq);
+    pendingControls.set(id, resolve);
+    const json = typeof req === "string" ? req : JSON.stringify(req);
+    worker.postMessage({ controlReq: { id, json } });
+  });
+  if (feedBtn && feedFile) {
+    feedBtn.onclick = () => feedFile.click();
+    feedFile.onchange = async () => {
+      const file = feedFile.files?.[0];
+      if (!file || !view) return;
+      const bytes = await file.arrayBuffer();
+      const ports = feedMaps.length ? feedMaps : view.bundle().ports.slice(0, 1).map(p => ({
+        if_name: view.bundle().nodes[p.node].name,
+        node: view.bundle().nodes[p.node].name,
+        port: p.name,
+        mode: "replace",
+        ptp: "channel",
+        default_pcp: 0,
+        rewrite: null,
+      }));
+      worker.postMessage({
+        feedFile: { name: file.name, bytes, config: { ports, feed_scale: feedScale } },
+      }, [bytes]);
+      feedFile.value = "";
+    };
+  }
   worker.onerror = e => stop("error: " + (e.message || "the simulation worker did not start"));
   pauseBtn.onclick = () => {
     paused = !paused;
@@ -317,5 +524,15 @@ onmessage = async ({ data }) => {
     cancelAnimationFrame(drawing);
   });
   window.addEventListener("pageshow", e => { if (e.persisted && disposed) location.reload(); });
-  worker.postMessage({ wasm: WASM, board: BOARD, buckets: BUCKETS, rolling, edits });
+  const initFeedConfig = feedMaps.length ? { ports: feedMaps, feed_scale: feedScale } : null;
+  worker.postMessage({
+    wasm: WASM,
+    board: BOARD,
+    buckets: BUCKETS,
+    rolling,
+    edits,
+    wsUrl: withToken(wsUrl),
+    controlUrl: withToken(controlUrl),
+    feedConfig: initFeedConfig,
+  });
 })();

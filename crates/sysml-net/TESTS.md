@@ -2,7 +2,7 @@
 
 Measured with LLVM source-based coverage (`rustup component add llvm-tools-preview` + `scripts/sysml-net-coverage.py`).
 
-- **Baseline snapshot (2026-12-23):** **91.6% lines** (`16,151 / 17,623`), **90.2% functions** (`1,793 / 1,988`), **90.9% regions** across 34 source files, 40 integration test files, 22 unit tests, and 6 doc-tests.
+- **Baseline snapshot (2026-12-23):** **91.6% lines** (`16,177 / 17,651`), **90.2% functions** (`1,797 / 1,993`), **90.9% regions** across 34 source files, 40 integration test files, 22 unit tests, and 6 doc-tests.
 - **CI ratchet:** `.github/workflows/ci-pages.yml` enforces `--min-line-coverage 88` on `sysml-net` via `scripts/sysml-net-coverage.py`.
 
 ## Running Coverage Locally
@@ -31,7 +31,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 | `src/sim/copies.rs` | 96.9% | 100.0% | 95.6% | `l2_forwarding.rs`, `multicast.rs`, `packet_buffer_and_cells.rs` |
 | `src/sim/domains.rs` | 93.8% | 93.7% | 94.1% | `gptp.rs`, `gptp_domains.rs`, `pdelay.rs`, `ptp_tree.rs`, `phase2_gptp_relay.rs`, `sync_not_measured.rs`, `feed_and_control.rs` |
 | `src/sim/l2.rs` | 93.4% | 98.1% | 88.7% | `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
-| `src/sim/live.rs` | 91.8% | 88.9% | 90.2% | `live_sim.rs`, `live_edit.rs`, `live_laws.rs`, `live_state.rs`, `live_view.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs`, `feed_and_control.rs` |
+| `src/sim/live.rs` | 92.3% | 88.9% | 90.7% | `live_sim.rs`, `live_edit.rs`, `live_laws.rs`, `live_state.rs`, `live_view.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs`, `feed_and_control.rs` |
 | `src/sim/mcast.rs` | 88.4% | 89.7% | 85.8% | `multicast.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs` |
 | `src/sim/model_map.rs` | 90.1% | 100.0% | 89.3% | `live_state.rs`, `live_laws.rs`, `live_view.rs`, `phase1_multivlan.rs` |
 | `src/sim/pipeline.rs` | 89.8% | 100.0% | 89.5% | `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `mutation_log_pcap_suite.rs` |
@@ -44,8 +44,8 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 | `src/net/dynamics.rs` | 100.0% | 100.0% | 100.0% | `net/dynamics.rs` unit tests, `live_laws.rs` |
 | `src/net/draft.rs` | 96.6% | 100.0% | 87.1% | `net_drafts.rs`, `net_watch.rs` |
 | `src/net/reference.rs` | 98.7% | 95.5% | 99.0% | `rust_model.rs`, `sim_golden.rs`, `net_codegen.rs`, `tcam.rs` |
-| `src/feed.rs` | 90.4% | 75.0% | 89.9% | `feed_and_control.rs`, `crates/sysml-cli/tests/net_feed_control_cli.rs` |
-| `src/control.rs` | 93.1% | 76.1% | 87.9% | `feed_and_control.rs`, `crates/sysml-cli/tests/net_feed_control_cli.rs` |
+| `src/feed.rs` | 90.6% | 76.1% | 90.1% | `feed_and_control.rs`, `crates/sysml-cli/tests/net_feed_control_cli.rs`, `crates/sysml-cli/tests/net_serve_cli.rs`, `examples/network_live/tests/feed_and_control_wasm.rs` |
+| `src/control.rs` | 92.7% | 75.7% | 87.5% | `feed_and_control.rs`, `crates/sysml-cli/tests/net_feed_control_cli.rs`, `crates/sysml-cli/tests/net_serve_cli.rs`, `examples/network_live/tests/feed_and_control_wasm.rs` |
 | `src/elaborate.rs` | 84.4% | 86.4% | 86.7% | `sim_golden.rs`, `model_params.rs`, `rust_model.rs`, `queues.rs`, `multicast.rs` |
 | `src/check.rs` | 98.5% | 100.0% | 98.5% | `check.rs` unit tests, `config_check.rs`, `builder_matrix.rs`, `mutation_log_pcap_suite.rs` |
 | `src/builder.rs` | 94.8% | 95.7% | 97.0% | `builder.rs` unit tests, `builder_matrix.rs`, `net_import.rs` |
@@ -62,7 +62,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 ## Feature / Invariant → Test Suite
 
-- **Streaming PCAPNG feeder (`PcapNgFeeder`, `SpeedPacer`, `LiveSim::step_with_feed`/`run_with_feed`, LE/BE SHB, `if_tsresol`/`if_tsoffset`, RSYS `Watermark`/`SyncCredit`, backpressure, `HeaderRewrite`), sensor/MCU TX replacement & L2-less bridge forwarding, bidirectional gPTP port channeling (`wire::parse_ptp_message`), bounded `RingCaptureSink`, AI-agent `ControlSession` v1, and `rsysdsl net-sim --feed`/`--control`:** `tests/feed_and_control.rs`, `src/wire.rs` unit tests, `crates/sysml-cli/tests/net_feed_control_cli.rs`
+- **Streaming PCAPNG feeder (`PcapNgFeeder`, `SpeedPacer`, `LiveSim::step_with_feed`/`run_with_feed` with pipe backpressure, LE/BE SHB, `if_tsresol`/`if_tsoffset`, RSYS `Watermark`/`SyncCredit`, `HeaderRewrite`), sensor/MCU TX replacement & L2-less bridge forwarding, bidirectional gPTP port channeling (`wire::parse_ptp_message`), bounded `RingCaptureSink`, AI-agent `ControlSession` v1, WASM ABI, `rsysdsl net-sim --feed`/`--control`, and `rsysdsl net-serve`:** `tests/feed_and_control.rs`, `src/wire.rs` unit tests, `crates/sysml-cli/tests/net_feed_control_cli.rs`, `crates/sysml-cli/tests/net_serve_cli.rs`, `examples/network_live/tests/feed_and_control_wasm.rs`
 - **Zero-copy `Packet`, `BufferPool`, `HEADROOM = 16`, 256 B cells, `max_frames`, single-copy multicast SRAM (`TxDone` release), external injection:** `tests/packet_buffer_and_cells.rs`, `tests/packet_window.rs`, `src/sim.rs` + `src/net/packet.rs` unit tests
 - **L2 forwarding, VLAN tagging/untagging/Q-in-Q (`PushService`), MAC learning, ingress priority, ingress meters, mirror envelopes:** `tests/l2_forwarding.rs`, `tests/phase1_multivlan.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **Bridge TCAM classification (`normalize_untagged`, `match_envelope`, `ingress_vlan`, validation) & gPTP `0x88f7` visibility / 802.1AS bypass:** `tests/tcam.rs`, `tests/l2_forwarding.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`

@@ -352,12 +352,25 @@ impl ControlSession {
         }
     }
 
+    /// Drain queued external PCAPNG frames up to `up_to_ns` into the live simulator.
+    pub fn drain_feed_into(&mut self, up_to_ns: u64) -> Result<usize, String> {
+        let Some(feeder) = self.feeder.as_mut() else {
+            return Ok(0);
+        };
+        feeder.drain_into(&mut self.live, up_to_ns)
+    }
+
     /// Serialize outbound gPTP frames and credit blocks from the active feeder.
     pub fn poll_feed_tx(&mut self, force_credit: bool) -> Vec<u8> {
+        self.poll_feed_tx_with_speed(self.speed, force_credit)
+    }
+
+    /// Serialize outbound gPTP frames and credit blocks with an explicit replay speed.
+    pub fn poll_feed_tx_with_speed(&mut self, speed: f64, force_credit: bool) -> Vec<u8> {
         let Some(feeder) = self.feeder.as_mut() else {
             return Vec::new();
         };
-        feeder.poll_tx_bytes(&self.live, self.speed, force_credit)
+        feeder.poll_tx_bytes(&self.live, speed, force_credit)
     }
 
     /// Encode retained ring-capture frames as PCAPNG bytes.

@@ -2161,3 +2161,56 @@ fn speed_pacer_and_native_run_with_feed() {
         .any(|w| w == PCAPNG_CUSTOM_BLOCK.to_le_bytes());
     assert!(has_credit, "expected outbound SyncCredit custom block");
 }
+
+#[test]
+fn native_run_with_feed_backpressures_without_dropping() {
+    use sysml_net::feed::{FeedRunOptions, PcapNgFeeder};
+
+    // Tiny feeder caps (16 KiB / 32 frames) with 200 frames pushed from a fast in-memory reader
+    // under paced speed = 10.0: headroom gating must stall rx instead of dropping frames.
+    let cfg = FeedConfig {
+        ports: vec![PortFeedConfig {
+            if_name: "cam1".into(),
+            node: "cam1".into(),
+            port: "eth".into(),
+            mode: FeedMode::Replace,
+            ptp: ExternalPtpMode::Channel,
+            default_pcp: 0,
+            rewrite: None,
+        }],
+        max_buffer_bytes: 16 * 1024,
+        max_queued_frames: 32,
+        ..FeedConfig::default()
+    };
+    let feeder_probe = PcapNgFeeder::new(cfg.clone()).unwrap();
+    assert_eq!(feeder_probe.free_bytes(), 16 * 1024);
+    assert_eq!(feeder_probe.free_frames(), 32);
+    assert!(feeder_probe.can_accept(1024, 16));
+
+    let frame = eth_data(
+        [0x01, 0x00, 0x5e, 0x00, 0x01, 0x01],
+        [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+        None,
+        128,
+    );
+    let mut pcap = Vec::new();
+    pcap.extend(shb(true, u64::MAX));
+    pcap.extend(idb(true, 1, 65535, Some("cam1"), Some(9), None));
+    for i in 0..200u64 {
+        pcap.extend(epb(true, 0, (i + 1) * 100_000, &frame));
+    }
+
+    let mut live = LiveSim::new(mini_sensor_net(0.025)).unwrap();
+    let opts = FeedRunOptions {
+        step_ns: 1_000_000,
+        speed: 20.0,
+        poll_sleep_ms: 1,
+        read_chunk_bytes: 1024,
+    };
+    let (_summary, stats) = live
+        .run_with_feed(Cursor::new(pcap), None, cfg, opts)
+        .unwrap();
+    assert_eq!(stats.packets_dropped_backpressure, 0);
+    assert_eq!(stats.packets_parsed, 200);
+    assert_eq!(stats.packets_injected, 200);
+}
