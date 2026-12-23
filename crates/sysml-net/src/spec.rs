@@ -614,6 +614,28 @@ fn default_decimation() -> u32 {
     1
 }
 
+/// How a camera or periodic ECU pipeline schedules its frame ticks.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum FrameSync {
+    #[default]
+    FreeRunning,
+    DomainClock {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
+    ExternalSync {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
+    },
+}
+
+impl FrameSync {
+    pub fn is_free_running(&self) -> bool {
+        matches!(self, Self::FreeRunning)
+    }
+}
+
 /// A MIPI CSI-2 camera channel into an ECU port.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MipiChannelSpec {
@@ -633,17 +655,44 @@ pub struct MipiChannelSpec {
     pub bytes_per_frame: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rx_fifo_bytes: Option<f64>,
+    #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
+    pub sync: FrameSync,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_ppm: Option<f64>,
 }
 
-/// What triggers a reactive ECU processing pipeline.
+/// An input source sampled by a periodic ECU processing pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum PipelineTrigger {
+pub enum PipelineInput {
     MipiChannel { channel: String },
     EthStream { stream: String },
 }
 
-/// A reactive ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams.
+/// What triggers a reactive or periodic ECU processing pipeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PipelineTrigger {
+    MipiChannel {
+        channel: String,
+    },
+    EthStream {
+        stream: String,
+    },
+    Periodic {
+        fps: f64,
+        #[serde(default)]
+        phase_s: f64,
+        #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
+        sync: FrameSync,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<PipelineInput>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_fresh_input: bool,
+    },
+}
+
+/// A reactive or periodic ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PipelineSpec {
     pub name: String,

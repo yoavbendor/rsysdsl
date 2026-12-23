@@ -141,6 +141,8 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
             active_fraction: 0.8,
             bytes_per_frame: 2_073_600.0,
             rx_fifo_bytes: None,
+            sync: FrameSync::FreeRunning,
+            drift_ppm: None,
         });
 
         let grp = format!("log_grp_{i}");
@@ -361,6 +363,8 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
         active_fraction: 0.5,
         bytes_per_frame: 100_000.0,
         rx_fifo_bytes: None,
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
 
     let eth1 = net.stream("eth1_objects", "perception", "planning");
@@ -489,6 +493,8 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         active_fraction: 0.5, // 25 ms transfer
         bytes_per_frame: 60_000.0,
         rx_fifo_bytes: Some(100_000.0),
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
     net.mipi_channel(MipiChannelSpec {
         name: "vc1".into(),
@@ -503,6 +509,8 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         active_fraction: 0.5,
         bytes_per_frame: 60_000.0,
         rx_fifo_bytes: Some(100_000.0),
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
     // Channel 2 exceeds rx_fifo_bytes by itself on csi1.
     net.mipi_channel(MipiChannelSpec {
@@ -518,6 +526,8 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         active_fraction: 0.5,
         bytes_per_frame: 100_000.0,
         rx_fifo_bytes: Some(50_000.0),
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
 
     net.sim.duration_s = 0.25;
@@ -556,6 +566,8 @@ fn pipeline_overrun_drops_and_decimation() {
         active_fraction: 0.1, // 1 ms transfer
         bytes_per_frame: 10_000.0,
         rx_fifo_bytes: None,
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
 
     let s = net.stream("out", "ecu", "dst");
@@ -704,6 +716,8 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
         active_fraction: 0.8,
         bytes_per_frame: 1_000_000.0,
         rx_fifo_bytes: Some(2_000_000.0),
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
 
     net.pipeline(PipelineSpec {
@@ -765,6 +779,8 @@ fn net_sim_validates_mipi_and_pipeline_specs() {
         active_fraction: 0.8,
         bytes_per_frame: 1000.0,
         rx_fifo_bytes: None,
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
     assert!(NetSim::new(n.to_spec().unwrap()).is_err());
 
@@ -783,6 +799,8 @@ fn net_sim_validates_mipi_and_pipeline_specs() {
         active_fraction: 0.8,
         bytes_per_frame: 1000.0,
         rx_fifo_bytes: None,
+        sync: FrameSync::FreeRunning,
+        drift_ppm: None,
     });
     assert!(NetSim::new(n.to_spec().unwrap()).is_err());
 

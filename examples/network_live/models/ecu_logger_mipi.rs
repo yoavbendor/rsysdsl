@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 
 use sysml_net::net::{
-    Bridge, BridgeKind, Criticality, Dist, DistKind, Ecu, EndStation, EthPort, GptpDomain,
-    GptpProfile, GptpSyncLink, HostStack, L2Forwarding, Mcu, MipiChannelSpec, Network,
+    Bridge, BridgeKind, Criticality, Dist, DistKind, Ecu, EndStation, EthPort, FrameSync,
+    GptpDomain, GptpProfile, GptpSyncLink, HostStack, L2Forwarding, Mcu, MipiChannelSpec, Network,
     Packetization, PipelineSpec, PipelineTrigger, PortClock, PtpClock, Release, RequirementKind,
     StaticGroupEntry, StaticMacEntry, TimeSource, TraceLevel, TxPattern, UnknownMulticast,
     VlanDomain,
@@ -284,6 +284,8 @@ pub fn model() -> Network {
             active_fraction: 0.8,
             bytes_per_frame: 2_073_600.0,
             rx_fifo_bytes: Some(4_194_304.0),
+            sync: FrameSync::FreeRunning,
+            drift_ppm: None,
         });
     }
 

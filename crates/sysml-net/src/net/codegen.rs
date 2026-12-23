@@ -838,6 +838,30 @@ fn draft_stmt(d: &Draft) -> String {
     format!("    net.drafts.push({});\n", nest(&value))
 }
 
+fn frame_sync(s: &FrameSync) -> String {
+    match s {
+        FrameSync::FreeRunning => "FrameSync::FreeRunning".into(),
+        FrameSync::DomainClock { domain } => {
+            lit_all("FrameSync::DomainClock", vec![("domain", some(domain, text))])
+        }
+        FrameSync::ExternalSync { domain } => lit_all(
+            "FrameSync::ExternalSync",
+            vec![("domain", some(domain, text))],
+        ),
+    }
+}
+
+fn pipeline_input(input: &PipelineInput) -> String {
+    match input {
+        PipelineInput::MipiChannel { channel } => {
+            lit_all("PipelineInput::MipiChannel", vec![("channel", text(channel))])
+        }
+        PipelineInput::EthStream { stream } => {
+            lit_all("PipelineInput::EthStream", vec![("stream", text(stream))])
+        }
+    }
+}
+
 fn mipi_channel_stmt(ch: &MipiChannelSpec) -> String {
     let value = lit_all(
         "MipiChannelSpec",
@@ -854,6 +878,8 @@ fn mipi_channel_stmt(ch: &MipiChannelSpec) -> String {
             ("active_fraction", float(&ch.active_fraction)),
             ("bytes_per_frame", float(&ch.bytes_per_frame)),
             ("rx_fifo_bytes", some(&ch.rx_fifo_bytes, float)),
+            ("sync", frame_sync(&ch.sync)),
+            ("drift_ppm", some(&ch.drift_ppm, float)),
         ],
     );
     format!("    net.mipi_channel({});\n", nest(&value))
@@ -867,6 +893,22 @@ fn pipeline_trigger(t: &PipelineTrigger) -> String {
         PipelineTrigger::EthStream { stream } => {
             lit_all("PipelineTrigger::EthStream", vec![("stream", text(stream))])
         }
+        PipelineTrigger::Periodic {
+            fps,
+            phase_s,
+            sync,
+            inputs,
+            require_fresh_input,
+        } => lit_all(
+            "PipelineTrigger::Periodic",
+            vec![
+                ("fps", float(fps)),
+                ("phase_s", float(phase_s)),
+                ("sync", frame_sync(sync)),
+                ("inputs", list(inputs, pipeline_input)),
+                ("require_fresh_input", boolean(require_fresh_input)),
+            ],
+        ),
     }
 }
 

@@ -29,9 +29,9 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub use crate::spec::{
-    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, GptpSyncLink, IngressMeter,
+    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IngressMeter,
     IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
-    MipiChannelSpec, MirrorEnvelope, PipelineSpec, PipelineTrigger, PortVectorMode,
+    MipiChannelSpec, MirrorEnvelope, PipelineInput, PipelineSpec, PipelineTrigger, PortVectorMode,
     StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint,
     TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
 };

@@ -405,7 +405,7 @@ enum Ev {
     },
     MipiFrameStart {
         channel: u32,
-        k: u32,
+        k: u64,
     },
     MipiFrameEnd {
         channel: u32,
@@ -415,6 +415,10 @@ enum Ev {
     PipelineTriggerEth {
         stream: u32,
         origin_ns: u64,
+    },
+    PipelineTick {
+        pipeline: u32,
+        k: u64,
     },
     PipelineComplete {
         pipeline: u32,
@@ -739,6 +743,8 @@ pub struct NetSim {
     pipelines: Vec<pipeline::PipelineRt>,
     mipi_to_pipelines: Vec<Vec<usize>>,
     stream_to_pipelines: Vec<Vec<usize>>,
+    mipi_to_inputs: Vec<Vec<(usize, usize)>>,
+    stream_to_inputs: Vec<Vec<(usize, usize)>>,
 }
 
 /// Packet capture at selected ports (see [`NetSim::capture_ports`]).
@@ -1361,6 +1367,8 @@ impl NetSim {
             pipelines: Vec::new(),
             mipi_to_pipelines: Vec::new(),
             stream_to_pipelines: Vec::new(),
+            mipi_to_inputs: Vec::new(),
+            stream_to_inputs: Vec::new(),
         };
         sim.window_depth = sim
             .spec
@@ -1449,6 +1457,7 @@ impl NetSim {
             );
         }
         self.schedule_initial_mipi(&mut q);
+        self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
@@ -1503,6 +1512,7 @@ impl NetSim {
             Ev::PipelineTriggerEth { stream, origin_ns } => {
                 self.trigger_eth_pipelines(now, stream as usize, origin_ns, q)
             }
+            Ev::PipelineTick { pipeline, k } => self.on_pipeline_tick(now, pipeline, k, q),
             Ev::PipelineComplete {
                 pipeline,
                 origin_ns,
@@ -2390,7 +2400,9 @@ impl NetSim {
                 span,
             );
         }
-        if !self.stream_to_pipelines[si as usize].is_empty() {
+        if !self.stream_to_pipelines[si as usize].is_empty()
+            || !self.stream_to_inputs[si as usize].is_empty()
+        {
             let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);
             if done <= now {
                 self.trigger_eth_pipelines(now, si as usize, origin_ns, q);
