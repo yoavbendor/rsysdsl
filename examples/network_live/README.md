@@ -87,3 +87,49 @@ automotive architecture:
 python3 scripts/build-network-live.py examples/network_live/models/ecu_logger_mipi.rs -o /tmp/ecu-logger-mipi.html
 ```
 
+## 6-FPS Harmonic System Burst Lab (`harmonic_burst_lab.rs`)
+
+`models/harmonic_burst_lab.rs` (`pub fn model() -> Network` and
+`pub fn model_with_sync(synced: bool, staggered: bool) -> Network`) models 6 harmonic frame rates
+(`9, 10, 18, 20, 30, 36 fps`) across 4 MIPI CSI-2 cameras (`cam_30`, `cam_36`, `cam_18`, `cam_20`)
+and 3 ECUs (`ecu_vision`, `ecu_fusion`, `ecu_planner`) connected through a core `TimeAware` L2
+switch (`sw_core`) to `logger_pc` and `mcu_ctrl`:
+
+- VLAN 100: multicast logging streams from all 6 periodic pipelines to `logger_pc.eth`
+  (with `HostStack` RX sink budget).
+- VLAN 200: unicast inter-ECU perception (`ecu_vision`/`ecu_fusion` -> `ecu_planner`) and
+  control (`ecu_planner` -> `mcu_ctrl`).
+- VLAN 300: unicast health telemetry to `logger_pc.eth`.
+- `model_with_sync(synced, staggered)` lets you compare clock-synced aligned (`t = 1.0 s` /
+  `2.0 s` correlated harmonic burst), clock-synced staggered, and free-running drifting schedules.
+
+```sh
+python3 scripts/build-network-live.py examples/network_live/models/harmonic_burst_lab.rs -o /tmp/harmonic-burst-lab.html
+```
+
+## 2-Switch, 3-ECU, 2-MCU, 3-Port Dual-Clock ADAS Logger (`multi_ecu_adas_logger.rs`)
+
+`models/multi_ecu_adas_logger.rs` (`pub fn model() -> Network`) models a multi-zone ADAS
+logging architecture:
+
+- `sw_front` & `sw_rear`: `TimeAware` L2 bridges linked by a 2.5 Gbps trunk carrying VLANs 100,
+  200, 300, and 400.
+- `ecu_front`: 2 `DomainClock`-synced MIPI cameras @ 30 fps + 30 fps ISP pipeline emitting VLAN
+  100 multicast logging and VLAN 200 perception to `ecu_central`.
+- `ecu_rear`: 2 `DomainClock`-synced MIPI cameras @ 20 fps + 20 fps ISP pipeline emitting VLAN
+  100 multicast logging and VLAN 200 perception to `ecu_central`.
+- `ecu_central`: `veh_domain` Grandmaster + 18 fps fusion pipeline collecting `perc_front` &
+  `perc_rear` -> VLAN 200 control (`ctrl_chassis` to `mcu_chassis`), VLAN 100 multicast
+  `fusion_log`, and VLAN 300 periodic health.
+- `mcu_chassis`: gPTP slave in `veh_domain`, receives VLAN 200 control and emits 10 fps VLAN 300
+  health to `logger_pc.eth0`.
+- `mcu_time_aux`: `aux_domain` Grandmaster (`TimeSource::External`), emits 9 fps VLAN 400
+  diagnostics to `logger_pc.eth2`.
+- `logger_pc`: 3 Ethernet ports (`eth0` VLANs `[100, 300]` locked to `veh_domain`, `eth1` VLAN
+  `[100]` redundant multicast port, `eth2` VLAN `[400]` with `PortClock` `clock_aux` locked to
+  `aux_domain`) and an NVMe `HostStack` RX sink budget.
+
+```sh
+python3 scripts/build-network-live.py examples/network_live/models/multi_ecu_adas_logger.rs -o /tmp/multi-ecu-adas-logger.html
+```
+
