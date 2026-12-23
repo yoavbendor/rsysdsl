@@ -379,6 +379,168 @@ pub fn ptp_message(msg: &PtpMsg, h: &PtpHeader) -> Vec<u8> {
     b
 }
 
+/// IEEE 802.1Q tag `(pcp, vid)`.
+pub type VlanTag = (u8, u16);
+
+/// Unwrap an Ethernet frame carrying IEEE 802.1AS (`0x88f7`), with or without an 802.1Q tag.
+/// Returns `(Option<(pcp, vid)>, ptp_payload)`.
+pub fn parse_eth_ptp_payload(frame: &[u8]) -> Option<(Option<VlanTag>, &[u8])> {
+    if frame.len() < 14 {
+        return None;
+    }
+    let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
+    if ethertype == ETH_VLAN {
+        if frame.len() < 18 {
+            return None;
+        }
+        let inner = u16::from_be_bytes([frame[16], frame[17]]);
+        if inner != ETH_PTP {
+            return None;
+        }
+        let tci = u16::from_be_bytes([frame[14], frame[15]]);
+        let pcp = (tci >> 13) as u8;
+        let vid = tci & 0x0fff;
+        Some((Some((pcp, vid)), &frame[18..]))
+    } else if ethertype == ETH_PTP {
+        Some((None, &frame[14..]))
+    } else {
+        None
+    }
+}
+
+/// Decode a 10-byte PTP timestamp (48-bit seconds, 32-bit nanoseconds) relative to `epoch_s`.
+fn parse_ptp_timestamp(bytes: &[u8], epoch_s: u64) -> Result<f64, String> {
+    if bytes.len() < 10 {
+        return Err("truncated PTP timestamp".into());
+    }
+    let mut sec_buf = [0u8; 8];
+    sec_buf[2..].copy_from_slice(&bytes[..6]);
+    let sec = u64::from_be_bytes(sec_buf);
+    let nsec = u32::from_be_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]);
+    if nsec >= 1_000_000_000 {
+        return Err(format!("invalid PTP timestamp nanoseconds {nsec}"));
+    }
+    let delta = sec as i128 * 1_000_000_000 + nsec as i128 - epoch_s as i128 * 1_000_000_000;
+    Ok(delta as f64)
+}
+
+/// Parse an IEEE 802.1AS-2020 message (inverse of [`ptp_message`]), without Ethernet framing.
+pub fn parse_ptp_message(bytes: &[u8], epoch_s: u64) -> Result<(PtpMsg, PtpHeader), String> {
+    if bytes.len() < 34 {
+        return Err(format!(
+            "gPTP message too short ({} bytes, need at least 34)",
+            bytes.len()
+        ));
+    }
+    let msg_len = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+    if msg_len < 34 || msg_len > bytes.len() {
+        return Err(format!(
+            "invalid gPTP messageLength {msg_len} for buffer length {}",
+            bytes.len()
+        ));
+    }
+    let major_ver = bytes[1] & 0x0f;
+    if major_ver != 2 {
+        return Err(format!("unsupported PTP major version {major_ver}"));
+    }
+    let mtype = bytes[0] & 0x0f;
+    let domain = bytes[4];
+    let corr_ns = i64::from_be_bytes(bytes[8..16].try_into().unwrap()) as f64 / 65536.0;
+    let mut clock_id = [0u8; 8];
+    clock_id.copy_from_slice(&bytes[20..28]);
+    let port_num = u16::from_be_bytes([bytes[28], bytes[29]]);
+    let sequence_id = u16::from_be_bytes([bytes[30], bytes[31]]);
+    let log_interval = bytes[33] as i8;
+    let header = PtpHeader {
+        domain,
+        source: (clock_id, port_num),
+        sequence_id,
+        log_interval,
+        epoch_s,
+    };
+    let msg = match mtype {
+        0x0 => {
+            if msg_len < 44 {
+                return Err(format!("truncated gPTP Sync ({msg_len} bytes)"));
+            }
+            PtpMsg::Sync
+        }
+        0x8 => {
+            if msg_len < 44 {
+                return Err(format!("truncated gPTP Follow_Up ({msg_len} bytes)"));
+            }
+            let origin_ns = parse_ptp_timestamp(&bytes[34..44], epoch_s)?;
+            let (rate_ratio, time_base) = if msg_len >= 76
+                && bytes[44..46] == [0x00, 0x03]
+                && u16::from_be_bytes([bytes[46], bytes[47]]) == 28
+                && bytes[48..54] == [0x00, 0x80, 0xc2, 0x00, 0x00, 0x01]
+            {
+                let csro = i32::from_be_bytes(bytes[54..58].try_into().unwrap());
+                let rr = 1.0 + csro as f64 / 2f64.powi(41);
+                let indicator = u16::from_be_bytes([bytes[58], bytes[59]]);
+                let mut phase_buf = if bytes[60] & 0x80 != 0 {
+                    [0xffu8; 16]
+                } else {
+                    [0u8; 16]
+                };
+                phase_buf[4..].copy_from_slice(&bytes[60..72]);
+                let last_phase_change_ns = i128::from_be_bytes(phase_buf) as f64 / 65536.0;
+                (
+                    rr,
+                    TimeBase {
+                        indicator,
+                        last_phase_change_ns,
+                    },
+                )
+            } else {
+                (1.0, TimeBase::default())
+            };
+            PtpMsg::FollowUp {
+                origin_ns,
+                correction_ns: corr_ns,
+                rate_ratio,
+                time_base,
+            }
+        }
+        0x2 => {
+            if msg_len < 54 {
+                return Err(format!("truncated gPTP Pdelay_Req ({msg_len} bytes)"));
+            }
+            PtpMsg::PdelayReq
+        }
+        0x3 => {
+            if msg_len < 54 {
+                return Err(format!("truncated gPTP Pdelay_Resp ({msg_len} bytes)"));
+            }
+            let t2_ns = parse_ptp_timestamp(&bytes[34..44], epoch_s)? + corr_ns;
+            let mut req_id = [0u8; 8];
+            req_id.copy_from_slice(&bytes[44..52]);
+            let req_port = u16::from_be_bytes([bytes[52], bytes[53]]);
+            PtpMsg::PdelayResp {
+                t2_ns,
+                requester: (req_id, req_port),
+            }
+        }
+        0xa => {
+            if msg_len < 54 {
+                return Err(format!(
+                    "truncated gPTP Pdelay_Resp_Follow_Up ({msg_len} bytes)"
+                ));
+            }
+            let t3_ns = parse_ptp_timestamp(&bytes[34..44], epoch_s)? + corr_ns;
+            let mut req_id = [0u8; 8];
+            req_id.copy_from_slice(&bytes[44..52]);
+            let req_port = u16::from_be_bytes([bytes[52], bytes[53]]);
+            PtpMsg::PdelayRespFu {
+                t3_ns,
+                requester: (req_id, req_port),
+            }
+        }
+        _ => return Err(format!("unsupported gPTP messageType 0x{mtype:x}")),
+    };
+    Ok((msg, header))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +686,136 @@ mod tests {
         ] {
             assert_eq!(ptp_message(&m, &h).len(), 54);
         }
+    }
+
+    #[test]
+    fn ptp_parse_round_trips_and_validates() {
+        let epoch_s = 1_767_225_637u64;
+        let h = PtpHeader {
+            domain: 3,
+            source: (clock_identity(2), 1),
+            sequence_id: 9,
+            log_interval: -3,
+            epoch_s,
+        };
+        let (m, ph) = parse_ptp_message(&ptp_message(&PtpMsg::Sync, &h), epoch_s).unwrap();
+        assert_eq!(m, PtpMsg::Sync);
+        assert_eq!(ph, h);
+
+        let fu_in = PtpMsg::FollowUp {
+            origin_ns: 2_000_000_005.25,
+            correction_ns: 1.5,
+            rate_ratio: 1.0 + 1e-6,
+            time_base: TimeBase {
+                indicator: 7,
+                last_phase_change_ns: -1.5,
+            },
+        };
+        let fu_bytes = ptp_message(&fu_in, &h);
+        let (m, ph) = parse_ptp_message(&fu_bytes, epoch_s).unwrap();
+        assert_eq!(ph, h);
+        match m {
+            PtpMsg::FollowUp {
+                origin_ns,
+                correction_ns,
+                rate_ratio,
+                time_base,
+            } => {
+                assert_eq!(origin_ns, 2_000_000_005.0);
+                assert!((correction_ns - 1.75).abs() < 1e-4);
+                assert!((rate_ratio - (1.0 + 1e-6)).abs() < 1e-11);
+                assert_eq!(time_base.indicator, 7);
+                assert!((time_base.last_phase_change_ns - (-1.5)).abs() < 1e-4);
+            }
+            _ => panic!("expected FollowUp"),
+        }
+
+        // FollowUp without TLV defaults rate_ratio=1.0 and TimeBase::default()
+        let mut short_fu = fu_bytes[..44].to_vec();
+        short_fu[2..4].copy_from_slice(&44u16.to_be_bytes());
+        let (m, _) = parse_ptp_message(&short_fu, epoch_s).unwrap();
+        match m {
+            PtpMsg::FollowUp {
+                rate_ratio,
+                time_base,
+                ..
+            } => {
+                assert_eq!(rate_ratio, 1.0);
+                assert_eq!(time_base, TimeBase::default());
+            }
+            _ => panic!("expected FollowUp"),
+        }
+
+        let (m, ph) = parse_ptp_message(&ptp_message(&PtpMsg::PdelayReq, &h), epoch_s).unwrap();
+        assert_eq!(m, PtpMsg::PdelayReq);
+        assert_eq!(ph, h);
+
+        let resp = PtpMsg::PdelayResp {
+            t2_ns: -1.5,
+            requester: (clock_identity(1), 2),
+        };
+        let (m, ph) = parse_ptp_message(&ptp_message(&resp, &h), epoch_s).unwrap();
+        assert_eq!(ph.log_interval, 0x7f);
+        assert_eq!(
+            m,
+            PtpMsg::PdelayResp {
+                t2_ns: -1.5,
+                requester: (clock_identity(1), 2),
+            }
+        );
+
+        let resp_fu = PtpMsg::PdelayRespFu {
+            t3_ns: 12_345.25,
+            requester: (clock_identity(4), 3),
+        };
+        let (m, _) = parse_ptp_message(&ptp_message(&resp_fu, &h), epoch_s).unwrap();
+        assert_eq!(m, resp_fu);
+
+        // Ethernet unwrapping: untagged, VLAN-tagged, and non-PTP
+        let mut untagged = eth_header(GPTP_MAC, port_mac(0, 0), None, ETH_PTP);
+        untagged.extend(ptp_message(&PtpMsg::Sync, &h));
+        let (tag, payload) = parse_eth_ptp_payload(&untagged).unwrap();
+        assert_eq!(tag, None);
+        assert_eq!(payload.len(), 44);
+
+        let mut tagged = eth_header(GPTP_MAC, port_mac(0, 0), Some((6, 42)), ETH_PTP);
+        tagged.extend(ptp_message(&PtpMsg::Sync, &h));
+        let (tag, payload) = parse_eth_ptp_payload(&tagged).unwrap();
+        assert_eq!(tag, Some((6, 42)));
+        assert_eq!(payload.len(), 44);
+
+        assert!(parse_eth_ptp_payload(&[0; 10]).is_none());
+        assert!(
+            parse_eth_ptp_payload(&eth_header(GPTP_MAC, port_mac(0, 0), None, ETH_IPV4)).is_none()
+        );
+        assert!(parse_eth_ptp_payload(&eth_header(
+            GPTP_MAC,
+            port_mac(0, 0),
+            Some((6, 1)),
+            ETH_IPV4
+        ))
+        .is_none());
+        assert!(parse_eth_ptp_payload(&[0u8; 16]).is_none());
+        let mut short_vlan = [0u8; 16];
+        short_vlan[12..14].copy_from_slice(&ETH_VLAN.to_be_bytes());
+        assert!(parse_eth_ptp_payload(&short_vlan).is_none());
+
+        // Error paths
+        assert!(parse_ptp_message(&[0u8; 10], epoch_s).is_err());
+        let mut bad_len = ptp_message(&PtpMsg::Sync, &h);
+        bad_len[2..4].copy_from_slice(&100u16.to_be_bytes());
+        assert!(parse_ptp_message(&bad_len, epoch_s).is_err());
+        let mut bad_ver = ptp_message(&PtpMsg::Sync, &h);
+        bad_ver[1] = 0x11;
+        assert!(parse_ptp_message(&bad_ver, epoch_s).is_err());
+        let mut bad_type = ptp_message(&PtpMsg::Sync, &h);
+        bad_type[0] = 0x1b;
+        assert!(parse_ptp_message(&bad_type, epoch_s).is_err());
+        let mut bad_nsec = ptp_message(&fu_in, &h);
+        bad_nsec[40..44].copy_from_slice(&1_000_000_000u32.to_be_bytes());
+        assert!(parse_ptp_message(&bad_nsec, epoch_s).is_err());
+        let mut trunc_sync = ptp_message(&PtpMsg::Sync, &h)[..34].to_vec();
+        trunc_sync[2..4].copy_from_slice(&34u16.to_be_bytes());
+        assert!(parse_ptp_message(&trunc_sync, epoch_s).is_err());
     }
 }

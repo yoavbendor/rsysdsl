@@ -2,7 +2,7 @@
 
 Measured with LLVM source-based coverage (`rustup component add llvm-tools-preview` + `scripts/sysml-net-coverage.py`).
 
-- **Baseline snapshot (2026-12-23):** **91.7% lines** (`13,783 / 15,025`), **92.9% functions** (`1,594 / 1,716`), **91.3% regions** across 32 source files, 39 integration test files, 21 unit tests, and 6 doc-tests.
+- **Baseline snapshot (2026-12-23):** **91.8% lines** (`16,000 / 17,433`), **90.5% functions** (`1,781 / 1,969`), **91.0% regions** across 34 source files, 40 integration test files, 22 unit tests, and 6 doc-tests.
 - **CI ratchet:** `.github/workflows/ci-pages.yml` enforces `--min-line-coverage 88` on `sysml-net` via `scripts/sysml-net-coverage.py`.
 
 ## Running Coverage Locally
@@ -25,31 +25,33 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 | Source module | Line% | Fn% | Reg% | Primary tests |
 | --- | ---: | ---: | ---: | --- |
-| `src/sim.rs` | 92.7% | 92.3% | 92.5% | `sim.rs` unit tests, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `sim_speed.rs` (`--ignored`) |
-| `src/sim/bound.rs` | 94.7% | 97.3% | 95.5% | `burst_bounds.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs` |
-| `src/sim/classify.rs` | 94.9% | 100.0% | 90.3% | `tcam.rs`, `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
+| `src/sim.rs` | 91.0% | 89.2% | 90.6% | `sim.rs` unit tests, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `feed_and_control.rs`, `sim_speed.rs` (`--ignored`) |
+| `src/sim/bound.rs` | 95.3% | 97.3% | 95.8% | `burst_bounds.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs` |
+| `src/sim/classify.rs` | 95.4% | 100.0% | 92.0% | `tcam.rs`, `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
 | `src/sim/copies.rs` | 96.9% | 100.0% | 95.6% | `l2_forwarding.rs`, `multicast.rs`, `packet_buffer_and_cells.rs` |
-| `src/sim/domains.rs` | 93.6% | 93.5% | 94.2% | `gptp.rs`, `gptp_domains.rs`, `pdelay.rs`, `ptp_tree.rs`, `phase2_gptp_relay.rs`, `sync_not_measured.rs` |
+| `src/sim/domains.rs` | 93.8% | 93.7% | 94.1% | `gptp.rs`, `gptp_domains.rs`, `pdelay.rs`, `ptp_tree.rs`, `phase2_gptp_relay.rs`, `sync_not_measured.rs`, `feed_and_control.rs` |
 | `src/sim/l2.rs` | 93.4% | 98.1% | 88.7% | `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
-| `src/sim/live.rs` | 92.2% | 97.9% | 91.6% | `live_sim.rs`, `live_edit.rs`, `live_laws.rs`, `live_state.rs`, `live_view.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
+| `src/sim/live.rs` | 97.5% | 98.1% | 96.7% | `live_sim.rs`, `live_edit.rs`, `live_laws.rs`, `live_state.rs`, `live_view.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs`, `feed_and_control.rs` |
 | `src/sim/mcast.rs` | 88.4% | 89.7% | 85.8% | `multicast.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs` |
-| `src/sim/model_map.rs` | 89.5% | 100.0% | 88.8% | `live_state.rs`, `live_laws.rs`, `live_view.rs`, `phase1_multivlan.rs` |
+| `src/sim/model_map.rs` | 90.1% | 100.0% | 89.3% | `live_state.rs`, `live_laws.rs`, `live_view.rs`, `phase1_multivlan.rs` |
 | `src/sim/pipeline.rs` | 89.8% | 100.0% | 89.5% | `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `mutation_log_pcap_suite.rs` |
 | `src/sim/timing_tree.rs` | 96.8% | 100.0% | 98.0% | `ptp_tree.rs`, `gptp_domains.rs`, `phase2_gptp_relay.rs`, `coverage_hardening.rs` |
-| `src/net/mod.rs` | 90.3% | 86.9% | 88.8% | `rust_model.rs`, `shared_types.rs`, `live_state.rs`, `net_drafts.rs`, doc-tests |
+| `src/net/mod.rs` | 90.9% | 86.9% | 89.5% | `rust_model.rs`, `shared_types.rs`, `live_state.rs`, `net_drafts.rs`, doc-tests |
 | `src/net/lower.rs` | 94.6% | 98.3% | 93.8% | `rust_model.rs`, `net_import.rs`, `net_drafts.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs` |
-| `src/net/import.rs` | 87.2% | 86.4% | 84.4% | `net_import.rs`, `shared_types.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
+| `src/net/import.rs` | 87.4% | 88.1% | 85.0% | `net_import.rs`, `shared_types.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
 | `src/net/codegen.rs` | 91.6% | 91.5% | 90.5% | `net_codegen.rs`, `packet_buffer_and_cells.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
-| `src/net/packet.rs` | 88.2% | 92.3% | 88.9% | `net/packet.rs` unit tests, `packet_window.rs`, `packet_buffer_and_cells.rs`, `tcam.rs`, `l2_forwarding.rs`, `coverage_hardening.rs` |
+| `src/net/packet.rs` | 88.3% | 92.3% | 89.0% | `net/packet.rs` unit tests, `packet_window.rs`, `packet_buffer_and_cells.rs`, `tcam.rs`, `l2_forwarding.rs`, `coverage_hardening.rs` |
 | `src/net/dynamics.rs` | 100.0% | 100.0% | 100.0% | `net/dynamics.rs` unit tests, `live_laws.rs` |
 | `src/net/draft.rs` | 96.6% | 100.0% | 87.1% | `net_drafts.rs`, `net_watch.rs` |
 | `src/net/reference.rs` | 98.7% | 95.5% | 99.0% | `rust_model.rs`, `sim_golden.rs`, `net_codegen.rs`, `tcam.rs` |
+| `src/feed.rs` | 90.7% | 73.7% | 90.0% | `feed_and_control.rs` |
+| `src/control.rs` | 93.0% | 75.6% | 87.7% | `feed_and_control.rs` |
 | `src/elaborate.rs` | 84.4% | 86.4% | 86.7% | `sim_golden.rs`, `model_params.rs`, `rust_model.rs`, `queues.rs`, `multicast.rs` |
 | `src/check.rs` | 98.5% | 100.0% | 98.5% | `check.rs` unit tests, `config_check.rs`, `builder_matrix.rs`, `mutation_log_pcap_suite.rs` |
 | `src/builder.rs` | 94.8% | 95.7% | 97.0% | `builder.rs` unit tests, `builder_matrix.rs`, `net_import.rs` |
-| `src/wire.rs` | 100.0% | 100.0% | 100.0% | `wire.rs` unit tests, `sim_capture.rs`, `packet_window.rs`, `capture.rs` |
+| `src/wire.rs` | 98.2% | 100.0% | 98.8% | `wire.rs` unit tests, `sim_capture.rs`, `packet_window.rs`, `capture.rs`, `feed_and_control.rs` |
 | `src/packet.rs` | 91.4% | 90.9% | 86.3% | `packet.rs` unit tests, `capture.rs`, `sim_capture.rs` |
-| `src/capture.rs` | 78.4% | 72.7% | 75.0% | `capture.rs`, `sim_capture.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
+| `src/capture.rs` | 84.0% | 60.0% | 79.0% | `capture.rs`, `sim_capture.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs`, `feed_and_control.rs` |
 | `src/observe.rs` | 94.2% | 91.5% | 92.7% | `observe.rs` unit tests, `run_dir.rs`, `sim_golden.rs`, `view.rs` |
 | `src/columnar.rs` | 90.6% | 82.4% | 83.4% | `run_dir.rs`, `view.rs`, `coverage_hardening.rs` |
 | `src/view.rs` | 93.0% | 89.8% | 91.7% | `view.rs`, `live_view.rs`, `phase1_multivlan.rs` |
@@ -60,6 +62,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 ## Feature / Invariant → Test Suite
 
+- **Streaming PCAPNG feeder (`PcapNgFeeder`, LE/BE SHB, `if_tsresol`/`if_tsoffset`, RSYS `Watermark`/`SyncCredit`, backpressure, `HeaderRewrite`), sensor/MCU TX replacement & L2-less bridge forwarding, bidirectional gPTP port channeling (`wire::parse_ptp_message`), bounded `RingCaptureSink`, and AI-agent `ControlSession` v1:** `tests/feed_and_control.rs`, `src/wire.rs` unit tests
 - **Zero-copy `Packet`, `BufferPool`, `HEADROOM = 16`, 256 B cells, `max_frames`, single-copy multicast SRAM (`TxDone` release), external injection:** `tests/packet_buffer_and_cells.rs`, `tests/packet_window.rs`, `src/sim.rs` + `src/net/packet.rs` unit tests
 - **L2 forwarding, VLAN tagging/untagging/Q-in-Q (`PushService`), MAC learning, ingress priority, ingress meters, mirror envelopes:** `tests/l2_forwarding.rs`, `tests/phase1_multivlan.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **Bridge TCAM classification (`normalize_untagged`, `match_envelope`, `ingress_vlan`, validation) & gPTP `0x88f7` visibility / 802.1AS bypass:** `tests/tcam.rs`, `tests/l2_forwarding.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
@@ -73,8 +76,8 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 ## Remaining Coldest Files (Next Coverage Targets)
 
-1. `src/capture.rs` (**78.4%**, 22 missed lines) — defensive `> 4 GiB` block / `> u32::MAX` interface overflow guards and error paths.
-2. `src/net/packet.rs` (**83.7%**, 143 missed lines) — IPv6 fragment-header edge cases and `read_range` / `PayloadDesc::Data` boundary paths.
-3. `src/elaborate.rs` (**84.4%**, 186 missed lines) — legacy SysML attribute parsing error/fallback branches.
-4. `src/watch.rs` (**85.1%**, 46 missed lines) — diff formatting branches for rare model deltas.
-5. `src/columnar.rs` (**85.9%**, 45 missed lines) — Arrow/IPC schema error paths.
+1. `src/capture.rs` (**84.0%**, 30 missed lines) — defensive `> 4 GiB` block / `> u32::MAX` interface overflow guards and error paths.
+2. `src/elaborate.rs` (**84.4%**, 186 missed lines) — legacy SysML attribute parsing error/fallback branches.
+3. `src/model.rs` (**86.7%**, 4 missed lines) — compile-time invariant helpers.
+4. `src/watch.rs` (**86.7%**, 41 missed lines) — diff formatting branches for rare model deltas.
+5. `src/net/import.rs` (**87.4%**, 60 missed lines) — rare round-trip import fallback branches.
