@@ -22,53 +22,23 @@ This document captures the 4-PR plan and implementation handoff for streaming PC
 - `crates/sysml-net/src/control.rs`: `ControlSession` v1 (JSON commands for `GetState`, `GetSchema`, `Patch` live/structural with `dry_run`, `Step`, `SetPaused`, `SetSpeed`, `Reset`, `SelectBoard`, `ExportRust`, `ExportSysml`, subscriptions).
 - Tests: `crates/sysml-net/tests/feed_and_control.rs`.
 
-### PR 2 — Native Runner & `rsysdsl net-sim` CLI — **THIS PR**
+### PR 2 — Native Runner & `rsysdsl net-sim` CLI — **MERGED (#95)**
 - `crates/sysml-net/src/feed.rs`: `SpeedPacer` (pure arithmetic, `wasm32`-safe) and `FeedRunOptions`.
-- `crates/sysml-net/src/sim/live.rs`: `LiveSim::stream_to`, `LiveSim::step_with_feed` (`wasm32`-safe), and `#[cfg(not(target_arch = "wasm32"))] LiveSim::run_with_feed` (background reader thread + `sync_channel(64)` + `SpeedPacer` + outbound `poll_tx_bytes` flushing).
+- `crates/sysml-net/src/sim/live.rs`: `LiveSim::stream_to`, `LiveSim::step_with_feed` (`wasm32`-safe), and `#[cfg(not(target_arch = "wasm32"))] LiveSim::run_with_feed`.
 - `crates/sysml-net/src/control.rs`: `ControlSession::{into_live, set_paused, set_speed}`.
-- `crates/sysml-cli/src/net_control.rs` & `crates/sysml-cli/src/net.rs`: `rsysdsl net-sim` flags:
-  - `--feed <FILE|->`, `--feed-out <FILE|->`, `--feed-map <IF=NODE.PORT[:replace|overlay][:channel|passthrough|drop]>` (repeatable), `--feed-mode`, `--feed-ptp`, `--feed-scale`, `--speed`, `--control <stdio|unix:PATH|tcp:ADDR>`, `--start-paused`.
-  - Clean EOF handling when paused, Unix socket cleanup on drop, stdout summary suppression when `--control stdio` or `--feed-out -` owns stdout.
-- Tests: `crates/sysml-cli/tests/net_feed_control_cli.rs` + `speed_pacer_and_native_run_with_feed` in `crates/sysml-net/tests/feed_and_control.rs`.
+- `crates/sysml-cli/src/net_control.rs` & `crates/sysml-cli/src/net.rs`: `rsysdsl net-sim` flags (`--feed`, `--feed-out`, `--feed-map`, `--feed-mode`, `--feed-ptp`, `--feed-scale`, `--speed`, `--control <stdio|unix:PATH|tcp:ADDR>`, `--start-paused`).
+- Tests: `crates/sysml-cli/tests/net_feed_control_cli.rs` + `speed_pacer_and_native_run_with_feed`.
+
+### PR 3 — Native Pipe Backpressure, WASM ABI, Browser Worker & `rsysdsl net-serve` — **THIS PR**
+- **Native pipe backpressure**: `PcapNgFeeder::{free_bytes, free_frames, can_accept}` + headroom gating in `LiveSim::run_with_feed` and `net_control.rs` so slow/paused runs back-pressure the OS pipe instead of dropping frames (`native_run_with_feed_backpressures_without_dropping`).
+- **WASM ABI (`examples/network_live/src/lib.rs`)**: `Run` wraps `ControlSession`; exported `live_input_ptr`, `live_feed_configure`, `live_feed_push`, `live_feed_mark_eof`, `live_feed_poll_tx`, `tx_ptr`/`tx_len`/`tx_release`, `live_control`, `live_capture_ring_enable`, `live_capture_ring_drain`; `step()` clamps to `feeder.sim_horizon_ns()` and drains external frames.
+- **Browser Worker & UI (`examples/network_live/live.js`)**: `/ws/sim` binary PCAPNG + `SyncCredit` loop, `/ws/control?role=sim` bridge, URL params (`?ws=`, `?control=`, `?feed_map=`, `?feed_scale=`, `?token=`), offline `.pcapng` file picker, and `window.networkLiveControl`.
+- **Host server `rsysdsl net-serve` (`crates/sysml-cli/src/net_serve.rs`)**: pure-`std` HTTP/1.1 + RFC 6455 WebSocket server with static file serving + `--coop-coep`, `/health`, `/ws/sim` (SHB+IDB late-joiner cache, block-boundary batching, credit-paced blocking backpressure, `--feed-out`), `/ws/control` bridge, `POST /ingest/<if>` + `--feed`/`--feed-if` min-heap timestamp merge, `--drop-on-backpressure`, and `--token`.
+- Tests: `examples/network_live/tests/feed_and_control_wasm.rs`, `crates/sysml-cli/tests/net_serve_cli.rs`.
 
 ---
 
 ## Remaining Work for Continuation
-
-### PR 3 — WASM ABI, Browser Worker Plumbing & `rsysdsl net-serve`
-
-1. **WASM ABI (`examples/network_live/src/lib.rs`)**:
-   - Keep `ControlSession` + optional `PcapNgFeeder` + `SpeedPacer` + `RingCaptureSink` inside the WASM live handle.
-   - Export C/WASM ABI functions (following existing `live_*` JSON/binary conventions in `examples/network_live/src/lib.rs`):
-     - `live_feed_configure(ptr, len) -> ptr` (JSON `FeedConfig` -> creates/replaces `PcapNgFeeder`, calls `apply_port_modes` + `attach_ptp_egress`).
-     - `live_feed_push(ptr, len) -> i32` (feeds binary PCAPNG chunk into `feeder.push_bytes`; returns error code or queued frames).
-     - `live_feed_mark_eof()` (calls `feeder.mark_eof()`).
-     - `live_feed_poll_tx(speed_f64, force_credit_i32) -> ptr/len` (calls `feeder.poll_tx_bytes` for outbound gPTP EPBs + `SyncCredit` custom blocks).
-     - `live_feed_step(target_ns_f64) -> ptr` (advances via `step_with_feed` when feeder is active, or normal `run_until`).
-     - `live_control(ptr, len) -> ptr` (JSON `ControlRequest` -> `ControlSession::handle` -> JSON `ControlResponse`).
-     - `live_capture_ring_enable(max_bytes)` / `live_capture_ring_drain() -> ptr/len` (bounded `RingCaptureSink` export so WASM never OOMs).
-   - Ensure `wasm32-unknown-unknown` builds cleanly with zero warnings.
-
-2. **Browser Worker & UI (`examples/network_live/live.js`, `index.html`)**:
-   - Run WebSocket (`ws.binaryType = "arraybuffer"`) inside the existing simulation Web Worker so high-rate PCAPNG frames never block the main UI thread and background tabs aren't throttled.
-   - Support two feed modes in UI:
-     - **Live WS mode**: connect to `/ws/sim` (binary PCAPNG in, binary `SyncCredit` + outbound gPTP out) and optional `/ws/control` (JSON `ControlRequest`/`ControlResponse` bridge so external AI agents can control the browser tab live).
-     - **Offline `.pcapng` file picker**: `<input type="file" accept=".pcapng">` streams chunks into `live_feed_push` + `live_feed_mark_eof` using `SpeedPacer` and the existing speed slider.
-   - Respect URL query parameters (e.g. `?ws=ws://127.0.0.1:8765/ws/sim&control=ws://127.0.0.1:8765/ws/control&feed_map=cam0=cam0.eth0:replace:channel`) so scripts/agents can launch pre-wired sessions.
-   - Credit/backpressure loop: send `live_feed_poll_tx` binary frames back on `/ws/sim` whenever `SyncCredit` or outbound gPTP bytes are ready.
-
-3. **Host Server `rsysdsl net-serve` (`crates/sysml-cli/src/net_serve.rs` + `net.rs`)**:
-   - Serve static files from `examples/network_live` (or `--dir`) on `127.0.0.1:<port>` with optional `--coop-coep` headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`).
-   - Add lightweight WebSocket + HTTP server (check workspace deps first; `tungstenite` or minimal RFC 6455 over `std::net::TcpListener` if keeping dep footprint small).
-   - Endpoints:
-     - `GET /ws/sim`: binary PCAPNG stream to browser WASM + receives `SyncCredit` & outbound gPTP EPBs back from browser.
-       - **Late-joiner header cache**: cache the active SHB + all IDBs seen so far and replay them immediately on every new `/ws/sim` connection (handles browser refresh mid-stream).
-       - **Block-boundary framing & batching**: batch complete 4-byte-aligned PCAPNG blocks into 16–64 KB binary WS frames (or flush every 5–10 ms).
-       - **Credit-aware backpressure**: track `SyncCredit.free_bytes` from the client; pause reading/sending or apply configured drop/coalesce policy when client buffer is low.
-     - `GET /ws/control`: JSON control bridge (forwards AI-agent JSON commands to the connected browser tab's `live_control` and returns responses, or runs headless against a local `ControlSession` if `--headless` is set).
-     - `POST /ingest/<if_name>` (or `--feed <FILE|->` / multiple `--feed-if <IF=PATH>`): ingest online/piped PCAPNG streams per sensor interface, rewrite/assign IDB interface IDs, and **min-heap merge** across multiple sensor streams by timestamp before emitting `Watermark` + batched EPBs.
-     - `--token <SECRET>`: optional bearer/query token auth for `/ws/control` and `/ingest/*`.
-   - Unit + integration tests for SHB+IDB replay cache, block-boundary batching, multi-stream min-heap merge, credit pacing, and `/ws/control` round-trip.
 
 ### PR 4 — E2E Hardening, Browser Checks & AI-Agent Client Example
 

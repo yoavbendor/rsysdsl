@@ -426,18 +426,30 @@ pub fn run_interactive_net_sim(
         last_paused = session.paused();
         last_speed = session.speed();
 
-        // 2. Drain available PCAPNG feed bytes.
+        // 2. Drain available PCAPNG feed bytes while the feeder has headroom.
+        //    When paused or paced slower than the producer, stopping here lets the bounded
+        //    sync_channel fill and back-pressure the OS pipe without dropping frames.
         if let Some(rx) = &feed_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    FeedMsg::Bytes(b) => {
+            while session
+                .feeder()
+                .is_none_or(|f| f.can_accept(64 * 1024, 1024))
+            {
+                match rx.try_recv() {
+                    Ok(FeedMsg::Bytes(b)) => {
                         session.push_feed_bytes(&b)?;
                     }
-                    FeedMsg::Eof => {
+                    Ok(FeedMsg::Eof) => {
                         session.mark_feed_eof();
                         feed_done = true;
+                        break;
                     }
-                    FeedMsg::Err(e) => return Err(format!("PCAPNG feed read error: {e}")),
+                    Ok(FeedMsg::Err(e)) => return Err(format!("PCAPNG feed read error: {e}")),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        session.mark_feed_eof();
+                        feed_done = true;
+                        break;
+                    }
                 }
             }
         }

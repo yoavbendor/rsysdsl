@@ -21,6 +21,7 @@ mod check;
 mod cmd;
 mod net;
 mod net_control;
+mod net_serve;
 mod net_watch;
 mod product_line_cmd;
 mod scaffold;
@@ -65,7 +66,7 @@ Commands by task (a model author needs only the first group):
   Restructure:  elevate, layer
   Analysis:     budget, trade-study, what-if, refute
   Simulation:   sim-view, verify, model-check
-  Networks:     net-config, net-check, net-sim, net-query, net-view, net-import, net-watch
+  Networks:     net-config, net-check, net-sim, net-serve, net-query, net-view, net-import, net-watch
   Interchange:  emit, lift, roundtrip-check, view, reconcile, note";
 
 #[derive(Subcommand)]
@@ -772,6 +773,10 @@ enum Commands {
     /// every internal state is recorded under its SysML path.
     NetSim(net::NetSimArgs),
 
+    /// Local HTTP + WebSocket bridge for browser WASM simulations (`/ws/sim`, `/ws/control`,
+    /// `/ingest/<if>`) with SHB/IDB replay cache, timestamp merge, and credit backpressure.
+    NetServe(net_serve::NetServeArgs),
+
     /// Check a SysmlStdNet network's configuration: MAC and IP addresses that clash in a
     /// broadcast domain, layer-2 loops without loop protection. Findings an element allows
     /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
@@ -988,9 +993,7 @@ const SYSML_STD_UNIT: &str = "<sysml-std>";
 pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = read_units(files)?;
     let references_net = units.iter().any(|(_, t)| t.contains("SysmlStdNet"));
-    let defines_net = units
-        .iter()
-        .any(|(_, t)| t.contains("package SysmlStdNet"));
+    let defines_net = units.iter().any(|(_, t)| t.contains("package SysmlStdNet"));
     if references_net && !defines_net {
         units.push((
             "<SysmlStdNet>".to_string(),
@@ -1027,7 +1030,10 @@ pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, Stri
     Ok(units)
 }
 
-pub(crate) fn resolve_lib_dir(stdlib: bool, lib: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+pub(crate) fn resolve_lib_dir(
+    stdlib: bool,
+    lib: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
     if let Some(dir) = lib {
         if !dir.is_dir() {
             return Err(format!(
@@ -1075,6 +1081,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Note { .. } => "note",
         Commands::NetConfig(_) => "net-config",
         Commands::NetSim(_) => "net-sim",
+        Commands::NetServe(_) => "net-serve",
         Commands::NetCheck(_) => "net-check",
         Commands::NetImport(_) => "net-import",
         Commands::NetWatch(_) => "net-watch",
@@ -1114,7 +1121,15 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             product,
             as_variation,
             split,
-        } => cmd::cmd_emit(&model, output, raw, pretty, product.as_deref(), as_variation, split),
+        } => cmd::cmd_emit(
+            &model,
+            output,
+            raw,
+            pretty,
+            product.as_deref(),
+            as_variation,
+            split,
+        ),
         Commands::ProductMatrix {
             files,
             model,
@@ -1127,7 +1142,14 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             products,
             variation,
             format,
-        } => product_line_cmd::cmd_layer(&model, &files, &products, variation.as_deref(), format, pretty),
+        } => product_line_cmd::cmd_layer(
+            &model,
+            &files,
+            &products,
+            variation.as_deref(),
+            format,
+            pretty,
+        ),
         Commands::Lift {
             files,
             output,
@@ -1137,7 +1159,9 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             files,
             reemitted_out,
         } => cmd::cmd_roundtrip_check(&files, reemitted_out, pretty),
-        Commands::SimView { model, all, out } => cmd::cmd_sim_view(model.as_deref(), all, out, pretty),
+        Commands::SimView { model, all, out } => {
+            cmd::cmd_sim_view(model.as_deref(), all, out, pretty)
+        }
         Commands::Verify {
             scenario,
             reqs,
@@ -1440,6 +1464,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         } => cmd::cmd_slice(aspect.into(), &files, &model, output),
         Commands::NetConfig(a) => net::cmd_net_config(a),
         Commands::NetSim(a) => net::cmd_net_sim(a, pretty),
+        Commands::NetServe(a) => net_serve::cmd_net_serve(a),
         Commands::NetCheck(a) => net::cmd_net_check(a, pretty),
         Commands::NetImport(a) => net::cmd_net_import(a),
         Commands::NetWatch(a) => net_watch::cmd_net_watch(a),
@@ -1492,7 +1517,10 @@ pub(crate) fn report_unclassified(unclassified: &[String]) {
     }
 }
 
-pub(crate) fn load_files_or_builtin(files: &[PathBuf], model_name: &str) -> Result<sysml_ir::Model, String> {
+pub(crate) fn load_files_or_builtin(
+    files: &[PathBuf],
+    model_name: &str,
+) -> Result<sysml_ir::Model, String> {
     let model = if !files.is_empty() {
         let units = read_units_with_std(files)?;
         lift_sysml_units(&units).model
@@ -1522,7 +1550,9 @@ pub(crate) fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model,
 }
 
 /// Executable verification evidence for a built-in model (`--verify`).
-pub(crate) fn builtin_verification(model_name: &str) -> Result<sysml_ir::VerificationReport, String> {
+pub(crate) fn builtin_verification(
+    model_name: &str,
+) -> Result<sysml_ir::VerificationReport, String> {
     match model_name {
         "apollo11-model" => Ok(apollo11_sim::run_nominal_verification()),
         "microwave" => Ok(microwave_sim::verification_report()),
@@ -1536,7 +1566,10 @@ pub(crate) fn builtin_verification(model_name: &str) -> Result<sysml_ir::Verific
 }
 
 /// Load a model from `--files` (lifted, sysml-std appended when referenced) or a built-in name.
-pub(crate) fn load_model(model_name: &str, files: &[PathBuf]) -> Result<(String, sysml_ir::Model), ExitCode> {
+pub(crate) fn load_model(
+    model_name: &str,
+    files: &[PathBuf],
+) -> Result<(String, sysml_ir::Model), ExitCode> {
     if files.is_empty() {
         return resolve_builtin_model(model_name)
             .map(|m| (model_name.to_string(), m))
@@ -1563,4 +1596,3 @@ pub(crate) fn load_model(model_name: &str, files: &[PathBuf]) -> Result<(String,
     };
     Ok((label, lifted.model))
 }
-

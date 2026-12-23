@@ -516,6 +516,27 @@ impl PcapNgFeeder {
         &self.config
     }
 
+    /// Remaining byte headroom before the feeder's backpressure byte limit is reached.
+    pub fn free_bytes(&self) -> usize {
+        self.config
+            .max_buffer_bytes
+            .saturating_sub(self.queued_bytes)
+    }
+
+    /// Remaining frame slot headroom before the feeder's backpressure frame limit is reached.
+    pub fn free_frames(&self) -> usize {
+        self.config
+            .max_queued_frames
+            .saturating_sub(self.queue.len())
+    }
+
+    /// Returns `true` when the feeder has enough headroom to ingest another `chunk_bytes` chunk
+    /// without dropping packets (or when the queue is completely empty to prevent deadlock).
+    pub fn can_accept(&self, chunk_bytes: usize, min_frames: usize) -> bool {
+        self.queue.is_empty()
+            || (self.free_bytes() >= chunk_bytes && self.free_frames() >= min_frames)
+    }
+
     /// Push an arbitrary byte chunk into the streaming parser. Returns newly parsed packet count.
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<usize, String> {
         if chunk.is_empty() {
