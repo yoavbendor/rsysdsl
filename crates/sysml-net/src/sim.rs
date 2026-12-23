@@ -308,6 +308,83 @@ enum Payload {
         from: u32,
         to: PtpTo,
     },
+    External {
+        id: u64,
+    },
+}
+
+/// Delivered external full-size packet handed to the callback registered via
+/// [`NetSim::set_external_rx_handler`].
+#[derive(Debug, Clone)]
+pub struct ExternalDelivery {
+    pub time_ns: u64,
+    pub node: String,
+    pub port: String,
+    pub id: u64,
+    pub packet: Arc<Packet>,
+}
+
+/// Charge `bytes` in units of `cell_size_b` when configured, or byte-exact otherwise.
+#[inline]
+pub(super) fn charged_bytes(bytes: u32, cell_size_b: Option<u32>) -> u64 {
+    let b = u64::from(bytes);
+    match cell_size_b {
+        Some(c) if c > 0 => {
+            let c = u64::from(c);
+            b.div_ceil(c) * c
+        }
+        _ => b,
+    }
+}
+
+/// Switch shared-buffer slot backing a replicated multicast/mirror packet.
+struct SharedSlot {
+    bytes: u64,
+    pending_enqueues: u16,
+    live_ports: u16,
+    charged: bool,
+}
+
+/// Inline single-entry storage for the common one-group frame case (zero heap allocation).
+enum GroupRelease {
+    One(u64),
+    Many(Vec<u64>),
+}
+
+impl GroupRelease {
+    fn new(n: usize) -> Self {
+        if n <= 1 {
+            Self::One(u64::MAX)
+        } else {
+            Self::Many(vec![u64::MAX; n])
+        }
+    }
+
+    fn get(&self, i: usize) -> Option<u64> {
+        match self {
+            Self::One(v) => (i == 0).then_some(*v),
+            Self::Many(vs) => vs.get(i).copied(),
+        }
+    }
+
+    fn set(&mut self, i: usize, v: u64) {
+        match self {
+            Self::One(slot) if i == 0 => *slot = v,
+            Self::Many(vs) => {
+                if let Some(slot) = vs.get_mut(i) {
+                    *slot = v;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, u64> {
+        match self {
+            Self::One(v) => std::slice::from_ref(v).iter(),
+            Self::Many(vs) => vs.iter(),
+        }
+    }
 }
 
 /// The receiver of a gPTP message (24 bits) and its domain (8 bits; for Pdelay the one the link
@@ -335,9 +412,10 @@ const MAX_SWITCH_HOPS: u8 = 32;
 struct Frame {
     /// Ethernet frame bytes (header, VLAN tag, payload, FCS); preamble and IFG excluded.
     bytes: u32,
-    /// Data frames: the packet itself, its header window eager and its payload lazy. Bridge
-    /// classifiers match on and edit these bytes; captures read them. Copies of a multicast
-    /// frame share it until one of them is edited.
+    /// Bridge shared-buffer slot + 1 for replicated copies at the current bridge (`0` = unshared).
+    shared_slot: u32,
+    /// Data/gPTP/external frames: the packet itself, its header window eager and payload lazy or
+    /// backed by a shared external buffer. Copies of a multicast frame share it until edited.
     pkt: Option<Arc<Packet>>,
     pcp: u8,
     queue_override: Option<u8>,
@@ -455,12 +533,16 @@ struct PortRt {
     ber: f64,
     pcp_to_queue: [u8; 8],
     cap_b: [Option<u64>; 8],
+    cell_size_b: Option<u32>,
+    max_frames: Option<u32>,
     frame_size_limits: Option<FrameSizeLimits>,
     queues: [VecDeque<Frame>; 8],
     q_bytes: [u64; 8],
     queue_peaks_b: [u64; 8],
     busy: bool,
     busy_ns: u64,
+    /// Bridge shared-buffer slot + bytes held by the frame currently serializing on the wire.
+    tx_holding: Option<(u32, u64)>,
     tx_frames: u64,
     /// Frames transmitted per queue (all frames, like `tx_frames`).
     tx_frames_q: [u64; 8],
@@ -573,6 +655,9 @@ struct NodeRt {
     l2: Option<l2::L2Runtime>,
     shared_cap: Option<u64>,
     shared_used: u64,
+    shared_cell_size_b: Option<u32>,
+    shared_slots: Vec<SharedSlot>,
+    free_shared_slots: Vec<u32>,
     host: HostStack,
     rx_sink: Option<pipeline::RxSinkRt>,
     reasm: HashMap<(u32, u32, u32), Reasm>,
@@ -589,9 +674,8 @@ struct FrameTrack {
     release_t: u64,
     origin_ns: Option<u64>,
     remaining: u32,
-    lost: bool,
     /// True release time of each datagram group (u64::MAX until released).
-    group_release: Vec<u64>,
+    group_release: GroupRelease,
     /// Worst datagram latency so far (datagram release -> last fragment delivered).
     max_dgram_lat: u64,
 }
@@ -736,8 +820,15 @@ pub struct NetSim {
     /// Header-window depth of data packets: the deepest bridge classifier (`parserDepth`).
     window_depth: usize,
     /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
-    /// stays small); append-only, a few hundred entries per simulated second.
+    /// stays small), recycled via `free_ptp_vals` when messages complete or drop.
     ptp_vals: Vec<[f64; 3]>,
+    free_ptp_vals: Vec<u32>,
+    external_what: WhatId,
+    next_external_id: u64,
+    pending_external: Vec<(u64, usize, Frame)>,
+    external_delivered: u64,
+    external_dropped: u64,
+    external_rx: Option<Box<dyn FnMut(ExternalDelivery)>>,
     mipi_channels: Vec<pipeline::MipiChannelRt>,
     mipi_fifo_ports: Vec<f64>,
     pipelines: Vec<pipeline::PipelineRt>,
@@ -940,6 +1031,10 @@ pub struct RunSummary {
     pub pipelines: Vec<PipelineSummary>,
     #[serde(skip_serializing_if = "is_zero_u64")]
     pub storage_drops: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub external_delivered: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub external_dropped: u64,
     pub requirements: Vec<RequirementVerdict>,
     pub pass: bool,
     pub warnings: Vec<String>,
@@ -998,6 +1093,12 @@ impl NetSim {
                         p.name
                     ));
                 }
+                if p.cell_size_b == Some(0) {
+                    return Err(format!(
+                        "{path}.{}: buffer cell size must be positive",
+                        p.name
+                    ));
+                }
                 ports.push(PortRt {
                     node: nodes.len(),
                     name: p.name.clone(),
@@ -1018,12 +1119,15 @@ impl NetSim {
                     ber: 0.0,
                     pcp_to_queue: p.queue_map(),
                     cap_b: cap,
+                    cell_size_b: p.cell_size_b,
+                    max_frames: p.max_frames,
                     frame_size_limits: p.frame_size_limits,
                     queues: Default::default(),
                     q_bytes: [0; 8],
                     queue_peaks_b: [0; 8],
                     busy: false,
                     busy_ns: 0,
+                    tx_holding: None,
                     tx_frames: 0,
                     tx_frames_q: [0; 8],
                     ids,
@@ -1133,6 +1237,9 @@ impl NetSim {
                 bridge: n.bridge.clone(),
                 l2,
                 shared_used: 0,
+                shared_cell_size_b: n.ports.iter().find_map(|p| p.cell_size_b),
+                shared_slots: Vec::new(),
+                free_shared_slots: Vec::new(),
                 host: n.host.clone(),
                 rx_sink,
                 reasm: HashMap::new(),
@@ -1336,15 +1443,12 @@ impl NetSim {
         let cross = domains::cross_clocks(&spec, &reach, &app_domains, &mut obs);
 
         let sample_ns = s_to_ns(spec.sim.trace_sample_interval_s).max(1_000);
-        let copies = nodes
-            .iter()
-            .any(|n| n.l2.is_some())
-            .then(copies::CopyTracker::default);
+        let external_what = obs.what("external");
         let mut sim = NetSim {
             capture: None,
             mcast: Vec::new(),
             mdb: Vec::new(),
-            copies,
+            copies: None,
             duration_ns: s_to_ns(spec.sim.duration_s),
             sample_ns,
             spec,
@@ -1362,6 +1466,13 @@ impl NetSim {
             now_ns: 0,
             window_depth: 0,
             ptp_vals: Vec::new(),
+            free_ptp_vals: Vec::new(),
+            external_what,
+            next_external_id: 1,
+            pending_external: Vec::new(),
+            external_delivered: 0,
+            external_dropped: 0,
+            external_rx: None,
             mipi_channels: Vec::new(),
             mipi_fifo_ports: Vec::new(),
             pipelines: Vec::new(),
@@ -1378,6 +1489,8 @@ impl NetSim {
             .max()
             .unwrap_or(crate::net::packet::DEFAULT_WINDOW);
         sim.build_multicast();
+        sim.copies = (sim.nodes.iter().any(|n| n.l2.is_some()) || !sim.mcast.is_empty())
+            .then(copies::CopyTracker::default);
         sim.build_pipelines();
         Ok(sim)
     }
@@ -1391,8 +1504,151 @@ impl NetSim {
     }
 
     fn ptp_val(&mut self, v: [f64; 3]) -> u32 {
-        self.ptp_vals.push(v);
-        (self.ptp_vals.len() - 1) as u32
+        if let Some(i) = self.free_ptp_vals.pop() {
+            self.ptp_vals[i as usize] = v;
+            i
+        } else {
+            self.ptp_vals.push(v);
+            (self.ptp_vals.len() - 1) as u32
+        }
+    }
+
+    fn release_ptp_val(&mut self, msg: Ptp) {
+        let v = match msg {
+            Ptp::FollowUp { v, .. } | Ptp::PdelayResp { v, .. } | Ptp::PdelayRespFu { v, .. } => {
+                Some(v)
+            }
+            Ptp::Sync { .. } | Ptp::PdelayReq { .. } => None,
+        };
+        if let Some(v) = v {
+            self.free_ptp_vals.push(v);
+        }
+    }
+
+    pub(super) fn alloc_shared_slot(&mut self, node: usize, bytes: u32, copies: usize) -> u32 {
+        let n = &mut self.nodes[node];
+        let slot = SharedSlot {
+            bytes: charged_bytes(bytes, n.shared_cell_size_b),
+            pending_enqueues: u16::try_from(copies).expect("fanout exceeds u16"),
+            live_ports: 0,
+            charged: false,
+        };
+        let idx = if let Some(free) = n.free_shared_slots.pop() {
+            n.shared_slots[free as usize] = slot;
+            free
+        } else {
+            let i = n.shared_slots.len() as u32;
+            n.shared_slots.push(slot);
+            i
+        };
+        idx + 1
+    }
+
+    pub(super) fn abandon_shared_enqueue(&mut self, node: usize, slot_id: u32) {
+        if slot_id == 0 {
+            return;
+        }
+        let idx = (slot_id - 1) as usize;
+        let n = &mut self.nodes[node];
+        let s = &mut n.shared_slots[idx];
+        s.pending_enqueues = s.pending_enqueues.saturating_sub(1);
+        if s.pending_enqueues == 0 && s.live_ports == 0 {
+            debug_assert!(!s.charged);
+            n.free_shared_slots.push(idx as u32);
+        }
+    }
+
+    fn release_shared_tx(&mut self, now: u64, node: usize, slot_id: u32, unshared_bytes: u64) {
+        let n = &mut self.nodes[node];
+        if slot_id == 0 {
+            n.shared_used = n.shared_used.saturating_sub(unshared_bytes);
+            if let Some(id) = n.id_shared {
+                let v = n.shared_used as f64;
+                self.obs.set(now, id, v);
+            }
+            return;
+        }
+        let idx = (slot_id - 1) as usize;
+        let s = &mut n.shared_slots[idx];
+        s.live_ports = s.live_ports.saturating_sub(1);
+        let mut changed = false;
+        if s.live_ports == 0 && s.charged {
+            s.charged = false;
+            n.shared_used = n.shared_used.saturating_sub(s.bytes);
+            changed = true;
+        }
+        if s.live_ports == 0 && s.pending_enqueues == 0 {
+            n.free_shared_slots.push(idx as u32);
+        }
+        if changed {
+            if let Some(id) = n.id_shared {
+                let v = n.shared_used as f64;
+                self.obs.set(now, id, v);
+            }
+        }
+    }
+
+    /// Inject an external full-size Ethernet [`Packet`] into `(node, port)` at simulation time
+    /// `at_ns`. Copies share the packet's underlying buffer until modified. Returns the assigned ID.
+    pub fn inject_external(
+        &mut self,
+        at_ns: u64,
+        node: &str,
+        port: &str,
+        packet: Arc<Packet>,
+        pcp: u8,
+    ) -> Result<u64, String> {
+        if packet.wire_len() < 14 {
+            return Err(format!(
+                "external packet length {} B is shorter than 14-byte Ethernet header",
+                packet.wire_len()
+            ));
+        }
+        let ni = self
+            .spec
+            .node_index(node)
+            .ok_or_else(|| format!("unknown node `{node}`"))?;
+        let local = self.spec.nodes[ni]
+            .ports
+            .iter()
+            .position(|p| p.name == port)
+            .ok_or_else(|| format!("node `{node}` has no port `{port}`"))?;
+        let global = self.nodes[ni].port_base + local;
+        let bytes = u32::try_from(packet.wire_len() + 4)
+            .map_err(|_| "external packet length exceeds u32".to_string())?;
+        let id = self.next_external_id;
+        self.next_external_id += 1;
+        let frame = Frame {
+            bytes,
+            shared_slot: 0,
+            pkt: Some(packet),
+            pcp: pcp.min(7),
+            queue_override: None,
+            switch_hops: self.nodes[ni].bridge.as_ref().map(|_| MAX_SWITCH_HOPS),
+            switch_path: None,
+            mirrored: false,
+            route: 0,
+            hop: 0,
+            mcast: 0,
+            payload: Payload::External { id },
+        };
+        if let Some(q) = self.queue.as_mut() {
+            q.schedule(
+                SimTimeNs(at_ns.max(self.now_ns)),
+                Ev::Enqueue {
+                    port: global as u32,
+                    frame,
+                },
+            );
+        } else {
+            self.pending_external.push((at_ns, global, frame));
+        }
+        Ok(id)
+    }
+
+    /// Register a callback invoked whenever an external packet is delivered to an end station.
+    pub fn set_external_rx_handler(&mut self, handler: Box<dyn FnMut(ExternalDelivery)>) {
+        self.external_rx = Some(handler);
     }
 
     // ---- run ----
@@ -1456,6 +1712,15 @@ impl NetSim {
                 },
             );
         }
+        for (at_ns, port, frame) in self.pending_external.drain(..) {
+            q.schedule(
+                SimTimeNs(at_ns),
+                Ev::Enqueue {
+                    port: port as u32,
+                    frame,
+                },
+            );
+        }
         self.schedule_initial_mipi(&mut q);
         self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
@@ -1473,10 +1738,17 @@ impl NetSim {
                 release_t,
             } => self.on_group_release(now, stream, k, group, release_t, q),
             Ev::TxDone { port } => {
-                let p = &mut self.ports[port as usize];
-                p.busy = false;
-                self.obs.set(now, p.id_busy, 0.0);
-                self.start_tx(now, port as usize, q);
+                let pi = port as usize;
+                let (node, held, busy_id) = {
+                    let p = &mut self.ports[pi];
+                    p.busy = false;
+                    (p.node, p.tx_holding.take(), p.id_busy)
+                };
+                if let Some((slot, bytes)) = held {
+                    self.release_shared_tx(now, node, slot, bytes);
+                }
+                self.obs.set(now, busy_id, 0.0);
+                self.start_tx(now, pi, q);
             }
             Ev::ShaperReady { port } => {
                 let p = &mut self.ports[port as usize];
@@ -1543,8 +1815,7 @@ impl NetSim {
                 release_t: now,
                 origin_ns,
                 remaining: s.dgram_count,
-                lost: false,
-                group_release: vec![u64::MAX; s.groups.len()],
+                group_release: GroupRelease::new(s.groups.len()),
                 max_dgram_lat: 0,
             },
         );
@@ -1634,7 +1905,7 @@ impl NetSim {
     ) {
         for m in self.members(si as usize) {
             if let Some(tr) = self.streams[m].frames.get_mut(&k) {
-                tr.group_release[g as usize] = now;
+                tr.group_release.set(g as usize, now);
             }
         }
         let s = &self.streams[si as usize];
@@ -1671,6 +1942,7 @@ impl NetSim {
                     switch_path: None,
                     mirrored: false,
                     bytes,
+                    shared_slot: 0,
                     pkt: None,
                     pcp,
                     route,
@@ -1722,6 +1994,7 @@ impl NetSim {
             Payload::Ptp { msg, to, .. } => {
                 (self.domains[to.dom()].what[msg.idx()], msg.seq(), 0, 0)
             }
+            Payload::External { id } => (self.external_what, id as u32, 0, 0),
         }
     }
 
@@ -1775,19 +2048,28 @@ impl NetSim {
         });
     }
 
-    /// A data frame dropped on its way out of `port`: its frame is lost for its stream, or, for
-    /// a multicast copy, for every listener below that port.
+    /// A frame dropped on its way out of `port`: its frame is lost for its stream (or, for
+    /// a multicast copy, for every listener below that port), gPTP values are recycled, and
+    /// external drops are counted.
     fn mark_lost(&mut self, now: u64, f: &Frame, port: usize) {
-        if self.copies.is_some() {
-            self.settle_copy(now, f, None);
-            return;
-        }
-        if let Payload::Data { stream, frame, .. } = f.payload {
-            if f.mcast == 0 {
-                self.lose_frame(now, stream as usize, frame);
-            } else {
-                for m in self.mcast[f.mcast as usize - 1].below(port as u32) {
-                    self.lose_frame(now, m as usize, frame);
+        match f.payload {
+            Payload::Ptp { msg, .. } => {
+                self.release_ptp_val(msg);
+            }
+            Payload::External { .. } => {
+                self.external_dropped += 1;
+            }
+            Payload::Data { stream, frame, .. } => {
+                if self.copies.is_some() {
+                    self.settle_copy(now, f, None);
+                    return;
+                }
+                if f.mcast == 0 {
+                    self.lose_frame(now, stream as usize, frame);
+                } else {
+                    for m in self.mcast[f.mcast as usize - 1].below(port as u32) {
+                        self.lose_frame(now, m as usize, frame);
+                    }
                 }
             }
         }
@@ -1795,15 +2077,12 @@ impl NetSim {
 
     fn lose_frame(&mut self, now: u64, si: usize, k: u32) {
         let s = &mut self.streams[si];
-        if let Some(tr) = s.frames.get_mut(&k) {
-            if !tr.lost {
-                tr.lost = true;
-                if tr.release_t >= self.obs.stats_from_ns {
-                    s.lost += 1;
-                }
-                let (id, v) = (s.id_lost, s.lost as f64);
-                self.obs.set(now, id, v);
+        if let Some(tr) = s.frames.remove(&k) {
+            if tr.release_t >= self.obs.stats_from_ns {
+                s.lost += 1;
             }
+            let (id, v) = (s.id_lost, s.lost as f64);
+            self.obs.set(now, id, v);
         }
     }
 
@@ -1815,13 +2094,19 @@ impl NetSim {
             .queue_override
             .unwrap_or(p.pcp_to_queue[frame.pcp as usize & 7]) as usize;
         let node = p.node;
+        let slot_id = frame.shared_slot;
+        let is_bridge = self.nodes[node].bridge.is_some();
         if p.frame_size_limits
             .is_some_and(|limits| frame.bytes > limits.tx)
         {
+            let at = p.loc;
+            if is_bridge {
+                self.abandon_shared_enqueue(node, slot_id);
+            }
             self.log(
                 now,
                 EventKind::Drop,
-                p.loc,
+                at,
                 &frame,
                 qi as u8,
                 0.0,
@@ -1830,11 +2115,26 @@ impl NetSim {
             self.mark_lost(now, &frame, port);
             return;
         }
-        let over_queue = p.cap_b[qi].is_some_and(|c| p.q_bytes[qi] + frame.bytes as u64 > c);
-        let over_shared = self.nodes[node]
-            .shared_cap
-            .is_some_and(|c| self.nodes[node].shared_used + frame.bytes as u64 > c);
+        let q_cost = charged_bytes(frame.bytes, p.cell_size_b);
+        let over_queue = p.cap_b[qi].is_some_and(|c| p.q_bytes[qi] + q_cost > c)
+            || p.max_frames.is_some_and(|m| p.queues[qi].len() >= m as usize);
+        let (s_cost, over_shared) = if is_bridge {
+            let n = &self.nodes[node];
+            let s_cost = charged_bytes(frame.bytes, n.shared_cell_size_b);
+            let over = if slot_id == 0 {
+                n.shared_cap.is_some_and(|c| n.shared_used + s_cost > c)
+            } else {
+                let s = &n.shared_slots[(slot_id - 1) as usize];
+                !s.charged && n.shared_cap.is_some_and(|c| n.shared_used + s.bytes > c)
+            };
+            (s_cost, over)
+        } else {
+            (0, false)
+        };
         if over_queue || over_shared {
+            if is_bridge {
+                self.abandon_shared_enqueue(node, slot_id);
+            }
             let id = self.ports[port].ids[qi].drops;
             self.obs.add(now, id, 1.0);
             let at = self.ports[port].loc;
@@ -1854,28 +2154,7 @@ impl NetSim {
             self.mark_lost(now, &frame, port);
             return;
         }
-        let fbytes = frame.bytes as u64;
-        let logged = self.obs.full().then(|| frame.clone());
-        let p = &mut self.ports[port];
-        p.queues[qi].push_back(frame);
-        p.q_bytes[qi] += fbytes;
-        let (occ, cnt, qb, ql) = (
-            p.ids[qi].occupancy,
-            p.ids[qi].frames,
-            p.q_bytes[qi] as f64,
-            p.queues[qi].len() as f64,
-        );
-        self.obs.set(now, occ, qb);
-        self.obs.set(now, cnt, ql);
-        if self.nodes[node].bridge.is_some() {
-            let n = &mut self.nodes[node];
-            n.shared_used += fbytes;
-            if let Some(id) = n.id_shared {
-                let v = n.shared_used as f64;
-                self.obs.set(now, id, v);
-            }
-        }
-        if let Some(frame) = logged {
+        if self.obs.full() {
             let at = self.ports[port].loc;
             self.log(
                 now,
@@ -1886,6 +2165,40 @@ impl NetSim {
                 0.0,
                 Note::None,
             );
+        }
+        let p = &mut self.ports[port];
+        p.queues[qi].push_back(frame);
+        p.q_bytes[qi] += q_cost;
+        let (occ, cnt, qb, ql) = (
+            p.ids[qi].occupancy,
+            p.ids[qi].frames,
+            p.q_bytes[qi] as f64,
+            p.queues[qi].len() as f64,
+        );
+        self.obs.set(now, occ, qb);
+        self.obs.set(now, cnt, ql);
+        if is_bridge {
+            let n = &mut self.nodes[node];
+            let mut changed = false;
+            if slot_id == 0 {
+                n.shared_used += s_cost;
+                changed = true;
+            } else {
+                let s = &mut n.shared_slots[(slot_id - 1) as usize];
+                s.pending_enqueues = s.pending_enqueues.saturating_sub(1);
+                s.live_ports += 1;
+                if !s.charged {
+                    s.charged = true;
+                    n.shared_used += s.bytes;
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Some(id) = n.id_shared {
+                    let v = n.shared_used as f64;
+                    self.obs.set(now, id, v);
+                }
+            }
         }
         if !self.ports[port].busy {
             self.start_tx(now, port, q);
@@ -1931,8 +2244,9 @@ impl NetSim {
             return;
         };
         let p = &mut self.ports[port];
-        let frame = p.queues[qi].pop_front().unwrap();
-        p.q_bytes[qi] -= frame.bytes as u64;
+        let mut frame = p.queues[qi].pop_front().unwrap();
+        let q_cost = charged_bytes(frame.bytes, p.cell_size_b);
+        p.q_bytes[qi] -= q_cost;
         p.busy = true;
         p.tx_frames += 1;
         p.tx_frames_q[qi] += 1;
@@ -1956,12 +2270,9 @@ impl NetSim {
         self.obs.set(now, cnt, ql);
         self.obs.set(now, idb, 1.0);
         if self.nodes[node].bridge.is_some() {
-            let n = &mut self.nodes[node];
-            n.shared_used -= frame.bytes as u64;
-            if let Some(id) = n.id_shared {
-                let v = n.shared_used as f64;
-                self.obs.set(now, id, v);
-            }
+            let s_cost = charged_bytes(frame.bytes, self.nodes[node].shared_cell_size_b);
+            self.ports[port].tx_holding = Some((frame.shared_slot, s_cost));
+            frame.shared_slot = 0;
         }
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
         self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
@@ -1998,8 +2309,14 @@ impl NetSim {
         }
 
         let Some(peer) = peer else {
-            if self.copies.is_some() {
-                self.settle_copy(now, &frame, None);
+            match frame.payload {
+                Payload::Data { .. } => {
+                    if self.copies.is_some() {
+                        self.settle_copy(now, &frame, None);
+                    }
+                }
+                Payload::Ptp { msg, .. } => self.release_ptp_val(msg),
+                Payload::External { .. } => self.external_dropped += 1,
             }
             return; // unconnected port: the frame leaves the model
         };
@@ -2065,43 +2382,61 @@ impl NetSim {
             );
             if let Some(peer) = self.ports[port].peer {
                 self.mark_lost(now, &frame, peer);
+            } else {
+                self.mark_lost(now, &frame, port);
             }
             return;
         }
+        let is_ptp = matches!(frame.payload, Payload::Ptp { .. });
         let received_bytes = frame.bytes;
         frame.queue_override = None;
         let node = self.ports[port].node;
-        let envelope_key = match self.nodes[node].l2.as_ref() {
-            Some(l2) => match l2.decode_mirror(port, &mut frame) {
-                Ok(key) => key,
-                Err(()) => {
-                    self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
-                    return;
-                }
-            },
-            None => None,
+        // IEEE 802.1AS frames are link-local: skip mirror decoding, VLAN/PVID admission, and L2
+        // forwarding, while still letting explicit TCAM rules inspect/count/drop EtherType 0x88f7.
+        let envelope_key = if is_ptp {
+            None
+        } else {
+            match self.nodes[node].l2.as_ref() {
+                Some(l2) => match l2.decode_mirror(port, &mut frame) {
+                    Ok(key) => key,
+                    Err(()) => {
+                        self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                        return;
+                    }
+                },
+                None => None,
+            }
         };
-        if envelope_key.is_none() {
+        if !is_ptp && envelope_key.is_none() {
             if let (Some(l2), Some(packet)) = (&self.nodes[node].l2, frame.pkt.as_deref()) {
                 frame.queue_override = l2.ingress_queue(port, packet);
             }
         }
         let hit = self.classifier_hit(port, &frame, envelope_key.as_deref());
-        let Ok(original) = self.rewrite_ingress_vlan(node, &mut frame, hit) else {
-            self.switch_discard(now, port, &frame, Note::TcamForwardingDrop);
-            return;
+        let original = if is_ptp {
+            None
+        } else {
+            let Ok(original) = self.rewrite_ingress_vlan(node, &mut frame, hit) else {
+                self.switch_discard(now, port, &frame, Note::TcamForwardingDrop);
+                return;
+            };
+            original
         };
-        let admission = match (&self.nodes[node].l2, frame.pkt.as_deref()) {
-            (Some(l2), Some(packet)) => match l2.admit(port, packet) {
-                Some(vlan) => Some(vlan),
-                None => {
-                    self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
-                    return;
-                }
-            },
-            _ => None,
+        let admission = if is_ptp {
+            None
+        } else {
+            match (&self.nodes[node].l2, frame.pkt.as_deref()) {
+                (Some(l2), Some(packet)) => match l2.admit(port, packet) {
+                    Some(vlan) => Some(vlan),
+                    None => {
+                        self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
+                        return;
+                    }
+                },
+                _ => None,
+            }
         };
-        if frame.mirrored && self.nodes[node].bridge.is_none() {
+        if !is_ptp && frame.mirrored && self.nodes[node].bridge.is_none() {
             self.log(
                 now,
                 EventKind::MirrorReceive,
@@ -2143,13 +2478,20 @@ impl NetSim {
         if frame.mcast != 0 {
             return self.on_mcast_rx(now, port, frame, q);
         }
-        let route = &self.routes[frame.route as usize];
-        if frame.switch_hops.is_none() && (frame.hop as usize) + 1 < route.len() {
-            // Forward (bridges only).
-            let next = route[frame.hop as usize + 1];
-            frame.hop += 1;
-            self.bridge_egress(now, next as usize, frame, q);
-            return;
+        if matches!(frame.payload, Payload::External { .. }) {
+            if self.nodes[node].bridge.is_some() {
+                self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                return;
+            }
+        } else {
+            let route = &self.routes[frame.route as usize];
+            if frame.switch_hops.is_none() && (frame.hop as usize) + 1 < route.len() {
+                // Forward (bridges only).
+                let next = route[frame.hop as usize + 1];
+                frame.hop += 1;
+                self.bridge_egress(now, next as usize, frame, q);
+                return;
+            }
         }
         match frame.payload {
             Payload::Ptp { msg, from, to } => {
@@ -2181,6 +2523,7 @@ impl NetSim {
                     dom: to.dom(),
                 };
                 self.on_ptp_rx(now, end, msg, (ts, clk_ts), q);
+                self.release_ptp_val(msg);
             }
             Payload::Data {
                 stream,
@@ -2202,6 +2545,41 @@ impl NetSim {
                     self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
                 } else if self.settle_copy(now, &frame, Some(si)) {
                     self.on_data_rx(now, node, stream, k, dgram, nfrags, &frame, q);
+                }
+            }
+            Payload::External { id } => {
+                if !self.end_station_vlan_admits(node, port, &frame) {
+                    self.record_unwanted(now, node);
+                    self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
+                    return;
+                }
+                if !self.accept_rx_sink(now, node, frame.bytes as f64) {
+                    self.external_dropped += 1;
+                    let at = self.nodes[node].loc_stack;
+                    self.log(
+                        now,
+                        EventKind::Drop,
+                        at,
+                        &frame,
+                        0,
+                        0.0,
+                        Note::StorageBufferFull,
+                    );
+                    return;
+                }
+                self.external_delivered += 1;
+                if self.obs.full() {
+                    let at = self.nodes[node].loc_stack;
+                    self.log(now, EventKind::Deliver, at, &frame, 0, 0.0, Note::None);
+                }
+                if let (Some(cb), Some(packet)) = (self.external_rx.as_mut(), frame.pkt) {
+                    cb(ExternalDelivery {
+                        time_ns: now,
+                        node: self.spec.nodes[node].name.clone(),
+                        port: self.ports[port].name.clone(),
+                        id,
+                        packet,
+                    });
                 }
             }
         }
@@ -2270,11 +2648,7 @@ impl NetSim {
             return;
         }
         if nfrags > 1 {
-            if self.streams[si as usize]
-                .frames
-                .get(&k)
-                .is_some_and(|tr| tr.lost)
-            {
+            if !self.streams[si as usize].frames.contains_key(&k) {
                 return;
             }
             let key = (si, k, d);
@@ -2344,7 +2718,7 @@ impl NetSim {
             return;
         };
         tr.remaining = tr.remaining.saturating_sub(1);
-        if let Some(&rel) = tr.group_release.get(g) {
+        if let Some(rel) = tr.group_release.get(g) {
             if rel != u64::MAX {
                 tr.max_dgram_lat = tr.max_dgram_lat.max(done.saturating_sub(rel));
             }
@@ -2359,9 +2733,6 @@ impl NetSim {
             return;
         }
         let tr = s.frames.remove(&k).unwrap();
-        if tr.lost {
-            return;
-        }
         let lat = tr.max_dgram_lat;
         let counted = tr.release_t >= self.obs.stats_from_ns;
         if counted {
@@ -2431,9 +2802,10 @@ impl NetSim {
 
     // ---- gPTP ----
 
-    /// A gPTP message of `dom` from `from` to its gPTP neighbour `to`.
+    /// A gPTP message of `dom` from `from` to its gPTP neighbour `to`, carrying its real wire
+    /// [`Packet`] (stored inline in the header window with zero extra heap allocation).
     fn ptp_frame(&self, from: usize, to: usize, dom: usize, route: u32, msg: Ptp) -> Frame {
-        let bytes = match msg {
+        let raw_len = match msg {
             Ptp::Sync { .. } => SYNC_B,
             Ptp::FollowUp { .. } => FOLLOW_UP_B,
             _ => PDELAY_B,
@@ -2442,13 +2814,17 @@ impl NetSim {
         let tagged = self.spec.nodes[from].ports[self.local_port(first)]
             .gptp_vlan
             .is_some();
+        let bytes = (raw_len + if tagged { 4 } else { 0 }).max(64);
+        let raw = self.build_ptp_bytes(route, dom, msg, from, to);
+        let pkt = Packet::whole(wire::pad_to(raw, (bytes - 4) as usize));
         Frame {
             queue_override: None,
             switch_hops: None,
             switch_path: None,
             mirrored: false,
-            pkt: None,
-            bytes: (bytes + if tagged { 4 } else { 0 }).max(64),
+            pkt: Some(Arc::new(pkt)),
+            bytes,
+            shared_slot: 0,
             pcp: self.spec.domain(dom).profile.ptp_pcp,
             route,
             hop: 0,
@@ -2879,7 +3255,7 @@ impl NetSim {
             let in_flight = s
                 .frames
                 .values()
-                .filter(|f| !f.lost && f.release_t >= self.obs.stats_from_ns)
+                .filter(|f| f.release_t >= self.obs.stats_from_ns)
                 .count() as u64;
             let mut misses = s.deadline_misses;
             if let Some(dl) = s.deadline_ns {
@@ -2895,7 +3271,7 @@ impl NetSim {
                             .filter(|t| *t != u64::MAX)
                             .max()
                             .unwrap_or(f.release_t);
-                        !f.lost && f.release_t >= self.obs.stats_from_ns && end - last > dl
+                        f.release_t >= self.obs.stats_from_ns && end - last > dl
                     })
                     .count() as u64;
             }
@@ -3086,6 +3462,8 @@ impl NetSim {
             mipi_channels: self.mipi_summaries(),
             pipelines: self.pipeline_summaries(),
             storage_drops: self.total_storage_drops(),
+            external_delivered: self.external_delivered,
+            external_dropped: self.external_dropped,
             requirements: reqs,
             warnings: self.warnings.clone(),
         }
@@ -3186,19 +3564,24 @@ impl NetSim {
 
     /// Wire bytes of a frame (destination MAC to the end of the payload, no FCS).
     fn frame_bytes(&self, frame: &Frame) -> Vec<u8> {
-        let b = match frame.payload {
-            Payload::Data {
-                stream,
-                frame: k,
-                dgram,
-                frag,
-                ..
-            } => self.data_bytes(frame, stream as usize, k, dgram, frag as usize),
-            Payload::Ptp { msg, from, to } => {
-                self.ptp_bytes(frame, to.dom(), msg, from as usize, to.node())
+        let b = if let Some(p) = &frame.pkt {
+            p.bytes()
+        } else {
+            match frame.payload {
+                Payload::Data {
+                    stream,
+                    frame: k,
+                    dgram,
+                    frag,
+                    ..
+                } => self.data_bytes(frame, stream as usize, k, dgram, frag as usize),
+                Payload::Ptp { msg, from, to } => {
+                    self.build_ptp_bytes(frame.route, to.dom(), msg, from as usize, to.node())
+                }
+                Payload::External { .. } => Vec::new(),
             }
         };
-        wire::pad_to(b, frame.bytes as usize - 4)
+        wire::pad_to(b, (frame.bytes as usize).saturating_sub(4))
     }
 
     fn data_bytes(&self, f: &Frame, si: usize, k: u32, dgram: u32, frag: usize) -> Vec<u8> {
@@ -3320,8 +3703,15 @@ impl NetSim {
         port - self.nodes[self.ports[port].node].port_base
     }
 
-    fn ptp_bytes(&self, frame: &Frame, dom: usize, msg: Ptp, from: usize, to: usize) -> Vec<u8> {
-        let route = &self.routes[frame.route as usize];
+    fn build_ptp_bytes(
+        &self,
+        route: u32,
+        dom: usize,
+        msg: Ptp,
+        from: usize,
+        to: usize,
+    ) -> Vec<u8> {
+        let route = &self.routes[route as usize];
         let out = route[0] as usize;
         let src_port = self.local_port(out);
         let source = (
@@ -3529,5 +3919,269 @@ mod tests {
         };
         let t = c.true_at(1.0e9);
         assert!(c.read(t) >= 1.0e9 && c.read(t - 1) < 1.0e9);
+    }
+
+    fn make_ipv4_udp_frame(dst: [u8; 6], src: [u8; 6], vid: Option<u16>, total_len: usize) -> Vec<u8> {
+        let eth_len = if vid.is_some() { 18 } else { 14 };
+        assert!(total_len >= eth_len + 28);
+        let ip_len = total_len - eth_len;
+        let udp_len = ip_len - 20;
+        let mut buf = vec![0u8; total_len];
+        buf[0..6].copy_from_slice(&dst);
+        buf[6..12].copy_from_slice(&src);
+        if let Some(vid) = vid {
+            buf[12..14].copy_from_slice(&[0x81, 0x00]);
+            buf[14..16].copy_from_slice(&((5u16 << 13) | vid).to_be_bytes());
+            buf[16..18].copy_from_slice(&[0x08, 0x00]);
+        } else {
+            buf[12..14].copy_from_slice(&[0x08, 0x00]);
+        }
+        let ip = &mut buf[eth_len..eth_len + 20];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&(ip_len as u16).to_be_bytes());
+        ip[8] = 64;
+        ip[9] = 17;
+        ip[12..16].copy_from_slice(&[10, 0, 0, 1]);
+        ip[16..20].copy_from_slice(&[239, 1, 2, 3]);
+        let csum = wire::checksum(ip, 0);
+        ip[10..12].copy_from_slice(&csum.to_be_bytes());
+        let udp = &mut buf[eth_len + 20..eth_len + 28];
+        udp[0..2].copy_from_slice(&1234u16.to_be_bytes());
+        udp[2..4].copy_from_slice(&5000u16.to_be_bytes());
+        udp[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        for (i, b) in buf[eth_len + 28..].iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(11);
+        }
+        buf
+    }
+
+    #[test]
+    fn lost_frames_drain_from_stream_tracking() {
+        use crate::net::{reference::EcuPart, Bridge, Egress, Network, Release};
+        let mut net = Network::new("lossy");
+        net.add_node(
+            "sw",
+            Bridge {
+                egress: Egress {
+                    queue_capacity_b: Some(1600.0),
+                    ..Egress::default()
+                },
+                ..Bridge::with_ports(3)
+            },
+        );
+        for (name, port, speed) in [("t1", "p1", 1e9), ("t2", "p2", 1e9), ("rx", "p3", 10e6)] {
+            let mut ecu = EcuPart::default();
+            ecu.ecu.station.eth.link_speed_bps = speed;
+            net.add_node(name, ecu);
+            net.connect(name, (name, "eth"), ("sw", port));
+        }
+        for (name, from) in [("s1", "t1"), ("s2", "t2")] {
+            let st = net.stream(name, from, "rx");
+            st.bytes_per_frame = Some(4.0 * 1400.0);
+            st.packetization = Some(crate::net::Packetization {
+                udp_payload_b: 1400.0,
+                ..crate::net::Packetization::default()
+            });
+            st.release = Some(Release {
+                period_s: Some(0.005),
+                phase_s: 0.0,
+                pattern: crate::spec::TxPattern::SingleBurst,
+                ..Release::default()
+            });
+        }
+        net.sim.duration_s = 0.05;
+        net.sim.warmup_s = 0.0;
+        let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+        let summary = sim.run();
+        assert!(
+            summary.streams.iter().any(|s| s.frames_lost > 0),
+            "expected queue overflow losses"
+        );
+        for s in &sim.streams {
+            assert!(
+                s.frames.len() <= 2,
+                "{}: lost frames leaked in StreamRt::frames ({} retained)",
+                s.name,
+                s.frames.len()
+            );
+        }
+        // Verify retained frames strictly reflect in-flight frames, not lost ones.
+        let total_lost: u64 = summary.streams.iter().map(|s| s.frames_lost).sum();
+        let total_tracked: usize = sim.streams.iter().map(|s| s.frames.len()).sum();
+        assert!(total_lost >= 4, "expected several lost frames, got {total_lost}");
+        assert!(
+            (total_tracked as u64) < total_lost,
+            "tracked={total_tracked} should be far below lost={total_lost}"
+        );
+    }
+
+    #[test]
+    fn ptp_vals_are_recycled_over_long_run() {
+        use crate::net::{reference::EcuPart, Bridge, Network};
+        let mut net = Network::new("ptp_recycle");
+        let mut gm = EcuPart::default();
+        gm.ecu.station.grandmaster_capable = true;
+        gm.ecu.station.clock.drift_ppm = Some(0.0);
+        let mut sw = Bridge::with_ports(2);
+        sw.clock.drift_ppm = Some(5.0);
+        let mut slave = EcuPart::default();
+        slave.ecu.station.clock.drift_ppm = Some(-5.0);
+        net.add_node("gm", gm);
+        net.add_node("sw", sw);
+        net.add_node("slave", slave);
+        net.connect("l1", ("gm", "eth"), ("sw", "p1"));
+        net.connect("l2", ("sw", "p2"), ("slave", "eth"));
+        net.sim.duration_s = 10.0;
+        net.sim.warmup_s = 1.0;
+        let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+        let summary = sim.run();
+        let slave_clk = summary.clocks.iter().find(|c| c.node == "slave").unwrap();
+        assert_eq!(slave_clk.servo_state, "locked", "expected gPTP lock: {slave_clk:?}");
+        assert!(
+            sim.ptp_vals.len() <= 64,
+            "ptp_vals grew unbounded: {}",
+            sim.ptp_vals.len()
+        );
+        assert!(
+            !sim.free_ptp_vals.is_empty(),
+            "expected free_ptp_vals to recycle completed gPTP entries"
+        );
+    }
+
+    #[test]
+    fn trim_preview_samples_caps_both_latency_vectors() {
+        use crate::net::{reference::EcuPart, Network};
+        let mut net = Network::new("trim");
+        net.add_node("a", EcuPart::default());
+        net.add_node("b", EcuPart::default());
+        net.connect("l", ("a", "eth"), ("b", "eth"));
+        let s = net.stream("s", "a", "b");
+        s.bytes_per_frame = Some(128.0);
+        s.release = Some(crate::net::Release {
+            period_s: Some(0.01),
+            ..crate::net::Release::default()
+        });
+        let mut live = LiveSim::new(net).unwrap();
+        let s = &mut live.sim_mut().streams[0];
+        s.latencies_ns = (0u64..6000).collect();
+        s.e2e_latencies_ns = (10_000u64..16_000).collect();
+        live.trim_preview_samples();
+        let s = &live.sim().streams[0];
+        assert_eq!(s.latencies_ns.len(), 4096);
+        assert_eq!(s.e2e_latencies_ns.len(), 4096);
+        assert_eq!(s.latencies_ns.first().copied(), Some(1904));
+        assert_eq!(s.e2e_latencies_ns.first().copied(), Some(11_904));
+    }
+
+    #[test]
+    fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
+        use crate::net::packet::{BufferPool, DEFAULT_WINDOW};
+        use crate::net::{Bridge, Network, reference::EcuPart};
+        use crate::spec::{
+            L2Forwarding, PortVectorMode, TcamAction, TcamEgress, TcamRule, VlanDomain, VlanEdit,
+        };
+        let mut net = Network::new("slots");
+        let l2 = L2Forwarding {
+            vlans: [(
+                100,
+                VlanDomain {
+                    fid: 10,
+                    ports: ["p1", "p2", "p3", "p4"]
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                },
+            )]
+            .into(),
+            ..L2Forwarding::default()
+        };
+        let sw = Bridge {
+            l2: Some(l2),
+            tcam: vec![TcamRule {
+                name: "fanout".into(),
+                ingress_ports: vec!["p1".into()],
+                match_envelope: false,
+                normalize_untagged: false,
+                counter: None,
+                ingress_vlan: None,
+                offset: 12,
+                value: vec![0x81, 0x00],
+                mask: vec![0xff, 0xff],
+                action: TcamAction::ForwardVector {
+                    mode: PortVectorMode::Replace,
+                    allow_ingress: false,
+                    outputs: ["p2", "p3", "p4"]
+                        .into_iter()
+                        .map(|p| TcamEgress {
+                            port: p.into(),
+                            queue: None,
+                            tag: VlanEdit::Tag,
+                        })
+                        .collect(),
+                    queue: None,
+                    mirror: None,
+                },
+            }],
+            ..Bridge::with_ports(4)
+        };
+        net.add_node("sw", sw);
+        for (name, port) in [("tx", "p1"), ("r1", "p2"), ("r2", "p3"), ("r3", "p4")] {
+            let mut ecu = EcuPart::default();
+            ecu.ecu.station.eth.vlans = vec![100];
+            net.add_node(name, ecu);
+            net.connect(name, (name, "eth"), ("sw", port));
+        }
+        net.sim.duration_s = 0.01;
+        net.sim.warmup_s = 0.0;
+        let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+        let pool = BufferPool::new(64);
+        let raw = make_ipv4_udp_frame([0x01, 0, 0x5e, 1, 2, 3], [0x02, 0, 0, 0, 0, 1], Some(100), 1540);
+        for i in 0..50u64 {
+            let mut b = pool.acquire(raw.len());
+            b.extend_from_slice(&raw);
+            let shared = pool.wrap(b);
+            let pkt = Arc::new(Packet::from_shared(shared, 0..raw.len(), DEFAULT_WINDOW).unwrap());
+            sim.inject_external(i * 100_000, "tx", "eth", pkt, 5).unwrap();
+        }
+        let summary = sim.run();
+        assert_eq!(summary.external_delivered, 150);
+        assert_eq!(summary.external_dropped, 0);
+        let sw_idx = sim.spec.node_index("sw").unwrap();
+        let sw_rt = &sim.nodes[sw_idx];
+        assert_eq!(sw_rt.shared_used, 0);
+        assert!(
+            sw_rt.shared_slots.len() <= 4,
+            "shared_slots grew unexpectedly: {}",
+            sw_rt.shared_slots.len()
+        );
+        assert!(
+            !sw_rt.free_shared_slots.is_empty(),
+            "expected shared_slots free list to recycle slots"
+        );
+
+        // Verify wrap_mirror_envelope, unwrap_mirror_envelope, and with_service_tag keep the shared payload pointer.
+        let mut b = pool.acquire(raw.len());
+        b.extend_from_slice(&raw);
+        let shared = pool.wrap(b);
+        let mut pkt = Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
+        let prefix = [0x88, 0xb5, 0xaa, 0xbb, 0xcc, 0xdd];
+        assert!(pkt.wrap_mirror_envelope(prefix));
+        assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
+        assert_eq!(pkt.wire_len(), raw.len() + 4); // 4 B tag replaced by 8 B envelope
+        let key = pkt.unwrap_mirror_envelope(prefix).unwrap();
+        assert_eq!(key.len(), DEFAULT_WINDOW + 4);
+        assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
+        assert_eq!(pkt.wire_len(), raw.len());
+        assert_eq!(pkt.bytes(), raw);
+
+        let untagged = make_ipv4_udp_frame([0x01, 0, 0x5e, 1, 2, 3], [0x02, 0, 0, 0, 0, 1], None, 1540);
+        let mut ub = pool.acquire(untagged.len());
+        ub.extend_from_slice(&untagged);
+        let ushared = pool.wrap(ub);
+        let upkt = Packet::from_shared(Arc::clone(&ushared), 0..untagged.len(), DEFAULT_WINDOW).unwrap();
+        let qinq = upkt.with_service_tag(300).unwrap();
+        assert_eq!(qinq.ethertype(), 0x88a8);
+        assert_eq!(qinq.wire_len(), untagged.len() + 4);
+        assert!(Arc::ptr_eq(qinq.payload_buf().unwrap(), &ushared));
     }
 }

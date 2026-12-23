@@ -412,8 +412,14 @@ impl NetSim {
                     None => 0,
                 }
             };
+            let shared_slot = if outs.len() > 1 {
+                self.alloc_shared_slot(node, frame.bytes, outs.len())
+            } else {
+                0
+            };
             for out in outs {
-                let frame = frame.clone();
+                let mut frame = frame.clone();
+                frame.shared_slot = shared_slot;
                 if lat == 0 {
                     self.enqueue(now, out as usize, frame, q);
                 } else {

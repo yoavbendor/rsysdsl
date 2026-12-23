@@ -282,19 +282,44 @@ Each step ends with every existing `sysml-net` test passing.
    - Laws are a trait (`Dynamics`), not an attribute marker.
    - They run on a fixed law step, not by lazy integration. Library laws are exact per step.
    - NIC temperature and crystal drift as a function of temperature are both covered.
-4. **Done for data frames.**
-   - `net::packet::Packet` keeps an eager header window and builds the payload lazily.
-     - The UDP checksum comes from cached fill sums.
-     - Typed fields edit the window, and a TCAM-style `matches` reads it.
-     - Packets are byte-identical to `wire.rs`.
-   - Every data frame in flight carries its packet: `Frame.pkt: Option<Arc<Packet>>`, one
-     allocation per fragment, shared by multicast copies.
+4. **Done (data, external, and gPTP frames).**
+   - `net::packet::Packet` keeps an eager header window with 16 B leading headroom (`HEADROOM = 16`)
+     and either a lazy UDP payload (`PayloadDesc::Data`), a zero-copy slice of an immutable shared
+     external buffer (`PayloadDesc::Shared(PayloadSlice)` backed by `BufferPool`/`PayloadBuf` that
+     recycles on final drop), or an inline/heap whole frame (`PayloadDesc::Whole`).
+     - VLAN push/pop/replace, 802.1ad Q-in-Q (`with_service_tag`), TTL decrement, and mirror
+       envelope wrap/unwrap (`wrap_mirror_envelope`/`unwrap_mirror_envelope`) edit only the header
+       overlay without cloning the payload; exceeding `HEADROOM` falls back cleanly to
+       `Window::Heap` while preserving the shared `PayloadBuf`.
+     - `block_ranges(block_size_b)`, `read_range(range, dst)`, and `segments()` expose contiguous
+       cell views (e.g., 256 B) without materializing the full frame.
+     - External full-size frames enter via `inject_external` and leave via
+       `set_external_rx_handler` with `RunSummary::{external_delivered, external_dropped}`.
+     - The UDP checksum comes from cached fill sums; packets are byte-identical to `wire.rs`.
+   - Every data, external, and gPTP frame in flight carries its packet (`Frame.pkt: Option<Arc<Packet>>`),
+     shared across multicast copies.
      - Captures read `bytes()`.
      - The header window is as deep as the deepest bridge `parserDepth` (default 128 B).
+     - gPTP frames carry real inline `Packet`s (60–76 B in `Window::Inline`), visible to explicit
+       TCAM rules matching EtherType `0x88f7` while bypassing `l2.admit`, `l2_forward`, and
+       `tcam_only` per IEEE 802.1AS link-local rules.
    - Bridge TCAM rules (`Bridge.tcam`, `parserDepth`) match those bytes at ingress. The first
-     matching rule acts: `Drop`, `SetPcp` (rewrites the tag and the egress queue) or `Count`.
+     matching rule acts: `Drop`, `SetPcp` (rewrites the tag and the egress queue), `SetQueue`,
+     `Forward`, `ForwardVector`, or `Count`.
      - Hits are counted under `<bridge>.tcam[<rule>].hits`.
      - A rule past the parser depth gets a warning and never matches (`tests/tcam.rs`).
+   - Hardware-accurate queue and switch memory accounting:
+     - Optional `cell_size_b` (e.g., `256` B cell quantization: `bytes.div_ceil(cell) * cell`) and
+       `max_frames` (per-queue descriptor ring cap) live on `net::Egress` and `spec::PortSpec`.
+     - Switch `shared_buffer_b` charges replicated multicast and mirror frames **once** per hop
+       via a pooled `SharedSlot` and releases SRAM on `Ev::TxDone` (serialization finish) rather
+       than `start_tx`, while per-queue `q_bytes` remains waiting-only (decremented at `start_tx`).
+   - Memory-lifecycle fixes and copy tracking:
+     - `lose_frame` removes lost entries from `StreamRt::frames` immediately, `GroupRelease` stores
+       single-group release timestamps inline (zero heap allocation), `ptp_vals` recycles slots via
+       `free_ptp_vals`, `LiveSim::trim_preview_samples` caps both `latencies_ns` and
+       `e2e_latencies_ns` at 4,096, and `CopyTracker` runs whenever `l2` is present or multicast is
+       non-empty (keeping `None` on pure-unicast runs such as Baseline8).
    - Speed guard: `tests/sim_speed.rs` (ignored; release). It measures Baseline8 for 10 s on
      4 cores, interleaved runs:
      - before packets, median about 6.3 M events/s;
@@ -304,8 +329,8 @@ Each step ends with every existing `sysml-net` test passing.
        cost back, as did copying the fill from a table.
      - The rest is the packet work itself: building the datagram, its checksum, the header and
        the allocation.
-   - Not done: gPTP frames carry no packet yet (`pkt: None`). Their bytes are built only for
-     captures, so TCAM rules do not see them.
+   - Verified by `crates/sysml-net/tests/packet_buffer_and_cells.rs` plus unit tests in `sim.rs`
+     and `net/packet.rs`.
 5. **Partly done.**
    - Done: drafts and their warnings, including automatic drafts and the release gate.
    - Done: `net-watch`.

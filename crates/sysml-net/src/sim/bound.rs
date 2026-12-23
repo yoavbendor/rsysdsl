@@ -314,6 +314,18 @@ impl NetSim {
                 ..Default::default()
             };
         }
+        if self
+            .spec
+            .nodes
+            .iter()
+            .flat_map(|n| &n.ports)
+            .any(|p| p.cell_size_b.is_some() || p.max_frames.is_some())
+        {
+            notes.push(
+                "analytic queue backlogs are byte-exact; simulated queues apply configured cell_size_b and/or max_frames limits"
+                    .into(),
+            );
+        }
         let flows = self.bound_flows(&mut notes);
         let steady = self.solve(&flows, false, &mut notes);
         let worst = self.solve(&flows, true, &mut notes);
@@ -538,9 +550,9 @@ impl NetSim {
             seen.push(n);
             let base = self.nodes[n].port_base;
             let count = self.spec.nodes[n].ports.len();
-            for y in base..base + count {
+            for (y, port) in self.ports.iter().enumerate().skip(base).take(count) {
                 let wanted = if m.flood {
-                    y != peer && self.ports[y].peer.is_some()
+                    y != peer && port.peer.is_some()
                 } else {
                     m.below.contains_key(&(y as u32))
                 };

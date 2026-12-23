@@ -261,7 +261,9 @@ impl NetSim {
                 }
             }
         }
-        if b.tcam_only || (b.l2.is_none() && frame.switch_hops.is_some() && frame.mcast == 0) {
+        if !matches!(frame.payload, Payload::Ptp { .. })
+            && (b.tcam_only || (b.l2.is_none() && frame.switch_hops.is_some() && frame.mcast == 0))
+        {
             return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
         }
         Ingress::Continue

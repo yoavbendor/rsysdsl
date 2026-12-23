@@ -836,7 +836,7 @@ impl NetSim {
         if counted {
             p.triggered += 1;
         }
-        if p.trigger_count % p.decimation as u64 != 0 {
+        if !p.trigger_count.is_multiple_of(p.decimation as u64) {
             return;
         }
         if p.max_in_flight.is_some_and(|cap| p.in_flight >= cap) {

@@ -147,6 +147,8 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
             pcp_to_queue: None,
             preemption_enabled: true,
             queue_capacity_b: Some(4e4),
+            cell_size_b: None,
+            max_frames: None,
         },
         parser_depth_b: 64,
         tcam: vec![TcamRule {

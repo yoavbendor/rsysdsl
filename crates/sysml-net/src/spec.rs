@@ -96,6 +96,12 @@ pub struct PortSpec {
     pub port: EthPort,
     /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
     pub queue_capacity_b: [Option<f64>; 8],
+    /// Optional buffer cell/block granularity in bytes (e.g. 256 B). `None` = byte-exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_size_b: Option<u32>,
+    /// Optional per-queue frame/descriptor cap. `None` = unlimited descriptors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_frames: Option<u32>,
 }
 
 impl std::ops::Deref for PortSpec {
