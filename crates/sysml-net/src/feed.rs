@@ -974,3 +974,110 @@ impl PcapNgFeeder {
         Ok(())
     }
 }
+
+/// Wall-clock-to-simulation-time replay pacer (pure arithmetic; `wasm32`-safe).
+///
+/// `speed == 0.0` runs as fast as possible (clamped only by the feed horizon and duration).
+/// `speed > 0.0` advances simulation time at `speed` simulated seconds per wall-clock second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedPacer {
+    speed: f64,
+    wall_anchor_ns: u64,
+    sim_anchor_ns: u64,
+}
+
+impl SpeedPacer {
+    pub fn new(speed: f64, wall_now_ns: u64, sim_now_ns: u64) -> Result<Self, String> {
+        if !speed.is_finite() || speed < 0.0 {
+            return Err(format!("replay speed must be finite and >= 0, got {speed}"));
+        }
+        Ok(Self {
+            speed,
+            wall_anchor_ns: wall_now_ns,
+            sim_anchor_ns: sim_now_ns,
+        })
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Change replay speed without jumping simulation time by re-anchoring at `(wall_now_ns, sim_now_ns)`.
+    pub fn set_speed(
+        &mut self,
+        speed: f64,
+        wall_now_ns: u64,
+        sim_now_ns: u64,
+    ) -> Result<(), String> {
+        if !speed.is_finite() || speed < 0.0 {
+            return Err(format!("replay speed must be finite and >= 0, got {speed}"));
+        }
+        self.speed = speed;
+        self.wall_anchor_ns = wall_now_ns;
+        self.sim_anchor_ns = sim_now_ns;
+        Ok(())
+    }
+
+    /// Re-anchor wall and simulation clocks (for example, on resume after a pause).
+    pub fn rebase(&mut self, wall_now_ns: u64, sim_now_ns: u64) {
+        self.wall_anchor_ns = wall_now_ns;
+        self.sim_anchor_ns = sim_now_ns;
+    }
+
+    /// Maximum simulation time reachable at `wall_now_ns`, clamped by `horizon_ns` and `duration_ns`.
+    pub fn target_sim_ns(&self, wall_now_ns: u64, horizon_ns: u64, duration_ns: u64) -> u64 {
+        let cap = horizon_ns.min(duration_ns);
+        if self.speed == 0.0 {
+            return cap;
+        }
+        let elapsed = wall_now_ns.saturating_sub(self.wall_anchor_ns);
+        let sim_delta = (elapsed as f64 * self.speed).round();
+        let sim_delta_u64 = if sim_delta >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            sim_delta.max(0.0) as u64
+        };
+        self.sim_anchor_ns.saturating_add(sim_delta_u64).min(cap)
+    }
+
+    /// Wall-clock nanoseconds to wait before simulation time `next_sim_ns` becomes due.
+    pub fn sleep_ns_until(&self, wall_now_ns: u64, next_sim_ns: u64) -> u64 {
+        if self.speed == 0.0 || next_sim_ns <= self.sim_anchor_ns {
+            return 0;
+        }
+        let sim_delta = next_sim_ns - self.sim_anchor_ns;
+        let wall_delta = (sim_delta as f64 / self.speed).ceil();
+        let wall_delta_u64 = if wall_delta >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            wall_delta.max(0.0) as u64
+        };
+        self.wall_anchor_ns
+            .saturating_add(wall_delta_u64)
+            .saturating_sub(wall_now_ns)
+    }
+}
+
+/// Options for native [`crate::sim::LiveSim::run_with_feed`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FeedRunOptions {
+    /// Maximum simulation time slice per loop iteration (default: 1 ms).
+    pub step_ns: u64,
+    /// Replay speed multiplier (`0.0` = as fast as possible, `1.0` = real time).
+    pub speed: f64,
+    /// Poll interval (ms) while waiting for new feed bytes or wall-clock pacing.
+    pub poll_sleep_ms: u64,
+    /// Read buffer size (bytes) for the background PCAPNG reader thread.
+    pub read_chunk_bytes: usize,
+}
+
+impl Default for FeedRunOptions {
+    fn default() -> Self {
+        Self {
+            step_ns: 1_000_000,
+            speed: 0.0,
+            poll_sleep_ms: 2,
+            read_chunk_bytes: 64 * 1024,
+        }
+    }
+}

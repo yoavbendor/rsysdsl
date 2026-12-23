@@ -145,6 +145,19 @@ pub fn cmd_net_config(a: NetConfigArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliFeedMode {
+    Replace,
+    Overlay,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliFeedPtp {
+    Channel,
+    PassAsData,
+    Ignore,
+}
+
 #[derive(Args)]
 pub struct NetSimArgs {
     /// Model `.sysml` files. `SysmlStdNet` is added automatically when no file defines it.
@@ -180,6 +193,33 @@ pub struct NetSimArgs {
     /// (`--capture '*.sw1.*'`); repeatable; default every port.
     #[arg(long, value_name = "GLOB", requires = "pcapng")]
     capture: Vec<String>,
+    /// Stream external Ethernet/gPTP packets from a PCAPNG file, FIFO, or `-` (stdin).
+    #[arg(long, value_name = "FILE|-")]
+    feed: Option<PathBuf>,
+    /// Write outbound channeled gPTP and SyncCredit PCAPNG blocks to a file, FIFO, or `-` (stdout).
+    #[arg(long, value_name = "FILE|-")]
+    feed_out: Option<PathBuf>,
+    /// Map a PCAPNG interface name (or `*`) to a modeled port: `--feed-map cam1.eth=cam1.eth`.
+    #[arg(long = "feed-map", value_name = "IF=NODE.PORT")]
+    feed_map: Vec<String>,
+    /// Whether external PCAPNG traffic replaces synthetic streams on mapped ports or overlays them.
+    #[arg(long, value_enum, default_value = "replace")]
+    feed_mode: CliFeedMode,
+    /// How IEEE 802.1AS (`0x88f7`) frames on mapped feed ports are handled.
+    #[arg(long, value_enum, default_value = "channel")]
+    feed_ptp: CliFeedPtp,
+    /// Scale factor applied to incoming PCAPNG packet timestamps (> 0, default 1.0).
+    #[arg(long, default_value_t = 1.0)]
+    feed_scale: f64,
+    /// Replay speed multiplier (0 = as fast as possible, 1.0 = real time, 0.1 = 0.1x real time).
+    #[arg(long, default_value_t = 0.0)]
+    speed: f64,
+    /// JSON-lines AI-agent control/orchestration endpoint: `stdio`, `unix:<PATH>`, or `tcp:<HOST:PORT>`.
+    #[arg(long, value_name = "ENDPOINT")]
+    control: Option<String>,
+    /// Start paused when `--control` is enabled so a controller can inspect/patch before resuming.
+    #[arg(long, requires = "control")]
+    start_paused: bool,
 }
 
 #[derive(Args)]
@@ -483,14 +523,93 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             }
         }
     };
-    let (summary, mut obs, captured) =
-        match sysml_net::sim::simulate_with_capture(spec, stream, capture) {
-            Ok(x) => x,
+    let control_ep = match &a.control {
+        None => None,
+        Some(raw) => match crate::net_control::ControlEndpoint::parse(raw) {
+            Ok(ep) => Some(ep),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
-        };
+        },
+    };
+    if !a.speed.is_finite() || a.speed < 0.0 {
+        eprintln!("error: `--speed` must be finite and >= 0, got {}", a.speed);
+        return ExitCode::FAILURE;
+    }
+    if !a.feed_scale.is_finite() || a.feed_scale <= 0.0 {
+        eprintln!(
+            "error: `--feed-scale` must be finite and > 0, got {}",
+            a.feed_scale
+        );
+        return ExitCode::FAILURE;
+    }
+    let feed_uses_stdin = a.feed.as_deref().is_some_and(|p| p.as_os_str() == "-");
+    let feed_out_uses_stdout = a.feed_out.as_deref().is_some_and(|p| p.as_os_str() == "-");
+    let control_uses_stdio = matches!(control_ep, Some(crate::net_control::ControlEndpoint::Stdio));
+    if control_uses_stdio && (feed_uses_stdin || feed_out_uses_stdout) {
+        eprintln!("error: `--control stdio` cannot be combined with `--feed -` or `--feed-out -`");
+        return ExitCode::FAILURE;
+    }
+    if a.feed.is_some() && a.feed_map.is_empty() {
+        eprintln!("error: `--feed` requires at least one `--feed-map <IF=NODE.PORT>`");
+        return ExitCode::FAILURE;
+    }
+    let feed_mode = match a.feed_mode {
+        CliFeedMode::Replace => sysml_net::feed::FeedMode::Replace,
+        CliFeedMode::Overlay => sysml_net::feed::FeedMode::Overlay,
+    };
+    let feed_ptp = match a.feed_ptp {
+        CliFeedPtp::Channel => sysml_net::feed::ExternalPtpMode::Channel,
+        CliFeedPtp::PassAsData => sysml_net::feed::ExternalPtpMode::PassAsData,
+        CliFeedPtp::Ignore => sysml_net::feed::ExternalPtpMode::Ignore,
+    };
+    let feed_config = if !a.feed_map.is_empty() {
+        let mut ports = Vec::with_capacity(a.feed_map.len());
+        for raw in &a.feed_map {
+            match crate::net_control::parse_feed_map(raw, feed_mode, feed_ptp) {
+                Ok(p) => ports.push(p),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Some(sysml_net::feed::FeedConfig {
+            ports,
+            feed_scale: a.feed_scale,
+            ..sysml_net::feed::FeedConfig::default()
+        })
+    } else {
+        None
+    };
+
+    let interactive =
+        a.feed.is_some() || a.feed_out.is_some() || control_ep.is_some() || a.speed > 0.0;
+    let sim_outcome = if interactive {
+        crate::net_control::run_interactive_net_sim(
+            spec,
+            stream,
+            capture,
+            crate::net_control::InteractiveOptions {
+                feed_in: a.feed.clone(),
+                feed_out: a.feed_out.clone(),
+                feed_config,
+                speed: a.speed,
+                control: control_ep,
+                start_paused: a.start_paused,
+            },
+        )
+    } else {
+        sysml_net::sim::simulate_with_capture(spec, stream, capture)
+    };
+    let (summary, mut obs, captured) = match sim_outcome {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Warnings the simulator adds when it builds the network (routes, multicast tables).
     for w in summary
         .warnings
@@ -557,7 +676,9 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         );
     }
     let pass = summary.pass;
-    crate::print_json(&summary, pretty);
+    if !control_uses_stdio && !feed_out_uses_stdout {
+        crate::print_json(&summary, pretty);
+    }
     if a.strict && !pass {
         ExitCode::from(1)
     } else {
