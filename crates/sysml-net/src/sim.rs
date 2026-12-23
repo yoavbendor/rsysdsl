@@ -46,7 +46,7 @@ mod classify;
 mod copies;
 pub(crate) mod domains;
 mod l2;
-mod live;
+pub(crate) mod live;
 pub use live::LiveSim;
 
 mod mcast;
@@ -324,6 +324,16 @@ pub struct ExternalDelivery {
     pub packet: Arc<Packet>,
 }
 
+/// Outbound gPTP frame captured from a peer toward a port whose gPTP is channeled externally.
+#[derive(Debug, Clone)]
+pub struct ExternalPtpFrame {
+    pub time_ns: u64,
+    pub node: String,
+    pub port: String,
+    pub domain: usize,
+    pub bytes: Vec<u8>,
+}
+
 /// Charge `bytes` in units of `cell_size_b` when configured, or byte-exact otherwise.
 #[inline]
 pub(super) fn charged_bytes(bytes: u32, cell_size_b: Option<u32>) -> u64 {
@@ -551,6 +561,10 @@ struct PortRt {
     id_link_drops: StateId,
     /// The NIC's token bucket (end stations with `nic.shapingRate`).
     shaper: Option<ShaperRt>,
+    /// Suppress synthetic stream releases egressing this port (replaced by external feed).
+    external_replace_tx: bool,
+    /// Suppress internal gPTP on this port and channel peer gPTP frames externally.
+    external_ptp_channel: bool,
 }
 
 /// Token bucket in bits on the wire. Data frames wait for tokens; gPTP frames do not.
@@ -831,6 +845,7 @@ pub struct NetSim {
     external_delivered: u64,
     external_dropped: u64,
     external_rx: Option<Box<dyn FnMut(ExternalDelivery)>>,
+    external_ptp_tx: Option<Box<dyn FnMut(ExternalPtpFrame)>>,
     mipi_channels: Vec<pipeline::MipiChannelRt>,
     mipi_fifo_ports: Vec<f64>,
     pipelines: Vec<pipeline::PipelineRt>,
@@ -1143,6 +1158,8 @@ impl NetSim {
                             at: 0,
                             wake: None,
                         }),
+                    external_replace_tx: false,
+                    external_ptp_channel: false,
                 });
             }
             let id_shared = n
@@ -1476,6 +1493,7 @@ impl NetSim {
             external_delivered: 0,
             external_dropped: 0,
             external_rx: None,
+            external_ptp_tx: None,
             mipi_channels: Vec::new(),
             mipi_fifo_ports: Vec::new(),
             pipelines: Vec::new(),
@@ -1658,11 +1676,314 @@ impl NetSim {
         self.external_rx = Some(handler);
     }
 
+    fn resolve_port_global(&self, node: &str, port: &str) -> Result<(usize, usize), String> {
+        let ni = self
+            .spec
+            .node_index(node)
+            .ok_or_else(|| format!("unknown node `{node}`"))?;
+        let local = self.spec.nodes[ni]
+            .ports
+            .iter()
+            .position(|p| p.name == port)
+            .ok_or_else(|| format!("node `{node}` has no port `{port}`"))?;
+        Ok((ni, self.nodes[ni].port_base + local))
+    }
+
+    /// Enable or disable external TX replacement and gPTP channeling on `(node, port)`.
+    pub fn set_port_external_mode(
+        &mut self,
+        node: &str,
+        port: &str,
+        replace_tx: bool,
+        ptp_channel: bool,
+    ) -> Result<(), String> {
+        let (_, global) = self.resolve_port_global(node, port)?;
+        self.ports[global].external_replace_tx = replace_tx;
+        self.ports[global].external_ptp_channel = ptp_channel;
+        Ok(())
+    }
+
+    /// Read `(replace_tx, ptp_channel)` configured on `(node, port)`.
+    pub fn port_external_mode(&self, node: &str, port: &str) -> Result<(bool, bool), String> {
+        let (_, global) = self.resolve_port_global(node, port)?;
+        let p = &self.ports[global];
+        Ok((p.external_replace_tx, p.external_ptp_channel))
+    }
+
+    /// Register a callback invoked when a peer sends a gPTP frame to a channeled external port.
+    pub fn set_external_ptp_tx_handler(&mut self, handler: Box<dyn FnMut(ExternalPtpFrame)>) {
+        self.external_ptp_tx = Some(handler);
+    }
+
+    /// Remove any registered external gPTP TX callback.
+    pub fn clear_external_ptp_tx_handler(&mut self) {
+        self.external_ptp_tx = None;
+    }
+
+    /// Inject an external Ethernet gPTP frame (`0x88f7`) into `(node, port)` at simulation time
+    /// `at_ns`. Parses the IEEE 802.1AS message and enters the peer link using the port's gPTP
+    /// route (or direct link peer route if none is precomputed). Returns the assigned external ID.
+    pub fn inject_external_ptp(
+        &mut self,
+        at_ns: u64,
+        node: &str,
+        port: &str,
+        raw_eth_frame: Vec<u8>,
+    ) -> Result<u64, String> {
+        let (ni, global) = self.resolve_port_global(node, port)?;
+        let peer_port = self.ports[global]
+            .peer
+            .ok_or_else(|| format!("port `{node}.{port}` is not linked"))?;
+        let (tag, ptp_bytes) = wire::parse_eth_ptp_payload(&raw_eth_frame)
+            .ok_or_else(|| "external gPTP frame is not EtherType 0x88f7".to_string())?;
+        if ptp_bytes.len() < 34 {
+            return Err(format!(
+                "external gPTP payload too short ({} bytes)",
+                ptp_bytes.len()
+            ));
+        }
+        let mtype = ptp_bytes[0] & 0x0f;
+        let dom_num = ptp_bytes[4];
+        let is_pdelay = matches!(mtype, 0x2 | 0x3 | 0xa);
+        let dom = (0..self.domains.len())
+            .find(|&d| self.spec.domain(d).profile.domain_number == dom_num)
+            .or_else(|| {
+                (is_pdelay && dom_num == 0).then(|| {
+                    self.nodes[ni]
+                        .pdelay
+                        .iter()
+                        .find(|pd| pd.port == global)
+                        .map_or(0, |pd| pd.domain)
+                })
+            })
+            .ok_or_else(|| format!("no gPTP domain matches domainNumber {dom_num}"))?;
+        let epoch_s = self.spec.domain(dom).ptp_epoch_s;
+        let (ptp_msg, header) = wire::parse_ptp_message(ptp_bytes, epoch_s)?;
+        let (peer_node, route) =
+            if let Some(pd) = self.nodes[ni].pdelay.iter().find(|pd| pd.port == global) {
+                (pd.peer, pd.r_out)
+            } else if let Some(down) = self.nodes[ni].domains[dom]
+                .downstream
+                .iter()
+                .find(|d| self.routes[d.route as usize].first() == Some(&(global as u32)))
+            {
+                (down.peer, down.route)
+            } else {
+                let pnode = self.ports[peer_port].node;
+                let route = if let Some(ix) = self
+                    .routes
+                    .iter()
+                    .position(|r| r.len() == 1 && r[0] == global as u32)
+                {
+                    ix as u32
+                } else {
+                    let ix = self.routes.len() as u32;
+                    self.routes.push(vec![global as u32]);
+                    ix
+                };
+                (pnode, route)
+            };
+        let seq = header.sequence_id as u32;
+        let msg = match ptp_msg {
+            wire::PtpMsg::Sync => Ptp::Sync { seq },
+            wire::PtpMsg::FollowUp {
+                origin_ns,
+                correction_ns,
+                rate_ratio,
+                ..
+            } => Ptp::FollowUp {
+                seq,
+                v: self.ptp_val([origin_ns, correction_ns, rate_ratio]),
+            },
+            wire::PtpMsg::PdelayReq => Ptp::PdelayReq { seq },
+            wire::PtpMsg::PdelayResp { t2_ns, .. } => Ptp::PdelayResp {
+                seq,
+                v: self.ptp_val([t2_ns, 0.0, 0.0]),
+            },
+            wire::PtpMsg::PdelayRespFu { t3_ns, .. } => Ptp::PdelayRespFu {
+                seq,
+                v: self.ptp_val([t3_ns, 0.0, 0.0]),
+            },
+        };
+        let bytes = (raw_eth_frame.len().max(60) + 4) as u32;
+        let pkt = Arc::new(Packet::whole(wire::pad_to(
+            raw_eth_frame,
+            (bytes - 4) as usize,
+        )));
+        let pcp = tag
+            .map_or(self.spec.domain(dom).profile.ptp_pcp, |(p, _)| p)
+            .min(7);
+        let id = self.next_external_id;
+        self.next_external_id += 1;
+        let frame = Frame {
+            bytes,
+            shared_slot: 0,
+            pkt: Some(pkt),
+            pcp,
+            queue_override: None,
+            switch_hops: None,
+            switch_path: None,
+            mirrored: false,
+            route,
+            hop: 0,
+            mcast: 0,
+            payload: Payload::Ptp {
+                msg,
+                from: ni as u32,
+                to: PtpTo::new(peer_node, dom),
+            },
+        };
+        if let Some(q) = self.queue.as_mut() {
+            q.schedule(
+                SimTimeNs(at_ns.max(self.now_ns)),
+                Ev::Enqueue {
+                    port: global as u32,
+                    frame,
+                },
+            );
+        } else {
+            self.pending_external.push((at_ns, global, frame));
+        }
+        Ok(id)
+    }
+
+    fn stream_muted(&self, si: usize) -> bool {
+        let s = &self.streams[si];
+        match s.mcast {
+            Some((gi, _)) => self.mcast[gi as usize]
+                .first_ports
+                .iter()
+                .all(|&p| self.ports[p as usize].external_replace_tx),
+            None => self.ports[self.routes[s.route as usize][0] as usize].external_replace_tx,
+        }
+    }
+
+    fn port_mac_of(&self, node: usize, port: usize) -> [u8; 6] {
+        self.spec.nodes[node].ports[port]
+            .mac
+            .unwrap_or_else(|| wire::port_mac(node, port))
+    }
+
+    fn shortest_first_hop(&self, start: usize, target: usize, ingress: usize) -> Option<usize> {
+        let mut q = VecDeque::new();
+        let mut seen = vec![false; self.nodes.len()];
+        seen[start] = true;
+        let base = self.nodes[start].port_base;
+        for p in base..self.ports.len() {
+            if self.ports[p].node != start {
+                break;
+            }
+            if p == ingress {
+                continue;
+            }
+            let Some(peer) = self.ports[p].peer else {
+                continue;
+            };
+            let next = self.ports[peer].node;
+            if next == target {
+                return Some(p);
+            }
+            if self.nodes[next].bridge.is_some() && !seen[next] {
+                seen[next] = true;
+                q.push_back((next, p));
+            }
+        }
+        while let Some((u, first_hop)) = q.pop_front() {
+            let ubase = self.nodes[u].port_base;
+            for p in ubase..self.ports.len() {
+                if self.ports[p].node != u {
+                    break;
+                }
+                let Some(peer) = self.ports[p].peer else {
+                    continue;
+                };
+                let next = self.ports[peer].node;
+                if next == target {
+                    return Some(first_hop);
+                }
+                if self.nodes[next].bridge.is_some() && !seen[next] {
+                    seen[next] = true;
+                    q.push_back((next, first_hop));
+                }
+            }
+        }
+        None
+    }
+
+    fn forward_external_without_l2(
+        &mut self,
+        now: u64,
+        node: usize,
+        port: usize,
+        mut frame: Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
+        if self.spec.nodes[node]
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.tcam_only)
+        {
+            self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+            return;
+        }
+        if frame.switch_hops == Some(0) {
+            self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+            return;
+        }
+        frame.switch_hops = Some(frame.switch_hops.unwrap_or(MAX_SWITCH_HOPS) - 1);
+        let Some(dst) = frame.pkt.as_deref().map(Packet::dst_mac) else {
+            self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+            return;
+        };
+        let target = self.spec.nodes.iter().enumerate().find_map(|(ni, ns)| {
+            (0..ns.ports.len())
+                .any(|pi| self.port_mac_of(ni, pi) == dst)
+                .then_some(ni)
+        });
+        if let Some(target) = target {
+            if target != node {
+                if let Some(next_port) = self.shortest_first_hop(node, target, port) {
+                    self.bridge_egress(now, next_port, frame, q);
+                    return;
+                }
+            }
+            self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+            return;
+        }
+        if dst[0] & 1 == 1 {
+            let base = self.nodes[node].port_base;
+            let out: Vec<usize> = (base..self.ports.len())
+                .take_while(|&p| self.ports[p].node == node)
+                .filter(|&p| p != port && self.ports[p].peer.is_some())
+                .collect();
+            match out.as_slice() {
+                [] => {
+                    self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                }
+                [only] => self.bridge_egress(now, *only, frame, q),
+                many => {
+                    let slot = self.alloc_shared_slot(node, frame.bytes, many.len());
+                    frame.shared_slot = slot;
+                    for &egress in many {
+                        self.bridge_egress(now, egress, frame.clone(), q);
+                    }
+                }
+            }
+        } else {
+            self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+        }
+    }
+
     // ---- run ----
 
     pub fn run(&mut self) -> RunSummary {
         self.advance_to(self.duration_ns);
         self.summary()
+    }
+
+    /// Current simulation true time in integer nanoseconds.
+    pub fn now_ns(&self) -> u64 {
+        self.now_ns
     }
 
     /// True time (s) the run has reached.
@@ -1825,6 +2146,9 @@ impl NetSim {
     }
 
     fn release_stream_once(&mut self, now: u64, si: usize, origin_ns: u64, q: &mut EventQueue<Ev>) {
+        if self.stream_muted(si) {
+            return;
+        }
         let k = self.streams[si].next_k;
         self.streams[si].next_k += 1;
         for m in self.members(si) {
@@ -1853,8 +2177,11 @@ impl NetSim {
     }
 
     fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
-        for m in self.members(si as usize) {
-            self.track_frame_with_origin(now, m, k, None);
+        let muted = self.stream_muted(si as usize);
+        if !muted {
+            for m in self.members(si as usize) {
+                self.track_frame_with_origin(now, m, k, None);
+            }
         }
         let s = &self.streams[si as usize];
         let clock = self.nodes[s.talker].app().clock.clone();
@@ -1863,21 +2190,23 @@ impl NetSim {
         } else {
             (s.phase_local_ns + k as f64 * s.period_local_ns, 1.0)
         };
-        for (g, (off, _)) in s.groups.iter().enumerate() {
-            let t = if *off == 0.0 {
-                now
-            } else {
-                clock.true_at(base + off * scale).max(now)
-            };
-            q.schedule(
-                SimTimeNs(t),
-                Ev::GroupRelease {
-                    stream: si,
-                    k,
-                    group: g as u32,
-                    release_t: now,
-                },
-            );
+        if !muted {
+            for (g, (off, _)) in s.groups.iter().enumerate() {
+                let t = if *off == 0.0 {
+                    now
+                } else {
+                    clock.true_at(base + off * scale).max(now)
+                };
+                q.schedule(
+                    SimTimeNs(t),
+                    Ev::GroupRelease {
+                        stream: si,
+                        k,
+                        group: g as u32,
+                        release_t: now,
+                    },
+                );
+            }
         }
         let next = clock.true_at(base + s.period_local_ns * scale).max(now + 1);
         q.schedule(
@@ -1898,16 +2227,21 @@ impl NetSim {
         _release_t: u64,
         q: &mut EventQueue<Ev>,
     ) {
+        let s = &self.streams[si as usize];
+        let (mcast, mut first_ports) = match s.mcast {
+            Some((gi, _)) => (gi + 1, self.mcast[gi as usize].first_ports.clone()),
+            None => (0, vec![self.routes[s.route as usize][0]]),
+        };
+        first_ports.retain(|&p| !self.ports[p as usize].external_replace_tx);
+        if first_ports.is_empty() {
+            return;
+        }
         for m in self.members(si as usize) {
             if let Some(tr) = self.streams[m].frames.get_mut(&k) {
                 tr.group_release.set(g as usize, now);
             }
         }
         let s = &self.streams[si as usize];
-        let (mcast, first_ports) = match s.mcast {
-            Some((gi, _)) => (gi + 1, self.mcast[gi as usize].first_ports.clone()),
-            None => (0, vec![self.routes[s.route as usize][0]]),
-        };
         let (ip, mtu, vlan, pcp, route) = (s.ip, s.mtu, s.vlan, s.pcp, s.route);
         let dg_base: u32 = s.groups[..g as usize]
             .iter()
@@ -2275,7 +2609,7 @@ impl NetSim {
 
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
         if let Payload::Ptp { msg, from, to } = frame.payload {
-            if from as usize == node && msg.is_event() {
+            if from as usize == node && msg.is_event() && !self.ports[port].external_ptp_channel {
                 let n = &mut self.nodes[node];
                 let osc = &n.oscs[self.ports[port].clock];
                 let clock = &n.domains[to.dom()].clock;
@@ -2476,7 +2810,7 @@ impl NetSim {
         }
         if matches!(frame.payload, Payload::External { .. }) {
             if self.nodes[node].bridge.is_some() {
-                self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                self.forward_external_without_l2(now, node, port, frame, q);
                 return;
             }
         } else {
@@ -2491,6 +2825,20 @@ impl NetSim {
         }
         match frame.payload {
             Payload::Ptp { msg, from, to } => {
+                if self.ports[port].external_ptp_channel {
+                    let bytes = self.frame_bytes(&frame);
+                    if let Some(cb) = self.external_ptp_tx.as_mut() {
+                        cb(ExternalPtpFrame {
+                            time_ns: wire_t,
+                            node: self.spec.nodes[node].name.clone(),
+                            port: self.ports[port].name.clone(),
+                            domain: to.dom(),
+                            bytes,
+                        });
+                    }
+                    self.release_ptp_val(msg);
+                    return;
+                }
                 let (ts, clk_ts) = if msg.is_event() {
                     let ts_t = if self.ports[port].ts_at_phy {
                         wire_t
@@ -2904,7 +3252,7 @@ impl NetSim {
         let (Some((sseq, t_in, _)), Some((fseq, origin, corr, rr))) = (gp.sync_in, gp.fu_in) else {
             return;
         };
-        if sseq != fseq {
+        if (sseq as u16) != (fseq as u16) {
             return;
         }
         let (mld, nrr) = self.nodes[node]
@@ -2915,7 +3263,7 @@ impl NetSim {
         let mut out = Vec::new();
         for down in &mut self.nodes[node].domains[dom].downstream {
             if let Some((seq, t_eg)) = down.pending {
-                if seq == fseq {
+                if (seq as u16) == (fseq as u16) {
                     // 802.1AS 11.2.14.2.1: upstreamTxTime = ingress - neighborPropDelay /
                     // neighborRateRatio (the link delay is measured in the neighbor's time base).
                     let c = corr + rr_cum * (mld / nrr + (t_eg - t_in));
@@ -2978,7 +3326,7 @@ impl NetSim {
                 }
                 self.nodes[node].domains[dom].fu_in = Some((seq, origin, corr, rr));
                 if let Some((sseq, _, clk_in)) = self.nodes[node].domains[dom].sync_in {
-                    if sseq == seq {
+                    if (sseq as u16) == (seq as u16) {
                         self.servo_update(now, node, dom, clk_in, (origin, corr, rr));
                     }
                 }
@@ -2996,7 +3344,7 @@ impl NetSim {
             Ptp::PdelayResp { seq, v } => {
                 let t2 = self.ptp_vals[v as usize][0];
                 if let Some(pd) = self.pdelay_at(at) {
-                    if pd.seq == seq {
+                    if (pd.seq as u16) == (seq as u16) {
                         pd.t2 = t2;
                         pd.t4 = Some(ts);
                     }
@@ -3011,7 +3359,7 @@ impl NetSim {
                 let (Some(t1), Some(t4)) = (pd.t1, pd.t4) else {
                     return;
                 };
-                if pd.seq != seq {
+                if (pd.seq as u16) != (seq as u16) {
                     return;
                 }
                 let max_window = pd
@@ -3099,6 +3447,15 @@ impl NetSim {
     /// 802.1AS MDPdelayReq: the interval timer runs on the port's LocalClock (the free-running
     /// oscillator), not on the synchronized time, so neighbours' requests drift apart.
     fn on_pdelay_timer(&mut self, now: u64, node: usize, ix: usize, q: &mut EventQueue<Ev>) {
+        let pd = &self.nodes[node].pdelay[ix];
+        let (port, interval_ns) = (pd.port, pd.interval_ns);
+        if self.ports[port].external_ptp_channel {
+            let c = &self.nodes[node].oscs[self.ports[port].clock];
+            let next = c.true_at(c.read(now) + interval_ns as f64).max(now + 1);
+            let (node, ix) = (node as u32, ix as u32);
+            q.schedule(SimTimeNs(next), Ev::PdelayTimer { node, ix });
+            return;
+        }
         let pd = &mut self.nodes[node].pdelay[ix];
         let (u, r_up, port, interval_ns, dom) =
             (pd.peer, pd.r_out, pd.port, pd.interval_ns, pd.domain);

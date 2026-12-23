@@ -849,6 +849,20 @@ impl NetSim {
         Some(self.spec.domain(d).ptp_epoch_s as i128 * 1_000_000_000 + local.floor() as i128)
     }
 
+    /// Grandmaster TAI time (ns since PTP epoch, clamped to `i64`) and frequency rate ratio for
+    /// domain `dom` at the current simulation time.
+    pub fn domain_gm_sync_info(&self, dom: usize) -> Option<(i64, f64)> {
+        let run = self.domains.get(dom)?;
+        let g = self.spec.domains().nth(dom)?;
+        let local = self.gm_time(dom, self.now_ns);
+        let tai = g.ptp_epoch_s as i128 * 1_000_000_000 + local.floor() as i128;
+        let tai_i64 = tai.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        let rate = run
+            .gm
+            .map_or(1.0, |gm| self.nodes[gm].domains[dom].clock.rate());
+        Some((tai_i64, rate))
+    }
+
     /// The grandmaster's time jumps (a GPS correction, a manual set).
     pub(super) fn on_time_step(&mut self, now: u64, dom: usize, ix: usize) {
         let by_ns = self.spec.domain(dom).time_steps[ix].by_s * 1e9;
@@ -876,6 +890,10 @@ impl NetSim {
         }
         for down in self.nodes[g].domains[dom].downstream.clone() {
             // 802.1AS: a master port sends Sync and Follow_Up only while it is asCapable.
+            let out_port = self.routes[down.route as usize][0] as usize;
+            if self.ports[out_port].external_ptp_channel {
+                continue;
+            }
             if self.nodes[g].pdelay[down.pd].capable(dom) {
                 let frame = self.ptp_frame(g, down.peer, dom, down.route, Ptp::Sync { seq });
                 self.send_ptp(now, frame, q);
@@ -899,6 +917,16 @@ impl NetSim {
         let interval = self.domains[dom].sync_interval_ns;
         let timeout = self.spec.domain(dom).profile.sync_receipt_timeout;
         let limit = timeout.max(1) as u64 * interval;
+        let external_up = self.nodes[node].domains[dom]
+            .upstream
+            .is_some_and(|(_, pd)| {
+                self.ports[self.nodes[node].pdelay[pd].port].external_ptp_channel
+            });
+        if external_up {
+            let (node, dom) = (node as u32, dom as u8);
+            q.schedule(SimTimeNs(now + interval), Ev::SyncWatch { node, dom });
+            return;
+        }
         let nd = &mut self.nodes[node].domains[dom];
         let stale = nd
             .servo

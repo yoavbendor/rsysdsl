@@ -90,6 +90,50 @@ impl LiveSim {
         self.sim.set_external_rx_handler(handler);
     }
 
+    /// Enable or disable external TX replacement and gPTP channeling on `(node, port)`.
+    pub fn set_port_external_mode(
+        &mut self,
+        node: &str,
+        port: &str,
+        replace_tx: bool,
+        ptp_channel: bool,
+    ) -> Result<(), String> {
+        self.sim
+            .set_port_external_mode(node, port, replace_tx, ptp_channel)
+    }
+
+    /// Read `(replace_tx, ptp_channel)` configured on `(node, port)`.
+    pub fn port_external_mode(&self, node: &str, port: &str) -> Result<(bool, bool), String> {
+        self.sim.port_external_mode(node, port)
+    }
+
+    /// Register a callback invoked when a peer sends a gPTP frame to a channeled external port.
+    pub fn set_external_ptp_tx_handler(&mut self, handler: Box<dyn FnMut(ExternalPtpFrame)>) {
+        self.sim.set_external_ptp_tx_handler(handler);
+    }
+
+    /// Remove any registered external gPTP TX callback.
+    pub fn clear_external_ptp_tx_handler(&mut self) {
+        self.sim.clear_external_ptp_tx_handler();
+    }
+
+    /// Inject an external Ethernet gPTP frame (`0x88f7`) into `(node, port)` at `at_ns`.
+    pub fn inject_external_ptp(
+        &mut self,
+        at_ns: u64,
+        node: &str,
+        port: &str,
+        raw_eth_frame: Vec<u8>,
+    ) -> Result<u64, String> {
+        self.sim
+            .inject_external_ptp(at_ns, node, port, raw_eth_frame)
+    }
+
+    /// Grandmaster TAI time (ns since PTP epoch) and rate ratio for domain `dom`.
+    pub fn domain_gm_sync_info(&self, dom: usize) -> Option<(i64, f64)> {
+        self.sim.domain_gm_sync_info(dom)
+    }
+
     /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
     pub fn with_law_step(mut self, step_s: f64) -> Self {
         self.law_step_ns = s_to_ns(step_s).max(1);
@@ -441,7 +485,7 @@ impl LiveSim {
 }
 
 /// Fields that may change during a run, copied from `from` into `to`.
-fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
+pub(crate) fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
     for (a, b) in from.nodes.iter().zip(to.nodes.iter_mut()) {
         b.egress_shaper = a.egress_shaper;
         b.clock.drift_ppm = a.clock.drift_ppm;
@@ -472,7 +516,7 @@ fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
 }
 
 /// Where two specs differ in something a run cannot change (for the error message).
-fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
+pub(crate) fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> String {
     if old.nodes.len() != new.nodes.len() {
         return "the set of nodes".into();
     }
