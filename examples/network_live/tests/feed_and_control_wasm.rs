@@ -123,3 +123,100 @@ fn wasm_feed_control_and_ring_capture_round_trip() {
     assert!(ring_pcap.len() >= 28);
     assert_eq!(&ring_pcap[0..4], &0x0A0D_0D0Au32.to_le_bytes());
 }
+
+fn control(req: serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&network_live::control_json(&req.to_string()).unwrap()).unwrap()
+}
+
+fn effects() -> serde_json::Value {
+    serde_json::from_str(&network_live::control_effects().unwrap()).unwrap()
+}
+
+fn first_port(init_json: &str) -> (String, String) {
+    let v: serde_json::Value = serde_json::from_str(init_json).unwrap();
+    let port = &v["bundle"]["ports"][0];
+    let node = &v["bundle"]["nodes"][port["node"].as_u64().unwrap() as usize];
+    (
+        node["name"].as_str().unwrap().into(),
+        port["name"].as_str().unwrap().into(),
+    )
+}
+
+/// An agent's `step` moves the run past whole buckets: the page must get their rows, once, and
+/// the buckets after them must continue from there.
+#[test]
+fn agent_step_hands_its_buckets_to_the_page() {
+    let init: serde_json::Value = serde_json::from_str(&network_live::init(20).unwrap()).unwrap();
+    let dt = init["bundle"]["dt_s"].as_f64().unwrap();
+    // Two and a half buckets, then the half that is left.
+    let resp = control(json!({"v":1,"id":"s","op":"step","dt_s": 2.5 * dt}));
+    assert_eq!(resp["ok"], true, "{resp}");
+    assert!((resp["now_s"].as_f64().unwrap() - 2.5 * dt).abs() < 1e-9);
+    assert_eq!(effects()["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(effects()["rows"].as_array().unwrap().len(), 0);
+    let resp = control(json!({"v":1,"id":"s","op":"step","until_s": 3.0 * dt}));
+    assert!((resp["now_s"].as_f64().unwrap() - 3.0 * dt).abs() < 1e-9);
+    let third = effects()["rows"][0].clone();
+    // The same three buckets run straight through give the same third one.
+    network_live::init(20).unwrap();
+    let (rows, _) = network_live::step(3).unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&rows).unwrap();
+    for exact in ["queue_end_b", "queue_peak_b", "drops", "servo", "util"] {
+        assert_eq!(third[exact], rows[2][exact], "{exact}");
+    }
+    // Invalid requests keep the session's own errors.
+    for bad in [
+        json!({"v":1,"id":"b","op":"step","dt_s":1.0,"until_s":2.0}),
+        json!({"v":1,"id":"b","op":"step","dt_s":-1.0}),
+        json!({"v":1,"id":"b","op":"step","until_s":0.0}),
+    ] {
+        let resp = control(bad);
+        assert_eq!(resp["error"]["code"], "invalid_argument", "{resp}");
+        assert_eq!(resp["id"], "b");
+    }
+}
+
+/// A restart gives the page a new bundle, also when nothing had run yet.
+#[test]
+fn restart_gives_the_page_a_new_bundle() {
+    network_live::init(20).unwrap();
+    assert!(effects()["bundle"].is_null());
+    assert_eq!(control(json!({"v":1,"id":"r","op":"reset"}))["ok"], true);
+    assert!(effects()["bundle"]["ports"].is_array());
+    assert!(effects()["bundle"].is_null(), "told once");
+    network_live::step(5).unwrap();
+    assert_eq!(control(json!({"v":1,"id":"r","op":"reset"}))["ok"], true);
+    assert!(effects()["bundle"]["ports"].is_array());
+    let (rows, _) = network_live::step(1).unwrap();
+    assert_ne!(rows, "[]");
+}
+
+/// More frames in one bucket than the feeder queues: the run must get through the bucket, taking
+/// the frames as the page delivers them, without dropping any.
+#[test]
+fn bucket_denser_than_the_queue_does_not_stall() {
+    const FRAMES: u64 = 20_000;
+    let init = network_live::init(2).unwrap();
+    let (node, port) = first_port(&init);
+    let v: serde_json::Value = serde_json::from_str(&init).unwrap();
+    let dt_ns = (v["bundle"]["dt_s"].as_f64().unwrap() * 1e9) as u64;
+    network_live::feed_configure(
+        &json!({"ports":[{"if_name":"*","node":node,"port":port}]}).to_string(),
+    )
+    .unwrap();
+    let ts: Vec<u64> = (0..=FRAMES).map(|i| i * dt_ns / FRAMES).collect();
+    let stream = build_pcapng("x", &ts);
+    let mut rows = 0;
+    for chunk in stream.chunks(16 * 1024) {
+        network_live::feed_push(chunk).unwrap();
+        let (json, _) = network_live::step(1).unwrap();
+        rows += serde_json::from_str::<Vec<serde_json::Value>>(&json)
+            .unwrap()
+            .len();
+    }
+    assert_eq!(rows, 1);
+    let stats = control(json!({"v":1,"id":"f","op":"feed.status"}));
+    let stats = &stats["result"]["stats"];
+    assert_eq!(stats["packets_dropped_backpressure"], 0);
+    assert_eq!(stats["packets_injected"], FRAMES + 1);
+}

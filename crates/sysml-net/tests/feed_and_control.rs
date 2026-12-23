@@ -605,6 +605,116 @@ fn feeder_backpressure_header_rewrite_pool_and_resolutions() {
     assert!(feeder.stats().pool_recycled >= 2);
 }
 
+fn credits(bytes: &[u8]) -> Vec<SyncCredit> {
+    let (mut at, mut out) = (0, Vec::new());
+    while at < bytes.len() {
+        let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let len = word(at + 4) as usize;
+        if word(at) == PCAPNG_CUSTOM_BLOCK {
+            if let Some(RsysCustomBlock::SyncCredit(c)) =
+                parse_rsys_custom_block(&bytes[at + 8..at + len - 4]).unwrap()
+            {
+                out.push(c);
+            }
+        }
+        at += len;
+    }
+    out
+}
+
+/// A producer that keeps to the credit never loses a frame, and hears when there is room again
+/// although it sends nothing in the meantime.
+#[test]
+fn credit_covers_the_frame_limit_and_returns_when_the_queue_drains() {
+    let port = PortFeedConfig {
+        if_name: "*".into(),
+        node: "cam1".into(),
+        port: "eth".into(),
+        mode: FeedMode::Replace,
+        ptp: ExternalPtpMode::Channel,
+        rewrite: None,
+        default_pcp: 0,
+    };
+    let mut feeder = PcapNgFeeder::new(FeedConfig {
+        ports: vec![port],
+        max_queued_frames: 64,
+        ..FeedConfig::default()
+    })
+    .unwrap();
+    let mut live = LiveSim::new(mini_sensor_net(1.0)).unwrap();
+    let mut head = shb(true, u64::MAX);
+    head.extend(idb(true, 1, 0, Some("x"), Some(9), None));
+    feeder.push_bytes(&head).unwrap();
+    let mut credit = credits(&feeder.poll_tx_bytes(&live, 1.0, false))
+        .pop()
+        .unwrap()
+        .free_bytes as usize;
+    // The smallest frames there are: the frame limit is reached long before the byte limit.
+    let mut ts = 0;
+    loop {
+        let block = epb(
+            true,
+            0,
+            ts,
+            &[0x01, 0, 0x5e, 0, 0, 1, 2, 0, 0, 0, 0, 1, 8, 0],
+        );
+        if block.len() > credit {
+            break;
+        }
+        credit -= block.len();
+        feeder.push_bytes(&block).unwrap();
+        ts += 1000;
+    }
+    assert_eq!(feeder.stats().packets_parsed, 64);
+    assert_eq!(feeder.stats().packets_dropped_backpressure, 0);
+    let last = credits(&feeder.poll_tx_bytes(&live, 1.0, false));
+    assert_eq!(last.last().unwrap().free_bytes, 0);
+    assert!(credits(&feeder.poll_tx_bytes(&live, 1.0, false)).is_empty());
+    // Nothing more arrives, but the run takes the queue.
+    feeder.drain_into(&mut live, u64::MAX).unwrap();
+    let again = credits(&feeder.poll_tx_bytes(&live, 1.0, false));
+    assert!(again.last().expect("a new credit").free_bytes > 0);
+}
+
+/// A capture-time watermark counts from the first packet, whatever the capture's clock says.
+#[test]
+fn capture_watermark_is_relative_to_the_first_packet() {
+    let mark = |up_to_ns| encode_rsys_custom_block(&RsysCustomBlock::CaptureWatermark { up_to_ns });
+    let t0 = 1_767_225_637_000_000_000;
+    let mut feeder = PcapNgFeeder::new(FeedConfig {
+        ports: vec![PortFeedConfig {
+            if_name: "*".into(),
+            node: "cam1".into(),
+            port: "eth".into(),
+            mode: FeedMode::Replace,
+            ptp: ExternalPtpMode::Channel,
+            rewrite: None,
+            default_pcp: 0,
+        }],
+        t_anchor_ns: 5_000,
+        feed_scale: 2.0,
+        ..FeedConfig::default()
+    })
+    .unwrap();
+    let mut head = shb(true, u64::MAX);
+    head.extend(idb(true, 1, 0, Some("x"), Some(9), None));
+    head.extend(mark(t0));
+    feeder.push_bytes(&head).unwrap();
+    assert_eq!(feeder.sim_horizon_ns(), 5_000, "only up to the anchor");
+    feeder
+        .push_bytes(&epb(
+            true,
+            0,
+            t0,
+            &eth_data([1, 0, 0x5e, 0, 0, 1], [2; 6], None, 64),
+        ))
+        .unwrap();
+    feeder.push_bytes(&mark(t0 + 8_000)).unwrap();
+    assert_eq!(feeder.sim_horizon_ns(), 9_000);
+    feeder.push_bytes(&mark(t0 + 2_000)).unwrap();
+    assert_eq!(feeder.sim_horizon_ns(), 9_000, "never goes back");
+}
+
 // ---------------------------------------------------------------------------------------------
 // 2. Sensor/MCU output replacement, L2-less bridge fallback, bidirectional gPTP channeling
 // ---------------------------------------------------------------------------------------------

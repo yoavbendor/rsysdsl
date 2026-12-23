@@ -5,12 +5,20 @@
 //! - `GET /health`          JSON status (clients, queued bytes, merged IDBs, backpressure drops)
 //! - `GET /ws/sim`          binary PCAPNG stream to WASM + inbound `SyncCredit` & outbound gPTP
 //! - `GET /ws/control`      JSON AI-agent control bridge (`?role=sim` for browser, default agent)
-//! - `POST /ingest/<if>`    online PCAPNG ingest per sensor interface, min-heap merged by timestamp
+//! - `POST /ingest/<if>`    online PCAPNG ingest per sensor interface, merged by timestamp
+//!
+//! One page consumes the feed: a page that connects (or reloads) takes it over from the one
+//! before it, starting with the cached SHB and IDBs.
+//!
+//! Merge: a frame is sent once every open source has got as far as its timestamp, so streams that
+//! deliver at different moments still come out in order. A source that stays silent holds the
+//! others for `--merge-hold-ms` at most; what it sends later than that is moved up to the time
+//! already reached and counted (`late_frames`).
 //!
 //! Backpressure:
 //! - Browser WASM sends `SyncCredit` custom blocks back on `/ws/sim`.
-//! - When `in_flight_bytes` exhausts the client's advertised `free_bytes` window, `/ws/sim` pauses
-//!   sending; `PcapNgHub` fills to `--max-queue-bytes` and blocks upstream `/ingest/<if>` / `--feed`
+//! - When the bytes sent but not consumed use up the page's advertised `free_bytes`, `/ws/sim`
+//!   pauses sending; `PcapNgHub` fills to `--max-queue-bytes` and blocks upstream `/ingest/<if>` / `--feed`
 //!   reads (propagating OS TCP/pipe backpressure to the producer's `write()`), unless
 //!   `--drop-on-backpressure` is set.
 
@@ -18,17 +26,18 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use sysml_net::feed::{
-    encode_rsys_custom_block, parse_rsys_custom_block, RsysCustomBlock, PCAPNG_CUSTOM_BLOCK,
+    convert_timestamp_ns, encode_rsys_custom_block, parse_rsys_custom_block, RsysCustomBlock,
+    PCAPNG_CUSTOM_BLOCK,
 };
 
 const BLOCK_SHB: u32 = 0x0A0D_0D0A;
@@ -38,8 +47,12 @@ const MAGIC_LE: u32 = 0x1A2B_3C4D;
 const MAGIC_BE: u32 = 0x4D3C_2B1A;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const INITIAL_CREDIT_WINDOW: u64 = 512 * 1024;
-const LOW_WATER_BYTES: u64 = 64 * 1024;
+/// What a page takes before its first credit: below its default frame limit in minimum frames.
+const INITIAL_CREDIT_WINDOW: u64 = 128 * 1024;
+/// Do not send into less headroom than this (one jumbo frame), unless the page is empty.
+const MIN_SEND_BYTES: u64 = 10 * 1024;
+/// Largest PCAPNG block, WebSocket message or HTTP chunk accepted from a peer.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Args)]
 pub struct NetServeArgs {
@@ -55,11 +68,13 @@ pub struct NetServeArgs {
     #[arg(long)]
     pub coop_coep: bool,
 
-    /// Stream an initial PCAPNG file (or `-` for stdin) into `/ws/sim`.
+    /// Stream an initial PCAPNG file (or `-` for stdin) into `/ws/sim`. Its interfaces keep the
+    /// names the file gives them.
     #[arg(long)]
     pub feed: Option<PathBuf>,
 
-    /// Repeatable per-interface PCAPNG source (`IF=PATH`, e.g. `cam0=cam0.pcapng`), merged by timestamp.
+    /// Repeatable per-interface PCAPNG source (`IF=PATH`, e.g. `cam0=cam0.pcapng`), merged by
+    /// timestamp. The interface is known as IF, whatever the file calls it.
     #[arg(long = "feed-if", value_name = "IF=PATH")]
     pub feed_if: Vec<String>,
 
@@ -78,6 +93,10 @@ pub struct NetServeArgs {
     /// Maximum queued PCAPNG bytes in the host merge hub before back-pressuring producers.
     #[arg(long, default_value_t = 4 * 1024 * 1024)]
     pub max_queue_bytes: usize,
+
+    /// How long a connected sensor that sends nothing may hold back the frames of the others.
+    #[arg(long, default_value_t = 200)]
+    pub merge_hold_ms: u64,
 
     /// Drop excess packets when the merge hub is full instead of blocking upstream producers.
     #[arg(long)]
@@ -118,6 +137,7 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
     let hub = Arc::new(PcapNgHub::new(
         args.max_queue_bytes.max(64 * 1024),
         args.drop_on_backpressure,
+        Duration::from_millis(args.merge_hold_ms),
     ));
     let ctrl_bridge = Arc::new(ControlBridge::new());
     let feed_out = match &args.feed_out {
@@ -129,25 +149,35 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
         None => None,
     };
 
-    // Spawn startup `--feed` / `--feed-if` producer threads.
-    if let Some(feed_path) = args.feed.clone() {
-        let h = Arc::clone(&hub);
-        thread::spawn(move || {
-            let _ = stream_path_into_hub(&h, "default", &feed_path);
-        });
+    // Startup `--feed` / `--feed-if` producers. All are open before the first one is read, so
+    // the merge waits for each of them.
+    let mut producers = Vec::new();
+    if let Some(path) = args.feed.clone() {
+        producers.push((KEEP_IF_NAMES.to_string(), path));
     }
     for spec in &args.feed_if {
-        let (if_name, path_str) = spec
+        let (if_name, path) = spec
             .split_once('=')
             .ok_or_else(|| format!("invalid --feed-if '{spec}': expected IF=PATH"))?;
-        let if_name = if_name.trim().to_string();
-        let path = PathBuf::from(path_str.trim());
-        if if_name.is_empty() {
+        if if_name.trim().is_empty() {
             return Err(format!("invalid --feed-if '{spec}': empty interface name"));
         }
-        let h = Arc::clone(&hub);
+        producers.push((if_name.trim().to_string(), PathBuf::from(path.trim())));
+    }
+    for (_, path) in &producers {
+        if path.as_os_str() != "-" && !path.exists() {
+            return Err(format!("no such feed '{}'", path.display()));
+        }
+    }
+    let producers: Vec<_> = producers
+        .into_iter()
+        .map(|(name, path)| (OpenSource::new(&hub, &name), path))
+        .collect();
+    for (source, path) in producers {
         thread::spawn(move || {
-            let _ = stream_path_into_hub(&h, &if_name, &path);
+            if let Err(e) = stream_path_into_hub(&source, &path) {
+                eprintln!("error: feed '{}': {e}", path.display());
+            }
         });
     }
 
@@ -193,7 +223,7 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
     Ok(())
 }
 
-fn stream_path_into_hub(hub: &PcapNgHub, source_name: &str, path: &Path) -> Result<(), String> {
+fn stream_path_into_hub(source: &OpenSource, path: &Path) -> Result<(), String> {
     let mut framer = PcapNgBlockFramer::new();
     let mut reader: Box<dyn Read> = if path.as_os_str() == "-" {
         Box::new(io::stdin())
@@ -208,7 +238,7 @@ fn stream_path_into_hub(hub: &PcapNgHub, source_name: &str, path: &Path) -> Resu
             Ok(0) => break,
             Ok(n) => {
                 for blk in framer.push(&buf[..n])? {
-                    if !hub.push_block(source_name, blk) {
+                    if !source.push(blk) {
                         return Ok(());
                     }
                 }
@@ -266,6 +296,22 @@ struct HttpRequest {
     headers: HashMap<String, String>,
 }
 
+/// Decode `%XX` in a URL parameter; anything malformed stays as it is.
+fn percent_decode(raw: &str) -> String {
+    let b = raw.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| raw.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn parse_query(raw: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for pair in raw.split('&') {
@@ -273,7 +319,7 @@ fn parse_query(raw: &str) -> HashMap<String, String> {
             continue;
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        out.insert(k.to_string(), v.to_string());
+        out.insert(percent_decode(k), percent_decode(v));
     }
     out
 }
@@ -345,13 +391,15 @@ fn handle_connection(
     let mut writer = stream;
 
     if req.method == "GET" && req.path == "/health" {
-        let (queued_bytes, dropped, idbs) = state.hub.stats();
+        let hub = state.hub.stats();
         let body = serde_json::json!({
             "ok": true,
             "sim_clients": state.sim_clients.load(Ordering::Relaxed),
-            "queued_bytes": queued_bytes,
-            "dropped_backpressure": dropped,
-            "idbs": idbs,
+            "ingest_open": hub.open_sources,
+            "queued_bytes": hub.queued_bytes,
+            "dropped_backpressure": hub.dropped_backpressure,
+            "late_frames": hub.late_frames,
+            "idbs": hub.idbs,
         })
         .to_string();
         return write_http_response(
@@ -404,7 +452,7 @@ fn handle_connection(
                     state.coop_coep,
                 );
             }
-            let if_name = if_name.trim_matches('/');
+            let if_name = percent_decode(if_name.trim_matches('/'));
             if if_name.is_empty() {
                 return write_http_response(
                     &mut writer,
@@ -415,7 +463,7 @@ fn handle_connection(
                     state.coop_coep,
                 );
             }
-            return handle_ingest(reader, writer, &req, if_name, &state);
+            return handle_ingest(reader, writer, &req, &if_name, &state);
         }
     }
 
@@ -461,6 +509,10 @@ fn serve_static_file(
     }
     let bytes = match fs::read(&full) {
         Ok(b) => b,
+        // Browsers ask for one on their own; a missing icon is not an error on the page.
+        Err(_) if rel == "favicon.ico" => {
+            return write_http_response(writer, 204, "No Content", "image/x-icon", b"", coop_coep);
+        }
         Err(_) => {
             return write_http_response(
                 writer,
@@ -485,59 +537,118 @@ fn serve_static_file(
     write_http_response(writer, 200, "OK", ct, &bytes, coop_coep)
 }
 
+/// A request body: `Content-Length`, chunked (`curl -T -` from a live pipe), or up to the close.
+struct BodyReader {
+    inner: BufReader<TcpStream>,
+    left: Option<u64>,
+    chunked: bool,
+}
+
+impl BodyReader {
+    fn new(inner: BufReader<TcpStream>, req: &HttpRequest) -> Self {
+        let chunked = req
+            .headers
+            .get("transfer-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+        let left = if chunked {
+            Some(0)
+        } else {
+            req.headers
+                .get("content-length")
+                .and_then(|v| v.parse::<u64>().ok())
+        };
+        Self {
+            inner,
+            left,
+            chunked,
+        }
+    }
+
+    /// The next chunk's size line; the CRLF that ends the chunk before it is skipped.
+    fn next_chunk(&mut self) -> io::Result<u64> {
+        let mut line = String::new();
+        while line.trim().is_empty() {
+            line.clear();
+            if (&mut self.inner).take(1024).read_line(&mut line)? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        let size = line.split(';').next().unwrap_or("").trim();
+        u64::from_str_radix(size, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP chunk size"))
+    }
+}
+
+impl Read for BodyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.chunked && self.left == Some(0) {
+            let n = self.next_chunk()?;
+            self.left = Some(n);
+            // The last chunk has size 0; from here on `left` stays 0 and the body has ended.
+            self.chunked = n > 0;
+        }
+        let want = match self.left {
+            Some(0) => return Ok(0),
+            Some(left) => buf.len().min(usize::try_from(left).unwrap_or(usize::MAX)),
+            None => buf.len(),
+        };
+        let n = self.inner.read(&mut buf[..want])?;
+        if let Some(left) = self.left.as_mut() {
+            *left -= n as u64;
+        }
+        Ok(n)
+    }
+}
+
 fn handle_ingest(
-    mut reader: BufReader<TcpStream>,
+    reader: BufReader<TcpStream>,
     mut writer: TcpStream,
     req: &HttpRequest,
     if_name: &str,
     state: &ServerState,
 ) -> io::Result<()> {
-    let content_len = req
+    if req
         .headers
-        .get("content-length")
-        .and_then(|v| v.parse::<u64>().ok());
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
+    let source = OpenSource::new(&state.hub, if_name);
+    let mut body = BodyReader::new(reader, req);
     let mut framer = PcapNgBlockFramer::new();
-    let mut remaining = content_len;
     let mut buf = vec![0u8; 64 * 1024];
     let mut blocks = 0u64;
     let mut bytes_in = 0u64;
 
     loop {
-        let to_read = match remaining {
-            Some(0) => break,
-            Some(rem) => (rem as usize).min(buf.len()),
-            None => buf.len(),
-        };
-        let n = reader.read(&mut buf[..to_read])?;
+        let n = body.read(&mut buf)?;
         if n == 0 {
             break;
         }
         bytes_in += n as u64;
-        if let Some(rem) = remaining.as_mut() {
-            *rem = rem.saturating_sub(n as u64);
-        }
-        match framer.push(&buf[..n]) {
-            Ok(parsed) => {
-                for blk in parsed {
-                    blocks += 1;
-                    if !state.hub.push_block(if_name, blk) {
-                        break;
-                    }
+        let pushed = framer.push(&buf[..n]).and_then(|parsed| {
+            for blk in parsed {
+                blocks += 1;
+                if !source.push(blk) {
+                    return Err("the server is shutting down".into());
                 }
             }
-            Err(e) => {
-                let body = serde_json::json!({ "ok": false, "error": e }).to_string();
-                return write_http_response(
-                    &mut writer,
-                    400,
-                    "Bad Request",
-                    "application/json",
-                    body.as_bytes(),
-                    state.coop_coep,
-                );
-            }
+            Ok(())
+        });
+        if let Err(e) = pushed {
+            let body = serde_json::json!({ "ok": false, "error": e }).to_string();
+            return write_http_response(
+                &mut writer,
+                400,
+                "Bad Request",
+                "application/json",
+                body.as_bytes(),
+                state.coop_coep,
+            );
         }
     }
+    drop(source);
 
     let body = serde_json::json!({
         "ok": true,
@@ -577,14 +688,29 @@ fn ws_handshake(req: &HttpRequest, writer: &mut TcpStream) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Flow control towards one page. `sent` and `consumed` count the bytes of this connection, so a
+/// credit that crosses a batch on the way does not hide that batch.
 struct CreditState {
     free_bytes: u64,
-    in_flight: u64,
+    page_idle: bool,
+    sent: u64,
+    consumed: u64,
     closed: bool,
 }
 
+impl CreditState {
+    /// Bytes that may be sent now, or `None` while the page has to catch up.
+    fn allowance(&self) -> Option<usize> {
+        let in_flight = self.sent.saturating_sub(self.consumed);
+        let room = self.free_bytes.saturating_sub(in_flight);
+        // An idle page gets a batch even into a small window, or it would wait for ever.
+        let ok = room >= MIN_SEND_BYTES || (room > 0 && self.page_idle && in_flight == 0);
+        ok.then_some(room as usize)
+    }
+}
+
 fn handle_ws_sim(
-    mut reader: BufReader<TcpStream>,
+    reader: BufReader<TcpStream>,
     writer: TcpStream,
     req: &HttpRequest,
     state: Arc<ServerState>,
@@ -593,112 +719,74 @@ fn handle_ws_sim(
     if !ws_handshake(req, &mut writer)? {
         return Ok(());
     }
+    let socket = writer.try_clone()?;
     state.sim_clients.fetch_add(1, Ordering::Relaxed);
     let writer = Arc::new(Mutex::new(writer));
+
+    // This page takes the feed over. The cached SHB and all IDBs come first, so a page that was
+    // reloaded mid-stream decodes what follows.
+    let (page, preamble, mut sent_idbs) = state.hub.attach_page();
     let credit = Arc::new((
         Mutex::new(CreditState {
             free_bytes: INITIAL_CREDIT_WINDOW,
-            in_flight: 0,
+            page_idle: true,
+            sent: preamble.len() as u64,
+            consumed: 0,
             closed: false,
         }),
         Condvar::new(),
     ));
 
-    // Replay cached SHB + all IDBs immediately so browser reloads mid-stream decode cleanly.
-    let preamble = state.hub.header_bytes();
-    if !preamble.is_empty() {
-        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-        if ws_write_frame(&mut *w, WsOpcode::Binary, &preamble).is_err() {
-            state.sim_clients.fetch_sub(1, Ordering::Relaxed);
-            return Ok(());
-        }
-    }
-
-    // Reader thread: receives SyncCredit + outbound gPTP PCAPNG blocks from the browser WASM.
     let r_credit = Arc::clone(&credit);
     let r_writer = Arc::clone(&writer);
     let r_feed_out = state.feed_out.clone();
-    let reader_handle = thread::spawn(move || {
-        let mut framer = PcapNgBlockFramer::new();
-        while let Ok(Some((op, payload))) = ws_read_frame(&mut reader) {
-            match op {
-                WsOpcode::Binary => {
-                    if let Some(out_file) = &r_feed_out {
-                        let mut f = out_file.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = f.write_all(&payload);
-                        let _ = f.flush();
-                    }
-                    if let Ok(blocks) = framer.push(&payload) {
-                        for blk in blocks {
-                            if blk.kind == PCAPNG_CUSTOM_BLOCK && blk.raw.len() >= 12 {
-                                let body = &blk.raw[8..blk.raw.len() - 4];
-                                if let Ok(Some(RsysCustomBlock::SyncCredit(c))) =
-                                    parse_rsys_custom_block(body)
-                                {
-                                    let (lock, cv) = &*r_credit;
-                                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                    g.free_bytes = c.free_bytes as u64;
-                                    g.in_flight = 0;
-                                    cv.notify_all();
-                                }
-                            }
-                        }
-                    }
-                }
-                WsOpcode::Ping => {
-                    let mut w = r_writer.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = ws_write_frame(&mut *w, WsOpcode::Pong, &payload);
-                }
-                WsOpcode::Close => break,
-                _ => {}
-            }
-        }
-        let (lock, cv) = &*r_credit;
-        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        g.closed = true;
-        cv.notify_all();
-    });
+    let reader_handle =
+        thread::spawn(move || read_page_messages(reader, &r_writer, &r_credit, r_feed_out));
 
-    // Sender loop: credit-paced, block-boundary batched binary WS frames.
+    let send = |bytes: &[u8]| {
+        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+        ws_write_frame(&mut *w, WsOpcode::Binary, bytes)
+    };
     let batch_wait = Duration::from_millis(state.batch_ms);
-    let mut sent_idbs = state.hub.idb_count();
-    loop {
-        // Wait until client has credit headroom (blocks sending -> hub fills -> blocks producers).
+    let mut open = send(&preamble).is_ok();
+    // Credit-paced, block-boundary batched frames. Without credit nothing is taken from the hub,
+    // which fills up and blocks the producers.
+    while open {
         let allowed_bytes = {
             let (lock, cv) = &*credit;
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !g.closed && (g.free_bytes < LOW_WATER_BYTES || g.in_flight >= g.free_bytes) {
+            loop {
+                if g.closed || !state.hub.is_current(page) {
+                    break None;
+                }
+                if let Some(n) = g.allowance() {
+                    break Some(n);
+                }
                 let (ng, _) = cv
                     .wait_timeout(g, Duration::from_millis(20))
                     .unwrap_or_else(|e| e.into_inner());
                 g = ng;
             }
-            if g.closed {
-                break;
-            }
-            g.free_bytes.saturating_sub(g.in_flight) as usize
+        };
+        let Some(allowed_bytes) = allowed_bytes else {
+            break;
         };
 
-        let max_batch = state.batch_bytes.min(allowed_bytes.max(4096));
-        let (new_idbs, batch, hub_closed) = state.hub.pop_batch(sent_idbs, max_batch, batch_wait);
-        if !new_idbs.is_empty() {
-            sent_idbs = state.hub.idb_count();
-            let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-            if ws_write_frame(&mut *w, WsOpcode::Binary, &new_idbs).is_err() {
-                break;
-            }
-        }
-        if !batch.is_empty() {
-            let len = batch.len() as u64;
-            let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-            if ws_write_frame(&mut *w, WsOpcode::Binary, &batch).is_err() {
-                break;
-            }
-            let (lock, _) = &*credit;
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            g.in_flight = g.in_flight.saturating_add(len);
-        } else if hub_closed {
+        let max_batch = state.batch_bytes.min(allowed_bytes);
+        let Some(batch) = state.hub.pop_batch(page, sent_idbs, max_batch, batch_wait) else {
             break;
+        };
+        sent_idbs = batch.idb_count;
+        for bytes in [&batch.new_idbs, &batch.frames] {
+            if bytes.is_empty() {
+                continue;
+            }
+            {
+                let (lock, _) = &*credit;
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                g.sent += bytes.len() as u64;
+            }
+            open = open && send(bytes).is_ok();
         }
     }
 
@@ -706,79 +794,164 @@ fn handle_ws_sim(
         let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
         let _ = ws_write_frame(&mut *w, WsOpcode::Close, &[]);
     }
+    // Give the page a moment to answer the close, then let go of it either way.
+    {
+        let (lock, cv) = &*credit;
+        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cv.wait_timeout_while(g, Duration::from_secs(1), |g| !g.closed);
+    }
+    let _ = socket.shutdown(Shutdown::Both);
     let _ = reader_handle.join();
     state.sim_clients.fetch_sub(1, Ordering::Relaxed);
     Ok(())
+}
+
+/// Receive `SyncCredit` and outbound gPTP PCAPNG blocks from the page until it goes away.
+fn read_page_messages(
+    reader: BufReader<TcpStream>,
+    writer: &Mutex<TcpStream>,
+    credit: &(Mutex<CreditState>, Condvar),
+    feed_out: Option<Arc<Mutex<io::BufWriter<File>>>>,
+) {
+    let (lock, cv) = credit;
+    let mut messages = WsReader::new(reader);
+    let mut framer = PcapNgBlockFramer::new();
+    while let Ok(Some((op, payload))) = messages.next() {
+        match op {
+            WsOpcode::Binary => {
+                if let Some(out_file) = &feed_out {
+                    let mut f = out_file.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = f.write_all(&payload);
+                    let _ = f.flush();
+                }
+                for blk in framer.push(&payload).unwrap_or_default() {
+                    if blk.kind != PCAPNG_CUSTOM_BLOCK {
+                        continue;
+                    }
+                    let body = &blk.raw[8..blk.raw.len() - 4];
+                    if let Ok(Some(RsysCustomBlock::SyncCredit(c))) = parse_rsys_custom_block(body)
+                    {
+                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        g.free_bytes = c.free_bytes as u64;
+                        g.page_idle = c.queued_frames == 0;
+                        g.consumed = c.consumed_bytes;
+                        cv.notify_all();
+                    }
+                }
+            }
+            WsOpcode::Ping => {
+                let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = ws_write_frame(&mut *w, WsOpcode::Pong, &payload);
+            }
+            WsOpcode::Close => break,
+            _ => {}
+        }
+    }
+    lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+    cv.notify_all();
 }
 
 // ---------------------------------------------------------------------------------------------
 // `/ws/control` bridge (sim tab <-> AI-agent clients)
 // ---------------------------------------------------------------------------------------------
 
+type ControlJob = (String, mpsc::SyncSender<String>);
+
+/// The attached page, with the number its registration got.
 struct ControlBridge {
-    sim_tx: Mutex<Option<mpsc::Sender<(String, mpsc::SyncSender<String>)>>>,
+    sim: Mutex<(u64, Option<mpsc::Sender<ControlJob>>)>,
 }
 
 impl ControlBridge {
     fn new() -> Self {
         Self {
-            sim_tx: Mutex::new(None),
+            sim: Mutex::new((0, None)),
         }
     }
 
-    fn register_sim(&self) -> mpsc::Receiver<(String, mpsc::SyncSender<String>)> {
+    /// The newest page takes the agents' commands; the one before it is let go.
+    fn register_sim(&self) -> (u64, mpsc::Receiver<ControlJob>) {
         let (tx, rx) = mpsc::channel();
-        *self.sim_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-        rx
+        let mut g = self.sim.lock().unwrap_or_else(|e| e.into_inner());
+        *g = (g.0 + 1, Some(tx));
+        (g.0, rx)
     }
 
-    fn unregister_sim(&self) {
-        *self.sim_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    /// Only the page that is still attached detaches: a reloaded page's old connection ends
+    /// after the new one has registered.
+    fn unregister_sim(&self, id: u64) {
+        let mut g = self.sim.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 == id {
+            g.1 = None;
+        }
     }
 
     fn forward(&self, req_json: String) -> String {
-        let tx = self
-            .sim_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(tx) = tx else {
-            return serde_json::json!({
+        // Errors carry the request's id, as the simulation's own answers do.
+        let id = serde_json::from_str::<serde_json::Value>(&req_json)
+            .ok()
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let fail = |code: &str, message: &str| {
+            serde_json::json!({
                 "v": 1,
-                "id": "",
+                "id": id,
                 "ok": false,
-                "error": {
-                    "code": "no_sim_connected",
-                    "message": "no browser simulation is currently attached to /ws/control?role=sim"
-                }
+                "error": { "code": code, "message": message }
             })
-            .to_string();
+            .to_string()
+        };
+        let tx = self.sim.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
+        let Some(tx) = tx else {
+            return fail(
+                "no_sim_connected",
+                "no browser simulation is currently attached to /ws/control?role=sim",
+            );
         };
         let (rtx, rrx) = mpsc::sync_channel(1);
+        let gone = || fail("sim_disconnected", "the simulation page went away");
         if tx.send((req_json, rtx)).is_err() {
-            return serde_json::json!({
-                "v": 1,
-                "id": "",
-                "ok": false,
-                "error": { "code": "sim_disconnected", "message": "simulation control channel closed" }
-            })
-            .to_string();
+            return gone();
         }
-        rrx.recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| {
-                serde_json::json!({
-                    "v": 1,
-                    "id": "",
-                    "ok": false,
-                    "error": { "code": "timeout", "message": "simulation did not reply within 10s" }
-                })
-                .to_string()
-            })
+        drop(tx);
+        match rrx.recv_timeout(Duration::from_secs(10)) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Disconnected) => gone(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                fail("timeout", "simulation did not reply within 10s")
+            }
+        }
+    }
+}
+
+/// Hand agents' commands to the page one at a time until it goes away or is replaced.
+fn serve_sim_control(
+    messages: &mut WsReader<BufReader<TcpStream>>,
+    writer: &mut TcpStream,
+    jobs: &mpsc::Receiver<ControlJob>,
+) {
+    while let Ok((req_json, reply_tx)) = jobs.recv() {
+        if ws_write_frame(writer, WsOpcode::Text, req_json.as_bytes()).is_err() {
+            return;
+        }
+        loop {
+            match messages.next() {
+                Ok(Some((WsOpcode::Text, payload))) => {
+                    let _ = reply_tx.send(String::from_utf8_lossy(&payload).into_owned());
+                    break;
+                }
+                Ok(Some((WsOpcode::Ping, payload))) => {
+                    let _ = ws_write_frame(writer, WsOpcode::Pong, &payload);
+                }
+                Ok(Some((WsOpcode::Pong, _))) => {}
+                _ => return,
+            }
+        }
     }
 }
 
 fn handle_ws_control(
-    mut reader: BufReader<TcpStream>,
+    reader: BufReader<TcpStream>,
     mut writer: TcpStream,
     req: &HttpRequest,
     state: Arc<ServerState>,
@@ -786,31 +959,17 @@ fn handle_ws_control(
     if !ws_handshake(req, &mut writer)? {
         return Ok(());
     }
-    let is_sim = req.query.get("role").is_some_and(|r| r == "sim");
-    if is_sim {
-        let rx = state.ctrl_bridge.register_sim();
-        while let Ok((req_json, reply_tx)) = rx.recv() {
-            if ws_write_frame(&mut writer, WsOpcode::Text, req_json.as_bytes()).is_err() {
-                break;
-            }
-            match ws_read_frame(&mut reader) {
-                Ok(Some((WsOpcode::Text, payload))) => {
-                    let resp = String::from_utf8_lossy(&payload).into_owned();
-                    let _ = reply_tx.send(resp);
-                }
-                Ok(Some((WsOpcode::Ping, payload))) => {
-                    let _ = ws_write_frame(&mut writer, WsOpcode::Pong, &payload);
-                }
-                _ => break,
-            }
-        }
-        state.ctrl_bridge.unregister_sim();
+    let mut messages = WsReader::new(reader);
+    if req.query.get("role").is_some_and(|r| r == "sim") {
+        let (id, jobs) = state.ctrl_bridge.register_sim();
+        serve_sim_control(&mut messages, &mut writer, &jobs);
+        state.ctrl_bridge.unregister_sim(id);
         let _ = ws_write_frame(&mut writer, WsOpcode::Close, &[]);
         return Ok(());
     }
 
     // Agent client: each text frame is forwarded to the attached sim tab.
-    while let Ok(Some((op, payload))) = ws_read_frame(&mut reader) {
+    while let Ok(Some((op, payload))) = messages.next() {
         match op {
             WsOpcode::Text => {
                 let text = String::from_utf8_lossy(&payload).into_owned();
@@ -879,7 +1038,7 @@ impl PcapNgBlockFramer {
             };
             let kind = read_u32(&self.buf[off..off + 4], le);
             let total = read_u32(&self.buf[off + 4..off + 8], le) as usize;
-            if total < 12 || !total.is_multiple_of(4) {
+            if total < 12 || !total.is_multiple_of(4) || total > MAX_MESSAGE_BYTES {
                 return Err(format!("invalid PCAPNG block length {total}"));
             }
             if self.buf.len() - off < total {
@@ -920,86 +1079,221 @@ impl Ord for MergedBlock {
     }
 }
 
+/// Source name whose interfaces keep the names their capture gives them: `--feed` and
+/// `POST /ingest/*`. Any other source is one sensor, and its interfaces are known by its name.
+const KEEP_IF_NAMES: &str = "*";
+
+/// How far one producer has got, for the merge.
+struct Source {
+    /// Open streams under this name.
+    open: usize,
+    /// Pushes waiting for room: such a source has frames, it is not silent.
+    waiting: usize,
+    last_ts_ns: Option<u64>,
+    last_seen: Instant,
+}
+
+/// One interface of a source: its number in the merged stream and its timestamp format.
+#[derive(Clone, Copy)]
+struct SourceIf {
+    merged_id: u32,
+    tsresol: u8,
+    tsoffset_s: i64,
+}
+
 struct HubInner {
     shb: Vec<u8>,
     idbs: Vec<Vec<u8>>,
-    /// Maps `(source_name, local_if_id)` -> `(merged_if_id, tsresol)`
-    if_map: HashMap<(String, u32), (u32, u8)>,
+    sources: HashMap<String, Source>,
+    if_map: HashMap<(String, u32), SourceIf>,
     source_if_count: HashMap<String, u32>,
     heap: BinaryHeap<Reverse<MergedBlock>>,
     queued_bytes: usize,
     seq: u64,
-    max_ts_ns: u64,
+    /// The page the feed goes to: the last one that attached.
+    page: u64,
+    /// Time of the last frame sent to that page.
+    sent_ts_ns: u64,
+    late_frames: u64,
     closed: bool,
 }
 
-/// Thread-safe PCAPNG header cache + bounded multi-stream timestamp min-heap merger.
+impl HubInner {
+    /// Whether an open source may still deliver a frame earlier than `ts_ns`.
+    fn must_wait(&self, ts_ns: u64, hold: Duration) -> bool {
+        self.sources.values().any(|s| {
+            s.open > 0
+                && s.last_ts_ns.is_none_or(|t| t < ts_ns)
+                && (s.waiting > 0 || s.last_seen.elapsed() < hold)
+        })
+    }
+
+    /// Whether the earliest queued frame can go.
+    fn ready(&self, hold: Duration) -> bool {
+        self.heap
+            .peek()
+            .is_some_and(|Reverse(top)| self.closed || !self.must_wait(top.ts_ns, hold))
+    }
+
+    /// Whether the merge is behind for lack of `source`'s frames: they get in even when the queue
+    /// is full, as nothing leaves it without them.
+    fn waits_for(&self, source: &str) -> bool {
+        match (self.heap.peek(), self.sources.get(source)) {
+            (None, _) => true,
+            (Some(Reverse(top)), Some(s)) => s.last_ts_ns.is_none_or(|t| t < top.ts_ns),
+            _ => false,
+        }
+    }
+
+    /// The merged interface with this description, added if it is new.
+    fn merged_if(&mut self, idb: Vec<u8>) -> u32 {
+        let ix = self.idbs.iter().position(|b| *b == idb);
+        ix.unwrap_or_else(|| {
+            self.idbs.push(idb);
+            self.idbs.len() - 1
+        }) as u32
+    }
+}
+
+pub struct HubStats {
+    pub open_sources: usize,
+    pub queued_bytes: usize,
+    pub dropped_backpressure: u64,
+    pub late_frames: u64,
+    pub idbs: usize,
+}
+
+/// What [`PcapNgHub::pop_batch`] takes from the hub for a page.
+pub struct Batch {
+    pub new_idbs: Vec<u8>,
+    /// Interfaces the page knows once it has `new_idbs`.
+    pub idb_count: usize,
+    pub frames: Vec<u8>,
+}
+
+/// Thread-safe PCAPNG header cache + bounded multi-stream timestamp merger. Everything it sends
+/// is little-endian with nanosecond timestamps.
 pub struct PcapNgHub {
     inner: Mutex<HubInner>,
     cv: Condvar,
     max_queue_bytes: usize,
     drop_on_backpressure: bool,
+    merge_hold: Duration,
     dropped_backpressure: AtomicU64,
 }
 
+/// A producer's stream, open from its first request to its last block.
+struct OpenSource {
+    hub: Arc<PcapNgHub>,
+    name: String,
+}
+
+impl OpenSource {
+    fn new(hub: &Arc<PcapNgHub>, name: &str) -> Self {
+        let mut g = hub.lock();
+        let source = g.sources.entry(name.to_string()).or_insert(Source {
+            open: 0,
+            waiting: 0,
+            last_ts_ns: None,
+            last_seen: Instant::now(),
+        });
+        if source.open == 0 {
+            source.last_ts_ns = None;
+        }
+        source.open += 1;
+        source.last_seen = Instant::now();
+        Self {
+            hub: Arc::clone(hub),
+            name: name.to_string(),
+        }
+    }
+
+    fn push(&self, blk: RawPcapBlock) -> bool {
+        self.hub.push_block(&self.name, blk)
+    }
+}
+
+impl Drop for OpenSource {
+    fn drop(&mut self) {
+        let mut g = self.hub.lock();
+        if let Some(s) = g.sources.get_mut(&self.name) {
+            s.open -= 1;
+            if s.open == 0 {
+                g.sources.remove(&self.name);
+            }
+        }
+        self.hub.cv.notify_all();
+    }
+}
+
 impl PcapNgHub {
-    pub fn new(max_queue_bytes: usize, drop_on_backpressure: bool) -> Self {
+    pub fn new(max_queue_bytes: usize, drop_on_backpressure: bool, merge_hold: Duration) -> Self {
         Self {
             inner: Mutex::new(HubInner {
                 shb: canonical_le_shb(),
                 idbs: Vec::new(),
+                sources: HashMap::new(),
                 if_map: HashMap::new(),
                 source_if_count: HashMap::new(),
                 heap: BinaryHeap::new(),
                 queued_bytes: 0,
                 seq: 0,
-                max_ts_ns: 0,
+                page: 0,
+                sent_ts_ns: 0,
+                late_frames: 0,
                 closed: false,
             }),
             cv: Condvar::new(),
             max_queue_bytes,
             drop_on_backpressure,
+            merge_hold,
             dropped_backpressure: AtomicU64::new(0),
         }
     }
 
+    fn lock(&self) -> MutexGuard<'_, HubInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn close(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.closed = true;
+        self.lock().closed = true;
         self.cv.notify_all();
     }
 
-    pub fn stats(&self) -> (usize, u64, usize) {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            g.queued_bytes,
-            self.dropped_backpressure.load(Ordering::Relaxed),
-            g.idbs.len(),
-        )
-    }
-
-    pub fn idb_count(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .idbs
-            .len()
-    }
-
-    /// Canonical SHB + all cached IDBs for late-joining / reloading WebSocket clients.
-    pub fn header_bytes(&self) -> Vec<u8> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = g.shb.clone();
-        for idb in &g.idbs {
-            out.extend_from_slice(idb);
+    pub fn stats(&self) -> HubStats {
+        let g = self.lock();
+        HubStats {
+            open_sources: g.sources.values().map(|s| s.open).sum(),
+            queued_bytes: g.queued_bytes,
+            dropped_backpressure: self.dropped_backpressure.load(Ordering::Relaxed),
+            late_frames: g.late_frames,
+            idbs: g.idbs.len(),
         }
-        out
+    }
+
+    /// Give the feed to a new page: its number, the SHB and IDBs so far, and how many IDBs those
+    /// are. The page starts its own clock, so frames of any time can follow.
+    pub fn attach_page(&self) -> (u64, Vec<u8>, usize) {
+        let mut g = self.lock();
+        g.page += 1;
+        g.sent_ts_ns = 0;
+        let mut header = g.shb.clone();
+        for idb in &g.idbs {
+            header.extend_from_slice(idb);
+        }
+        self.cv.notify_all();
+        (g.page, header, g.idbs.len())
+    }
+
+    /// Whether `page` still has the feed.
+    pub fn is_current(&self, page: u64) -> bool {
+        self.lock().page == page
     }
 
     /// Push a parsed block from `source_name`. Blocks if the hub is full and
     /// `!drop_on_backpressure`; returns `false` if the hub was closed.
     pub fn push_block(&self, source_name: &str, blk: RawPcapBlock) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock();
         if g.closed {
             return false;
         }
@@ -1010,20 +1304,24 @@ impl PcapNgHub {
                 true
             }
             BLOCK_IDB => {
-                let local_id = *g.source_if_count.get(source_name).unwrap_or(&0);
-                g.source_if_count
-                    .insert(source_name.to_string(), local_id + 1);
-                let (linktype, snaplen, tsresol) = parse_idb_meta(&blk.raw, blk.le);
-                let key = (source_name.to_string(), local_id);
-                if !g.if_map.contains_key(&key) {
-                    let merged_id = g.idbs.len() as u32;
-                    let if_label = extract_idb_name(&blk.raw, blk.le)
-                        .unwrap_or_else(|| source_name.to_string());
-                    g.idbs
-                        .push(canonical_le_idb(linktype, snaplen, &if_label, tsresol));
-                    g.if_map.insert(key, (merged_id, tsresol));
-                    self.cv.notify_all();
-                }
+                let count = g.source_if_count.entry(source_name.into()).or_insert(0);
+                let local_id = *count;
+                *count += 1;
+                let meta = parse_idb_meta(&blk.raw, blk.le);
+                let label = match (source_name, meta.name) {
+                    (KEEP_IF_NAMES, Some(own)) => own,
+                    _ => source_name.to_string(),
+                };
+                let merged_id = g.merged_if(canonical_le_idb(meta.linktype, meta.snaplen, &label));
+                g.if_map.insert(
+                    (source_name.to_string(), local_id),
+                    SourceIf {
+                        merged_id,
+                        tsresol: meta.tsresol,
+                        tsoffset_s: meta.tsoffset_s,
+                    },
+                );
+                self.cv.notify_all();
                 true
             }
             BLOCK_EPB => {
@@ -1032,95 +1330,125 @@ impl PcapNgHub {
                 }
                 let local_if = read_u32(&blk.raw[8..12], blk.le);
                 let key = (source_name.to_string(), local_if);
-                let (merged_if, tsresol) = match g.if_map.get(&key).copied() {
+                let iface = match g.if_map.get(&key).copied() {
                     Some(v) => v,
                     None => {
                         // Synthesize a default Ethernet/ns IDB if producer omitted IDB.
-                        let merged_id = g.idbs.len() as u32;
-                        g.idbs.push(canonical_le_idb(1, 65535, source_name, 9));
-                        g.if_map.insert(key, (merged_id, 9));
-                        (merged_id, 9)
+                        let v = SourceIf {
+                            merged_id: g.merged_if(canonical_le_idb(1, 65535, source_name)),
+                            tsresol: 9,
+                            tsoffset_s: 0,
+                        };
+                        g.if_map.insert(key, v);
+                        v
                     }
                 };
-                let (ts_ns, rewritten) = rewrite_epb_to_le(&blk.raw, blk.le, merged_if, tsresol);
-                let sz = rewritten.len();
-
-                while !g.closed && g.queued_bytes + sz > self.max_queue_bytes && !g.heap.is_empty()
-                {
-                    if self.drop_on_backpressure {
-                        self.dropped_backpressure.fetch_add(1, Ordering::Relaxed);
-                        return true;
-                    }
-                    g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-                }
-                if g.closed {
-                    return false;
-                }
-                g.seq += 1;
-                let seq = g.seq;
-                g.queued_bytes += sz;
-                if ts_ns > g.max_ts_ns {
-                    g.max_ts_ns = ts_ns;
-                }
-                g.heap.push(Reverse(MergedBlock {
-                    ts_ns,
-                    seq,
-                    raw: rewritten,
-                }));
-                self.cv.notify_all();
-                true
+                let (ts_ns, raw) = rewrite_epb_to_le_ns(&blk.raw, blk.le, iface);
+                self.enqueue(g, source_name, ts_ns, raw)
             }
             _ => true,
         }
     }
 
-    /// Pop up to `max_bytes` of complete 4-byte-aligned PCAPNG blocks ordered by timestamp,
-    /// returning `(new_idbs_since_seen, epb_batch_with_watermark, closed)`.
+    fn enqueue(
+        &self,
+        mut g: MutexGuard<'_, HubInner>,
+        source_name: &str,
+        ts_ns: u64,
+        raw: Vec<u8>,
+    ) -> bool {
+        let mut waiting = false;
+        while !g.closed
+            && g.queued_bytes + raw.len() > self.max_queue_bytes
+            && !g.waits_for(source_name)
+        {
+            if self.drop_on_backpressure {
+                self.dropped_backpressure.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+            if !waiting {
+                waiting = true;
+                if let Some(s) = g.sources.get_mut(source_name) {
+                    s.waiting += 1;
+                }
+            }
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(s) = g.sources.get_mut(source_name) {
+            s.waiting -= usize::from(waiting);
+            s.last_seen = Instant::now();
+            s.last_ts_ns = s.last_ts_ns.max(Some(ts_ns));
+        }
+        if g.closed {
+            return false;
+        }
+        g.seq += 1;
+        let seq = g.seq;
+        g.queued_bytes += raw.len();
+        g.heap.push(Reverse(MergedBlock { ts_ns, seq, raw }));
+        self.cv.notify_all();
+        true
+    }
+
+    /// Take up to `max_bytes` of frames in time order for `page`, waiting up to `max_wait` for
+    /// something to send. `None` once the page lost the feed or the hub closed and ran empty.
     pub fn pop_batch(
         &self,
+        page: u64,
         seen_idbs: usize,
         max_bytes: usize,
         max_wait: Duration,
-    ) -> (Vec<u8>, Vec<u8>, bool) {
+    ) -> Option<Batch> {
         let deadline = Instant::now() + max_wait;
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        while !g.closed && g.heap.is_empty() && g.idbs.len() <= seen_idbs {
-            let now = Instant::now();
-            if now >= deadline {
+        let mut g = self.lock();
+        while !g.closed && g.page == page && g.idbs.len() <= seen_idbs && !g.ready(self.merge_hold)
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 break;
             }
             let (ng, _) = self
                 .cv
-                .wait_timeout(g, deadline.saturating_duration_since(now))
+                .wait_timeout(g, left)
                 .unwrap_or_else(|e| e.into_inner());
             g = ng;
         }
-
-        let mut new_idbs = Vec::new();
-        if g.idbs.len() > seen_idbs {
-            for idb in &g.idbs[seen_idbs..] {
-                new_idbs.extend_from_slice(idb);
-            }
+        if g.page != page || (g.closed && g.heap.is_empty()) {
+            return None;
         }
 
-        let mut batch = Vec::new();
-        let mut last_ts = None;
-        while let Some(Reverse(top)) = g.heap.peek() {
-            if !batch.is_empty() && batch.len() + top.raw.len() > max_bytes {
+        let new_idbs = g.idbs[seen_idbs..].concat();
+        let mut frames = Vec::new();
+        while g.ready(self.merge_hold) {
+            let next = g.heap.peek().map_or(0, |Reverse(top)| top.raw.len());
+            if !frames.is_empty() && frames.len() + next > max_bytes {
                 break;
             }
-            let Reverse(item) = g.heap.pop().unwrap();
+            let Some(Reverse(mut item)) = g.heap.pop() else {
+                break;
+            };
             g.queued_bytes = g.queued_bytes.saturating_sub(item.raw.len());
-            last_ts = Some(item.ts_ns);
-            batch.extend_from_slice(&item.raw);
+            if item.ts_ns < g.sent_ts_ns {
+                g.late_frames += 1;
+                set_epb_timestamp(&mut item.raw, g.sent_ts_ns);
+            } else {
+                g.sent_ts_ns = item.ts_ns;
+            }
+            frames.extend_from_slice(&item.raw);
         }
-        if let Some(ts) = last_ts {
-            batch.extend_from_slice(&encode_rsys_custom_block(&RsysCustomBlock::Watermark {
-                up_to_ns: ts,
-            }));
+        if !frames.is_empty() {
+            frames.extend_from_slice(&encode_rsys_custom_block(
+                &RsysCustomBlock::CaptureWatermark {
+                    up_to_ns: g.sent_ts_ns,
+                },
+            ));
             self.cv.notify_all();
         }
-        (new_idbs, batch, g.closed)
+        Some(Batch {
+            new_idbs,
+            idb_count: g.idbs.len(),
+            frames,
+        })
     }
 }
 
@@ -1151,13 +1479,13 @@ fn canonical_le_shb() -> Vec<u8> {
     wrap_le_block(BLOCK_SHB, &body)
 }
 
-fn canonical_le_idb(linktype: u16, snaplen: u32, name: &str, tsresol: u8) -> Vec<u8> {
+fn canonical_le_idb(linktype: u16, snaplen: u32, name: &str) -> Vec<u8> {
     let mut body = Vec::with_capacity(32 + name.len());
     body.extend_from_slice(&linktype.to_le_bytes());
     body.extend_from_slice(&0u16.to_le_bytes());
     body.extend_from_slice(&snaplen.to_le_bytes());
     push_le_opt(&mut body, 2, name.as_bytes());
-    push_le_opt(&mut body, 9, &[tsresol]);
+    push_le_opt(&mut body, 9, &[9]);
     push_le_opt(&mut body, 0, &[]);
     wrap_le_block(BLOCK_IDB, &body)
 }
@@ -1181,36 +1509,29 @@ fn wrap_le_block(kind: u32, body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn parse_idb_meta(raw: &[u8], le: bool) -> (u16, u32, u8) {
-    if raw.len() < 20 {
-        return (1, 65535, 6);
-    }
-    let linktype = read_u16(&raw[8..10], le);
-    let snaplen = read_u32(&raw[12..16], le);
-    let mut tsresol = 6u8;
-    let mut off = 16;
-    let end = raw.len().saturating_sub(4);
-    while off + 4 <= end {
-        let code = read_u16(&raw[off..off + 2], le);
-        let len = read_u16(&raw[off + 2..off + 4], le) as usize;
-        off += 4;
-        if code == 0 || off + len > end {
-            break;
-        }
-        if code == 9 && len >= 1 {
-            tsresol = raw[off];
-        }
-        off += (len + 3) & !3;
-    }
-    (linktype, snaplen, tsresol)
+struct IdbMeta {
+    linktype: u16,
+    snaplen: u32,
+    name: Option<String>,
+    tsresol: u8,
+    tsoffset_s: i64,
 }
 
-fn extract_idb_name(raw: &[u8], le: bool) -> Option<String> {
+fn parse_idb_meta(raw: &[u8], le: bool) -> IdbMeta {
+    let mut meta = IdbMeta {
+        linktype: 1,
+        snaplen: 65535,
+        name: None,
+        tsresol: 6,
+        tsoffset_s: 0,
+    };
     if raw.len() < 20 {
-        return None;
+        return meta;
     }
+    meta.linktype = read_u16(&raw[8..10], le);
+    meta.snaplen = read_u32(&raw[12..16], le);
     let mut off = 16;
-    let end = raw.len().saturating_sub(4);
+    let end = raw.len() - 4;
     while off + 4 <= end {
         let code = read_u16(&raw[off..off + 2], le);
         let len = read_u16(&raw[off + 2..off + 4], le) as usize;
@@ -1218,47 +1539,54 @@ fn extract_idb_name(raw: &[u8], le: bool) -> Option<String> {
         if code == 0 || off + len > end {
             break;
         }
-        if code == 2 && len > 0 {
-            let s = String::from_utf8_lossy(&raw[off..off + len])
-                .trim_end_matches('\0')
-                .to_string();
-            if !s.is_empty() {
-                return Some(s);
+        let val = &raw[off..off + len];
+        match code {
+            2 => {
+                let name = String::from_utf8_lossy(val);
+                let name = name.trim_end_matches('\0');
+                meta.name = (!name.is_empty()).then(|| name.to_string());
             }
+            9 if len >= 1 => meta.tsresol = val[0],
+            14 if len >= 8 => {
+                let b: [u8; 8] = val[..8].try_into().unwrap();
+                meta.tsoffset_s = if le {
+                    i64::from_le_bytes(b)
+                } else {
+                    i64::from_be_bytes(b)
+                };
+            }
+            _ => {}
         }
         off += (len + 3) & !3;
     }
-    None
+    meta
 }
 
-fn rewrite_epb_to_le(raw: &[u8], le: bool, merged_if: u32, tsresol: u8) -> (u64, Vec<u8>) {
+/// The EPB for the merged stream, little-endian with its time in ns, and that time.
+fn rewrite_epb_to_le_ns(raw: &[u8], le: bool, iface: SourceIf) -> (u64, Vec<u8>) {
     let ts_hi = read_u32(&raw[12..16], le) as u64;
     let ts_lo = read_u32(&raw[16..20], le) as u64;
-    let cap_len = read_u32(&raw[20..24], le);
+    let cap_len = (read_u32(&raw[20..24], le) as usize).min(raw.len() - 32);
     let orig_len = read_u32(&raw[24..28], le);
-    let raw_ts = (ts_hi << 32) | ts_lo;
-    let ts_ns = if tsresol & 0x80 == 0 {
-        let exp = tsresol as u32;
-        if exp <= 9 {
-            raw_ts.saturating_mul(10u64.pow(9 - exp))
-        } else {
-            raw_ts / 10u64.pow((exp - 9).min(18))
-        }
-    } else {
-        raw_ts
-    };
-    let pkt_end = (28 + cap_len as usize).min(raw.len().saturating_sub(4));
-    let mut body = Vec::with_capacity(20 + (pkt_end - 28) + 4);
-    body.extend_from_slice(&merged_if.to_le_bytes());
-    body.extend_from_slice(&(ts_hi as u32).to_le_bytes());
-    body.extend_from_slice(&(ts_lo as u32).to_le_bytes());
-    body.extend_from_slice(&cap_len.to_le_bytes());
+    let ts_ns = convert_timestamp_ns((ts_hi << 32) | ts_lo, iface.tsresol, iface.tsoffset_s)
+        .map_or(0, |ns| ns.clamp(0, u64::MAX as i128) as u64);
+    let mut body = Vec::with_capacity(24 + cap_len);
+    body.extend_from_slice(&iface.merged_id.to_le_bytes());
+    body.extend_from_slice(&[0; 8]);
+    body.extend_from_slice(&(cap_len as u32).to_le_bytes());
     body.extend_from_slice(&orig_len.to_le_bytes());
-    body.extend_from_slice(&raw[28..pkt_end]);
+    body.extend_from_slice(&raw[28..28 + cap_len]);
     while !body.len().is_multiple_of(4) {
         body.push(0);
     }
-    (ts_ns, wrap_le_block(BLOCK_EPB, &body))
+    let mut block = wrap_le_block(BLOCK_EPB, &body);
+    set_epb_timestamp(&mut block, ts_ns);
+    (ts_ns, block)
+}
+
+fn set_epb_timestamp(block: &mut [u8], ts_ns: u64) {
+    block[12..16].copy_from_slice(&((ts_ns >> 32) as u32).to_le_bytes());
+    block[16..20].copy_from_slice(&(ts_ns as u32).to_le_bytes());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1292,52 +1620,90 @@ pub fn ws_write_frame<W: Write>(w: &mut W, opcode: WsOpcode, payload: &[u8]) -> 
     w.flush()
 }
 
-pub fn ws_read_frame<R: Read>(r: &mut R) -> io::Result<Option<(WsOpcode, Vec<u8>)>> {
-    let mut hdr = [0u8; 2];
-    match r.read_exact(&mut hdr) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let op_code = hdr[0] & 0x0f;
-    let masked = (hdr[1] & 0x80) != 0;
-    let len7 = (hdr[1] & 0x7f) as u64;
-    let len: usize = if len7 < 126 {
-        len7 as usize
-    } else if len7 == 126 {
-        let mut ext = [0u8; 2];
-        r.read_exact(&mut ext)?;
-        u16::from_be_bytes(ext) as usize
-    } else {
-        let mut ext = [0u8; 8];
-        r.read_exact(&mut ext)?;
-        u64::from_be_bytes(ext) as usize
-    };
-    let mask = if masked {
-        let mut m = [0u8; 4];
-        r.read_exact(&mut m)?;
-        Some(m)
-    } else {
-        None
-    };
-    let mut payload = vec![0u8; len];
-    if len > 0 {
-        r.read_exact(&mut payload)?;
-    }
-    if let Some(m) = mask {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= m[i & 3];
+/// Reads whole WebSocket messages: fragments are joined, and control frames between them are
+/// handed out as they come.
+pub struct WsReader<R> {
+    inner: R,
+    partial: Option<(WsOpcode, Vec<u8>)>,
+}
+
+impl<R: Read> WsReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            partial: None,
         }
     }
-    let op = match op_code {
-        1 => WsOpcode::Text,
-        2 => WsOpcode::Binary,
-        8 => WsOpcode::Close,
-        9 => WsOpcode::Ping,
-        10 => WsOpcode::Pong,
-        _ => WsOpcode::Binary,
-    };
-    Ok(Some((op, payload)))
+
+    /// The next message, or `None` when the peer has closed the connection.
+    pub fn next(&mut self) -> io::Result<Option<(WsOpcode, Vec<u8>)>> {
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
+        loop {
+            let mut hdr = [0u8; 2];
+            match self.inner.read_exact(&mut hdr) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            let payload = self.payload(hdr[1])?;
+            let op = match hdr[0] & 0x0f {
+                0 => None,
+                1 => Some(WsOpcode::Text),
+                2 => Some(WsOpcode::Binary),
+                8 => return Ok(Some((WsOpcode::Close, payload))),
+                9 => return Ok(Some((WsOpcode::Ping, payload))),
+                10 => return Ok(Some((WsOpcode::Pong, payload))),
+                _ => return Err(bad("unknown WebSocket opcode")),
+            };
+            let message = match (op, self.partial.take()) {
+                (Some(op), None) => (op, payload),
+                (None, Some((op, mut start))) => {
+                    start.extend_from_slice(&payload);
+                    (op, start)
+                }
+                _ => return Err(bad("unexpected WebSocket fragment")),
+            };
+            if message.1.len() > MAX_MESSAGE_BYTES {
+                return Err(bad("WebSocket message too large"));
+            }
+            if hdr[0] & 0x80 != 0 {
+                return Ok(Some(message));
+            }
+            self.partial = Some(message);
+        }
+    }
+
+    fn payload(&mut self, len_byte: u8) -> io::Result<Vec<u8>> {
+        let len = match len_byte & 0x7f {
+            126 => {
+                let mut ext = [0u8; 2];
+                self.inner.read_exact(&mut ext)?;
+                u16::from_be_bytes(ext) as u64
+            }
+            127 => {
+                let mut ext = [0u8; 8];
+                self.inner.read_exact(&mut ext)?;
+                u64::from_be_bytes(ext)
+            }
+            n => n as u64,
+        };
+        if len > MAX_MESSAGE_BYTES as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WebSocket frame too large",
+            ));
+        }
+        let mut mask = [0u8; 4];
+        if len_byte & 0x80 != 0 {
+            self.inner.read_exact(&mut mask)?;
+        }
+        let mut payload = vec![0u8; len as usize];
+        self.inner.read_exact(&mut payload)?;
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= mask[i & 3];
+        }
+        Ok(payload)
+    }
 }
 
 pub fn ws_accept_key(sec_key: &str) -> String {

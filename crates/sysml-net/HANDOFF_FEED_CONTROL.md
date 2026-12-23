@@ -29,7 +29,7 @@ This document captures the 4-PR plan and implementation handoff for streaming PC
 - `crates/sysml-cli/src/net_control.rs` & `crates/sysml-cli/src/net.rs`: `rsysdsl net-sim` flags (`--feed`, `--feed-out`, `--feed-map`, `--feed-mode`, `--feed-ptp`, `--feed-scale`, `--speed`, `--control <stdio|unix:PATH|tcp:ADDR>`, `--start-paused`).
 - Tests: `crates/sysml-cli/tests/net_feed_control_cli.rs` + `speed_pacer_and_native_run_with_feed`.
 
-### PR 3 — Native Pipe Backpressure, WASM ABI, Browser Worker & `rsysdsl net-serve` — **THIS PR**
+### PR 3 — Native Pipe Backpressure, WASM ABI, Browser Worker & `rsysdsl net-serve` — **MERGED (#96)**
 - **Native pipe backpressure**: `PcapNgFeeder::{free_bytes, free_frames, can_accept}` + headroom gating in `LiveSim::run_with_feed` and `net_control.rs` so slow/paused runs back-pressure the OS pipe instead of dropping frames (`native_run_with_feed_backpressures_without_dropping`).
 - **WASM ABI (`examples/network_live/src/lib.rs`)**: `Run` wraps `ControlSession`; exported `live_input_ptr`, `live_feed_configure`, `live_feed_push`, `live_feed_mark_eof`, `live_feed_poll_tx`, `tx_ptr`/`tx_len`/`tx_release`, `live_control`, `live_capture_ring_enable`, `live_capture_ring_drain`; `step()` clamps to `feeder.sim_horizon_ns()` and drains external frames.
 - **Browser Worker & UI (`examples/network_live/live.js`)**: `/ws/sim` binary PCAPNG + `SyncCredit` loop, `/ws/control?role=sim` bridge, URL params (`?ws=`, `?control=`, `?feed_map=`, `?feed_scale=`, `?token=`), offline `.pcapng` file picker, and `window.networkLiveControl`.
@@ -40,7 +40,19 @@ This document captures the 4-PR plan and implementation handoff for streaming PC
 
 ## Remaining Work for Continuation
 
-### PR 4 — E2E Hardening, Browser Checks & AI-Agent Client Example
+### PR 4 — E2E Hardening, Browser Checks & AI-Agent Client Example — **DONE, IN REVIEW**
+
+What the end-to-end tests found in PR 3, now fixed:
+- Credits followed what the page received, not what it consumed: a paused page took the whole
+  stream, and a producer that had stopped was never started again.
+- After a reload the old page's close removed the new one from the control bridge; two pages split
+  one feed between them.
+- Concurrent streams were not merged in time order, and a capture's wall-clock time was sent as a
+  simulation-time watermark (now `CaptureWatermark`, RSYS tag 3).
+- The page rejected the documented `passthrough`/`drop`, dropped a file's packets beyond the
+  feeder's queue, and did not show an agent's steps, resets, speed or stop.
+- `net-sim` raced to catch up after `reset`, and could exit before it had answered `stop`.
+
 
 1. **E2E Hardening Tests**:
    - Browser reload mid-stream (verify SHB+IDB cache replay recovers decoding without errors).
@@ -61,12 +73,12 @@ Run from `/home/antigravity/yoavbendor/rsysdsl`:
 ```bash
 # 1. Tests
 cargo test -p sysml-net
-cargo test -p sysml-cli --test net_feed_control_cli --test net_import_cli
+cargo test -p sysml-cli --test net_feed_control_cli --test net_import_cli --test net_serve_cli
 cargo test --manifest-path examples/network_live/Cargo.toml
 
 # 2. Formatting (do NOT run `cargo fmt --all -- --check`; unrelated third_party/examples fail)
 cargo fmt --check -p sysml-net -p sysml-net-check -p network-live
-rustfmt --check crates/sysml-cli/src/net.rs crates/sysml-cli/src/net_control.rs
+rustfmt --check crates/sysml-cli/src/net.rs crates/sysml-cli/src/net_control.rs crates/sysml-cli/src/net_serve.rs
 
 # 3. Clippy
 cargo clippy --no-deps -p sysml-net -p sysml-net-check -p network-live --all-targets -- -D warnings
