@@ -58,7 +58,7 @@ impl BufferPool {
         if let Some(mut buf) = free.pop() {
             buf.clear();
             if buf.capacity() < capacity {
-                buf.reserve(capacity - buf.capacity());
+                buf.reserve(capacity);
             }
             buf
         } else {
@@ -1272,7 +1272,8 @@ mod tests {
         let mut buf = pool.acquire(raw.len());
         buf.extend_from_slice(&raw);
         let shared = pool.wrap(buf);
-        let mut pkt = Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
+        let mut pkt =
+            Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
         assert!(matches!(pkt.window, Window::Inline { .. }));
         // Grow by 5 * 4 = 20 B (> HEADROOM = 16 B) to force Inline -> Heap fallback.
         for tag in 1u16..=5 {

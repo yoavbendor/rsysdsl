@@ -843,9 +843,10 @@ fn draft_stmt(d: &Draft) -> String {
 fn frame_sync(s: &FrameSync) -> String {
     match s {
         FrameSync::FreeRunning => "FrameSync::FreeRunning".into(),
-        FrameSync::DomainClock { domain } => {
-            lit_all("FrameSync::DomainClock", vec![("domain", some(domain, text))])
-        }
+        FrameSync::DomainClock { domain } => lit_all(
+            "FrameSync::DomainClock",
+            vec![("domain", some(domain, text))],
+        ),
         FrameSync::ExternalSync { domain } => lit_all(
             "FrameSync::ExternalSync",
             vec![("domain", some(domain, text))],
@@ -855,9 +856,10 @@ fn frame_sync(s: &FrameSync) -> String {
 
 fn pipeline_input(input: &PipelineInput) -> String {
     match input {
-        PipelineInput::MipiChannel { channel } => {
-            lit_all("PipelineInput::MipiChannel", vec![("channel", text(channel))])
-        }
+        PipelineInput::MipiChannel { channel } => lit_all(
+            "PipelineInput::MipiChannel",
+            vec![("channel", text(channel))],
+        ),
         PipelineInput::EthStream { stream } => {
             lit_all("PipelineInput::EthStream", vec![("stream", text(stream))])
         }
@@ -889,9 +891,10 @@ fn mipi_channel_stmt(ch: &MipiChannelSpec) -> String {
 
 fn pipeline_trigger(t: &PipelineTrigger) -> String {
     match t {
-        PipelineTrigger::MipiChannel { channel } => {
-            lit_all("PipelineTrigger::MipiChannel", vec![("channel", text(channel))])
-        }
+        PipelineTrigger::MipiChannel { channel } => lit_all(
+            "PipelineTrigger::MipiChannel",
+            vec![("channel", text(channel))],
+        ),
         PipelineTrigger::EthStream { stream } => {
             lit_all("PipelineTrigger::EthStream", vec![("stream", text(stream))])
         }

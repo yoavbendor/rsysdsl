@@ -677,14 +677,16 @@ impl LiveView {
                 let ni = node_at(&spec.nodes[c.node].name)?;
                 let clk = match &c.clock {
                     None => 0,
-                    Some(name) => model.nodes[ni]
-                        .part
-                        .device()
-                        .station()?
-                        .other_clocks
-                        .iter()
-                        .position(|oc| &oc.name == name)?
-                        + 1,
+                    Some(name) => {
+                        model.nodes[ni]
+                            .part
+                            .device()
+                            .station()?
+                            .other_clocks
+                            .iter()
+                            .position(|oc| &oc.name == name)?
+                            + 1
+                    }
                 };
                 Some((ni, clk))
             })

@@ -15,7 +15,12 @@ use sysml_net::sim::{ExternalDelivery, LiveSim, NetSim};
 use sysml_net::spec::{NetSpec, TraceLevel};
 use sysml_net::wire;
 
-fn ipv4_udp_frame(dst: [u8; 6], src: [u8; 6], vlan: Option<(u8, u16)>, total_len: usize) -> Vec<u8> {
+fn ipv4_udp_frame(
+    dst: [u8; 6],
+    src: [u8; 6],
+    vlan: Option<(u8, u16)>,
+    total_len: usize,
+) -> Vec<u8> {
     let eth_len = if vlan.is_some() { 18 } else { 14 };
     assert!(total_len >= eth_len + 28);
     let ip_len = total_len - eth_len;
@@ -278,8 +283,11 @@ fn external_full_size_multicast_injection_and_pool_recycle() {
         let mut buf = pool.acquire(1540);
         buf.extend_from_slice(&expected_payload);
         let shared = pool.wrap(buf);
-        let pkt = Arc::new(Packet::from_shared(Arc::clone(&shared), 0..1540, DEFAULT_WINDOW).unwrap());
-        let id = live.inject_external(i * 100_000, "tx", "eth", pkt, 5).unwrap();
+        let pkt =
+            Arc::new(Packet::from_shared(Arc::clone(&shared), 0..1540, DEFAULT_WINDOW).unwrap());
+        let id = live
+            .inject_external(i * 100_000, "tx", "eth", pkt, 5)
+            .unwrap();
         assert_eq!(id, i + 1);
         injected_bufs.push(shared);
     }
@@ -399,7 +407,10 @@ fn cell_size_256_and_descriptor_ring_cap() {
     let (sum_cells, _) = sysml_net::sim::simulate(cells).unwrap();
     let lost_exact: u64 = sum_exact.streams.iter().map(|s| s.frames_lost).sum();
     let lost_cells: u64 = sum_cells.streams.iter().map(|s| s.frames_lost).sum();
-    assert_eq!(lost_exact, 0, "byte-exact 512 B queue should fit small burst");
+    assert_eq!(
+        lost_exact, 0,
+        "byte-exact 512 B queue should fit small burst"
+    );
     assert!(lost_cells > 0, "256 B cells must overflow 512 B queue");
 
     // Large 1,540 B frames (1,544 B with FCS):
@@ -445,7 +456,10 @@ fn cell_size_256_and_descriptor_ring_cap() {
     let s_exact = run_large(None);
     let s_cells = run_large(Some(256));
     assert_eq!(s_exact.external_dropped, 0, "exact 3200 B fits 2 * 1544 B");
-    assert_eq!(s_cells.external_dropped, 1, "256 B cells fit only 1 * 1792 B in 3200 B");
+    assert_eq!(
+        s_cells.external_dropped, 1,
+        "256 B cells fit only 1 * 1792 B in 3200 B"
+    );
 
     // max_frames = Some(2) caps queue depth at 2 frames even with huge byte capacity.
     let capped = cell_test_network(None, Some(2), Some(1_000_000.0), 46, 2);
@@ -457,7 +471,9 @@ fn cell_size_256_and_descriptor_ring_cap() {
 
     // cell_size_b = Some(0) is rejected.
     let invalid = cell_test_network(Some(0), None, Some(4096.0), 46, 1);
-    let err = NetSim::new(invalid).err().expect("cell_size_b=0 must error");
+    let err = NetSim::new(invalid)
+        .err()
+        .expect("cell_size_b=0 must error");
     assert!(err.contains("cell size"), "unexpected error: {err}");
 
     // Round-trip: from_spec / to_spec / JSON serde / codegen preserve cell_size_b and max_frames.
@@ -563,7 +579,11 @@ fn single_copy_multicast_shared_buffer_and_tx_done_release() {
             sim.inject_external(20_000, "tx", "eth", p2, 5).unwrap();
         }
         let summary = sim.run();
-        let hist = sim.obs.history("sram.sw.sharedBufferUsed").unwrap().to_vec();
+        let hist = sim
+            .obs
+            .history("sram.sw.sharedBufferUsed")
+            .unwrap()
+            .to_vec();
         let shared_full_drops = sim
             .obs
             .events
@@ -582,8 +602,8 @@ fn single_copy_multicast_shared_buffer_and_tx_done_release() {
     assert_eq!(peak_exact, 1544.0);
     assert_eq!(hist_exact.last().unwrap().1, 0.0);
     // Must remain charged for the full ~125 us serialization until Ev::TxDone.
-    let nonzero_span_ns = hist_exact.last().unwrap().0
-        - hist_exact.iter().find(|(_, v)| *v > 0.0).unwrap().0;
+    let nonzero_span_ns =
+        hist_exact.last().unwrap().0 - hist_exact.iter().find(|(_, v)| *v > 0.0).unwrap().0;
     assert!(
         nonzero_span_ns >= 120_000,
         "sharedBufferUsed released before TxDone (held {nonzero_span_ns} ns)"
@@ -657,7 +677,10 @@ fn no_memory_leaks_under_loss_and_rolling_and_gptp_tcam() {
         .filter(|p| p.contains(".tcam[drop_ptp]"))
         .map(|p| sim_drop.obs.get(sim_drop.obs.id(p).unwrap()))
         .sum();
-    assert!(hits > 0.0, "expected TCAM 0x88f7 rule to match gPTP packets");
+    assert!(
+        hits > 0.0,
+        "expected TCAM 0x88f7 rule to match gPTP packets"
+    );
 
     // 4. Both tcam_only and L2Forwarding (with no PVIDs) bridges still lock IEEE 802.1AS gPTP
     //    when no TCAM rule matches 0x88f7 (L2Runtime forbids setting both on one bridge).

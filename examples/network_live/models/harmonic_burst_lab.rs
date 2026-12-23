@@ -267,10 +267,42 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
 
     // 4 MIPI CSI-2 cameras
     let mipi_specs = [
-        ("cam_30", "sensor_30", "ecu_vision", "csi0", 30.0, phases_s[0], -20.0),
-        ("cam_36", "sensor_36", "ecu_vision", "csi1", 36.0, phases_s[1], 25.0),
-        ("cam_18", "sensor_18", "ecu_fusion", "csi0", 18.0, phases_s[2], -35.0),
-        ("cam_20", "sensor_20", "ecu_fusion", "csi1", 20.0, phases_s[3], 40.0),
+        (
+            "cam_30",
+            "sensor_30",
+            "ecu_vision",
+            "csi0",
+            30.0,
+            phases_s[0],
+            -20.0,
+        ),
+        (
+            "cam_36",
+            "sensor_36",
+            "ecu_vision",
+            "csi1",
+            36.0,
+            phases_s[1],
+            25.0,
+        ),
+        (
+            "cam_18",
+            "sensor_18",
+            "ecu_fusion",
+            "csi0",
+            18.0,
+            phases_s[2],
+            -35.0,
+        ),
+        (
+            "cam_20",
+            "sensor_20",
+            "ecu_fusion",
+            "csi1",
+            20.0,
+            phases_s[3],
+            40.0,
+        ),
     ];
     for (ch_name, cam_name, ecu_name, csi_port, fps, phase_s, free_ppm) in mipi_specs {
         net.mipi_channel(MipiChannelSpec {
@@ -293,12 +325,48 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
 
     // 6 VLAN 100 multicast logging streams -> logger_pc.eth
     let log_streams = [
-        ("log_vis_30", "ecu_vision.eth", 30.0, phases_s[0], LOG_VIS_30_MCAST),
-        ("log_vis_36", "ecu_vision.eth", 36.0, phases_s[1], LOG_VIS_36_MCAST),
-        ("log_fus_18", "ecu_fusion.eth", 18.0, phases_s[2], LOG_FUS_18_MCAST),
-        ("log_fus_20", "ecu_fusion.eth", 20.0, phases_s[3], LOG_FUS_20_MCAST),
-        ("log_plan_9", "ecu_planner.eth", 9.0, phases_s[4], LOG_PLAN_9_MCAST),
-        ("log_plan_10", "ecu_planner.eth", 10.0, phases_s[5], LOG_PLAN_10_MCAST),
+        (
+            "log_vis_30",
+            "ecu_vision.eth",
+            30.0,
+            phases_s[0],
+            LOG_VIS_30_MCAST,
+        ),
+        (
+            "log_vis_36",
+            "ecu_vision.eth",
+            36.0,
+            phases_s[1],
+            LOG_VIS_36_MCAST,
+        ),
+        (
+            "log_fus_18",
+            "ecu_fusion.eth",
+            18.0,
+            phases_s[2],
+            LOG_FUS_18_MCAST,
+        ),
+        (
+            "log_fus_20",
+            "ecu_fusion.eth",
+            20.0,
+            phases_s[3],
+            LOG_FUS_20_MCAST,
+        ),
+        (
+            "log_plan_9",
+            "ecu_planner.eth",
+            9.0,
+            phases_s[4],
+            LOG_PLAN_9_MCAST,
+        ),
+        (
+            "log_plan_10",
+            "ecu_planner.eth",
+            10.0,
+            phases_s[5],
+            LOG_PLAN_10_MCAST,
+        ),
     ];
     for (name, talker, fps, phase_s, mac) in log_streams {
         let s = net.stream(name, talker, "logger_pc.eth");
@@ -418,10 +486,42 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
 
     // 6 Periodic ECU pipelines across all 6 FPS
     for (name, ecu, fps, phase_s, cam, log_s, perc_s) in [
-        ("pipe_vis_30", "ecu_vision", 30.0, phases_s[0], "cam_30", "log_vis_30", "perc_vis_30"),
-        ("pipe_vis_36", "ecu_vision", 36.0, phases_s[1], "cam_36", "log_vis_36", "perc_vis_36"),
-        ("pipe_fus_18", "ecu_fusion", 18.0, phases_s[2], "cam_18", "log_fus_18", "perc_fus_18"),
-        ("pipe_fus_20", "ecu_fusion", 20.0, phases_s[3], "cam_20", "log_fus_20", "perc_fus_20"),
+        (
+            "pipe_vis_30",
+            "ecu_vision",
+            30.0,
+            phases_s[0],
+            "cam_30",
+            "log_vis_30",
+            "perc_vis_30",
+        ),
+        (
+            "pipe_vis_36",
+            "ecu_vision",
+            36.0,
+            phases_s[1],
+            "cam_36",
+            "log_vis_36",
+            "perc_vis_36",
+        ),
+        (
+            "pipe_fus_18",
+            "ecu_fusion",
+            18.0,
+            phases_s[2],
+            "cam_18",
+            "log_fus_18",
+            "perc_fus_18",
+        ),
+        (
+            "pipe_fus_20",
+            "ecu_fusion",
+            20.0,
+            phases_s[3],
+            "cam_20",
+            "log_fus_20",
+            "perc_fus_20",
+        ),
     ] {
         net.pipeline(PipelineSpec {
             name: name.into(),

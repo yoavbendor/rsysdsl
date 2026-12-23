@@ -196,7 +196,9 @@ impl LawNode {
                 changed.push((0, model));
             }
         }
-        if let (Some(copy_st), Some(now_st)) = (self.device.device_mut().station_mut(), now.station()) {
+        if let (Some(copy_st), Some(now_st)) =
+            (self.device.device_mut().station_mut(), now.station())
+        {
             if copy_st.other_clocks.len() == now_st.other_clocks.len() {
                 for (k, (cc, nc)) in copy_st
                     .other_clocks
@@ -204,7 +206,10 @@ impl LawNode {
                     .zip(&now_st.other_clocks)
                     .enumerate()
                 {
-                    if cc.name == nc.name && cc.port == nc.port && cc.clock.drift_ppm != nc.clock.drift_ppm {
+                    if cc.name == nc.name
+                        && cc.port == nc.port
+                        && cc.clock.drift_ppm != nc.clock.drift_ppm
+                    {
                         cc.clock.drift_ppm = nc.clock.drift_ppm;
                         changed.push((k + 1, nc.clock.drift_ppm));
                     }

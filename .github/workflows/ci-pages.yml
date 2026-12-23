@@ -84,7 +84,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.97.0
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
 
       # The workspace depends on the private yoavbendor/rnanoarrow (Cargo.toml); the workflow's own token
       # reads only this repository. ALL_YOAVS_PROJECTS_READ is a token that reads the owner's repositories
@@ -118,6 +118,9 @@ jobs:
 
       - name: Run full workspace test suite
         run: cargo test --workspace
+
+      - name: Measure sysml-net test coverage (ratchet >= 88% lines)
+        run: python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
       # The modeling lifecycle end to end with the real tools (next.py, ratchet.py with cargo and
       # rsysdsl lint, judge.py, review.py) over a fixture wiki and crate; only the agent is replayed.

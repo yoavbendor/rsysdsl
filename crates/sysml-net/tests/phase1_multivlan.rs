@@ -92,9 +92,11 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
     ecu.ecu.station.clock.start_offset_s = Some(0.0);
     net.add_node("ecu", ecu);
 
-    let mut logger = EndStation::default();
-    logger.eth = port_with_vlans("eth0", LOG0_MAC, vec![100, 300]);
-    logger.other_ports = vec![port_with_vlans("eth1", LOG1_MAC, vec![100])];
+    let mut logger = EndStation {
+        eth: port_with_vlans("eth0", LOG0_MAC, vec![100, 300]),
+        other_ports: vec![port_with_vlans("eth1", LOG1_MAC, vec![100])],
+        ..EndStation::default()
+    };
     logger.clock.drift_ppm = Some(0.0);
     logger.clock.start_offset_s = Some(0.0);
     net.add_node("logger", logger);
@@ -237,8 +239,18 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
         assert_eq!(st.frames_delivered, st.frames_released, "{name}: {st:?}");
         assert_eq!(st.frames_lost, 0, "{name}: {st:?}");
     }
-    assert_eq!(stream_summary(&summary, "log_eth0").multicast_group.as_deref(), Some("telemetry"));
-    assert_eq!(stream_summary(&summary, "log_eth1").multicast_group.as_deref(), Some("telemetry"));
+    assert_eq!(
+        stream_summary(&summary, "log_eth0")
+            .multicast_group
+            .as_deref(),
+        Some("telemetry")
+    );
+    assert_eq!(
+        stream_summary(&summary, "log_eth1")
+            .multicast_group
+            .as_deref(),
+        Some("telemetry")
+    );
     assert_eq!(last_obs(&obs, ".logger.stack.unwantedFrames"), 0.0);
     assert_eq!(last_obs(&obs, ".peer.stack.unwantedFrames"), 0.0);
 
@@ -262,23 +274,38 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
     };
 
     let p1_in = sw_port("multivlan.sw.p1", Direction::Ingress);
-    let mcast_count = p1_in.iter().filter(|(v, _, d)| *v == Some(100) && *d == LOG_MCAST_MAC).count();
-    assert_eq!(mcast_count as u64, stream_summary(&summary, "log_eth0").frames_released);
+    let mcast_count = p1_in
+        .iter()
+        .filter(|(v, _, d)| *v == Some(100) && *d == LOG_MCAST_MAC)
+        .count();
+    assert_eq!(
+        mcast_count as u64,
+        stream_summary(&summary, "log_eth0").frames_released
+    );
 
     let p2_out = sw_port("multivlan.sw.p2", Direction::Egress);
-    assert!(p2_out.iter().any(|(v, p, d)| *v == Some(100) && *p == Some(2) && *d == LOG_MCAST_MAC));
-    assert!(p2_out.iter().any(|(v, p, d)| *v == Some(300) && *p == Some(1) && *d == LOG0_MAC));
+    assert!(p2_out
+        .iter()
+        .any(|(v, p, d)| *v == Some(100) && *p == Some(2) && *d == LOG_MCAST_MAC));
+    assert!(p2_out
+        .iter()
+        .any(|(v, p, d)| *v == Some(300) && *p == Some(1) && *d == LOG0_MAC));
     assert!(!p2_out.iter().any(|(v, _, _)| *v == Some(200)));
 
     let p3_out = sw_port("multivlan.sw.p3", Direction::Egress);
     assert_eq!(
-        p3_out.iter().filter(|(v, _, d)| *v == Some(100) && *d == LOG_MCAST_MAC).count(),
+        p3_out
+            .iter()
+            .filter(|(v, _, d)| *v == Some(100) && *d == LOG_MCAST_MAC)
+            .count(),
         mcast_count
     );
     assert!(p3_out.iter().all(|(v, _, _)| *v == Some(100)));
 
     let p4_out = sw_port("multivlan.sw.p4", Direction::Egress);
-    assert!(p4_out.iter().any(|(v, p, d)| *v == Some(200) && *p == Some(6) && *d == PEER_MAC));
+    assert!(p4_out
+        .iter()
+        .any(|(v, p, d)| *v == Some(200) && *p == Some(6) && *d == PEER_MAC));
     assert!(p4_out.iter().all(|(v, _, _)| *v == Some(200)));
 }
 
@@ -314,9 +341,11 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
         src.ecu.station.clock.start_offset_s = Some(0.0);
         net.add_node("src", src);
 
-        let mut logger = EndStation::default();
-        logger.eth = port_with_vlans("eth0", LOG0_MAC, vec![100]);
-        logger.other_ports = vec![port_with_vlans("eth1", LOG1_MAC, vec![100])];
+        let mut logger = EndStation {
+            eth: port_with_vlans("eth0", LOG0_MAC, vec![100]),
+            other_ports: vec![port_with_vlans("eth1", LOG1_MAC, vec![100])],
+            ..EndStation::default()
+        };
         logger.clock.drift_ppm = Some(0.0);
         logger.clock.start_offset_s = Some(0.0);
         net.add_node("logger", logger);
@@ -390,7 +419,10 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
         assert_eq!(st.frames_lost, expect_lost, "{st:?}");
         let unwanted = last_obs(&obs, ".logger.stack.unwantedFrames");
         if expect_unwanted {
-            assert!(unwanted >= 1.0, "expected unwantedFrames >= 1, got {unwanted}");
+            assert!(
+                unwanted >= 1.0,
+                "expected unwantedFrames >= 1, got {unwanted}"
+            );
         } else {
             assert_eq!(unwanted, 0.0);
         }
@@ -442,9 +474,11 @@ fn dual_domain_logger_net() -> Network {
     gm1.ecu.station.clock.drift_ppm = Some(-25.0);
     net.add_node("gm1", gm1);
 
-    let mut logger = EndStation::default();
-    logger.eth = EthPort::named("eth0");
-    logger.other_ports = vec![EthPort::named("eth1"), EthPort::named("eth_spare")];
+    let mut logger = EndStation {
+        eth: EthPort::named("eth0"),
+        other_ports: vec![EthPort::named("eth1"), EthPort::named("eth_spare")],
+        ..EndStation::default()
+    };
     logger.clock.nominal_drift_ppm = 5.0;
     logger.clock.drift_ppm = Some(10.0);
     logger.other_clocks = vec![PortClock {
@@ -500,7 +534,11 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
         let st = live.model().part::<EndStation>("logger").unwrap();
         assert_eq!(st.clock.live.servo_state, "locked");
         assert_eq!(st.other_clocks[0].clock.live.servo_state, "locked");
-        assert!(st.clock.live.true_offset_s.abs() < 1e-6, "{:?}", st.clock.live);
+        assert!(
+            st.clock.live.true_offset_s.abs() < 1e-6,
+            "{:?}",
+            st.clock.live
+        );
         assert!(
             st.other_clocks[0].clock.live.true_offset_s.abs() < 1e-6,
             "{:?}",
@@ -529,7 +567,9 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
         })
         .unwrap();
     assert!(
-        changed.iter().any(|c| c == "dual_logger.logger.clock1.driftPpm = 60"),
+        changed
+            .iter()
+            .any(|c| c == "dual_logger.logger.clock1.driftPpm = 60"),
         "{changed:?}"
     );
     assert!(
@@ -558,7 +598,9 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
         })
         .unwrap();
     assert!(
-        cleared.iter().any(|c| c.starts_with("dual_logger.logger.clock1.driftPpm = none (")),
+        cleared
+            .iter()
+            .any(|c| c.starts_with("dual_logger.logger.clock1.driftPpm = none (")),
         "{cleared:?}"
     );
     assert_eq!(
@@ -588,20 +630,29 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
     assert_ne!(c1.drift_ppm, 60.0);
     assert_eq!(c1.servo_state, "locked");
     let [cross] = summary.cross_domain.as_slice() else {
-        panic!("expected one cross_domain entry: {:?}", summary.cross_domain);
+        panic!(
+            "expected one cross_domain entry: {:?}",
+            summary.cross_domain
+        );
     };
     assert_eq!(cross.node, "logger");
     // The 100 ppm drift jump at t=2s introduces a ~3.1 us transient over one Sync interval before re-locking;
     // by the end of the run it has converged back well within 1 us.
     assert!(
-        cross.samples > 1000 && cross.last_error_s.abs() < 1e-6 && cross.max_abs_error_after_settle_s < 5e-6,
+        cross.samples > 1000
+            && cross.last_error_s.abs() < 1e-6
+            && cross.max_abs_error_after_settle_s < 5e-6,
         "{cross:?}"
     );
 
     // Verify view::from_run (fold_bundle) includes other_clocks with its offset & servo data.
     let (_, sim, _) = live.into_parts();
     let bundle = view::from_run(&sim.spec, &summary, &sim.obs, 60).unwrap();
-    let logger_ix = bundle.nodes.iter().position(|n| n.name == "logger").unwrap();
+    let logger_ix = bundle
+        .nodes
+        .iter()
+        .position(|n| n.name == "logger")
+        .unwrap();
     let vc0 = bundle
         .clocks
         .iter()
@@ -627,7 +678,11 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
     let mut law_net = dual_domain_logger_net();
     law_net.sim.duration_s = 2.5;
     let st = law_net.part::<EndStation>("logger").unwrap().clone();
-    let entry = law_net.nodes.iter_mut().find(|n| n.name == "logger").unwrap();
+    let entry = law_net
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "logger")
+        .unwrap();
     entry.part = Box::new(LoggerLaw {
         station: st,
         set_second_clock_to: Some(22.0),
@@ -675,10 +730,7 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
         sw.ports[1].vlans = vec![250];
         if with_l2 {
             sw.l2 = Some(L2Forwarding {
-                vlans: BTreeMap::from([
-                    (1, domain(1, &["p1"])),
-                    (250, domain(250, &["p1", "p2"])),
-                ]),
+                vlans: BTreeMap::from([(1, domain(1, &["p1"])), (250, domain(250, &["p1", "p2"]))]),
                 pvids: BTreeMap::from([("p1".into(), 1)]),
                 ..L2Forwarding::default()
             });
@@ -728,7 +780,8 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
             ports: vec!["*.sw.*".into()],
             sink: Box::new(sink.clone()),
         };
-        let (summary, _, _) = simulate_with_capture(net.to_spec().unwrap(), None, Some(req)).unwrap();
+        let (summary, _, _) =
+            simulate_with_capture(net.to_spec().unwrap(), None, Some(req)).unwrap();
 
         let st = &summary.streams[0];
         assert_eq!(st.frames_delivered, 1, "with_l2={with_l2}: {st:?}");

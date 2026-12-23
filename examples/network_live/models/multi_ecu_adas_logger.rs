@@ -214,9 +214,9 @@ pub fn model() -> Network {
         ..PtpClock::default()
     };
     for (i, vlans, speed) in [
-        (0, vec![100, 200, 300], 1e9),      // p1 -> ecu_front.eth
-        (1, vec![100, 200, 300], 1e9),      // p2 -> ecu_central.eth
-        (2, vec![200, 300], 1e9),           // p3 -> mcu_chassis.eth
+        (0, vec![100, 200, 300], 1e9),        // p1 -> ecu_front.eth
+        (1, vec![100, 200, 300], 1e9),        // p2 -> ecu_central.eth
+        (2, vec![200, 300], 1e9),             // p3 -> mcu_chassis.eth
         (3, vec![100, 200, 300, 400], 2.5e9), // p4 -> trunk to sw_rear.p4
     ] {
         sw_front.ports[i].vlans = vlans;
@@ -379,9 +379,21 @@ pub fn model() -> Network {
 
     // VLAN 100 multicast logging streams (replicated to logger_pc.eth0 & redundant logger_pc.eth1)
     for (base, talker, mac, fps, bytes) in [
-        ("front_log", "ecu_front.eth", FRONT_LOG_MCAST, 30.0, 16_384.0),
+        (
+            "front_log",
+            "ecu_front.eth",
+            FRONT_LOG_MCAST,
+            30.0,
+            16_384.0,
+        ),
         ("rear_log", "ecu_rear.eth", REAR_LOG_MCAST, 20.0, 16_384.0),
-        ("fusion_log", "ecu_central.eth", FUSION_LOG_MCAST, 18.0, 4_096.0),
+        (
+            "fusion_log",
+            "ecu_central.eth",
+            FUSION_LOG_MCAST,
+            18.0,
+            4_096.0,
+        ),
     ] {
         for (suffix, listener) in [("eth0", "logger_pc.eth0"), ("eth1", "logger_pc.eth1")] {
             let name = format!("{base}_{suffix}");

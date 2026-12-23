@@ -819,6 +819,8 @@ pub struct NetSim {
     now_ns: u64,
     /// Header-window depth of data packets: the deepest bridge classifier (`parserDepth`).
     window_depth: usize,
+    /// True when at least one bridge has TCAM rules (so gPTP frames must carry inline Packets).
+    any_tcam: bool,
     /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
     /// stays small), recycled via `free_ptp_vals` when messages complete or drop.
     ptp_vals: Vec<[f64; 3]>,
@@ -1465,6 +1467,7 @@ impl NetSim {
             queue: None,
             now_ns: 0,
             window_depth: 0,
+            any_tcam: false,
             ptp_vals: Vec::new(),
             free_ptp_vals: Vec::new(),
             external_what,
@@ -1488,6 +1491,10 @@ impl NetSim {
             .filter_map(|n| n.bridge.as_ref().map(|b| b.parser_depth_b as usize))
             .max()
             .unwrap_or(crate::net::packet::DEFAULT_WINDOW);
+        sim.any_tcam = sim
+            .nodes
+            .iter()
+            .any(|n| n.bridge.as_ref().is_some_and(|b| !b.tcam.is_empty()));
         sim.build_multicast();
         sim.copies = (sim.nodes.iter().any(|n| n.l2.is_some()) || !sim.mcast.is_empty())
             .then(copies::CopyTracker::default);
@@ -1796,13 +1803,7 @@ impl NetSim {
     // ---- traffic ----
 
     /// Start tracking frame `k` of stream `si` (released now).
-    fn track_frame_with_origin(
-        &mut self,
-        now: u64,
-        si: usize,
-        k: u32,
-        origin_ns: Option<u64>,
-    ) {
+    fn track_frame_with_origin(&mut self, now: u64, si: usize, k: u32, origin_ns: Option<u64>) {
         let counted = now >= self.obs.stats_from_ns;
         let s = &mut self.streams[si];
         s.released += 1;
@@ -1823,13 +1824,7 @@ impl NetSim {
         self.obs.set(now, id, v);
     }
 
-    fn release_stream_once(
-        &mut self,
-        now: u64,
-        si: usize,
-        origin_ns: u64,
-        q: &mut EventQueue<Ev>,
-    ) {
+    fn release_stream_once(&mut self, now: u64, si: usize, origin_ns: u64, q: &mut EventQueue<Ev>) {
         let k = self.streams[si].next_k;
         self.streams[si].next_k += 1;
         for m in self.members(si) {
@@ -2117,7 +2112,8 @@ impl NetSim {
         }
         let q_cost = charged_bytes(frame.bytes, p.cell_size_b);
         let over_queue = p.cap_b[qi].is_some_and(|c| p.q_bytes[qi] + q_cost > c)
-            || p.max_frames.is_some_and(|m| p.queues[qi].len() >= m as usize);
+            || p.max_frames
+                .is_some_and(|m| p.queues[qi].len() >= m as usize);
         let (s_cost, over_shared) = if is_bridge {
             let n = &self.nodes[node];
             let s_cost = charged_bytes(frame.bytes, n.shared_cell_size_b);
@@ -2815,14 +2811,21 @@ impl NetSim {
             .gptp_vlan
             .is_some();
         let bytes = (raw_len + if tagged { 4 } else { 0 }).max(64);
-        let raw = self.build_ptp_bytes(route, dom, msg, from, to);
-        let pkt = Packet::whole(wire::pad_to(raw, (bytes - 4) as usize));
+        let pkt = if self.any_tcam || tagged {
+            let raw = self.build_ptp_bytes(route, dom, msg, from, to);
+            Some(Arc::new(Packet::whole(wire::pad_to(
+                raw,
+                (bytes - 4) as usize,
+            ))))
+        } else {
+            None
+        };
         Frame {
             queue_override: None,
             switch_hops: None,
             switch_path: None,
             mirrored: false,
-            pkt: Some(Arc::new(pkt)),
+            pkt,
             bytes,
             shared_slot: 0,
             pcp: self.spec.domain(dom).profile.ptp_pcp,
@@ -3014,7 +3017,12 @@ impl NetSim {
                 let max_window = pd
                     .as_capable
                     .iter()
-                    .map(|a| self.spec.domain(a.domain).profile.neighbor_rate_ratio_window)
+                    .map(|a| {
+                        self.spec
+                            .domain(a.domain)
+                            .profile
+                            .neighbor_rate_ratio_window
+                    })
                     .max()
                     .unwrap_or(2)
                     .max(2) as usize;
@@ -3670,8 +3678,8 @@ impl NetSim {
         let vid = t
             .vid
             .or_else(|| self.spec.nodes[s.talker].ports[from].vlans.first().copied());
-        let tag = (t.vlan_tagged || t.vid.is_some())
-            .then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
+        let tag =
+            (t.vlan_tagged || t.vid.is_some()).then_some((pcp, vid.unwrap_or(wire::DATA_VID)));
         let eth = EthAddr {
             dst: d.dst_mac,
             src: check::mac_of(&self.spec, s.talker, from),
@@ -3703,14 +3711,7 @@ impl NetSim {
         port - self.nodes[self.ports[port].node].port_base
     }
 
-    fn build_ptp_bytes(
-        &self,
-        route: u32,
-        dom: usize,
-        msg: Ptp,
-        from: usize,
-        to: usize,
-    ) -> Vec<u8> {
+    fn build_ptp_bytes(&self, route: u32, dom: usize, msg: Ptp, from: usize, to: usize) -> Vec<u8> {
         let route = &self.routes[route as usize];
         let out = route[0] as usize;
         let src_port = self.local_port(out);
@@ -3921,7 +3922,12 @@ mod tests {
         assert!(c.read(t) >= 1.0e9 && c.read(t - 1) < 1.0e9);
     }
 
-    fn make_ipv4_udp_frame(dst: [u8; 6], src: [u8; 6], vid: Option<u16>, total_len: usize) -> Vec<u8> {
+    fn make_ipv4_udp_frame(
+        dst: [u8; 6],
+        src: [u8; 6],
+        vid: Option<u16>,
+        total_len: usize,
+    ) -> Vec<u8> {
         let eth_len = if vid.is_some() { 18 } else { 14 };
         assert!(total_len >= eth_len + 28);
         let ip_len = total_len - eth_len;
@@ -4008,7 +4014,10 @@ mod tests {
         // Verify retained frames strictly reflect in-flight frames, not lost ones.
         let total_lost: u64 = summary.streams.iter().map(|s| s.frames_lost).sum();
         let total_tracked: usize = sim.streams.iter().map(|s| s.frames.len()).sum();
-        assert!(total_lost >= 4, "expected several lost frames, got {total_lost}");
+        assert!(
+            total_lost >= 4,
+            "expected several lost frames, got {total_lost}"
+        );
         assert!(
             (total_tracked as u64) < total_lost,
             "tracked={total_tracked} should be far below lost={total_lost}"
@@ -4036,7 +4045,10 @@ mod tests {
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
         let summary = sim.run();
         let slave_clk = summary.clocks.iter().find(|c| c.node == "slave").unwrap();
-        assert_eq!(slave_clk.servo_state, "locked", "expected gPTP lock: {slave_clk:?}");
+        assert_eq!(
+            slave_clk.servo_state, "locked",
+            "expected gPTP lock: {slave_clk:?}"
+        );
         assert!(
             sim.ptp_vals.len() <= 64,
             "ptp_vals grew unbounded: {}",
@@ -4076,7 +4088,7 @@ mod tests {
     #[test]
     fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
         use crate::net::packet::{BufferPool, DEFAULT_WINDOW};
-        use crate::net::{Bridge, Network, reference::EcuPart};
+        use crate::net::{reference::EcuPart, Bridge, Network};
         use crate::spec::{
             L2Forwarding, PortVectorMode, TcamAction, TcamEgress, TcamRule, VlanDomain, VlanEdit,
         };
@@ -4135,13 +4147,19 @@ mod tests {
         net.sim.warmup_s = 0.0;
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
         let pool = BufferPool::new(64);
-        let raw = make_ipv4_udp_frame([0x01, 0, 0x5e, 1, 2, 3], [0x02, 0, 0, 0, 0, 1], Some(100), 1540);
+        let raw = make_ipv4_udp_frame(
+            [0x01, 0, 0x5e, 1, 2, 3],
+            [0x02, 0, 0, 0, 0, 1],
+            Some(100),
+            1540,
+        );
         for i in 0..50u64 {
             let mut b = pool.acquire(raw.len());
             b.extend_from_slice(&raw);
             let shared = pool.wrap(b);
             let pkt = Arc::new(Packet::from_shared(shared, 0..raw.len(), DEFAULT_WINDOW).unwrap());
-            sim.inject_external(i * 100_000, "tx", "eth", pkt, 5).unwrap();
+            sim.inject_external(i * 100_000, "tx", "eth", pkt, 5)
+                .unwrap();
         }
         let summary = sim.run();
         assert_eq!(summary.external_delivered, 150);
@@ -4163,7 +4181,8 @@ mod tests {
         let mut b = pool.acquire(raw.len());
         b.extend_from_slice(&raw);
         let shared = pool.wrap(b);
-        let mut pkt = Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
+        let mut pkt =
+            Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
         let prefix = [0x88, 0xb5, 0xaa, 0xbb, 0xcc, 0xdd];
         assert!(pkt.wrap_mirror_envelope(prefix));
         assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
@@ -4174,11 +4193,13 @@ mod tests {
         assert_eq!(pkt.wire_len(), raw.len());
         assert_eq!(pkt.bytes(), raw);
 
-        let untagged = make_ipv4_udp_frame([0x01, 0, 0x5e, 1, 2, 3], [0x02, 0, 0, 0, 0, 1], None, 1540);
+        let untagged =
+            make_ipv4_udp_frame([0x01, 0, 0x5e, 1, 2, 3], [0x02, 0, 0, 0, 0, 1], None, 1540);
         let mut ub = pool.acquire(untagged.len());
         ub.extend_from_slice(&untagged);
         let ushared = pool.wrap(ub);
-        let upkt = Packet::from_shared(Arc::clone(&ushared), 0..untagged.len(), DEFAULT_WINDOW).unwrap();
+        let upkt =
+            Packet::from_shared(Arc::clone(&ushared), 0..untagged.len(), DEFAULT_WINDOW).unwrap();
         let qinq = upkt.with_service_tag(300).unwrap();
         assert_eq!(qinq.ethertype(), 0x88a8);
         assert_eq!(qinq.wire_len(), untagged.len() + 4);

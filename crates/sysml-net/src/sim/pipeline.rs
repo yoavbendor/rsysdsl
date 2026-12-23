@@ -218,7 +218,10 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
             ));
         };
         if p.decimation < 1 {
-            return Err(format!("{sys}.{}: pipeline decimation must be >= 1", p.name));
+            return Err(format!(
+                "{sys}.{}: pipeline decimation must be >= 1",
+                p.name
+            ));
         }
         match &p.trigger {
             PipelineTrigger::MipiChannel { channel } => {
@@ -323,19 +326,17 @@ impl NetSim {
         let mut fifo_map: HashMap<(usize, String), usize> = HashMap::new();
         for ch in &self.spec.mipi_channels {
             let ecu = self.spec.node_index(&ch.ecu).expect("validated ecu");
-            let fifo_port = *fifo_map
-                .entry((ecu, ch.port.clone()))
-                .or_insert_with(|| {
-                    let ix = self.mipi_fifo_ports.len();
-                    self.mipi_fifo_ports.push(0.0);
-                    ix
-                });
-            let id_received = self
-                .obs
-                .num(format!("{sys}.mipi[{}].framesReceived", ch.name), "1", 0.0);
-            let id_fifo_drops = self
-                .obs
-                .num(format!("{sys}.mipi[{}].fifoDrops", ch.name), "1", 0.0);
+            let fifo_port = *fifo_map.entry((ecu, ch.port.clone())).or_insert_with(|| {
+                let ix = self.mipi_fifo_ports.len();
+                self.mipi_fifo_ports.push(0.0);
+                ix
+            });
+            let id_received =
+                self.obs
+                    .num(format!("{sys}.mipi[{}].framesReceived", ch.name), "1", 0.0);
+            let id_fifo_drops =
+                self.obs
+                    .num(format!("{sys}.mipi[{}].fifoDrops", ch.name), "1", 0.0);
             self.mipi_channels.push(MipiChannelRt {
                 name: ch.name.clone(),
                 camera: ch.camera.clone(),
@@ -446,9 +447,9 @@ impl NetSim {
                     }
                 }
             }
-            let id_in_flight = self
-                .obs
-                .num(format!("{sys}.pipelines[{}].inFlight", p.name), "1", 0.0);
+            let id_in_flight =
+                self.obs
+                    .num(format!("{sys}.pipelines[{}].inFlight", p.name), "1", 0.0);
             let id_overrun_drops = self.obs.num(
                 format!("{sys}.pipelines[{}].overrunDrops", p.name),
                 "1",
@@ -510,9 +511,7 @@ impl NetSim {
             FrameSync::FreeRunning => TickClock::MipiFreeRunning {
                 drift_ppm: ch.drift_ppm,
             },
-            FrameSync::DomainClock { domain } => {
-                self.domain_tick_clock(ch.ecu, domain.as_deref())
-            }
+            FrameSync::DomainClock { domain } => self.domain_tick_clock(ch.ecu, domain.as_deref()),
             FrameSync::ExternalSync { domain } => self.external_tick_clock(domain.as_deref()),
         }
     }
@@ -549,9 +548,7 @@ impl NetSim {
                 let phase_ns = phase_s * 1e9;
                 let period_ns = 1e9 / rate_hz;
                 let k0 = (-phase_s * rate_hz * rate).ceil().max(0.0) as u64;
-                let t0 = (phase_ns + (k0 as f64) * period_ns / rate)
-                    .round()
-                    .max(0.0) as u64;
+                let t0 = (phase_ns + (k0 as f64) * period_ns / rate).round().max(0.0) as u64;
                 (k0, t0)
             }
             TickClock::Clock { node, dom } => {
@@ -659,13 +656,7 @@ impl NetSim {
             (ch.phase_s, ch.frame_rate_hz, self.mipi_tick_clock(ch))
         };
         let (next_k, next_t) = self.next_tick(clk, phase_s, frame_rate_hz, now, k);
-        q.schedule(
-            SimTimeNs(next_t),
-            Ev::MipiFrameStart {
-                channel,
-                k: next_k,
-            },
-        );
+        q.schedule(SimTimeNs(next_t), Ev::MipiFrameStart { channel, k: next_k });
 
         let counted = now >= self.obs.stats_from_ns;
         let ch = &mut self.mipi_channels[ci];
@@ -821,13 +812,7 @@ impl NetSim {
         self.notify_pipeline(now, pi, origin_ns, q);
     }
 
-    fn notify_pipeline(
-        &mut self,
-        now: u64,
-        pi: usize,
-        origin_ns: u64,
-        q: &mut EventQueue<Ev>,
-    ) {
+    fn notify_pipeline(&mut self, now: u64, pi: usize, origin_ns: u64, q: &mut EventQueue<Ev>) {
         let counted = now >= self.obs.stats_from_ns;
         let ecu = self.pipelines[pi].ecu;
         let delay_spec = self.pipelines[pi].processing_delay;

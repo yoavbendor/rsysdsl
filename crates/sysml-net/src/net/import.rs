@@ -304,9 +304,9 @@ fn uniform_port_u32(
             None => common = Some(val),
             Some(c) if c != val => {
                 return Err(format!(
-                    "port `{}`: {what} differs from the node's other ports; the model has one per node",
-                    p.name
-                ))
+                "port `{}`: {what} differs from the node's other ports; the model has one per node",
+                p.name
+            ))
             }
             Some(_) => {}
         }

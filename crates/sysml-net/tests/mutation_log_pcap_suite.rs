@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use sysml_net::capture::{CaptureRecord, CaptureSink, Direction, PcapNgWriter};
 use sysml_net::net::*;
 use sysml_net::observe::{EventKind, Observer};
-use sysml_net::sim::{simulate_with_capture, CaptureRequest, ClockSummary, RunSummary, StreamSummary};
+use sysml_net::sim::{
+    simulate_with_capture, CaptureRequest, ClockSummary, RunSummary, StreamSummary,
+};
 use sysml_net::spec::{NetSpec, TraceLevel};
 use sysml_net::wire;
 
@@ -237,14 +239,16 @@ fn assert_summary_and_observer_invariants(
             c.drift_ppm
         );
         assert!(
-            c.max_abs_offset_after_settle_s.is_finite()
-                && c.max_abs_offset_after_settle_s >= 0.0,
+            c.max_abs_offset_after_settle_s.is_finite() && c.max_abs_offset_after_settle_s >= 0.0,
             "[{ctx}] invalid max_abs_offset_after_settle_s on `{}`: {}",
             c.node,
             c.max_abs_offset_after_settle_s
         );
         if let Some(ls) = c.last_sync_s {
-            assert!(ls.is_finite() && ls >= 0.0, "[{ctx}] invalid last_sync_s: {ls}");
+            assert!(
+                ls.is_finite() && ls >= 0.0,
+                "[{ctx}] invalid last_sync_s: {ls}"
+            );
         }
         if let Some(mld) = c.mean_link_delay_s {
             assert!(
@@ -522,10 +526,7 @@ fn assert_pcapng_and_wire_invariants(
             let tci = u16::from_be_bytes([b[14], b[15]]);
             let vid = tci & 0x0fff;
             let allowed = expected_port_vlans.get(&r.port).unwrap_or_else(|| {
-                panic!(
-                    "[{ctx}] port `{}` missing from expected_port_vlans",
-                    r.port
-                )
+                panic!("[{ctx}] port `{}` missing from expected_port_vlans", r.port)
             });
             assert!(
                 allowed.contains(&vid),
@@ -544,7 +545,10 @@ fn assert_pcapng_and_wire_invariants(
                 assert!(ip.len() >= 20, "[{ctx}] truncated IPv4 header");
                 assert_eq!(ip[0] >> 4, 4, "[{ctx}] IPv4 version != 4");
                 let ihl = ((ip[0] & 0x0f) as usize) * 4;
-                assert!(ihl >= 20 && ihl <= ip.len(), "[{ctx}] invalid IPv4 IHL {ihl}");
+                assert!(
+                    ihl >= 20 && ihl <= ip.len(),
+                    "[{ctx}] invalid IPv4 IHL {ihl}"
+                );
                 assert_eq!(
                     wire::checksum(&ip[..ihl], 0),
                     0,
@@ -750,8 +754,10 @@ const GM_B_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x73, 0x00, 0x01];
 fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     let mut net = Network::new(name);
 
-    let mut ecu_cam = Ecu::default();
-    ecu_cam.cores = Some(4);
+    let mut ecu_cam = Ecu {
+        cores: Some(4),
+        ..Ecu::default()
+    };
     ecu_cam.station.grandmaster_capable = true;
     ecu_cam.station.eth = port_with_vlans("eth", ECU_CAM_MAC, vec![100, 200]);
     ecu_cam.station.clock.drift_ppm = Some(0.0);
@@ -759,34 +765,42 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     ecu_cam.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_cam", ecu_cam);
 
-    let mut ecu_fus = Ecu::default();
-    ecu_fus.cores = Some(4);
+    let mut ecu_fus = Ecu {
+        cores: Some(4),
+        ..Ecu::default()
+    };
     ecu_fus.station.eth = port_with_vlans("eth", ECU_FUS_MAC, vec![100, 200, 300]);
     ecu_fus.station.clock.drift_ppm = Some(-15.0);
     ecu_fus.station.clock.start_offset_s = Some(40e-6);
     ecu_fus.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_fus", ecu_fus);
 
-    let mut ecu_aux = Ecu::default();
-    ecu_aux.cores = Some(2);
+    let mut ecu_aux = Ecu {
+        cores: Some(2),
+        ..Ecu::default()
+    };
     ecu_aux.station.eth = port_with_vlans("eth", ECU_AUX_MAC, vec![100, 300]);
     ecu_aux.station.clock.drift_ppm = Some(22.0);
     ecu_aux.station.clock.start_offset_s = Some(-30e-6);
     ecu_aux.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_aux", ecu_aux);
 
-    let mut mcu = Mcu::default();
-    mcu.cores = Some(4);
+    let mut mcu = Mcu {
+        cores: Some(4),
+        ..Mcu::default()
+    };
     mcu.station.eth = port_with_vlans("eth", MCU_MAC, vec![200]);
     mcu.station.clock.drift_ppm = Some(12.0);
     mcu.station.clock.start_offset_s = Some(25e-6);
     mcu.station.clock.domains = vec!["dom_a".into()];
     net.add_node("mcu", mcu);
 
-    let mut logger = EndStation::default();
-    logger.eth = port_with_vlans("eth0", LOG0_MAC, vec![100, 300]);
-    logger.other_ports = vec![port_with_vlans("eth1", LOG1_MAC, vec![400])];
-    logger.time_domain = Some("dom_a".into());
+    let mut logger = EndStation {
+        eth: port_with_vlans("eth0", LOG0_MAC, vec![100, 300]),
+        other_ports: vec![port_with_vlans("eth1", LOG1_MAC, vec![400])],
+        time_domain: Some("dom_a".into()),
+        ..EndStation::default()
+    };
     logger.clock.drift_ppm = Some(10.0);
     logger.clock.start_offset_s = Some(-20e-6);
     logger.clock.domains = vec!["dom_a".into()];
@@ -1286,14 +1300,11 @@ fn mutation_network_vlan_mtu_ip_matrix() {
         let is_v6 = matches!(nm.ip, IpVersion::Ipv6);
         let grp_mac = wire::group_mac(0, is_v6);
         if let Some(DeviceMut::Bridge(b)) = net.node_mut("sw_a").map(|n| n.device_mut()) {
-            b.l2.as_mut()
-                .unwrap()
-                .static_groups
-                .push(StaticGroupEntry {
-                    fid: 100,
-                    mac: grp_mac,
-                    ports: vec!["p3".into(), "p5".into()],
-                });
+            b.l2.as_mut().unwrap().static_groups.push(StaticGroupEntry {
+                fid: 100,
+                mac: grp_mac,
+                ports: vec!["p3".into(), "p5".into()],
+            });
         }
         for (sname, dst) in [("mcast_log", "logger.eth0"), ("mcast_aux", "ecu_aux")] {
             let s = net.stream(sname, "ecu_cam", dst);
@@ -1594,7 +1605,11 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         let (summary, obs, recs, spec) = run_with_capture(spec, &[]);
         assert_summary_and_observer_invariants("high_drift_offset", &summary, &obs, &spec);
         assert_pcapng_and_wire_invariants("high_drift_offset", &recs, &expected_vlans, &[0, 1]);
-        assert!(summary.pass, "high drift sync failed: {:?}", summary.requirements);
+        assert!(
+            summary.pass,
+            "high drift sync failed: {:?}",
+            summary.requirements
+        );
     }
 
     // 2. TimeSource::External with mid-run TimeStep on Domain B (negative and positive steps).
@@ -1613,7 +1628,8 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
             by_s: step_s,
         }];
 
-        let (sum_q, obs_q, _, spec_q) = run_with_capture(net_quiet.to_spec().unwrap(), &["*.logger.*"]);
+        let (sum_q, obs_q, _, spec_q) =
+            run_with_capture(net_quiet.to_spec().unwrap(), &["*.logger.*"]);
         let spec_s = net_step.to_spec().unwrap();
         let expected_vlans = expected_port_vlans_from_spec(&spec_s);
         let (sum_s, obs_s, recs_s, spec_s) = run_with_capture(spec_s, &[]);
@@ -1695,8 +1711,10 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         ecu2.station.clock.domains = vec!["dom_a".into()];
         net.add_node("ecu2", ecu2);
 
-        let mut mcu = Mcu::default();
-        mcu.cores = Some(4);
+        let mut mcu = Mcu {
+            cores: Some(4),
+            ..Mcu::default()
+        };
         mcu.station.clock.drift_ppm = Some(-20.0);
         mcu.station.clock.start_offset_s = Some(120e-6);
         mcu.station.clock.domains = vec!["dom_a".into()];
@@ -1708,10 +1726,12 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         gm_b.station.clock.domains = vec!["dom_b".into()];
         net.add_node("gm_b", gm_b);
 
-        let mut logger = EndStation::default();
-        logger.eth = EthPort::named("eth0");
-        logger.other_ports = vec![EthPort::named("eth1")];
-        logger.time_domain = Some("dom_a".into());
+        let mut logger = EndStation {
+            eth: EthPort::named("eth0"),
+            other_ports: vec![EthPort::named("eth1")],
+            time_domain: Some("dom_a".into()),
+            ..EndStation::default()
+        };
         logger.clock.drift_ppm = Some(12.0);
         logger.clock.domains = vec!["dom_a".into()];
         logger.other_clocks = vec![PortClock {
@@ -1796,7 +1816,11 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
 
         assert_summary_and_observer_invariants(label, &summary, &obs, &spec);
         assert_pcapng_and_wire_invariants(label, &recs, &expected_vlans, &[0, 24]);
-        assert!(summary.pass, "[{label}] reqs failed: {:?}", summary.requirements);
+        assert!(
+            summary.pass,
+            "[{label}] reqs failed: {:?}",
+            summary.requirements
+        );
 
         for (node, dom) in [
             ("sw", "dom_a"),
@@ -1818,9 +1842,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         let has_dom_sync = |dom: u8| {
             recs.iter().any(|r| {
                 let b = r.packet.bytes();
-                b.get(12..14) == Some(&[0x88, 0xf7])
-                    && (b[14] & 0x0f) == 0x0
-                    && b[18] == dom
+                b.get(12..14) == Some(&[0x88, 0xf7]) && (b[14] & 0x0f) == 0x0 && b[18] == dom
             })
         };
         assert!(has_dom_sync(0), "[{label}] missing domain 0 Sync frames");
@@ -1970,7 +1992,10 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
         assert_pcapng_and_wire_invariants(label, &recs, &expected_vlans, &[0, 1]);
 
         let p = &summary.pipelines[0];
-        assert!(p.overrun_drops > 0, "[{label}] expected overrun_drops > 0: {p:?}");
+        assert!(
+            p.overrun_drops > 0,
+            "[{label}] expected overrun_drops > 0: {p:?}"
+        );
         assert_eq!(
             last_obs_by_suffix(&obs, ".pipelines[pipe_capped].overrunDrops") as u64,
             p.overrun_drops
@@ -2021,7 +2046,10 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             "[{label}] expected StorageBufferFull (`storage buffer full`) in observer events"
         );
         let st = stream_summary(&summary, "heavy_log");
-        assert!(st.frames_lost > 0, "[{label}] expected frames_lost > 0: {st:?}");
+        assert!(
+            st.frames_lost > 0,
+            "[{label}] expected frames_lost > 0: {st:?}"
+        );
     }
 
     // 4. Combined triple-backpressure stress: MIPI FIFO + ECU overrun + Logger storage sink + Switch queue.

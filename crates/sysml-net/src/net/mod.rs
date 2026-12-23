@@ -32,8 +32,8 @@ pub use crate::spec::{
     Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IngressMeter,
     IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
     MipiChannelSpec, MirrorEnvelope, PipelineInput, PipelineSpec, PipelineTrigger, PortVectorMode,
-    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint,
-    TraceLevel, TxPattern, VlanDomain, VlanEdit, VlanTagMode,
+    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel,
+    TxPattern, VlanDomain, VlanEdit, VlanTagMode,
 };
 
 pub mod codegen;

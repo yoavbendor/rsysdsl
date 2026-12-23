@@ -53,23 +53,29 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
 
     let mut net = Network::new("fourCam");
 
-    let mut perc = Ecu::default();
-    perc.cores = Some(4);
+    let mut perc = Ecu {
+        cores: Some(4),
+        ..Ecu::default()
+    };
     perc.station.eth = port_with_vlans("eth", PERC_MAC, vec![100, 200, 300]);
     perc.station.clock.drift_ppm = Some(0.0);
     perc.station.clock.start_offset_s = Some(0.0);
     net.add_node("perception", perc);
 
-    let mut mcu = Mcu::default();
-    mcu.cores = Some(2);
+    let mut mcu = Mcu {
+        cores: Some(2),
+        ..Mcu::default()
+    };
     mcu.station.eth = port_with_vlans("eth", MCU_MAC, vec![200]);
     mcu.station.clock.drift_ppm = Some(0.0);
     mcu.station.clock.start_offset_s = Some(0.0);
     net.add_node("planning_mcu", mcu);
 
-    let mut logger = EndStation::default();
-    logger.eth = port_with_vlans("eth0", LOG0_MAC, vec![100, 300]);
-    logger.other_ports = vec![port_with_vlans("eth1", LOG1_MAC, vec![100])];
+    let mut logger = EndStation {
+        eth: port_with_vlans("eth0", LOG0_MAC, vec![100, 300]),
+        other_ports: vec![port_with_vlans("eth1", LOG1_MAC, vec![100])],
+        ..EndStation::default()
+    };
     logger.clock.drift_ppm = Some(0.0);
     logger.clock.start_offset_s = Some(0.0);
     net.add_node("logger", logger);
@@ -540,7 +546,10 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
 
     assert_eq!(vc0.fifo_drops, 0);
     assert!(vc0.frames_received >= 4);
-    assert!(vc1.fifo_drops > 0, "expected concurrent VC FIFO drops: {vc1:?}");
+    assert!(
+        vc1.fifo_drops > 0,
+        "expected concurrent VC FIFO drops: {vc1:?}"
+    );
     assert_eq!(vc1.frames_received, 0);
     assert_eq!(over.fifo_drops, over.frames_sent);
     assert_eq!(over.frames_received, 0);
@@ -616,9 +625,15 @@ fn pipeline_overrun_drops_and_decimation() {
     let (summary, _) = simulate(net.to_spec().unwrap()).unwrap();
     let capped = &summary.pipelines[0];
     assert_eq!(capped.triggered, 20);
-    assert!(capped.overrun_drops >= 10, "expected overrun drops: {capped:?}");
+    assert!(
+        capped.overrun_drops >= 10,
+        "expected overrun drops: {capped:?}"
+    );
     assert!(capped.emitted < capped.triggered);
-    assert_eq!(stream_summary(&summary, "out").frames_released, capped.emitted);
+    assert_eq!(
+        stream_summary(&summary, "out").frames_released,
+        capped.emitted
+    );
 
     let dec = &summary.pipelines[1];
     assert_eq!(dec.triggered, 20);
@@ -659,7 +674,10 @@ fn logger_pc_rx_sink_budget_causes_storage_drops() {
         summary.storage_drops > 0,
         "expected storage_drops > 0: {summary:?}"
     );
-    assert!(ls.frames_lost > 0, "expected stream frames_lost > 0: {ls:?}");
+    assert!(
+        ls.frames_lost > 0,
+        "expected stream frames_lost > 0: {ls:?}"
+    );
     assert_eq!(
         ls.frames_delivered + ls.frames_lost + ls.in_flight_at_end,
         ls.frames_released
@@ -672,8 +690,10 @@ fn logger_pc_rx_sink_budget_causes_storage_drops() {
 fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
     let mut net = Network::new("p3_rt");
 
-    let mut ecu = Ecu::default();
-    ecu.cores = Some(2);
+    let ecu = Ecu {
+        cores: Some(2),
+        ..Ecu::default()
+    };
     net.add_node(
         "ecu",
         ImportedPart {
@@ -744,7 +764,10 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
     let code = rust_source(&imported, "p3_rt", "phase3.sysml").unwrap();
     assert!(code.contains("net.mipi_channel(MipiChannelSpec"), "{code}");
     assert!(code.contains("net.pipeline(PipelineSpec"), "{code}");
-    assert!(code.contains("rx_sink_rate_bps: Some(150000000.0)"), "{code}");
+    assert!(
+        code.contains("rx_sink_rate_bps: Some(150000000.0)"),
+        "{code}"
+    );
     assert!(code.contains("rx_sink_buffer_b: Some(524288.0)"), "{code}");
 }
 

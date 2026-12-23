@@ -432,7 +432,9 @@ impl NetSim {
         let member = self.mcast[g].members.iter().copied().find(|&m| {
             let sp = &self.spec.streams[self.streams[m].spec_ix];
             self.streams[m].listener == node
-                && sp.listener_port.is_none_or(|expected| expected == local_port)
+                && sp
+                    .listener_port
+                    .is_none_or(|expected| expected == local_port)
         });
         let Some(m) = member else {
             self.record_unwanted(now, node);

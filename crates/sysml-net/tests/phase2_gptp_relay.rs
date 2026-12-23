@@ -19,11 +19,7 @@ impl CaptureSink for Capture {
     }
 }
 
-fn clock<'a>(
-    clocks: &'a [ClockSummary],
-    node: &str,
-    domain: Option<&str>,
-) -> &'a ClockSummary {
+fn clock<'a>(clocks: &'a [ClockSummary], node: &str, domain: Option<&str>) -> &'a ClockSummary {
     clocks
         .iter()
         .find(|c| c.node == node && c.domain.as_deref() == domain)
@@ -44,8 +40,10 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
     sw.clock.start_offset_s = Some(40e-6);
     net.add_node("sw", sw);
 
-    let mut ecu_relay = Ecu::default();
-    ecu_relay.cores = Some(2);
+    let mut ecu_relay = Ecu {
+        cores: Some(2),
+        ..Ecu::default()
+    };
     ecu_relay.station.gptp_relay = gptp_relay;
     ecu_relay.station.eth = EthPort::named("eth0");
     ecu_relay.station.other_ports = vec![EthPort::named("eth1")];
@@ -53,8 +51,10 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
     ecu_relay.station.clock.start_offset_s = Some(80e-6);
     net.add_node("ecu_relay", ecu_relay);
 
-    let mut mcu = Mcu::default();
-    mcu.cores = Some(4);
+    let mut mcu = Mcu {
+        cores: Some(4),
+        ..Mcu::default()
+    };
     mcu.station.clock.drift_ppm = Some(30.0);
     mcu.station.clock.start_offset_s = Some(-120e-6);
     net.add_node("mcu", mcu);
@@ -255,22 +255,28 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
     ecu_relay.station.clock.drift_ppm = Some(-22.0);
     net.add_node("ecu_relay", ecu_relay);
 
-    let mut mcu_a = Mcu::default();
-    mcu_a.cores = Some(2);
+    let mut mcu_a = Mcu {
+        cores: Some(2),
+        ..Mcu::default()
+    };
     mcu_a.station.clock.drift_ppm = Some(18.0);
     net.add_node("mcu_a", mcu_a);
 
-    let mut mcu_master = Mcu::default();
-    mcu_master.cores = Some(4);
+    let mut mcu_master = Mcu {
+        cores: Some(4),
+        ..Mcu::default()
+    };
     mcu_master.station.grandmaster_capable = true;
     mcu_master.station.clock.drift_ppm = Some(-35.0);
     mcu_master.station.clock.start_offset_s = Some(5e-3);
     net.add_node("mcu_master", mcu_master);
 
-    let mut logger = EndStation::default();
-    logger.eth = EthPort::named("eth0");
-    logger.other_ports = vec![EthPort::named("eth1")];
-    logger.time_domain = Some("dom_a".into());
+    let mut logger = EndStation {
+        eth: EthPort::named("eth0"),
+        other_ports: vec![EthPort::named("eth1")],
+        time_domain: Some("dom_a".into()),
+        ..EndStation::default()
+    };
     logger.clock.drift_ppm = Some(10.0);
     logger.other_clocks = vec![PortClock {
         name: "clock1".into(),
@@ -358,7 +364,10 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
     );
 
     let [cross] = summary.cross_domain.as_slice() else {
-        panic!("expected one cross_domain entry: {:?}", summary.cross_domain);
+        panic!(
+            "expected one cross_domain entry: {:?}",
+            summary.cross_domain
+        );
     };
     assert_eq!(
         (cross.node.as_str(), cross.from.as_str(), cross.to.as_str()),

@@ -590,7 +590,9 @@ fn can_relay_sync_tree(spec: &NetSpec, i: usize) -> bool {
     spec.nodes[i]
         .bridge
         .as_ref()
-        .map_or(spec.nodes[i].gptp_relay, |b| b.kind == BridgeKind::TimeAware)
+        .map_or(spec.nodes[i].gptp_relay, |b| {
+            b.kind == BridgeKind::TimeAware
+        })
 }
 
 // A gPTP clock outside the domain does not pass its Sync on; a transparent bridge does.
