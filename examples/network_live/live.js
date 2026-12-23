@@ -38,7 +38,7 @@
           node: np[0].trim(),
           port: np[1].trim(),
           mode: mode === "overlay" ? "overlay" : "replace",
-          ptp: ptp === "passthrough" || ptp === "pass_through" ? "pass_through" : ptp === "drop" ? "drop" : "channel",
+          ptp: ptp === "passthrough" || ptp === "pass_as_data" ? "pass_as_data" : ptp === "drop" || ptp === "ignore" ? "ignore" : "channel",
           default_pcp: 0,
           rewrite: null,
         });
@@ -61,7 +61,7 @@
 
   const workerCode = `
 let api, paused = false, speed = 0, dtS = 0, t0 = 0, simAt = 0, chunk = 2, timer, complete = false, awaitingDraw = false;
-let feedActive = false, simWs = null, ctrlWs = null;
+let feedActive = false, simWs = null, simUrl = "", ctrlWs = null, feedFile = null;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = () => dec.decode(new Uint8Array(api.memory.buffer, api.output_ptr(), api.output_len()));
 function call(status) { const out = text(); if (status === 1) throw new Error(out); return out; }
@@ -86,17 +86,37 @@ function configureFeed(cfg) {
   postMessage({ feedStatus: "feed configured (" + (cfg.ports || []).length + " port(s))" });
   return stats;
 }
+// Push a loaded file as the simulation consumes it: the feeder drops what it has no room for.
+function pumpFile() {
+  const CHUNK = 16384;
+  while (feedFile) {
+    const { bytes, name, at } = feedFile;
+    if (at >= bytes.length) {
+      feedFile = null;
+      call(api.live_feed_mark_eof());
+      postMessage({ feedStatus: "loaded " + name + " (" + bytes.length + " B)" });
+      return;
+    }
+    const room = JSON.parse(call(api.live_feed_push(writeInput(new Uint8Array(0)))));
+    // The smallest packet block is 48 bytes long.
+    if (room.queued_frames > 0 && (room.free_bytes < CHUNK || room.free_frames * 48 < CHUNK)) return;
+    call(api.live_feed_push(writeInput(bytes.subarray(at, at + CHUNK))));
+    feedFile.at = at + CHUNK;
+  }
+}
 function connectSimWs(url, cfg) {
+  simUrl = url;
   if (cfg) configureFeed(cfg);
-  if (simWs) try { simWs.close(); } catch {}
-  simWs = new WebSocket(url);
+  const old = simWs;
+  const ws = simWs = new WebSocket(url);
+  if (old) try { old.close(); } catch {}
   simWs.binaryType = "arraybuffer";
   simWs.onopen = () => {
     postMessage({ feedStatus: "WS feed connected" });
     sendFeedTx(true);
   };
   simWs.onmessage = ev => {
-    if (!(ev.data instanceof ArrayBuffer) || !feedActive) return;
+    if (ws !== simWs || !(ev.data instanceof ArrayBuffer) || !feedActive) return;
     try {
       const bytes = new Uint8Array(ev.data);
       const info = JSON.parse(call(api.live_feed_push(writeInput(bytes))));
@@ -110,7 +130,7 @@ function connectSimWs(url, cfg) {
     }
   };
   simWs.onclose = () => {
-    if (feedActive) {
+    if (ws === simWs && feedActive) {
       try { call(api.live_feed_mark_eof()); } catch {}
       postMessage({ feedStatus: "WS feed closed (EOF)" });
       if (!paused && !complete && !awaitingDraw) schedule(0);
@@ -118,31 +138,48 @@ function connectSimWs(url, cfg) {
   };
   simWs.onerror = () => postMessage({ feedStatus: "WS feed error" });
 }
+const rebase = () => { t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0); };
+// Tell the control session what the reader did on the page, so that agents see it.
+function tellSession(cmd) {
+  callWithStr(api.live_control, JSON.stringify({ v: 1, id: "page", actor: "page", ...cmd }));
+}
+// An agent's command: the session does it, and the page follows.
 function handleControlText(raw) {
   const respText = callWithStr(api.live_control, raw);
-  try {
-    const parsed = JSON.parse(raw);
-    const resp = JSON.parse(respText);
-    if (resp.ok && parsed && typeof parsed.op === "string") {
-      const op = parsed.op;
-      if (op === "pause") {
-        paused = true;
-        postMessage({ paused, now: simAt });
-        clearTimeout(timer);
-      } else if (op === "resume") {
-        paused = false;
-        postMessage({ paused, now: simAt });
-        t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0);
-        schedule();
-      } else if (op === "set_speed" && typeof parsed.speed === "number") {
-        speed = parsed.speed;
-        t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0);
-        if (!paused) schedule();
-      } else if (op === "feed.configure") {
-        feedActive = true;
-      }
-    }
-  } catch {}
+  let op = null, resp = {};
+  try { op = JSON.parse(raw).op; resp = JSON.parse(respText); } catch {}
+  if (!resp.ok) return respText;
+  const { bundle, rows } = JSON.parse(call(api.live_control_effects()));
+  if (bundle) {
+    simAt = 0;
+    dtS = bundle.dt_s;
+    rebase();
+    postMessage({ restarted: bundle });
+  }
+  if (rows.length) {
+    simAt += rows.length * dtS;
+    rebase();
+    postMessage({ rows, now: simAt });
+  }
+  if (op === "pause" || op === "resume") {
+    paused = op === "pause";
+    postMessage({ paused, now: simAt, byAgent: true });
+    rebase();
+  } else if (op === "set_speed") {
+    speed = resp.result.speed;
+    postMessage({ speed });
+    rebase();
+  } else if (op === "feed.configure") {
+    feedActive = true;
+    // The new feeder has seen no headers: a new connection starts with them.
+    if (simUrl) connectSimWs(simUrl);
+  } else if (op === "stop" || op === "finish") {
+    complete = true;
+    // The page ends this worker when it has the summary; let the reply leave first.
+    setTimeout(() => postMessage({ summary: resp.result }), 200);
+  }
+  if (paused || complete) clearTimeout(timer);
+  else if (!awaitingDraw) schedule();
   return respText;
 }
 function connectControlWs(url) {
@@ -177,6 +214,7 @@ function loop() {
   try {
     const due = speed > 0 ? t0 + (simAt + dtS) / speed * 1000 - performance.now() : 0;
     if (due > 0) { schedule(Math.min(due, 100)); return; }
+    pumpFile();
     const started = performance.now();
     const count = speed > 0 ? Math.min(chunk, Math.max(1, Math.floor((started - t0) / 1000 * speed / dtS) - Math.round(simAt / dtS))) : chunk;
     const status = api.live_step(count);
@@ -231,14 +269,10 @@ onmessage = async ({ data }) => {
       schedule();
     } else if (data.feedFile) {
       const { config, bytes, name } = data.feedFile;
-      configureFeed(config);
-      const u8 = new Uint8Array(bytes);
-      const CHUNK = 65536;
-      for (let off = 0; off < u8.length; off += CHUNK) {
-        call(api.live_feed_push(writeInput(u8.subarray(off, Math.min(u8.length, off + CHUNK)))));
-      }
-      call(api.live_feed_mark_eof());
-      postMessage({ feedStatus: "loaded " + name + " (" + u8.length + " B)" });
+      // The run may be under way: the file's first packet is due now.
+      configureFeed({ ...config, t_anchor_ns: Math.round(simAt * 1e9) });
+      feedFile = { bytes: new Uint8Array(bytes), name, at: 0 };
+      pumpFile();
       if (!paused && !complete && !awaitingDraw) schedule(0);
     } else if (data.controlReq) {
       const { id, json } = data.controlReq;
@@ -253,12 +287,16 @@ onmessage = async ({ data }) => {
     } else if ("speed" in data || "paused" in data) {
       if ("paused" in data) {
         paused = data.paused;
+        tellSession({ op: paused ? "pause" : "resume" });
         postMessage({ paused, now: simAt });
       }
-      if ("speed" in data) speed = data.speed;
+      if ("speed" in data) {
+        speed = data.speed;
+        tellSession({ op: "set_speed", speed });
+      }
       clearTimeout(timer);
       if (!paused) {
-        t0 = performance.now() - (speed > 0 ? simAt / speed * 1000 : 0);
+        rebase();
         schedule();
       }
     }
@@ -308,7 +346,7 @@ onmessage = async ({ data }) => {
   };
   const worker = createWorker();
   let captureWorker;
-  let view = null, pending = [], paused = false, done = false, disposed = false;
+  let view = null, bundle = null, pending = [], paused = false, done = false, disposed = false;
   let startedAt = performance.now();
   let drawing = 0;
   function flush() {
@@ -415,7 +453,8 @@ onmessage = async ({ data }) => {
         if (!sourceDetails.size) target.parentElement.hidden = load.parentElement.hidden = loadStatus.hidden = true;
       }
       data.init.bundle.scenario_edits = edits;
-      view = window.netView(data.init.bundle);
+      bundle = data.init.bundle;
+      view = window.netView(bundle);
       pauseBtn.disabled = speed.disabled = false;
       if (feedBtn) feedBtn.disabled = false;
       if (document.hidden) worker.postMessage({ paused: true });
@@ -439,6 +478,21 @@ onmessage = async ({ data }) => {
       loadPending = false;
       syncLoadControl();
       view.showSourceLoads?.(sourceLoads, change);
+    }
+    if (data.byAgent) {
+      paused = data.paused;
+      pauseBtn.textContent = paused ? "Resume sim" : "Pause sim";
+    }
+    if ("speed" in data) {
+      const value = String(data.speed);
+      if (![...speed.options].some(o => o.value === value)) speed.add(new Option(`${value}× real time`, value));
+      speed.value = value;
+    }
+    if (data.restarted) {
+      pending = [];
+      if (!view.restart(data.restarted)) {
+        status.title = "An agent loaded another network. The drawing still shows the one before it.";
+      }
     }
     if (data.paused && !done) status.textContent = `paused · ${data.now.toFixed(2)} s simulated`;
     if (data.rows) {
@@ -473,9 +527,10 @@ onmessage = async ({ data }) => {
       const file = feedFile.files?.[0];
       if (!file || !view) return;
       const bytes = await file.arrayBuffer();
-      const ports = feedMaps.length ? feedMaps : view.bundle().ports.slice(0, 1).map(p => ({
-        if_name: view.bundle().nodes[p.node].name,
-        node: view.bundle().nodes[p.node].name,
+      // Without a map, everything in the file goes out of the network's first port.
+      const ports = feedMaps.length ? feedMaps : bundle.ports.slice(0, 1).map(p => ({
+        if_name: "*",
+        node: bundle.nodes[p.node].name,
         port: p.name,
         mode: "replace",
         ptp: "channel",

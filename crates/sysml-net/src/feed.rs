@@ -35,11 +35,15 @@ const LINKTYPE_ETHERNET: u16 = 1;
 
 const CUSTOM_TAG_WATERMARK: u8 = 1;
 const CUSTOM_TAG_SYNC_CREDIT: u8 = 2;
+const CUSTOM_TAG_CAPTURE_WATERMARK: u8 = 3;
 
 const DEFAULT_MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_MAX_QUEUED_FRAMES: usize = 4096;
 const DEFAULT_POOL_RETAINED: usize = 512;
 const COMPACT_THRESHOLD: usize = 64 * 1024;
+/// Stream bytes of the smallest frame's EPB (14 B Ethernet header): turns free frame slots into
+/// bytes, so that a credit in bytes cannot overrun the frame limit.
+const MIN_EPB_BYTES: usize = 48;
 
 /// Backpressure credit and coarse clock sync snapshot emitted by the simulator to the host.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -56,8 +60,16 @@ pub struct SyncCredit {
 /// rsysdsl payloads carried inside PCAPNG custom block `0x00000BAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum RsysCustomBlock {
-    Watermark { up_to_ns: u64 },
+    /// Everything up to this *simulation* time has been sent.
+    Watermark {
+        up_to_ns: u64,
+    },
     SyncCredit(SyncCredit),
+    /// Everything up to this *capture* time (ns, the packets' own clock) has been sent. A
+    /// producer that does not know the feed's anchor and scale sends this one.
+    CaptureWatermark {
+        up_to_ns: u64,
+    },
 }
 
 /// Encode an [`RsysCustomBlock`] as a complete 4-byte-aligned little-endian PCAPNG block.
@@ -68,6 +80,11 @@ pub fn encode_rsys_custom_block(msg: &RsysCustomBlock) -> Vec<u8> {
     match *msg {
         RsysCustomBlock::Watermark { up_to_ns } => {
             body.push(CUSTOM_TAG_WATERMARK);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&up_to_ns.to_le_bytes());
+        }
+        RsysCustomBlock::CaptureWatermark { up_to_ns } => {
+            body.push(CUSTOM_TAG_CAPTURE_WATERMARK);
             body.extend_from_slice(&0u16.to_le_bytes());
             body.extend_from_slice(&up_to_ns.to_le_bytes());
         }
@@ -120,12 +137,16 @@ pub fn parse_rsys_custom_block(body: &[u8]) -> Result<Option<RsysCustomBlock>, S
     }
     let tag = body[5];
     match tag {
-        CUSTOM_TAG_WATERMARK => {
+        CUSTOM_TAG_WATERMARK | CUSTOM_TAG_CAPTURE_WATERMARK => {
             if body.len() < 16 {
                 return Err("truncated RSYS Watermark custom block".into());
             }
             let up_to_ns = u64::from_le_bytes(body[8..16].try_into().unwrap());
-            Ok(Some(RsysCustomBlock::Watermark { up_to_ns }))
+            Ok(Some(if tag == CUSTOM_TAG_WATERMARK {
+                RsysCustomBlock::Watermark { up_to_ns }
+            } else {
+                RsysCustomBlock::CaptureWatermark { up_to_ns }
+            }))
         }
         CUSTOM_TAG_SYNC_CREDIT => {
             if body.len() < 56 {
@@ -347,6 +368,7 @@ pub struct PcapNgFeeder {
     bytes_pushed: u64,
     bytes_consumed: u64,
     last_credit_consumed: u64,
+    last_credit_free: usize,
     packets_parsed: u64,
     packets_injected: u64,
     ptp_injected: u64,
@@ -386,7 +408,8 @@ fn read_i64(bytes: &[u8], le: bool) -> i64 {
     }
 }
 
-fn convert_timestamp_ns(raw: u64, tsresol: u8, tsoffset_s: i64) -> Result<i128, String> {
+/// A PCAPNG packet timestamp in ns, from its interface's `if_tsresol` and `if_tsoffset`.
+pub fn convert_timestamp_ns(raw: u64, tsresol: u8, tsoffset_s: i64) -> Result<i128, String> {
     let scaled: u128 = if tsresol & 0x80 == 0 {
         let exp = tsresol as u32;
         if exp <= 9 {
@@ -499,6 +522,7 @@ impl PcapNgFeeder {
             bytes_pushed: 0,
             bytes_consumed: 0,
             last_credit_consumed: 0,
+            last_credit_free: 0,
             packets_parsed: 0,
             packets_injected: 0,
             ptp_injected: 0,
@@ -528,6 +552,26 @@ impl PcapNgFeeder {
         self.config
             .max_queued_frames
             .saturating_sub(self.queue.len())
+    }
+
+    /// The headroom a [`SyncCredit`] advertises: bytes a producer may send without overrunning
+    /// either limit, whatever the frame size.
+    fn credit_bytes(&self) -> usize {
+        self.free_bytes()
+            .min(self.free_frames().saturating_mul(MIN_EPB_BYTES))
+            .min(u32::MAX as usize)
+    }
+
+    /// Whether the headroom has recovered enough since the last credit to be worth telling. A
+    /// producer that was stopped sends nothing, so nothing else would start it again.
+    fn headroom_recovered(&self) -> bool {
+        let free = self.credit_bytes();
+        let full = self
+            .config
+            .max_buffer_bytes
+            .min(self.config.max_queued_frames.saturating_mul(MIN_EPB_BYTES));
+        free > self.last_credit_free
+            && (self.queue.is_empty() || free - self.last_credit_free >= full / 8)
     }
 
     /// Returns `true` when the feeder has enough headroom to ingest another `chunk_bytes` chunk
@@ -651,8 +695,10 @@ impl PcapNgFeeder {
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)
             .collect();
-        let need_credit =
-            force_credit || !frames.is_empty() || self.bytes_consumed > self.last_credit_consumed;
+        let need_credit = force_credit
+            || !frames.is_empty()
+            || self.bytes_consumed > self.last_credit_consumed
+            || self.headroom_recovered();
         if frames.is_empty() && !need_credit {
             return Vec::new();
         }
@@ -687,11 +733,8 @@ impl PcapNgFeeder {
             .collect();
         if need_credit {
             let (gm_tai_ns, gm_rate_ratio) = live.domain_gm_sync_info(0).unwrap_or((0, 1.0));
-            let free_bytes = self
-                .config
-                .max_buffer_bytes
-                .saturating_sub(self.queued_bytes)
-                .min(u32::MAX as usize) as u32;
+            let free = self.credit_bytes();
+            let free_bytes = free as u32;
             let credit = SyncCredit {
                 consumed_bytes: self.bytes_consumed,
                 free_bytes,
@@ -702,6 +745,7 @@ impl PcapNgFeeder {
                 replay_speed,
             };
             self.last_credit_consumed = self.bytes_consumed;
+            self.last_credit_free = free;
             out.extend_from_slice(&encode_rsys_custom_block(&RsysCustomBlock::SyncCredit(
                 credit,
             )));
@@ -787,10 +831,16 @@ impl PcapNgFeeder {
             BLOCK_EPB => self.handle_epb(&body, le)?,
             BLOCK_SPB => self.handle_spb(&body, le)?,
             PCAPNG_CUSTOM_BLOCK => {
-                if let Some(RsysCustomBlock::Watermark { up_to_ns }) =
-                    parse_rsys_custom_block(&body)?
-                {
-                    self.watermark_ns = self.watermark_ns.max(up_to_ns);
+                let sim_ns = match parse_rsys_custom_block(&body)? {
+                    Some(RsysCustomBlock::Watermark { up_to_ns }) => Some(up_to_ns),
+                    // Before the first mapped packet the capture clock has no anchor yet.
+                    Some(RsysCustomBlock::CaptureWatermark { up_to_ns }) => self
+                        .ts0_ns
+                        .and_then(|ts0| self.capture_to_sim_ns(up_to_ns as i128, ts0)),
+                    _ => None,
+                };
+                if let Some(ns) = sim_ns {
+                    self.watermark_ns = self.watermark_ns.max(ns);
                 }
             }
             _ => {}
@@ -920,6 +970,14 @@ impl PcapNgFeeder {
         self.enqueue_packet(0, linktype, None, data)
     }
 
+    /// Capture time to simulation time; `None` before the anchor `ts0`.
+    fn capture_to_sim_ns(&self, ts_ns: i128, ts0: i128) -> Option<u64> {
+        (ts_ns >= ts0).then(|| {
+            let delta = (ts_ns - ts0) as f64 / self.config.feed_scale;
+            self.config.t_anchor_ns.saturating_add(delta.round() as u64)
+        })
+    }
+
     fn enqueue_packet(
         &mut self,
         if_id: u32,
@@ -936,12 +994,12 @@ impl PcapNgFeeder {
         let sim_t_ns = match pkt_ts_ns {
             Some(ts_ns) => {
                 let ts0 = *self.ts0_ns.get_or_insert(ts_ns);
-                if ts_ns < ts0 {
-                    self.out_of_order_clamped += 1;
-                    self.config.t_anchor_ns
-                } else {
-                    let delta = (ts_ns - ts0) as f64 / self.config.feed_scale;
-                    self.config.t_anchor_ns.saturating_add(delta.round() as u64)
+                match self.capture_to_sim_ns(ts_ns, ts0) {
+                    Some(ns) => ns,
+                    None => {
+                        self.out_of_order_clamped += 1;
+                        self.config.t_anchor_ns
+                    }
                 }
             }
             None => self.watermark_ns,

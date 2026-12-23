@@ -607,12 +607,24 @@ function append(rows) {
   scrub.value = cur;
   refreshDetails();
 }
+// The run started again from 0, perhaps with other settings. False if it is another network:
+// the drawing is made for this one.
+function restart(bundle) {
+  const names = b => JSON.stringify([b.nodes.map(n => n.name), b.ports.map(p => [p.node, p.name]), b.clocks.length]);
+  if (names(bundle) !== names(B)) return false;
+  B.start_s = 0;
+  B.ports.forEach((p, i) => { delete p.drops_before_window; Object.assign(p, bundle.ports[i], { queue_end_b: [], queue_peak_b: [] }); });
+  B.clocks.forEach((c, i) => Object.assign(c, bundle.clocks[i]));
+  filled = cur = 0;
+  append([]);
+  return true;
+}
 function finish(summary) {
   B.summary = summary;
   renderVerdicts();
   $("meta").textContent = $("meta").textContent.replace("simulating live in this page", "simulated live in this page");
 }
-return { append, finish, filled: () => filled, refreshDetails };
+return { append, restart, finish, filled: () => filled, refreshDetails };
 }
 const bundle = JSON.parse(document.getElementById("bundle").textContent);
 window.netView = netView;

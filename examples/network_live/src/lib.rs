@@ -7,11 +7,11 @@
 use std::cell::{Cell, RefCell};
 
 use sysml_net::control::{
-    ControlCommand, ControlRequest, ControlSession, CONTROL_PROTOCOL_VERSION,
+    ControlCommand, ControlRequest, ControlResponse, ControlSession, CONTROL_PROTOCOL_VERSION,
 };
 use sysml_net::feed::{FeedConfig, PcapNgFeeder};
 use sysml_net::sim::LiveSim;
-use sysml_net::view::LiveView;
+use sysml_net::view::{BucketRow, LiveView};
 
 #[allow(clippy::all, unused_imports)]
 pub mod model {
@@ -26,6 +26,107 @@ struct Run {
     view: LiveView,
     buckets: usize,
     rolling: bool,
+    /// Buckets an agent's `step` ran, not yet given to the page.
+    stepped: Vec<BucketRow>,
+    /// The simulator was replaced (reset, restart, other board) and the page does not know yet.
+    restarted: bool,
+}
+
+impl Run {
+    /// A rolling run has no end: keep the simulator's ahead of `until_s`.
+    fn extend_to(&mut self, until_s: f64) -> Result<(), String> {
+        if self.rolling && until_s + 1.0 >= self.session.live().sim().duration_s() {
+            self.session.live_mut().edit(|net| {
+                net.sim.duration_s = until_s + 60.0;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Run up to `n` whole buckets that end by `limit_ns` and that the feed has completely
+    /// delivered. Returns their rows and how many external frames went in.
+    fn advance(&mut self, n: usize, limit_ns: u64) -> Result<(Vec<BucketRow>, usize), String> {
+        let mut rows = Vec::new();
+        let mut injected = 0;
+        while rows.len() < n && !self.view.done() {
+            let bundle = self.view.bundle();
+            let boundary = (self.view.filled() + 1) as f64 * bundle.dt_s;
+            let end_s = if self.rolling {
+                boundary
+            } else {
+                boundary.min(bundle.duration_s)
+            };
+            let end_ns = (end_s * 1e9).round() as u64;
+            let horizon_ns = self
+                .session
+                .feeder()
+                .map_or(u64::MAX, PcapNgFeeder::sim_horizon_ns);
+            if end_ns > limit_ns {
+                break;
+            }
+            if end_ns > horizon_ns {
+                injected += self.make_feed_room(horizon_ns)?;
+                break;
+            }
+            injected += self.session.drain_feed_into(end_ns)?;
+            rows.append(&mut self.view.advance(self.session.live_mut(), 1)?);
+        }
+        if self.rolling {
+            self.session.live_mut().trim_preview_samples();
+        }
+        Ok((rows, injected))
+    }
+
+    /// When one bucket's frames fill the feeder's queue, the rest of the bucket can never arrive:
+    /// run up to where the feed has got to, inside the bucket, and so free the queue.
+    fn make_feed_room(&mut self, horizon_ns: u64) -> Result<usize, String> {
+        let crowded = self.session.feeder().is_some_and(|f| {
+            f.free_frames() < f.config().max_queued_frames / 2
+                || f.free_bytes() < f.config().max_buffer_bytes / 2
+        });
+        if !crowded || horizon_ns <= self.session.live().sim().now_ns() {
+            return Ok(0);
+        }
+        let injected = self.session.drain_feed_into(horizon_ns)?;
+        self.session
+            .live_mut()
+            .run_until(horizon_ns as f64 * 1e-9)?;
+        Ok(injected)
+    }
+
+    /// An agent's `step`: whole buckets go through the view, so the page can draw them, and the
+    /// session does what is left.
+    fn step_request(&mut self, mut req: ControlRequest) -> Result<ControlResponse, String> {
+        let now_s = self.session.live().now_s();
+        let target_s = match &req.cmd {
+            ControlCommand::Step { dt_s, until_s } => match (dt_s, until_s) {
+                (Some(dt), None) => now_s + dt,
+                (None, Some(until)) => *until,
+                (None, None) => now_s + 0.01,
+                (Some(_), Some(_)) => f64::NAN,
+            },
+            _ => f64::NAN,
+        };
+        // The session reports what is wrong with a request it cannot do.
+        if !target_s.is_finite() || target_s < now_s || self.session.finished() {
+            return Ok(self.session.handle(req));
+        }
+        self.extend_to(target_s)?;
+        let limit_ns = (target_s * 1e9).round() as u64;
+        let (rows, injected) = self.advance(usize::MAX, limit_ns)?;
+        self.stepped.extend(rows);
+        req.cmd = ControlCommand::Step {
+            dt_s: None,
+            until_s: Some(target_s.max(self.session.live().now_s())),
+        };
+        let mut resp = self.session.handle(req);
+        if let Some(result) = resp.result.as_mut() {
+            let rest = result["injected"].as_u64().unwrap_or(0);
+            result["injected"] = (rest + injected as u64).into();
+        }
+        Ok(resp)
+    }
 }
 
 thread_local! {
@@ -106,6 +207,8 @@ fn initialize(buckets: usize, rolling: bool) -> Result<String, String> {
             view,
             buckets,
             rolling,
+            stepped: Vec::new(),
+            restarted: false,
         }))
     });
     Ok(out.to_string())
@@ -117,48 +220,10 @@ pub fn step(n: usize) -> Result<(String, bool), String> {
         let mut r = r.borrow_mut();
         let run = r.as_mut().ok_or("live_init was not called")?;
         let n = n.clamp(1, 200);
-        if run.rolling {
-            let needed = run.session.live().now_s() + n as f64 * run.view.bundle().dt_s;
-            if needed + 1.0 >= run.session.live().sim().duration_s() {
-                run.session.live_mut().edit(|net| {
-                    net.sim.duration_s = needed + 60.0;
-                    Ok(())
-                })?;
-            }
-        }
-        let rows = if run.session.feeder().is_some() {
-            let mut collected = Vec::with_capacity(n);
-            let dt = run.view.bundle().dt_s;
-            let dur = run.view.bundle().duration_s;
-            for _ in 0..n {
-                if run.view.done() {
-                    break;
-                }
-                let boundary = (run.view.filled() + 1) as f64 * dt;
-                let end_s = if run.rolling {
-                    boundary
-                } else {
-                    boundary.min(dur)
-                };
-                let end_ns = (end_s * 1e9).round() as u64;
-                let horizon_ns = run
-                    .session
-                    .feeder()
-                    .map_or(u64::MAX, PcapNgFeeder::sim_horizon_ns);
-                if end_ns > horizon_ns {
-                    break;
-                }
-                run.session.drain_feed_into(end_ns)?;
-                let mut one = run.view.advance(run.session.live_mut(), 1)?;
-                collected.append(&mut one);
-            }
-            collected
-        } else {
-            run.view.advance(run.session.live_mut(), n)?
-        };
-        if run.rolling {
-            run.session.live_mut().trim_preview_samples();
-        }
+        let ahead_s = n as f64 * run.view.bundle().dt_s;
+        run.extend_to(run.session.live().now_s() + ahead_s)?;
+        let mut rows = std::mem::take(&mut run.stepped);
+        rows.extend(run.advance(n, u64::MAX)?.0);
         let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
         Ok((json, run.view.done()))
     })
@@ -250,17 +315,39 @@ pub fn control_json(request_json: &str) -> Result<String, String> {
     RUN.with(|r| {
         let mut r = r.borrow_mut();
         let run = r.as_mut().ok_or("live_init was not called")?;
-        let prev_now = run.session.live().now_s();
-        let resp = run.session.handle_json(request_json);
-        // If a structural patch, Reset, or SelectBoard replaced LiveSim at t=0, rebuild LiveView.
-        if prev_now > 0.0 && run.session.live().now_s() == 0.0 {
+        let revision = run.session.revision();
+        let resp = match serde_json::from_str::<ControlRequest>(request_json) {
+            Ok(req) if matches!(req.cmd, ControlCommand::Step { .. }) => {
+                let resp = run.step_request(req)?;
+                serde_json::to_string(&resp).map_err(|e| e.to_string())?
+            }
+            _ => run.session.handle_json(request_json),
+        };
+        // A structural patch, Reset, or SelectBoard replaced LiveSim at t=0: rebuild LiveView.
+        if run.session.revision() != revision && run.session.live().now_s() == 0.0 {
             run.view = if run.rolling {
                 LiveView::rolling(run.session.live(), run.buckets)
             } else {
                 LiveView::new(run.session.live(), run.buckets)
             };
+            run.stepped.clear();
+            run.restarted = true;
         }
         Ok(resp)
+    })
+}
+
+/// What a control request changed on the page: `rows` a `step` ran, and the new `bundle` if the
+/// run started again from 0.
+pub fn control_effects() -> Result<String, String> {
+    RUN.with(|r| {
+        let mut r = r.borrow_mut();
+        let run = r.as_mut().ok_or("live_init was not called")?;
+        let json = |e: serde_json::Error| e.to_string();
+        let bundle = std::mem::take(&mut run.restarted).then(|| run.view.bundle());
+        let bundle = serde_json::to_string(&bundle).map_err(json)?;
+        let rows = serde_json::to_string(&std::mem::take(&mut run.stepped)).map_err(json)?;
+        Ok(format!(r#"{{"bundle":{bundle},"rows":{rows}}}"#))
     })
 }
 
@@ -423,6 +510,11 @@ pub extern "C" fn live_control(len: usize) -> u32 {
         control_json(text)
     });
     put(res, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn live_control_effects() -> u32 {
+    put(control_effects(), 0)
 }
 
 #[no_mangle]

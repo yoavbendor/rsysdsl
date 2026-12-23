@@ -395,3 +395,221 @@ fn net_sim_rejects_invalid_feed_and_control_flags() {
         );
     }
 }
+
+/// Start `net-sim` paused with a TCP control port and return it with the port's address.
+fn spawn_with_tcp_control(extra: &[&str], stdin: Stdio) -> (std::process::Child, String) {
+    let mut child = Command::new(bin_path())
+        .args([
+            "net-sim",
+            ref_sysml().to_str().unwrap(),
+            "--set",
+            "sim.warmup=0",
+            "--control",
+            "tcp:127.0.0.1:0",
+            "--start-paused",
+        ])
+        .args(extra)
+        .current_dir(workspace_root())
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    while err.read_line(&mut line).unwrap() > 0 {
+        if let Some(addr) = line.trim().strip_prefix("control listening on tcp:") {
+            let addr = addr.to_string();
+            // Keep the pipe open and empty for the rest of the run.
+            std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+            return (child, addr);
+        }
+        line.clear();
+    }
+    panic!("no control address");
+}
+
+struct Agent {
+    r: BufReader<TcpStream>,
+    w: TcpStream,
+    n: usize,
+    name: &'static str,
+}
+
+impl Agent {
+    fn connect(addr: &str, name: &'static str) -> Self {
+        let w = TcpStream::connect(addr).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        Self {
+            r: BufReader::new(w.try_clone().unwrap()),
+            w,
+            n: 0,
+            name,
+        }
+    }
+
+    /// Send a command and return its answer, which must be the one to this command.
+    fn ask(&mut self, body: &str) -> Value {
+        self.n += 1;
+        let id = format!("{}-{}", self.name, self.n);
+        let request = format!("{{\"v\":1,\"id\":\"{id}\",{body}}}\n");
+        self.w.write_all(request.as_bytes()).unwrap();
+        let mut line = String::new();
+        self.r.read_line(&mut line).unwrap();
+        let resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp["id"], id, "{resp}");
+        assert_eq!(resp["ok"], true, "{resp}");
+        resp
+    }
+}
+
+/// Phase 4: two agents inspect and change the run while a sensor streams into it.
+#[test]
+fn agents_control_a_run_while_a_live_feed_streams() {
+    let (mut child, addr) = spawn_with_tcp_control(
+        &[
+            "--set",
+            "sim.duration=60",
+            "--feed",
+            "-",
+            "--feed-map",
+            "a1.eth=a1.eth",
+            "--speed",
+            "1",
+        ],
+        Stdio::piped(),
+    );
+    let mut sensor = child.stdin.take().unwrap();
+    let (done, stop) = std::sync::mpsc::channel::<()>();
+    // One frame per simulated millisecond, about as fast as the clock, until the agents are done.
+    let producer = std::thread::spawn(move || {
+        let dst = [0x01, 0x00, 0x5e, 0x01, 0x02, 0x03];
+        let head = build_test_pcapng("a1.eth", dst, &[]);
+        sensor.write_all(&head).unwrap();
+        let mut frames = 0;
+        while stop.try_recv().is_err() {
+            let ts: Vec<u64> = (frames..frames + 5).map(|i| i * 1_000_000).collect();
+            frames += 5;
+            // Split anywhere: the reads do not follow the blocks.
+            for part in build_test_pcapng("a1.eth", dst, &ts)[head.len()..].chunks(217) {
+                sensor.write_all(part).unwrap();
+                sensor.flush().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        frames
+    });
+    let mut agent = Agent::connect(&addr, "patcher");
+    let mut watcher = Agent::connect(&addr, "watcher");
+    let revision = agent.ask(r#""op":"resume""#)["revision"].as_u64().unwrap();
+    let watch = std::thread::spawn(move || {
+        let (mut last, mut streamed_at) = (0.0, Vec::new());
+        loop {
+            let state = watcher.ask(r#""op":"get_state""#)["result"].clone();
+            let now = state["now_s"].as_f64().unwrap();
+            assert!(now >= last, "time went back: {last} -> {now}");
+            last = now;
+            // A frame is never late: the run stays behind what the feed has delivered.
+            if state["feed"]["eof"] == true {
+                break;
+            }
+            let horizon = state["feed"]["watermark_ns"].as_f64().unwrap() * 1e-9;
+            assert!(
+                now <= horizon + 1e-9,
+                "{now} is ahead of the feed ({horizon})"
+            );
+            streamed_at.push(state["feed"]["packets_injected"].as_u64().unwrap());
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        streamed_at.dedup();
+        assert!(
+            streamed_at.len() > 3,
+            "not watched while it streamed: {streamed_at:?}"
+        );
+        watcher
+    });
+    for i in 1..=2 {
+        std::thread::sleep(Duration::from_millis(50));
+        let resp = agent.ask(&format!(
+            r#""op":"patch","ops":[{{"op":"set","path":"links.trunk.bit_error_rate","value":{i}e-9}}]"#
+        ));
+        assert_eq!(resp["result"]["restarted"], false);
+        assert_eq!(resp["revision"], revision + i);
+    }
+    done.send(()).unwrap();
+    let frames = producer.join().unwrap();
+    let mut watcher = watch.join().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        let state = watcher.ask(r#""op":"get_state""#)["result"].clone();
+        if state["feed"]["packets_injected"] == frames {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state}");
+    };
+    assert_eq!(state["feed"]["packets_dropped_backpressure"], 0);
+    assert_eq!(state["changes"].as_array().unwrap().len(), 2);
+    watcher.ask(r#""op":"stop""#);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+}
+
+/// After a restart the run goes on at its speed from 0; it must not race to where it was.
+#[test]
+fn reset_starts_the_pacing_again() {
+    let (mut child, addr) =
+        spawn_with_tcp_control(&["--set", "sim.duration=60", "--speed", "1"], Stdio::null());
+    let mut agent = Agent::connect(&addr, "a");
+    agent.ask(r#""op":"resume""#);
+    std::thread::sleep(Duration::from_millis(700));
+    agent.ask(r#""op":"reset""#);
+    std::thread::sleep(Duration::from_millis(100));
+    let now = agent.ask(r#""op":"get_state""#)["now_s"].as_f64().unwrap();
+    assert!(now < 0.5, "{now} s after 0.1 s");
+    agent.ask(r#""op":"stop""#);
+    assert!(child.wait().unwrap().success());
+}
+
+/// The documented client works against a native run over TCP and a Unix socket.
+#[test]
+fn python_agent_example_drives_a_native_run() {
+    let example = workspace_root().join("examples/network_live/agent_control_example.py");
+    let run = |address: &str| {
+        let out = Command::new("python3")
+            .arg(&example)
+            .args([address, "--link", "trunk", "--stop"])
+            .output()
+            .expect("python3");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{text}{err}");
+        assert!(text.contains("links.trunk.bit_error_rate = 1e-06: restart needed: False"));
+        assert!(text.contains("stepped 0.000 s -> 0.100 s"), "{text}");
+        assert!(text.contains("running at speed 1, revision 1"), "{text}");
+    };
+    let (mut child, addr) = spawn_with_tcp_control(&[], Stdio::null());
+    run(&format!("tcp:{addr}"));
+    assert!(child.wait().unwrap().success());
+
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("sim.sock");
+        let endpoint = format!("unix:{}", sock.display());
+        let mut child = Command::new(bin_path())
+            .args(["net-sim", ref_sysml().to_str().unwrap(), "--start-paused"])
+            .args(["--control", &endpoint])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..500 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run(&endpoint);
+        assert!(child.wait().unwrap().success());
+    }
+}

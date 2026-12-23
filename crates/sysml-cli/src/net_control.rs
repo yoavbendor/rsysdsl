@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -111,6 +111,17 @@ enum FeedMsg {
     Err(String),
 }
 
+/// Held by a control connection from taking a request to having written its answer, so that the
+/// run does not exit on `stop` before the agent has heard back.
+type Undelivered = Arc<()>;
+
+fn wait_delivered(undelivered: &Undelivered) {
+    let start = Instant::now();
+    while Arc::strong_count(undelivered) > 1 && start.elapsed() < Duration::from_secs(1) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 enum CtrlMsg {
     Request {
         line: String,
@@ -179,89 +190,60 @@ impl Drop for SocketCleanup {
     }
 }
 
-fn serve_stream<R: Read, W: Write>(reader: R, mut writer: W, tx: mpsc::Sender<CtrlMsg>) {
+/// Answer JSON-lines requests until the peer closes.
+fn serve_stream<R: Read, W: Write>(
+    reader: R,
+    mut writer: W,
+    tx: &mpsc::Sender<CtrlMsg>,
+    undelivered: &Weak<()>,
+) {
     let mut buf = BufReader::new(reader);
     let mut line = String::new();
     loop {
         line.clear();
-        match buf.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let (rtx, rrx) = mpsc::sync_channel::<Vec<String>>(1);
-                if tx
-                    .send(CtrlMsg::Request {
-                        line: trimmed.to_string(),
-                        reply: rtx,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                let Ok(lines) = rrx.recv() else {
-                    break;
-                };
-                for out_line in lines {
-                    if writeln!(writer, "{out_line}").is_err() {
-                        return;
-                    }
-                }
-                if writer.flush().is_err() {
-                    return;
-                }
-            }
+        if matches!(buf.read_line(&mut line), Ok(0) | Err(_)) {
+            return;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(_until_written) = undelivered.upgrade() else {
+            return;
+        };
+        let (rtx, rrx) = mpsc::sync_channel::<Vec<String>>(1);
+        let request = CtrlMsg::Request {
+            line: trimmed.to_string(),
+            reply: rtx,
+        };
+        if tx.send(request).is_err() {
+            return;
+        }
+        let Ok(lines) = rrx.recv() else {
+            return;
+        };
+        // One write: an answer in pieces waits for the peer's delayed acknowledgement (40 ms).
+        let answer: String = lines.into_iter().flat_map(|l| [l, "\n".into()]).collect();
+        if writer
+            .write_all(answer.as_bytes())
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            return;
         }
     }
 }
 
 fn spawn_control_server(
     endpoint: &ControlEndpoint,
+    undelivered: Weak<()>,
 ) -> Result<(mpsc::Receiver<CtrlMsg>, SocketCleanup), String> {
     let (tx, rx) = mpsc::channel::<CtrlMsg>();
     match endpoint {
         ControlEndpoint::Stdio => {
             thread::spawn(move || {
-                let stdin = io::stdin();
-                let mut stdout = io::stdout();
-                let mut buf = BufReader::new(stdin.lock());
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match buf.read_line(&mut line) {
-                        Ok(0) | Err(_) => {
-                            let _ = tx.send(CtrlMsg::StdioEof);
-                            break;
-                        }
-                        Ok(_) => {
-                            let trimmed = line.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            let (rtx, rrx) = mpsc::sync_channel::<Vec<String>>(1);
-                            if tx
-                                .send(CtrlMsg::Request {
-                                    line: trimmed.to_string(),
-                                    reply: rtx,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            let Ok(lines) = rrx.recv() else {
-                                break;
-                            };
-                            for out_line in lines {
-                                if writeln!(stdout, "{out_line}").is_err() {
-                                    return;
-                                }
-                            }
-                            let _ = stdout.flush();
-                        }
-                    }
-                }
+                serve_stream(io::stdin().lock(), io::stdout(), &tx, &undelivered);
+                let _ = tx.send(CtrlMsg::StdioEof);
             });
             Ok((
                 rx,
@@ -280,11 +262,12 @@ fn spawn_control_server(
             eprintln!("control listening on tcp:{local}");
             thread::spawn(move || {
                 for conn in listener.incoming().flatten() {
+                    let _ = conn.set_nodelay(true);
                     let Ok(writer) = conn.try_clone() else {
                         continue;
                     };
-                    let tx = tx.clone();
-                    thread::spawn(move || serve_stream(conn, writer, tx));
+                    let (tx, undelivered) = (tx.clone(), undelivered.clone());
+                    thread::spawn(move || serve_stream(conn, writer, &tx, &undelivered));
                 }
             });
             Ok((
@@ -314,8 +297,8 @@ fn spawn_control_server(
                     let Ok(writer) = conn.try_clone() else {
                         continue;
                     };
-                    let tx = tx.clone();
-                    thread::spawn(move || serve_stream(conn, writer, tx));
+                    let (tx, undelivered) = (tx.clone(), undelivered.clone());
+                    thread::spawn(move || serve_stream(conn, writer, &tx, &undelivered));
                 }
             });
             Ok((
@@ -378,9 +361,10 @@ pub fn run_interactive_net_sim(
     };
 
     let is_stdio_control = matches!(opts.control, Some(ControlEndpoint::Stdio));
+    let undelivered = Undelivered::default();
     let (ctrl_rx, _cleanup) = match &opts.control {
         Some(ep) => {
-            let (rx, cleanup) = spawn_control_server(ep)?;
+            let (rx, cleanup) = spawn_control_server(ep, Arc::downgrade(&undelivered))?;
             (Some(rx), Some(cleanup))
         }
         None => (None, None),
@@ -390,6 +374,7 @@ pub fn run_interactive_net_sim(
     let mut pacer = SpeedPacer::new(session.speed(), 0, session.live().sim().now_ns())?;
     let mut last_paused = session.paused();
     let mut last_speed = session.speed();
+    let mut last_sim = session.live().sim().now_ns();
     let mut stdio_eof = false;
     let mut feed_done = feed_rx.is_none();
     let step_ns = 1_000_000u64;
@@ -417,14 +402,18 @@ pub fn run_interactive_net_sim(
             }
         }
 
-        // Sync pacer on pause/resume or speed changes.
+        // Sync pacer on pause/resume, speed changes, or a restart (simulation time went back).
         let now_wall = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let now_sim = session.live().sim().now_ns();
-        if (last_paused && !session.paused()) || (session.speed() != last_speed) {
+        if (last_paused && !session.paused())
+            || (session.speed() != last_speed)
+            || now_sim < last_sim
+        {
             pacer.set_speed(session.speed(), now_wall, now_sim)?;
         }
         last_paused = session.paused();
         last_speed = session.speed();
+        last_sim = now_sim;
 
         // 2. Drain available PCAPNG feed bytes while the feeder has headroom.
         //    When paused or paced slower than the producer, stopping here lets the bounded
@@ -560,6 +549,8 @@ pub fn run_interactive_net_sim(
             }
         }
     }
+
+    wait_delivered(&undelivered);
 
     if let Some(w) = feed_writer.as_deref_mut() {
         let out = session.poll_feed_tx(true);
