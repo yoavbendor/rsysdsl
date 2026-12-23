@@ -250,21 +250,15 @@ impl L2Runtime {
         if packet.window().get(12..14) != Some(&format.prefix[..2]) {
             return Ok(None);
         }
-        let mut bytes = packet.bytes();
-        if !frame.mirrored || bytes.len() < 22 || bytes.get(12..18) != Some(&format.prefix) {
+        if !frame.mirrored
+            || packet.window().len() < 22
+            || packet.window().get(12..18) != Some(&format.prefix)
+        {
             return Err(());
         }
-        let tci = [bytes[18], bytes[19]];
-        let mut key = bytes.clone();
-        key.drain(12..16);
-        if u16::from_be_bytes(tci) & 0x0fff == 0 {
-            bytes.drain(12..20);
-        } else {
-            bytes.splice(12..20, [0x81, 0, tci[0], tci[1]]);
-        }
-        bytes.resize(bytes.len().max(60), 0);
-        frame.bytes = (bytes.len() + 4) as u32;
-        frame.pkt = Some(Arc::new(Packet::whole(bytes)));
+        let packet = Arc::make_mut(frame.pkt.as_mut().expect("checked above"));
+        let key = packet.unwrap_mirror_envelope(format.prefix).ok_or(())?;
+        frame.bytes = (packet.wire_len() + 4) as u32;
         Ok(Some(key))
     }
 
@@ -535,10 +529,23 @@ impl NetSim {
                 .expect("L2 copy tracking enabled")
                 .branch(&frame, normal.len());
         }
+        let mut normal = normal;
+        let mut mirror = mirror;
+        let total = normal.len() + usize::from(mirror.is_some());
+        if total > 1 {
+            let slot = self.alloc_shared_slot(node, received.received_bytes, total);
+            for (_, copy) in &mut normal {
+                copy.shared_slot = slot;
+            }
+            if let Some((_, copy)) = &mut mirror {
+                copy.shared_slot = slot;
+            }
+        }
         for (egress, mut copy) in normal.into_iter().chain(mirror) {
             if !copy.mirrored || self.wrap_mirror(egress, &mut copy) {
                 self.bridge_egress(now, egress, copy, q);
             } else {
+                self.abandon_shared_enqueue(node, copy.shared_slot);
                 self.switch_discard(now, ingress, &copy, Note::L2ForwardingDrop);
             }
         }
@@ -565,19 +572,11 @@ impl NetSim {
         {
             return false;
         }
-        let packet = frame.pkt.as_ref().expect("monitor data packet");
-        let mut bytes = packet.bytes();
-        if bytes.len() < 14 || matches!(packet.ethertype(), 0x8100 | 0x88a8 | 0x9100) {
+        let packet = Arc::make_mut(frame.pkt.as_mut().expect("monitor data packet"));
+        if !packet.wrap_mirror_envelope(format.prefix) {
             return false;
         }
-        let (end, tci) = match packet.vlan() {
-            Some((_, 0)) => return false,
-            Some(_) => (16, [bytes[14], bytes[15]]),
-            None => (12, [0, 0]),
-        };
-        bytes.splice(12..end, format.prefix.into_iter().chain(tci));
-        frame.bytes = (bytes.len() + 4) as u32;
-        frame.pkt = Some(Arc::new(Packet::whole(bytes)));
+        frame.bytes = (packet.wire_len() + 4) as u32;
         true
     }
 

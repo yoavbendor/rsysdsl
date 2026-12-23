@@ -46,6 +46,7 @@ pub mod reference;
 
 pub use draft::Draft;
 pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
+pub use packet::{BufferPool, BufferPoolStats, PayloadBuf, PayloadSlice, HEADROOM};
 
 // ---------------------------------------------------------------------------------------------
 // Enumerations not already in `spec`
@@ -646,6 +647,12 @@ pub struct Egress {
     /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
     #[serde(skip)]
     pub queue_capacity_b: Option<f64>,
+    /// Optional buffer cell/block granularity in bytes (e.g. 256 B). `None`: byte-exact.
+    #[serde(skip)]
+    pub cell_size_b: Option<u32>,
+    /// Optional per-queue frame/descriptor cap. `None`: unlimited descriptors.
+    #[serde(skip)]
+    pub max_frames: Option<u32>,
 }
 
 impl Egress {

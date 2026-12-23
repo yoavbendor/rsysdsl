@@ -613,6 +613,8 @@ fn port_spec(r: &mut Reader, name: &str, t: &Feat, egress: &EgressCfg, ctx: &str
     PortSpec {
         port,
         queue_capacity_b: [egress.queue_capacity_b; 8],
+        cell_size_b: None,
+        max_frames: None,
     }
 }
 

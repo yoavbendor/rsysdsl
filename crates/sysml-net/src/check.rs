@@ -281,10 +281,10 @@ fn allowed_by<'x>(allows: impl IntoIterator<Item = &'x Allow>, check: &str) -> O
 fn addresses(spec: &NetSpec, g: &Graph) -> Vec<((usize, usize), String, String)> {
     let mut out = Vec::new();
     for (ni, n) in spec.nodes.iter().enumerate() {
-        for pi in 0..n.ports.len() {
+        for (pi, port) in n.ports.iter().enumerate() {
             let at = (ni, pi);
             out.push((at, "mac_clash".into(), fmt_mac(&mac_of(spec, ni, pi))));
-            if let Some(ip) = n.ports[pi].ip {
+            if let Some(ip) = port.ip {
                 out.push((at, "ip_clash".into(), ip.to_string()));
             } else if pi == 0 && !g.is_bridge(ni) {
                 let v4 = std::net::Ipv4Addr::from(ipv4_of(spec, ni));

@@ -341,6 +341,8 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
         egress: Egress {
             pcp_to_queue: None,
             queue_capacity_b: None,
+            cell_size_b: None,
+            max_frames: None,
             ..b.egress.clone()
         },
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
@@ -387,6 +389,8 @@ fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortS
             ..p.clone()
         },
         queue_capacity_b: [eg.queue_capacity_b; 8],
+        cell_size_b: eg.cell_size_b,
+        max_frames: eg.max_frames,
     }
 }
 

@@ -73,6 +73,23 @@ impl LiveSim {
         self.sim.finish_capture()
     }
 
+    /// Inject an external full-size packet into `(node, port)` at simulation time `at_ns`.
+    pub fn inject_external(
+        &mut self,
+        at_ns: u64,
+        node: &str,
+        port: &str,
+        packet: Arc<crate::net::packet::Packet>,
+        pcp: u8,
+    ) -> Result<u64, String> {
+        self.sim.inject_external(at_ns, node, port, packet, pcp)
+    }
+
+    /// Register a callback invoked whenever an external packet is delivered to an end station.
+    pub fn set_external_rx_handler(&mut self, handler: Box<dyn FnMut(ExternalDelivery)>) {
+        self.sim.set_external_rx_handler(handler);
+    }
+
     /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
     pub fn with_law_step(mut self, step_s: f64) -> Self {
         self.law_step_ns = s_to_ns(step_s).max(1);
@@ -119,6 +136,11 @@ impl LiveSim {
 
     pub fn sim(&self) -> &NetSim {
         &self.sim
+    }
+
+    #[cfg(test)]
+    pub(super) fn sim_mut(&mut self) -> &mut NetSim {
+        &mut self.sim
     }
 
     /// Check the resolved network used by this run and report analytic queue
@@ -279,10 +301,12 @@ impl LiveSim {
             if discard != 0 {
                 stream.latencies_ns.drain(..discard);
             }
+            let e2e_discard = stream.e2e_latencies_ns.len().saturating_sub(4096);
+            if e2e_discard != 0 {
+                stream.e2e_latencies_ns.drain(..e2e_discard);
+            }
             let cutoff = self.sim.now_ns.saturating_sub(60_000_000_000);
-            stream
-                .frames
-                .retain(|_, frame| !frame.lost || frame.release_t >= cutoff);
+            stream.frames.retain(|_, frame| frame.release_t >= cutoff);
         }
     }
 
@@ -429,6 +453,7 @@ fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
         for (p, q) in a.ports.iter().zip(b.ports.iter_mut()) {
             q.pcp_to_queue = p.pcp_to_queue;
             q.queue_capacity_b = p.queue_capacity_b;
+            q.max_frames = p.max_frames;
             q.link_speed_bps = p.link_speed_bps;
         }
     }
@@ -589,6 +614,13 @@ impl NetSim {
                     out.push(format!(
                         "{path}.{}.queues.capacity = {:?} B",
                         q.name, q.queue_capacity_b[0]
+                    ));
+                }
+                if p.max_frames != q.max_frames {
+                    rt.max_frames = q.max_frames;
+                    out.push(format!(
+                        "{path}.{}.queues.maxFrames = {:?}",
+                        q.name, q.max_frames
                     ));
                 }
                 if p.link_speed_bps != q.link_speed_bps && rt.peer.is_none() {

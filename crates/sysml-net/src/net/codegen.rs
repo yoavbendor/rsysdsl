@@ -332,6 +332,8 @@ fn egress(v: &Egress) -> String {
         pcp_to_queue: |p| some(p, |a| arr(a, int)),
         preemption_enabled: boolean,
         queue_capacity_b: |c| some(c, float),
+        cell_size_b: |c| some(c, int),
+        max_frames: |m| some(m, int),
     } not written {});
     lit("Egress", f)
 }

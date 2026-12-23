@@ -194,6 +194,8 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
         ports,
         egress: Egress {
             queue_capacity_b: queue_capacity(&n.ports)?,
+            cell_size_b: uniform_port_u32(&n.ports, "cell size", |p| p.cell_size_b)?,
+            max_frames: uniform_port_u32(&n.ports, "frame cap", |p| p.max_frames)?,
             ..b.egress.clone()
         },
         ..b.clone()
@@ -225,6 +227,8 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
         time_domain: n.time_domain.clone(),
         egress: Egress {
             queue_capacity_b: queue_capacity(&n.ports)?,
+            cell_size_b: uniform_port_u32(&n.ports, "cell size", |p| p.cell_size_b)?,
+            max_frames: uniform_port_u32(&n.ports, "frame cap", |p| p.max_frames)?,
             ..Egress::default()
         },
     })
@@ -279,6 +283,28 @@ fn queue_capacity(ports: &[PortSpec]) -> Result<Option<f64>, String> {
             Some(c) if c != first => {
                 return Err(format!(
                     "port `{}`: queue capacity differs from the node's other ports; the model has one per node",
+                    p.name
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(common.flatten())
+}
+
+fn uniform_port_u32(
+    ports: &[PortSpec],
+    what: &str,
+    get: impl Fn(&PortSpec) -> Option<u32>,
+) -> Result<Option<u32>, String> {
+    let mut common: Option<Option<u32>> = None;
+    for p in ports {
+        let val = get(p);
+        match common {
+            None => common = Some(val),
+            Some(c) if c != val => {
+                return Err(format!(
+                    "port `{}`: {what} differs from the node's other ports; the model has one per node",
                     p.name
                 ))
             }

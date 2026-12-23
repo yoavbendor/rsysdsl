@@ -26,7 +26,7 @@ impl Fragment {
                 dgram,
                 frag,
             }),
-            Payload::Ptp { .. } => None,
+            Payload::Ptp { .. } | Payload::External { .. } => None,
         }
     }
 }
