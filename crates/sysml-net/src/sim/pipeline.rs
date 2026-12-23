@@ -874,7 +874,7 @@ impl NetSim {
         let (id_in_flight, val, emits) = {
             let p = &mut self.pipelines[pi];
             p.in_flight = p.in_flight.saturating_sub(1);
-            if now >= self.obs.stats_from_ns {
+            if now.saturating_sub(proc_ns) >= self.obs.stats_from_ns {
                 p.emitted += 1;
                 p.total_proc_ns += proc_ns;
             }
