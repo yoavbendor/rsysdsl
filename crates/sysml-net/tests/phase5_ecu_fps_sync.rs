@@ -146,7 +146,11 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
     for (i, &fps) in FPS.iter().enumerate() {
         let ecu_name = format!("ecu{i}");
         let mut ecu = Ecu::default();
-        ecu.station.eth = port_with_vlans("eth", [0x02, 0x00, 0x00, 0x51, 0x00, i as u8 + 1], vec![100]);
+        ecu.station.eth = port_with_vlans(
+            "eth",
+            [0x02, 0x00, 0x00, 0x51, 0x00, i as u8 + 1],
+            vec![100],
+        );
         ecu.station.clock.domains = vec!["veh_domain".into()];
         match mode {
             SixFpsMode::FreeRunningDrifting => {
@@ -234,7 +238,10 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
         sync_links,
         ..GptpDomain::default()
     };
-    if matches!(mode, SixFpsMode::DomainClockAligned | SixFpsMode::ExternalAligned) {
+    if matches!(
+        mode,
+        SixFpsMode::DomainClockAligned | SixFpsMode::ExternalAligned
+    ) {
         net.satisfy(
             "SyncVeh",
             "veh_domain",
@@ -254,7 +261,11 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
 fn harmonic_six_fps_system_burst_synced_vs_staggered_vs_free_running() {
     let run = |mode| -> RunSummary {
         let spec = build_six_fps_network(mode).to_spec().unwrap();
-        assert!(spec.warnings.is_empty(), "unexpected spec warnings: {:?}", spec.warnings);
+        assert!(
+            spec.warnings.is_empty(),
+            "unexpected spec warnings: {:?}",
+            spec.warnings
+        );
         let (summary, _) = simulate(spec).unwrap();
         assert!(
             summary.warnings.is_empty(),

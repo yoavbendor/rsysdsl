@@ -399,7 +399,9 @@ impl LiveSim {
                 if clk == 0 {
                     self.sim.spec.nodes[ni].clock.drift_ppm = d;
                 } else {
-                    self.sim.spec.nodes[ni].other_clocks[clk - 1].clock.drift_ppm = d;
+                    self.sim.spec.nodes[ni].other_clocks[clk - 1]
+                        .clock
+                        .drift_ppm = d;
                 }
                 let change = self.sim.set_clock_drift(ni, clk, d);
                 self.changes.push((now, change));
@@ -517,7 +519,10 @@ impl NetSim {
         n.oscs[clk].drift_ppm = target;
         let cname = self.spec.nodes[ni].clock_name(clk);
         match d {
-            Some(d) => format!("{}.{}.{cname}.driftPpm = {d}", self.spec.system, self.spec.nodes[ni].name),
+            Some(d) => format!(
+                "{}.{}.{cname}.driftPpm = {d}",
+                self.spec.system, self.spec.nodes[ni].name
+            ),
             None => format!(
                 "{}.{}.{cname}.driftPpm = none ({target} ppm)",
                 self.spec.system, self.spec.nodes[ni].name
