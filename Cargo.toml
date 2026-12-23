@@ -57,7 +57,6 @@ sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
 rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d77034a50490ef40fdc14a156d70c6535" }
 sysml-net = { path = "crates/sysml-net" }
-sysml-net-check = { path = "crates/sysml-net-check" }
 networked-sensors = { path = "examples/networked_sensors" }
 showcase = { path = "examples/showcase" }
 apollo11-model = { path = "examples/apollo11_model" }
@@ -74,8 +73,6 @@ bicycle = { path = "examples/bicycle" }
 earth-water-cycle = { path = "examples/earth_water_cycle" }
 solar-system = { path = "examples/solar_system" }
 starter-model = { path = "examples/starter_model" }
-automotive-aeb = { path = "examples/automotive_aeb" }
-px4-fmuv6x = { path = "examples/px4_fmuv6x" }
 ptp-switch = { path = "examples/ptp_switch" }
 ptp-switch-sim = { path = "examples/ptp_switch_sim" }
 

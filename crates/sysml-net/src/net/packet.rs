@@ -58,7 +58,7 @@ impl BufferPool {
         if let Some(mut buf) = free.pop() {
             buf.clear();
             if buf.capacity() < capacity {
-                buf.reserve(capacity - buf.capacity());
+                buf.reserve(capacity);
             }
             buf
         } else {

@@ -2,7 +2,7 @@
 
 Measured with LLVM source-based coverage (`rustup component add llvm-tools-preview` + `scripts/sysml-net-coverage.py`).
 
-- **Baseline snapshot (2026-12-23):** **91.2% lines** (`13,694 / 15,014`), **92.3% functions** (`1,582 / 1,714`), **90.9% regions** across 32 source files, 39 integration test files, 21 unit tests, and 6 doc-tests.
+- **Baseline snapshot (2026-12-23):** **91.7% lines** (`13,783 / 15,025`), **92.9% functions** (`1,594 / 1,716`), **91.3% regions** across 32 source files, 39 integration test files, 21 unit tests, and 6 doc-tests.
 - **CI ratchet:** `.github/workflows/ci-pages.yml` enforces `--min-line-coverage 88` on `sysml-net` via `scripts/sysml-net-coverage.py`.
 
 ## Running Coverage Locally
@@ -25,9 +25,9 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 | Source module | Line% | Fn% | Reg% | Primary tests |
 | --- | ---: | ---: | ---: | --- |
-| `src/sim.rs` | 92.6% | 92.2% | 92.3% | `sim.rs` unit tests, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `sim_speed.rs` (`--ignored`) |
+| `src/sim.rs` | 92.7% | 92.3% | 92.5% | `sim.rs` unit tests, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `sim_speed.rs` (`--ignored`) |
 | `src/sim/bound.rs` | 94.7% | 97.3% | 95.5% | `burst_bounds.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs` |
-| `src/sim/classify.rs` | 94.9% | 100.0% | 89.9% | `tcam.rs`, `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
+| `src/sim/classify.rs` | 94.9% | 100.0% | 90.3% | `tcam.rs`, `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
 | `src/sim/copies.rs` | 96.9% | 100.0% | 95.6% | `l2_forwarding.rs`, `multicast.rs`, `packet_buffer_and_cells.rs` |
 | `src/sim/domains.rs` | 93.6% | 93.5% | 94.2% | `gptp.rs`, `gptp_domains.rs`, `pdelay.rs`, `ptp_tree.rs`, `phase2_gptp_relay.rs`, `sync_not_measured.rs` |
 | `src/sim/l2.rs` | 93.4% | 98.1% | 88.7% | `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
@@ -35,12 +35,12 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 | `src/sim/mcast.rs` | 88.4% | 89.7% | 85.8% | `multicast.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs` |
 | `src/sim/model_map.rs` | 89.5% | 100.0% | 88.8% | `live_state.rs`, `live_laws.rs`, `live_view.rs`, `phase1_multivlan.rs` |
 | `src/sim/pipeline.rs` | 89.8% | 100.0% | 89.5% | `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `mutation_log_pcap_suite.rs` |
-| `src/sim/timing_tree.rs` | 86.4% | 92.9% | 89.0% | `ptp_tree.rs`, `gptp_domains.rs`, `phase2_gptp_relay.rs` |
+| `src/sim/timing_tree.rs` | 96.8% | 100.0% | 98.0% | `ptp_tree.rs`, `gptp_domains.rs`, `phase2_gptp_relay.rs`, `coverage_hardening.rs` |
 | `src/net/mod.rs` | 90.3% | 86.9% | 88.8% | `rust_model.rs`, `shared_types.rs`, `live_state.rs`, `net_drafts.rs`, doc-tests |
-| `src/net/lower.rs` | 93.9% | 96.6% | 93.1% | `rust_model.rs`, `net_import.rs`, `net_drafts.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs` |
+| `src/net/lower.rs` | 94.6% | 98.3% | 93.8% | `rust_model.rs`, `net_import.rs`, `net_drafts.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs` |
 | `src/net/import.rs` | 87.2% | 86.4% | 84.4% | `net_import.rs`, `shared_types.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
 | `src/net/codegen.rs` | 91.6% | 91.5% | 90.5% | `net_codegen.rs`, `packet_buffer_and_cells.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
-| `src/net/packet.rs` | 83.7% | 85.7% | 85.3% | `net/packet.rs` unit tests, `packet_window.rs`, `packet_buffer_and_cells.rs`, `tcam.rs`, `l2_forwarding.rs` |
+| `src/net/packet.rs` | 88.2% | 92.3% | 88.9% | `net/packet.rs` unit tests, `packet_window.rs`, `packet_buffer_and_cells.rs`, `tcam.rs`, `l2_forwarding.rs`, `coverage_hardening.rs` |
 | `src/net/dynamics.rs` | 100.0% | 100.0% | 100.0% | `net/dynamics.rs` unit tests, `live_laws.rs` |
 | `src/net/draft.rs` | 96.6% | 100.0% | 87.1% | `net_drafts.rs`, `net_watch.rs` |
 | `src/net/reference.rs` | 98.7% | 95.5% | 99.0% | `rust_model.rs`, `sim_golden.rs`, `net_codegen.rs`, `tcam.rs` |
@@ -50,10 +50,10 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 | `src/wire.rs` | 100.0% | 100.0% | 100.0% | `wire.rs` unit tests, `sim_capture.rs`, `packet_window.rs`, `capture.rs` |
 | `src/packet.rs` | 91.4% | 90.9% | 86.3% | `packet.rs` unit tests, `capture.rs`, `sim_capture.rs` |
 | `src/capture.rs` | 78.4% | 72.7% | 75.0% | `capture.rs`, `sim_capture.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
-| `src/observe.rs` | 94.2% | 91.5% | 92.5% | `observe.rs` unit tests, `run_dir.rs`, `sim_golden.rs`, `view.rs` |
-| `src/columnar.rs` | 85.9% | 76.5% | 79.4% | `run_dir.rs`, `view.rs` |
+| `src/observe.rs` | 94.2% | 91.5% | 92.7% | `observe.rs` unit tests, `run_dir.rs`, `sim_golden.rs`, `view.rs` |
+| `src/columnar.rs` | 90.6% | 82.4% | 83.4% | `run_dir.rs`, `view.rs`, `coverage_hardening.rs` |
 | `src/view.rs` | 93.0% | 89.8% | 91.7% | `view.rs`, `live_view.rs`, `phase1_multivlan.rs` |
-| `src/watch.rs` | 85.1% | 93.0% | 84.6% | `net_watch.rs`, doc-tests |
+| `src/watch.rs` | 86.7% | 93.0% | 86.3% | `net_watch.rs`, `coverage_hardening.rs`, doc-tests |
 | `src/spec.rs` | 89.1% | 91.7% | 89.5% | `shared_types.rs`, `net_import.rs`, `packet_buffer_and_cells.rs` |
 | `src/model.rs` | 86.7% | 100.0% | 96.0% | `model.rs` doc-tests (compile-fail + const checks) |
 | `src/lib.rs` | 100.0% | 100.0% | 100.0% | all integration suites |

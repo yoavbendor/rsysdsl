@@ -819,6 +819,8 @@ pub struct NetSim {
     now_ns: u64,
     /// Header-window depth of data packets: the deepest bridge classifier (`parserDepth`).
     window_depth: usize,
+    /// True when at least one bridge has TCAM rules (so gPTP frames must carry inline Packets).
+    any_tcam: bool,
     /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
     /// stays small), recycled via `free_ptp_vals` when messages complete or drop.
     ptp_vals: Vec<[f64; 3]>,
@@ -1465,6 +1467,7 @@ impl NetSim {
             queue: None,
             now_ns: 0,
             window_depth: 0,
+            any_tcam: false,
             ptp_vals: Vec::new(),
             free_ptp_vals: Vec::new(),
             external_what,
@@ -1488,6 +1491,10 @@ impl NetSim {
             .filter_map(|n| n.bridge.as_ref().map(|b| b.parser_depth_b as usize))
             .max()
             .unwrap_or(crate::net::packet::DEFAULT_WINDOW);
+        sim.any_tcam = sim
+            .nodes
+            .iter()
+            .any(|n| n.bridge.as_ref().is_some_and(|b| !b.tcam.is_empty()));
         sim.build_multicast();
         sim.copies = (sim.nodes.iter().any(|n| n.l2.is_some()) || !sim.mcast.is_empty())
             .then(copies::CopyTracker::default);
@@ -2804,14 +2811,21 @@ impl NetSim {
             .gptp_vlan
             .is_some();
         let bytes = (raw_len + if tagged { 4 } else { 0 }).max(64);
-        let raw = self.build_ptp_bytes(route, dom, msg, from, to);
-        let pkt = Packet::whole(wire::pad_to(raw, (bytes - 4) as usize));
+        let pkt = if self.any_tcam || tagged {
+            let raw = self.build_ptp_bytes(route, dom, msg, from, to);
+            Some(Arc::new(Packet::whole(wire::pad_to(
+                raw,
+                (bytes - 4) as usize,
+            ))))
+        } else {
+            None
+        };
         Frame {
             queue_override: None,
             switch_hops: None,
             switch_path: None,
             mirrored: false,
-            pkt: Some(Arc::new(pkt)),
+            pkt,
             bytes,
             shared_slot: 0,
             pcp: self.spec.domain(dom).profile.ptp_pcp,

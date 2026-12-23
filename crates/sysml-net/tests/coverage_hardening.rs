@@ -831,3 +831,224 @@ fn import_validation_errors_and_full_surface_codegen() {
     bad.nodes[sw_i].ports[0].cell_size_b = Some(128); // non-uniform cell_size_b
     assert!(Network::from_spec(&bad).is_err());
 }
+
+#[test]
+fn packet_edge_paths_ipv6_subrange_and_pool_grow() {
+    use sysml_net::net::packet::{BufferPool, EthAddr, PayloadBuf, PayloadSlice};
+
+    // BufferPool::acquire grows a recycled smaller buffer; PayloadBuf::is_empty & PartialEq.
+    let pool = BufferPool::new(4);
+    let small = pool.acquire(32);
+    let empty_buf = pool.wrap(small);
+    assert!(empty_buf.is_empty());
+    assert_eq!(*empty_buf, *PayloadBuf::new(Vec::new()));
+    drop(empty_buf);
+    let grown = pool.acquire(2048);
+    assert!(grown.capacity() >= 2048);
+
+    // PayloadSlice::subrange, range, PartialEq, and invalid range errors.
+    let backing = PayloadBuf::new((0u8..200).collect());
+    assert!(PayloadSlice::new(Arc::clone(&backing), 10..250).is_err());
+    let s1 = PayloadSlice::new(Arc::clone(&backing), 20..120).unwrap();
+    let s2 = PayloadSlice::new(Arc::clone(&backing), 20..120).unwrap();
+    assert_eq!(s1, s2);
+    assert_eq!(s1.range(), 20..120);
+    let sub = s1.subrange(10..50).unwrap();
+    assert_eq!(sub.range(), 30..70);
+    assert!(sub.ptr_eq(&s1));
+    assert!(s1.subrange(90..110).is_none());
+
+    // Lazy PayloadDesc::Data (IPv4 & IPv6 fragmented datagrams): read_range, IPv6 hop limit, udp_ports.
+    let d_v6 = wire::Datagram {
+        stream: 1,
+        frame: 2,
+        dgram: 0,
+        count: 1,
+        release_ns: 1_000,
+        payload: 3000,
+        udp_destination_port: Some(5000),
+        ipv6: true,
+        src_ip4: [10, 0, 0, 1],
+        src_ip6: [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        dst_mac: [0x02, 0, 0, 0, 0, 2],
+        dst_ip4: [10, 0, 0, 2],
+        dst_ip6: [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+        dscp: 10,
+    };
+    let eth = EthAddr {
+        dst: [0x02, 0, 0, 0, 0, 2],
+        src: [0x02, 0, 0, 0, 0, 1],
+        tag: Some((4, 100)),
+    };
+    let mut frag0 = Packet::data(eth.clone(), &d_v6, 1500, 0, 1518, DEFAULT_WINDOW);
+    assert_eq!(frag0.ip_ttl(), Some(64));
+    assert_eq!(frag0.decrement_ttl(), Some(63));
+    assert_eq!(frag0.ip_ttl(), Some(63));
+    assert!(frag0.udp_ports().is_some());
+    let full0 = frag0.bytes();
+    let mut chunk = vec![0u8; 256];
+    assert!(frag0.read_range(256..512, &mut chunk));
+    assert_eq!(chunk, full0[256..512]);
+    // Fragment 1 has no UDP header (non-zero fragment offset).
+    let frag1 = Packet::data(eth, &d_v6, 1500, 1, 1518, DEFAULT_WINDOW);
+    assert_eq!(frag1.udp_ports(), None);
+}
+
+#[test]
+fn timing_tree_validation_errors() {
+    use sysml_net::net::GptpSyncLink;
+
+    let base = || {
+        let mut net = Network::new("tt_err");
+        let mut gm = EcuPart::default();
+        gm.ecu.station.grandmaster_capable = true;
+        net.add_node("gm", gm);
+        net.add_node("sw", Bridge::with_ports(2));
+        net.add_node("s", EcuPart::default());
+        net.connect("l1", ("gm", "eth"), ("sw", "p1"));
+        net.connect("l2", ("sw", "p2"), ("s", "eth"));
+        net.to_spec().unwrap()
+    };
+
+    // 1. Explicit timing tree requires static two-step gPTP (bmca_enabled=true rejected).
+    let mut spec = base();
+    spec.gptp.profile.bmca_enabled = true;
+    spec.gptp.sync_links.push(GptpSyncLink {
+        link: "l1".into(),
+        master: "gm".into(),
+        master_log_pdelay: None,
+        slave_log_pdelay: None,
+    });
+    assert!(NetSim::new(spec).is_err());
+
+    // 2. Explicit timing tree requires a grandmaster.
+    let mut spec = base();
+    spec.gptp.grandmaster = None;
+    spec.gptp.sync_links.push(GptpSyncLink {
+        link: "l1".into(),
+        master: "gm".into(),
+        master_log_pdelay: None,
+        slave_log_pdelay: None,
+    });
+    assert!(NetSim::new(spec).is_err());
+
+    // 3. Master is not an endpoint of the named link.
+    let mut spec = base();
+    spec.gptp.sync_links.push(GptpSyncLink {
+        link: "l1".into(),
+        master: "s".into(),
+        master_log_pdelay: None,
+        slave_log_pdelay: None,
+    });
+    assert!(NetSim::new(spec).is_err());
+
+    // 4. Invalid Pdelay log interval (> 30).
+    let mut spec = base();
+    spec.gptp.sync_links.push(GptpSyncLink {
+        link: "l1".into(),
+        master: "gm".into(),
+        master_log_pdelay: Some(31),
+        slave_log_pdelay: None,
+    });
+    assert!(NetSim::new(spec).is_err());
+}
+
+#[test]
+fn columnar_run_format_and_parquet_gate() {
+    use std::str::FromStr;
+    use sysml_net::columnar::RunFormat;
+
+    assert_eq!(RunFormat::from_str("arrows").unwrap(), RunFormat::Arrows);
+    assert_eq!(RunFormat::from_str("arrow").unwrap(), RunFormat::Arrows);
+    assert_eq!(RunFormat::from_str("ipc").unwrap(), RunFormat::Arrows);
+    assert_eq!(RunFormat::from_str("parquet").unwrap(), RunFormat::Parquet);
+    assert!(RunFormat::from_str("csv").is_err());
+    assert_eq!(RunFormat::Parquet.ext(), "parquet");
+    assert_eq!(RunFormat::Arrows.ext(), "arrows");
+    let _best = RunFormat::best();
+
+    #[cfg(not(feature = "parquet"))]
+    {
+        let mut net = Network::new("pq_err");
+        net.add_node("a", EcuPart::default());
+        net.add_node("b", EcuPart::default());
+        net.connect("l", ("a", "eth"), ("b", "eth"));
+        net.sim.duration_s = 0.01;
+        let dir = std::env::temp_dir().join(format!("sysml_net_pq_{}", std::process::id()));
+        let res =
+            sysml_net::sim::simulate_to(net.to_spec().unwrap(), Some((&dir, RunFormat::Parquet)));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err());
+    }
+}
+
+#[test]
+fn watch_diff_and_allowed_status() {
+    use sysml_net::net::{Requirement, RequirementKind};
+    use sysml_net::watch;
+
+    // Model with an intentional MAC clash allowed via Allow -> exercises "allowed" finding_line.
+    let mut net = Network::new("watch_cov");
+    let mut a = EcuPart::default();
+    a.ecu.station.grandmaster_capable = true;
+    a.ecu.station.eth.mac = Some([0x02, 0, 0, 0, 0, 0xaa]);
+    a.ecu.station.eth.allow.push(Allow {
+        check: "mac_clash".into(),
+        reason: "intentional".into(),
+    });
+    let mut b = EcuPart::default();
+    b.ecu.station.eth.mac = Some([0x02, 0, 0, 0, 0, 0xaa]);
+    b.ecu.station.eth.allow.push(Allow {
+        check: "mac_clash".into(),
+        reason: "intentional".into(),
+    });
+    net.add_node("a", a);
+    net.add_node("b", b);
+    net.connect("l", ("a", "eth"), ("b", "eth"));
+    let st = net.stream("s", "a", "b");
+    st.bytes_per_frame = Some(256.0);
+    st.deadline_s = Some(0.01);
+    st.release = Some(Release {
+        period_s: Some(0.01),
+        ..Release::default()
+    });
+    net.requirements.push(Requirement {
+        id: "R1".into(),
+        by: "s".into(),
+        kind: RequirementKind::StreamDeadline {
+            max_loss_ratio: 0.0,
+        },
+        evidence: None,
+    });
+
+    let r_ok = watch::report(&net, 0.05);
+    assert!(
+        r_ok.findings.iter().any(|f| f.starts_with("allowed [")),
+        "expected allowed finding, got {:?}",
+        r_ok.findings
+    );
+
+    // Build an error report (broken link target -> NetSim/to_spec error) and diff error -> ok.
+    let mut broken = net.clone();
+    broken.sim.duration_s = -1.0;
+    let mut r_err = watch::report(&broken, 0.05);
+    if r_err.error.is_none() {
+        r_err.error = Some("synthetic error".into());
+        r_err.run = None;
+    }
+    let d_fix = watch::diff(&r_err, &r_ok, 20);
+    assert!(d_fix.iter().any(|l| l.contains("error")));
+    assert!(d_fix.iter().any(|l| l.contains("+ short run")));
+
+    // Requirement pass -> fail diff transition.
+    let mut r_fail = r_ok.clone();
+    if let Some(run) = r_fail.run.as_mut() {
+        run.pass = false;
+        if let Some(v) = run.requirements.first_mut() {
+            v.pass = false;
+        }
+    }
+    let d_reg = watch::diff(&r_ok, &r_fail, 20);
+    assert!(d_reg.iter().any(|l| l.contains("now fails")));
+    assert!(d_reg.iter().any(|l| l.contains("~ requirement")));
+}
