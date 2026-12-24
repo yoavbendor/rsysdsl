@@ -710,9 +710,9 @@
         "satisfied_by": "",
         "evidence": {
           "limit": "0.0001 %",
-          "measured": "0 of 720 frames late or lost (0 %) on sc1, sc2, cmd"
+          "measured": "0 lost and 0 late of 720 frames (0 %) on sc1, sc2, cmd"
         },
-        "message": "measured 0 of 720 frames late or lost (0 %) on sc1, sc2, cmd; limit 0.0001 %"
+        "message": "measured 0 lost and 0 late of 720 frames (0 %) on sc1, sc2, cmd; limit 0.0001 %"
       }
     ]
   }

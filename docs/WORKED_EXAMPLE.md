@@ -165,8 +165,8 @@ changed since the last save:
   + finding: info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
   + finding: error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
   ~ run: now fails
-  ~ requirement front_on_time: pass -> FAIL (24 of 24 frames late or lost (100 %) on front_video)
-  + requirement rear_on_time: FAIL (24 of 24 frames late or lost (100 %) on rear_video)
+  ~ requirement front_on_time: pass -> FAIL (24 lost and 0 late of 24 frames (100 %) on front_video)
+  + requirement rear_on_time: FAIL (24 lost and 0 late of 24 frames (100 %) on rear_video)
   ~ requirement clocks_agree: max |offset from GM| after 0.5 s = 269.5 ns (sw, 1010 samples) -> max |offset from GM| after 0.5 s = 269.5 ns (sw, 1515 samples)
   ~ stream front_video: delivered 24 -> 0, lost 0 -> 24
   ~ stream front_video: max latency 852.27 us -> -
@@ -187,9 +187,9 @@ rsysdsl net-sim parking.sysml --out run
 ```text
 error[buffer_overflow_risk]: parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
 wrote run (225 states, 33805 changes); query with: rsysdsl net-query run '<path or glob>' --at <seconds>, view with: rsysdsl net-view run -o run.html
-fail: front_on_time: 24 of 24 frames late or lost (100 %) on front_video; limit 0 %
+fail: front_on_time: 24 lost and 0 late of 24 frames (100 %) on front_video; limit 0 %
 more: rsysdsl net-query run 'parking.front_video.framesLost' --at 0.201239086
-fail: rear_on_time: 24 of 24 frames late or lost (100 %) on rear_video; limit 0 %
+fail: rear_on_time: 24 lost and 0 late of 24 frames (100 %) on rear_video; limit 0 %
 more: rsysdsl net-query run 'parking.rear_video.framesLost' --at 0.201556441
 ```
 
@@ -245,8 +245,8 @@ changed since the last save:
   - finding: info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
   - finding: error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
   ~ run: now passes
-  ~ requirement front_on_time: FAIL -> pass (0 of 24 frames late or lost (0 %) on front_video)
-  ~ requirement rear_on_time: FAIL -> pass (0 of 24 frames late or lost (0 %) on rear_video)
+  ~ requirement front_on_time: FAIL -> pass (0 lost and 0 late of 24 frames (0 %) on front_video)
+  ~ requirement rear_on_time: FAIL -> pass (0 lost and 0 late of 24 frames (0 %) on rear_video)
   ~ stream front_video: delivered 0 -> 24, lost 24 -> 0
   ~ stream front_video: max latency - -> 852.27 us
   ~ stream rear_video: delivered 0 -> 24, lost 24 -> 0

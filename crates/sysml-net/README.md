@@ -286,6 +286,7 @@ Capture timestamps (the pcapng packet times) are elapsed simulation time, not an
 | `ip_clash` | one IP address on two interfaces in one broadcast domain |
 | `shared_port` | two cables in one port |
 | `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
+| `vlan_mismatch` | a stream's listener is not in the stream's VLAN and discards every frame |
 | `management_overload` | a switch's management controller is asked for more CPU time than there is (error), or for 70% of it (warning) |
 
 Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),

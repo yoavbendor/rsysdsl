@@ -13,15 +13,17 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec};
+use crate::net::TcamAction;
+use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec, StreamSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 8] = [
+pub const CHECKS: [&str; 9] = [
     "shared_port",
     "mac_clash",
     "ip_clash",
     "l2_loop",
+    "vlan_mismatch",
     "link_overload",
     "coherent_burst_backlog",
     "buffer_overflow_risk",
@@ -200,6 +202,7 @@ pub fn check_config(spec: &NetSpec) -> Vec<Finding> {
     let mut out = shared_ports(spec, &g);
     out.extend(address_clashes(spec, &g));
     out.extend(loops(spec, &g));
+    out.extend(refused_streams(spec, &g));
     out
 }
 
@@ -363,6 +366,62 @@ fn shared_ports(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
         }
     };
     cables.into_iter().map(find).collect()
+}
+
+/// Streams whose listener throws every frame away, because its port is not in their VLAN. A rule
+/// that rewrites the VLAN on the way could still make it fit, so such networks are not checked.
+fn refused_streams(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
+    let rewrites = |a: &TcamAction| match a {
+        TcamAction::Forward { vlan, .. } => vlan.is_some(),
+        _ => false,
+    };
+    let mut rules = spec
+        .nodes
+        .iter()
+        .filter_map(|n| n.bridge.as_ref())
+        .flat_map(|b| &b.tcam);
+    if rules.any(|r| rewrites(&r.action)) {
+        return Vec::new();
+    }
+    spec.streams
+        .iter()
+        .filter_map(|s| refused(spec, g, s))
+        .collect()
+}
+
+fn refused(spec: &NetSpec, g: &Graph, s: &StreamSpec) -> Option<Finding> {
+    // As the simulator tags it: with the stream's own VLAN, else the first of the talker's port.
+    let first = || {
+        spec.nodes[s.talker].ports[s.talker_port.unwrap_or(0)]
+            .vlans
+            .first()
+            .copied()
+    };
+    let vid = s
+        .traffic
+        .vid
+        .or_else(|| s.traffic.vlan_tagged.then(first).flatten())?;
+    let ports = &spec.nodes[s.listener].ports;
+    let listens = |p: usize| s.listener_port.is_none_or(|own| own == p);
+    let mut own = (0..ports.len()).filter(|&p| listens(p));
+    let admits = |p: usize| ports[p].vlans.is_empty() || ports[p].vlans.contains(&vid);
+    if g.is_bridge(s.listener) || own.clone().any(admits) {
+        return None;
+    }
+    let port = own.next()?;
+    let at = g.port_path((s.listener, port));
+    Some(Finding {
+        check: "vlan_mismatch".into(),
+        message: format!(
+            "{at} is in VLAN {} and discards every frame of `{}`, which is in VLAN {vid}: \
+             add {vid} to the port's `vlans`",
+            join(&ports[port].vlans),
+            s.name
+        ),
+        elements: vec![at],
+        allowed: allowed_by(&ports[port].allow, "vlan_mismatch"),
+        severity: Severity::Error,
+    })
 }
 
 fn address_clashes(spec: &NetSpec, g: &Graph) -> Vec<Finding> {

@@ -254,7 +254,7 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
             Some(o) => format!("worst clock offset {}", secs(o)),
             None => format!(
                 "clock offsets not measured (the run ends before the {} s settle time; \
-                 --short longer)",
+                 give a longer one: net-watch --short SECONDS)",
                 run.settle_s
             ),
         };

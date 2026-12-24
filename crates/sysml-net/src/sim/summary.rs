@@ -442,18 +442,19 @@ impl NetSim {
         streams: &[StreamSummary],
     ) -> RequirementVerdict {
         let mut released = 0u64;
-        let mut bad = 0u64;
+        let (mut lost, mut late) = (0u64, 0u64);
         let mut names = Vec::new();
         for &i in covered {
             let name = &self.spec.streams[i].name;
             if let Some(s) = streams.iter().find(|s| &s.name == name) {
                 released += s.frames_released;
-                bad += s.frames_lost + s.deadline_misses;
+                lost += s.frames_lost;
+                late += s.deadline_misses;
                 names.push(name.clone());
             }
         }
         let ratio = if released > 0 {
-            bad as f64 / released as f64
+            (lost + late) as f64 / released as f64
         } else {
             0.0
         };
@@ -463,7 +464,7 @@ impl NetSim {
             pass,
             failure: (!pass).then(|| self.deadline_failure(covered)).flatten(),
             measured: format!(
-                "{bad} of {released} frames late or lost ({} %) on {}",
+                "{lost} lost and {late} late of {released} frames ({} %) on {}",
                 percent(ratio),
                 names.join(", ")
             ),

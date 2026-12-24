@@ -99,6 +99,27 @@ fn burst(phase_s: f64) -> Option<Release> {
     })
 }
 
+/// A port that is not in the stream's VLAN throws its frames away; that is found before a run.
+#[test]
+fn a_listener_outside_the_vlan_is_an_error() {
+    let refused = |net: &sysml_net::net::Network| {
+        let findings = sysml_net::check::check_config(&net.to_spec().unwrap());
+        let mut found = findings.into_iter().filter(|f| f.check == "vlan_mismatch");
+        found.next().map(|f| f.message)
+    };
+    let mut net = shifted_bursts();
+    assert_eq!(refused(&net), None);
+    let tagged = sysml_net::net::Packetization {
+        vid: Some(20),
+        ..Default::default()
+    };
+    net.stream_mut("first").unwrap().packetization = Some(tagged);
+    let message = refused(&net).unwrap();
+    assert!(message.contains("zone.ecu.eth is in VLAN 1"), "{message}");
+    net.port_mut("ecu", "eth").unwrap().vlans = vec![1, 20];
+    assert_eq!(refused(&net), None);
+}
+
 /// Phases keep bursts apart only as far as the clocks agree, which takes a requirement.
 #[test]
 fn the_buffer_check_says_why_it_ignores_the_phases() {

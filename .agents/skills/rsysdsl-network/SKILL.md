@@ -18,12 +18,14 @@ rsysdsl net-watch --once                                          # compile, che
 ```
 
 The first build takes a few minutes. Edit `src/lib.rs`, then run `rsysdsl net-watch --once` after
-every change; it also prints what changed since the last run. Work in small steps.
+every change; it also prints what changed since the last run. Work in small steps. It simulates 1 s; for
+more, add `--short 3`. If a build is killed for lack of memory, set `CARGO_BUILD_JOBS=1`.
 
 ## Rules
 
 1. Never change a requirement, a deadline or a limit to make a run pass. Report the failure instead.
-2. A value that the user or the source did not give is a draft: `draft!(net, "path", value, "why")`.
+2. A value that the user or the source did not give is a draft. In the `with` block:
+   `let speed = sysml_net::draft!(net, "cam.eth.linkSpeed", 100e6, "no datasheet yet");`, then use `speed`.
    Do not present a guess as a fact.
 3. Read every finding, also when the run passes: a finding says what can go wrong in other conditions.
 4. Done means: `all requirements pass`, no `error` finding, every remaining warning explained to the user.
@@ -36,7 +38,7 @@ every change; it also prints what changed since the last run. Work in small step
 | a switch with its ports | `sw: Bridge [p1, p2, p3] {}` |
 | a cable | `cam_cable: cam.eth <-> sw.p1 {}` in `links`; one cable per port |
 | a port's speed | in the `with` block: `net.port_mut("cam", "eth").unwrap().link_speed_bps = 100e6;`; a cable runs at its slower end |
-| VLANs of a switch port | `port p1 vlans [10, 20];` inside the switch |
+| VLANs of a port | switch: `port p1 vlans [10, 20];` inside the switch; other nodes, in the `with` block: `net.port_mut("ecu", "eth").unwrap().vlans = vec![20];`. Without it a port is in VLAN 1 |
 | traffic | `video: cam.eth -> ecu.eth vlan 10 pcp 5 { bytes_per_frame = Some(9_000.0); release = ..; deadline_s = Some(0.005); }` |
 | one stream to several receivers | one stream per receiver, all with `group = Some("front".into());` |
 | when frames are sent | `Release { period_s, phase_s, pattern, active_fraction, .. }`; `pattern`: `Paced`, `PerLineBurst`, `SingleBurst` |
@@ -64,7 +66,8 @@ rsysdsl net-view run -o run.html                # the run as a page
 | --- | --- |
 | rustc: `cannot find type p4 in module sw` | the name is wrong; ports, rules and streams are types |
 | rustc: `no cable is connected to port` | a stream starts or ends at a port that `links` does not have |
-| `buffer_overflow_risk` | bursts meet in a switch. Change `phase_s`, use `Paced`, shape the sender (`station.nic.shaping_rate_bps`), or a larger buffer |
+| `buffer_overflow_risk` | bursts meet in a switch. Change `phase_s`, use `Paced`, shape the sender (`station.nic.shaping_rate_bps`: it sends slower than its cable allows), or a larger buffer. A warning that stays after you moved the phases means: before the clocks are locked, the bursts can still meet. Tell the user |
+| `vlan_mismatch` | the receiver's port is not in the stream's VLAN and discards everything: set its `vlans` |
 | `coherent_burst_backlog` (info) | where streams meet, with the largest backlog and delay |
 | `link_overload` | more traffic than the cable can carry, on average: lower it or raise the speed |
 | frames late | `<system>.<stream>.lastLatency`, then `<system>.<node>.egress[<port>].queues[<n>].occupancy` on the way |
