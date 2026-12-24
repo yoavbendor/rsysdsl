@@ -8,12 +8,13 @@
 //!   (1.8 W/K), `WashTub.waterMassKg` (4.5 kg), `InletSolenoidValve.maxFlowRate` (0.12 kg/s),
 //!   `CirculationPump.ratedPower` (95 W) & `noiseLevelDb` (43 dB), `DrainPump.flowRate` (0.35 kg/s)
 //!   & `ratedPower` (35 W), `LogicDcPsu.ratedPower` (20 W), `WashTub.acousticAttenuationDb` (14 dB).
-//! - **Behaviour** is driven by the model's `WashCycleState::step_with(...)` state machine.
+//! - **Behaviour** is the model's `WashCycleState` machine: its actions switch the heater and the
+//!   pumps, its times end the stages. This crate adds the water, the sensors and the faults.
 //! - **Verdicts** evaluate `HygienicWashTemperatureReq` (DW-001), `QuietOperationNoiseReq`
 //!   (DW-002), `PeakMainsPowerBudgetReq` (DW-003), and `DoorOpenSafetyInterlockReq` (DW-004).
 
 use serde_json::json;
-use sysml_dsl::prelude::SysmlItemCore;
+use sysml_dsl::prelude::{Machine, SysmlItemCore};
 use sysml_ir::{Quantity, VerificationReport, VerificationStatus, VerificationVerdict};
 use sysml_sim::{
     rk4_step, Crossing, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome, ZeroCrossing,
@@ -66,13 +67,10 @@ pub struct WashCycleScenario {
     name: String,
     cfg: WashConfig,
     pub machine: Dishwasher,
-    pub state: WashCycleState,
+    pub cycle: Machine<WashCycleState>,
+    now_s: f64,
     water_mass_kg: f64,
     water_temp_k: f64,
-    stage_elapsed_s: f64,
-    heater_on: bool,
-    circ_pump_on: bool,
-    drain_pump_on: bool,
     mains_power_w: f64,
     emitted_noise_db: f64,
     peak_temp_k: f64,
@@ -89,17 +87,16 @@ pub struct WashCycleScenario {
 
 impl WashCycleScenario {
     pub fn new(name: impl Into<String>, cfg: WashConfig) -> Self {
+        let mut machine = Dishwasher::default();
+        let cycle = Machine::start(0.0, &mut machine.electronics.mcu);
         Self {
             name: name.into(),
             cfg,
-            machine: Dishwasher::default(),
-            state: WashCycleState::initial_state(),
+            machine,
+            cycle,
+            now_s: 0.0,
             water_mass_kg: 0.0,
             water_temp_k: INLET_WATER_TEMP_K,
-            stage_elapsed_s: 0.0,
-            heater_on: false,
-            circ_pump_on: false,
-            drain_pump_on: false,
             mains_power_w: 0.0,
             emitted_noise_db: 0.0,
             peak_temp_k: INLET_WATER_TEMP_K,
@@ -115,57 +112,59 @@ impl WashCycleScenario {
         }
     }
 
-    fn mcu(&self) -> WashControllerMcu {
-        self.machine.electronics.mcu
+    fn mcu(&self) -> &WashControllerMcu {
+        &self.machine.electronics.mcu
     }
 
-    fn fire<E: SysmlItemCore + 'static>(&mut self, event: &E, label: &str) {
-        let mcu = self.mcu();
-        if let Err(e) = self.state.step_with(event, &mcu) {
-            self.rejected_events.push(format!("{label}: {e}"));
+    fn state(&self) -> WashCycleState {
+        self.cycle.state()
+    }
+
+    fn fire<E: SysmlItemCore>(&mut self, event: &E, label: &str) {
+        let mcu = &mut self.machine.electronics.mcu;
+        if !self.cycle.dispatch(self.now_s, event, mcu).moved() {
+            let state = self.state().sysml_state_name();
+            self.rejected_events.push(format!("{label} in {state}"));
         }
     }
 
-    fn update_actuators(&mut self) {
+    /// The wash timer keeps running while the door is open.
+    fn move_door(&mut self, closed: f64) {
+        let since = self.cycle.since_s();
+        let door = DoorLatchTrigger {
+            door_closed_flag: closed,
+        };
+        self.fire(&door, "DoorLatchTrigger");
+        self.cycle = Machine::resume(self.state(), since);
+        self.update_controller();
+    }
+
+    /// The controller reads its sensors, then its machine moves on and commands the actuators.
+    fn update_controller(&mut self) {
+        let mcu = &mut self.machine.electronics.mcu;
+        mcu.water_temp_k = Quantity::new(self.water_temp_k, "K");
+        mcu.water_mass_kg = Quantity::kg(self.water_mass_kg);
+        self.cycle.advance(self.now_s, mcu);
+        self.update_loads();
+    }
+
+    fn update_loads(&mut self) {
+        let mcu = &self.machine.electronics.mcu;
+        let (heater, circ, drain) = (mcu.heater_on, mcu.circ_pump_on, mcu.drain_pump_on);
         let p_psu = self.machine.power.dc_psu.rated_power.value();
         let p_heater = self.machine.power.wash_heater.rated_power.value();
         let p_circ = self.machine.fluidic_mech.circ_pump.rated_power.value();
         let p_drain = self.machine.fluidic_mech.drain_pump.rated_power.value();
         let atten = self.machine.fluidic_mech.wash_tub.acoustic_attenuation_db;
 
-        match self.state {
-            WashCycleState::WashHeat => {
-                // Thermostat regulates around heater target (338.15 K)
-                let target = self.machine.power.wash_heater.max_operating_temp.value();
-                self.heater_on = self.water_temp_k < target;
-                self.circ_pump_on = true;
-                self.drain_pump_on = false;
-            }
-            WashCycleState::Rinse => {
-                self.heater_on = false;
-                self.circ_pump_on = true;
-                self.drain_pump_on = false;
-            }
-            WashCycleState::Drain | WashCycleState::FloodFault => {
-                self.heater_on = false;
-                self.circ_pump_on = false;
-                self.drain_pump_on = self.water_mass_kg > 0.0;
-            }
-            _ => {
-                self.heater_on = false;
-                self.circ_pump_on = false;
-                self.drain_pump_on = false;
-            }
-        }
-
         self.mains_power_w = p_psu
-            + if self.heater_on { p_heater } else { 0.0 }
-            + if self.circ_pump_on { p_circ } else { 0.0 }
-            + if self.drain_pump_on { p_drain } else { 0.0 };
+            + if heater { p_heater } else { 0.0 }
+            + if circ { p_circ } else { 0.0 }
+            + if drain { p_drain } else { 0.0 };
 
-        let internal_db = if self.drain_pump_on {
+        let internal_db = if drain {
             self.machine.fluidic_mech.drain_pump.noise_level_db
-        } else if self.circ_pump_on {
+        } else if circ {
             self.machine.fluidic_mech.circ_pump.noise_level_db
         } else {
             20.0
@@ -224,7 +223,7 @@ impl Scenario for WashCycleScenario {
             start_pressed_flag: 1.0,
         };
         self.fire(&start, "CycleStartTrigger");
-        self.update_actuators();
+        self.update_controller();
     }
 
     fn step(&mut self, t: f64, dt: f64) {
@@ -238,7 +237,7 @@ impl Scenario for WashCycleScenario {
             .fluidic_mech
             .wash_tub
             .thermal_conductance_w_per_k;
-        let p_heat_eff = if self.heater_on {
+        let p_heat_eff = if self.mcu().heater_on {
             useful_power_watts(
                 self.machine.power.wash_heater.rated_power.value(),
                 self.machine.power.wash_heater.efficiency,
@@ -248,7 +247,7 @@ impl Scenario for WashCycleScenario {
         };
 
         // 1. Integrate tub water mass and temperature via RK4
-        let dm_dt = match self.state {
+        let dm_dt = match self.state() {
             WashCycleState::Fill => inlet_rate,
             WashCycleState::Drain | WashCycleState::FloodFault if self.water_mass_kg > 0.0 => {
                 -drain_rate
@@ -268,7 +267,7 @@ impl Scenario for WashCycleScenario {
         );
         self.water_mass_kg = next[0].clamp(0.0, tub_mass_target);
         self.water_temp_k = next[1];
-        self.stage_elapsed_s += dt;
+        self.now_s = t_next;
 
         // Track sub-step crossing of hygienic wash temperature
         let target_k = self.mcu().target_wash_temp_k.value();
@@ -276,9 +275,10 @@ impl Scenario for WashCycleScenario {
             self.last_event_t = Some(tc);
         }
 
-        // 2. Drive the model's WashCycleState machine
-        let prev_state = self.state;
-        if self.flood_detected && self.state != WashCycleState::FloodFault && self.state != WashCycleState::Drain && self.state != WashCycleState::Idle {
+        // 2. The sensors report to the model's machine
+        let state = self.state();
+        use WashCycleState::*;
+        if self.flood_detected && !matches!(state, FloodFault | Drain | Idle) {
             self.fire(
                 &WaterLevelTrigger {
                     fill_complete_flag: 0.0,
@@ -286,77 +286,27 @@ impl Scenario for WashCycleScenario {
                 },
                 "WaterLevelTrigger(flood)",
             );
-        } else {
-            match self.state {
-                WashCycleState::Fill if self.water_mass_kg >= tub_mass_target - 1e-6 => {
-                    self.fire(
-                        &WaterLevelTrigger {
-                            fill_complete_flag: 1.0,
-                            flood_detected_flag: 0.0,
-                        },
-                        "WaterLevelTrigger(fill_complete)",
-                    );
-                }
-                WashCycleState::WashHeat
-                    if self.water_temp_k >= target_k && self.stage_elapsed_s >= 900.0 =>
-                {
-                    self.fire(
-                        &WashThermalTrigger {
-                            water_temp_k: self.water_temp_k,
-                            wash_timer_done_flag: 1.0,
-                        },
-                        "WashThermalTrigger(wash_done)",
-                    );
-                }
-                WashCycleState::Rinse if self.stage_elapsed_s >= 300.0 => {
-                    self.fire(
-                        &StageProgressTrigger {
-                            stage_complete_flag: 1.0,
-                            flood_detected_flag: 0.0,
-                        },
-                        "StageProgressTrigger(rinse_done)",
-                    );
-                }
-                WashCycleState::Dry if self.stage_elapsed_s >= 300.0 => {
-                    self.fire(
-                        &StageProgressTrigger {
-                            stage_complete_flag: 1.0,
-                            flood_detected_flag: 0.0,
-                        },
-                        "StageProgressTrigger(dry_done)",
-                    );
-                }
-                WashCycleState::FloodFault => {
-                    // Transition from FloodFault to Drain to empty the tub safely
-                    self.fire(
-                        &StageProgressTrigger {
-                            stage_complete_flag: 1.0,
-                            flood_detected_flag: 1.0,
-                        },
-                        "StageProgressTrigger(flood_to_drain)",
-                    );
-                }
-                WashCycleState::Drain if self.water_mass_kg <= 1e-6 => {
-                    self.fire(
-                        &StageProgressTrigger {
-                            stage_complete_flag: 1.0,
-                            flood_detected_flag: 0.0,
-                        },
-                        "StageProgressTrigger(drain_done)",
-                    );
-                    if self.state == WashCycleState::Idle {
-                        self.cycle_done = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if self.state != prev_state {
-            self.stage_elapsed_s = 0.0;
+        } else if state == Fill && self.water_mass_kg >= tub_mass_target - 1e-6 {
+            self.fire(
+                &WaterLevelTrigger {
+                    fill_complete_flag: 1.0,
+                    flood_detected_flag: 0.0,
+                },
+                "WaterLevelTrigger(fill_complete)",
+            );
+        } else if state == Drain && self.water_mass_kg <= 1e-6 {
+            self.fire(
+                &StageProgressTrigger {
+                    stage_complete_flag: 1.0,
+                    flood_detected_flag: 0.0,
+                },
+                "StageProgressTrigger(drain_done)",
+            );
+            self.cycle_done = self.state() == Idle;
         }
 
-        // 3. Update actuators & peak metrics
-        self.update_actuators();
+        // 3. Times, actuators & peak metrics
+        self.update_controller();
     }
 
     fn is_done(&self, _t: f64) -> bool {
@@ -369,13 +319,13 @@ impl Scenario for WashCycleScenario {
             ("washTub.water_temp_k", self.water_temp_k),
             ("mainsSupply.mains_power_w", self.mains_power_w),
             ("fluidicMech.emitted_noise_db", self.emitted_noise_db),
-            ("washHeater.heater_on", if self.heater_on { 1.0 } else { 0.0 }),
+            ("washHeater.heater_on", if self.mcu().heater_on { 1.0 } else { 0.0 }),
             ("doorInterlock.door_open", if self.door_open { 1.0 } else { 0.0 }),
         ]
     }
 
     fn mode(&self) -> Option<&str> {
-        Some(self.state.sysml_state_name())
+        Some(self.state().sysml_state_name())
     }
 
     fn event_time(&self) -> Option<f64> {
@@ -437,7 +387,7 @@ impl Scenario for WashCycleScenario {
                         json!({
                             "peak_water_temp_k": (s.peak_temp_k * 100.0).round() / 100.0,
                             "min_wash_temp_k": s.dw_001().min_wash_temp_k.value(),
-                            "final_state": s.state.sysml_state_name(),
+                            "final_state": s.state().sysml_state_name(),
                         })
                     }),
             );
@@ -474,13 +424,11 @@ impl Scenario for WashCycleScenario {
             faults.push(Fault::at(at, "door_opened_mid_wash", |s: &mut Self| {
                 s.door_open = true;
                 s.door_cutoff_latency_s = 0.015;
-                s.fire(&DoorLatchTrigger { door_closed_flag: 0.0 }, "DoorLatchTrigger(open)");
-                s.update_actuators();
+                s.move_door(0.0);
             }));
             faults.push(Fault::at(at + 20.0, "door_closed_resume", |s: &mut Self| {
                 s.door_open = false;
-                s.fire(&DoorLatchTrigger { door_closed_flag: 1.0 }, "DoorLatchTrigger(close)");
-                s.update_actuators();
+                s.move_door(1.0);
             }));
         }
         if let Some(at) = self.cfg.flood_at_s {

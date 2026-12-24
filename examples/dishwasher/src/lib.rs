@@ -39,16 +39,6 @@ pub mod dishwasher_model {
         pub flood_detected_flag: f64,
     }
 
-    /// Thermal status event reported during wash heating.
-    #[sysml::item]
-    #[derive(Debug, Clone, Copy, Default, PartialEq)]
-    pub struct WashThermalTrigger {
-        #[sysml::attr(default = 333.15, unit = "K")]
-        pub water_temp_k: f64,
-        #[sysml::attr(dimensionless, default = 0.0)]
-        pub wash_timer_done_flag: f64,
-    }
-
     /// Rinse/dry/drain stage completion event.
     #[sysml::item]
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -462,6 +452,30 @@ pub mod dishwasher_model {
         pub door_closed_factor: f64,
         #[sysml::attr(dimensionless, default = 0.5)]
         pub flood_trip_factor: f64,
+        /// Heating stops above this temperature and goes on below it.
+        #[sysml::attr(default = 338.15, unit = "K")]
+        pub thermostat_temp_k: Quantity<f64>,
+        /// Shortest time of the wash stage.
+        #[sysml::attr(default = 900.0, unit = "s", ty = "ISQ::DurationValue")]
+        pub wash_time: Quantity<f64>,
+        /// Time of the rinse and of the dry stage.
+        #[sysml::attr(default = 300.0, unit = "s", ty = "ISQ::DurationValue")]
+        pub stage_time: Quantity<f64>,
+        /// Reading of the sump temperature sensor.
+        #[sysml::attr(default = 288.15, unit = "K")]
+        pub water_temp_k: Quantity<f64>,
+        /// Reading of the level sensor.
+        #[sysml::attr(default = 0.0, unit = "kg")]
+        pub water_mass_kg: Quantity<f64>,
+        /// Command to the wash heater.
+        #[sysml::attr(default = false)]
+        pub heater_on: bool,
+        /// Command to the circulation pump.
+        #[sysml::attr(default = false)]
+        pub circ_pump_on: bool,
+        /// Command to the drain pump.
+        #[sysml::attr(default = false)]
+        pub drain_pump_on: bool,
         #[sysml::port(redefines)]
         pub power_in: Conjugated<ElectricalPowerPort>,
         #[sysml::port(redefines)]
@@ -522,6 +536,38 @@ pub mod dishwasher_model {
         pub interlock_status: TelemetryPort,
     }
 
+    /// Wash water circulates; the heater holds it at the thermostat's temperature.
+    #[sysml::action]
+    pub fn wash_and_heat(mcu: &mut WashControllerMcu) {
+        mcu.heater_on = mcu.water_temp_k.value() < mcu.thermostat_temp_k.value();
+        mcu.circ_pump_on = true;
+        mcu.drain_pump_on = false;
+    }
+
+    /// Water circulates without heat.
+    #[sysml::action]
+    pub fn circulate(mcu: &mut WashControllerMcu) {
+        mcu.heater_on = false;
+        mcu.circ_pump_on = true;
+        mcu.drain_pump_on = false;
+    }
+
+    /// The drain pump runs while there is water.
+    #[sysml::action]
+    pub fn drain(mcu: &mut WashControllerMcu) {
+        mcu.heater_on = false;
+        mcu.circ_pump_on = false;
+        mcu.drain_pump_on = mcu.water_mass_kg.value() > 0.0;
+    }
+
+    /// Heater and pumps off.
+    #[sysml::action]
+    pub fn stop_all(mcu: &mut WashControllerMcu) {
+        mcu.heater_on = false;
+        mcu.circ_pump_on = false;
+        mcu.drain_pump_on = false;
+    }
+
     /// Wash cycle state machine supervised by `WashControllerMcu`.
     #[sysml::state(subject = WashControllerMcu)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,6 +579,7 @@ pub mod dishwasher_model {
             guard = event.start_pressed_flag >= 1.0,
             to = Fill
         )]
+        #[sysml::entry(stop_all(subject))]
         Idle,
         /// Filling sump through inlet solenoid valve.
         #[sysml::transition(
@@ -550,6 +597,7 @@ pub mod dishwasher_model {
             guard = event.door_closed_flag < subject.door_closed_factor,
             to = DoorOpenPause
         )]
+        #[sysml::entry(stop_all(subject))]
         Fill,
         /// Circulating wash water while energizing 1800 W heater to reach >= 333.15 K.
         #[sysml::transition(
@@ -563,10 +611,11 @@ pub mod dishwasher_model {
             to = FloodFault
         )]
         #[sysml::transition(
-            on = WashThermalTrigger,
-            guard = (event.water_temp_k >= subject.target_wash_temp_k) && (event.wash_timer_done_flag >= 1.0),
+            after = subject.wash_time,
+            guard = subject.water_temp_k >= subject.target_wash_temp_k,
             to = Rinse
         )]
+        #[sysml::during(wash_and_heat(subject))]
         WashHeat,
         /// Fresh-water rinse circulation stage.
         #[sysml::transition(
@@ -580,10 +629,10 @@ pub mod dishwasher_model {
             to = FloodFault
         )]
         #[sysml::transition(
-            on = StageProgressTrigger,
-            guard = event.stage_complete_flag >= 1.0,
+            after = subject.stage_time,
             to = Dry
         )]
+        #[sysml::during(circulate(subject))]
         Rinse,
         /// Residual-heat / condensation drying stage.
         #[sysml::transition(
@@ -592,10 +641,10 @@ pub mod dishwasher_model {
             to = DoorOpenPause
         )]
         #[sysml::transition(
-            on = StageProgressTrigger,
-            guard = event.stage_complete_flag >= 1.0,
+            after = subject.stage_time,
             to = Drain
         )]
+        #[sysml::entry(stop_all(subject))]
         Dry,
         /// Final sump drain back to Idle.
         #[sysml::transition(
@@ -608,6 +657,7 @@ pub mod dishwasher_model {
             guard = event.stage_complete_flag >= 1.0,
             to = Idle
         )]
+        #[sysml::during(drain(subject))]
         Drain,
         /// Safety-interlocked pause when door is opened mid-cycle; heater and pumps disabled.
         #[sysml::transition(
@@ -620,6 +670,7 @@ pub mod dishwasher_model {
             guard = event.flood_detected_flag >= subject.flood_trip_factor,
             to = FloodFault
         )]
+        #[sysml::entry(stop_all(subject))]
         DoorOpenPause,
         /// Sump pan flood float triggered: close inlet valve, isolate heater, engage emergency drain.
         #[sysml::transition(
@@ -627,6 +678,7 @@ pub mod dishwasher_model {
             guard = (event.flood_detected_flag < subject.flood_trip_factor) && (event.stage_complete_flag >= 1.0),
             to = Drain
         )]
+        #[sysml::during(drain(subject))]
         FloodFault,
     }
 
@@ -974,112 +1026,64 @@ mod tests {
 
     #[test]
     fn dishwasher_state_machine_handles_nominal_door_pause_and_flood_fault() {
-        let mcu = WashControllerMcu::default();
-        let mut state = WashCycleState::initial_state();
-        assert_eq!(state, WashCycleState::Idle);
-
-        // 1. Start cycle -> Fill
+        use WashCycleState::*;
+        let mut mcu = WashControllerMcu::default();
+        let mut cycle = Machine::<WashCycleState>::start(0.0, &mut mcu);
+        assert_eq!(cycle.state(), Idle);
         let start = CycleStartTrigger {
             target_temp_k: 333.15,
             start_pressed_flag: 1.0,
         };
-        assert_eq!(state.step_with(&start, &mcu).unwrap(), WashCycleState::Fill);
-
-        // 2. Fill complete (no flood) -> WashHeat
-        let fill_ok = WaterLevelTrigger {
+        let filled = WaterLevelTrigger {
             fill_complete_flag: 1.0,
             flood_detected_flag: 0.0,
         };
-        assert_eq!(
-            state.step_with(&fill_ok, &mcu).unwrap(),
-            WashCycleState::WashHeat
-        );
-
-        // 3. Door opened mid-wash -> immediate DoorOpenPause
-        let door_open = DoorLatchTrigger {
-            door_closed_flag: 0.0,
+        let door = |closed: f64| DoorLatchTrigger {
+            door_closed_flag: closed,
         };
-        assert_eq!(
-            state.step_with(&door_open, &mcu).unwrap(),
-            WashCycleState::DoorOpenPause
-        );
+        let commands = |m: &WashControllerMcu| (m.heater_on, m.circ_pump_on, m.drain_pump_on);
 
-        // 4. Door closed -> resume WashHeat
-        let door_closed = DoorLatchTrigger {
-            door_closed_flag: 1.0,
+        assert!(cycle.dispatch(0.0, &start, &mut mcu).moved());
+        assert!(cycle.dispatch(40.0, &filled, &mut mcu).moved());
+        assert_eq!(cycle.state(), WashHeat);
+        mcu.water_mass_kg = Quantity::kg(4.5);
+        cycle.advance(41.0, &mut mcu);
+        assert_eq!(commands(&mcu), (true, true, false), "heats and circulates");
+
+        // The door stops everything; closing it goes on with the wash.
+        assert!(cycle.dispatch(50.0, &door(0.0), &mut mcu).moved());
+        assert_eq!((cycle.state(), commands(&mcu)), (DoorOpenPause, (false, false, false)));
+        assert!(cycle.dispatch(60.0, &door(1.0), &mut mcu).moved());
+
+        // Time alone does not end the wash: the water has to be hot.
+        assert!(cycle.advance(960.0, &mut mcu).is_ignored());
+        mcu.water_temp_k = Quantity::new(335.15, "K");
+        assert_eq!(cycle.advance(961.0, &mut mcu), StepOutcome::Moved(Rinse));
+        assert_eq!(commands(&mcu), (false, true, false));
+
+        // Rinse and dry take the stage time each, then the tub drains.
+        assert!(cycle.advance(1260.0, &mut mcu).is_ignored());
+        assert_eq!(cycle.advance(1261.0, &mut mcu), StepOutcome::Moved(Dry));
+        assert_eq!(cycle.deadline_s(&mcu), Some(1561.0));
+        assert_eq!(cycle.advance(1561.0, &mut mcu), StepOutcome::Moved(Drain));
+        assert_eq!(commands(&mcu), (false, false, true));
+        let done = StageProgressTrigger {
+            stage_complete_flag: 1.0,
+            flood_detected_flag: 0.0,
         };
-        assert_eq!(
-            state.step_with(&door_closed, &mcu).unwrap(),
-            WashCycleState::WashHeat
-        );
+        assert!(cycle.dispatch(1580.0, &done, &mut mcu).moved());
+        assert_eq!((cycle.state(), commands(&mcu)), (Idle, (false, false, false)));
 
-        // 5. Wash target temp below threshold does not advance to Rinse
-        let too_cool = WashThermalTrigger {
-            water_temp_k: 320.0,
-            wash_timer_done_flag: 1.0,
-        };
-        assert!(state.step_with(&too_cool, &mcu).is_err());
-        assert_eq!(state, WashCycleState::WashHeat);
-
-        // 6. Wash target temp >= 333.15 K and timer done -> Rinse
-        let hot_done = WashThermalTrigger {
-            water_temp_k: 335.15,
-            wash_timer_done_flag: 1.0,
-        };
-        assert_eq!(
-            state.step_with(&hot_done, &mcu).unwrap(),
-            WashCycleState::Rinse
-        );
-
-        // 7. Flood float triggered during Rinse -> immediate FloodFault
-        let flood = StageProgressTrigger {
-            stage_complete_flag: 0.0,
+        // A flood while filling isolates the heater and drains.
+        cycle.dispatch(1600.0, &start, &mut mcu);
+        let flood = WaterLevelTrigger {
+            fill_complete_flag: 0.0,
             flood_detected_flag: 1.0,
         };
-        assert_eq!(
-            state.step_with(&flood, &mcu).unwrap(),
-            WashCycleState::FloodFault
-        );
-
-        // 8. Flood cleared after emergency drain stage -> Drain -> Idle
-        let flood_cleared = StageProgressTrigger {
-            stage_complete_flag: 1.0,
-            flood_detected_flag: 0.0,
-        };
-        assert_eq!(
-            state.step_with(&flood_cleared, &mcu).unwrap(),
-            WashCycleState::Drain
-        );
-        assert_eq!(
-            state.step_with(&flood_cleared, &mcu).unwrap(),
-            WashCycleState::Idle
-        );
-
-        // 9. Nominal Dry -> Drain -> Idle path check
-        assert_eq!(state.step_with(&start, &mcu).unwrap(), WashCycleState::Fill);
-        assert_eq!(
-            state.step_with(&fill_ok, &mcu).unwrap(),
-            WashCycleState::WashHeat
-        );
-        assert_eq!(
-            state.step_with(&hot_done, &mcu).unwrap(),
-            WashCycleState::Rinse
-        );
-        let stage_done = StageProgressTrigger {
-            stage_complete_flag: 1.0,
-            flood_detected_flag: 0.0,
-        };
-        assert_eq!(
-            state.step_with(&stage_done, &mcu).unwrap(),
-            WashCycleState::Dry
-        );
-        assert_eq!(
-            state.step_with(&stage_done, &mcu).unwrap(),
-            WashCycleState::Drain
-        );
-        assert_eq!(
-            state.step_with(&stage_done, &mcu).unwrap(),
-            WashCycleState::Idle
-        );
+        assert!(cycle.dispatch(1610.0, &flood, &mut mcu).moved());
+        cycle.advance(1610.0, &mut mcu);
+        assert_eq!((cycle.state(), commands(&mcu)), (FloodFault, (false, false, true)));
+        assert!(cycle.dispatch(1620.0, &done, &mut mcu).moved());
+        assert_eq!(cycle.state(), Drain);
     }
 }
