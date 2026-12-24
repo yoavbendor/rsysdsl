@@ -246,6 +246,7 @@ fn emit_external_stubs(stubs: &BTreeMap<String, DefCategory>, out: &mut String) 
     for (name, category) in stubs {
         let kind = match category {
             DefCategory::Port => "port",
+            DefCategory::Connection => "connection(abstract)",
             DefCategory::Item => "item",
             DefCategory::Action => "action(abstract)",
             DefCategory::State => "state(abstract)",
@@ -323,6 +324,15 @@ fn part_refs(p: &PartDef, check: &mut dyn FnMut(&str, DefCategory)) {
     }
 }
 
+fn category_of_end(keyword: &str) -> DefCategory {
+    match keyword {
+        "requirement" => DefCategory::Requirement,
+        "port" => DefCategory::Port,
+        "item" => DefCategory::Item,
+        _ => DefCategory::Part,
+    }
+}
+
 fn collect_external_refs(
     pkg: &Package,
     global_defs: &GlobalDefs,
@@ -358,6 +368,14 @@ fn collect_external_refs(
             PackageMember::InterfaceDef(i) => {
                 for e in &i.ends {
                     check(&e.type_name, DefCategory::Port);
+                }
+            }
+            PackageMember::ConnectionDef(c) => {
+                for s in &c.specializes {
+                    check(s, DefCategory::Connection);
+                }
+                for e in &c.ends {
+                    check(&e.type_name, category_of_end(&e.kind_keyword));
                 }
             }
             PackageMember::ActionDef(a) => {
@@ -684,15 +702,7 @@ fn emit_rust_item_def(i: &ItemDef, enums: &Enums<'_>, out: &mut String) {
     if rname != i.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&i.name));
     }
-    if !i.specializes.is_empty() {
-        let specs = i
-            .specializes
-            .iter()
-            .map(|s| to_pascal_ident(s.rsplit("::").next().unwrap_or(s)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&i.specializes, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if i.attributes.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -1023,15 +1033,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
     if rname != p.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&p.name));
     }
-    if !p.specializes.is_empty() {
-        let specs = p
-            .specializes
-            .iter()
-            .map(|s| to_pascal_ident(s.rsplit("::").next().unwrap_or(s)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&p.specializes, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if p.items.is_empty() && p.attributes.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -1082,15 +1084,7 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
     if rname != i.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&i.name));
     }
-    if !i.specializes.is_empty() {
-        let specs = i
-            .specializes
-            .iter()
-            .map(|s| to_pascal_ident(s.rsplit("::").next().unwrap_or(s)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&i.specializes, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     let _ = writeln!(out, "    pub struct {rname} {{");
     let mut used = BTreeSet::new();
@@ -1117,6 +1111,14 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
     out.push('\n');
 }
 
+fn emit_rust_specializes(bases: &[String], out: &mut String) {
+    if !bases.is_empty() {
+        let names = bases.iter().map(|b| b.rsplit("::").next().unwrap_or(b));
+        let names: Vec<_> = names.map(to_pascal_ident).collect();
+        let _ = writeln!(out, "    #[sysml::specializes({})]", names.join(", "));
+    }
+}
+
 fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
@@ -1128,6 +1130,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
     if rname != c.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&c.name));
     }
+    emit_rust_specializes(&c.specializes, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if c.ends.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -1137,13 +1140,17 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
         for e in &c.ends {
             let fname = unique_ident(&to_snake_ident(&e.name), &mut used);
             let mut opts = vec![format!("kind = \"{}\"", escape_rust_str(&e.kind_keyword))];
+            if e.is_ref {
+                opts.push("ref".to_string());
+            }
             if let Some(m) = &e.multiplicity {
                 opts.push(format!("mult = \"{}\"", m.render()));
             }
             for sub in &e.subsets {
                 opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
             }
-            let _ = writeln!(out, "        #[sysml::end({})]", opts.join(", "));
+            let attr = if e.is_end { "end" } else { "part" };
+            let _ = writeln!(out, "        #[sysml::{attr}({})]", opts.join(", "));
             let _ = writeln!(
                 out,
                 "        #[sysml::name = \"{}\"]",
@@ -1168,15 +1175,7 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
     if rname != a.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
     }
-    if !a.specializes.is_empty() {
-        let specs = a
-            .specializes
-            .iter()
-            .map(|s| to_pascal_ident(s.rsplit("::").next().unwrap_or(s)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&a.specializes, out);
     for step in &a.steps {
         if let Some(st) = &step.type_name {
             let sty = to_pascal_ident(st.rsplit("::").next().unwrap_or(st));
@@ -1250,15 +1249,7 @@ fn emit_rust_state_def(s: &StateDef, out: &mut String) {
     if rname != s.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&s.name));
     }
-    if !s.specializes.is_empty() {
-        let specs = s
-            .specializes
-            .iter()
-            .map(|sp| to_pascal_ident(sp.rsplit("::").next().unwrap_or(sp)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&s.specializes, out);
     if let Some(da) = &s.do_action {
         let steps = da
             .steps
@@ -1308,15 +1299,7 @@ fn emit_rust_requirement_def(
     if rname != r.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&r.name));
     }
-    if !r.specializes.is_empty() {
-        let specs = r
-            .specializes
-            .iter()
-            .map(|sp| to_pascal_ident(sp.rsplit("::").next().unwrap_or(sp)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "    #[sysml::specializes({specs})]");
-    }
+    emit_rust_specializes(&r.specializes, out);
     match r.safety_goal.as_ref().map(safety::goal) {
         Some(Ok(line)) => drop(writeln!(out, "    {line}")),
         Some(Err(why)) => drop_construct(

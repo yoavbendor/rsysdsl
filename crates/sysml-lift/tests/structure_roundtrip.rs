@@ -240,3 +240,26 @@ fn example_water_cycle() {
 fn example_px4() {
     example("px4", &px4_fmuv6x::build_cycle4_model());
 }
+
+/// The ends of a connection definition, what is not an end, and what it specializes.
+#[test]
+fn connection_definitions() {
+    let text = "package M {
+        part def P;
+        port def Q;
+        connection def Base;
+        connection def Hose :> Base {
+            end part inlet : P[1];
+            end ref port outlet : Q;
+            end tag : P;
+            ref part owner : P;
+            part clamp : P;
+        }
+    }";
+    let units = [("m.sysml".to_string(), text.to_string())];
+    let written = sysml_emit::emit_model(&lift_sysml_units(&units).model);
+    for line in text.lines().map(str::trim) {
+        assert!(written.contains(line), "{line} is not in\n{written}");
+    }
+    check_units("connection-def", &units, &[]);
+}

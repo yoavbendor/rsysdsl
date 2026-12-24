@@ -27,6 +27,7 @@ const LOSSES: &[(&str, &str)] = &[
     ("third end", "part def P { part a; part b; part Lost; connection connect (a, b, Lost.x); }"),
     ("dependency", "part def A; part def B; part def P { dependency from A to B, Lost; }"),
     ("nested attribute", "part def P { attribute a { attribute b { part Lost; } } }"),
+    ("attribute of a connection", "connection def C { attribute x = Lost; }"),
     ("subject", "part def D; requirement def R { subject s : D { part Lost; } }"),
 ];
 

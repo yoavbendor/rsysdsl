@@ -459,6 +459,8 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
     for field in item.fields.iter_mut().filter(|f| f.ident.is_some()) {
         let (_, name) = field_names(field)?;
         let args = args_of(&field.attrs, &["end", "part", "requirement_ref"])?;
+        let is_end = field.attrs.iter().any(|a| is_sysml_attr(a, "end"));
+        let is_ref = args.has_flag("ref");
         let kind = args.get_str("kind").unwrap_or_else(|| "part".to_string());
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let (type_name, _, rust_mult) = analyze_rust_type(&field.ty);
@@ -466,7 +468,8 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
         let mult = quote_opt_mult(&mult.or(rust_mult));
         ends.push(quote! {
             ::sysml_dsl::ir::ConnectionEndDecl {
-                is_ref: true,
+                is_end: #is_end,
+                is_ref: #is_ref,
                 kind_keyword: ::std::string::String::from(#kind),
                 name: ::std::string::String::from(#name),
                 type_name: ::std::string::String::from(#type_name),
@@ -485,10 +488,15 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
         doc,
         name,
         is_abstract,
+        bases,
+        base_names,
         ..
     } = &def;
     Ok(quote! {
         #item
+
+        // Each base must exist.
+        #(const _: ::core::marker::PhantomData<#bases> = ::core::marker::PhantomData;)*
 
         #reflect
         impl #ident {
@@ -497,7 +505,7 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
                     name: ::std::string::String::from(#name),
                     is_abstract: #is_abstract,
                     doc: #doc,
-                    specializes: ::std::vec![],
+                    specializes: #base_names,
                     ends: ::std::vec![#(#ends),*],
                 }
             }

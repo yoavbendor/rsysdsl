@@ -813,21 +813,24 @@ fn emit_connection_def(c: &ConnectionDef, level: usize, out: &mut String) {
         let _ = writeln!(out, " {{");
         emit_doc(&c.doc, level + 1, out);
         for end in &c.ends {
+            let end_kw = if end.is_end { "end " } else { "" };
             let ref_kw = if end.is_ref { "ref " } else { "" };
             let mult = end
                 .multiplicity
                 .as_ref()
                 .map(|m| m.render())
                 .unwrap_or_default();
+            let keyword = match end.kind_keyword.as_str() {
+                "" => String::new(),
+                word => format!("{word} "),
+            };
             let _ = write!(
                 out,
-                "{}{ref_kw}{} {}{mult} : {}",
+                "{}{end_kw}{ref_kw}{keyword}{}{}",
                 indent(level + 1),
-                end.kind_keyword,
                 escape_sysml_name(&end.name),
-                format_qualified(&end.type_name)
+                typing(Some(&end.type_name), &mult, &end.subsets)
             );
-            emit_specializes(&end.subsets, out);
             let _ = writeln!(out, ";");
         }
         let _ = writeln!(out, "{ind}}}");

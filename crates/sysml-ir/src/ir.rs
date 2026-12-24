@@ -715,6 +715,9 @@ pub struct InterfaceDef {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionEndDecl {
+    /// `end`: one of the things the connection connects, not a part of the connection itself.
+    #[serde(default)]
+    pub is_end: bool,
     pub is_ref: bool,
     pub kind_keyword: String,
     pub name: String,

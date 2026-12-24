@@ -154,23 +154,13 @@ impl LifterCtx {
         for m in members(&def.body) {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Usage(u) => {
-                    self.check_body(at, "end", u, |_| false);
-                    let keyword = match u.kind {
-                        ast::UsageKind::Requirement => "requirement",
-                        ast::UsageKind::Port => "port",
-                        ast::UsageKind::Item => "item",
-                        _ => "part",
-                    };
-                    out.ends.push(ConnectionEndDecl {
-                        is_ref: u.prefix.is_ref,
-                        kind_keyword: keyword.to_string(),
-                        name: name_of(&u.declaration.id).unwrap_or_else(|| "end".to_string()),
-                        type_name: type_of(u).unwrap_or_default(),
-                        multiplicity: multiplicity_of(u),
-                        subsets: all_subsets(&u.declaration),
-                    });
-                }
+                ast::MemberKind::Usage(u) => match end_keyword(u) {
+                    Some(keyword) => {
+                        self.check_body(at, "end", u, |_| false);
+                        out.ends.push(connection_end(u, keyword));
+                    }
+                    None => self.unsupported_member(at, m, "connection def"),
+                },
                 _ => self.unsupported_member(at, m, "connection def"),
             }
         }
@@ -575,5 +565,32 @@ fn analysis_param(u: &ast::Usage) -> AnalysisParam {
         multiplicity: multiplicity_of(u),
         value,
         unit,
+    }
+}
+
+/// The word that says what an end of a connection is. `None`: something the model has no place for.
+fn end_keyword(u: &ast::Usage) -> Option<&'static str> {
+    match u.kind {
+        _ if u.prefix.end_cross.is_some() => None,
+        ast::UsageKind::Part => Some("part"),
+        ast::UsageKind::Requirement => Some("requirement"),
+        ast::UsageKind::Port => Some("port"),
+        ast::UsageKind::Item => Some("item"),
+        ast::UsageKind::Occurrence => Some("occurrence"),
+        // `end a : A;`
+        ast::UsageKind::Default if u.prefix.is_end => Some(""),
+        _ => None,
+    }
+}
+
+fn connection_end(u: &ast::Usage, keyword: &str) -> ConnectionEndDecl {
+    ConnectionEndDecl {
+        is_end: u.prefix.is_end,
+        is_ref: u.prefix.is_ref,
+        kind_keyword: keyword.to_string(),
+        name: name_of(&u.declaration.id).unwrap_or_else(|| "end".to_string()),
+        type_name: type_of(u).unwrap_or_default(),
+        multiplicity: multiplicity_of(u),
+        subsets: all_subsets(&u.declaration),
     }
 }
