@@ -675,7 +675,6 @@ impl<'a> DimVal<'a> {
     pub const fn div(self, o: Self) -> Self {
         match (self.kind, o.kind) {
             (DimKind::Unknown, _) | (_, DimKind::Unknown) => DimVal::UNKNOWN,
-            (DimKind::Wildcard, DimKind::Wildcard) => DimVal::WILDCARD,
             (_, DimKind::Wildcard) => self,
             _ => DimVal::known(self.unit.div(o.unit)),
         }

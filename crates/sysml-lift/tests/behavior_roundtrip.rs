@@ -136,7 +136,7 @@ fn names_and_plain_steps_are_read() {
     assert_eq!((plain.steps.len(), plain.body.len()), (2, 0));
     assert!(plain.has_initial_start && plain.has_done);
     assert_eq!(plain.doc.as_deref(), Some("why\nand how"));
-    for other in ["assign x := 1;", "first other;", "action b { in x = 1; }", "action b = c;", "first on then off;"] {
+    for other in ["assign x := 1;", "first other;", "action b { in x = 1; }", "action b = c;", "first on then off;", "first on then done;", "then off;"] {
         let full = blink(&text.replace("blink {", &format!("blink {{ doc /* why */ /* and how */ {other}")));
         assert_eq!((full.steps.len(), full.body.len()), (0, 5), "{other}");
         assert_eq!(full.doc.as_deref(), Some("why\nand how"));
@@ -167,6 +167,12 @@ package P {
         else again;
     }
 
+    action def Nest {
+        action outer {
+            action inner;
+        }
+    }
+
     state def Mode {
         entry action twice[2] : Go;
         state a;
@@ -178,6 +184,7 @@ package P {
                 resolveBy = \"detailed\";
             }
         }
+        transition first b accept Real do action : Go then a;
     }
 }
 ";
@@ -363,4 +370,18 @@ fn behavior_without_a_rust_form_is_reported() {
     assert!(rust.contains("unsupported in Rust DSL"), "{rust}");
     // The rest still compiles.
     common::run_generated("behavior-declared", &rust);
+}
+
+#[test]
+fn the_name_of_a_satisfy_is_kept_and_reported_where_rust_has_no_place_for_it() {
+    let text = "package P { requirement def R; satisfy requirement a : R by x;
+        part def Q { satisfy requirement b : R; } requirement whole { satisfy requirement c : R; } }";
+    let again = emit_model(&lift_sysml_units(&[("m.sysml".into(), text.into())]).model);
+    for name in ["a", "b", "c"] {
+        assert!(again.contains(&format!("satisfy requirement {name} : R")), "{name}: {again}");
+    }
+    let (_, dropped) = to_rust(text);
+    let mut names: Vec<_> = dropped.iter().filter(|d| d.kind == "satisfy_name").map(|d| d.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a", "b", "c"]);
 }

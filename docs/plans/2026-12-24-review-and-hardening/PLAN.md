@@ -190,11 +190,20 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
   had stopped early: at a depth limit, or at the first violation of another requirement. It is now
   `Skipped`, reports say `exhaustive`, and `all_passed` is false when something was skipped.
 - `perform action a { ... }` in a part lost its arguments and steps on reading, without a word.
+- `satisfy requirement r1 : MaxMass;` with a name counted as a satisfy of `r1`, so the audit called `MaxMass`
+  an orphan. The name is now kept beside the requirement.
+- Most gates of the audit (what blocks `preliminary`, `detailed`, `release`; what a strict audit refuses) had
+  no test. All were right. `audit_gates.rs` now adds one fault at a time to a model that clears them all.
 - Comparisons in the state search that could never matter, and one formula written three times: removed.
+- For phase 2: a plain list of steps can be stored in two ways in the model (`steps` or `body`) with the same
+  text; one would do.
+
+Of 825 bugs planted in the five files, 33 go unnoticed: 31 change only speed or nothing at all, 2 still need
+a test. The reason stands beside each.
 
 `scripts/planted-bugs.py` holds the list of files. CI runs a quarter of it every
 week, not every night as planned: a night would cost more minutes than the rest of the CI together.
-`tests/planted-bugs.txt` lists the bugs that no test notices yet and may only get shorter. Still to join:
+`tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Still to join:
 `expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models

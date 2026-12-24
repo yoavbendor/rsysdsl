@@ -1385,6 +1385,26 @@ mod tests {
     }
 
     #[test]
+    fn a_trace_to_a_deadlock_ends_there_whatever_lies_deeper() {
+        let m = CounterModel { limit: 6, deadlock_at: Some(2), inv_max: 4 };
+        let cfg = BfsConfig { continue_past_violations: true, ..BfsConfig::default() };
+        let found = check_bfs(&m, &cfg).violations;
+        let stuck = found.iter().find(|v| v.kind == ViolationKind::Deadlock).unwrap();
+        let states: Vec<_> = stuck.trace.iter().flatten().map(|s| s.state.as_str()).collect();
+        assert_eq!(states, ["x=0", "x=2"]);
+    }
+
+    #[test]
+    fn a_state_first_seen_by_a_detour_is_searched_again_by_the_short_way() {
+        // 0, 2, 4, 6; the search goes to 2 by way of 1 first.
+        let found = check_dfid(&CounterModel { limit: 6, deadlock_at: None, inv_max: 5 }, 10, true);
+        assert_eq!(found.violations[0].first_depth, 3);
+        // The first state and the step from it.
+        let found = check_dfid(&CounterModel { limit: 1, deadlock_at: None, inv_max: 1 }, 1, true);
+        assert_eq!((found.generated_states, found.distinct_states), (2, 2));
+    }
+
+    #[test]
     fn a_violation_in_the_first_state_ends_the_search_unless_told_to_go_on() {
         /// 0 is wrong; from each state to the next, up to 5.
         struct WrongStart;

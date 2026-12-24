@@ -1,1 +1,34 @@
 # Bugs that no test notices, and why that is right. See scripts/planted-bugs.py; may only get shorter.
+crates/sysml-emit/src/audit.rs: replace default_maturity -> TbdPhase with Default::default()  # `concept` is the default of the type as well
+crates/sysml-lift/src/behavior.rs: replace match guard *is_default || guard.is_some() with true in lift_node  # without condition and `else` it is a succession, read above
+crates/sysml-lift/src/behavior.rs: replace && with || in lift_transition  # an effect with both a reference and a type; no test yet
+crates/sysml-sim/src/bfs.rs: replace match guard c.len() < FRONTIER_CHUNK_CAP with true in Chunks<T>::push  # speed only
+crates/sysml-sim/src/bfs.rs: replace match guard c.len() < FRONTIER_CHUNK_CAP with false in Chunks<T>::push  # speed only
+crates/sysml-sim/src/bfs.rs: replace < with == in Chunks<T>::push  # speed only
+crates/sysml-sim/src/bfs.rs: replace < with > in Chunks<T>::push  # speed only
+crates/sysml-sim/src/bfs.rs: replace < with <= in Chunks<T>::push  # speed only
+crates/sysml-sim/src/bfs.rs: replace || with && in par_over  # speed only
+crates/sysml-sim/src/bfs.rs: replace <= with > in par_over  # speed only
+crates/sysml-sim/src/bfs.rs: replace <= with > in par_over  # speed only
+crates/sysml-sim/src/bfs.rs: replace || with && in check_bfs  # a full table is reported either way, this only stops earlier
+crates/sysml-sim/src/bfs.rs: delete ! in check_bfs  # speed only
+crates/sysml-sim/src/bfs.rs: replace && with || in check_bfs  # speed only
+crates/sysml-sim/src/bfs.rs: replace && with || in reconstruct_traces  # speed only: how far to look for a violation that is there
+crates/sysml-sim/src/bfs.rs: replace < with <= in reconstruct_traces  # speed only: how far to look for a violation that is there
+crates/sysml-sim/src/bfs.rs: replace || with && in reconstruct_traces  # speed only: how far to look for a violation that is there
+crates/sysml-sim/src/bfs.rs: replace + with * in reconstruct_traces  # speed only: how far to look for a violation that is there
+crates/sysml-sim/src/bfs.rs: replace match guard prev_d < next_d with false in check_dfid::dfs  # speed only
+crates/sysml-sim/src/bfs.rs: replace < with > in check_dfid::dfs  # a state is first seen at its shortest depth
+crates/sysml-sim/src/bfs.rs: replace < with <= in check_dfid::dfs  # speed only: the next call returns at once
+crates/sysml-sim/src/bfs.rs: replace + with * in <impl BfsModel for IrFsmModel<'a>>::fingerprint  # another number for the same state
+crates/sysml-sim/src/bfs.rs: delete field threads from struct BfsConfig expression in check_one_state_def  # speed and memory only
+crates/sysml-sim/src/bfs.rs: delete field slots from struct BfsConfig expression in check_one_state_def  # speed and memory only
+crates/sysml-sim/src/bfs.rs: delete field check_deadlocks from struct BfsConfig expression in check_one_state_def  # the default
+crates/sysml-sim/src/bfs.rs: replace * with + in check_one_state_def  # speed and memory only
+crates/sysml-sim/src/bfs.rs: delete field reconstruct_traces from struct BfsConfig expression in check_one_state_def  # the default
+crates/sysml-sim/src/bfs.rs: replace * with / in check_one_state_def  # speed and memory only
+crates/sysml-core/src/units.rs: replace * with / in Dim::powi  # only ever called with -1
+crates/sysml-core/src/units.rs: replace < with <= in Unit::powi  # differs only for power 0, where the loop never runs
+crates/sysml-core/src/units.rs: replace && with || in check_unit  # a `^` at the end does not parse, checked before
+crates/sysml-core/src/units.rs: replace < with <= in check_unit  # a `^` at the end does not parse, checked before
+crates/sysml-core/src/units.rs: replace || with && in DimVal<'a>::same_scale  # one side in °C, the other computed; no test yet
