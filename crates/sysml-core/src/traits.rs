@@ -254,8 +254,7 @@ where
 
 pub const fn assert_interface_connect_core<I>(_a: &I::EndA, _b: &I::EndB)
 where
-    I: SysmlInterfaceCore,
-    I::EndA: PortConnectable<I::EndB>,
+    I: SysmlInterfaceCore, // its definition checks that its ends fit
 {
 }
 

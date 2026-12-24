@@ -70,6 +70,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         impl ::sysml_dsl::core_contracts::SysmlItemCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
         }
+        impl ::sysml_dsl::core_contracts::FlowEnd<#ident> for #ident {}
 
         #field_unit_fn
 
@@ -89,6 +90,74 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
         #(#spec_impls)*
     })
+}
+
+/// A definition with attributes only: `attribute def` or `flow def`.
+pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let kv: KvArgs = syn::parse2(args)?;
+    let rcfg = reflect_cfg(has_no_std_mode(&kv, &item.attrs));
+    let doc = quote_opt_str(&extract_doc(&item.attrs));
+    let is_abstract = kv.has_flag("abstract");
+    let name = extract_sysml_name_override(&item.attrs)?
+        .or_else(|| kv.get_str("name"))
+        .unwrap_or_else(|| item.ident.to_string());
+    let mut bases = kv.get_all_str("specializes");
+    let mut base_checks = Vec::new();
+    for attr in item.attrs.iter().filter(|a| is_sysml_attr(a, "specializes")) {
+        for base in attr.parse_args::<PathList>()?.paths {
+            bases.push(path_to_sysml_string(&base));
+            base_checks.push(quote!(const _: fn(&#base) = |_| {};));
+        }
+    }
+    let bases = quote_vec_str(&bases);
+    let auto_default = crate::util::build_auto_default_impl(&item)?;
+    let field_units = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
+    let mut attributes = Vec::new();
+    for field in &mut item.fields {
+        let fname = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+        attributes.push(build_attr_usage_tokens(&fname, &field.ty, &field.attrs)?);
+        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+    }
+    crate::tbd::reject_tbd(&item.attrs, kind)?;
+    item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+    ensure_default_derives(&mut item, auto_default.is_empty());
+    let ident = &item.ident;
+    let (def, nested) = match kind {
+        "flow_def" => (quote!(FlowDef), quote!()),
+        _ => (quote!(AttributeDef), nested_impl(ident, &rcfg, quote!(Self::__sysml_def()))),
+    };
+    Ok(quote! {
+        #item
+        #auto_default
+        #field_units
+        #rcfg
+        impl #ident {
+            #[doc(hidden)]
+            pub fn __sysml_def() -> ::sysml_dsl::ir::#def {
+                ::sysml_dsl::ir::#def {
+                    name: ::std::string::String::from(#name),
+                    is_abstract: #is_abstract,
+                    doc: #doc,
+                    specializes: #bases,
+                    attributes: ::std::vec![#(#attributes),*],
+                }
+            }
+        }
+        #nested
+        #(#base_checks)*
+    })
+}
+
+/// The definition can stand inside a part: `#[sysml::nested(T)]`.
+fn nested_impl(ident: &syn::Ident, rcfg: &TokenStream, def: TokenStream) -> TokenStream {
+    quote! {
+        #rcfg
+        impl ::sysml_dsl::ir::SysmlNested for #ident {
+            fn nest(part: &mut ::sysml_dsl::ir::PartDef) {
+                ::sysml_dsl::ir::nest_member(part, #def);
+            }
+        }
+    }
 }
 
 pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream> {
@@ -126,11 +195,17 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let variants_tok = quote_vec_str(value_names.as_ref().unwrap_or(&variant_names));
+    let nested = nested_impl(
+        ident,
+        &rcfg,
+        quote!(<Self as ::sysml_dsl::ir::SysmlEnum>::enum_def()),
+    );
 
     Ok(quote! {
         #item
 
         #values_impls
+        #nested
 
         impl ::sysml_dsl::core_contracts::SysmlEnumCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
@@ -200,6 +275,7 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     let mut item_tokens = Vec::new();
     let mut attr_tokens = Vec::new();
     let mut item_type_checks = Vec::new();
+    let mut carried: Vec<syn::Type> = Vec::new();
     let mut all_inout = true;
     let mut has_any_item = false;
     let mut declared_field_names: Vec<String> = Vec::new();
@@ -293,6 +369,9 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 let (ty_name, _, mult) = analyze_rust_type(&field.ty);
                 let mult_tok = quote_opt_mult(&mult);
                 let fty = &field.ty;
+                if !carried.contains(fty) {
+                    carried.push(fty.clone());
+                }
                 item_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#fty>(); });
                 item_tokens.push(quote! {
                     ::sysml_dsl::ir::DirectedItem {
@@ -380,6 +459,8 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 d
             }
         }
+
+        #(impl ::sysml_dsl::core_contracts::FlowEnd<#carried> for #ident {})*
 
         impl ::sysml_dsl::core_contracts::PortConnectable<::sysml_dsl::core_contracts::Conjugated<#ident>> for #ident {}
         #symmetric_impls
@@ -504,10 +585,20 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
         (
             quote!(#end_a),
             quote!(#end_b),
-            quote! {
-                const _: fn() = || {
-                    ::sysml_dsl::core_contracts::assert_interface_ends_core::<#end_a, #end_b>();
-                };
+            if kv.has_flag("adapts") {
+                // The interface itself says how two unlike ports fit.
+                quote! {
+                    const _: fn() = || {
+                        ::sysml_dsl::core_contracts::assert_port_core::<#end_a>();
+                        ::sysml_dsl::core_contracts::assert_port_core::<#end_b>();
+                    };
+                }
+            } else {
+                quote! {
+                    const _: fn() = || {
+                        ::sysml_dsl::core_contracts::assert_interface_ends_core::<#end_a, #end_b>();
+                    };
+                }
             },
             quote!(true),
         )

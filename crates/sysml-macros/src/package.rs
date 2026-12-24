@@ -196,6 +196,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     };
 
     let mut member_tokens = Vec::new();
+    let link_tokens = package_links(&item.attrs)?;
     let mut probe_tokens: Vec<TokenStream> = Vec::new();
     if let Some((_, ref mut items)) = item.content {
         check_duplicate_req_ids(items)?;
@@ -218,7 +219,10 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                             had_import = true;
                         }
                     }
-                    if !had_import {
+                    if c.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
+                        let usage = crate::constant::attribute_usage(c)?;
+                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::AttributeUsage(#usage)));
+                    } else if !had_import {
                         return Err(syn::Error::new_spanned(
                             c,
                             "unmodeled `const` is forbidden inside `#[sysml::package]` (semantic leakage prevented): declare values as `#[sysml::attr(value = ...)]` or annotate imports with `#[sysml::import(...)]`",
@@ -243,7 +247,15 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     if is_no_std {
                         s.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
                     }
-                    if s.attrs.iter().any(|a| {
+                    if s.attrs.iter().any(is_inline) {
+                        // It is written where a part has it.
+                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "part") && has_flag(a, "usage")) {
+                        member_tokens.push(quote! {
+                            ::sysml_dsl::ir::PackageMember::PartUsage(#id::__sysml_usage())
+                        });
+                    } else if let Some(def) = features_def(&s.attrs) {
+                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::#def(#id::__sysml_def())));
+                    } else if s.attrs.iter().any(|a| {
                         ["part", "module", "product_core", "feature", "product"]
                             .iter()
                             .any(|n| is_sysml_attr(a, n))
@@ -320,10 +332,10 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     if is_no_std {
                         e.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
                     }
-                    if e.attrs.iter().any(|a| is_sysml_attr(a, "data")) {
+                    if e.attrs.iter().any(is_inline) {
+                        // It is written where a part has it.
+                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "data")) {
                         member_tokens.push(quote!(#id::__sysml_members()));
-                    } else if e.attrs.iter().any(is_inline_state) {
-                        // `#[sysml::state(inline)]`: it is written where a part exhibits it.
                     } else if e.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::StateDef(<#id as ::sysml_dsl::ir::SysmlState>::state_def())
@@ -405,6 +417,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
             }
         }
 
+        member_tokens.extend(link_tokens);
         let doc_tok = quote_opt_str(&doc);
         let builder_fn: Item = syn::parse2(quote! {
             /// Deterministically builds the `sysml_ir::Package` IR for this module.
@@ -444,9 +457,67 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     Ok(quote!(#source_errors #logic_errors #item))
 }
 
-/// `#[sysml::state(inline, ...)]`
-fn is_inline_state(attr: &syn::Attribute) -> bool {
-    is_sysml_attr(attr, "state")
-        && matches!(&attr.meta, syn::Meta::List(_))
-        && attr.parse_args::<KvArgs>().is_ok_and(|kv| kv.has_flag("inline"))
+/// `#[sysml::state(inline)]`, `#[sysml::part(inline)]`, `#[sysml::enum_def(inline)]`, ..: written
+/// inside the part that has it, not in the package.
+fn is_inline(attr: &syn::Attribute) -> bool {
+    ["state", "part", "enum_def", "attribute_def", "data"]
+        .iter()
+        .any(|n| is_sysml_attr(attr, n))
+        && ["inline", "snapshot", "timeslice"].iter().any(|f| has_flag(attr, f))
+}
+
+fn has_flag(attr: &syn::Attribute, flag: &str) -> bool {
+    matches!(&attr.meta, syn::Meta::List(_))
+        && attr.parse_args::<KvArgs>().is_ok_and(|kv| kv.has_flag(flag))
+}
+
+/// `#[sysml::attribute_def]` / `#[sysml::flow_def]`: the package member they are.
+fn features_def(attrs: &[syn::Attribute]) -> Option<TokenStream> {
+    let has = |n: &str| attrs.iter().any(|a| is_sysml_attr(a, n));
+    has("attribute_def")
+        .then(|| quote!(AttributeDef))
+        .or_else(|| has("flow_def").then(|| quote!(FlowDef)))
+}
+
+/// `flows`, `allocate` and `satisfy` on the package itself; their ends are SysML paths as text.
+fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
+    let mut members = Vec::new();
+    for attr in attrs {
+        if is_sysml_attr(attr, "flows") {
+            let (usage, _) = attr.parse_args::<crate::links::FlowArgs>()?.expand(None);
+            members.push(quote!(::sysml_dsl::ir::PackageMember::FlowUsage(#usage)));
+        } else if is_sysml_attr(attr, "allocate") {
+            let kv: KvArgs = attr.parse_args()?;
+            let name = quote_opt_str(&kv.get_str("name"));
+            let (from, to) = (required(attr, &kv, "from")?, required(attr, &kv, "to")?);
+            members.push(quote!(::sysml_dsl::ir::PackageMember::Allocation(
+                ::sysml_dsl::ir::AllocationUsage {
+                    name: #name,
+                    from: ::std::string::String::from(#from),
+                    to: ::std::string::String::from(#to),
+                    doc: ::std::option::Option::None,
+                }
+            )));
+        } else if is_sysml_attr(attr, "satisfy") {
+            let kv: KvArgs = attr.parse_args()?;
+            let requirement = required(attr, &kv, "requirement")?;
+            let (by, asserted) = (quote_opt_str(&kv.get_str("by")), kv.has_flag("assert"));
+            members.push(quote!(::sysml_dsl::ir::PackageMember::Satisfy(
+                ::sysml_dsl::ir::SatisfyStmt {
+                    asserted: #asserted,
+                    is_typed: false,
+                    requirement: ::std::string::String::from(#requirement),
+                    by: #by,
+                    bindings: ::std::vec![],
+                }
+            )));
+        }
+    }
+    Ok(members)
+}
+
+fn required(attr: &syn::Attribute, kv: &KvArgs, key: &str) -> syn::Result<String> {
+    kv.get_str(key).ok_or_else(|| {
+        syn::Error::new_spanned(attr, format!("on a package, `{key} = \"SysML path\"` is needed"))
+    })
 }

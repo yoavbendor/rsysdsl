@@ -1022,7 +1022,9 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
     // Same rule as `initial_state()`: the `#[sysml::initial]` variant, else the first one.
-    let initial_state_tok = quote_opt_str(&initial_sysml_name.or(first_sysml_name));
+    let stated = !kv.has_flag("unstated_start");
+    let initial_state_tok =
+        quote_opt_str(&initial_sysml_name.or(first_sysml_name).filter(|_| stated));
     let subject_type_str = subject_ty.as_ref().map(path_to_sysml_string);
     let subject_type_tok = quote_opt_str(&subject_type_str);
 

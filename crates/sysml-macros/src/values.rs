@@ -650,6 +650,13 @@ fn finish(
                 #members
             }
         }
+        impl ::sysml_dsl::ir::SysmlNested for #ident {
+            fn nest(part: &mut ::sysml_dsl::ir::PartDef) {
+                for m in Self::__sysml_members() {
+                    ::sysml_dsl::ir::nest_member(part, m);
+                }
+            }
+        }
     })
 }
 

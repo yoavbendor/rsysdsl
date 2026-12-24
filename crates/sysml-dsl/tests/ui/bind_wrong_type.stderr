@@ -1,0 +1,16 @@
+error[E0308]: mismatched types
+  --> tests/ui/bind_wrong_type.rs:45:5
+   |
+45 |     #[sysml::part]
+   |     ^^^^^^^^^^^^^^ expected `&Quantity`, found `&bool`
+46 |     #[sysml::bind(camera.supply = camera.ready)]
+   |                   ------ arguments to this function are incorrect
+   |
+   = note: expected reference `&sysml_dsl::Quantity`
+              found reference `&bool`
+note: function defined here
+  --> $WORKSPACE/crates/sysml-core/src/links.rs
+   |
+   | pub const fn assert_bound<T>(_one: &T, _other: &T) {}
+   |              ^^^^^^^^^^^^
+   = note: this error originates in the attribute macro `sysml::part` (in Nightly builds, run with -Z macro-backtrace for more info)

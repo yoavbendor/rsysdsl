@@ -256,6 +256,9 @@ impl<'a> Behaviors<'a> {
         if inline {
             options.push("inline".to_string());
         }
+        if s.initial_state.is_none() && !s.states.is_empty() {
+            options.push("unstated_start".to_string());
+        }
         if let Some(t) = &s.subject_type {
             options.push(format!("subject = {}", to_pascal_ident(simple(t))));
         }

@@ -126,11 +126,12 @@ pub fn extract_sysml_name_override(attrs: &[Attribute]) -> syn::Result<Option<St
 
 /// Convert a `syn::Path` to a SysML qualified name string (`A::B`).
 pub fn path_to_sysml_string(path: &Path) -> String {
-    path.segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect::<Vec<_>>()
-        .join("::")
+    let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    match names.first().map(String::as_str) {
+        // Where a type is in the crate is not where it is in the model.
+        Some("crate" | "self" | "super") => names.last().cloned().unwrap_or_default(),
+        _ => names.join("::"),
+    }
 }
 
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
@@ -550,6 +551,10 @@ pub fn quote_opt_mult(opt: &Option<(Option<String>, String)>) -> TokenStream {
 pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
     const HELPER_NAMES: &[&str] = &[
         "entry",
+        "flows",
+        "bind",
+        "nested",
+        "portions",
         "during",
         "subaction",
         "exit",
@@ -848,13 +853,15 @@ pub fn build_attr_usage_tokens(
         _ => quote_opt_str(&value),
     };
     let unit_tok = quote_opt_str(&unit);
+    let short_name = quote_opt_str(&kv.get_str("short_name"));
+    let (is_private, is_nonunique) = (kv.has_flag("private"), kv.has_flag("nonunique"));
 
     Ok(quote! {
         ::sysml_dsl::ir::AttributeUsage {
-            short_name: ::std::option::Option::None,
+            short_name: #short_name,
             name: #name_tok,
-            is_private: false,
-            is_nonunique: false,
+            is_private: #is_private,
+            is_nonunique: #is_nonunique,
             type_name: #ty_tok,
             subsets: #subsets_tok,
             redefines: #redefines_tok,

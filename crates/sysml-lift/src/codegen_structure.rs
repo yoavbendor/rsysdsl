@@ -1,0 +1,313 @@
+//! SysML structure as Rust: flows, bindings, nested definitions, part usages with bodies and
+//! package attributes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use sysml_ir::*;
+
+use crate::codegen::{escape_rust_str, to_pascal_ident, to_snake_ident};
+
+/// How a part is written: a definition, or a struct that is a usage, with what goes beside it.
+#[derive(Default)]
+pub(crate) struct PartForm {
+    /// The Rust name, when it is not the one made from the SysML name.
+    pub rust_name: Option<String>,
+    /// Arguments of `#[sysml::part(..)]` for a usage.
+    pub args: Vec<String>,
+    /// The struct with the body of each nested part that has one.
+    pub bodies: BTreeMap<usize, String>,
+    /// Further `#[sysml::..]` lines.
+    pub lines: Vec<String>,
+}
+
+/// The arguments that make a struct a usage: `usage` in a package, `inline` in a part.
+pub(crate) fn usage_args(form: &str, u: &PartUsage) -> Vec<String> {
+    let mut args = vec![form.to_string()];
+    let quoted = |key: &str, v: &str| format!("{key} = \"{}\"", escape_rust_str(v));
+    args.extend(u.subsets.iter().map(|s| quoted("subsets", s)));
+    args.extend(u.redefines.iter().map(|s| quoted("redefines", s)));
+    if form != "usage" {
+        return args; // the rest is on the field, or has no meaning
+    }
+    let flags = [
+        (u.name.is_none(), "anonymous"),
+        (u.is_ref, "ref"),
+        (u.is_bare_ref, "bare_ref"),
+        (u.is_ordered, "ordered"),
+        (u.value_is_bound, "bound"),
+    ];
+    args.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
+    args.extend(u.multiplicity.iter().map(|m| quoted("mult", &m.render())));
+    args.extend(u.default_value.iter().map(|v| quoted("default", v)));
+    args
+}
+
+/// A name that is not taken yet; it is taken afterwards.
+pub(crate) fn free_name(want: String, taken: &mut BTreeSet<String>) -> String {
+    let mut name = want.clone();
+    let mut n = 2;
+    while !taken.insert(name.clone()) {
+        name = format!("{want}{n}");
+        n += 1;
+    }
+    name
+}
+
+/// The definitions a feature path goes through.
+pub(crate) struct Features<'a> {
+    parts: BTreeMap<&'a str, &'a PartDef>,
+    ports: BTreeMap<&'a str, &'a PortDef>,
+}
+
+/// Where a path has come to.
+enum At<'a> {
+    Part(PartDef),
+    Port(&'a PortDef),
+    End,
+}
+
+/// A feature path in Rust, and the type at its end.
+pub(crate) struct RustPath {
+    pub path: String,
+    pub ty: String,
+}
+
+fn simple(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name).trim()
+}
+
+fn is_many(m: &Option<Multiplicity>) -> bool {
+    m.as_ref().is_some_and(|m| m.upper == "*" || m.lower.is_some())
+}
+
+impl<'a> Features<'a> {
+    pub fn new(model: &'a Model) -> Self {
+        let mut all = Features {
+            parts: BTreeMap::new(),
+            ports: BTreeMap::new(),
+        };
+        model.packages.iter().for_each(|p| all.add(p));
+        all
+    }
+
+    fn add(&mut self, pkg: &'a Package) {
+        for m in &pkg.members {
+            match m {
+                PackageMember::PartDef(p) => drop(self.parts.entry(&p.name).or_insert(p)),
+                PackageMember::PortDef(p) => drop(self.ports.entry(&p.name).or_insert(p)),
+                PackageMember::Package(sub) => self.add(sub),
+                _ => {}
+            }
+        }
+    }
+
+    /// `path` as fields of the Rust structs, if they have every step of it. A feature that a
+    /// part only inherits is not a field.
+    pub fn resolve(&self, owner: &PartDef, path: &str) -> Option<RustPath> {
+        let mut at = At::Part(owner.clone());
+        let mut out: Vec<String> = Vec::new();
+        let mut ty = String::new();
+        for name in path.split('.').map(|s| s.trim().trim_matches('\'')) {
+            let (field, next, t) = self.step(at, name)?;
+            out.push(field);
+            (at, ty) = (next, t);
+        }
+        Some(RustPath {
+            path: out.join("."),
+            ty,
+        })
+    }
+
+    /// Whether a redefined feature is not a field of any Rust struct `p` specializes.
+    pub fn hidden_redefinition(&self, p: &PartDef, redefines: &[String]) -> bool {
+        let plain = |r: &&String| !r.contains("::") && !r.contains('.');
+        let mut names = redefines.iter().filter(plain);
+        !p.specializes.is_empty()
+            && names.any(|r| !p.specializes.iter().any(|b| self.has_field(b, r, 0)))
+    }
+
+    fn has_field(&self, part: &str, name: &str, depth: usize) -> bool {
+        let Some(p) = self.parts.get(simple(part)).filter(|_| depth < 32) else {
+            return false;
+        };
+        let part_name = |u: &PartUsage| u.name.as_deref() == Some(name);
+        p.attributes.iter().any(|a| attribute_name(a) == Some(name))
+            || p.parts.iter().any(part_name)
+            || p.ports.iter().any(|q| q.name == name)
+            || p.items.iter().any(|i| i.name == name)
+            || p.requirements.iter().any(|r| r.name == name)
+            || p.specializes.iter().any(|b| self.has_field(b, name, depth + 1))
+    }
+
+    fn step(&self, at: At<'a>, name: &str) -> Option<(String, At<'a>, String)> {
+        let field = to_snake_ident(name);
+        let end = |ty: &str| Some((field.clone(), At::End, simple(ty).to_string()));
+        match at {
+            At::Part(p) => {
+                if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
+                    return end(&format!("={}", attribute_rust_type(a)));
+                }
+                if let Some(i) = p.items.iter().find(|i| i.name == name) {
+                    return if i.multiplicity.is_none() { end(&i.type_name) } else { None };
+                }
+                if let Some(q) = p.ports.iter().find(|q| q.name == name) {
+                    let at = self.ports.get(simple(&q.type_name));
+                    let at = at.map_or(At::End, |d| At::Port(d));
+                    return Some((field, at, format!("port {}", q.type_name)));
+                }
+                let u = p.parts.iter().find(|u| {
+                    let own = u.name.as_deref().or(u.redefines.first().map(|r| r.as_str()));
+                    own.map(simple) == Some(name)
+                })?;
+                let at = self.of_usage(u);
+                let ty = u.type_names.first().cloned().unwrap_or_default();
+                let index = if is_many(&u.multiplicity) { "[0]" } else { "" };
+                Some((format!("{field}{index}"), at, format!("part {ty}")))
+            }
+            At::Port(p) => {
+                if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
+                    return end(&format!("={}", attribute_rust_type(a)));
+                }
+                end(&p.items.iter().find(|i| i.name == name)?.type_name)
+            }
+            At::End => None,
+        }
+    }
+
+    fn of_usage(&self, u: &PartUsage) -> At<'a> {
+        if u.has_body() {
+            return At::Part(PartDef::of_usage(u, ""));
+        }
+        let def = u.type_names.first().and_then(|t| self.parts.get(simple(t)));
+        def.map_or(At::End, |d| At::Part((*d).clone()))
+    }
+
+    /// The end of a link: a checked field path, else the SysML path as text.
+    pub fn end(&self, owner: &PartDef, path: &str) -> String {
+        self.resolve(owner, path)
+            .map_or_else(|| quoted(path), |r| r.path)
+    }
+
+    /// `#[sysml::flows(..)]`, or why there is none.
+    pub fn flow(&self, owner: Option<&PartDef>, f: &FlowUsage) -> Result<String, &'static str> {
+        if f.is_abstract || f.multiplicity.is_some() || f.is_nonunique || !f.metadata.is_empty() {
+            return Err("an abstract, repeated or annotated flow");
+        }
+        if f.doc.is_some() {
+            return Err("a flow with a doc text");
+        }
+        let mut args = Vec::new();
+        args.extend(f.name.iter().map(|n| format!("name = {}", quoted(n))));
+        args.extend(f.type_name.iter().map(|t| format!("flow = {}", quoted(t))));
+        let ends = f.from.as_deref().zip(f.to.as_deref());
+        let checked = owner.zip(ends).and_then(|(o, (a, b))| {
+            let (a, b) = (self.resolve(o, a)?, self.resolve(o, b)?);
+            let ty = simple(f.item_type.as_deref()?);
+            (a.ty == ty && b.ty == ty).then(|| to_pascal_ident(ty))
+        });
+        if let Some(of) = &f.item_type {
+            let of = checked.unwrap_or_else(|| quoted(of));
+            args.push(format!("of = {of}"));
+        }
+        if let Some((from, to)) = ends {
+            for (key, path) in [("from", from), ("to", to)] {
+                let end = owner.map_or_else(|| quoted(path), |o| self.end(o, path));
+                args.push(format!("{key} = {end}"));
+                if !end.starts_with('"') {
+                    args.push(format!("{key}_sysml = {}", quoted(path)));
+                }
+            }
+        }
+        let mut set = Vec::new();
+        for a in &f.attributes {
+            set.push(setting(a).ok_or("a flow that declares attributes of its own")?);
+        }
+        if !set.is_empty() {
+            args.push(format!("set({})", set.join(", ")));
+        }
+        Ok(format!("#[sysml::flows({})]", args.join(", ")))
+    }
+
+    /// `#[sysml::bind(..)]`
+    pub fn bind(&self, owner: &PartDef, b: &BindingUsage) -> String {
+        let ends = self.resolve(owner, &b.lhs).zip(self.resolve(owner, &b.rhs));
+        let name = b.name.iter().map(|n| format!(", name = {}", quoted(n)));
+        let name: String = name.collect();
+        match ends.filter(|(a, b)| a.ty == b.ty) {
+            Some((one, other)) => format!(
+                "#[sysml::bind({} = {}{name}, one_sysml = {}, other_sysml = {})]",
+                one.path,
+                other.path,
+                quoted(&b.lhs),
+                quoted(&b.rhs)
+            ),
+            None => format!("#[sysml::bind({} = {}{name})]", quoted(&b.lhs), quoted(&b.rhs)),
+        }
+    }
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", escape_rust_str(s))
+}
+
+fn attribute_name(a: &AttributeUsage) -> Option<&str> {
+    let redefined = a.redefines.first().map(|r| simple(r));
+    a.name.as_deref().or(redefined)
+}
+
+/// `field = value` for an attribute that only gives an inherited one its value.
+fn setting(a: &AttributeUsage) -> Option<String> {
+    let plain = AttributeUsage {
+        redefines: a.redefines.clone(),
+        value: a.value.clone(),
+        unit: a.unit.clone(),
+        ..AttributeUsage::default()
+    };
+    if *a != plain || a.redefines.len() != 1 {
+        return None;
+    }
+    let field = to_snake_ident(simple(&a.redefines[0]));
+    let value = quoted(a.value.as_deref()?);
+    Some(match &a.unit {
+        Some(u) => format!("{field} = ({value}, {})", quoted(u)),
+        None => format!("{field} = {value}"),
+    })
+}
+
+/// The Rust type of a lifted attribute.
+pub(crate) fn attribute_rust_type(a: &AttributeUsage) -> &'static str {
+    match a.type_name.as_deref() {
+        Some("Integer") => "i64",
+        Some("Boolean") => "bool",
+        Some("String") => "String",
+        _ if a.unit.is_some() || a.subsets.iter().any(|s| s.contains("ISQ::")) => "Quantity<f64>",
+        _ => "f64",
+    }
+}
+
+/// What of an attribute the Rust form cannot say.
+pub(crate) fn attribute_gap(a: &AttributeUsage) -> Option<&'static str> {
+    let gaps = [
+        (!a.nested_attributes.is_empty(), "attributes of an attribute"),
+    ];
+    gaps.iter().find(|g| g.0).map(|g| g.1)
+}
+
+/// `#[sysml::attr(..)] pub const NAME: f64 = 5.0;`
+pub(crate) fn constant(a: &AttributeUsage, attr: &str, taken: &mut BTreeSet<String>) -> String {
+    let name = attribute_name(a).unwrap_or("value");
+    let ident = free_name(to_snake_ident(name).to_uppercase(), taken);
+    let number = a.value.as_deref().map(|v| (v, v.parse::<f64>()));
+    let (ty, value) = match (a.type_name.as_deref(), number) {
+        (Some("Boolean"), Some((v @ ("true" | "false"), _))) => ("bool", v.to_string()),
+        (Some("Integer" | "Natural"), Some((v, _))) if v.parse::<i64>().is_ok() => {
+            ("i64", v.to_string())
+        }
+        (_, Some((_, Ok(x)))) => ("f64", format!("{x:?}")),
+        _ => ("()", "()".to_string()),
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "    {attr}\n    pub const {ident}: {ty} = {value};\n");
+    out
+}

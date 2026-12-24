@@ -16,6 +16,7 @@ pub mod product_line;
 pub mod quantity;
 pub mod swhw;
 pub mod traits;
+pub mod usage;
 pub mod values;
 pub mod verify;
 
@@ -31,6 +32,7 @@ pub use swhw::{
     SwPort, SwPortDirection, SwRequirement, SwTask,
 };
 pub use traits::*;
+pub use usage::*;
 pub use verify::*;
 
 /// The SysML value of an enum attribute: `Type::<label>` when the variant has a `#[sysml::name]` label

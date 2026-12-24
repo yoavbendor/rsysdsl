@@ -33,7 +33,9 @@ mod action_fn;
 mod analysis;
 mod behavior;
 mod calc;
+mod constant;
 mod expr_transpile;
+mod links;
 mod logic;
 mod machine;
 mod package;
@@ -172,6 +174,24 @@ pub fn data(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn flow(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
     values::expand_def("flow", args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// An `attribute def` whose features are declared but need no value of their own.
+#[proc_macro_attribute]
+pub fn attribute_def(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_features("attribute_def", args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A `flow def` whose features are declared but need no value of their own.
+#[proc_macro_attribute]
+pub fn flow_def(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_features("flow_def", args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

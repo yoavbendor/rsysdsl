@@ -1,0 +1,20 @@
+error[E0277]: `Sound` does not flow through `Image`
+  --> tests/ui/flow_wrong_item.rs:46:52
+   |
+46 |     #[sysml::flows(name = "f", flow = Stream, of = Sound, from = camera.video.image, to = screen.video.image)]
+   |                                                    ^^^^^ this end carries no `Sound`
+   |
+   = note: an end is an item of the type after `of`, or a port with such an item
+help: the trait `FlowEnd<Sound>` is not implemented for `Image`
+      but trait `FlowEnd<Image>` is implemented for it
+  --> tests/ui/flow_wrong_item.rs:5:5
+   |
+ 5 |     #[sysml::item]
+   |     ^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Image`, found `Sound`
+note: required by a bound in `assert_flow`
+  --> $WORKSPACE/crates/sysml-core/src/links.rs
+   |
+   | pub const fn assert_flow<T, A: FlowEnd<T>, B: FlowEnd<T>>(_from: &A, _to: &B) {}
+   |                                ^^^^^^^^^^ required by this bound in `assert_flow`
+   = note: this error originates in the attribute macro `sysml::item` (in Nightly builds, run with -Z macro-backtrace for more info)

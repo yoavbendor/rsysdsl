@@ -1,0 +1,104 @@
+//! SysML -> Rust -> compiled and run -> SysML: whole models keep every fact, or the generator
+//! says which one it leaves out and why.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use sysml_lift::{
+    compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
+};
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect(&path, out);
+        } else if path.extension().is_some_and(|e| e == "sysml") {
+            out.push(path);
+        }
+    }
+}
+
+/// The facts lost on the way, and the reports about them.
+fn lost(name: &str, units: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let lifted = lift_sysml_units(units);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let options = CodegenOptions {
+        emit_model_fn: true,
+        emit_main_emitter: true,
+    };
+    let (rust, dropped) = generate_rust_dsl_with_drops(&lifted.model, &options);
+    if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
+        std::fs::write(Path::new(&dir).join(format!("{name}.rs")), &rust).unwrap();
+    }
+    let sysml = common::run_generated(name, &rust);
+    if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
+        std::fs::write(Path::new(&dir).join(format!("{name}.sysml")), &sysml).unwrap();
+    }
+    let diff = compare_sysml_roundtrip(units, &[("generated.sysml".to_string(), sysml)]);
+    let mut facts = Vec::new();
+    for c in &diff.categories {
+        facts.extend(c.missing.iter().map(|m| format!("- {}: {m}", c.category)));
+        facts.extend(c.extra.iter().map(|m| format!("+ {}: {m}", c.category)));
+    }
+    let reports = dropped
+        .iter()
+        .map(|d| format!("{} {}/{}", d.kind, d.owner, d.name))
+        .collect();
+    (facts, reports)
+}
+
+fn fixture(dir: &str) -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let mut files = Vec::new();
+    collect(&root.join(dir), &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|f| (f.display().to_string(), std::fs::read_to_string(&f).unwrap()))
+        .collect()
+}
+
+/// Every fact comes back, but for those of a construct in `reported`; nothing new appears.
+fn check(name: &str, dir: &str, reported: &[&str]) {
+    let (facts, mut reports) = lost(name, &fixture(dir));
+    reports.dedup();
+    assert_eq!(reports, reported, "what the generator says it leaves out");
+    let names = reported.iter().map(|r| r.split_once(' ').unwrap().1);
+    let owners: Vec<(&str, &str)> = names.map(|n| n.split_once('/').unwrap()).collect();
+    let silent: Vec<&String> = facts
+        .iter()
+        .filter(|f| f.starts_with('+') || !owners.iter().any(|(o, n)| f.contains(o) && f.contains(n)))
+        .collect();
+    assert!(silent.is_empty(), "lost or added without a report: {silent:#?}");
+}
+
+#[test]
+fn whole_apollo_corpus() {
+    const UNITS: &str = "CoSMAQuantitiesAndUnitsPackage";
+    // Definitions of units have attributes inside attributes; the connections have ends of
+    // their own.
+    let reported = [
+        "connection_detail Mission/capabilityToGoals".to_string(),
+        format!("attribute_usage {UNITS}/per cent"),
+        format!("attribute_usage {UNITS}/kilonewton"),
+        format!("attribute_usage {UNITS}/kilopascal"),
+        format!("attribute_usage {UNITS}/meganewton"),
+        format!("attribute_usage {UNITS}/standardgravity"),
+        format!("attribute_usage {UNITS}/kilobyte"),
+        format!("attribute_usage {UNITS}/year"),
+        "attribute_detail CurrencyUnit/currencyPF".to_string(),
+        "attribute_detail CurrencyUnit/".to_string(),
+        format!("calc_usage {UNITS}/naturalLogarithm"),
+        "view CoSMAViewsPackage/RequirementsTableView".to_string(),
+        "connection_detail Apollo11Mission/".to_string(),
+    ];
+    let reported: Vec<&str> = reported.iter().map(String::as_str).collect();
+    check("whole-apollo", "apollo-11-sysml-v2", &reported);
+}
+
+#[test]
+fn omg_vehicle() {
+    check("omg-vehicle", "omg-vehicle", &[]);
+}
