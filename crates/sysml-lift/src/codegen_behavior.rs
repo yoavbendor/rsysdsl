@@ -11,7 +11,8 @@ use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, Un
 use sysmlv2_syntax::parser::parse_source;
 
 use crate::codegen::{
-    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident, to_snake_ident,
+    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident,
+    to_snake_ident,
 };
 use crate::codegen_structure::Enums;
 use crate::lift::{clean_lifted_unit, is_unit};

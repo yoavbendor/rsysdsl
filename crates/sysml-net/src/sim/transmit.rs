@@ -546,24 +546,8 @@ impl NetSim {
             }
             return; // unconnected port: the frame leaves the model
         };
-        if ber > 0.0 {
-            let p_err = 1.0 - (1.0 - ber).powf(frame.bytes as f64 * 8.0);
-            if self.nodes[node].rng.unit() < p_err {
-                let id = self.ports[port].id_link_drops;
-                self.obs.add(now, id, 1.0);
-                let at = self.ports[port].loc;
-                self.log(
-                    now,
-                    EventKind::Drop,
-                    at,
-                    &frame,
-                    qi as u8,
-                    0.0,
-                    Note::BitError,
-                );
-                self.mark_lost(now, &frame, port);
-                return;
-            }
+        if ber > 0.0 && self.hit_by_bit_error(now, port, (&frame, qi), ber) {
+            return;
         }
         // Wire, then the receiver's PHY: `rx_start` is when the frame starts at its MAC.
         let after = phy_tx + prop + self.ports[peer].phy_rx_ns;
@@ -580,6 +564,27 @@ impl NetSim {
                 rx_start: now + sfd_ns + after,
             },
         );
+    }
+
+    /// Whether a bit error destroys the frame on the wire of `port`; it is counted as lost then.
+    fn hit_by_bit_error(
+        &mut self,
+        now: u64,
+        port: usize,
+        (frame, queue): (&Frame, usize),
+        ber: f64,
+    ) -> bool {
+        let p_err = 1.0 - (1.0 - ber).powf(frame.bytes as f64 * 8.0);
+        let node = self.ports[port].node;
+        if self.nodes[node].rng.unit() >= p_err {
+            return false;
+        }
+        self.obs.add(now, self.ports[port].id_link_drops, 1.0);
+        let at = self.ports[port].loc;
+        let why = Note::BitError;
+        self.log(now, EventKind::Drop, at, frame, queue as u8, 0.0, why);
+        self.mark_lost(now, frame, port);
+        true
     }
 
     /// One frame starts on the wire of `port`: count it, and as timing if it is gPTP.
