@@ -1,8 +1,7 @@
 //! Regression tests for the budget / refute / trade-study operators against the
 //! Haiku trial-3 fixtures in `tests/fixtures/haiku_t3/`.
 //!
-//! These tests are written against the D2/D3 JSON contract from
-//! `docs/SPRINT_CONSOLIDATE_PLAN.md` ("JSON contract for C1 / C1-T (fixed)"):
+//! These tests are written against this JSON contract:
 //! - `budget`: each domain has `status` (`pass | fail | incomplete | not_applicable`) and
 //!   `untracked` (`[{element, attribute, unit, value}]`); top-level `ok` is false
 //!   unless every limited domain is `pass`, and false when every domain is `not_applicable`;

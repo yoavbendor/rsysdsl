@@ -2,8 +2,7 @@
 //!
 //! This is the network vocabulary of `SysmlStdNet` written as Rust types. A model is ordinary
 //! Rust: it compiles, the compiler checks its types, and [`Network::to_spec`] lowers it into the
-//! simulator's resolved [`crate::spec::NetSpec`] with no SysML text in between
-//! (docs/plans/2026-12-18-rust-model-live-sim/DESIGN.md, step 1).
+//! simulator's resolved [`crate::spec::NetSpec`] with no SysML text in between.
 //!
 //! - Every type's `Default` is the `SysmlStdNet` library default, so a value left alone is the
 //!   library's visible default, never a simulator invention.
@@ -135,7 +134,7 @@ impl EthPort {
     }
 }
 
-// ---- live state: what a run writes into the model's instances (DESIGN §3.3) ----
+// ---- live state: what a run writes into the model's instances ----
 //
 // These fields are never lowered: the simulator writes them, the modeller and the part's laws
 // read them. A fresh model (and every run's start) has them at their defaults.

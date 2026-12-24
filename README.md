@@ -4,7 +4,7 @@
 
 > **From documents to a model:** the modeling agent loop lives here, in [`tools/modeling_loop/`](tools/modeling_loop/); it reads a docmem knowledge base and writes a checked rsysdsl model. The pipeline is on one page in [`docs/PIPELINE.md`](docs/PIPELINE.md).
 >
-> **Status & handover:** current state, conclusions, next steps and how to run it behind corporate gates are in [`docs/HANDOFF.md`](docs/HANDOFF.md) (start there) and [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md).
+> **Behind corporate gates:** [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md). Earlier plans, trials and hand-offs: [`docs/ARCHIVE.md`](docs/ARCHIVE.md).
 
 ## Why `rustc` as a Verification Oracle?
 

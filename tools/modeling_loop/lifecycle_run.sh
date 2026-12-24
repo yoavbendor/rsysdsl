@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the modeling lifecycle (LIFECYCLE.md) unattended on one project; see docs/HANDOFF.md.
+# Run the modeling lifecycle (LIFECYCLE.md) unattended on one project; see docs/HANDOFF_LIFECYCLE.md.
 #
 #   AGENT_CMD="claude -p --model haiku --dangerously-skip-permissions" \
 #     tools/modeling_loop/lifecycle_run.sh /work/product_model --wiki /work/wiki [--review human] [--max-rounds 10]

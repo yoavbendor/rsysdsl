@@ -92,7 +92,7 @@ fn omg_camera_stdlib_validation_and_roundtrip() {
         "OMG Camera round-trip mismatch:\n{}",
         serde_json::to_string_pretty(&diff).unwrap()
     );
-    // Ratchet: constructs the lifter still drops in this fixture (see GAPS.md G11). May only go down.
+    // Ratchet: constructs the lifter still drops in this fixture. May only go down.
     assert!(
         diff.original_unsupported_count <= 2,
         "unsupported constructs grew: {}",
@@ -143,7 +143,7 @@ fn omg_vehicle_stdlib_validation_and_roundtrip() {
         "OMG Vehicle round-trip mismatch:\n{}",
         serde_json::to_string_pretty(&diff).unwrap()
     );
-    // Ratchet: constructs the lifter still drops in this fixture (see GAPS.md G11). May only go down.
+    // Ratchet: constructs the lifter still drops in this fixture. May only go down.
     assert!(
         diff.original_unsupported_count <= 9,
         "unsupported constructs grew: {}",

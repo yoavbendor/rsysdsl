@@ -8,8 +8,13 @@
 //!
 //! Each adds the `@SysmlStdProductLine::PlElement` role, the specializations the role implies
 //! (a product feature specializes the core; a product specializes the core and its product
-//! features), `adapt` redefinitions, and the `rustc` checks of the layering (R1-R4 of
-//! `docs/plans/2026-12-09-product-line-layers/PLAN.md`).
+//! features), `adapt` redefinitions, and the `rustc` checks of the layering:
+//!
+//! - R1: every part of a core or a feature is a module, or a variant of one;
+//! - R2: `adapt(x = V)` replaces a part `x` of the core or of a selected feature, and `V` is a
+//!   variant of the module that `x` is;
+//! - R3: every feature of a product is a feature of the product's core;
+//! - R4: the `requires` and `excludes` of a product's features hold.
 
 use proc_macro2::TokenStream;
 use quote::quote;

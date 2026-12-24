@@ -97,7 +97,7 @@ to close.
 about half of `ir_validate.rs`) is the old string-based builder. The docs say never to use it. Only its own
 tests still do; the examples moved to the macros.
 
-**F9. Things replaced but not removed.**
+**F9. Things replaced but not removed.** *(Done on 2026-12-24; the public functions are 1,920 now, each used or listed with a reason.)*
 
 | Leftover | Replaced by |
 | --- | --- |
@@ -107,7 +107,7 @@ tests still do; the examples moved to the macros.
 | CLI options that do nothing or are deprecated: `--no-workspace`, `--min-runtime-s`, `--max-noise-db` | nothing needed |
 | 34 public functions and types never used, e.g. `UartChannel`, `SwitchedEthernetLink`, `domain_mut` | nothing, or tests if they are meant for users |
 
-**F10. The same thing written several times.** Three unit tables (`sysml-core/units.rs`,
+**F10. The same thing written several times.** *(Merged on 2026-12-24.)* Three unit tables (`sysml-core/units.rs`,
 `sysml-ir/values.rs`, `sysml-macros/util.rs`), which is part of why F1 exists. Two readers for the
 capture format (`feed.rs`, `net_serve.rs`). Three copies of HTML escaping. Two copies of the
 name-conversion function.
@@ -220,6 +220,20 @@ give wrong answers. The error must say exactly what to write.
 | 2.5 Go through the 102 unused candidates: delete, make private, or test and document | an automatic check fails on new unused public code |
 | 2.6 Move finished plans, trials and handoffs out of `docs/` to a tagged archive | `docs/` holds only what is true today |
 
+Status on 2026-12-24: all six steps are done.
+
+- 2.2 also removed a bug: a network that maps a priority to a queue above 7 stopped the simulator with a crash.
+  It is an error with the port's name now.
+- 2.3 was compared over 360 configurations before the old code went. The generated text no longer repeats
+  values that are defaults of the library.
+- 2.4: `net-serve` checks captures as strictly as the simulator does; a damaged packet was passed over before.
+- 2.5: 13 functions deleted, 3 tested, 50 made private, so that the compiler watches them.
+  `scripts/unused-public.py` runs in CI; `tests/unused-public.txt` has the 6 exceptions.
+- 2.6: no tag. The documents are in a commit of `main`, and [ARCHIVE.md](../../ARCHIVE.md) says what is where.
+  `docs/eval/` stays: evaluation sets and scripts that can be run again.
+- Still there: two ways to store a plain list of steps. It changes the model's file format, so it needs its own
+  decision.
+
 ### Phase 3: make it readable
 
 | Step | Done when |
@@ -275,9 +289,9 @@ Until phase 1 is done, do not use its verdicts for a decision that matters witho
 ## 6. Decisions for the owner
 
 1. **Mixed units:** refuse now and convert later (recommended), or refuse for good?
-2. **Old builder (F8):** delete? Does the downstream copy use it?
+2. ~~**Old builder (F8)**~~: deleted.
 3. **`tools/small_model_eval`** (about 3,600 lines) is an older route to a first model. Keep, or archive?
-4. **Finished plans and trials:** archive under a tag (recommended), or keep in `docs/`?
+4. ~~**Finished plans and trials**~~: archived, see [ARCHIVE.md](../../ARCHIVE.md).
 5. **A human reviewer** for the trusted core: is there someone who could do it?
 
 ## 7. Rerunning the probes

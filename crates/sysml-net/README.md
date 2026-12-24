@@ -2,8 +2,7 @@
 
 The networked-sensor domain of rsysdsl. It covers time-synchronized sensors (gPTP, IEEE
 802.1AS, P2P delay mechanism) on switched Ethernet with TSN queues, UDP over IPv4/IPv6 with
-fragmentation, and the ECUs and actuators that consume their data. The plan is in
-`docs/plans/2026-12-07-networked-sensors/`.
+fragmentation, and the ECUs and actuators that consume their data.
 
 A network is modelled in Rust (`src/net/`, see "Rust model and live runs" below) or in SysML
 v2 text. Both give the same resolved `NetSpec`, so every parameter is a model value you can

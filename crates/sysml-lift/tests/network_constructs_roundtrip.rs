@@ -77,7 +77,7 @@ fn plan_files_roundtrip_losslessly_and_reemit_valid_sysml() {
 }
 
 /// Each mutation deletes one network construct from the "re-emitted" side; the comparator
-/// must report the loss (this is the blind spot G10 in GAPS.md).
+/// must report the loss.
 #[test]
 fn comparator_detects_each_dropped_network_construct() {
     let lifted = lift_sysml_units(&units());
