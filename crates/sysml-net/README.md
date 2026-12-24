@@ -29,7 +29,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 | `src/net/typed.rs`, `src/rules.rs` | `network!`: a network whose structure rustc checks; the rules on numbers it shares with the simulator. |
 | `src/elaborate.rs` | SysML text → `NetSpec`: lift, `Network::from_sysml`, `Network::to_spec`. |
 | `src/builder.rs` | `net-config`: the Rust model and its SysML for any target-space point. |
-| `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
+| `src/sim.rs`, `src/sim/` | The discrete-event network simulator (integer ns, deterministic): the state and event loop in `sim.rs`, then a file per subject (`setup`, `transmit`, `receive`, `ptp`, `clock`, `record`, `external`, `summary`, ...). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
 | `src/view.rs`, `src/view.html` | `net-view`: run directory -> bucketed bundle -> one offline HTML page. |
 | `src/columnar.rs` | Run directories: the streamed `states` / `changes` / `events` tables (Parquet or Arrow IPC) and `net-query` over them. |

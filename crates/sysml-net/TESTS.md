@@ -25,7 +25,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 | Source module | Line% | Fn% | Reg% | Primary tests |
 | --- | ---: | ---: | ---: | --- |
-| `src/sim.rs` | 91.2% | 89.2% | 90.7% | `sim.rs` unit tests, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `feed_and_control.rs`, `sim_speed.rs` (`--ignored`) |
+| `src/sim.rs` with `setup`, `transmit`, `receive`, `ptp`, `clock`, `record`, `external`, `summary` | 91.2% | 89.2% | 90.7% | `sim/tests.rs`, `sim_golden.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `feed_and_control.rs`, `sim_speed.rs` (`--ignored`) |
 | `src/sim/bound.rs` | 95.3% | 97.3% | 95.8% | `burst_bounds.rs`, `queues.rs`, `shaping.rs`, `packet_buffer_and_cells.rs` |
 | `src/sim/classify.rs` | 95.4% | 100.0% | 92.0% | `tcam.rs`, `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs` |
 | `src/sim/copies.rs` | 96.9% | 100.0% | 95.6% | `l2_forwarding.rs`, `multicast.rs`, `packet_buffer_and_cells.rs` |
@@ -69,7 +69,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 - **Agents and a live feed at once, pacing after reset, the Python client over TCP and Unix sockets:** `crates/sysml-cli/tests/net_feed_control_cli.rs`
 - **The page's side (an agent's step drawn, restarts, buckets denser than the queue):** `examples/network_live/tests/feed_and_control_wasm.rs`
 - **All of it in headless Chromium (two sensors, agent over WebSocket, stall, reload, file loading):** `scripts/check-network-live.py PAGE --serve RSYSDSL`, run by the `pages` CI job
-- **Zero-copy `Packet`, `BufferPool`, `HEADROOM = 16`, 256 B cells, `max_frames`, single-copy multicast SRAM (`TxDone` release), external injection:** `tests/packet_buffer_and_cells.rs`, `tests/packet_window.rs`, `src/sim.rs` + `src/net/packet.rs` unit tests
+- **Zero-copy `Packet`, `BufferPool`, `HEADROOM = 16`, 256 B cells, `max_frames`, single-copy multicast SRAM (`TxDone` release), external injection:** `tests/packet_buffer_and_cells.rs`, `tests/packet_window.rs`, `src/sim/tests.rs`, `src/net/packet.rs` unit tests
 - **L2 forwarding, VLAN tagging/untagging/Q-in-Q (`PushService`), MAC learning, ingress priority, ingress meters, mirror envelopes:** `tests/l2_forwarding.rs`, `tests/phase1_multivlan.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **Bridge TCAM classification (`normalize_untagged`, `match_envelope`, `ingress_vlan`, validation) & gPTP `0x88f7` visibility / 802.1AS bypass:** `tests/tcam.rs`, `tests/l2_forwarding.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **gPTP 802.1AS, multi-domain, Pdelay, boundary-clock relay, holdover, settle gating:** `tests/gptp.rs`, `tests/gptp_domains.rs`, `tests/pdelay.rs`, `tests/ptp_tree.rs`, `tests/phase2_gptp_relay.rs`, `tests/sync_not_measured.rs`
