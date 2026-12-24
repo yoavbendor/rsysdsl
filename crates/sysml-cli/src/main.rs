@@ -484,10 +484,6 @@ enum Commands {
         #[arg(long)]
         in_repo_example: bool,
 
-        /// Deprecated no-op alias (standalone out-of-source crates are now the default).
-        #[arg(long, hide = true)]
-        no_workspace: bool,
-
         /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
         /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
         /// file and line). Package files demand a `/// Source:` line on every valued attribute.
@@ -687,11 +683,6 @@ enum Commands {
         #[arg(long)]
         product: Option<String>,
 
-        /// DEPRECATED: there is no model-independent runtime. Listed under `unevaluated`;
-        /// bind the requirement's runtime attribute (`#[sysml::satisfy(..., bind(...))]`) instead.
-        #[arg(long)]
-        min_runtime_s: Option<f64>,
-
         /// Candidate limit on the total mass [kg] of the context roots (budget rollup).
         #[arg(long)]
         max_mass_kg: Option<f64>,
@@ -699,11 +690,6 @@ enum Commands {
         /// Candidate limit on the total power [W] of the context roots (budget rollup).
         #[arg(long)]
         max_power_w: Option<f64>,
-
-        /// DEPRECATED: there is no model-independent noise metric. Listed under `unevaluated`;
-        /// bind the requirement's noise attribute instead.
-        #[arg(long)]
-        max_noise_db: Option<f64>,
 
         /// Candidate limit on the total cost of the context roots (budget rollup).
         #[arg(long)]
@@ -1322,7 +1308,6 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             name,
             dir,
             in_repo_example,
-            no_workspace: _,
             split,
             product_line,
         } => cmd::cmd_new(&name, dir, in_repo_example, split, product_line, pretty),
@@ -1428,10 +1413,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             product,
             files,
             model,
-            min_runtime_s,
             max_mass_kg,
             max_power_w,
-            max_noise_db,
             max_cost_usd,
             ranges,
             contexts,
@@ -1444,10 +1427,8 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
                 &files,
                 &model,
                 RefuteLimits {
-                    min_runtime_s,
                     max_mass_kg,
                     max_power_w,
-                    max_noise_db,
                     max_cost_usd,
                 },
                 (ranges, contexts, grid),

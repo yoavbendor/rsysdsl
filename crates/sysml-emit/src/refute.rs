@@ -33,14 +33,10 @@ pub const MAX_BOUNDARY_SEARCHES: usize = 200;
 /// Candidate bounds from the CLI.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RefuteLimits {
-    /// Deprecated: no runtime metric exists without a model; bind a requirement instead.
-    pub min_runtime_s: Option<f64>,
     /// Limit on the total mass of the context roots.
     pub max_mass_kg: Option<f64>,
     /// Limit on the total power of the context roots.
     pub max_power_w: Option<f64>,
-    /// Deprecated: no noise metric exists without a model; bind a requirement instead.
-    pub max_noise_db: Option<f64>,
     /// Limit on the total cost of the context roots.
     pub max_cost_usd: Option<f64>,
 }
@@ -204,26 +200,6 @@ fn empty_report(unevaluated: Vec<UnevaluatedConstraint>) -> RefuteReport {
     }
 }
 
-/// Deprecated CLI flags, reported as unevaluated.
-pub(crate) fn deprecated_flags(l: &RefuteLimits) -> Vec<UnevaluatedConstraint> {
-    let mut out = Vec::new();
-    if let Some(v) = l.min_runtime_s {
-        out.push(UnevaluatedConstraint {
-            id: "CLI-MIN-RUNTIME".into(),
-            constraint: format!("runtime >= {v} [s]"),
-            reason: "deprecated flag: there is no model-independent runtime; bind a requirement's runtime attribute to a design value (#[sysml::satisfy(..., bind(...))]) or vary its limit with --range".into(),
-        });
-    }
-    if let Some(v) = l.max_noise_db {
-        out.push(UnevaluatedConstraint {
-            id: "CLI-MAX-NOISE".into(),
-            constraint: format!("noise <= {v}"),
-            reason: "deprecated flag: there is no model-independent noise metric; bind a requirement's noise attribute to a design value (#[sysml::satisfy(..., bind(...))])".into(),
-        });
-    }
-    out
-}
-
 /// Evaluated space shared by `refute` and `trade-study`.
 pub(crate) struct Evaluated<'m> {
     pub space: DesignSpace<'m>,
@@ -284,8 +260,6 @@ pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, 
     };
     let ev = evaluate_space(model, &sopts)?;
     let space = &ev.space;
-    let mut unevaluated = ev.unevaluated.clone();
-    unevaluated.extend(deprecated_flags(&opts.limits));
     let active_constraints: Vec<ActiveConstraint> =
         ev.active.iter().map(|&i| ActiveConstraint::of(&space.constraints[i])).collect();
     let mut report = RefuteReport {
@@ -297,7 +271,7 @@ pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, 
         contexts: space.contexts.clone(),
         witness_variants: Vec::new(),
         active_constraints,
-        unevaluated,
+        unevaluated: ev.unevaluated.clone(),
         unbound: ev.unbound.clone(),
         unbound_requirements: space.unbound_requirements.clone(),
         undecided: Vec::new(),
@@ -785,8 +759,5 @@ mod tests {
             assert_eq!(json["status"], "not_applicable");
             assert!(json["feasible"].is_null());
         }
-        // Deprecated flags are listed, never silently dropped.
-        let rep = refute_requirements(&model, &RefuteLimits { min_runtime_s: Some(1.0), max_noise_db: Some(80.0), ..Default::default() });
-        assert_eq!(rep.unevaluated.len(), 2);
     }
 }
