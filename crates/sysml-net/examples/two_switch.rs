@@ -4,7 +4,6 @@ use sysml_ir::{
     PackageMember, PartUsage, PortUsage,
 };
 use sysml_net::elaborate::{elaborate, ElaborateOptions};
-use sysml_net::model::ByteCapacity;
 
 #[derive(Clone, Copy)]
 enum Port {
@@ -47,7 +46,7 @@ fn setting(name: &str, value: impl ToString, unit: Option<&str>) -> AttributeUsa
     }
 }
 
-fn bridge(name: &str, buffer: ByteCapacity) -> PartUsage {
+fn bridge(name: &str, buffer_b: u32) -> PartUsage {
     let mut bridge = part(name, "Bridge");
     bridge.ports = ["p1", "p2"]
         .into_iter()
@@ -58,7 +57,7 @@ fn bridge(name: &str, buffer: ByteCapacity) -> PartUsage {
         })
         .collect();
     // Uses the library's strict-priority queues and identity PCP mapping.
-    bridge.attributes = vec![setting("sharedBuffer", buffer.bytes(), Some("B"))];
+    bridge.attributes = vec![setting("sharedBuffer", buffer_b, Some("B"))];
     bridge
 }
 
@@ -74,7 +73,7 @@ fn link(name: &str, from: Port, to: Port) -> ConnectionUsage {
 }
 
 fn model() -> Model {
-    let buffer = ByteCapacity::new(8192).expect("valid showcase buffer");
+    let buffer = 8192;
     let mut ptp = part("timing", "GptpDomain");
     ptp.nested_parts.push(PartUsage {
         is_ref: true,

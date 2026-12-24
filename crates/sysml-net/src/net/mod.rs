@@ -226,18 +226,6 @@ pub struct Evidence {
     pub limit: String,
 }
 
-impl Egress {
-    /// A checked [`crate::model::EgressQueuePolicy`] as this node's egress setting.
-    /// Only a uniform capacity is representable here; the first queue's is used.
-    pub fn from_policy(p: &crate::model::EgressQueuePolicy) -> Self {
-        Self {
-            pcp_to_queue: Some(*p.pcp_to_queue()),
-            queue_capacity_b: p.capacities()[0].map(|c| c.bytes() as f64),
-            ..Self::default()
-        }
-    }
-}
-
 impl HostStack {
     /// What a node without a host stack (a bridge) has.
     pub(crate) fn none() -> Self {

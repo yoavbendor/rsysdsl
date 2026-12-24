@@ -75,17 +75,6 @@ fn reference_model_has_no_queue_capacity_and_identity_pcp_map() {
 
 #[test]
 fn rust_queue_policy_matches_elaborated_queue_capacity_behavior() {
-    use sysml_net::model::{ByteCapacity, EgressQueuePolicy};
-    // Synthetic experiment value shared with the SysML regression below.
-    const CAP: ByteCapacity = match ByteCapacity::new(3000) {
-        Ok(cap) => cap,
-        Err(e) => panic!("{}", e),
-    };
-    const POLICY: EgressQueuePolicy =
-        match EgressQueuePolicy::new([0, 1, 2, 3, 4, 5, 6, 7], [Some(CAP); 8]) {
-            Ok(policy) => policy,
-            Err(e) => panic!("{}", e),
-        };
     let settings = ["sim.duration=2.3", "sim.traceLevel=summary", BURST];
     let mut rust_spec = spec_of(&settings);
     let mut constrained_ports = Vec::new();
@@ -95,7 +84,8 @@ fn rust_queue_policy_matches_elaborated_queue_capacity_behavior() {
                 "{}.{}.egress[{}]",
                 rust_spec.system, node.name, port.name
             ));
-            port.apply_queue_policy(&POLICY);
+            port.port.pcp_to_queue = Some([0, 1, 2, 3, 4, 5, 6, 7]);
+            port.queue_capacity_b = [Some(3000.0); 8];
         }
     }
     let sysml_spec = spec_of(&[
@@ -125,14 +115,6 @@ fn rust_queue_policy_matches_elaborated_queue_capacity_behavior() {
         .filter(|p| constrained_ports.contains(&p.path))
         .flat_map(|p| &p.queues)
         .all(|q| q.max_occupancy_b <= 3000.0));
-}
-
-#[test]
-fn rust_queue_contract_rejects_invalid_mapping_and_inexact_capacity() {
-    use sysml_net::model::{ByteCapacity, EgressQueuePolicy};
-    assert!(EgressQueuePolicy::new([0, 1, 2, 3, 4, 5, 6, 8], [None; 8]).is_err());
-    assert!(ByteCapacity::new((1_u64 << 53) + 1).is_err());
-    assert_eq!(ByteCapacity::new(0).unwrap().bytes(), 0);
 }
 
 #[test]
