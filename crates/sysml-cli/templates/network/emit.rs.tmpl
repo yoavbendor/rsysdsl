@@ -1,0 +1,6 @@
+//! Prints the network as SysML: `cargo run -q --bin emit > {{SNAKE}}.sysml`.
+
+fn main() {
+    let sysml = {{SNAKE}}::network().to_sysml();
+    print!("{}", sysml.expect("the network has a SysML form"));
+}

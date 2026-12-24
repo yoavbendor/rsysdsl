@@ -51,7 +51,10 @@ fn the_model_check_tells_a_good_model_from_a_bad_one() {
     assert!(list.contains("ptp-bmca-nominal"), "{list}");
     let good = rsysdsl(&["model-check", "--check", "ptp-bmca-nominal"]);
     let good: serde_json::Value = serde_json::from_str(&good).unwrap();
-    assert_eq!((&good["status"], &good["exhaustive"]), (&"ok".into(), &true.into()));
+    assert_eq!(
+        (&good["status"], &good["exhaustive"]),
+        (&"ok".into(), &true.into())
+    );
 
     let mut bad = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
     let bad = bad.args(["model-check", "--check", "ptp-bmca-split-brain"]);

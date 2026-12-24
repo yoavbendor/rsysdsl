@@ -515,6 +515,11 @@ enum Commands {
         /// products (PATTERNS Pattern 11), with placeholder modules to replace.
         #[arg(long)]
         product_line: bool,
+
+        /// A network instead of a system: a camera, a switch and an ECU, ready for `net-watch`
+        /// and `net-sim`.
+        #[arg(long, conflicts_with_all = ["in_repo_example", "split", "product_line"])]
+        network: bool,
     },
 
     /// Build, emit, audit and lint a model crate, with a fix per problem.
@@ -1372,7 +1377,15 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             in_repo_example,
             split,
             product_line,
-        } => cmd::cmd_new(&name, dir, in_repo_example, split, product_line, pretty),
+            network,
+        } => {
+            let made = if network {
+                scaffold::scaffold_network(&name, dir)
+            } else {
+                scaffold::scaffold_with(&name, dir, in_repo_example, split, product_line)
+            };
+            cmd::cmd_new(made, pretty)
+        }
         Commands::Check {
             dir,
             no_lint,

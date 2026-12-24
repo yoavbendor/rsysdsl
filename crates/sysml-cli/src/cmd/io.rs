@@ -515,15 +515,8 @@ pub(crate) fn cmd_roundtrip_check(
     }
 }
 
-pub(crate) fn cmd_new(
-    name: &str,
-    dir: Option<PathBuf>,
-    in_repo_example: bool,
-    split: bool,
-    product_line: bool,
-    pretty: bool,
-) -> ExitCode {
-    match scaffold::scaffold_with(name, dir, in_repo_example, split, product_line) {
+pub(crate) fn cmd_new(made: Result<scaffold::ScaffoldReport, String>, pretty: bool) -> ExitCode {
+    match made {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);

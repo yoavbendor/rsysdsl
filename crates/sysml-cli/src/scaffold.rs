@@ -8,6 +8,10 @@ use std::path::{Component, Path, PathBuf};
 const LIB_TEMPLATE: &str = include_str!("../templates/new/lib.rs.tmpl");
 const EMIT_TEMPLATE: &str = include_str!("../templates/new/emit.rs.tmpl");
 const PRODUCT_LINE_TEMPLATE: &str = include_str!("../templates/new/product_line.rs.tmpl");
+const NETWORK_TEMPLATE: &str = include_str!("../templates/network/lib.rs.tmpl");
+const NETWORK_CARGO: &str = include_str!("../templates/network/Cargo.toml.tmpl");
+const NETWORK_REPORT: &str = include_str!("../templates/network/net-watch-report.rs.tmpl");
+const NETWORK_EMIT: &str = include_str!("../templates/network/emit.rs.tmpl");
 
 /// Names derived from the user-supplied system name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,6 +462,89 @@ pub fn split_lib_layers(
     Ok((out, files))
 }
 
+/// The directory of a user's new crate: free, and outside of the rsysdsl checkout.
+fn user_dir(names: &ScaffoldNames, dir: Option<PathBuf>, root: &Path) -> Result<PathBuf, String> {
+    let target = match dir {
+        Some(d) => absolute(&d)?,
+        None => default_out_of_source_dir(&names.snake, root),
+    };
+    if target.starts_with(root) {
+        return Err(format!(
+            "refusing to scaffold user model inside the rsysdsl repository ('{}'): user models must live out-of-source (default: ~/my_sys/{}, or pass --dir <path-outside-rsysdsl>). Maintainers adding an official example must pass --in-repo-example.",
+            target.display(),
+            names.snake
+        ));
+    }
+    free(target)
+}
+
+fn free(target: PathBuf) -> Result<PathBuf, String> {
+    if target.exists() {
+        return Err(format!(
+            "refusing to overwrite existing path '{}'",
+            target.display()
+        ));
+    }
+    Ok(target)
+}
+
+fn checkout() -> Result<PathBuf, String> {
+    let root = find_rsysdsl_root().ok_or(
+        "could not locate the rsysdsl workspace (run `rsysdsl new` from inside the rsysdsl checkout)",
+    )?;
+    Ok(normalize(&root))
+}
+
+fn write_files(files: &[(PathBuf, String)]) -> Result<(), String> {
+    for (path, content) in files {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+        }
+        fs::write(path, content)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Scaffold a network: a crate with a camera, a switch and an ECU, and the two binaries that
+/// `net-watch` and `net-sim` need.
+pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldReport, String> {
+    let names = derive_names(name)?;
+    let root = checkout()?;
+    let target = user_dir(&names, dir, &root)?;
+    let sysml_net = root.join("crates/sysml-net").display().to_string();
+    let files: Vec<(PathBuf, String)> = [
+        ("Cargo.toml", NETWORK_CARGO),
+        ("src/lib.rs", NETWORK_TEMPLATE),
+        ("src/bin/net-watch-report.rs", NETWORK_REPORT),
+        ("src/bin/emit.rs", NETWORK_EMIT),
+    ]
+    .map(|(path, template)| {
+        let text = render(template, &names, false);
+        let text = text.replace("{{SYSML_NET}}", &sysml_net.replace('\\', "/"));
+        (target.join(path), text)
+    })
+    .into();
+    write_files(&files)?;
+    Ok(ScaffoldReport {
+        ok: true,
+        package: names.kebab.clone(),
+        crate_name: names.snake.clone(),
+        dir: target.display().to_string(),
+        sysml_packages: vec![format!("{}Model", names.pascal)],
+        files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
+        workspace_member: None,
+        next_steps: vec![
+            format!("cd {}", target.display()),
+            "rsysdsl net-watch --once".into(),
+            format!("cargo run -q --bin emit > {}.sysml", names.snake),
+            format!("rsysdsl net-sim {}.sysml --out run", names.snake),
+            "rsysdsl net-view run -o run.html".into(),
+        ],
+    })
+}
+
 /// Scaffold a model crate; `split` gives the one-file-per-package layout, `product_line` the
 /// four product-line layers (modules, product core, product features, products).
 pub fn scaffold_with(
@@ -468,28 +555,12 @@ pub fn scaffold_with(
     product_line: bool,
 ) -> Result<ScaffoldReport, String> {
     let names = derive_names(name)?;
-    let root = find_rsysdsl_root().ok_or(
-        "could not locate the rsysdsl workspace (run `rsysdsl new` from inside the rsysdsl checkout)",
-    )?;
-    let norm_root = normalize(&root);
+    let norm_root = checkout()?;
     let target = match dir {
-        Some(d) => absolute(&d)?,
-        None if in_repo_example => norm_root.join("examples").join(&names.snake),
-        None => default_out_of_source_dir(&names.snake, &norm_root),
+        Some(d) if in_repo_example => free(absolute(&d)?)?,
+        None if in_repo_example => free(norm_root.join("examples").join(&names.snake))?,
+        dir => user_dir(&names, dir, &norm_root)?,
     };
-    if !in_repo_example && target.starts_with(&norm_root) {
-        return Err(format!(
-            "refusing to scaffold user model inside the rsysdsl repository ('{}'): user models must live out-of-source (default: ~/my_sys/{}, or pass --dir <path-outside-rsysdsl>). Maintainers adding an official example must pass --in-repo-example.",
-            target.display(),
-            names.snake
-        ));
-    }
-    if target.exists() {
-        return Err(format!(
-            "refusing to overwrite existing path '{}'",
-            target.display()
-        ));
-    }
 
     // Validate workspace registration before writing anything.
     let mut new_root_toml: Option<(PathBuf, String, String)> = None;
@@ -541,14 +612,7 @@ pub fn scaffold_with(
         target.join("src/bin/emit.rs"),
         render(EMIT_TEMPLATE, &names, in_repo_example),
     ));
-    for (path, content) in &files {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
-        }
-        fs::write(path, content)
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
+    write_files(&files)?;
 
     let workspace_member = match new_root_toml {
         Some((path, updated, member)) => {
