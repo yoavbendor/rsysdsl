@@ -1,7 +1,7 @@
 //! Running a `#[sysml::state]` enum: its triggers, times, conditions and actions.
 
 use crate::quantity::Quantity;
-use crate::traits::{const_str_eq, StepOutcome, SysmlItemCore};
+use crate::traits::{const_str_eq, StepOutcome, SysmlItemCore, UnitOfField};
 
 /// What `#[sysml::state]` generates for an enum. Use it through [`Machine`].
 pub trait SysmlMachine: Copy + PartialEq + 'static {
@@ -155,6 +155,18 @@ impl Seconds for Quantity<f64> {
 #[doc(hidden)]
 pub fn seconds_unit<S, T: Seconds>(_: fn(&S) -> T) -> &'static str {
     T::SYSML_UNIT
+}
+
+/// `after = subject.delay`: a plain number there is taken as seconds.
+#[doc(hidden)]
+pub const fn assert_in_seconds(units: &[UnitOfField], field: &str) {
+    let mut i = 0;
+    while i < units.len() {
+        if const_str_eq(units[i].field, field) && !const_str_eq(units[i].unit, "s") {
+            panic!("`after` needs seconds, and this field has another unit: give it `unit = \"s\"`, or make it a `Quantity<f64>`");
+        }
+        i += 1;
+    }
 }
 
 /// Where `#[sysml::action]` functions `send` items: a queue, a port, a list in a test.

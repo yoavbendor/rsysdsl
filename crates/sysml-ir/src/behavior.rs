@@ -1,6 +1,7 @@
 //! What an action does, step by step, and what starts a transition besides an item: the parts of
 //! SysML v2 behavior that both the emitted text and the running Rust come from.
 
+use sysml_core::UnitOfField;
 use serde::{Deserialize, Serialize};
 
 use crate::{ActionUsage, Direction, SysmlAction};
@@ -194,11 +195,56 @@ pub fn performed_types(body: &[BodyStep]) -> Vec<&str> {
     out
 }
 
+/// The names of the fields of one type that do not follow from their Rust names.
+type Renamed = &'static [(&'static str, &'static str)];
+
+/// `text` with the real names of the fields of `roots`: `target.bootTimeS` becomes
+/// `target.bootTime` (for generated code).
+#[doc(hidden)]
+pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
+    let mut out = text.to_string();
+    for (root, renamed) in roots {
+        for (written, name) in *renamed {
+            out = replace_path(&out, &format!("{root}.{written}"), &format!("{root}.{name}"));
+        }
+    }
+    out
+}
+
+/// The text of `accept after`: a number needs its unit there, a quantity has it.
+#[doc(hidden)]
+pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) -> String {
+    let is_quantity = roots.iter().any(|(root, fields)| {
+        let quantities = fields.iter().filter(|f| f.is_quantity);
+        let mut paths = quantities.map(|f| format!("{root}.{}", f.sysml));
+        paths.any(|p| replace_path(&text, &p, "") != text)
+    });
+    match is_quantity {
+        true => text,
+        false => text + unit,
+    }
+}
+
+/// Replaces `path` where it is not a part of a longer one.
+fn replace_path(text: &str, path: &str, with: &str) -> String {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(path) {
+        let (before, after) = (&rest[..at], &rest[at + path.len()..]);
+        let whole = !before.ends_with(|c| is_name(c) || c == '.') && !after.starts_with(is_name);
+        out.push_str(before);
+        out.push_str(if whole { with } else { path });
+        rest = after;
+    }
+    out + rest
+}
+
 /// The arguments of a call of the action `A` in `owner`, in the order of its parameters.
-fn bind<A: SysmlAction>(owner: &str, values: &[&str]) -> Vec<Argument> {
+fn bind<A: SysmlAction>(owner: &str, values: &[String]) -> Vec<Argument> {
     let params = A::action_params();
     let hidden: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-    let bind = |(p, value): (&crate::ActionParam, &&str)| Argument {
+    let bind = |(p, value): (&crate::ActionParam, &String)| Argument {
         direction: p.direction,
         name: p.name.clone(),
         value: qualify(value, &hidden, owner),
@@ -214,7 +260,12 @@ fn qualify(expr: &str, hidden: &[&str], owner: &str) -> String {
     let mut in_string = false;
     while let Some(c) = rest.chars().next() {
         let is_name = |c: char| c.is_alphanumeric() || c == '_';
-        let word = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+        // `'event'`, a name that needs quotes
+        let end_quote = rest.strip_prefix('\'').and_then(|r| r.find('\''));
+        let word = match end_quote {
+            Some(end) if !in_string => end + 2,
+            _ => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
+        };
         if word == 0 || in_string {
             in_string ^= c == '"';
             out.push(c);
@@ -223,7 +274,7 @@ fn qualify(expr: &str, hidden: &[&str], owner: &str) -> String {
         }
         let (name, after) = rest.split_at(word);
         let is_root = !out.ends_with(['.', ':']) && !after.starts_with('(');
-        if is_root && hidden.contains(&name) {
+        if is_root && hidden.contains(&name.trim_matches('\'')) {
             out.push_str(owner);
             out.push_str("::");
         }
@@ -235,7 +286,7 @@ fn qualify(expr: &str, hidden: &[&str], owner: &str) -> String {
 
 /// `action name : A { ... }` with these values for its parameters (for generated code).
 #[doc(hidden)]
-pub fn perform_node<A: SysmlAction>(owner: &str, name: &str, values: &[&str]) -> ActionNode {
+pub fn perform_node<A: SysmlAction>(owner: &str, name: &str, values: &[String]) -> ActionNode {
     ActionNode::Perform {
         name: name.into(),
         type_name: Some(A::SYSML_NAME.into()),
@@ -246,7 +297,7 @@ pub fn perform_node<A: SysmlAction>(owner: &str, name: &str, values: &[&str]) ->
 
 /// The same as an entry, do, exit or effect action.
 #[doc(hidden)]
-pub fn perform_usage<A: SysmlAction>(owner: &str, name: &str, values: &[&str]) -> ActionUsage {
+pub fn perform_usage<A: SysmlAction>(owner: &str, name: &str, values: &[String]) -> ActionUsage {
     ActionUsage {
         name: name.into(),
         type_name: Some(A::SYSML_NAME.into()),
@@ -257,12 +308,22 @@ pub fn perform_usage<A: SysmlAction>(owner: &str, name: &str, values: &[&str]) -
 
 #[cfg(test)]
 mod tests {
-    use super::qualify;
+    use super::{qualify, with_field_names};
+
+    #[test]
+    fn fields_get_their_real_names() {
+        let names = |t| with_field_names(t, &[("target", &[("bootTimeS", "bootTime")])]);
+        assert_eq!(names("target.bootTimeS + 1"), "target.bootTime + 1");
+        for other in ["target.bootTimeSum", "a.target.bootTimeS", "target.boot"] {
+            assert_eq!(names(other), other);
+        }
+    }
 
     #[test]
     fn only_a_hidden_name_is_qualified() {
         let q = |e| qualify(e, &["oven", "level"], "Finish");
         assert_eq!(q("oven"), "Finish::oven");
+        assert_eq!(q("'oven'.level"), "Finish::'oven'.level");
         assert_eq!(
             q("oven.level + level * limited(oven.power, 1.0)"),
             "Finish::oven.level + Finish::level * limited(Finish::oven.power, 1.0)"

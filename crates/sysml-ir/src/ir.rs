@@ -1034,6 +1034,9 @@ pub struct CalcDef {
     #[serde(default)]
     pub return_subsets: Option<String>,
     pub result_expr: String,
+    /// The feature (`Part::feature`) whose change per second this calc gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -104,6 +104,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                 ast::MemberKind::Package(pkg)
                     if pkg.id.name.as_ref().is_some_and(|n| {
                         n.value == TBD_METADATA_PACKAGE
+                            || n.value == sysml_ir::LAWS_PACKAGE
                             || n.value == CUSTOM_UNIT_METADATA_PACKAGE
                             || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
                             || n.value == sysml_ir::UNITS_METADATA_PACKAGE
@@ -954,6 +955,7 @@ impl LifterCtx {
                     ast::MemberKind::Result(expr) => {
                         cd.result_expr = print_expr_source(expr, Dialect::Sysml);
                     }
+                    ast::MemberKind::Usage(u) if rate_of(u).is_some() => cd.rate_of = rate_of(u),
                     ast::MemberKind::Usage(u) => {
                         if u.prefix.direction == Some(ast::FeatureDirection::In) {
                             let pname = u
@@ -2745,6 +2747,14 @@ fn extract_constraint_expr(u: &ast::Usage) -> Option<String> {
         }
     }
     None
+}
+
+/// The feature of `@LawMetadata::RateOf { feature = "Part::feature"; }`.
+fn rate_of(u: &ast::Usage) -> Option<String> {
+    let (ty, _) = first_typed_by(&u.declaration);
+    let is_law = u.kind == ast::UsageKind::Metadata
+        && ty?.rsplit("::").next() == Some(sysml_ir::RATE_OF_DEF);
+    is_law.then(|| extract_metadata_fields(u).remove("feature"))?
 }
 
 /// `true` for an `@TbdMetadata::TBD { ... }` (or `@TBD { ... }`) metadata usage.

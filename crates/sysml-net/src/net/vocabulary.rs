@@ -396,6 +396,7 @@ pub struct PortClock {
 /// Networked sensing, time sync and feedback control on a shared Ethernet substrate.
 pub mod net_vocabulary {
     use super::*;
+    use sysml_dsl::core_contracts::Receives;
 
     /// Traffic intent; drives default PCP mapping, monitors and the interference report.
     #[sysml::enum_def(values)]
@@ -925,6 +926,127 @@ pub mod net_vocabulary {
         pub max_frames: Option<u32>,
     }
 
+    /// The controller begins to write a new image to its flash.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct UpdateStarted {}
+
+    /// All that an event asked for is done.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct WorkDone {}
+
+    /// The controller's CPU starts from reset.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Restart {}
+
+    /// Write the TCAM rules that the event turns on (or off), one table entry each.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct WriteRules {
+        #[sysml::attr]
+        pub enable: bool,
+    }
+
+    /// Write one other entry of a switch table.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct WriteTable {}
+
+    /// Erase and program one flash sector.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct WriteFlashSector {}
+
+    /// The settings in flash are now those in use.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SettingsSaved {}
+
+    /// Write the TCAM rules as the saved settings have them.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct RestoreRules {}
+
+    /// The switch core forwards frames again.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct StartForwarding {}
+
+    /// Fill flash sectors, one after the other, until `size` bytes are written.
+    #[sysml::action]
+    pub fn write_flash(size: f64, sector: f64, work: &mut impl Receives<WriteFlashSector>) {
+        let mut left = size;
+        while left > 0.0 {
+            work.send(WriteFlashSector {});
+            left -= sector;
+        }
+    }
+
+    /// The work of a settings update: switch tables first, then flash.
+    #[sysml::action]
+    pub fn update_settings(
+        event: &ManagementEvent,
+        controller: &SwitchManagement,
+        work: &mut (impl Receives<WriteRules>
+                  + Receives<WriteTable>
+                  + Receives<WriteFlashSector>
+                  + Receives<SettingsSaved>),
+    ) {
+        work.send(WriteRules { enable: false });
+        work.send(WriteRules { enable: true });
+        for _ in 1..=event.table_writes {
+            work.send(WriteTable {});
+        }
+        if event.save {
+            write_flash(controller.settings_b, controller.flash_sector_b, work);
+            work.send(SettingsSaved {});
+        }
+    }
+
+    /// The work an event asks of the controller, in order. Other tasks get in between.
+    #[sysml::action]
+    pub fn handle_event(
+        event: &ManagementEvent,
+        controller: &SwitchManagement,
+        work: &mut (impl Receives<WriteRules>
+                  + Receives<WriteTable>
+                  + Receives<WriteFlashSector>
+                  + Receives<SettingsSaved>
+                  + Receives<Restart>),
+    ) {
+        if event.kind == ManagementEventKind::SettingsUpdate {
+            update_settings(event, controller, work);
+        } else {
+            if event.kind == ManagementEventKind::FirmwareUpdate {
+                write_flash(event.image_b, controller.flash_sector_b, work);
+            }
+            work.send(Restart {});
+        }
+    }
+
+    /// The first work after a boot.
+    #[sysml::action]
+    pub fn restore_settings(work: &mut (impl Receives<RestoreRules> + Receives<StartForwarding>)) {
+        work.send(RestoreRules {});
+        work.send(StartForwarding {});
+    }
+
+    /// What a switch's controller is doing. gPTP waits while it boots.
+    #[sysml::state(subject = SwitchManagement)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ControllerState {
+        #[sysml::transition(on = UpdateStarted, to = Updating)]
+        #[sysml::transition(on = Restart, to = Booting)]
+        Running,
+        #[sysml::transition(on = WorkDone, to = Running)]
+        #[sysml::transition(on = Restart, to = Booting)]
+        Updating,
+        #[sysml::transition(after = subject.boot_time_s, to = Running)]
+        Booting,
+    }
+
     /// Something a switch's controller does during the run (one after the other, in time order).
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -964,6 +1086,7 @@ pub mod net_vocabulary {
     /// times are plausible, not from a data sheet: set your controller's. Its events are parts:
     /// `part update : ManagementEvent { ... }`.
     #[sysml::part(values)]
+    #[sysml::exhibit(name = "operation", state = ControllerState)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
     pub struct SwitchManagement {

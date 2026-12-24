@@ -1009,6 +1009,32 @@ fn a_running_controller_can_be_edited() {
     live.finish().unwrap();
 }
 
+/// The model's `after target.bootTime` is asked when it is due: a longer time counts at once.
+#[test]
+fn a_boot_time_can_change_during_the_boot() {
+    let mut live = LiveSim::new(star(2, Some(SwitchManagement::default()))).unwrap();
+    let boot_time = |live: &mut LiveSim, s: f64| {
+        live.edit(|net| {
+            management(net).boot_time_s = s;
+            Ok(())
+        })
+        .unwrap();
+    };
+    live.edit(|net| {
+        management(net).events = vec![event(ManagementEventKind::Reboot, 1.0)];
+        Ok(())
+    })
+    .unwrap();
+    live.run_until(1.1).unwrap();
+    boot_time(&mut live, 0.5);
+    live.run_until(1.4).unwrap();
+    assert_eq!(management_of(&live).live.state, "booting");
+    live.run_until(1.6).unwrap();
+    assert_eq!(management_of(&live).live.state, "running");
+    let s = live.finish().unwrap();
+    assert!((mcu(&s).down_s - 0.5).abs() < 1e-6, "{}", mcu(&s).down_s);
+}
+
 fn management_of(live: &LiveSim) -> &SwitchManagement {
     let b: &Bridge = live.model().part("sw").unwrap();
     b.management.as_ref().unwrap()

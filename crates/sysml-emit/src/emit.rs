@@ -261,6 +261,11 @@ fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
     {
         model.packages.push(tbd_metadata_package());
     }
+    if sysml_ir::has_laws(&model.packages)
+        && !model.packages.iter().any(|p| p.name == sysml_ir::LAWS_PACKAGE)
+    {
+        model.packages.push(sysml_ir::laws_package());
+    }
     model
 }
 
@@ -1821,6 +1826,11 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     }
     let _ = writeln!(out, " {} {{", escape_sysml_name(&c.name));
     emit_doc(&c.doc, level + 1, out);
+    if let Some(feature) = &c.rate_of {
+        let (package, def) = (sysml_ir::LAWS_PACKAGE, sysml_ir::RATE_OF_DEF);
+        let inner = indent(level + 1);
+        let _ = writeln!(out, "{inner}@{package}::{def} {{ feature = \"{feature}\"; }}");
+    }
     for p in &c.params {
         let mult = p
             .multiplicity

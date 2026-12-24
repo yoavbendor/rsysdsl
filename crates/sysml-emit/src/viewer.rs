@@ -1319,6 +1319,7 @@ fn is_stdlib_package(pkg: &str) -> bool {
             | "Performances"
             | "ISO26262Metadata"
             | "TbdMetadata"
+            | "LawMetadata"
             | "CustomUnitMetadata"
             | "SysmlStdBudget"
     )

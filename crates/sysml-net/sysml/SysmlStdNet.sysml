@@ -369,6 +369,120 @@ library package SysmlStdNet {
         part queues[1..8] : EgressQueue;
     }
 
+    item def UpdateStarted {
+        doc /* The controller begins to write a new image to its flash. */
+    }
+
+    item def WorkDone {
+        doc /* All that an event asked for is done. */
+    }
+
+    item def Restart {
+        doc /* The controller's CPU starts from reset. */
+    }
+
+    item def WriteRules {
+        doc /* Write the TCAM rules that the event turns on (or off), one table entry each. */
+        attribute enable : Boolean;
+    }
+
+    item def WriteTable {
+        doc /* Write one other entry of a switch table. */
+    }
+
+    item def WriteFlashSector {
+        doc /* Erase and program one flash sector. */
+    }
+
+    item def SettingsSaved {
+        doc /* The settings in flash are now those in use. */
+    }
+
+    item def RestoreRules {
+        doc /* Write the TCAM rules as the saved settings have them. */
+    }
+
+    item def StartForwarding {
+        doc /* The switch core forwards frames again. */
+    }
+
+    action def WriteFlash {
+        in size : Real;
+        in sector : Real;
+        inout work : Occurrences::Occurrence;
+        doc /* Fill flash sectors, one after the other, until `size` bytes are written. */
+        attribute left = size;
+        then while left > 0.0 {
+            send new WriteFlashSector() to work;
+            then assign left := left - sector;
+        }
+    }
+
+    action def UpdateSettings {
+        in 'event' : ManagementEvent;
+        in controller : SwitchManagement;
+        inout work : Occurrences::Occurrence;
+        doc /* The work of a settings update: switch tables first, then flash. */
+        send new WriteRules(enable = false) to work;
+        then send new WriteRules(enable = true) to work;
+        then for step in 1 .. 'event'.tableWrites {
+            send new WriteTable() to work;
+        }
+        then if 'event'.save {
+            action writeFlash : WriteFlash {
+                in size = controller.settingsSize;
+                in sector = controller.flashSector;
+                inout work = UpdateSettings::work;
+            }
+            then send new SettingsSaved() to work;
+        }
+    }
+
+    action def HandleEvent {
+        in 'event' : ManagementEvent;
+        in controller : SwitchManagement;
+        inout work : Occurrences::Occurrence;
+        doc /* The work an event asks of the controller, in order. Other tasks get in between. */
+        if 'event'.kind == ManagementEventKind::settingsUpdate {
+            action updateSettings : UpdateSettings {
+                in 'event' = HandleEvent::'event';
+                in controller = HandleEvent::controller;
+                inout work = HandleEvent::work;
+            }
+        } else {
+            if 'event'.kind == ManagementEventKind::firmwareUpdate {
+                action writeFlash : WriteFlash {
+                    in size = 'event'.imageSize;
+                    in sector = controller.flashSector;
+                    inout work = HandleEvent::work;
+                }
+            }
+            then send new Restart() to work;
+        }
+    }
+
+    action def RestoreSettings {
+        inout work : Occurrences::Occurrence;
+        doc /* The first work after a boot. */
+        send new RestoreRules() to work;
+        then send new StartForwarding() to work;
+    }
+
+    state def ControllerState {
+        doc /* What a switch's controller is doing. gPTP waits while it boots. */
+        ref part target : SwitchManagement;
+        entry;
+        then running;
+        state running;
+        state updating;
+        state booting;
+        transition first running accept UpdateStarted then updating;
+        transition first running accept Restart then booting;
+        transition first updating accept WorkDone then running;
+        transition first updating accept Restart then booting;
+        transition first booting accept after target.bootTime then running;
+    }
+
     part def ManagementEvent {
         doc /* Something a switch's controller does during the run (one after the other, in time order). */
         attribute kind : ManagementEventKind default ManagementEventKind::settingsUpdate;
@@ -475,6 +589,7 @@ library package SysmlStdNet {
             */
         }
         part events[0..*] : ManagementEvent;
+        exhibit state operation : ControllerState;
     }
 
     enum def VlanEditKind {

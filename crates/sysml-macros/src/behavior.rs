@@ -16,6 +16,7 @@ use syn::{bracketed, Expr, ExprLit, Fields, Ident, Item, ItemEnum, ItemStruct, L
 
 use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
+use crate::field_names::Roots;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_refinements, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, path_to_sysml_string, quote_opt_str, quote_vec_str,
@@ -513,6 +514,8 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
         .unwrap_or_else(|| item.ident.to_string());
     let subject_ty: Option<Path> = kv.get_path("subject");
     let has_subject = subject_ty.is_some();
+    let mut roots = Roots::default();
+    roots.add("target", subject_ty.as_ref());
 
     let mut specializes_paths = Vec::new();
     for attr in &item.attrs {
@@ -573,7 +576,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                 let t: TransitionArgs = attr.parse_args()?;
                 variant_transitions.push(t);
             } else if ["entry", "during", "exit"].iter().any(|n| is_sysml_attr(attr, n)) {
-                let call = ActionCall::parse(&attr.parse_args::<Expr>()?, has_subject, &sysml_name)?;
+                let call = ActionCall::parse(&attr.parse_args::<Expr>()?, has_subject, &sysml_name, &roots)?;
                 let marker = &call.marker;
                 compile_checks.push(quote! {
                     ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
@@ -627,6 +630,8 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
 
         let mut allowed_triggers = Vec::new();
         for t in &variant_transitions {
+            let mut roots = roots.clone();
+            roots.add("payload", t.trigger.as_ref());
             let target_ident = &t.to;
             let target_name = target_ident.to_string();
             let target_sysml = names.get(&target_name).cloned();
@@ -638,7 +643,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                 None => (none.clone(), none, None),
                 Some(EffectSpec::Name(n)) => (quote_opt_str(&Some(n.clone())), none, None),
                 Some(EffectSpec::Call(call)) => {
-                    let call = ActionCall::parse(call, has_subject, &sysml_name)?;
+                    let call = ActionCall::parse(call, has_subject, &sysml_name, &roots)?;
                     let marker = &call.marker;
                     compile_checks.push(quote! {
                         ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
@@ -660,12 +665,15 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                         Expr::Binary(_) => format!("({sysml})"),
                         _ => sysml,
                     };
+                    roots.check_seconds(time, &mut compile_checks);
+                    let unit = quote!(::sysml_dsl::core_contracts::seconds_unit(
+                        |__sysml_subject: &#subject_or_unit| #rust
+                    ));
+                    let text = roots.after_text(&sysml, &unit);
                     let tok = quote! {
                         ::std::option::Option::Some(::sysml_dsl::ir::TimedTrigger::new(
                             ::sysml_dsl::ir::TriggerKind::After,
-                            ::std::format!("{}{}", #sysml, ::sysml_dsl::core_contracts::seconds_unit(
-                                |__sysml_subject: &#subject_or_unit| #rust
-                            )),
+                            #text,
                         ))
                     };
                     (tok, Some(Trigger::After(rust)))
@@ -678,7 +686,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                         None,
                         subject_ty.as_ref(),
                     )?);
-                    let sysml = c.sysml;
+                    let sysml = roots.text(&c.sysml);
                     let tok = quote! {
                         ::std::option::Option::Some(::sysml_dsl::ir::TimedTrigger::new(
                             ::sysml_dsl::ir::TriggerKind::When,
@@ -723,7 +731,13 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                     (Some(transpiled.sysml), Some(transpiled.rust))
                 }
             };
-            let guard_tok = quote_opt_str(&guard_sysml);
+            let guard_tok = match &guard_sysml {
+                Some(guard) => {
+                    let guard = roots.text(guard);
+                    quote!(::std::option::Option::Some(#guard))
+                }
+                None => quote!(::std::option::Option::None),
+            };
 
             runs.push(RunTransition {
                 from: v_ident.clone(),
@@ -759,7 +773,6 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                     target: ::std::string::String::from(#target_sysml),
                     doc: #tdoc_tok,
                     tbd: #t_tbd_tok,
-                    ..::std::default::Default::default()
                 }
             });
 

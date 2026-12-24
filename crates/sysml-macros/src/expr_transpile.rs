@@ -104,6 +104,12 @@ fn visit_expr(
                 "unsupported literal kind in SysML expression (semantic leakage prevented)",
             )),
         },
+        // `Mode::Boost`: the names of an `enum def` are its own business.
+        Expr::Path(ep)
+            if matches!(ctx, ExprContext::Action { .. }) && ep.path.segments.len() > 1 =>
+        {
+            Ok((crate::field_names::enum_value(&ep.path), quote!(#ep)))
+        }
         Expr::Path(ep) => {
             let ident = ep.path.get_ident().ok_or_else(|| {
                 syn::Error::new_spanned(
@@ -170,7 +176,7 @@ fn visit_expr(
                 }
             };
             let m_rust = member_ident.to_string();
-            let m_sysml = snake_to_camel(&m_rust);
+            let m_sysml = crate::field_names::quoted(&snake_to_camel(&m_rust));
 
             // Check root of field chain
             match &*ef.base {
@@ -360,7 +366,9 @@ fn visit_expr(
         }
         // The library functions `RealFunctions::min` and `max`; `value()` of a quantity is its
         // number in the unit it is declared in.
-        Expr::MethodCall(m) if matches!(ctx, ExprContext::Action { .. }) => {
+        Expr::MethodCall(m)
+            if matches!(ctx, ExprContext::Calc { .. } | ExprContext::Action { .. }) =>
+        {
             let method = m.method.to_string();
             let mut values = vec![visit_expr(&m.receiver, ctx, callees)?.0];
             for a in &m.args {

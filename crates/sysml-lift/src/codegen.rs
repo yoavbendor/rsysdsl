@@ -6,7 +6,7 @@ use std::fmt::Write;
 use sysml_ir::*;
 
 use crate::codegen_behavior::Behaviors;
-use crate::codegen_structure::{self as structure, Features, PartForm};
+use crate::codegen_structure::{self as structure, Enums, Features, PartForm};
 
 /// SysML name -> (Rust module path, Rust name, category) of every definition.
 type GlobalDefs = BTreeMap<String, (String, String, DefCategory)>;
@@ -310,7 +310,7 @@ fn collect_external_refs(
         if simple.is_empty()
             || matches!(
                 simple,
-                "Real" | "Integer" | "Boolean" | "String" | "RatioValue" | "Natural" | "Occurrence"
+                "Real" | "Integer" | "Boolean" | "String" | "RatioValue" | "Natural"
             )
         {
             return;
@@ -588,7 +588,7 @@ fn emit_rust_package(
         match m {
             PackageMember::ItemDef(i) => {
                 if local_names.insert(to_pascal_ident(&i.name)) {
-                    emit_rust_item_def(i, out);
+                    emit_rust_item_def(i, &features.enums, out);
                 }
             }
             PackageMember::EnumDef(e) => {
@@ -598,7 +598,7 @@ fn emit_rust_package(
             }
             PackageMember::PortDef(p) => {
                 if local_names.insert(to_pascal_ident(&p.name)) {
-                    emit_rust_port_def(p, out);
+                    emit_rust_port_def(p, &features.enums, out);
                 }
             }
             PackageMember::InterfaceDef(i) => {
@@ -623,7 +623,7 @@ fn emit_rust_package(
             }
             PackageMember::RequirementDef(r) => {
                 if local_names.insert(to_pascal_ident(&r.name)) {
-                    emit_rust_requirement_def(r, out);
+                    emit_rust_requirement_def(r, &features.enums, out);
                 }
             }
             PackageMember::RequirementUsage(ru) => {
@@ -644,7 +644,7 @@ fn emit_rust_package(
                             drop_construct(("attribute_detail", name, &d.name), Some(why), dropped, out);
                         }
                     }
-                    emit_features_def("attribute_def", d, &to_pascal_ident(&d.name), out);
+                    emit_features_def("attribute_def", d, &to_pascal_ident(&d.name), &features.enums, out);
                 }
             }
             PackageMember::FlowDef(f) => {
@@ -656,7 +656,7 @@ fn emit_rust_package(
                         specializes: f.specializes.clone(),
                         attributes: f.attributes.clone(),
                     };
-                    emit_features_def("flow_def", &d, &to_pascal_ident(&f.name), out);
+                    emit_features_def("flow_def", &d, &to_pascal_ident(&f.name), &features.enums, out);
                 }
             }
             PackageMember::AttributeUsage(a) => {
@@ -684,7 +684,7 @@ fn emit_rust_package(
             PackageMember::Satisfy(_) | PackageMember::Allocation(_) | PackageMember::FlowUsage(_) => {}
             PackageMember::CalcDef(c) => {
                 if local_names.insert(to_pascal_ident(&c.name)) {
-                    match behaviors.calls(c).then(|| behaviors.calc(c)) {
+                    match (behaviors.calls(c) || c.rate_of.is_some()).then(|| behaviors.calc(c)) {
                         Some(Ok(function)) => out.push_str(&function),
                         _ => emit_rust_calc_def(c, out),
                     }
@@ -939,7 +939,7 @@ fn rust_type_for_sysml(
     }
 }
 
-fn emit_rust_item_def(i: &ItemDef, out: &mut String) {
+fn emit_rust_item_def(i: &ItemDef, enums: &Enums<'_>, out: &mut String) {
     let rname = to_pascal_ident(&i.name);
     emit_doc_comments(&i.doc, "    ", out);
     if i.is_abstract {
@@ -967,7 +967,7 @@ fn emit_rust_item_def(i: &ItemDef, out: &mut String) {
         let _ = writeln!(out, "    pub struct {rname} {{");
         let mut used = BTreeSet::new();
         for a in &i.attributes {
-            emit_rust_attr_field(a, &mut used, out);
+            emit_rust_attr_field(a, enums, &mut used, out);
         }
         let _ = writeln!(out, "    }}");
     }
@@ -975,7 +975,13 @@ fn emit_rust_item_def(i: &ItemDef, out: &mut String) {
 }
 
 /// `attribute def` or `flow def`: `kind` is the macro, with its arguments.
-fn emit_features_def(kind: &str, d: &AttributeDef, rname: &str, out: &mut String) {
+fn emit_features_def(
+    kind: &str,
+    d: &AttributeDef,
+    rname: &str,
+    enums: &Enums<'_>,
+    out: &mut String,
+) {
     emit_doc_comments(&d.doc, "    ", out);
     let mut args: Vec<String> = Vec::new();
     let (kind, inline) = kind.split_once(' ').unwrap_or((kind, ""));
@@ -992,7 +998,7 @@ fn emit_features_def(kind: &str, d: &AttributeDef, rname: &str, out: &mut String
     let _ = writeln!(out, "    pub struct {rname} {{");
     let mut used = BTreeSet::new();
     for a in &d.attributes {
-        emit_rust_attr_field(a, &mut used, out);
+        emit_rust_attr_field(a, enums, &mut used, out);
     }
     let _ = writeln!(out, "    }}\n");
 }
@@ -1005,7 +1011,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut PartContext<'_, '_>, out:
     let mut nested = Vec::new();
     for ad in &p.attribute_defs {
         let name = structure::free_name(to_pascal_ident(&ad.name), cx.taken);
-        emit_features_def("attribute_def inline", ad, &name, out);
+        emit_features_def("attribute_def inline", ad, &name, &cx.features.enums, out);
         nested.push(name);
     }
     for ed in &p.enum_defs {
@@ -1125,10 +1131,14 @@ fn emit_rust_enum_def(e: &EnumDef, inline: Option<&str>, out: &mut String) {
     if rname != e.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&e.name));
     }
-    let _ = writeln!(out, "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]");
+    let default = if e.variants.is_empty() { "" } else { ", Default" };
+    let _ = writeln!(out, "    #[derive(Debug, Clone, Copy, PartialEq, Eq{default})]");
     let _ = writeln!(out, "    pub enum {rname} {{");
-    for v in &e.variants {
+    for (i, v) in e.variants.iter().enumerate() {
         let rv = to_pascal_ident(v);
+        if i == 0 {
+            let _ = writeln!(out, "        #[default]");
+        }
         let _ = writeln!(out, "        #[sysml::name = \"{}\"]", escape_rust_str(v));
         let _ = writeln!(out, "        {rv},");
     }
@@ -1136,7 +1146,7 @@ fn emit_rust_enum_def(e: &EnumDef, inline: Option<&str>, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_port_def(p: &PortDef, out: &mut String) {
+fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
     let rname = to_pascal_ident(&p.name);
     emit_doc_comments(&p.doc, "    ", out);
     let has_directed_item = p
@@ -1190,7 +1200,7 @@ fn emit_rust_port_def(p: &PortDef, out: &mut String) {
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
         for a in &p.attributes {
-            emit_rust_attr_field(a, &mut used, out);
+            emit_rust_attr_field(a, enums, &mut used, out);
         }
         let _ = writeln!(out, "    }}");
     }
@@ -1410,7 +1420,7 @@ fn emit_rust_state_def(s: &StateDef, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_requirement_def(r: &RequirementDef, out: &mut String) {
+fn emit_rust_requirement_def(r: &RequirementDef, enums: &Enums<'_>, out: &mut String) {
     let rname = to_pascal_ident(&r.name);
     emit_doc_comments(&r.doc, "    ", out);
     let mut args = Vec::new();
@@ -1483,7 +1493,7 @@ fn emit_rust_requirement_def(r: &RequirementDef, out: &mut String) {
         let _ = writeln!(out, "    pub struct {rname} {{");
         let mut used = BTreeSet::new();
         for a in &r.attributes {
-            emit_rust_attr_field(a, &mut used, out);
+            emit_rust_attr_field(a, enums, &mut used, out);
         }
         let _ = writeln!(out, "    }}");
     }
@@ -1823,7 +1833,7 @@ fn emit_rust_part_def(
     let mut used = BTreeSet::new();
     for a in &p.attributes {
         let args = if features.hidden_redefinition(p, &a.redefines) { "sysml_only, " } else { "" };
-        emit_attr_field_with(a, args, &mut used, out);
+        emit_attr_field_with(a, args, &features.enums, &mut used, out);
     }
     for (i, sub) in p.parts.iter().enumerate() {
         let body = form.bodies.get(&i);
@@ -1981,10 +1991,12 @@ fn emit_rust_part_def(
 fn emit_rust_calc_def(c: &CalcDef, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
+    let rate_of = c.rate_of.iter().map(|f| format!(", rate_of = \"{}\"", escape_rust_str(f)));
     let _ = writeln!(
         out,
-        "    #[sysml::calc(name = \"{}\")]",
-        escape_rust_str(&c.name)
+        "    #[sysml::calc(name = \"{}\"{})]",
+        escape_rust_str(&c.name),
+        rate_of.collect::<String>()
     );
     for loc in &c.locals {
         let _ = writeln!(
@@ -2147,14 +2159,15 @@ fn emit_rust_analysis_usage(a: &AnalysisUsage, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_attr_field(a: &AttributeUsage, used: &mut BTreeSet<String>, out: &mut String) {
-    emit_attr_field_with(a, "", used, out);
+fn emit_rust_attr_field(a: &AttributeUsage, enums: &Enums<'_>, used: &mut BTreeSet<String>, out: &mut String) {
+    emit_attr_field_with(a, "", enums, used, out);
 }
 
 /// The field of an attribute; `more` are further arguments of `#[sysml::attr(..)]`.
 fn emit_attr_field_with(
     a: &AttributeUsage,
     more: &str,
+    enums: &Enums<'_>,
     used: &mut BTreeSet<String>,
     out: &mut String,
 ) {
@@ -2168,7 +2181,7 @@ fn emit_attr_field_with(
     let attr = attr_args(a).replacen("attr(", &format!("attr({more}"), 1);
     emit_doc_comments(&a.doc, "        ", out);
     emit_rust_tbd_attrs(&a.tbd, "        ", out);
-    let ty = structure::attribute_rust_type(a);
+    let ty = enums.attribute_type(a);
     let _ = writeln!(out, "        {attr}\n        pub {fname}: {ty},");
 }
 

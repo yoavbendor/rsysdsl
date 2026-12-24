@@ -7,6 +7,7 @@ use syn::{Expr, Ident, Path};
 
 use crate::action_fn::action_marker_path;
 use crate::expr_transpile::{transpile_expr, ExprContext};
+use crate::field_names::Roots;
 use crate::util::snake_to_camel;
 
 /// `action(subject, event.level)` in a state or transition: a call of a `#[sysml::action] fn`.
@@ -19,7 +20,7 @@ pub struct ActionCall {
 }
 
 impl ActionCall {
-    pub fn parse(e: &Expr, has_subject: bool, owner: &str) -> syn::Result<Self> {
+    pub fn parse(e: &Expr, has_subject: bool, owner: &str, roots: &Roots) -> syn::Result<Self> {
         let help = "expected a call of a #[sysml::action] function, for example `heat(subject)`";
         let Expr::Call(call) = e else {
             return Err(syn::Error::new_spanned(e, help));
@@ -32,7 +33,7 @@ impl ActionCall {
         let mut values = Vec::new();
         for (i, arg) in call.args.iter().enumerate() {
             let (sysml, rust, borrows) = argument(arg, has_subject)?;
-            values.push(sysml);
+            values.push(roots.text(&sysml));
             if borrows {
                 args.push(rust);
             } else {

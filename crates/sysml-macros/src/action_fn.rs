@@ -11,6 +11,7 @@ use syn::{
 };
 
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
+use crate::field_names::{quoted, Roots};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode,
     path_to_sysml_string, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal,
@@ -68,6 +69,7 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
             return Err(refuse(p.pat.span(), "a parameter needs a simple name"));
         };
         let sysml = body.declare(&pat.ident.to_string());
+        body.roots.add_param(&quoted(&sysml), &p.ty);
         let (direction, ty) = param_type(&p.ty)?;
         params.push(quote! {
             ::sysml_dsl::ir::ActionParam {
@@ -148,6 +150,8 @@ struct Body {
     owner: String,
     /// Rust name -> SysML name of what is in scope.
     names: BTreeMap<String, String>,
+    /// The types of the parameters.
+    roots: Roots,
     calcs: Vec<Path>,
     actions: Vec<Path>,
     /// Names of the actions performed so far: each usage needs its own.
@@ -155,9 +159,10 @@ struct Body {
 }
 
 impl Body {
+    /// The SysML name; expressions refer to it in quotes if it needs them.
     fn declare(&mut self, rust: &str) -> String {
         let sysml = snake_to_camel(rust);
-        self.names.insert(rust.to_string(), sysml.clone());
+        self.names.insert(rust.to_string(), quoted(&sysml));
         sysml
     }
 
@@ -168,6 +173,17 @@ impl Body {
         let t = transpile_expr(e, &ctx)?;
         self.calcs.extend(t.calc_callees.iter().map(calc_marker_path));
         Ok(t.sysml)
+    }
+
+    /// The same, as code for its text.
+    fn text(&mut self, e: &Expr) -> syn::Result<TokenStream> {
+        let sysml = self.expr(e)?;
+        Ok(self.roots.text(&sysml))
+    }
+
+    fn assign(&self, target: &str, value: &str) -> TokenStream {
+        let (target, value) = (self.roots.text(target), self.roots.text(value));
+        quote!(::sysml_dsl::ir::ActionNode::Assign { target: #target, value: #value })
     }
 
     /// The steps of a block, as an expression that builds them.
@@ -200,13 +216,14 @@ impl Body {
             return Err(not_a_step(local.span()));
         }
         let value = self.expr(&init.expr)?;
+        let value = self.roots.text(&value);
         let name = self.declare(&pat.ident.to_string());
         let ty = quote_opt_str(&ty);
         Ok(quote! {
             ::sysml_dsl::ir::ActionNode::Local {
                 name: ::std::string::String::from(#name),
                 type_name: #ty,
-                value: ::std::option::Option::Some(::std::string::String::from(#value)),
+                value: ::std::option::Option::Some(#value),
             }
         })
     }
@@ -215,7 +232,7 @@ impl Body {
         match e {
             Expr::Assign(a) => {
                 let (target, value) = (self.expr(&a.left)?, self.expr(&a.right)?);
-                Ok(assign(&target, &value))
+                Ok(self.assign(&target, &value))
             }
             Expr::Binary(b) => {
                 let op = match b.op {
@@ -230,10 +247,10 @@ impl Body {
                     Expr::Binary(_) | Expr::If(_) => format!("({value})"),
                     _ => value,
                 };
-                Ok(assign(&target, &format!("{target} {op} {value}")))
+                Ok(self.assign(&target, &format!("{target} {op} {value}")))
             }
             Expr::If(i) => {
-                let condition = self.expr(&i.cond)?;
+                let condition = self.text(&i.cond)?;
                 let then_body = self.block(&i.then_branch)?;
                 let else_body = match i.else_branch.as_ref().map(|(_, e)| &**e) {
                     None => quote!(::std::option::Option::None),
@@ -250,20 +267,18 @@ impl Body {
                 };
                 Ok(quote! {
                     ::sysml_dsl::ir::ActionNode::If {
-                        condition: ::std::string::String::from(#condition),
+                        condition: #condition,
                         then_body: #then_body,
                         else_body: #else_body,
                     }
                 })
             }
             Expr::While(w) if w.label.is_none() => {
-                let condition = self.expr(&w.cond)?;
+                let condition = self.text(&w.cond)?;
                 let body = self.block(&w.body)?;
                 Ok(quote! {
                     ::sysml_dsl::ir::ActionNode::While {
-                        condition: ::std::option::Option::Some(
-                            ::std::string::String::from(#condition)
-                        ),
+                        condition: ::std::option::Option::Some(#condition),
                         body: #body,
                         until: ::std::option::Option::None,
                     }
@@ -271,13 +286,14 @@ impl Body {
             }
             Expr::ForLoop(f) if f.label.is_none() => self.for_loop(f),
             Expr::MethodCall(m) if m.method == "send" && m.args.len() == 1 => {
-                let to = self.expr(&m.receiver)?;
+                let to = self.text(&m.receiver)?;
                 let payload = self.item(&m.args[0])?;
+                let payload = self.roots.text(&payload);
                 Ok(quote! {
                     ::sysml_dsl::ir::ActionNode::Send {
-                        payload: ::std::option::Option::Some(::std::string::String::from(#payload)),
+                        payload: ::std::option::Option::Some(#payload),
                         via: ::std::option::Option::None,
-                        to: ::std::option::Option::Some(::std::string::String::from(#to)),
+                        to: ::std::option::Option::Some(#to),
                     }
                 })
             }
@@ -286,7 +302,7 @@ impl Body {
                     return Err(not_a_step(e.span()));
                 };
                 let values = (c.args.iter())
-                    .map(|a| self.expr(a))
+                    .map(|a| self.text(a))
                     .collect::<syn::Result<Vec<_>>>()?;
                 let marker = action_marker_path(&action.path);
                 let name = self.usage_name(&action.path);
@@ -314,7 +330,7 @@ impl Body {
             // SysML ranges include their end.
             to = format!("({to} - 1)");
         }
-        let sequence = format!("{from} .. {to}");
+        let sequence = self.roots.text(&format!("{from} .. {to}"));
         let outer = self.names.clone();
         let var = self.declare(&var);
         let body = self.block(&f.body)?;
@@ -322,7 +338,7 @@ impl Body {
         Ok(quote! {
             ::sysml_dsl::ir::ActionNode::For {
                 var: ::std::string::String::from(#var),
-                sequence: ::std::string::String::from(#sequence),
+                sequence: #sequence,
                 body: #body,
             }
         })
@@ -338,7 +354,7 @@ impl Body {
                     let Member::Named(name) = &f.member else {
                         return Err(not_a_step(f.span()));
                     };
-                    let name = snake_to_camel(&name.to_string());
+                    let name = quoted(&snake_to_camel(&name.to_string()));
                     fields.push(format!("{name} = {}", self.expr(&f.expr)?));
                 }
                 let item = path_to_sysml_string(&s.path);
@@ -361,15 +377,6 @@ impl Body {
             name = format!("{base}{n}");
         }
         name
-    }
-}
-
-fn assign(target: &str, value: &str) -> TokenStream {
-    quote! {
-        ::sysml_dsl::ir::ActionNode::Assign {
-            target: ::std::string::String::from(#target),
-            value: ::std::string::String::from(#value),
-        }
     }
 }
 

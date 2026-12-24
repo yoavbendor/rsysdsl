@@ -35,6 +35,7 @@ mod behavior;
 mod calc;
 mod constant;
 mod expr_transpile;
+mod field_names;
 mod links;
 mod logic;
 mod machine;
@@ -77,7 +78,9 @@ pub fn package(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn part(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    part::expand_part(args.into(), item)
+    let values = field_names::has_values(&args);
+    part::expand_part(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -123,7 +126,9 @@ pub fn product(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn port(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_port(args.into(), item)
+    let values = field_names::has_values(&args);
+    port::expand_port(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -147,7 +152,9 @@ pub fn connection(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn item(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_item(args.into(), item)
+    let values = field_names::has_values(&args);
+    port::expand_item(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -158,7 +165,8 @@ pub fn item(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn data(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as syn::Item);
     match item {
-        syn::Item::Struct(s) => values::expand_def("data", args.into(), s),
+        syn::Item::Struct(s) => values::expand_def("data", args.into(), s.clone())
+            .and_then(|x| field_names::with_names(&s, true, x)),
         syn::Item::Enum(e) => values::expand_choice(args.into(), e),
         other => Err(syn::Error::new_spanned(
             other,
@@ -173,7 +181,8 @@ pub fn data(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn flow(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    values::expand_def("flow", args.into(), item)
+    values::expand_def("flow", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, true, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -182,7 +191,8 @@ pub fn flow(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn attribute_def(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_features("attribute_def", args.into(), item)
+    port::expand_features("attribute_def", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, false, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -191,7 +201,8 @@ pub fn attribute_def(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn flow_def(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_features("flow_def", args.into(), item)
+    port::expand_features("flow_def", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, false, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

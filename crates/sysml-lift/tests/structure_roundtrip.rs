@@ -62,7 +62,11 @@ fn fixture(dir: &str) -> Vec<(String, String)> {
 
 /// Every fact comes back, but for those of a construct in `reported`; nothing new appears.
 fn check(name: &str, dir: &str, reported: &[&str]) {
-    let (facts, mut reports) = lost(name, &fixture(dir));
+    check_units(name, &fixture(dir), reported);
+}
+
+fn check_units(name: &str, units: &[(String, String)], reported: &[&str]) {
+    let (facts, mut reports) = lost(name, units);
     reports.dedup();
     assert_eq!(reports, reported, "what the generator says it leaves out");
     let names = reported.iter().map(|r| r.split_once(' ').unwrap().1);
@@ -101,4 +105,30 @@ fn whole_apollo_corpus() {
 #[test]
 fn omg_vehicle() {
     check("omg-vehicle", "omg-vehicle", &[]);
+}
+
+/// A law, a state machine and actions with values of enumerations and words of SysML as names.
+#[test]
+fn laws_and_enumerations() {
+    check("laws", "laws", &[]);
+}
+
+/// The network library: the switch's controller and everything it is made of.
+#[test]
+fn network_library() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sysml-net/sysml/SysmlStdNet.sysml");
+    let units = [("SysmlStdNet.sysml".to_string(), std::fs::read_to_string(file).unwrap())];
+    let reported = [
+        "flow SysmlStdNet/streams",
+        "attribute_detail SwitchManagement/ptpReceive",
+        "attribute_detail SwitchManagement/ptpTransmit",
+        "attribute_detail SwitchManagement/timestampRead",
+        "attribute_detail SwitchManagement/servoUpdate",
+        "attribute_detail SwitchManagement/tableWrite",
+        "attribute_detail SwitchManagement/flashSectorWrite",
+        "attribute_detail Bridge/fabricLatency",
+        "metadata_def SysmlStdNet/StreamMetadata",
+        "metadata_def SysmlStdNet/Probe",
+    ];
+    check_units("std-net", &units, &reported);
 }

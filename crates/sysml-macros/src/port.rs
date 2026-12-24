@@ -195,6 +195,8 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let variants_tok = quote_vec_str(value_names.as_ref().unwrap_or(&variant_names));
+    let literals = value_names.as_ref().unwrap_or(&variant_names);
+    let rust_names = item.variants.iter().map(|v| &v.ident);
     let nested = nested_impl(
         ident,
         &rcfg,
@@ -207,11 +209,20 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
         #values_impls
         #nested
 
+        impl ::sysml_dsl::core_contracts::FlowEnd<#ident> for #ident {}
         impl ::sysml_dsl::core_contracts::SysmlEnumCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
         }
 
         impl #ident {
+            #[doc(hidden)]
+            #[allow(unreachable_patterns)]
+            pub fn __sysml_literal(&self) -> &'static str {
+                match self {
+                    #(Self::#rust_names { .. } => #literals,)*
+                    _ => "",
+                }
+            }
             /// The SysML name a `#[sysml::name(..)]` gives this variant (an attribute set to it refers to it so).
             #[doc(hidden)]
             #[allow(unreachable_patterns)]

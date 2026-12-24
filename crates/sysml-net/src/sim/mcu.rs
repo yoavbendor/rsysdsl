@@ -12,13 +12,15 @@
 //! Tasks run to their end, one at a time, in order of arrival (`ptp_first`: waiting gPTP first).
 
 use super::*;
+use crate::net::vocabulary::net_vocabulary::{
+    handle_event, restore_settings, ControllerState, Restart, RestoreRules, SettingsSaved,
+    StartForwarding, UpdateStarted, WorkDone, WriteFlashSector, WriteRules, WriteTable,
+};
 use crate::net::{ManagementEvent, ManagementEventKind, ManagementLive, SwitchManagement};
+use sysml_dsl::core_contracts::{Machine, Receives, StepOutcome, SysmlItemCore};
 
 /// What a management controller can be doing, in the order of its `state`.
 pub const STATES: [&str; 3] = ["running", "updating", "booting"];
-const RUNNING: usize = 0;
-const UPDATING: usize = 1;
-const BOOTING: usize = 2;
 
 /// The residence time and Pdelay turnaround IEEE 802.1AS Annex B asks of a time-aware system.
 const ANNEX_B_LIMIT_S: f64 = 10e-3;
@@ -96,13 +98,57 @@ struct Running {
 /// other tasks get in between.
 enum Step {
     Rule(usize, bool),
-    Tables(u32),
-    Flash(u32),
+    Table,
+    Flash,
     /// The flash now holds the rules as they are.
     Saved,
     /// The switch core forwards again.
     Forward,
     Reboot,
+}
+
+/// Where the model's actions send the work: the steps, and the TCAM rules they are about.
+struct Work<'a> {
+    steps: Vec<Step>,
+    /// The rules an event turns off and on, by their place in the TCAM.
+    changes: Vec<(usize, bool)>,
+    /// Per rule: is it in the table, and in the saved settings?
+    active: &'a [bool],
+    saved: &'a [bool],
+}
+
+impl Receives<WriteRules> for Work<'_> {
+    fn send(&mut self, item: WriteRules) {
+        let changes = self.changes.iter().filter(|(_, on)| *on == item.enable);
+        self.steps
+            .extend(changes.map(|&(rule, on)| Step::Rule(rule, on)));
+    }
+}
+
+impl Receives<RestoreRules> for Work<'_> {
+    fn send(&mut self, _: RestoreRules) {
+        let rules = self.saved.iter().zip(self.active).enumerate();
+        let written = rules.filter(|(_, (saved, active))| **saved || **active);
+        self.steps
+            .extend(written.map(|(rule, (saved, _))| Step::Rule(rule, *saved)));
+    }
+}
+
+macro_rules! steps {
+    ($($item:ident => $step:ident),* $(,)?) => {$(
+        impl Receives<$item> for Work<'_> {
+            fn send(&mut self, _: $item) {
+                self.steps.push(Step::$step);
+            }
+        }
+    )*};
+}
+steps! {
+    WriteTable => Table,
+    WriteFlashSector => Flash,
+    SettingsSaved => Saved,
+    StartForwarding => Forward,
+    Restart => Reboot,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -135,7 +181,8 @@ pub(super) struct McuRt {
     out_free: u64,
     in_busy_ns: u64,
     out_busy_ns: u64,
-    state: usize,
+    /// The model's state machine; [`STATES`] has the names of its states.
+    machine: Machine<ControllerState>,
     /// Events of before the last boot are void.
     epoch: u32,
     /// The same for background work and model events, void after a live edit of them.
@@ -231,7 +278,7 @@ impl McuRt {
                 busy: obs.num(format!("{path}.cpuBusy"), "1", 0.0),
                 queue: obs.num(format!("{path}.queue"), "1", 0.0),
                 drops: obs.num(format!("{path}.drops"), "1", 0.0),
-                state: obs.enumeration(format!("{path}.state"), &STATES, RUNNING),
+                state: obs.enumeration(format!("{path}.state"), &STATES, 0),
             },
             ptp: VecDeque::new(),
             other: VecDeque::new(),
@@ -242,7 +289,7 @@ impl McuRt {
             out_free: 0,
             in_busy_ns: 0,
             out_busy_ns: 0,
-            state: RUNNING,
+            machine: Machine::resume(ControllerState::Running, 0.0),
             epoch: 0,
             background_epoch: 0,
             events_epoch: 0,
@@ -267,6 +314,10 @@ impl McuRt {
         self.active[rule]
     }
 
+    fn is_booting(&self) -> bool {
+        self.machine.state() == ControllerState::Booting
+    }
+
     fn waiting(&self) -> usize {
         self.ptp.len() + self.other.len()
     }
@@ -282,7 +333,7 @@ impl McuRt {
 
     pub(super) fn live(&self, now: u64) -> ManagementLive {
         ManagementLive {
-            state: STATES[self.state],
+            state: self.machine.state().sysml_state_name(),
             busy_s: self.busy_ns(now) as f64 * 1e-9,
             queue: self.waiting() as u32,
             dropped: self.dropped(),
@@ -321,7 +372,7 @@ impl NetSim {
         self.nodes[node]
             .mcu
             .as_ref()
-            .is_some_and(|m| m.state == BOOTING)
+            .is_some_and(|m| m.is_booting())
     }
 
     fn mcu_at(&mut self, at: u64, node: usize, what: McuEv, q: &mut EventQueue<Ev>) {
@@ -415,7 +466,7 @@ impl NetSim {
             }
             McuEv::Booted if epoch == m.epoch => self.mcu_booted(now, node, q),
             McuEv::Background if epoch == m.background_epoch => {
-                if m.state != BOOTING {
+                if !m.is_booting() {
                     self.mcu_push(now, node, Task::Background, q);
                 }
                 if let Some(p) = self.management(node).background_period_s {
@@ -426,7 +477,7 @@ impl NetSim {
                 let event = self.management(node).events[ix as usize].clone();
                 let m = self.mcu(node);
                 m.jobs.push_back(event);
-                if m.state != BOOTING && !m.working {
+                if !m.is_booting() && !m.working {
                     self.mcu_step(now, node, q);
                 }
             }
@@ -497,7 +548,7 @@ impl NetSim {
         let m = self.mcu(node);
         // The steps of an event are handed over one by one, so they always have room.
         let counts = task.kind() < 4;
-        if m.state == BOOTING || (counts && m.running.is_some() && m.waiting() >= limit) {
+        if m.is_booting() || (counts && m.running.is_some() && m.waiting() >= limit) {
             return self.mcu_drop(now, node, task);
         }
         m.order += 1;
@@ -539,7 +590,7 @@ impl NetSim {
     fn mcu_run(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
         let ptp_first = self.management(node).ptp_first;
         let m = self.mcu(node);
-        if m.running.is_some() || m.state == BOOTING {
+        if m.running.is_some() || m.is_booting() {
             return;
         }
         let Some(Waiting { task, since, .. }) = m.next(ptp_first) else {
@@ -625,7 +676,7 @@ impl NetSim {
         loop {
             let m = self.mcu(node);
             let Some(step) = m.steps.pop_front() else {
-                self.mcu_state(now, node, RUNNING);
+                self.mcu_dispatch(now, node, WorkDone {});
                 let m = self.mcu(node);
                 let next = m.jobs.pop_front();
                 m.working = next.is_some();
@@ -634,16 +685,9 @@ impl NetSim {
                 continue;
             };
             let task = match step {
-                Step::Tables(0) | Step::Flash(0) => continue,
-                Step::Tables(n) => {
-                    m.steps.push_front(Step::Tables(n - 1));
-                    Task::Table(None)
-                }
+                Step::Table => Task::Table(None),
                 Step::Rule(rule, on) => Task::Table(Some((rule, on))),
-                Step::Flash(n) => {
-                    m.steps.push_front(Step::Flash(n - 1));
-                    Task::Flash
-                }
+                Step::Flash => Task::Flash,
                 Step::Saved => {
                     m.saved.clone_from(&m.active);
                     continue;
@@ -667,48 +711,74 @@ impl NetSim {
     }
 
     fn mcu_begin(&mut self, now: u64, node: usize, event: &ManagementEvent) {
-        let bridge = self.nodes[node].bridge.as_ref().unwrap();
-        let management = self.management(node);
-        let sectors = |bytes: f64| (bytes / management.flash_sector_b).ceil() as u32;
-        let mut steps = Vec::new();
-        match event.kind {
-            ManagementEventKind::SettingsUpdate => {
-                let off = event.disable_rules.iter().map(|r| (r, false));
-                let on = event.enable_rules.iter().map(|r| (r, true));
-                for (name, on) in off.chain(on) {
-                    if let Some(rule) = bridge.tcam.iter().position(|r| r.name == *name) {
-                        steps.push(Step::Rule(rule, on));
-                    }
-                }
-                steps.push(Step::Tables(event.table_writes));
-                if event.save {
-                    steps.push(Step::Flash(sectors(management.settings_b)));
-                    steps.push(Step::Saved);
-                }
-            }
-            ManagementEventKind::FirmwareUpdate => {
-                steps.push(Step::Flash(sectors(event.image_b)));
-                steps.push(Step::Reboot);
-                self.mcu_state(now, node, UPDATING);
-            }
-            ManagementEventKind::Reboot => steps.push(Step::Reboot),
+        if event.kind == ManagementEventKind::FirmwareUpdate {
+            self.mcu_dispatch(now, node, UpdateStarted {});
         }
+        let tcam = &self.nodes[node].bridge.as_ref().unwrap().tcam;
+        let rule = |name: &String| tcam.iter().position(|r| r.name == *name);
+        let off = event.disable_rules.iter().filter_map(rule);
+        let on = event.enable_rules.iter().filter_map(rule);
+        let changes = off.map(|r| (r, false)).chain(on.map(|r| (r, true)));
+        let changes = changes.collect();
+        self.mcu_work(node, changes, |management, work| {
+            handle_event(event, management, work)
+        });
+    }
+
+    /// The steps of an action of the model.
+    fn mcu_work(
+        &mut self,
+        node: usize,
+        changes: Vec<(usize, bool)>,
+        action: impl FnOnce(&SwitchManagement, &mut Work),
+    ) {
+        let mcu = self.nodes[node].mcu.as_ref().expect("a managed switch");
+        let mut work = Work {
+            steps: Vec::new(),
+            changes,
+            active: &mcu.active,
+            saved: &mcu.saved,
+        };
+        action(self.management(node), &mut work);
+        let steps = work.steps;
         self.mcu(node).steps.extend(steps);
     }
 
-    fn mcu_state(&mut self, now: u64, node: usize, state: usize) {
-        let m = self.mcu(node);
-        if m.state != state {
-            m.state = state;
-            let id = m.ids.state;
-            self.obs.set(now, id, state as f64);
+    /// The model's state machine gets an event.
+    fn mcu_dispatch<E: SysmlItemCore>(&mut self, now: u64, node: usize, event: E) {
+        self.mcu_move(now, node, |machine, now_s, management| {
+            machine.dispatch(now_s, &event, management)
+        });
+    }
+
+    /// Let the state machine move. Returns when its next timed transition is due.
+    fn mcu_move(
+        &mut self,
+        now: u64,
+        node: usize,
+        step: impl FnOnce(
+            &mut Machine<ControllerState>,
+            f64,
+            &mut SwitchManagement,
+        ) -> StepOutcome<ControllerState>,
+    ) -> Option<u64> {
+        let n = &mut self.nodes[node];
+        let management = n.bridge.as_mut().and_then(|b| b.management.as_mut());
+        let (Some(management), Some(m)) = (management, n.mcu.as_mut()) else {
+            unreachable!("a managed switch");
+        };
+        let moved = step(&mut m.machine, now as f64 * 1e-9, management);
+        if let StepOutcome::Moved(state) = moved {
+            self.obs.set(now, m.ids.state, state as usize as f64);
         }
+        let due = m.machine.deadline_s(management);
+        due.map(|s| s_to_ns(s).max(now + 1))
     }
 
     /// The CPU starts from reset: everything it was doing and knew about gPTP is gone.
     /// `resets_switch`: the switch core, too.
     fn mcu_boot(&mut self, now: u64, node: usize, resets_switch: bool, q: &mut EventQueue<Ev>) {
-        self.mcu_state(now, node, BOOTING);
+        self.mcu_dispatch(now, node, Restart {});
         let m = self.mcu(node);
         m.epoch += 1;
         m.down_since = Some(now);
@@ -763,18 +833,19 @@ impl NetSim {
 
     /// The CPU runs: it writes the saved rules, then goes on with the events that came meanwhile.
     fn mcu_booted(&mut self, now: u64, node: usize, q: &mut EventQueue<Ev>) {
-        self.mcu_state(now, node, RUNNING);
+        let due = self.mcu_move(now, node, |machine, now_s, management| {
+            machine.advance(now_s, management)
+        });
+        if let Some(due) = due {
+            // The boot time was changed meanwhile.
+            return self.mcu_at(due, node, McuEv::Booted, q);
+        }
         let m = self.mcu(node);
         if let Some(since) = m.down_since.take() {
             m.down_ns += now - since;
         }
-        let rules = m.saved.iter().zip(&m.active).enumerate();
-        m.steps = rules
-            .filter(|(_, (saved, active))| **saved || **active)
-            .map(|(i, (saved, _))| Step::Rule(i, *saved))
-            .collect();
-        m.steps.push_back(Step::Forward);
         m.working = true;
+        self.mcu_work(node, Vec::new(), |_, work| restore_settings(work));
         self.mcu_step(now, node, q);
     }
 

@@ -340,9 +340,13 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     .join(",");
                 g.calc_defs
                     .insert(format!("{qc}({pnames}) = {}", norm_ws(&c.result_expr)));
+                if let Some(feature) = &c.rate_of {
+                    g.calc_defs.insert(format!("{qc} is the rate of {feature}"));
+                }
             }
             PackageMember::AttributeDef(a) => {
                 let qa = format!("{qpkg}::{}", a.name);
+                g.item_defs.insert(format!("attribute def {qa}"));
                 for sub in &a.attributes {
                     record_attr(&qa, sub, g);
                 }

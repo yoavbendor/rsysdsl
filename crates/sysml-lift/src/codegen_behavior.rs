@@ -10,6 +10,7 @@ use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, UnaryOp};
 use sysmlv2_syntax::parser::parse_source;
 
+use crate::codegen_structure::Enums;
 use crate::codegen::{
     emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, to_pascal_ident, to_snake_ident,
 };
@@ -24,6 +25,8 @@ enum Ty {
     Bool,
     Quantity,
     Def(String),
+    /// A value of the enumeration of this name.
+    Enum(String),
     /// A parameter that things are sent to.
     Receiver,
 }
@@ -36,6 +39,7 @@ pub(crate) struct Behaviors<'a> {
     calcs: BTreeMap<String, &'a CalcDef>,
     attributes: BTreeMap<String, &'a [AttributeUsage]>,
     parts: BTreeMap<String, &'a [PartUsage]>,
+    enums: Enums<'a>,
     done: RefCell<BTreeMap<String, Res<String>>>,
     called_calcs: RefCell<BTreeSet<String>>,
 }
@@ -48,6 +52,7 @@ impl<'a> Behaviors<'a> {
             calcs: BTreeMap::new(),
             attributes: BTreeMap::new(),
             parts: BTreeMap::new(),
+            enums: Enums::new(model),
             done: RefCell::default(),
             called_calcs: RefCell::default(),
         };
@@ -63,6 +68,30 @@ impl<'a> Behaviors<'a> {
             all.visit_states(p);
         }
         all
+    }
+
+    /// The type of a number, a Boolean or a value of an enumeration.
+    fn value_type(&self, sysml: &str) -> Res<Ty> {
+        match self.enums.path(sysml) {
+            Some(_) => Ok(Ty::Enum(simple(sysml).to_string())),
+            None => number_type(sysml),
+        }
+    }
+
+    fn rust_type(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Enum(e) => self.enums.path(e).unwrap_or_default().to_string(),
+            ty => rust_type(ty).to_string(),
+        }
+    }
+
+    /// The type of the field that the code generator writes for an attribute.
+    fn attribute_type(&self, a: &AttributeUsage) -> Res<Ty> {
+        match (self.enums.attribute_type(a), a.type_name.as_deref()) {
+            ("Quantity<f64>", _) => Ok(Ty::Quantity),
+            (_, Some(t)) => self.value_type(t),
+            (_, None) => Ok(Ty::Real),
+        }
     }
 
     fn index(&mut self, package: &'a Package, parent: &str) {
@@ -212,9 +241,16 @@ impl<'a> Behaviors<'a> {
             if p.subsets.is_some() || p.multiplicity.is_some() {
                 return Err(format!("parameter `{}` is not a plain number", p.name));
             }
-            let ty = number_type(&p.type_name)?;
+            let part = simple(&p.type_name);
+            let ty = match self.attributes.contains_key(part) {
+                true => Ty::Def(part.to_string()),
+                false => self.value_type(part)?,
+            };
             let rust = code.declare(&p.name, ty.clone())?;
-            params.push(format!("{rust}: {}", rust_type(&ty)));
+            params.push(match ty {
+                Ty::Def(d) => format!("{rust}: &{}", to_pascal_ident(&d)),
+                ty => format!("{rust}: {}", self.rust_type(&ty)),
+            });
         }
         for l in &c.locals {
             let (value, ty) = code.expr_text(&l.expr)?;
@@ -226,12 +262,23 @@ impl<'a> Behaviors<'a> {
         let value = coerce(value, &ty, &returns)?;
         let mut out = String::new();
         emit_doc_comments(&c.doc, "    ", &mut out);
-        let _ = writeln!(out, "    #[sysml::calc]");
+        let law = c.rate_of.as_ref().map(|f| self.law(f)).transpose()?;
+        let _ = writeln!(out, "    #[sysml::calc{}]", law.unwrap_or_default());
         let params = params.join(", ");
         let _ = writeln!(out, "    pub fn {name}({params}) -> {} {{", rust_type(&returns));
         let _ = writeln!(out, "{}        {value}\n    }}", code.out);
         alias(&c.name, "calc", &name, &mut out);
         Ok(out)
+    }
+
+    /// `(rate_of = Tank::level)` for `Tank::level`.
+    fn law(&self, feature: &str) -> Res<String> {
+        let known = feature.split_once("::").filter(|(part, name)| {
+            let of = self.attributes.get(*part).copied().unwrap_or_default();
+            of.iter().any(|a| a.name.as_deref() == Some(*name))
+        });
+        let (part, name) = known.ok_or(format!("`{feature}` is not a feature of the model"))?;
+        Ok(format!("(rate_of = {}::{})", to_pascal_ident(part), to_snake_ident(name)))
     }
 
     // ---- state machines ----
@@ -449,7 +496,7 @@ impl<'b> Code<'b> {
     fn param(&mut self, p: &ActionParam, body: &[BodyStep]) -> Res<String> {
         let ty = match simple(&p.type_name) {
             "Occurrence" => Ty::Receiver,
-            t => number_type(t).unwrap_or_else(|_| Ty::Def(t.to_string())),
+            t => self.all.value_type(t).unwrap_or_else(|_| Ty::Def(t.to_string())),
         };
         let rust = self.declare(&p.name, ty.clone())?;
         let ty = match &ty {
@@ -464,7 +511,7 @@ impl<'b> Code<'b> {
             }
             Ty::Def(d) if self.all.attributes.contains_key(d) => to_pascal_ident(d),
             Ty::Def(d) => return Err(format!("parameter type `{d}` is not a part or an item")),
-            number => rust_type(number).to_string(),
+            value => self.all.rust_type(value),
         };
         match (p.direction, &self.names[&p.name].1) {
             (Direction::InOut, _) => Ok(format!("{rust}: &mut {ty}")),
@@ -502,9 +549,9 @@ impl<'b> Code<'b> {
                 let (mut value, mut ty) = self.expr_text(value)?;
                 let mut annotation = String::new();
                 if let Some(t) = type_name {
-                    let declared = number_type(t)?;
+                    let declared = self.all.value_type(t)?;
                     value = coerce(value, &ty, &declared)?;
-                    annotation = format!(": {}", rust_type(&declared));
+                    annotation = format!(": {}", self.all.rust_type(&declared));
                     ty = declared;
                 }
                 let mutability = ["", "mut "][self.mutable.contains(name) as usize];
@@ -625,7 +672,7 @@ impl<'b> Code<'b> {
                 return Err(format!("`{def}` gets no `{}`", p.name));
             };
             let (value, ty) = self.expr_text(&arg.value)?;
-            args.push(match (&ty, number_type(&p.type_name)) {
+            args.push(match (&ty, self.all.value_type(&p.type_name)) {
                 (Ty::Receiver, _) => format!("&mut *{value}"),
                 (Ty::Def(_), _) if !value.contains('.') => value,
                 (Ty::Def(_), _) if p.direction == Direction::InOut => format!("&mut {value}"),
@@ -650,7 +697,8 @@ impl<'b> Code<'b> {
         let mut fields = Vec::new();
         for (name, value) in &args {
             let field = attributes.iter().find(|a| a.name.as_ref() == Some(name));
-            let want = attribute_type(field.ok_or(format!("`{item}` has no `{name}`"))?)?;
+            let field = field.ok_or(format!("`{item}` has no `{name}`"))?;
+            let want = self.all.attribute_type(field)?;
             let (value, ty) = self.expr(value)?;
             fields.push(format!("{}: {}", rust_name(name)?, coerce(value, &ty, &want)?));
         }
@@ -792,7 +840,10 @@ impl<'b> Code<'b> {
                 // Rust would cut the result off.
                 return Err(format!("`{a} / {b}` divides integers"));
             }
-            if matches!(ty, Ty::Def(_) | Ty::Receiver) || (ty == Ty::Bool && !gives_bool) {
+            let is_enum = matches!(ty, Ty::Enum(_));
+            if matches!(ty, Ty::Def(_) | Ty::Receiver)
+                || (is_enum && !matches!(symbol, "==" | "!="))
+                || (ty == Ty::Bool && !gives_bool) {
                 return Err(format!("`{a} {symbol} {b}` is not about numbers"));
             }
             // A cast before `<` would read as the start of type arguments.
@@ -803,6 +854,11 @@ impl<'b> Code<'b> {
 
     fn name(&self, q: &ast::QualifiedName) -> Res<(String, Ty)> {
         let path: Vec<&str> = q.segments.iter().map(|s| s.value.as_str()).collect();
+        if let [.., ty, literal] = path[..] {
+            if let Some(value) = self.all.enums.value(ty, literal) {
+                return Ok((value, Ty::Enum(ty.to_string())));
+            }
+        }
         let found = match path[..] {
             [name] => self.names.get(name),
             [owner, name] if owner == self.owner => self.names.get(name),
@@ -820,7 +876,7 @@ impl<'b> Code<'b> {
         let rust = format!("{base}.{}", rust_name(name)?);
         let attributes = self.all.attributes.get(def).copied().unwrap_or_default();
         if let Some(a) = attributes.iter().find(|a| a.name.as_deref() == Some(name)) {
-            return Ok((rust, attribute_type(a)?));
+            return Ok((rust, self.all.attribute_type(a)?));
         }
         let parts = self.all.parts.get(def).copied().unwrap_or_default();
         match parts.iter().find(|p| p.name.as_deref() == Some(name)) {
@@ -853,7 +909,11 @@ impl<'b> Code<'b> {
         }
         let mut values = Vec::new();
         for (p, (v, ty)) in calc.params.iter().zip(args) {
-            values.push(coerce(v, &ty, &number_type(&p.type_name)?)?);
+            values.push(match (&ty, self.all.value_type(&p.type_name)) {
+                (Ty::Def(_), _) if v.contains('.') => format!("&{v}"),
+                (Ty::Def(_), _) => v,
+                (_, want) => coerce(v, &ty, &want?)?,
+            });
         }
         let call = format!("{}({})", self.all.function(name)?, values.join(", "));
         Ok((call, number_type(&calc.return_type)?))
@@ -888,15 +948,6 @@ fn rust_type(ty: &Ty) -> &'static str {
         Ty::Int => "i64",
         Ty::Bool => "bool",
         _ => "f64",
-    }
-}
-
-/// The type of the field that the code generator writes for an attribute.
-fn attribute_type(a: &AttributeUsage) -> Res<Ty> {
-    match a.type_name.as_deref() {
-        _ if a.unit.is_some() || a.subsets.iter().any(|s| s.contains("ISQ::")) => Ok(Ty::Quantity),
-        None => Ok(Ty::Real),
-        Some(t) => number_type(t),
     }
 }
 

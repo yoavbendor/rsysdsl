@@ -56,6 +56,7 @@ pub(crate) fn free_name(want: String, taken: &mut BTreeSet<String>) -> String {
 
 /// The definitions a feature path goes through.
 pub(crate) struct Features<'a> {
+    pub enums: Enums<'a>,
     parts: BTreeMap<&'a str, &'a PartDef>,
     ports: BTreeMap<&'a str, &'a PortDef>,
 }
@@ -81,9 +82,68 @@ fn is_many(m: &Option<Multiplicity>) -> bool {
     m.as_ref().is_some_and(|m| m.upper == "*" || m.lower.is_some())
 }
 
+/// The enumerations of the packages of a model, each with its Rust path.
+#[derive(Default)]
+pub(crate) struct Enums<'a>(BTreeMap<&'a str, Option<(String, &'a EnumDef)>>);
+
+impl<'a> Enums<'a> {
+    pub fn new(model: &'a Model) -> Self {
+        let mut all = Self::default();
+        model.packages.iter().for_each(|p| all.add(p, "crate"));
+        all
+    }
+
+    fn add(&mut self, pkg: &'a Package, parent: &str) {
+        let module = format!("{parent}::{}", to_snake_ident(&pkg.name));
+        for m in &pkg.members {
+            match m {
+                PackageMember::EnumDef(e) => {
+                    let path = format!("{module}::{}", to_pascal_ident(&e.name));
+                    let entry = self.0.entry(&e.name);
+                    // Two of the same name: which one is meant is not known here.
+                    entry.and_modify(|e| *e = None).or_insert(Some((path, e)));
+                }
+                PackageMember::Package(sub) => self.add(sub, &module),
+                _ => {}
+            }
+        }
+    }
+
+    fn get(&self, ty: &str) -> Option<&(String, &'a EnumDef)> {
+        self.0.get(simple(ty))?.as_ref()
+    }
+
+    pub fn path(&self, ty: &str) -> Option<&str> {
+        self.get(ty).map(|(path, _)| path.as_str())
+    }
+
+    /// `Level::full` as a Rust path.
+    pub fn value(&self, ty: &str, literal: &str) -> Option<String> {
+        let (path, def) = self.get(ty)?;
+        let known = def.variants.iter().any(|v| v == literal);
+        known.then(|| format!("{path}::{}", to_pascal_ident(literal)))
+    }
+
+    /// The Rust type of a lifted attribute.
+    pub fn attribute_type(&self, a: &AttributeUsage) -> &str {
+        match a.type_name.as_deref().map(simple) {
+            Some("Boolean") => "bool",
+            Some("String") => "String",
+            _ if a.subsets.iter().any(|s| s.contains("ISQ::")) => "Quantity<f64>",
+            // A number, with a note of its unit.
+            Some("Real") => "f64",
+            _ if a.unit.is_some() => "Quantity<f64>",
+            Some("Integer" | "Natural") => "i64",
+            Some(ty) => self.path(ty).unwrap_or("f64"),
+            None => "f64",
+        }
+    }
+}
+
 impl<'a> Features<'a> {
     pub fn new(model: &'a Model) -> Self {
         let mut all = Features {
+            enums: Enums::new(model),
             parts: BTreeMap::new(),
             ports: BTreeMap::new(),
         };
@@ -146,7 +206,7 @@ impl<'a> Features<'a> {
         match at {
             At::Part(p) => {
                 if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
-                    return end(&format!("={}", attribute_rust_type(a)));
+                    return end(&format!("={}", self.enums.attribute_type(a)));
                 }
                 if let Some(i) = p.items.iter().find(|i| i.name == name) {
                     return if i.multiplicity.is_none() { end(&i.type_name) } else { None };
@@ -167,7 +227,7 @@ impl<'a> Features<'a> {
             }
             At::Port(p) => {
                 if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
-                    return end(&format!("={}", attribute_rust_type(a)));
+                    return end(&format!("={}", self.enums.attribute_type(a)));
                 }
                 end(&p.items.iter().find(|i| i.name == name)?.type_name)
             }
@@ -273,17 +333,6 @@ fn setting(a: &AttributeUsage) -> Option<String> {
         Some(u) => format!("{field} = ({value}, {})", quoted(u)),
         None => format!("{field} = {value}"),
     })
-}
-
-/// The Rust type of a lifted attribute.
-pub(crate) fn attribute_rust_type(a: &AttributeUsage) -> &'static str {
-    match a.type_name.as_deref() {
-        Some("Integer") => "i64",
-        Some("Boolean") => "bool",
-        Some("String") => "String",
-        _ if a.unit.is_some() || a.subsets.iter().any(|s| s.contains("ISQ::")) => "Quantity<f64>",
-        _ => "f64",
-    }
 }
 
 /// What of an attribute the Rust form cannot say.

@@ -94,4 +94,8 @@ fn gate1_compile_time_safety() {
     // Requirement subject & duplicate REQ_ID contracts
     t.compile_fail("tests/ui/bad_satisfy_subject.rs");
     t.compile_fail("tests/ui/bad_duplicate_req_id.rs");
+    // A law moves a feature that exists, of a parameter that is there
+    t.compile_fail("tests/ui/law_wrong_field.rs");
+    // A plain number after `after` is in seconds
+    t.compile_fail("tests/ui/after_wrong_unit.rs");
 }
