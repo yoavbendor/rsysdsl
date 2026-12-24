@@ -29,7 +29,7 @@ pub enum DimClass {
 }
 
 /// Classify a unit symbol by dimension (`None` = no unit / unknown / custom unit).
-pub fn dim_class(unit: Option<&str>) -> Option<DimClass> {
+fn dim_class(unit: Option<&str>) -> Option<DimClass> {
     let u = unit?.trim();
     if u.is_empty() {
         return None;

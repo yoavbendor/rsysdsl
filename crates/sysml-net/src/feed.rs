@@ -23,7 +23,7 @@ pub const PCAPNG_CUSTOM_BLOCK: u32 = 0x0000_0BAD;
 /// IANA-style private enterprise identifier used by rsysdsl (`"RSYS"`).
 pub const RSYS_PEN: u32 = 0x5253_5953;
 /// Version byte of rsysdsl custom block payloads.
-pub const RSYS_CUSTOM_VERSION: u8 = 1;
+const RSYS_CUSTOM_VERSION: u8 = 1;
 
 const CUSTOM_TAG_WATERMARK: u8 = 1;
 const CUSTOM_TAG_SYNC_CREDIT: u8 = 2;

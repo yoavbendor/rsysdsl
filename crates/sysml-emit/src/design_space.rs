@@ -134,7 +134,7 @@ impl Default for SpaceOptions {
 }
 
 /// Upper bound on evaluated design points (discrete combinations x range grid).
-pub const MAX_POINTS: usize = 20_000;
+const MAX_POINTS: usize = 20_000;
 
 // ---------------------------------------------------------------------------------------------
 // The space
@@ -624,7 +624,7 @@ impl<'m> DesignSpace<'m> {
     }
 
     /// Every discrete combination (variant indices).
-    pub fn combinations(&self) -> Vec<Vec<usize>> {
+    fn combinations(&self) -> Vec<Vec<usize>> {
         let mut combos: Vec<Vec<usize>> = vec![Vec::new()];
         for v in &self.variations {
             let mut next = Vec::new();
@@ -641,7 +641,7 @@ impl<'m> DesignSpace<'m> {
     }
 
     /// Grid values of range axis `r`.
-    pub fn grid_values(&self, r: usize) -> Vec<f64> {
+    fn grid_values(&self, r: usize) -> Vec<f64> {
         let a = &self.ranges[r];
         let g = self.grid;
         (0..g)

@@ -310,7 +310,7 @@ fn decimate(mut run: RunResult, max: usize) -> RunResult {
 }
 
 /// Build the page for `title` (a model or crate name) from already-run scenarios.
-pub fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
+fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
     let payload = json!({ "title": title, "scenarios": scenarios });
     // A `</script>` inside the data would end the script block early.
     let data = serde_json::to_string(&payload)

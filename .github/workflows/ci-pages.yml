@@ -111,8 +111,12 @@ jobs:
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check workspace and test targets
-        run: cargo check --workspace --tests
+      # Unused private code is a warning of the compiler; unused public code only the script finds.
+      - name: Check workspace and test targets, without warnings or unused code
+        run: |
+          python3 scripts/unused-public.py
+          cargo check --workspace --tests --message-format short 2>&1 | tee /tmp/check.log
+          if grep -q "warning" /tmp/check.log; then exit 1; fi
 
       - name: Check #![no_std] Ferrocene embedded flight controller
         run: cargo check -p embedded-flight-controller --no-default-features

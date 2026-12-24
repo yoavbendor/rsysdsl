@@ -8,7 +8,9 @@ use sysml_net::capture::{CaptureRecord, CaptureSink};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::net::codegen::rust_source;
 use sysml_net::net::*;
-use sysml_net::sim::{simulate, simulate_with_capture, CaptureRequest, ClockSummary, RunSummary};
+use sysml_net::sim::{
+    simulate, simulate_with_capture, CaptureRequest, ClockSummary, NetSim, RunSummary,
+};
 use sysml_net::spec::NetSpec;
 
 #[derive(Debug, Clone, Default)]
@@ -222,6 +224,25 @@ fn one_network_carries_two_domains_on_one_clock() {
     assert!(!clock(&r, "safety", "utc").is_grandmaster);
 }
 
+/// What a node of the running network reads from its clock.
+#[test]
+fn a_clock_shows_the_ptp_time_of_the_domains_that_reach_it() {
+    let mut net = two_networks();
+    net.domain_mut("utc").unwrap().ptp_epoch_s = 1_700_000_000;
+    let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+    sim.advance_to(3_000_000_000);
+    let at = |node: &str, domain: &str| sim.ptp_time_ns(node, domain);
+    let (gps, cam) = (at("gps", "utc").unwrap(), at("cam", "utc").unwrap());
+    assert!((gps - cam).abs() < 1_000, "{gps} {cam}");
+    assert_eq!(gps / 1_000_000_000, 1_700_000_003);
+    // The logger is on both networks.
+    let (logger, safety) = (at("logger", "mono").unwrap(), at("safety", "mono").unwrap());
+    assert!((logger - safety).abs() < 1_000, "{logger} {safety}");
+    assert_eq!(at("cam", "mono"), None);
+    assert_eq!(at("nobody", "utc"), None);
+    assert!(net.domain_mut("gps").unwrap_err().contains("`gps`"));
+}
+
 #[test]
 fn a_gps_step_moves_only_the_utc_domain() {
     let mut log = with_gps_step(two_networks(), -0.004);
@@ -365,7 +386,7 @@ fn the_wire_carries_both_domains_one_pdelay_and_no_announce() {
 #[test]
 fn as_capable_is_judged_by_each_domains_profile() {
     let mut net = one_network();
-    let p = &mut net.other_domains[0].profile;
+    let p = &mut net.domain_mut("mono").unwrap().profile;
     p.as_capable_static = false;
     p.neighbor_prop_delay_thresh_s = 1e-12;
     let (r, _) = simulate(net.to_spec().unwrap()).unwrap();

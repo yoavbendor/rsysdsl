@@ -24,11 +24,6 @@ impl SimTimeNs {
     pub const ZERO: Self = Self(0);
 
     #[inline]
-    pub const fn from_ns(ns: u64) -> Self {
-        Self(ns)
-    }
-
-    #[inline]
     pub const fn from_us(us: u64) -> Self {
         Self(us * 1_000)
     }
@@ -49,16 +44,6 @@ impl SimTimeNs {
     }
 
     #[inline]
-    pub fn as_us(self) -> f64 {
-        self.0 as f64 * 1e-3
-    }
-
-    #[inline]
-    pub fn as_ms(self) -> f64 {
-        self.0 as f64 * 1e-6
-    }
-
-    #[inline]
     pub fn as_s(self) -> f64 {
         self.0 as f64 * 1e-9
     }
@@ -66,14 +51,6 @@ impl SimTimeNs {
     #[inline]
     pub const fn saturating_add_ns(self, delta_ns: u64) -> Self {
         Self(self.0.saturating_add(delta_ns))
-    }
-
-    #[inline]
-    pub const fn checked_add_ns(self, delta_ns: u64) -> Option<Self> {
-        match self.0.checked_add(delta_ns) {
-            Some(v) => Some(Self(v)),
-            None => None,
-        }
     }
 }
 

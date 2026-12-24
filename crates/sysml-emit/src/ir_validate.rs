@@ -60,7 +60,7 @@ pub struct IrValidationReport {
 }
 
 impl IrValidationReport {
-    pub fn from_diagnostics(diagnostics: Vec<IrDiagnostic>) -> Self {
+    fn from_diagnostics(diagnostics: Vec<IrDiagnostic>) -> Self {
         let error_count = diagnostics
             .iter()
             .filter(|d| d.severity == IrSeverity::Error)
@@ -75,27 +75,6 @@ impl IrValidationReport {
             warning_count,
             diagnostics,
         }
-    }
-
-    pub fn to_json_pretty(&self) -> String {
-        serde_json::to_string_pretty(self).expect("IrValidationReport serializes")
-    }
-
-    pub fn render_human(&self) -> String {
-        if self.diagnostics.is_empty() {
-            return "OK: 0 errors, 0 warnings".to_string();
-        }
-        let mut lines = Vec::with_capacity(self.diagnostics.len() + 1);
-        for d in &self.diagnostics {
-            lines.push(d.to_string());
-        }
-        lines.push(format!(
-            "Summary: {} error(s), {} warning(s) [{}]",
-            self.error_count,
-            self.warning_count,
-            if self.ok { "PASS" } else { "FAIL" }
-        ));
-        lines.join("\n\n")
     }
 }
 

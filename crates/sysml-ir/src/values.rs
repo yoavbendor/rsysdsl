@@ -137,12 +137,6 @@ impl Feature {
         f.value.as_ref().map(|(v, _)| v.as_str())
     }
 
-    /// Marks this feature and everything below it as read.
-    pub fn use_all(&self) {
-        self.used.set(true);
-        self.kids.values().for_each(Feature::use_all);
-    }
-
     /// The paths, this one or below it, of library features that the model gives a value and
     /// nothing has read. A part of which nothing was read is one path.
     pub fn unused(&self, path: &str, out: &mut Vec<String>) {
@@ -277,7 +271,7 @@ impl Body {
     }
 
     /// The part `:>> name` of this body, created when missing.
-    pub fn redefined_part(&mut self, name: &str) -> &mut PartUsage {
+    fn redefined_part(&mut self, name: &str) -> &mut PartUsage {
         let at = self
             .parts
             .iter()
@@ -478,7 +472,7 @@ pub trait SysmlValue: Sized {
 
 /// The items of a SysML list value `(a, "b, c")`: split on commas outside quotes. Each keeps its
 /// quotes.
-pub fn list_items(raw: &str) -> Vec<String> {
+fn list_items(raw: &str) -> Vec<String> {
     let v = raw.trim();
     let v = v
         .strip_prefix('(')
@@ -517,7 +511,7 @@ pub fn list_items(raw: &str) -> Vec<String> {
 }
 
 /// A SysML string literal's text; other text as it is.
-pub fn unquote(raw: &str) -> String {
+fn unquote(raw: &str) -> String {
     let t = raw.trim();
     let Some(inner) = t
         .strip_prefix('"')

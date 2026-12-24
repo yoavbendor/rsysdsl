@@ -86,7 +86,7 @@ impl<'a> PlIndex<'a> {
         self.defs.get(simple(name)).map(|(_, d)| *d)
     }
 
-    pub fn package_of(&self, name: &str) -> Option<&'a str> {
+    fn package_of(&self, name: &str) -> Option<&'a str> {
         self.defs.get(simple(name)).map(|(p, _)| *p)
     }
 

@@ -752,7 +752,7 @@ fn node_clock(node: &dyn crate::net::NetNode, clk: usize) -> Option<&crate::net:
 }
 
 impl LiveView {
-    pub const SAMPLES_PER_BUCKET: usize = 5;
+    const SAMPLES_PER_BUCKET: usize = 5;
 
     pub fn new(live: &crate::sim::LiveSim, buckets: usize) -> Self {
         let spec = &live.sim().spec;

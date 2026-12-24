@@ -3977,7 +3977,7 @@ impl NetSim {
 
 impl NetSim {
     /// Capture path of a port: `<system>.<node>.<port>`, what capture globs match.
-    pub fn port_capture_path(&self, port: usize) -> String {
+    fn port_capture_path(&self, port: usize) -> String {
         let p = &self.ports[port];
         format!("{}.{}", self.nodes[p.node].path, p.name)
     }

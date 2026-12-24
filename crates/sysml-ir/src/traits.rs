@@ -72,37 +72,3 @@ pub trait SysmlRequirement: SysmlRequirementCore {
 pub trait SysmlCalc: SysmlCalcCore {
     fn calc_def() -> CalcDef;
 }
-
-/// Compile-time assertion helpers (delegate to `#![no_std]` core traits).
-pub fn assert_part<T: SysmlPartCore>() {}
-pub fn assert_port<T: SysmlPortCore>() {}
-pub fn assert_item<T: SysmlItemCore>() {}
-pub fn assert_action<T: SysmlActionCore>() {}
-pub fn assert_state<T: SysmlStateCore>() {}
-pub fn assert_requirement<T: SysmlRequirementCore>() {}
-pub fn assert_calc<T: SysmlCalcCore>() {}
-
-/// Compile-time check that two port fields are compatible (`A: PortConnectable<B>`).
-pub fn assert_ports_connect<A, B>(_a: &A, _b: &B)
-where
-    A: SysmlPortCore + PortConnectable<B>,
-    B: SysmlPortCore,
-{
-}
-
-/// Compile-time check that two port fields match an interface contract `I`
-/// and satisfy `PortConnectable`.
-pub fn assert_interface_connect<I>(_a: &I::EndA, _b: &I::EndB)
-where
-    I: SysmlInterfaceCore,
-    I::EndA: PortConnectable<I::EndB>,
-{
-}
-
-/// Compile-time check that an interface's two end port types are compatible.
-pub fn assert_interface_ends<A, B>()
-where
-    A: SysmlPortCore + PortConnectable<B>,
-    B: SysmlPortCore,
-{
-}

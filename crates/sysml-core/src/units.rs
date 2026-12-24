@@ -23,7 +23,7 @@ const BASES: usize = 8;
 pub struct Dim(pub [i8; BASES]);
 
 impl Dim {
-    pub const ONE: Dim = Dim([0; BASES]);
+    const ONE: Dim = Dim([0; BASES]);
 
     pub const fn mul(self, o: Dim) -> Dim {
         let mut out = [0i8; BASES];
@@ -60,7 +60,7 @@ impl Dim {
         true
     }
 
-    pub const fn is_dimensionless(self) -> bool {
+    const fn is_dimensionless(self) -> bool {
         self.eq(Dim::ONE)
     }
 }
@@ -404,7 +404,7 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Look up an atomic unit symbol in the closed [`UNITS`] table.
-pub const fn lookup_atom(sym: &[u8]) -> Option<&'static UnitDef> {
+const fn lookup_atom(sym: &[u8]) -> Option<&'static UnitDef> {
     let mut i = 0;
     while i < UNITS.len() {
         if bytes_eq(UNITS[i].symbol.as_bytes(), sym) {

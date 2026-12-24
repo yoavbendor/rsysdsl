@@ -58,7 +58,7 @@ fn simple(name: &str) -> &str {
 }
 
 /// ASIL rank: QM = 0, A = 1 .. D = 4 (accepts `ASIL_D`, `AsilD`, `D`, `QM`).
-pub fn asil_rank(label: &str) -> Option<u8> {
+fn asil_rank(label: &str) -> Option<u8> {
     let l = label.trim().trim_matches('"').to_ascii_uppercase().replace(['_', '-', ' '], "");
     Some(match l.as_str() {
         "QM" => 0,

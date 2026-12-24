@@ -23,7 +23,7 @@ use rnanoarrow::{
 use serde::Serialize;
 
 /// Rows per chunk (one Parquet row group or one IPC record batch).
-pub const CHUNK_ROWS: usize = 1 << 16;
+const CHUNK_ROWS: usize = 1 << 16;
 /// Chunks that may wait for a writer thread before the simulation blocks.
 const QUEUE_DEPTH: usize = 4;
 

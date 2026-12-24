@@ -22,7 +22,7 @@ use crate::util::{is_quantity_type, is_sysml_attr, KvArgs};
 
 /// `true` when the attribute opts out of the closed SI table with `custom_unit = "reason"`
 /// (or the legacy bare `custom_unit` flag, still accepted on analysis parameters).
-pub fn has_custom_unit(kv: &KvArgs) -> bool {
+fn has_custom_unit(kv: &KvArgs) -> bool {
     kv.has_flag("custom_unit") || kv.get_str("custom_unit").is_some()
 }
 
@@ -252,7 +252,7 @@ pub fn budget_role(kv: &KvArgs, field_name: &str, span: Span) -> syn::Result<Opt
     ))
 }
 
-pub fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
+fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
     match units::check_unit(unit) {
         UnitCheck::Ok(_) => return Ok(()),
         UnitCheck::BareOne => {
@@ -372,7 +372,7 @@ pub fn field_units(fields: &syn::Fields) -> syn::Result<Vec<(String, String)>> {
 
 /// SysML feature key of a named field: `#[sysml::name]` / `name = "..."`, else the simple name
 /// of what it redefines (an anonymous `:>> x` redefinition), else the camelCase Rust name.
-pub fn field_sysml_key(f: &syn::Field) -> syn::Result<String> {
+fn field_sysml_key(f: &syn::Field) -> syn::Result<String> {
     let rust = f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
     if let Some(n) = crate::util::extract_sysml_name_override(&f.attrs)? {
         return Ok(n);

@@ -171,6 +171,15 @@ mod tests {
     }
 
     #[test]
+    fn each_shorthand_has_a_unit_of_the_table() {
+        type Q = Quantity;
+        let force = Q::newtons(1.0) + Q::kn(1.0);
+        assert_eq!((force.value, force.unit), (1001.0, "N"));
+        assert_eq!(Q::per_hour(3600.0), q(1.0, "1/s"));
+        assert_eq!(Q::m_per_s(1.0), q(3.6, "km/h"));
+    }
+
+    #[test]
     fn compares_what_is_measured() {
         assert!(q(2.0, "N") < q(1.0, "kN"));
         assert!(q(500.0, "g") < q(1.0, "kg"));

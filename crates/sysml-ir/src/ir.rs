@@ -52,22 +52,6 @@ impl Import {
             wildcard: ImportWildcard::Star,
         }
     }
-
-    pub fn private_recursive(target: impl Into<String>) -> Self {
-        Self {
-            visibility: Visibility::Private,
-            target: target.into(),
-            wildcard: ImportWildcard::RecursiveStar,
-        }
-    }
-
-    pub fn private_item(target: impl Into<String>) -> Self {
-        Self {
-            visibility: Visibility::Private,
-            target: target.into(),
-            wildcard: ImportWildcard::None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

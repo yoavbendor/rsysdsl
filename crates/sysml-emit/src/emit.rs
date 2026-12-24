@@ -2192,7 +2192,7 @@ pub fn budget_metadata_package() -> Package {
 /// `library package CustomUnitMetadata` declaring non-SI custom unit symbols referenced via
 /// `#[sysml::attr(unit = "...", custom_unit = "reason")]` as `MeasurementReferences::MeasurementUnit`
 /// attributes so strict OMG stdlib validation resolves them with 0 errors and 0 warnings.
-pub fn custom_unit_metadata_package(units: &std::collections::BTreeSet<String>) -> Package {
+fn custom_unit_metadata_package(units: &std::collections::BTreeSet<String>) -> Package {
     let members = units
         .iter()
         .map(|u| {

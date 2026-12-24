@@ -1,7 +1,7 @@
 //! The words of SysML.
 
 /// SysML v2 reserved keywords that must be single-quoted if used as an identifier.
-pub const SYSML_KEYWORDS: &[&str] = &[
+const SYSML_KEYWORDS: &[&str] = &[
     "about",
     "abstract",
     "accept",

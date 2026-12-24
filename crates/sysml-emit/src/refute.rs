@@ -26,9 +26,9 @@ use crate::design_space::{
 use crate::expr_eval::Verdict;
 
 /// Bisection stops when the bracket is narrower than this fraction of the range width.
-pub const BOUNDARY_REL_TOL: f64 = 1e-6;
+const BOUNDARY_REL_TOL: f64 = 1e-6;
 /// At most this many boundary searches per run (each one is ~20 evaluations).
-pub const MAX_BOUNDARY_SEARCHES: usize = 200;
+const MAX_BOUNDARY_SEARCHES: usize = 200;
 
 /// Candidate bounds from the CLI.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
