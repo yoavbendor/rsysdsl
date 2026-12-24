@@ -124,8 +124,7 @@ sysml-lift/src/codegen.rs rust_pl_attr 66
 sysml-lift/src/codegen_behavior.rs Code::expr 61
 sysml-lift/src/codegen_behavior.rs Code::step 108
 sysml-lift/src/compare.rs compare_sysml_roundtrip 74
-sysml-lift/src/compare.rs extract_pkg 318
-sysml-lift/src/compare.rs record_part_usage 87
+sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
 sysml-macros/src/action_fn.rs expand 82
 sysml-macros/src/analysis.rs expand_analysis 138

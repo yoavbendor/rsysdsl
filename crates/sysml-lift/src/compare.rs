@@ -130,304 +130,293 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
     }
 
     for m in &pkg.members {
-        match m {
-            PackageMember::Package(sub) => extract_pkg(sub, &qpkg, g),
-            PackageMember::PartDef(p) => {
-                let qp = format!("{qpkg}::{}", p.name);
-                g.part_defs.insert(format!(
-                    "{}{qp}",
-                    if p.is_abstract { "abstract:" } else { "" }
-                ));
-                for s in &p.specializes {
-                    g.specializations
-                        .insert(format!("{qp} :> {}", norm_simple_ref(s)));
-                }
-                for a in &p.attributes {
-                    record_attr(&qp, a, g);
-                }
-                for sub in &p.parts {
-                    record_part_usage(&qp, ".", sub, g);
-                }
-                for port in &p.ports {
-                    record_port(&qp, port, g);
-                }
-                g.safety
-                    .extend(p.fmea.iter().map(|f| format!("{qp} {f:?}")));
-                let split = p.asil_decompositions.iter();
-                g.safety.extend(split.map(|d| format!("{qp} {d:?}")));
-                for alloc in &p.allocations {
-                    record_allocation(&qp, alloc, g);
-                }
-                for perf in &p.performs {
-                    let pname = perf.name.as_deref().unwrap_or("_");
-                    let pty = perf
-                        .action_type
-                        .as_deref()
-                        .or(perf.references.as_deref())
-                        .unwrap_or("_");
-                    let detail = perform_detail(perf);
-                    g.perform_actions
-                        .insert(format!("{qp}.{pname} : {pty}{detail}"));
-                }
-                for conn in &p.connections {
-                    record_connection(&qp, conn, g);
-                }
-                for ad in &p.attribute_defs {
-                    let qad = format!("{qp}::{}", ad.name);
-                    for sub in &ad.attributes {
-                        record_attr(&qad, sub, g);
-                    }
-                }
-                for ed in &p.enum_defs {
-                    g.enum_defs
-                        .insert(format!("{qp}::{}({})", ed.name, ed.variants.join(",")));
-                }
-                for fl in &p.flows {
-                    record_flow(&qp, fl, g);
-                }
-                for b in &p.bindings {
-                    g.bindings.insert(format!(
-                        "{qp}: {} = {}",
-                        norm_simple_ref(&b.lhs),
-                        norm_simple_ref(&b.rhs)
-                    ));
-                }
-                for sat in &p.satisfies {
-                    g.satisfy_links.insert(format!(
-                        "{qp} satisfy {} by {}",
-                        norm_simple_ref(&sat.requirement),
-                        sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
-                    ));
-                }
-                for ver in &p.verifies {
-                    g.verify_links
-                        .insert(format!("{qp} verify {}", norm_simple_ref(&ver.requirement)));
-                }
-                for st in &p.exhibit_states {
-                    record_state(&format!("{qp}.{}", st.name), st, g);
-                }
-                for rf in &p.refinements {
-                    g.refinements.insert(format!(
-                        "{qp}: {} -> {}",
-                        norm_simple_ref(&rf.client),
-                        norm_simple_ref(&rf.supplier)
-                    ));
-                }
-            }
-            PackageMember::PartUsage(pu) => {
-                record_part_usage(&qpkg, "::", pu, g);
-            }
-            PackageMember::PortDef(p) => {
-                let qp = format!("{qpkg}::{}", p.name);
-                g.port_defs.insert(qp.clone());
-                for s in &p.specializes {
-                    g.specializations
-                        .insert(format!("{qp} :> {}", norm_simple_ref(s)));
-                }
-            }
-            PackageMember::InterfaceDef(i) => {
-                let qi = format!("{qpkg}::{}", i.name);
-                let ends = i
-                    .ends
-                    .iter()
-                    .map(|e| {
-                        format!(
-                            "{}:{}{}",
-                            e.name,
-                            if e.conjugated { "~" } else { "" },
-                            e.type_name
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                g.interface_defs.insert(format!("{qi}({ends})"));
-            }
-            PackageMember::ItemDef(i) => {
-                g.item_defs.insert(format!("{qpkg}::{}", i.name));
-            }
-            PackageMember::EnumDef(e) => {
-                g.enum_defs
-                    .insert(format!("{qpkg}::{}({})", e.name, e.variants.join(",")));
-            }
-            PackageMember::ActionDef(a) => {
-                let qa = format!("{qpkg}::{}", a.name);
-                g.action_defs.insert(format!(
-                    "{}{qa}",
-                    if a.is_abstract { "abstract:" } else { "" }
-                ));
-                for s in &a.specializes {
-                    g.specializations
-                        .insert(format!("{qa} :> {}", norm_simple_ref(s)));
-                }
-                for step in &a.steps {
-                    g.behaviors.insert(format!("{qa} {step:?}"));
-                }
-                for sub in &a.subactions {
-                    g.behaviors.insert(format!("{qa} {sub:?}"));
-                }
-                for (i, step) in a.body.iter().enumerate() {
-                    let step = format!("{qa} step {i}: {step:?}");
-                    g.behaviors.insert(norm_numbers(&step));
-                }
-                for rf in &a.refinements {
-                    g.refinements.insert(format!(
-                        "{qa}: {} -> {}",
-                        norm_simple_ref(&rf.client),
-                        norm_simple_ref(&rf.supplier)
-                    ));
-                }
-            }
-            PackageMember::StateDef(s) => {
-                let qs = format!("{qpkg}::{}", s.name);
-                g.state_defs.insert(qs.clone());
-                for sp in &s.specializes {
-                    g.specializations
-                        .insert(format!("{qs} :> {}", norm_simple_ref(sp)));
-                }
-                let usage = StateUsage {
-                    name: s.name.clone(),
-                    initial_state: s.initial_state.clone(),
-                    is_parallel: s.is_parallel,
-                    entry_action: s.entry_action.clone(),
-                    do_action: s.do_action.clone(),
-                    exit_action: s.exit_action.clone(),
-                    states: s.states.clone(),
-                    transitions: s.transitions.clone(),
-                    ..StateUsage::default()
-                };
-                record_state(&qs, &usage, g);
-            }
-            PackageMember::RequirementDef(r) => {
-                let qr = format!("{qpkg}::{}", r.name);
-                let short = r.short_name.as_deref().unwrap_or("");
-                g.requirement_defs.insert(format!("{qr}<{short}>"));
-                g.safety
-                    .extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
-                for a in &r.attributes {
-                    record_attr(&qr, a, g);
-                }
-                for c in &r.require_constraints {
-                    g.constraints.insert(format!("{qr}: {}", norm_ws(c)));
-                }
-                for rf in &r.refinements {
-                    g.refinements.insert(format!(
-                        "{qr}: {} -> {}",
-                        norm_simple_ref(&rf.client),
-                        norm_simple_ref(&rf.supplier)
-                    ));
-                }
-            }
-            PackageMember::RequirementUsage(ru) => {
-                let qr = format!("{qpkg}::{}", ru.name);
-                g.requirement_usages.insert(format!(
-                    "{qr} : {}",
-                    ru.type_name
-                        .as_deref()
-                        .map(norm_simple_ref)
-                        .unwrap_or_default()
-                ));
-                for a in &ru.attributes {
-                    record_attr(&qr, a, g);
-                }
-                for n in &ru.nested_requirements {
-                    g.requirement_usages.insert(format!(
-                        "{qr}.{} : {}",
-                        norm_simple_ref(&n.name),
-                        n.type_name.as_deref().unwrap_or("")
-                    ));
-                }
-                for sat in &ru.satisfies {
-                    g.satisfy_links.insert(format!(
-                        "{qr} satisfy {} by {}",
-                        norm_simple_ref(&sat.requirement),
-                        sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
-                    ));
-                }
-            }
-            PackageMember::CalcDef(c) | PackageMember::CalcUsage(c) => {
-                let qc = format!("{qpkg}::{}", c.name);
-                let pnames = c
-                    .params
-                    .iter()
-                    .map(|p| p.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                g.calc_defs
-                    .insert(format!("{qc}({pnames}) = {}", norm_ws(&c.result_expr)));
-                if let Some(feature) = &c.rate_of {
-                    g.calc_defs.insert(format!("{qc} is the rate of {feature}"));
-                }
-            }
-            PackageMember::AttributeDef(a) => {
-                let qa = format!("{qpkg}::{}", a.name);
-                g.item_defs.insert(format!("attribute def {qa}"));
-                for sub in &a.attributes {
-                    record_attr(&qa, sub, g);
-                }
-            }
-            PackageMember::AttributeUsage(a) => {
-                record_attr(&qpkg, a, g);
-            }
-            PackageMember::AnalysisDef(a) => {
-                let qa = format!("{qpkg}::{}", a.name);
-                g.analysis_defs.insert(qa.clone());
-                for c in &a.assert_constraints {
-                    g.constraints.insert(format!("{qa}: {}", norm_ws(c)));
-                }
-            }
-            PackageMember::AnalysisUsage(a) => {
-                let qa = format!("{qpkg}::{}", a.name);
-                g.analysis_usages
-                    .insert(format!("{qa} : {}", a.type_name.as_deref().unwrap_or("")));
-                for c in &a.assert_constraints {
-                    g.constraints.insert(format!("{qa}: {}", norm_ws(c)));
-                }
-            }
-            PackageMember::ViewUsage(v) => {
-                g.views.insert(format!("{qpkg}::{}", v.name));
-            }
-            PackageMember::FlowDef(f) => {
-                let qf = format!("{qpkg}::{}", f.name);
-                g.flow_defs.insert(format!(
-                    "{}{qf}",
-                    if f.is_abstract { "abstract:" } else { "" }
-                ));
-                for sp in &f.specializes {
-                    g.specializations
-                        .insert(format!("{qf} :> {}", norm_simple_ref(sp)));
-                }
-                for a in &f.attributes {
-                    record_attr(&qf, a, g);
-                }
-            }
-            PackageMember::FlowUsage(f) => record_flow(&qpkg, f, g),
-            PackageMember::Allocation(a) => record_allocation(&qpkg, a, g),
-            PackageMember::MetadataDef(m) => {
-                let qm = format!("{qpkg}::{}", m.name);
-                g.metadata_defs.insert(format!(
-                    "{qm}<{}> :> {} base={}",
-                    m.short_name.as_deref().unwrap_or(""),
-                    m.specializes
-                        .iter()
-                        .map(|s| norm_simple_ref(s))
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    m.base_type.as_deref().map(norm_ws).unwrap_or_default()
-                ));
-                for a in &m.attributes {
-                    record_attr(&qm, a, g);
-                }
-            }
-            PackageMember::Satisfy(sat) => {
-                g.satisfy_links.insert(format!(
-                    "{qpkg} satisfy {} by {}",
-                    norm_simple_ref(&sat.requirement),
-                    sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
-                ));
-            }
-            _ => {}
-        }
+        record_member(&qpkg, m, g);
     }
+}
+
+fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
+    match m {
+        PackageMember::Package(sub) => extract_pkg(sub, qpkg, g),
+        PackageMember::PartDef(p) => record_part_def(qpkg, p, g),
+        PackageMember::PartUsage(pu) => {
+            record_part_usage(qpkg, "::", pu, g);
+        }
+        PackageMember::PortDef(p) => {
+            let qp = format!("{qpkg}::{}", p.name);
+            g.port_defs.insert(qp.clone());
+            specializations(&qp, &p.specializes, g);
+        }
+        PackageMember::InterfaceDef(i) => record_interface_def(qpkg, i, g),
+        PackageMember::ItemDef(i) => {
+            g.item_defs.insert(format!("{qpkg}::{}", i.name));
+        }
+        PackageMember::EnumDef(e) => {
+            g.enum_defs
+                .insert(format!("{qpkg}::{}({})", e.name, e.variants.join(",")));
+        }
+        PackageMember::ActionDef(a) => record_action_def(qpkg, a, g),
+        PackageMember::StateDef(s) => record_state_def(qpkg, s, g),
+        PackageMember::RequirementDef(r) => record_requirement_def(qpkg, r, g),
+        PackageMember::RequirementUsage(ru) => record_requirement_usage(qpkg, ru, g),
+        PackageMember::CalcDef(c) | PackageMember::CalcUsage(c) => record_calc(qpkg, c, g),
+        PackageMember::AttributeDef(a) => {
+            let qa = format!("{qpkg}::{}", a.name);
+            g.item_defs.insert(format!("attribute def {qa}"));
+            attributes(&qa, &a.attributes, g);
+        }
+        PackageMember::AttributeUsage(a) => {
+            record_attr(qpkg, a, g);
+        }
+        PackageMember::AnalysisDef(a) => {
+            let qa = format!("{qpkg}::{}", a.name);
+            g.analysis_defs.insert(qa.clone());
+            constraints(&qa, &a.assert_constraints, g);
+        }
+        PackageMember::AnalysisUsage(a) => {
+            let qa = format!("{qpkg}::{}", a.name);
+            g.analysis_usages
+                .insert(format!("{qa} : {}", a.type_name.as_deref().unwrap_or("")));
+            constraints(&qa, &a.assert_constraints, g);
+        }
+        PackageMember::ViewUsage(v) => {
+            g.views.insert(format!("{qpkg}::{}", v.name));
+        }
+        PackageMember::FlowDef(f) => record_flow_def(qpkg, f, g),
+        PackageMember::FlowUsage(f) => record_flow(qpkg, f, g),
+        PackageMember::Allocation(a) => record_allocation(qpkg, a, g),
+        PackageMember::MetadataDef(m) => record_metadata_def(qpkg, m, g),
+        PackageMember::Satisfy(sat) => {
+            satisfies(qpkg, std::slice::from_ref(sat), g);
+        }
+        _ => {}
+    }
+}
+
+fn record_part_def(qpkg: &str, p: &PartDef, g: &mut SemanticGraph) {
+    let qp = format!("{qpkg}::{}", p.name);
+    g.part_defs.insert(format!(
+        "{}{qp}",
+        if p.is_abstract { "abstract:" } else { "" }
+    ));
+    specializations(&qp, &p.specializes, g);
+    attributes(&qp, &p.attributes, g);
+    for sub in &p.parts {
+        record_part_usage(&qp, ".", sub, g);
+    }
+    for port in &p.ports {
+        record_port(&qp, port, g);
+    }
+    g.safety
+        .extend(p.fmea.iter().map(|f| format!("{qp} {f:?}")));
+    let split = p.asil_decompositions.iter();
+    g.safety.extend(split.map(|d| format!("{qp} {d:?}")));
+    for alloc in &p.allocations {
+        record_allocation(&qp, alloc, g);
+    }
+    for perf in &p.performs {
+        let pname = perf.name.as_deref().unwrap_or("_");
+        let pty = perf
+            .action_type
+            .as_deref()
+            .or(perf.references.as_deref())
+            .unwrap_or("_");
+        let detail = perform_detail(perf);
+        g.perform_actions
+            .insert(format!("{qp}.{pname} : {pty}{detail}"));
+    }
+    for conn in &p.connections {
+        record_connection(&qp, conn, g);
+    }
+    for ad in &p.attribute_defs {
+        let qad = format!("{qp}::{}", ad.name);
+        attributes(&qad, &ad.attributes, g);
+    }
+    for ed in &p.enum_defs {
+        g.enum_defs
+            .insert(format!("{qp}::{}({})", ed.name, ed.variants.join(",")));
+    }
+    for fl in &p.flows {
+        record_flow(&qp, fl, g);
+    }
+    bindings(&qp, &p.bindings, g);
+    satisfies(&qp, &p.satisfies, g);
+    for ver in &p.verifies {
+        g.verify_links
+            .insert(format!("{qp} verify {}", norm_simple_ref(&ver.requirement)));
+    }
+    for st in &p.exhibit_states {
+        record_state(&format!("{qp}.{}", st.name), st, g);
+    }
+    refinements(&qp, &p.refinements, g);
+}
+
+fn record_interface_def(qpkg: &str, i: &InterfaceDef, g: &mut SemanticGraph) {
+    let qi = format!("{qpkg}::{}", i.name);
+    let ends = i
+        .ends
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{}{}",
+                e.name,
+                if e.conjugated { "~" } else { "" },
+                e.type_name
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    g.interface_defs.insert(format!("{qi}({ends})"));
+}
+
+fn record_action_def(qpkg: &str, a: &ActionDef, g: &mut SemanticGraph) {
+    let qa = format!("{qpkg}::{}", a.name);
+    g.action_defs.insert(format!(
+        "{}{qa}",
+        if a.is_abstract { "abstract:" } else { "" }
+    ));
+    specializations(&qa, &a.specializes, g);
+    for step in &a.steps {
+        g.behaviors.insert(format!("{qa} {step:?}"));
+    }
+    for sub in &a.subactions {
+        g.behaviors.insert(format!("{qa} {sub:?}"));
+    }
+    for (i, step) in a.body.iter().enumerate() {
+        let step = format!("{qa} step {i}: {step:?}");
+        g.behaviors.insert(norm_numbers(&step));
+    }
+    refinements(&qa, &a.refinements, g);
+}
+
+fn record_state_def(qpkg: &str, s: &StateDef, g: &mut SemanticGraph) {
+    let qs = format!("{qpkg}::{}", s.name);
+    g.state_defs.insert(qs.clone());
+    specializations(&qs, &s.specializes, g);
+    let usage = StateUsage {
+        name: s.name.clone(),
+        initial_state: s.initial_state.clone(),
+        is_parallel: s.is_parallel,
+        entry_action: s.entry_action.clone(),
+        do_action: s.do_action.clone(),
+        exit_action: s.exit_action.clone(),
+        states: s.states.clone(),
+        transitions: s.transitions.clone(),
+        ..StateUsage::default()
+    };
+    record_state(&qs, &usage, g);
+}
+
+fn record_requirement_def(qpkg: &str, r: &RequirementDef, g: &mut SemanticGraph) {
+    let qr = format!("{qpkg}::{}", r.name);
+    let short = r.short_name.as_deref().unwrap_or("");
+    g.requirement_defs.insert(format!("{qr}<{short}>"));
+    g.safety
+        .extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
+    attributes(&qr, &r.attributes, g);
+    constraints(&qr, &r.require_constraints, g);
+    refinements(&qr, &r.refinements, g);
+}
+
+fn record_requirement_usage(qpkg: &str, ru: &RequirementUsage, g: &mut SemanticGraph) {
+    let qr = format!("{qpkg}::{}", ru.name);
+    g.requirement_usages.insert(format!(
+        "{qr} : {}",
+        ru.type_name
+            .as_deref()
+            .map(norm_simple_ref)
+            .unwrap_or_default()
+    ));
+    attributes(&qr, &ru.attributes, g);
+    for n in &ru.nested_requirements {
+        g.requirement_usages.insert(format!(
+            "{qr}.{} : {}",
+            norm_simple_ref(&n.name),
+            n.type_name.as_deref().unwrap_or("")
+        ));
+    }
+    satisfies(&qr, &ru.satisfies, g);
+}
+
+fn record_flow_def(qpkg: &str, f: &FlowDef, g: &mut SemanticGraph) {
+    let qf = format!("{qpkg}::{}", f.name);
+    g.flow_defs.insert(format!(
+        "{}{qf}",
+        if f.is_abstract { "abstract:" } else { "" }
+    ));
+    specializations(&qf, &f.specializes, g);
+    attributes(&qf, &f.attributes, g);
+}
+
+fn record_metadata_def(qpkg: &str, m: &MetadataDef, g: &mut SemanticGraph) {
+    let qm = format!("{qpkg}::{}", m.name);
+    g.metadata_defs.insert(format!(
+        "{qm}<{}> :> {} base={}",
+        m.short_name.as_deref().unwrap_or(""),
+        m.specializes
+            .iter()
+            .map(|s| norm_simple_ref(s))
+            .collect::<Vec<_>>()
+            .join(","),
+        m.base_type.as_deref().map(norm_ws).unwrap_or_default()
+    ));
+    attributes(&qm, &m.attributes, g);
+}
+
+fn record_calc(qpkg: &str, c: &CalcDef, g: &mut SemanticGraph) {
+    let qc = format!("{qpkg}::{}", c.name);
+    let pnames = c
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    g.calc_defs
+        .insert(format!("{qc}({pnames}) = {}", norm_ws(&c.result_expr)));
+    if let Some(feature) = &c.rate_of {
+        g.calc_defs.insert(format!("{qc} is the rate of {feature}"));
+    }
+}
+
+fn specializations(owner: &str, bases: &[String], g: &mut SemanticGraph) {
+    let facts = bases
+        .iter()
+        .map(|b| format!("{owner} :> {}", norm_simple_ref(b)));
+    g.specializations.extend(facts);
+}
+
+fn attributes(owner: &str, attributes: &[AttributeUsage], g: &mut SemanticGraph) {
+    for a in attributes {
+        record_attr(owner, a, g);
+    }
+}
+
+fn satisfies(owner: &str, links: &[SatisfyStmt], g: &mut SemanticGraph) {
+    g.satisfy_links.extend(links.iter().map(|sat| {
+        format!(
+            "{owner} satisfy {} by {}",
+            norm_simple_ref(&sat.requirement),
+            sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
+        )
+    }));
+}
+
+fn refinements(owner: &str, links: &[RefinementDependency], g: &mut SemanticGraph) {
+    g.refinements.extend(links.iter().map(|rf| {
+        let (client, supplier) = (norm_simple_ref(&rf.client), norm_simple_ref(&rf.supplier));
+        format!("{owner}: {client} -> {supplier}")
+    }));
+}
+
+fn bindings(owner: &str, links: &[BindingUsage], g: &mut SemanticGraph) {
+    g.bindings.extend(links.iter().map(|b| {
+        let (lhs, rhs) = (norm_simple_ref(&b.lhs), norm_simple_ref(&b.rhs));
+        format!("{owner}: {lhs} = {rhs}")
+    }));
+}
+
+fn constraints(owner: &str, texts: &[String], g: &mut SemanticGraph) {
+    let facts = texts.iter().map(|c| format!("{owner}: {}", norm_ws(c)));
+    g.constraints.extend(facts);
 }
 
 /// Record a (possibly nested) part / ref usage and everything it owns.
@@ -470,13 +459,8 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
             .map(|m| m.render())
             .unwrap_or_default()
     ));
-    for s in &pu.subsets {
-        g.specializations
-            .insert(format!("{qp} :> {}", norm_simple_ref(s)));
-    }
-    for a in &pu.attributes {
-        record_attr(&qp, a, g);
-    }
+    specializations(&qp, &pu.subsets, g);
+    attributes(&qp, &pu.attributes, g);
     for sub in &pu.nested_parts {
         record_part_usage(&qp, ".", sub, g);
     }
@@ -489,20 +473,12 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     for fl in &pu.flows {
         record_flow(&qp, fl, g);
     }
-    for b in &pu.bindings {
-        g.bindings.insert(format!(
-            "{qp}: {} = {}",
-            norm_simple_ref(&b.lhs),
-            norm_simple_ref(&b.rhs)
-        ));
-    }
+    bindings(&qp, &pu.bindings, g);
     for req in &pu.requirements {
         let qr = format!("{qp}.{}", norm_simple_ref(&req.name));
         g.requirement_usages
             .insert(format!("{qr} : {}", req.type_name.as_deref().unwrap_or("")));
-        for a in &req.attributes {
-            record_attr(&qr, a, g);
-        }
+        attributes(&qr, &req.attributes, g);
     }
     for po in &pu.portions {
         record_portion(&qp, po, g);
@@ -510,13 +486,7 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     for alloc in &pu.allocations {
         record_allocation(&qp, alloc, g);
     }
-    for sat in &pu.satisfies {
-        g.satisfy_links.insert(format!(
-            "{qp} satisfy {} by {}",
-            norm_simple_ref(&sat.requirement),
-            sat.by.as_deref().map(norm_simple_ref).unwrap_or_default()
-        ));
-    }
+    satisfies(&qp, &pu.satisfies, g);
 }
 
 fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {
@@ -535,9 +505,7 @@ fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {
         g.port_usages
             .insert(format!("{qp} :> {}", norm_simple_ref(sub)));
     }
-    for a in &port.attributes {
-        record_attr(&qp, a, g);
-    }
+    attributes(&qp, &port.attributes, g);
 }
 
 fn record_connection(owner: &str, conn: &ConnectionUsage, g: &mut SemanticGraph) {
@@ -561,9 +529,7 @@ fn record_connection(owner: &str, conn: &ConnectionUsage, g: &mut SemanticGraph)
             })
             .unwrap_or_else(|| "_".to_string());
         let qc = format!("{owner}.{cname}");
-        for a in &conn.attributes {
-            record_attr(&qc, a, g);
-        }
+        attributes(&qc, &conn.attributes, g);
     }
 }
 
@@ -593,9 +559,7 @@ fn record_flow(owner: &str, fl: &FlowUsage, g: &mut SemanticGraph) {
             .unwrap_or_default()
     ));
     let qf = format!("{owner}.{name}");
-    for a in &fl.attributes {
-        record_attr(&qf, a, g);
-    }
+    attributes(&qf, &fl.attributes, g);
 }
 
 /// The arguments and steps of a performed action.
@@ -625,12 +589,8 @@ fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
     };
     let qp = format!("{owner}.{}", norm_simple_ref(&p.name));
     g.portions.insert(format!("{kind}:{qp}"));
-    for c in &p.assert_constraints {
-        g.constraints.insert(format!("{qp}: {}", norm_ws(c)));
-    }
-    for a in &p.attributes {
-        record_attr(&qp, a, g);
-    }
+    constraints(&qp, &p.assert_constraints, g);
+    attributes(&qp, &p.attributes, g);
     for sub in &p.parts {
         let sname = sub
             .name
@@ -638,9 +598,7 @@ fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
             .or_else(|| sub.redefines.first().map(|s| s.as_str()))
             .unwrap_or("_");
         let qs = format!("{qp}.{}", norm_simple_ref(sname));
-        for a in &sub.attributes {
-            record_attr(&qs, a, g);
-        }
+        attributes(&qs, &sub.attributes, g);
         for perf in &sub.performs {
             g.perform_actions.insert(format!(
                 "{qs} perform {}{}",
