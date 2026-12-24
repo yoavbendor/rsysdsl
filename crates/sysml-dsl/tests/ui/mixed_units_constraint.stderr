@@ -1,0 +1,6 @@
+error: mixed units in `<=`: `2.0 * load` is in [g], but `limit` is in [kg] (the numbers are used as they are, never converted)
+       help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
+ --> tests/ui/mixed_units_constraint.rs:5:29
+  |
+5 | #[sysml::require_constraint(2.0 * load <= limit)]
+  |                             ^^^^^^^^^^^^^^^^^^^

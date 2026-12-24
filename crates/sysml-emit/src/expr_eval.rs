@@ -28,13 +28,13 @@
 //!
 //! # Values, units and unknowns
 //!
-//! Numbers carry an SI dimension ([`DimTag`]): an attribute with a unit has a known dimension
+//! Numbers carry an SI dimension ([`DimVal`]): an attribute with a unit has a known dimension
 //! (from the closed `sysml_core::units` table), a bare literal is a wildcard (compatible with
 //! anything, as in the compile-time check), an attribute without a unit is unknown-dimension
 //! (checks skipped). `+`, `-`, comparisons, `==` and `if` branches on two known, different
-//! dimensions are an [`EvalError::Dimension`]; so are two direct attribute references of one
-//! dimension whose units have different known scales (`g` vs `kg`), because the compiled code
-//! compares the raw numbers. Values are never converted.
+//! dimensions are an [`EvalError::Dimension`]. Two units of one dimension (`g` and `kg`) are
+//! converted, as SysML does with quantities; compiled Rust code uses the numbers as they are, and
+//! there the macros refuse the mix. An error where no factor leads from one to the other (`°C`, `K`).
 //!
 //! Evaluation is three-valued: an operand without a value (a `tbd_value` attribute, an
 //! `evidence` attribute nobody has measured, a declaration without a default) yields an
@@ -44,12 +44,12 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use sysml_core::units::{parse_unit, Dim};
+use sysml_core::units::{DimKind, DimVal, MsgBuf};
 use sysml_ir::{
     AttributeUsage, CalcDef, Model, Package, PackageMember, PartDef, RequirementDef, TbdKind,
 };
 
-use crate::roles::{attr_key, base_scale, RoleIndex};
+use crate::roles::{attr_key, RoleIndex};
 
 // ---------------------------------------------------------------------------------------------
 // AST + parser
@@ -179,7 +179,8 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            // `RealFunctions::max` is one name.
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b':')) {
                 i += 1;
             }
             let word = &src[start..i];
@@ -495,77 +496,19 @@ pub fn parse_expr(src: &str) -> Result<Expr, ParseError> {
 // Values
 // ---------------------------------------------------------------------------------------------
 
-/// Dimension of a numeric value.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DimTag {
-    /// No (or no parseable) unit: dimension checks involving it are skipped.
-    Unknown,
-    /// Bare literal: compatible with any dimension.
-    Wildcard,
-    Known(Dim),
+/// The unit of a number (without its symbol, which is in [`Num::unit`]).
+fn unit_val(unit: Option<&str>) -> DimVal<'static> {
+    match DimVal::from_unit(unit.unwrap_or("").trim()) {
+        v if v.kind == DimKind::Known => DimVal::known(v.unit),
+        _ => DimVal::UNKNOWN,
+    }
 }
 
-impl DimTag {
-    pub fn of_unit(unit: Option<&str>) -> DimTag {
-        match unit.map(str::trim).filter(|u| !u.is_empty()).and_then(parse_unit) {
-            Some(d) => DimTag::Known(d),
-            None => DimTag::Unknown,
-        }
-    }
-
-    fn mul(self, o: DimTag) -> DimTag {
-        match (self, o) {
-            (DimTag::Unknown, _) | (_, DimTag::Unknown) => DimTag::Unknown,
-            (DimTag::Wildcard, x) | (x, DimTag::Wildcard) => x,
-            (DimTag::Known(a), DimTag::Known(b)) => DimTag::Known(a.mul(b)),
-        }
-    }
-
-    fn div(self, o: DimTag) -> DimTag {
-        match (self, o) {
-            (DimTag::Unknown, _) | (_, DimTag::Unknown) => DimTag::Unknown,
-            (DimTag::Wildcard, DimTag::Known(b)) => DimTag::Known(b.powi(-1)),
-            (x, DimTag::Wildcard) => x,
-            (DimTag::Known(a), DimTag::Known(b)) => DimTag::Known(a.div(b)),
-        }
-    }
-
-    /// Result of `a + b` / `if` branches (after [`Self::compatible`]).
-    fn join(self, o: DimTag) -> DimTag {
-        match (self, o) {
-            (DimTag::Unknown, _) | (_, DimTag::Unknown) => DimTag::Unknown,
-            (DimTag::Known(a), _) | (_, DimTag::Known(a)) => DimTag::Known(a),
-            _ => DimTag::Wildcard,
-        }
-    }
-
-    fn compatible(self, o: DimTag) -> bool {
-        match (self, o) {
-            (DimTag::Known(a), DimTag::Known(b)) => a.eq(b),
-            _ => true,
-        }
-    }
-
-    fn render(self) -> String {
-        match self {
-            DimTag::Unknown => "unknown dimension".into(),
-            DimTag::Wildcard => "dimensionless literal".into(),
-            DimTag::Known(d) => {
-                const NAMES: [&str; 7] = ["m", "kg", "s", "A", "K", "mol", "cd"];
-                let parts: Vec<String> = d
-                    .0
-                    .iter()
-                    .zip(NAMES)
-                    .filter(|(e, _)| **e != 0)
-                    .map(|(e, n)| if *e == 1 { n.to_string() } else { format!("{n}^{e}") })
-                    .collect();
-                if parts.is_empty() {
-                    "1".into()
-                } else {
-                    parts.join("*")
-                }
-            }
-        }
+fn render_dim(v: DimVal) -> String {
+    match v.kind {
+        DimKind::Unknown => "unknown dimension".into(),
+        DimKind::Wildcard => "dimensionless literal".into(),
+        DimKind::Known => MsgBuf::new().push_dim(v.unit.dim).as_str().to_string(),
     }
 }
 
@@ -574,11 +517,9 @@ impl DimTag {
 pub struct Num {
     /// `None` = unknown (see `why`).
     pub value: Option<f64>,
-    pub dim: DimTag,
+    pub dim: DimVal<'static>,
     /// Unit as written on a directly referenced attribute (`None` for compound expressions).
     pub unit: Option<String>,
-    /// Integer literal (only meaningful inside calc bodies, where Rust integer division applies).
-    pub int: bool,
     pub why: Vec<String>,
 }
 
@@ -597,9 +538,8 @@ impl Value {
     pub fn number(v: f64, unit: Option<&str>) -> Value {
         Value::Num(Num {
             value: Some(v),
-            dim: DimTag::of_unit(unit),
+            dim: unit_val(unit),
             unit: unit.map(str::to_string),
-            int: false,
             why: Vec::new(),
         })
     }
@@ -607,9 +547,8 @@ impl Value {
     pub fn unknown_number(unit: Option<&str>, why: impl Into<String>) -> Value {
         Value::Num(Num {
             value: None,
-            dim: DimTag::of_unit(unit),
+            dim: unit_val(unit),
             unit: unit.map(str::to_string),
-            int: false,
             why: vec![why.into()],
         })
     }
@@ -753,18 +692,16 @@ impl<'m> Evaluator<'m> {
     /// Parse and evaluate `src` (requirement semantics: all arithmetic in `f64`).
     pub fn eval_str(&self, src: &str, scope: &dyn Scope) -> Result<Value, EvalError> {
         let e = parse_expr(src).map_err(EvalError::Parse)?;
-        self.eval(&e, scope, false)
+        self.eval(&e, scope)
     }
 
-    /// Evaluate `e`. `int_semantics` applies Rust integer division to two integer literals
-    /// (calc bodies, where the transpiler keeps integer literals as integers).
-    pub fn eval(&self, e: &Expr, scope: &dyn Scope, int_semantics: bool) -> Result<Value, EvalError> {
+    /// Evaluate `e`: all arithmetic is that of real numbers, as in SysML (`7 / 2` is 3.5).
+    pub fn eval(&self, e: &Expr, scope: &dyn Scope) -> Result<Value, EvalError> {
         match e {
-            Expr::Num { value, int } => Ok(Value::Num(Num {
+            Expr::Num { value, .. } => Ok(Value::Num(Num {
                 value: Some(*value),
-                dim: DimTag::Wildcard,
+                dim: DimVal::WILDCARD,
                 unit: None,
-                int: *int && int_semantics,
                 why: Vec::new(),
             })),
             Expr::Bool(b) => Ok(Value::Bool(Some(*b), Vec::new())),
@@ -774,17 +711,16 @@ impl<'m> Evaluator<'m> {
                 None => Err(EvalError::Unresolved(path.join("."))),
             },
             Expr::WithUnit(inner, unit) => {
-                let v = self.eval(inner, scope, int_semantics)?;
+                let v = self.eval(inner, scope)?;
                 let n = self.num(v, "[unit]")?;
                 Ok(Value::Num(Num {
-                    dim: DimTag::of_unit(Some(unit)),
+                    dim: unit_val(Some(unit)),
                     unit: Some(unit.clone()),
-                    int: false,
                     ..n
                 }))
             }
             Expr::Neg(inner) => {
-                let v = self.eval(inner, scope, int_semantics)?;
+                let v = self.eval(inner, scope)?;
                 let n = self.num(v, "unary -")?;
                 Ok(Value::Num(Num {
                     value: n.value.map(|x| -x),
@@ -793,21 +729,21 @@ impl<'m> Evaluator<'m> {
                 }))
             }
             Expr::Not(inner) => {
-                let v = self.eval(inner, scope, int_semantics)?;
+                let v = self.eval(inner, scope)?;
                 let (b, why) = self.truth(v, "not")?;
                 Ok(Value::Bool(b.map(|x| !x), why))
             }
             Expr::If(c, t, f) => {
-                let cv = self.eval(c, scope, int_semantics)?;
+                let cv = self.eval(c, scope)?;
                 let (cb, cwhy) = self.truth(cv, "if")?;
-                let tv = self.eval(t, scope, int_semantics)?;
-                let fv = self.eval(f, scope, int_semantics)?;
+                let tv = self.eval(t, scope)?;
+                let fv = self.eval(f, scope)?;
                 if let (Value::Num(a), Value::Num(b)) = (&tv, &fv) {
                     if !a.dim.compatible(b.dim) {
                         return Err(EvalError::Dimension(format!(
                             "`if` branches have different dimensions ({} vs {})",
-                            a.dim.render(),
-                            b.dim.render()
+                            render_dim(a.dim),
+                            render_dim(b.dim)
                         )));
                     }
                 }
@@ -816,12 +752,11 @@ impl<'m> Evaluator<'m> {
                     Some(false) => Ok(fv),
                     None => Ok(match (tv, fv) {
                         (Value::Num(a), Value::Num(b)) => Value::Num(Num {
-                            value: (a.value.is_some() && a.value == b.value)
+                            value: (a.value.is_some() && a.value == b.value && a.dim.same_scale(b.dim))
                                 .then_some(a.value)
                                 .flatten(),
-                            dim: a.dim.join(b.dim),
+                            dim: a.dim.add(b.dim),
                             unit: None,
-                            int: a.int && b.int,
                             why: merge(&cwhy, &merge(&a.why, &b.why)),
                         }),
                         (Value::Bool(a, aw), Value::Bool(b, bw)) => {
@@ -834,22 +769,56 @@ impl<'m> Evaluator<'m> {
                 }
             }
             Expr::Call(name, args) => {
-                let calc = self
-                    .calc(name)
-                    .ok_or_else(|| EvalError::Call(format!("`{name}` is not a calc def in the model")))?;
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
-                    vals.push(self.eval(a, scope, int_semantics)?);
+                    vals.push(self.eval(a, scope)?);
                 }
-                self.call_calc(calc, vals)
+                match self.calc(name) {
+                    Some(calc) => self.call_calc(calc, vals),
+                    None => self.library_function(name, args, vals),
+                }
             }
             Expr::Bin(op, l, r) => {
-                let lv = self.eval(l, scope, int_semantics)?;
+                let lv = self.eval(l, scope)?;
                 // Short-circuit is not used: an error on either side is always reported.
-                let rv = self.eval(r, scope, int_semantics)?;
+                let rv = self.eval(r, scope)?;
                 self.binary(*op, lv, rv, l, r)
             }
         }
+    }
+
+    /// The functions of `RealFunctions` that a `#[sysml::calc]` can call.
+    fn library_function(&self, name: &str, args: &[Expr], vals: Vec<Value>) -> Result<Value, EvalError> {
+        let mut nums = Vec::with_capacity(vals.len());
+        for v in vals {
+            nums.push(self.num(v, name)?);
+        }
+        let one = |x: &Num, f: fn(f64) -> f64| Num {
+            value: x.value.map(f),
+            ..x.clone()
+        };
+        let n = match (simple(name), nums.as_slice()) {
+            ("abs", [x]) => one(x, f64::abs),
+            ("floor", [x]) => one(x, f64::floor),
+            ("round", [x]) => one(x, f64::round),
+            ("sqrt", [x]) => Num {
+                dim: DimVal::UNKNOWN,
+                unit: None,
+                ..one(x, f64::sqrt)
+            },
+            (f @ ("min" | "max"), [a, b]) => {
+                let pick = if f == "min" { f64::min } else { f64::max };
+                let both = self.in_one_unit(BinOp::Lt, a, b, &args[0], &args[1])?;
+                Num {
+                    value: both.map(|(x, y)| pick(x, y)),
+                    dim: a.dim.add(b.dim),
+                    unit: a.unit.clone(),
+                    why: merge(&a.why, &b.why),
+                }
+            }
+            _ => return Err(EvalError::Call(format!("`{name}` is not a calc def in the model"))),
+        };
+        Ok(Value::Num(n))
     }
 
     /// Call `calc` with positional argument values (dimensions flow from the arguments).
@@ -876,11 +845,11 @@ impl<'m> Evaluator<'m> {
             }
             for local in &calc.locals {
                 let e = parse_expr(&local.expr).map_err(EvalError::Parse)?;
-                let v = self.eval(&e, &scope, true)?;
+                let v = self.eval(&e, &scope)?;
                 scope.0.insert(local.name.clone(), v);
             }
             let e = parse_expr(&calc.result_expr).map_err(EvalError::Parse)?;
-            self.eval(&e, &scope, true)
+            self.eval(&e, &scope)
         })();
         *self.depth.borrow_mut() -= 1;
         result
@@ -891,9 +860,8 @@ impl<'m> Evaluator<'m> {
             Value::Num(n) => Ok(n),
             Value::Unknown(why) => Ok(Num {
                 value: None,
-                dim: DimTag::Unknown,
+                dim: DimVal::UNKNOWN,
                 unit: None,
-                int: false,
                 why,
             }),
             Value::Bool(..) => Err(EvalError::Type(format!("`{op}` needs a number, got a boolean"))),
@@ -910,32 +878,33 @@ impl<'m> Evaluator<'m> {
         }
     }
 
-    fn check_dims(&self, op: BinOp, a: &Num, b: &Num, l: &Expr, r: &Expr) -> Result<(), EvalError> {
+    /// The values of both sides, in the unit of `a`. An error when the units do not allow it.
+    fn in_one_unit(&self, op: BinOp, a: &Num, b: &Num, l: &Expr, r: &Expr) -> Result<Option<(f64, f64)>, EvalError> {
         if !a.dim.compatible(b.dim) {
             return Err(EvalError::Dimension(format!(
                 "`{}` {} `{}`: {} vs {}",
                 render(l),
                 op.symbol(),
                 render(r),
-                a.dim.render(),
-                b.dim.render()
+                render_dim(a.dim),
+                render_dim(b.dim)
             )));
         }
-        if let (Some(ua), Some(ub), DimTag::Known(_)) = (&a.unit, &b.unit, a.dim) {
-            if ua.trim() != ub.trim() {
-                if let (Some(sa), Some(sb)) = (base_scale(Some(ua)), base_scale(Some(ub))) {
-                    if (sa - sb).abs() > f64::EPSILON * sa.abs().max(sb.abs()) {
-                        return Err(EvalError::Dimension(format!(
-                            "`{}` {} `{}`: units `{ua}` and `{ub}` differ in scale and values are not converted",
-                            render(l),
-                            op.symbol(),
-                            render(r)
-                        )));
-                    }
-                }
-            }
+        let (la, lb) = (a.unit.as_deref().unwrap_or(""), b.unit.as_deref().unwrap_or(""));
+        let (ua, ub) = (DimVal { label: la.trim(), ..a.dim }, DimVal { label: lb.trim(), ..b.dim });
+        let both = a.value.zip(b.value);
+        if ua.same_scale(ub) {
+            return Ok(both);
         }
-        Ok(())
+        match (ua.unit.scale, ub.unit.scale) {
+            (Some(to), Some(from)) => Ok(both.map(|(x, y)| (x, y * from / to))),
+            _ => Err(EvalError::Dimension(format!(
+                "`{}` {} `{}`: no factor converts `{lb}` to `{la}`",
+                render(l),
+                op.symbol(),
+                render(r)
+            ))),
+        }
     }
 
     fn binary(&self, op: BinOp, lv: Value, rv: Value, l: &Expr, r: &Expr) -> Result<Value, EvalError> {
@@ -957,8 +926,7 @@ impl<'m> Evaluator<'m> {
                     (Value::Num(_), _) | (_, Value::Num(_)) | (Value::Unknown(_), Value::Unknown(_)) => {
                         let a = self.num(lv.clone(), op.symbol())?;
                         let b = self.num(rv.clone(), op.symbol())?;
-                        self.check_dims(op, &a, &b, l, r)?;
-                        a.value.zip(b.value).map(|(x, y)| x == y)
+                        self.in_one_unit(op, &a, &b, l, r)?.map(|(x, y)| x == y)
                     }
                     (Value::Unknown(_), _) | (_, Value::Unknown(_)) => None,
                     _ => {
@@ -980,8 +948,7 @@ impl<'m> Evaluator<'m> {
                 let why = merge(&a.why, &b.why);
                 match op {
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        self.check_dims(op, &a, &b, l, r)?;
-                        let v = a.value.zip(b.value).map(|(x, y)| match op {
+                        let v = self.in_one_unit(op, &a, &b, l, r)?.map(|(x, y)| match op {
                             BinOp::Lt => x < y,
                             BinOp::Le => x <= y,
                             BinOp::Gt => x > y,
@@ -990,36 +957,22 @@ impl<'m> Evaluator<'m> {
                         Ok(Value::Bool(v, if v.is_some() { Vec::new() } else { why }))
                     }
                     BinOp::Add | BinOp::Sub => {
-                        self.check_dims(op, &a, &b, l, r)?;
-                        let int = a.int && b.int;
-                        let v = a.value.zip(b.value).map(|(x, y)| {
-                            let s = if op == BinOp::Add { x + y } else { x - y };
-                            if int { s.trunc() } else { s }
-                        });
+                        let both = self.in_one_unit(op, &a, &b, l, r)?;
+                        let v = both.map(|(x, y)| if op == BinOp::Add { x + y } else { x - y });
                         Ok(Value::Num(Num {
                             value: v,
-                            dim: a.dim.join(b.dim),
+                            dim: a.dim.add(b.dim),
                             unit: None,
-                            int,
                             why: if v.is_some() { Vec::new() } else { why },
                         }))
                     }
                     _ => {
-                        let int = a.int && b.int;
-                        let v = a.value.zip(b.value).map(|(x, y)| {
-                            if op == BinOp::Mul {
-                                x * y
-                            } else if int && y != 0.0 {
-                                (x / y).trunc()
-                            } else {
-                                x / y
-                            }
-                        });
+                        let both = a.value.zip(b.value);
+                        let v = both.map(|(x, y)| if op == BinOp::Mul { x * y } else { x / y });
                         Ok(Value::Num(Num {
                             value: v,
                             dim: if op == BinOp::Mul { a.dim.mul(b.dim) } else { a.dim.div(b.dim) },
                             unit: None,
-                            int,
                             why: if v.is_some() { Vec::new() } else { why },
                         }))
                     }
@@ -1266,21 +1219,20 @@ fn resolve_attr(
     }
     let r = parse_expr(raw).map_err(EvalError::Parse).and_then(|e| {
         let is_literal = matches!(&e, Expr::Num { .. } | Expr::Neg(_) | Expr::WithUnit(..));
-        let v = ev.eval(&e, scope, false)?;
+        let v = ev.eval(&e, scope)?;
         Ok(match v {
             // A literal (or a wildcard result) takes the attribute's declared unit.
-            Value::Num(n) if is_literal || (unit.is_some() && n.dim == DimTag::Wildcard) => {
+            Value::Num(n) if is_literal || (unit.is_some() && n.dim.kind == DimKind::Wildcard) => {
                 let u = unit.clone().or(n.unit.clone());
                 Value::Num(Num {
-                    dim: DimTag::of_unit(u.as_deref()),
+                    dim: unit_val(u.as_deref()),
                     unit: u,
-                    int: false,
                     ..n
                 })
             }
-            // A derived value keeps the computed dimension, labelled with the declared unit.
+            // A derived value keeps the computed unit, and has the declared symbol if that is the same.
             Value::Num(n) => Value::Num(Num {
-                unit: unit.clone(),
+                unit: unit.clone().filter(|u| unit_val(Some(u)).same_scale(n.dim)),
                 ..n
             }),
             other => other,
@@ -1747,7 +1699,7 @@ mod tests {
         assert_eq!(eval("not false and false").truth(), Some(false));
         assert_eq!(eval("if 1 < 2 ? 10 else 20").as_f64(), Some(10.0));
         assert_eq!(eval("1 + if 1 > 2 ? 10 else 20").as_f64(), Some(21.0));
-        // Requirement semantics are f64; calc bodies use Rust integer division for int literals.
+        // As in SysML; the macros refuse Rust code that would drop the rest.
         assert_eq!(eval("1 / 2").as_f64(), Some(0.5));
     }
 
@@ -1768,8 +1720,14 @@ mod tests {
         assert!(matches!(ev.eval_str("p <= t", &s), Err(EvalError::Dimension(_))));
         assert!(matches!(ev.eval_str("p + e", &s), Err(EvalError::Dimension(_))));
         assert!(matches!(ev.eval_str("if x > 0 ? p else t", &s), Err(EvalError::Dimension(_))));
-        // Same dimension, different known scale: not silently compared.
-        assert!(matches!(ev.eval_str("m <= mMax", &s), Err(EvalError::Dimension(_))));
+        // One dimension, two units: converted.
+        assert_eq!(ev.eval_str("m <= mMax", &s).unwrap().truth(), Some(true));
+        assert_eq!(ev.eval_str("m + mMax", &s).unwrap().as_f64(), Some(580.0));
+        assert_eq!(ev.eval_str("mMax - m > 419 [g]", &s).unwrap().truth(), Some(true));
+        assert_eq!(ev.eval_str("0.1 * p * t == e / 7.5", &s).unwrap().truth(), Some(true));
+        // No factor leads from °C to K.
+        assert!(matches!(ev.eval_str("20 [°C] < 300 [K]", &s), Err(EvalError::Dimension(_))));
+        assert_eq!(ev.eval_str("20 [°C] < 30 [°C]", &s).unwrap().truth(), Some(true));
     }
 
     #[test]
@@ -1792,7 +1750,7 @@ mod tests {
     }
 
     #[test]
-    fn calcs_are_called_with_locals_nesting_and_int_division() {
+    fn calcs_are_called_with_locals_nesting_and_library_functions() {
         let model = Model::new(vec![Package {
             name: "P".into(),
             members: vec![
@@ -1822,8 +1780,16 @@ mod tests {
         assert_eq!(ev.eval_str("runtime(e, p) >= tMin", &s).unwrap().truth(), Some(true));
         // The calc result carries J / W = s; comparing it with W is a dimension error.
         assert!(matches!(ev.eval_str("runtime(e, p) >= p", &s), Err(EvalError::Dimension(_))));
-        // `1 / 2` inside a calc body is Rust integer division.
-        assert_eq!(ev.eval_str("twice(5.0)", &s).unwrap().as_f64(), Some(10.0));
+        assert_eq!(ev.eval_str("twice(5.0)", &s).unwrap().as_f64(), Some(10.5));
+        // The functions of the library that a calc can call.
+        for (src, value) in [
+            ("RealFunctions::max(e, 1 [kJ])", 3600.0),
+            ("RealFunctions::min(1, 2)", 1.0),
+            ("RealFunctions::floor(7 / 2) + RealFunctions::round(0.6)", 4.0),
+            ("RealFunctions::sqrt(RealFunctions::abs(-16))", 4.0),
+        ] {
+            assert_eq!(ev.eval_str(src, &s).unwrap().as_f64(), Some(value), "{src}");
+        }
         assert!(matches!(ev.eval_str("runtime(e)", &s), Err(EvalError::Call(_))));
         assert!(matches!(ev.eval_str("nope(e)", &s), Err(EvalError::Call(_))));
     }

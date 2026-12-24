@@ -4,7 +4,7 @@ error[E0080]: evaluation panicked: dimension mismatch in `>`: `event.cavity_temp
 24 |         guard = event.cavity_temp > subject.max_rf_power,
    |                 ^^^^^ evaluation of `_` failed inside this call
    |
-note: inside `assert_same_dim`
+note: inside `assert_same_unit`
   --> $RUST/core/src/panic.rs
    |
    = note: the failure occurred here

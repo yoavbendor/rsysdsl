@@ -265,8 +265,8 @@ fn std_part_aspects(name: &str) -> &'static [ModelAspect] {
 
 fn unit_aspect(unit: &str) -> Option<ModelAspect> {
     use sysml_core::units::parse_unit;
-    let d = parse_unit(unit.trim())?;
-    let is = |r: &str| parse_unit(r).is_some_and(|x| x.eq(d));
+    let d = parse_unit(unit.trim())?.dim;
+    let is = |r: &str| parse_unit(r).is_some_and(|x| x.dim.eq(d));
     if ["K", "W/K", "J/K", "W/(m*K)", "W/m^2", "W/(m^2*K)", "J/(kg*K)"].iter().any(|r| is(r)) {
         Some(ModelAspect::Thermal)
     } else if ["V", "A", "Ω", "C", "F", "H", "S"].iter().any(|r| is(r)) {

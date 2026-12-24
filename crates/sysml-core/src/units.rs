@@ -5,25 +5,30 @@
 //! (e.g. `"N*m"`, `"m^3/s"`, `"W/(m^2*K)"`, `"1/h"`). Each atom maps to its base-dimension
 //! exponents over the seven SI base quantities `[L, M, T, I, Θ, N, J]`
 //! (length, mass, time, electric current, thermodynamic temperature, amount of substance,
-//! luminous intensity). Dimensionless units (`"1"`, `"%"`, `"dB"`, `"rad"`, ...) have all-zero
-//! exponents.
+//! luminous intensity) and information. Dimensionless units (`"1"`, `"%"`, `"dB"`, `"rad"`, ...)
+//! have all-zero exponents. Next to the dimension an atom has its size in SI units ([`Unit`]):
+//! this is the one place of the project that knows that a gram is 0.001 kg.
 //!
 //! The same table is used by `sysml-macros` at expansion time (unknown unit symbols and
 //! dimensionally inconsistent `#[sysml::require_constraint]` expressions are compile errors) and
 //! by generated `const` assertions for `#[sysml::transition(guard = ...)]`, whose operand units
 //! live on other `#[sysml::item]` / `#[sysml::part]` types.
 
-/// Base-dimension exponents `[L, M, T, I, Θ, N, J]`.
+/// How many base dimensions there are.
+const BASES: usize = 8;
+
+/// Base-dimension exponents `[L, M, T, I, Θ, N, J, bit]`. Information is no dimension in the SI;
+/// it is one here, so that a size is not taken for a count or a data rate for a frequency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Dim(pub [i8; 7]);
+pub struct Dim(pub [i8; BASES]);
 
 impl Dim {
-    pub const ONE: Dim = Dim([0; 7]);
+    pub const ONE: Dim = Dim([0; BASES]);
 
     pub const fn mul(self, o: Dim) -> Dim {
-        let mut out = [0i8; 7];
+        let mut out = [0i8; BASES];
         let mut i = 0;
-        while i < 7 {
+        while i < BASES {
             out[i] = self.0[i] + o.0[i];
             i += 1;
         }
@@ -35,9 +40,9 @@ impl Dim {
     }
 
     pub const fn powi(self, p: i8) -> Dim {
-        let mut out = [0i8; 7];
+        let mut out = [0i8; BASES];
         let mut i = 0;
-        while i < 7 {
+        while i < BASES {
             out[i] = self.0[i] * p;
             i += 1;
         }
@@ -46,7 +51,7 @@ impl Dim {
 
     pub const fn eq(self, o: Dim) -> bool {
         let mut i = 0;
-        while i < 7 {
+        while i < BASES {
             if self.0[i] != o.0[i] {
                 return false;
             }
@@ -60,15 +65,69 @@ impl Dim {
     }
 }
 
+/// What a unit symbol means: its dimension and its size in the SI unit of that dimension.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unit {
+    pub dim: Dim,
+    /// `0.001` for `g`. `None` when no factor converts it: `°C` has another zero, `dB` is a logarithm.
+    pub scale: Option<f64>,
+}
+
+impl Unit {
+    pub const fn mul(self, o: Unit) -> Unit {
+        let scale = match (self.scale, o.scale) {
+            (Some(a), Some(b)) => Some(a * b),
+            _ => None,
+        };
+        Unit {
+            dim: self.dim.mul(o.dim),
+            scale,
+        }
+    }
+
+    pub const fn div(self, o: Unit) -> Unit {
+        let scale = match (self.scale, o.scale) {
+            (Some(a), Some(b)) => Some(a / b),
+            _ => None,
+        };
+        Unit {
+            dim: self.dim.div(o.dim),
+            scale,
+        }
+    }
+
+    pub const fn powi(self, p: i8) -> Unit {
+        let one = Unit {
+            dim: Dim::ONE,
+            scale: Some(1.0),
+        };
+        let mut out = one;
+        let mut i = 0;
+        while i < p.unsigned_abs() {
+            out = if p < 0 { out.div(self) } else { out.mul(self) };
+            i += 1;
+        }
+        out
+    }
+
+    /// Whether numbers in the two units mean the same: `J/s` and `W`, not `g` and `kg`.
+    pub const fn same_scale(self, o: Unit) -> bool {
+        match (self.scale, o.scale) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs(),
+            _ => false,
+        }
+    }
+}
+
 const fn d(l: i8, m: i8, t: i8, i: i8, th: i8, n: i8, j: i8) -> Dim {
-    Dim([l, m, t, i, th, n, j])
+    Dim([l, m, t, i, th, n, j, 0])
 }
 
 /// One entry of the closed unit table.
 #[derive(Debug, Clone, Copy)]
 pub struct UnitDef {
     pub symbol: &'static str,
-    pub dim: Dim,
+    pub unit: Unit,
     pub name: &'static str,
     /// `""` when the symbol resolves in the OMG `SI` standard library (accepted by
     /// `#[sysml::attr(unit = ...)]`); otherwise the accepted OMG spelling to use instead.
@@ -82,13 +141,13 @@ impl UnitDef {
     }
 }
 
-const fn u(symbol: &'static str, dim: Dim, name: &'static str) -> UnitDef {
-    UnitDef {
-        symbol,
-        dim,
-        name,
-        use_instead: "",
-    }
+const fn u(
+    symbol: &'static str,
+    dim: Dim,
+    scale: f64,
+    name: &'static str,
+) -> UnitDef {
+    x(symbol, dim, scale, name, "")
 }
 
 /// A symbol that is dimensionally understood but NOT defined in the OMG standard library
@@ -96,16 +155,22 @@ const fn u(symbol: &'static str, dim: Dim, name: &'static str) -> UnitDef {
 const fn x(
     symbol: &'static str,
     dim: Dim,
+    scale: f64,
     name: &'static str,
     use_instead: &'static str,
 ) -> UnitDef {
+    let scale = if scale == NO_FACTOR { None } else { Some(scale) };
     UnitDef {
         symbol,
-        dim,
+        unit: Unit { dim, scale },
         name,
         use_instead,
     }
 }
+
+/// The scale of a unit that no factor converts, in the table below. A turn is one period of a
+/// frequency (Hz) and 2π of an angle (rad/s): `rpm` has no factor that is right for both.
+const NO_FACTOR: f64 = 0.0;
 
 const ONE: Dim = Dim::ONE;
 const LEN: Dim = d(1, 0, 0, 0, 0, 0, 0);
@@ -130,7 +195,10 @@ const FARAD: Dim = d(-2, -1, 4, 2, 0, 0, 0);
 const HENRY: Dim = d(2, 1, -2, -2, 0, 0, 0);
 const WEBER: Dim = d(2, 1, -2, -1, 0, 0, 0);
 const TESLA: Dim = d(0, 1, -2, -1, 0, 0, 0);
+const INFO: Dim = Dim([0, 0, 0, 0, 0, 0, 0, 1]);
 const LUX: Dim = d(-2, 0, 0, 0, 0, 0, 1);
+
+const DEGREE: f64 = core::f64::consts::PI / 180.0;
 
 /// The closed table of atomic unit symbols (SI base, SI derived, prefixed forms and a few
 /// accepted non-SI units). Composite units are formed from these with `*`, `/`, `^`, `( )`.
@@ -141,108 +209,179 @@ const LUX: Dim = d(-2, 0, 0, 0, 0, 0, 1);
 /// library does not define them (e.g. `kN`, `ms`, `%`).
 pub const UNITS: &[UnitDef] = &[
     // Dimensionless
-    u("1", ONE, "one"),
+    u("1", ONE, 1.0, "one"),
     x(
         "%",
         ONE,
+        1e-2,
         "percent",
         "1 (omit `unit`; store a 0..1 fraction or name the field `*_pct`)",
     ),
     x(
         "ppm",
         ONE,
+        1e-6,
         "parts per million",
         "1 (omit `unit` and document the scale)",
     ),
-    u("dB", ONE, "decibel"),
-    u("rad", ONE, "radian"),
-    x("deg", ONE, "degree (angle)", "°"),
-    u("°", ONE, "degree (angle)"),
-    u("sr", ONE, "steradian"),
+    u("dB", ONE, NO_FACTOR, "decibel"),
+    u("rad", ONE, 1.0, "radian"),
+    x("deg", ONE, DEGREE, "degree (angle)", "°"),
+    u("°", ONE, DEGREE, "degree (angle)"),
+    u("sr", ONE, 1.0, "steradian"),
     // Length
-    u("m", LEN, "metre"),
-    u("km", LEN, "kilometre"),
-    u("cm", LEN, "centimetre"),
-    u("mm", LEN, "millimetre"),
-    x("μm", LEN, "micrometre", "m"),
-    x("um", LEN, "micrometre", "m"),
-    u("nm", LEN, "nanometre"),
-    x("au", LEN, "astronomical unit", "m"),
+    u("m", LEN, 1.0, "metre"),
+    u("km", LEN, 1e3, "kilometre"),
+    u("cm", LEN, 1e-2, "centimetre"),
+    u("mm", LEN, 1e-3, "millimetre"),
+    x("μm", LEN, 1e-6, "micrometre", "m"),
+    x("um", LEN, 1e-6, "micrometre", "m"),
+    u("nm", LEN, 1e-9, "nanometre"),
+    x("au", LEN, 149_597_870_700.0, "astronomical unit", "m"),
     // Area / volume
-    x("ha", AREA, "hectare", "m^2"),
-    u("L", VOL, "litre"),
-    x("l", VOL, "litre", "L"),
-    u("mL", VOL, "millilitre"),
+    x("ha", AREA, 1e4, "hectare", "m^2"),
+    u("L", VOL, 1e-3, "litre"),
+    x("l", VOL, 1e-3, "litre", "L"),
+    u("mL", VOL, 1e-6, "millilitre"),
     // Mass
-    u("kg", MASS, "kilogram"),
-    u("g", MASS, "gram"),
-    x("mg", MASS, "milligram", "g"),
-    x("t", MASS, "tonne", "kg"),
+    u("kg", MASS, 1.0, "kilogram"),
+    u("g", MASS, 1e-3, "gram"),
+    x("mg", MASS, 1e-6, "milligram", "g"),
+    x("t", MASS, 1e3, "tonne", "kg"),
     // Time
-    u("s", TIME, "second"),
-    x("ms", TIME, "millisecond", "s"),
-    x("μs", TIME, "microsecond", "s"),
-    x("us", TIME, "microsecond", "s"),
-    x("ns", TIME, "nanosecond", "s"),
-    u("min", TIME, "minute"),
-    u("h", TIME, "hour"),
-    u("d", TIME, "day"),
+    u("s", TIME, 1.0, "second"),
+    x("ms", TIME, 1e-3, "millisecond", "s"),
+    x("μs", TIME, 1e-6, "microsecond", "s"),
+    x("µs", TIME, 1e-6, "microsecond", "s"),
+    x("us", TIME, 1e-6, "microsecond", "s"),
+    x("ns", TIME, 1e-9, "nanosecond", "s"),
+    u("min", TIME, 60.0, "minute"),
+    u("h", TIME, 3600.0, "hour"),
+    u("d", TIME, 86_400.0, "day"),
     // Electric current
-    u("A", CURR, "ampere"),
-    x("mA", CURR, "milliampere", "A"),
-    x("kA", CURR, "kiloampere", "A"),
+    u("A", CURR, 1.0, "ampere"),
+    x("mA", CURR, 1e-3, "milliampere", "A"),
+    x("kA", CURR, 1e3, "kiloampere", "A"),
     // Temperature
-    u("K", TEMP, "kelvin"),
-    u("°C", TEMP, "degree Celsius"),
-    x("degC", TEMP, "degree Celsius", "°C"),
+    u("K", TEMP, 1.0, "kelvin"),
+    u("°C", TEMP, NO_FACTOR, "degree Celsius"),
+    x("degC", TEMP, NO_FACTOR, "degree Celsius", "°C"),
     // Amount of substance / luminous intensity
-    u("mol", AMT, "mole"),
-    u("cd", LUM, "candela"),
-    u("lm", LUM, "lumen"),
-    u("lx", LUX, "lux"),
+    u("mol", AMT, 1.0, "mole"),
+    u("cd", LUM, 1.0, "candela"),
+    u("lm", LUM, 1.0, "lumen"),
+    u("lx", LUX, 1.0, "lux"),
     // Frequency / rotation rate
-    u("Hz", FREQ, "hertz"),
-    // Information: dimension one (ISO 80000-13), like `rad`.
-    u("bit", ONE, "bit"),
-    u("B", ONE, "byte"),
-    x("kHz", FREQ, "kilohertz", "Hz"),
-    x("MHz", FREQ, "megahertz", "Hz"),
-    x("GHz", FREQ, "gigahertz", "Hz"),
-    x("rpm", FREQ, "revolutions per minute", "1/min"),
+    u("Hz", FREQ, 1.0, "hertz"),
+    x("kHz", FREQ, 1e3, "kilohertz", "Hz"),
+    x("MHz", FREQ, 1e6, "megahertz", "Hz"),
+    x("GHz", FREQ, 1e9, "gigahertz", "Hz"),
+    x("rpm", FREQ, NO_FACTOR, "revolutions per minute", "1/min"),
+    // Information
+    u("bit", INFO, 1.0, "bit"),
+    x("kbit", INFO, 1e3, "kilobit", "bit"),
+    x("Mbit", INFO, 1e6, "megabit", "bit"),
+    x("Gbit", INFO, 1e9, "gigabit", "bit"),
+    u("B", INFO, 8.0, "byte"),
+    x("byte", INFO, 8.0, "byte", "B"),
+    x("kB", INFO, 8e3, "kilobyte", "B"),
+    x("KiB", INFO, 8.0 * 1024.0, "kibibyte", "B"),
+    x("MB", INFO, 8e6, "megabyte", "B"),
+    x("MiB", INFO, 8.0 * 1_048_576.0, "mebibyte", "B"),
     // Force / pressure
-    u("N", FORCE, "newton"),
-    x("kN", FORCE, "kilonewton", "N"),
-    x("MN", FORCE, "meganewton", "N"),
-    u("Pa", PRESS, "pascal"),
-    x("kPa", PRESS, "kilopascal", "Pa"),
-    x("MPa", PRESS, "megapascal", "Pa"),
-    x("bar", PRESS, "bar", "Pa"),
+    u("N", FORCE, 1.0, "newton"),
+    x("kN", FORCE, 1e3, "kilonewton", "N"),
+    x("MN", FORCE, 1e6, "meganewton", "N"),
+    u("Pa", PRESS, 1.0, "pascal"),
+    x("kPa", PRESS, 1e3, "kilopascal", "Pa"),
+    x("MPa", PRESS, 1e6, "megapascal", "Pa"),
+    x("bar", PRESS, 1e5, "bar", "Pa"),
     // Energy / power
-    u("J", ENERGY, "joule"),
-    u("kJ", ENERGY, "kilojoule"),
-    u("MJ", ENERGY, "megajoule"),
-    x("Wh", ENERGY, "watt hour", "J"),
-    x("kWh", ENERGY, "kilowatt hour", "J"),
-    u("eV", ENERGY, "electronvolt"),
-    u("W", POWER, "watt"),
-    x("mW", POWER, "milliwatt", "W"),
-    u("kW", POWER, "kilowatt"),
-    x("MW", POWER, "megawatt", "W"),
+    u("J", ENERGY, 1.0, "joule"),
+    u("kJ", ENERGY, 1e3, "kilojoule"),
+    u("MJ", ENERGY, 1e6, "megajoule"),
+    x("Wh", ENERGY, 3600.0, "watt hour", "J"),
+    x("kWh", ENERGY, 3.6e6, "kilowatt hour", "J"),
+    u("eV", ENERGY, 1.602_176_634e-19, "electronvolt"),
+    u("W", POWER, 1.0, "watt"),
+    x("mW", POWER, 1e-3, "milliwatt", "W"),
+    u("kW", POWER, 1e3, "kilowatt"),
+    x("MW", POWER, 1e6, "megawatt", "W"),
     // Electromagnetism
-    u("C", CHARGE, "coulomb"),
-    x("Ah", CHARGE, "ampere hour", "C"),
-    x("mAh", CHARGE, "milliampere hour", "C"),
-    u("V", VOLT, "volt"),
-    x("mV", VOLT, "millivolt", "V"),
-    x("kV", VOLT, "kilovolt", "V"),
-    u("Ω", OHM, "ohm"),
-    x("ohm", OHM, "ohm", "Ω"),
-    u("S", SIEMENS, "siemens"),
-    u("F", FARAD, "farad"),
-    u("H", HENRY, "henry"),
-    u("Wb", WEBER, "weber"),
-    u("T", TESLA, "tesla"),
+    u("C", CHARGE, 1.0, "coulomb"),
+    x("Ah", CHARGE, 3600.0, "ampere hour", "C"),
+    x("mAh", CHARGE, 3.6, "milliampere hour", "C"),
+    u("V", VOLT, 1.0, "volt"),
+    x("mV", VOLT, 1e-3, "millivolt", "V"),
+    x("kV", VOLT, 1e3, "kilovolt", "V"),
+    u("Ω", OHM, 1.0, "ohm"),
+    x("ohm", OHM, 1.0, "ohm", "Ω"),
+    u("S", SIEMENS, 1.0, "siemens"),
+    u("F", FARAD, 1.0, "farad"),
+    u("H", HENRY, 1.0, "henry"),
+    u("Wb", WEBER, 1.0, "weber"),
+    u("T", TESLA, 1.0, "tesla"),
 ];
+
+/// Size of a unit of the table in SI units, for the constants below.
+const fn si(unit: &str) -> f64 {
+    match parse_unit(unit) {
+        Some(Unit { scale: Some(s), .. }) => s,
+        _ => panic!("no factor converts this unit"),
+    }
+}
+
+macro_rules! conversions {
+    ($($name:ident = $factor:expr => $si:literal,)*) => {
+        /// Factors that convert a value to SI units: `default = 37.0 * WH, unit = "J"` in a model
+        /// (checked against the unit), and `37.0 * WH` in any Rust code.
+        pub mod factors {
+            use super::si;
+            $(pub const $name: f64 = $factor;)*
+        }
+        /// The same for the macros: name, factor, and the SI unit of the result.
+        pub const CONVERSIONS: &[(&str, f64, &str)] =
+            &[$((stringify!($name), factors::$name, $si)),*];
+    };
+}
+
+conversions! {
+    MM = si("mm") => "m",
+    CM = si("cm") => "m",
+    KM = si("km") => "m",
+    IN = 0.0254 => "m",
+    FT = 0.3048 => "m",
+    NM = 1852.0 => "m",
+    KNOT = 1852.0 / 3600.0 => "m/s",
+    KM_H = si("km/h") => "m/s",
+    G = si("g") => "kg",
+    TONNE = si("t") => "kg",
+    LB = 0.45359237 => "kg",
+    KN = si("kN") => "N",
+    LBF = 4.4482216152605 => "N",
+    KW = si("kW") => "W",
+    MW = si("MW") => "W",
+    PS = 735.49875 => "W",
+    BHP = 745.6998715822702 => "W",
+    HP = 745.6998715822702 => "W",
+    KJ = si("kJ") => "J",
+    MJ = si("MJ") => "J",
+    WH = si("Wh") => "J",
+    KWH = si("kWh") => "J",
+    KPA = si("kPa") => "Pa",
+    MPA = si("MPa") => "Pa",
+    BAR = si("bar") => "Pa",
+    PSI = 6894.757293168361 => "Pa",
+    ATM = 101_325.0 => "Pa",
+    MS = si("ms") => "s",
+    MIN = si("min") => "s",
+    HOUR = si("h") => "s",
+    DAY = si("d") => "s",
+    DEG = si("°") => "rad",
+    KHZ = si("kHz") => "Hz",
+    MHZ = si("MHz") => "Hz",
+    GHZ = si("GHz") => "Hz",
+}
 
 /// Common composite spellings offered as "did you mean" suggestions (all parse via [`parse_unit`]).
 pub const COMMON_COMPOSITES: &[&str] = &[
@@ -287,8 +426,8 @@ const fn skip_ws(s: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Parse result: `Ok((dim, next_index))` or `Err(())`.
-type PRes = Result<(Dim, usize), ()>;
+/// Parse result: `Ok((unit, next_index))` or `Err(())`.
+type PRes = Result<(Unit, usize), ()>;
 
 const fn parse_product(s: &[u8], i: usize) -> PRes {
     let (mut acc, mut i) = match parse_factor(s, i) {
@@ -337,7 +476,7 @@ const fn parse_factor(s: &[u8], i: usize) -> PRes {
         let (_, tail) = s.split_at(start);
         let (atom, _) = tail.split_at(i - start);
         match lookup_atom(atom) {
-            Some(def) => def.dim,
+            Some(def) => def.unit,
             None => return Err(()),
         }
     };
@@ -366,18 +505,34 @@ const fn parse_factor(s: &[u8], i: usize) -> PRes {
     Ok((base, i))
 }
 
-/// Parse a unit symbol (atom or composite) into its base dimension. `None` = unknown unit.
-pub const fn parse_unit(unit: &str) -> Option<Dim> {
+/// Parse a unit symbol (atom or composite). `None` = unknown unit.
+pub const fn parse_unit(unit: &str) -> Option<Unit> {
     let s = unit.as_bytes();
     match parse_product(s, 0) {
-        Ok((dim, i)) => {
+        Ok((unit, i)) => {
             if skip_ws(s, i) == s.len() {
-                Some(dim)
+                Some(unit)
             } else {
                 None
             }
         }
         Err(()) => None,
+    }
+}
+
+/// `value` in `from`, as a number in `to`. `None` when no factor leads from one to the other.
+pub const fn convert(value: f64, from: &str, to: &str) -> Option<f64> {
+    if bytes_eq(from.as_bytes(), to.as_bytes()) {
+        return Some(value);
+    }
+    let (Some(f), Some(t)) = (parse_unit(from), parse_unit(to)) else {
+        return None;
+    };
+    match (f.scale, t.scale) {
+        (Some(_), Some(_)) if !f.dim.eq(t.dim) => None,
+        (Some(a), Some(b)) if a == b => Some(value),
+        (Some(a), Some(b)) => Some(value * a / b),
+        _ => None,
     }
 }
 
@@ -397,7 +552,7 @@ pub enum UnitCheck {
 /// Check a unit symbol against the closed table *and* OMG standard-library resolvability.
 pub const fn check_unit(unit: &str) -> UnitCheck {
     let dim = match parse_unit(unit) {
-        Some(d) => d,
+        Some(u) => u.dim,
         None => return UnitCheck::Unknown,
     };
     let s = unit.as_bytes();
@@ -460,86 +615,99 @@ pub enum DimKind {
     Known,
 }
 
-/// Dimension of one (sub)expression, plus the unit label of a direct field reference.
-#[derive(Debug, Clone, Copy)]
-pub struct DimVal {
+/// Unit of one (sub)expression, with its symbol where it is that of a field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DimVal<'a> {
     pub kind: DimKind,
-    pub dim: Dim,
-    /// Unit symbol as written on the field (empty for compound expressions / literals).
-    pub label: &'static str,
+    pub unit: Unit,
+    /// Unit symbol as written on the field (empty for a product, a quotient and a literal).
+    pub label: &'a str,
 }
 
-impl DimVal {
-    pub const UNKNOWN: DimVal = DimVal {
+const NO_UNIT: Unit = Unit {
+    dim: Dim::ONE,
+    scale: Some(1.0),
+};
+
+impl<'a> DimVal<'a> {
+    pub const UNKNOWN: Self = DimVal {
         kind: DimKind::Unknown,
-        dim: Dim::ONE,
+        unit: NO_UNIT,
         label: "",
     };
-    pub const WILDCARD: DimVal = DimVal {
+    pub const WILDCARD: Self = DimVal {
         kind: DimKind::Wildcard,
-        dim: Dim::ONE,
+        unit: NO_UNIT,
         label: "",
     };
 
-    /// Dimension of a field whose `#[sysml::attr(unit = ...)]` is `unit` (`""` = no unit).
-    pub const fn from_unit(unit: &'static str) -> DimVal {
-        if unit.is_empty() {
-            return DimVal::UNKNOWN;
-        }
-        match parse_unit(unit) {
-            Some(dim) => DimVal {
+    /// Unit of a field whose `#[sysml::attr(unit = ...)]` is `unit` (`""` = no unit).
+    pub const fn from_unit(label: &'a str) -> DimVal<'a> {
+        match parse_unit(label) {
+            Some(unit) => DimVal {
                 kind: DimKind::Known,
-                dim,
-                label: unit,
+                unit,
+                label,
             },
             None => DimVal::UNKNOWN,
         }
     }
 
-    pub const fn known(dim: Dim) -> DimVal {
+    pub const fn known(unit: Unit) -> Self {
         DimVal {
             kind: DimKind::Known,
-            dim,
+            unit,
             label: "",
         }
     }
 
     /// `a * b`
-    pub const fn mul(self, o: DimVal) -> DimVal {
+    pub const fn mul(self, o: Self) -> Self {
         match (self.kind, o.kind) {
             (DimKind::Unknown, _) | (_, DimKind::Unknown) => DimVal::UNKNOWN,
-            (DimKind::Wildcard, DimKind::Wildcard) => DimVal::WILDCARD,
-            (DimKind::Wildcard, DimKind::Known) => DimVal::known(o.dim),
-            (DimKind::Known, DimKind::Wildcard) => DimVal::known(self.dim),
-            (DimKind::Known, DimKind::Known) => DimVal::known(self.dim.mul(o.dim)),
+            (DimKind::Wildcard, _) => o,
+            (_, DimKind::Wildcard) => self,
+            (DimKind::Known, DimKind::Known) => DimVal::known(self.unit.mul(o.unit)),
         }
     }
 
     /// `a / b`
-    pub const fn div(self, o: DimVal) -> DimVal {
+    pub const fn div(self, o: Self) -> Self {
         match (self.kind, o.kind) {
             (DimKind::Unknown, _) | (_, DimKind::Unknown) => DimVal::UNKNOWN,
             (DimKind::Wildcard, DimKind::Wildcard) => DimVal::WILDCARD,
-            (DimKind::Wildcard, DimKind::Known) => DimVal::known(o.dim.powi(-1)),
-            (DimKind::Known, DimKind::Wildcard) => DimVal::known(self.dim),
-            (DimKind::Known, DimKind::Known) => DimVal::known(self.dim.div(o.dim)),
+            (_, DimKind::Wildcard) => self,
+            _ => DimVal::known(self.unit.div(o.unit)),
         }
     }
 
-    /// `a + b`, `a - b`, `if c { a } else { b }` (assumes [`compatible`] was checked).
-    pub const fn add(self, o: DimVal) -> DimVal {
+    /// `a + b`, `a - b`, `if c { a } else { b }` (assumes that both are in one unit).
+    pub const fn add(self, o: Self) -> Self {
         match (self.kind, o.kind) {
             (DimKind::Unknown, _) | (_, DimKind::Unknown) => DimVal::UNKNOWN,
-            (DimKind::Known, _) => DimVal::known(self.dim),
-            (_, DimKind::Known) => DimVal::known(o.dim),
-            _ => DimVal::WILDCARD,
+            (DimKind::Wildcard, _) => o,
+            _ => self,
         }
     }
-}
 
-/// `true` unless both sides have a known dimension and the dimensions differ.
-pub const fn compatible(a: DimVal, b: DimVal) -> bool {
-    !(matches!(a.kind, DimKind::Known) && matches!(b.kind, DimKind::Known)) || a.dim.eq(b.dim)
+    /// `true` unless both sides have a known dimension and the dimensions differ.
+    pub const fn compatible(self, o: Self) -> bool {
+        !self.both_known(o) || self.unit.dim.eq(o.unit.dim)
+    }
+
+    /// `true` unless the numbers of both sides are known to be in different units of one dimension.
+    pub const fn same_scale(self, o: Self) -> bool {
+        !self.both_known(o)
+            || bytes_eq(self.label.as_bytes(), o.label.as_bytes())
+            || self.unit.same_scale(o.unit)
+            // `t1 - t2` of two temperatures in °C: a difference, which has no zero to disagree on.
+            || (self.unit.scale.is_none() || o.unit.scale.is_none())
+                && (self.label.is_empty() || o.label.is_empty())
+    }
+
+    const fn both_known(self, o: Self) -> bool {
+        matches!((self.kind, o.kind), (DimKind::Known, DimKind::Known))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -592,13 +760,13 @@ impl MsgBuf {
 
     /// Append a dimension in base-SI form, e.g. `kg*m^2*s^-3`, `K`, or `1`.
     pub const fn push_dim(self, dim: Dim) -> Self {
-        // Conventional order: kg, m, s, A, K, mol, cd  (indices into [L, M, T, I, Θ, N, J])
-        const ORDER: [usize; 7] = [1, 0, 2, 3, 4, 5, 6];
-        const SYM: [&str; 7] = ["m", "kg", "s", "A", "K", "mol", "cd"];
+        // Conventional order: kg first (indices into the exponents of `Dim`)
+        const ORDER: [usize; BASES] = [1, 0, 2, 3, 4, 5, 6, 7];
+        const SYM: [&str; BASES] = ["m", "kg", "s", "A", "K", "mol", "cd", "bit"];
         let mut s = self;
         let mut first = true;
         let mut k = 0;
-        while k < 7 {
+        while k < BASES {
             let idx = ORDER[k];
             let e = dim.0[idx];
             if e != 0 {
@@ -640,12 +808,42 @@ const fn push_side(m: MsgBuf, src: &str, v: DimVal) -> MsgBuf {
     if !v.label.is_empty() {
         m = m.push(" [").push(v.label).push("]");
     }
-    m.push(" has dimension ").push_dim(v.dim)
+    m.push(" has dimension ").push_dim(v.unit.dim)
 }
 
-/// Build the canonical dimension-mismatch diagnostic shared by the proc-macro (requirement
-/// constraints) and the generated `const` guard assertions.
-pub const fn mismatch_message(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) -> MsgBuf {
+/// Why the numbers of the two sides cannot be compared or added, or `None` if they can.
+/// Used by the macros where they know the units, and by `const` assertions elsewhere.
+pub const fn unit_mismatch(
+    op: &str,
+    lsrc: &str,
+    l: DimVal,
+    rsrc: &str,
+    r: DimVal,
+) -> Option<MsgBuf> {
+    if !l.compatible(r) {
+        return Some(dimension_message(op, lsrc, l, rsrc, r));
+    }
+    if l.same_scale(r) {
+        return None;
+    }
+    let m = MsgBuf::new().push("mixed units in `").push(op).push("`: ");
+    let m = push_unit(m, lsrc, l).push(", but ");
+    let m = push_unit(m, rsrc, r);
+    Some(m.push(
+        " (the numbers are used as they are, never converted)\nhelp: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`",
+    ))
+}
+
+const fn push_unit(m: MsgBuf, src: &str, v: DimVal) -> MsgBuf {
+    let m = m.push("`").push(src).push("` is in ");
+    if v.label.is_empty() {
+        m.push("another multiple of ").push_dim(v.unit.dim)
+    } else {
+        m.push("[").push(v.label).push("]")
+    }
+}
+
+const fn dimension_message(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) -> MsgBuf {
     let m = MsgBuf::new()
         .push("dimension mismatch in `")
         .push(op)
@@ -656,11 +854,10 @@ pub const fn mismatch_message(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: Di
     m.push(" (both sides of comparisons, `+` and `-` must have the same dimension)")
 }
 
-/// `const` assertion emitted for `#[sysml::transition(guard = ...)]` comparisons / `+` / `-`.
-/// Panics during constant evaluation (a compile error) when the dimensions differ.
-pub const fn assert_same_dim(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) {
-    if !compatible(l, r) {
-        let m = mismatch_message(op, lsrc, l, rsrc, r);
+/// `const` assertion for one comparison, `+`, `-` or assignment in a guard, an action or a calc:
+/// a compile error when the two sides are not in one unit.
+pub const fn assert_same_unit(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) {
+    if let Some(m) = unit_mismatch(op, lsrc, l, rsrc, r) {
         panic!("{}", m.as_str());
     }
 }
@@ -675,7 +872,7 @@ pub const fn assert_same_dim(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: Dim
 pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src: &str, design_unit: &'static str) {
     let r = DimVal::from_unit(req_unit);
     if bytes_eq(design_unit.as_bytes(), b"*") {
-        if matches!(r.kind, DimKind::Known) && !r.dim.is_dimensionless() {
+        if matches!(r.kind, DimKind::Known) && !r.unit.dim.is_dimensionless() {
             let m = MsgBuf::new()
                 .push("binding `")
                 .push(req_src)
@@ -684,7 +881,7 @@ pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src
                 .push("`: a cost total is a dimensionless amount, but `")
                 .push(req_src)
                 .push("` has dimension ")
-                .push_dim(r.dim);
+                .push_dim(r.unit.dim);
             panic!("{}", m.as_str());
         }
         return;
@@ -709,8 +906,8 @@ pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src
     if !rk {
         return;
     }
-    if !r.dim.eq(d.dim) {
-        let m = mismatch_message("bind", req_src, DimVal { label: req_unit, ..r }, design_src, DimVal { label: design_unit, ..d });
+    if !r.compatible(d) {
+        let m = dimension_message("bind", req_src, r, design_src, d);
         panic!("{}", m.as_str());
     }
     if !bytes_eq(req_unit.as_bytes(), design_unit.as_bytes()) {
@@ -732,22 +929,26 @@ pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src
 mod tests {
     use super::*;
 
+    fn dim(unit: &str) -> Option<Dim> {
+        parse_unit(unit).map(|u| u.dim)
+    }
+
     #[test]
     fn parses_atoms_and_composites() {
-        assert_eq!(parse_unit("W"), Some(POWER));
-        assert_eq!(parse_unit("kN"), Some(FORCE));
-        assert_eq!(parse_unit("N*m"), Some(ENERGY));
-        assert_eq!(parse_unit("m^3/s"), Some(d(3, 0, -1, 0, 0, 0, 0)));
-        assert_eq!(parse_unit("1/h"), Some(FREQ));
-        assert_eq!(parse_unit("kg/s"), Some(d(0, 1, -1, 0, 0, 0, 0)));
-        assert_eq!(parse_unit("W/K"), Some(d(2, 1, -3, 0, -1, 0, 0)));
-        assert_eq!(parse_unit("W/(m^2*K)"), Some(d(0, 1, -3, 0, -1, 0, 0)));
-        assert_eq!(parse_unit("m/s^-2"), Some(d(1, 0, 2, 0, 0, 0, 0)));
-        assert_eq!(parse_unit("rad/s"), Some(FREQ));
-        assert_eq!(parse_unit("%"), Some(ONE));
-        assert_eq!(parse_unit("dB"), Some(ONE));
-        assert_eq!(parse_unit("L"), Some(VOL));
-        assert_eq!(parse_unit("°C"), Some(TEMP));
+        assert_eq!(dim("W"), Some(POWER));
+        assert_eq!(dim("kN"), Some(FORCE));
+        assert_eq!(dim("N*m"), Some(ENERGY));
+        assert_eq!(dim("m^3/s"), Some(d(3, 0, -1, 0, 0, 0, 0)));
+        assert_eq!(dim("1/h"), Some(FREQ));
+        assert_eq!(dim("kg/s"), Some(d(0, 1, -1, 0, 0, 0, 0)));
+        assert_eq!(dim("W/K"), Some(d(2, 1, -3, 0, -1, 0, 0)));
+        assert_eq!(dim("W/(m^2*K)"), Some(d(0, 1, -3, 0, -1, 0, 0)));
+        assert_eq!(dim("m/s^-2"), Some(d(1, 0, 2, 0, 0, 0, 0)));
+        assert_eq!(dim("rad/s"), Some(FREQ));
+        assert_eq!(dim("%"), Some(ONE));
+        assert_eq!(dim("dB"), Some(ONE));
+        assert_eq!(dim("L"), Some(VOL));
+        assert_eq!(dim("°C"), Some(TEMP));
     }
 
     #[test]
@@ -786,26 +987,58 @@ mod tests {
     fn dimval_algebra() {
         let k = DimVal::from_unit("K");
         let w = DimVal::from_unit("W");
-        assert!(!compatible(k, w));
-        assert!(compatible(k, DimVal::WILDCARD));
-        assert!(compatible(k, DimVal::UNKNOWN));
+        assert!(!k.compatible(w));
+        assert!(k.compatible(DimVal::WILDCARD));
+        assert!(k.compatible(DimVal::UNKNOWN));
         let wk = w.div(k);
-        assert!(compatible(wk.mul(k), w));
-        assert!(compatible(
-            DimVal::WILDCARD.div(DimVal::from_unit("s")),
-            DimVal::from_unit("Hz")
-        ));
+        assert!(wk.mul(k).compatible(w) && wk.mul(k).same_scale(w));
+        let per_s = DimVal::WILDCARD.div(DimVal::from_unit("s"));
+        assert!(per_s.compatible(DimVal::from_unit("Hz")));
+    }
+
+    /// What the tables that this one replaced said.
+    #[test]
+    fn every_factor_is_right() {
+        let si = |u: &str| parse_unit(u).unwrap().scale;
+        for (unit, scale) in [
+            ("g", 1e-3), ("mg", 1e-6), ("t", 1e3), ("ms", 1e-3), ("us", 1e-6), ("μs", 1e-6),
+            ("µs", 1e-6), ("ns", 1e-9), ("min", 60.0), ("h", 3600.0), ("d", 86400.0),
+            ("mW", 1e-3), ("kW", 1e3), ("MW", 1e6), ("kJ", 1e3), ("MJ", 1e6), ("Wh", 3600.0),
+            ("kWh", 3.6e6), ("km", 1e3), ("cm", 1e-2), ("mm", 1e-3), ("kHz", 1e3), ("MHz", 1e6),
+            ("GHz", 1e9), ("bit/s", 1.0), ("kbit/s", 1e3), ("Mbit/s", 1e6), ("Gbit/s", 1e9),
+            ("B/s", 8.0), ("byte", 8.0), ("kB", 8e3), ("KiB", 8192.0), ("MB", 8e6),
+            ("MiB", 8388608.0), ("km/h", 1000.0 / 3600.0), ("L/min", 1e-3 / 60.0),
+            ("m/s^2", 1.0), ("mm^2", 1e-6),
+        ] {
+            assert!((si(unit).unwrap() / scale - 1.0).abs() < 1e-12, "{unit}: {:?}", si(unit));
+        }
+        assert_eq!(si("°C"), None);
+        assert_eq!(si("W/°C"), None);
+    }
+
+    #[test]
+    fn converts_only_with_a_factor() {
+        assert_eq!(convert(500.0, "g", "kg"), Some(0.5));
+        assert_eq!(convert(1.0, "kWh", "J"), Some(3.6e6));
+        assert_eq!(convert(20.0, "°C", "°C"), Some(20.0));
+        assert_eq!(convert(20.0, "°C", "K"), None);
+        assert_eq!(convert(1.0, "kg", "m"), None);
+        assert_eq!(convert(1.0, "bit/s", "Hz"), None);
+    }
+
+    #[test]
+    fn numbers_in_two_units_do_not_mix() {
+        let mixed = |a, b| {
+            unit_mismatch("<=", "a", DimVal::from_unit(a), "b", DimVal::from_unit(b)).is_some()
+        };
+        assert!(mixed("g", "kg") && mixed("kg", "g") && mixed("°C", "K") && mixed("ms", "s"));
+        assert!(!mixed("W", "J/s") && !mixed("°C", "°C") && !mixed("°", "deg"));
     }
 
     #[test]
     fn message_text() {
-        let m = mismatch_message(
-            "<=",
-            "temp_k",
-            DimVal::from_unit("K"),
-            "power_w",
-            DimVal::from_unit("W"),
-        );
+        let of = |unit| DimVal::from_unit(unit);
+        let m = unit_mismatch("<=", "temp_k", of("K"), "power_w", of("W")).unwrap();
         assert_eq!(
             m.as_str(),
             "dimension mismatch in `<=`: `temp_k` [K] has dimension K, but `power_w` [W] has dimension kg*m^2*s^-3 (both sides of comparisons, `+` and `-` must have the same dimension)"

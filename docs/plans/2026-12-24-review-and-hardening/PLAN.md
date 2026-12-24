@@ -164,6 +164,12 @@ Rules for every step:
 | 1.6 Close the test gaps F6 found, starting with the audit; then run planted bugs on the trusted core every night | all 11 survivors are noticed or explained; the score may only rise |
 | 1.7 Fix the 0.25% of damaged inputs that change on a second pass, and keep the damage test | runs in CI for one minute |
 
+Decided while doing 1.2: Rust code **refuses** mixed units, and only the audit of SysML text and the
+type `Quantity` **convert** them. A conversion that the macros insert would be hidden from the reader of
+the code, and a field that is a plain `f64` has nothing at run time that tells its unit. In SysML
+`500 [g] <= 1 [kg]` is true by itself, so there the evaluator converts too. Not seen: the unit of a field
+two levels down (`rover.battery.charge`), because a macro cannot look up the type of `battery`.
+
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
 give wrong answers. The error must say exactly what to write.
 

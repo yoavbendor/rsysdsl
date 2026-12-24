@@ -99,3 +99,21 @@ fn gate1_compile_time_safety() {
     // A plain number after `after` is in seconds
     t.compile_fail("tests/ui/after_wrong_unit.rs");
 }
+
+/// Two units of one dimension: the compiled code compares and adds the numbers as they are, so
+/// 500 g would be more than 1 kg.
+#[test]
+fn mixed_units_do_not_compile() {
+    let t = trybuild::TestCases::new();
+    t.pass("tests/ui/valid_units.rs");
+    t.compile_fail("tests/ui/mixed_units_*.rs");
+}
+
+/// Rust drops the rest of a whole-number division and cuts a number in a cast. SysML does neither.
+#[test]
+fn numbers_that_rust_would_change_do_not_compile() {
+    let t = trybuild::TestCases::new();
+    t.pass("tests/ui/valid_numbers.rs");
+    t.compile_fail("tests/ui/whole_number_division.rs");
+    t.compile_fail("tests/ui/lossy_cast.rs");
+}

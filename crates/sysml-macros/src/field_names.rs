@@ -10,7 +10,7 @@ use syn::{
 };
 
 use crate::units_check::field_units;
-use crate::util::{is_sysml_attr, snake_to_camel};
+use crate::util::{is_quantity_type, is_sysml_attr, snake_to_camel};
 
 /// `event` is a word of SysML: in an expression it is `'event'`.
 pub fn quoted(name: &str) -> String {
@@ -32,12 +32,14 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
             let sysml = name.as_ref().unwrap_or(&written);
             let field = f.ident.as_ref().unwrap().to_string();
             let unit = known.iter().find(|(n, unit)| *n == field && !unit.is_empty());
-            if let (Some((_, unit)), true) = (unit, is_f64(&f.ty)) {
+            if let Some((_, unit)) = unit {
+                let is_plain = !is_quantity_type(&f.ty);
                 units.push(quote!(::sysml_dsl::core_contracts::UnitOfField {
                     field: #field,
                     sysml: #sysml,
                     unit: #unit,
                     is_quantity: #quantities,
+                    is_plain: #is_plain,
                 }));
             }
             if let Some(name) = name.filter(|n| *n != written) {
@@ -53,10 +55,6 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
             const UNITS: &'static [::sysml_dsl::core_contracts::UnitOfField] = &[#(#units),*];
         }
     })
-}
-
-fn is_f64(ty: &Type) -> bool {
-    matches!(ty, Type::Path(p) if p.path.is_ident("f64"))
 }
 
 /// The `name = "..."` of a `#[sysml::..]` attribute of a field.

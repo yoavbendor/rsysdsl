@@ -5,6 +5,7 @@ use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type};
+use sysml_core::units::CONVERSIONS;
 
 /// Extract concatenated Rust `///` doc comments from attributes, if any.
 pub fn extract_doc(attrs: &[Attribute]) -> Option<String> {
@@ -234,47 +235,6 @@ pub struct KvArgs {
     pub conv_units: Vec<(String, &'static str, String, proc_macro2::Span)>,
 }
 
-/// Compile-time conversion factors `(factor_to_si, expected_si_unit)` matching `sysml_dsl::units`.
-pub fn unit_conversion_const(name: &str) -> Option<(f64, &'static str)> {
-    Some(match name {
-        "MM" => (1e-3, "m"),
-        "CM" => (1e-2, "m"),
-        "KM" => (1e3, "m"),
-        "IN" => (0.0254, "m"),
-        "FT" => (0.3048, "m"),
-        "NM" => (1852.0, "m"),
-        "KNOT" => (1852.0 / 3600.0, "m/s"),
-        "KM_H" => (1000.0 / 3600.0, "m/s"),
-        "G" => (1e-3, "kg"),
-        "TONNE" => (1e3, "kg"),
-        "LB" => (0.45359237, "kg"),
-        "KN" => (1e3, "N"),
-        "LBF" => (4.4482216152605, "N"),
-        "KW" => (1e3, "W"),
-        "MW" => (1e6, "W"),
-        "PS" => (735.49875, "W"),
-        "BHP" | "HP" => (745.6998715822702, "W"),
-        "KJ" => (1e3, "J"),
-        "MJ" => (1e6, "J"),
-        "WH" => (3600.0, "J"),
-        "KWH" => (3_600_000.0, "J"),
-        "KPA" => (1e3, "Pa"),
-        "MPA" => (1e6, "Pa"),
-        "BAR" => (1e5, "Pa"),
-        "PSI" => (6894.757293168361, "Pa"),
-        "ATM" => (101_325.0, "Pa"),
-        "MS" => (1e-3, "s"),
-        "MIN" => (60.0, "s"),
-        "HOUR" => (3600.0, "s"),
-        "DAY" => (86_400.0, "s"),
-        "DEG" => (std::f64::consts::PI / 180.0, "rad"),
-        "KHZ" => (1e3, "Hz"),
-        "MHZ" => (1e6, "Hz"),
-        "GHZ" => (1e9, "Hz"),
-        _ => return None,
-    })
-}
-
 fn format_si_value(v: f64) -> String {
     // Round to 12 significant digits to eliminate binary-float artifacts like `300.00000000000006`.
     let cleaned = if v == 0.0 || !v.is_finite() {
@@ -387,14 +347,15 @@ impl Parse for KvArgs {
                         let _star: Token![*] = input.parse()?;
                         let unit_id: Ident = input.parse()?;
                         let cname = unit_id.to_string();
-                        let Some((factor, si_unit)) = unit_conversion_const(&cname) else {
+                        let known = CONVERSIONS.iter().find(|(name, ..)| *name == cname);
+                        let Some((_, factor, si_unit)) = known else {
+                            let names: Vec<&str> = CONVERSIONS.iter().map(|c| c.0).collect();
                             return Err(syn::Error::new(
                                 unit_id.span(),
                                 format!(
                                     "unknown compile-time unit conversion constant `{cname}`\n\
-                                     help: supported constants: MM, CM, KM, IN, FT, NM, KNOT, KM_H, G, TONNE, LB, \
-                                     KN, LBF, KW, MW, PS, BHP, HP, KJ, MJ, WH, KWH, KPA, MPA, BAR, PSI, ATM, \
-                                     MS, MIN, HOUR, DAY, DEG, KHZ, MHZ, GHZ"
+                                     help: supported constants: {}",
+                                    names.join(", ")
                                 ),
                             ));
                         };
@@ -1018,7 +979,7 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
     })
 }
 
-fn is_quantity_type(ty: &Type) -> bool {
+pub fn is_quantity_type(ty: &Type) -> bool {
     if let Type::Path(tp) = ty {
         if let Some(last) = tp.path.segments.last() {
             return last.ident == "Quantity";

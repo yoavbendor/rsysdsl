@@ -780,7 +780,6 @@ pub fn expand_part_with(
         build_auto_default_impl(&item)?
     };
     ensure_default_derives(&mut item, false);
-    let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Parse fields into attributes, nested parts, ports, items, requirement usages
@@ -1540,7 +1539,6 @@ pub fn expand_part_with(
         #auto_default_impl
         #values_impls
 
-        #field_unit_fn
         #sysml_fields_impl
 
         impl #ident {

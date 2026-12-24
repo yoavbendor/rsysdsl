@@ -33,7 +33,7 @@ pub use traits::{
     assert_interface_ends_core, assert_item_core, assert_part_core, assert_port_core,
     assert_ports_connect_core, assert_requirement_core, assert_satisfies_subject,
     assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, AnySubject,
-    Conjugated, EvaluableRequirement, FieldNames, NoInterfaceEnds, NoStdTransitionError, Performs,
+    unit_of, Conjugated, EvaluableRequirement, FieldNames, NoInterfaceEnds, NoStdTransitionError, Performs,
     PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
     SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlEnumLabelFallback, SysmlField, SysmlFields,
     SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,

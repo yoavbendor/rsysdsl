@@ -44,7 +44,7 @@ mod tank {
     pub struct KnobTurned {
         #[sysml::attr]
         pub to: Level,
-        #[sysml::attr(dimensionless)]
+        #[sysml::attr(unit = "s")]
         pub power: f64,
     }
 

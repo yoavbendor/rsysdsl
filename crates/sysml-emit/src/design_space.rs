@@ -951,7 +951,7 @@ impl<'m> DesignSpace<'m> {
         }
         let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
         let bound: BTreeSet<&str> = sat.bindings.iter().map(|b| b.attribute.as_str()).collect();
-        match ev.eval(atom, &scope, false) {
+        match ev.eval(atom, &scope) {
             Ok(v) => {
                 let margin = margin_of(atom, &scope, ev);
                 match v.truth() {
@@ -1052,8 +1052,8 @@ fn combine_instances(per: Vec<Outcome>) -> Outcome {
 /// Signed slack of a comparison atom (`l <= r` -> `r - l`), when both sides are known numbers.
 fn margin_of(atom: &Expr, scope: &RequirementScope<'_>, ev: &Evaluator<'_>) -> Option<f64> {
     let Expr::Bin(op, l, r) = atom else { return None };
-    let a = ev.eval(l, scope, false).ok()?.as_f64()?;
-    let b = ev.eval(r, scope, false).ok()?.as_f64()?;
+    let a = ev.eval(l, scope).ok()?.as_f64()?;
+    let b = ev.eval(r, scope).ok()?.as_f64()?;
     match op {
         BinOp::Le | BinOp::Lt => Some(b - a),
         BinOp::Ge | BinOp::Gt => Some(a - b),
@@ -1154,7 +1154,7 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
                 if au.is_empty() { "(none)" } else { &au }
             ));
         };
-        if !du.eq(da) {
+        if !du.dim.eq(da.dim) {
             return Err(format!(
                 "--range `{}`: unit `[{u}]` has a different dimension than `{}.{attr}` [{au}]",
                 r.path, def.name
