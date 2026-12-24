@@ -66,3 +66,62 @@ fn two_cables_in_a_port_are_found_when_the_model_is_read_too() {
     assert!(shared.is_error());
     assert_eq!(shared.message, "zone.sw.b has 2 cables: two, spare");
 }
+
+sysml_net::network! {
+    /// Two cameras whose bursts share a small buffer, half a period apart.
+    fn shifted_bursts() -> Network = "zone";
+    nodes {
+        sw: Bridge [a, b, c] { set { shared_buffer_b = Some(64_000.0); } }
+        left: Sensor [eth] {}
+        right: Sensor [eth] {}
+        ecu: Ecu [eth] {}
+    }
+    links {
+        one: left.eth <-> sw.a {}
+        two: right.eth <-> sw.b {}
+        three: ecu.eth <-> sw.c {}
+    }
+    streams {
+        first: left.eth -> ecu.eth { bytes_per_frame = Some(100_000.0); release = burst(0.0); }
+        second: right.eth -> ecu.eth { bytes_per_frame = Some(100_000.0); release = burst(0.016); }
+    }
+    with |net| { net.gptp.grandmaster = Some("ecu".into()); }
+}
+
+fn burst(phase_s: f64) -> Option<Release> {
+    let pattern = sysml_net::net::TxPattern::SingleBurst;
+    let period_s = Some(0.032);
+    Some(Release {
+        period_s,
+        phase_s,
+        pattern,
+        ..Release::default()
+    })
+}
+
+/// Phases keep bursts apart only as far as the clocks agree, which takes a requirement.
+#[test]
+fn the_buffer_check_says_why_it_ignores_the_phases() {
+    let overflow = |net: &sysml_net::net::Network| {
+        let (findings, _) = sysml_net::check::check_all(&net.to_spec().unwrap());
+        let mut found = findings
+            .into_iter()
+            .filter(|f| f.check == "buffer_overflow_risk");
+        found.next().unwrap()
+    };
+    let mut net = shifted_bursts();
+    let free = overflow(&net);
+    assert!(free.is_error());
+    assert!(
+        free.message.contains("no SyncAccuracy requirement"),
+        "{}",
+        free.message
+    );
+
+    let sync = sysml_net::net::RequirementKind::SyncAccuracy {
+        max_offset_s: 1e-6,
+        settle_time_s: 0.5,
+    };
+    net.satisfy("clocks_agree", "gptp", sync);
+    assert!(!overflow(&net).is_error());
+}

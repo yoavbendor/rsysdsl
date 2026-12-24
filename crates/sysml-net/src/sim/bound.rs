@@ -116,7 +116,9 @@ struct Flow {
     max_frame: f64,
     /// Host transmit processing range (ns).
     tx: (f64, f64),
-    /// gPTP-synchronised talker with a sync budget (ns).
+    /// Its talker follows a gPTP domain.
+    synced: bool,
+    /// How far a synchronised talker may be off, when a requirement says so (ns).
     eps: Option<f64>,
     /// The gPTP domain its talker releases on.
     time_domain: usize,
@@ -506,6 +508,7 @@ impl NetSim {
                 active: (s.period_local_ns * t.active_fraction).max(1.0),
                 max_frame: max_frame as f64,
                 tx,
+                synced: talker.app().member,
                 eps: budget(talker.app_domain).filter(|_| talker.app().member),
                 time_domain: talker.app_domain,
                 hops,
@@ -958,6 +961,12 @@ impl NetSim {
                 ));
             }
         }
+        let unused_phases = if phases_unused(flows) {
+            "; the streams' phases do not count here, because no SyncAccuracy requirement limits \
+             how far the clocks are apart"
+        } else {
+            ""
+        };
         let p_of = |path: &str| {
             (0..self.ports.len())
                 .find(|&x| self.model_port(x) == path)
@@ -990,7 +999,7 @@ impl NetSim {
                 let (sev, what) = if q.backlog_b > cap {
                     (
                         Severity::Error,
-                        format!("backlog bound {:.1} kB", q.backlog_b / 1e3),
+                        format!("backlog bound {:.1} kB{unused_phases}", q.backlog_b / 1e3),
                     )
                 } else if q.worst_backlog_b > cap {
                     (
@@ -1037,7 +1046,10 @@ impl NetSim {
             let (sev, what) = if one > cap {
                 (
                     Severity::Error,
-                    format!("one port's backlog bound is {:.1} kB", one / 1e3),
+                    format!(
+                        "one port's backlog bound is {:.1} kB{unused_phases}",
+                        one / 1e3
+                    ),
                 )
             } else if sum > cap {
                 (
@@ -1300,4 +1312,11 @@ fn rect_max(
         }
     }
     best
+}
+
+/// Whether talkers on gPTP time have different phases that no sync budget lets the bound use.
+fn phases_unused(flows: &[Flow]) -> bool {
+    let mut free = flows.iter().filter(|f| f.synced && f.eps.is_none());
+    let first = free.next().map(|f| f.phase);
+    free.any(|f| Some(f.phase) != first)
 }

@@ -95,6 +95,10 @@ pub fn port_mut<'a, N: NetNode>(node: &'a mut N, name: &str) -> &'a mut EthPort 
 ///     }
 ///     satisfy {
 ///         video_arrives: video = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
+///         clocks_agree: gptp = RequirementKind::SyncAccuracy {
+///             max_offset_s: 1e-6,
+///             settle_time_s: 0.5,
+///         };
 ///     }
 ///     with |net| { net.sim.duration_s = 1.0; }
 /// }
@@ -103,6 +107,7 @@ pub fn port_mut<'a, N: NetNode>(node: &'a mut N, name: &str) -> &'a mut EthPort 
 /// println!("{}", net.to_sysml().unwrap());
 /// ```
 ///
+/// A requirement is satisfied by a stream, or by `gptp` for the accuracy of the clocks.
 /// Each section but `nodes` may be left out. `set` and the other `{ .. }` hold assignments to the
 /// node's, cable's, stream's or rule's own fields; `with` gets the finished network for the rest.
 ///
@@ -150,7 +155,11 @@ macro_rules! network {
                 }
             )+
             #[allow(non_snake_case, non_camel_case_types, dead_code)]
-            mod streams { $( $( pub struct $stream; )* )? }
+            mod streams {
+                /// What satisfies a requirement on the clocks; a stream cannot have this name.
+                pub struct gptp;
+                $( $( pub struct $stream; )* )?
+            }
             #[allow(non_snake_case, non_camel_case_types, dead_code)]
             mod links { $( $( pub struct $link; )* )? }
             $( $(

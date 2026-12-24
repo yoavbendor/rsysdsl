@@ -463,13 +463,19 @@ impl NetSim {
             pass,
             failure: (!pass).then(|| self.deadline_failure(covered)).flatten(),
             measured: format!(
-                "{bad} of {released} frames late or lost ({}) on {}",
-                ratio,
+                "{bad} of {released} frames late or lost ({} %) on {}",
+                percent(ratio),
                 names.join(", ")
             ),
-            limit: format!("{max_loss_ratio}"),
+            limit: format!("{} %", percent(max_loss_ratio)),
         }
     }
+}
+
+/// Three digits, so that `0.07 * 100` does not print as 7.000000000000001.
+fn percent(ratio: f64) -> f64 {
+    let digits = format!("{:.2e}", ratio * 100.0);
+    digits.parse().expect("a number just printed")
 }
 
 fn mean_s(ns: &[u64]) -> Option<f64> {
