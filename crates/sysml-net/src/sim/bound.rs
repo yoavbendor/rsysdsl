@@ -575,6 +575,8 @@ impl NetSim {
         notes: &mut Vec<String>,
     ) -> HashMap<(usize, u8), Qb> {
         let mut res: HashMap<(usize, u8), Qb> = HashMap::new();
+        // What a queue's bound was computed from, in the round before.
+        let mut last: HashMap<(usize, u8), Vec<(f64, f64)>> = HashMap::new();
         for pass in 0..12 {
             let ranges = self.delay_ranges(flows, &res, worst);
             let mut next = HashMap::new();
@@ -587,8 +589,16 @@ impl NetSim {
             keys.sort();
             keys.dedup();
             for (p, q) in keys {
-                if let Some(b) = self.queue_bound(flows, &ranges, p, q, worst) {
+                let from: Vec<(f64, f64)> = (0..flows.len())
+                    .filter_map(|fi| ranges.get(&(fi, p)).copied())
+                    .collect();
+                let bound = match res.get(&(p, q)) {
+                    Some(b) if last.get(&(p, q)) == Some(&from) => Some(*b),
+                    _ => self.queue_bound(flows, &ranges, p, q, worst),
+                };
+                if let Some(b) = bound {
                     next.insert((p, q), b);
+                    last.insert((p, q), from);
                 }
             }
             let settled = next.len() == res.len()
@@ -880,6 +890,9 @@ impl NetSim {
                     t0,
                     t1,
                 };
+                if cell.at_most(&av, &gv, &lval, rate) < best - 1e-3 {
+                    continue;
+                }
                 let v = rect_max(&av, &gv, &lval, alpha, rate, cell, &mut lines);
                 best = best.max(v);
             }
@@ -1242,6 +1255,18 @@ struct Rect {
     s1: f64,
     t0: f64,
     t1: f64,
+}
+
+impl Rect {
+    /// More than [`rect_max`] can give here: the inputs' own limits are left out. Up to `s1` the
+    /// arrivals only add; after it the backlog drains, along a convex curve.
+    fn at_most(&self, a: &[f64], g: &[f64], lv: &[f64], rate: f64) -> f64 {
+        let at = |t: f64| {
+            let arrived = (0..a.len()).map(|l| (a[l] + g[l] * (t - self.t0) - lv[l]).max(0.0));
+            arrived.sum::<f64>() - rate * (t - self.s1).max(0.0)
+        };
+        at(self.t1).max(at(self.s1.clamp(self.t0, self.t1)))
+    }
 }
 
 /// Max over `s` in `[s0, s1]`, `t` in `[t0, t1]`, `s <= t` of
