@@ -1,0 +1,6 @@
+error: this is not a step of a #[sysml::action]
+       help: an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`
+  --> tests/ui/action_unmodeled_step.rs:14:5
+   |
+14 |     println!("hot");
+   |     ^^^^^^^

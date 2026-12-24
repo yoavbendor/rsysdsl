@@ -710,9 +710,9 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
     }
 
     // Transitions sharing source state and trigger: the first matching one wins.
-    let mut groups: BTreeMap<(&str, &str), Vec<&sysml_ir::Transition>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, String), Vec<&sysml_ir::Transition>> = BTreeMap::new();
     for t in &sd.transitions {
-        let trig = t.trigger.as_deref().unwrap_or("<completion>");
+        let trig = t.trigger_text().unwrap_or_else(|| "<completion>".into());
         groups.entry((t.source.as_str(), trig)).or_default().push(t);
     }
     for ((source, trig), ts) in groups {
@@ -2404,6 +2404,12 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                 performed.insert(simple_name(ty).to_string());
             }
         }
+        if let Some(r) = &au.references {
+            performed.insert(simple_name(r).to_string());
+        }
+        for ty in sysml_ir::performed_types(&au.body) {
+            performed.insert(simple_name(ty).to_string());
+        }
     }
     fn record_perform(pf: &sysml_ir::PerformAction, performed: &mut BTreeSet<String>) {
         if let Some(ty) = &pf.action_type {
@@ -2427,6 +2433,9 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
             if let Some(eff) = &tr.effect {
                 performed.insert(simple_name(eff).to_string());
                 push_ident_tokens(eff, performed);
+            }
+            if let Some(eff) = &tr.effect_action {
+                record_action_usage(eff, performed);
             }
         }
         for child in &su.states {
@@ -2474,6 +2483,9 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                     for sub in &a.subactions {
                         record_action_usage(sub, performed);
                     }
+                    for ty in sysml_ir::performed_types(&a.body) {
+                        performed.insert(simple_name(ty).to_string());
+                    }
                     for st in &a.steps {
                         if let Some(ty) = &st.type_name {
                             performed.insert(simple_name(ty).to_string());
@@ -2503,6 +2515,9 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                         if let Some(eff) = &tr.effect {
                             performed.insert(simple_name(eff).to_string());
                             push_ident_tokens(eff, performed);
+                        }
+                        if let Some(eff) = &tr.effect_action {
+                            record_action_usage(eff, performed);
                         }
                     }
                     for child in &sd.states {

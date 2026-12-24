@@ -5,7 +5,7 @@
 //!   - `use ...;`
 //!   - `#[sysml::import("...")] const ...;`
 //!   - `struct`/`enum`/`mod` annotated with a primary `#[sysml::*]` attribute
-//!   - `fn` annotated with `#[sysml::calc]`
+//!   - `fn` annotated with `#[sysml::calc]` or `#[sysml::action]`
 //! - Logic statements (`#[sysml::logic_rule]`, `#[sysml::logic_fact]` on the module,
 //!   `#[sysml::require_logic]` on requirements) are checked for contradiction (`logic.rs`).
 //! - **Hard compile error:** raw `fn`, `impl`, `static`, `trait`, `macro_rules!`,
@@ -322,6 +322,8 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     }
                     if e.attrs.iter().any(|a| is_sysml_attr(a, "data")) {
                         member_tokens.push(quote!(#id::__sysml_members()));
+                    } else if e.attrs.iter().any(is_inline_state) {
+                        // `#[sysml::state(inline)]`: it is written where a part exhibits it.
                     } else if e.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::StateDef(<#id as ::sysml_dsl::ir::SysmlState>::state_def())
@@ -371,10 +373,18 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::CalcDef(<#marker as ::sysml_dsl::ir::SysmlCalc>::calc_def())
                         });
+                    } else if f.attrs.iter().any(|a| is_sysml_attr(a, "action")) {
+                        if is_no_std {
+                            f.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
+                        }
+                        let marker = format_ident!("__sysml_action_marker_{}", f.sig.ident);
+                        member_tokens.push(quote! {
+                            ::sysml_dsl::ir::PackageMember::ActionDef(<#marker as ::sysml_dsl::ir::SysmlAction>::action_def())
+                        });
                     } else {
                         return Err(syn::Error::new_spanned(
                             &f.sig.ident,
-                            "unmodeled `fn` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate modeled calculations with `#[sysml::calc]` or move imperative logic to an external runner crate",
+                            "unmodeled `fn` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate modeled calculations with `#[sysml::calc]`, modeled steps with `#[sysml::action]`, or move imperative logic to an external runner crate",
                         ));
                     }
                 }
@@ -384,6 +394,8 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                         "raw `impl` blocks are forbidden inside `#[sysml::package]` (semantic leakage prevented): `Default` is auto-generated from `#[sysml::attr(value = ...)]`, constraints generate `evaluate()`, and imperative runners belong in a separate crate",
                     ));
                 }
+                // Another name for something modeled.
+                Item::Type(_) => {}
                 other => {
                     return Err(syn::Error::new_spanned(
                         other,
@@ -430,4 +442,11 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
     Ok(quote!(#source_errors #logic_errors #item))
+}
+
+/// `#[sysml::state(inline, ...)]`
+fn is_inline_state(attr: &syn::Attribute) -> bool {
+    is_sysml_attr(attr, "state")
+        && matches!(&attr.meta, syn::Meta::List(_))
+        && attr.parse_args::<KvArgs>().is_ok_and(|kv| kv.has_flag("inline"))
 }

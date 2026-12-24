@@ -52,6 +52,10 @@ pub trait SysmlEnum: SysmlEnumCore {
 /// IR reflection trait for SysML `action def` types.
 pub trait SysmlAction: SysmlActionCore {
     fn action_def() -> ActionDef;
+    /// The parameters alone, which a caller of the action needs.
+    fn action_params() -> Vec<crate::ActionParam> {
+        Self::action_def().params
+    }
 }
 
 /// IR reflection trait for SysML `state def` types.

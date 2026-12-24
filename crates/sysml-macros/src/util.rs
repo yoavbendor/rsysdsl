@@ -549,6 +549,10 @@ pub fn quote_opt_mult(opt: &Option<(Option<String>, String)>) -> TokenStream {
 /// never sees unresolved custom helper attributes.
 pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
     const HELPER_NAMES: &[&str] = &[
+        "entry",
+        "during",
+        "subaction",
+        "exit",
         "name",
         "specializes",
         "perform",

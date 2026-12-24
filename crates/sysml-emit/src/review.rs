@@ -745,6 +745,9 @@ fn cross_view_and_hygiene_findings(
                 used.insert(simple_name(ty).to_string());
             }
         }
+        for ty in sysml_ir::performed_types(&au.body) {
+            used.insert(simple_name(ty).to_string());
+        }
     }
 
     fn walk_state_usage(su: &StateUsage, used: &mut BTreeSet<String>) {
@@ -862,6 +865,9 @@ fn cross_view_and_hygiene_findings(
                     }
                     for sub in &a.subactions {
                         record_action_usage(sub, used);
+                    }
+                    for ty in sysml_ir::performed_types(&a.body) {
+                        used.insert(simple_name(ty).to_string());
                     }
                     for st in &a.steps {
                         if let Some(ty) = &st.type_name {

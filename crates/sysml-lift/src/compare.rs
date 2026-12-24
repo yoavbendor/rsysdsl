@@ -40,6 +40,9 @@ pub struct SemanticGraph {
     pub perform_actions: BTreeSet<String>,
     pub state_defs: BTreeSet<String>,
     pub transitions: BTreeSet<String>,
+    /// What states and actions do: entry, do, exit and effect actions, steps of action bodies.
+    #[serde(default)]
+    pub behaviors: BTreeSet<String>,
     pub requirement_defs: BTreeSet<String>,
     pub requirement_usages: BTreeSet<String>,
     pub satisfy_links: BTreeSet<String>,
@@ -192,15 +195,7 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         .insert(format!("{qp} verify {}", norm_simple_ref(&ver.requirement)));
                 }
                 for st in &p.exhibit_states {
-                    for tr in &st.transitions {
-                        g.transitions.insert(format!(
-                            "{qp}.{}: {} -[{}]-> {}",
-                            st.name,
-                            tr.source,
-                            tr.trigger.as_deref().unwrap_or(""),
-                            tr.target
-                        ));
-                    }
+                    record_state(&format!("{qp}.{}", st.name), st, g);
                 }
                 for rf in &p.refinements {
                     g.refinements.insert(format!(
@@ -255,6 +250,16 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     g.specializations
                         .insert(format!("{qa} :> {}", norm_simple_ref(s)));
                 }
+                for step in &a.steps {
+                    g.behaviors.insert(format!("{qa} {step:?}"));
+                }
+                for sub in &a.subactions {
+                    g.behaviors.insert(format!("{qa} {sub:?}"));
+                }
+                for (i, step) in a.body.iter().enumerate() {
+                    let step = format!("{qa} step {i}: {step:?}");
+                    g.behaviors.insert(norm_numbers(&step));
+                }
                 for rf in &a.refinements {
                     g.refinements.insert(format!(
                         "{qa}: {} -> {}",
@@ -270,14 +275,18 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                     g.specializations
                         .insert(format!("{qs} :> {}", norm_simple_ref(sp)));
                 }
-                for tr in &s.transitions {
-                    g.transitions.insert(format!(
-                        "{qs}: {} -[{}]-> {}",
-                        tr.source,
-                        tr.trigger.as_deref().unwrap_or(""),
-                        tr.target
-                    ));
-                }
+                let usage = StateUsage {
+                    name: s.name.clone(),
+                    initial_state: s.initial_state.clone(),
+                    is_parallel: s.is_parallel,
+                    entry_action: s.entry_action.clone(),
+                    do_action: s.do_action.clone(),
+                    exit_action: s.exit_action.clone(),
+                    states: s.states.clone(),
+                    transitions: s.transitions.clone(),
+                    ..StateUsage::default()
+                };
+                record_state(&qs, &usage, g);
             }
             PackageMember::RequirementDef(r) => {
                 let qr = format!("{qpkg}::{}", r.name);
@@ -694,6 +703,7 @@ pub fn compare_sysml_roundtrip(
         diff_set("perform_actions", &og.perform_actions, &rg.perform_actions),
         diff_set("state_defs", &og.state_defs, &rg.state_defs),
         diff_set("transitions", &og.transitions, &rg.transitions),
+        diff_set("behaviors", &og.behaviors, &rg.behaviors),
         diff_set(
             "requirement_defs",
             &og.requirement_defs,
@@ -743,4 +753,84 @@ pub fn compare_sysml_roundtrip(
         extra_count,
         categories,
     }
+}
+
+/// The states and transitions below `path`, and what they do.
+fn record_state(path: &str, st: &StateUsage, g: &mut SemanticGraph) {
+    if let Some(i) = &st.initial_state {
+        g.behaviors.insert(format!("{path} starts in {i}"));
+    }
+    if st.is_parallel {
+        g.behaviors.insert(format!("{path} is parallel"));
+    }
+    for (what, action) in [
+        ("entry", &st.entry_action),
+        ("do", &st.do_action),
+        ("exit", &st.exit_action),
+    ] {
+        if let Some(a) = action {
+            g.behaviors.insert(norm_numbers(&format!("{path} {what} {a:?}")));
+        }
+    }
+    for tr in &st.transitions {
+        let trigger = tr.trigger_text().unwrap_or_default();
+        let step = format!("{path}: {} -[{trigger}]-> {}", tr.source, tr.target);
+        let step = norm_numbers(&step);
+        if tr.effect.is_some() || tr.effect_action.is_some() {
+            let effect = format!("{:?}", (&tr.effect, &tr.effect_action));
+            let effect = norm_numbers(&norm_payload(tr, &effect));
+            g.behaviors.insert(format!("{step} does {effect}"));
+        }
+        if let Some(guard) = &tr.guard {
+            let guard = norm_numbers(&norm_payload(tr, guard));
+            g.behaviors.insert(format!("{step} if {guard}"));
+        }
+        g.transitions.insert(step);
+    }
+    for sub in &st.states {
+        g.behaviors.insert(format!("{path} has state {}", sub.name));
+        record_state(&format!("{path}.{}", sub.name), sub, g);
+    }
+}
+
+/// `door.angle` -> `payload.angle` for `accept door : DoorOpened`: the name says nothing.
+fn norm_payload(tr: &Transition, text: &str) -> String {
+    match tr.trigger_payload_name.as_deref() {
+        None | Some("payload") => text.to_string(),
+        Some(name) => map_words(text, |w| if w == name { "payload" } else { w }),
+    }
+}
+
+/// `2.0` and `2` are the same number.
+fn norm_numbers(text: &str) -> String {
+    map_words(text, |w| {
+        let whole = w.strip_suffix(".0").unwrap_or(w);
+        let is_number = !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit());
+        if is_number { whole } else { w }
+    })
+}
+
+/// Apply `f` to every name and every number in `text`. The first name of a path is its own word.
+fn map_words(text: &str, f: impl Fn(&str) -> &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let mut end = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+        if end == 0 {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let fraction = rest[end..].strip_prefix('.').map_or(0, |r| {
+            r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())
+        });
+        if c.is_ascii_digit() && fraction > 0 {
+            end += 1 + fraction;
+        }
+        let member = out.ends_with(['.', ':']);
+        out.push_str(if member { &rest[..end] } else { f(&rest[..end]) });
+        rest = &rest[end..];
+    }
+    out
 }

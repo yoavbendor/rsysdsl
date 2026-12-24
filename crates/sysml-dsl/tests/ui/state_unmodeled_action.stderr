@@ -1,0 +1,5 @@
+error[E0425]: cannot find type `__sysml_action_marker_heat` in this scope
+  --> tests/ui/state_unmodeled_action.rs:19:21
+   |
+19 |     #[sysml::during(heat(subject))]
+   |                     ^^^^ not found in this scope

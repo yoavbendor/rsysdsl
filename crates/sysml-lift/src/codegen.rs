@@ -5,15 +5,46 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::*;
 
+use crate::codegen_behavior::Behaviors;
+
+/// SysML name -> (Rust module path, Rust name, category) of every definition.
+type GlobalDefs = BTreeMap<String, (String, String, DefCategory)>;
+
 /// A construct the Rust DSL codegen could not carry: it is written as a
 /// `// [sysml-lift] unsupported in Rust DSL` comment, so the generated Rust drops it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RustDropped {
-    /// `attribute_def`, `enum_def`, `flow`, `binding` or `satisfy`.
+    /// `attribute_def`, `enum_def`, `flow`, `binding`, `satisfy`, `state_machine`, `action_steps`,
+    /// or another member of a package.
     pub kind: String,
     pub name: String,
     /// The package or part definition the construct sits in.
     pub owner: String,
+    /// What in it has no Rust form, when only some constructs of the kind have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Write the comment for something that is lost, and report it.
+fn drop_construct(
+    (kind, name, owner): (&str, &str, &str),
+    reason: Option<&str>,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) {
+    let what = kind.replace('_', " ");
+    let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+    let why = why.replace('\n', " ");
+    let _ = writeln!(
+        out,
+        "    // [sysml-lift] unsupported in Rust DSL ({owner}): {what} {name}{why};"
+    );
+    dropped.push(RustDropped {
+        kind: kind.to_string(),
+        name: name.to_string(),
+        owner: owner.to_string(),
+        reason: reason.map(str::to_string),
+    });
 }
 
 /// Configuration options for generating Rust DSL source code from a lifted IR `Model`.
@@ -43,7 +74,7 @@ const RUST_KEYWORDS: &[&str] = &[
     "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
-fn to_snake_ident(raw: &str) -> String {
+pub(crate) fn to_snake_ident(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_lower_or_digit = false;
     for ch in raw.chars() {
@@ -74,7 +105,7 @@ fn to_snake_ident(raw: &str) -> String {
     ident
 }
 
-fn to_pascal_ident(raw: &str) -> String {
+pub(crate) fn to_pascal_ident(raw: &str) -> String {
     let mut out = String::new();
     let mut upper_next = true;
     for ch in raw.chars() {
@@ -102,7 +133,7 @@ fn to_pascal_ident(raw: &str) -> String {
     ident
 }
 
-fn escape_rust_str(s: &str) -> String {
+pub(crate) fn escape_rust_str(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
@@ -110,7 +141,7 @@ fn escape_rust_str(s: &str) -> String {
         .replace('\t', "\\t")
 }
 
-fn emit_doc_comments(doc: &Option<String>, indent: &str, out: &mut String) {
+pub(crate) fn emit_doc_comments(doc: &Option<String>, indent: &str, out: &mut String) {
     if let Some(d) = doc {
         for line in d.lines() {
             let _ = writeln!(out, "{indent}/// {}", line.trim());
@@ -199,11 +230,13 @@ pub fn generate_rust_dsl_with_drops(
         let _ = writeln!(out);
     }
 
+    let behaviors = Behaviors::new(model);
     for pkg in &model.packages {
         emit_rust_package(
             pkg,
             "",
             &pkg_map,
+            &behaviors,
             &global_defs,
             !external_stubs.is_empty(),
             &mut dropped,
@@ -243,7 +276,7 @@ pub fn generate_rust_dsl_with_drops(
 
 fn collect_external_refs(
     pkg: &Package,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    global_defs: &GlobalDefs,
     stubs: &mut BTreeMap<String, DefCategory>,
 ) {
     let mut check = |raw: &str, cat: DefCategory| {
@@ -251,7 +284,7 @@ fn collect_external_refs(
         if simple.is_empty()
             || matches!(
                 simple,
-                "Real" | "Integer" | "Boolean" | "String" | "RatioValue" | "Natural"
+                "Real" | "Integer" | "Boolean" | "String" | "RatioValue" | "Natural" | "Occurrence"
             )
         {
             return;
@@ -313,6 +346,9 @@ fn collect_external_refs(
                 }
                 for p in &a.params {
                     check(&p.type_name, DefCategory::Item);
+                }
+                for t in a.subactions.iter().filter_map(|s| s.type_name.as_ref()) {
+                    check(t, DefCategory::Action);
                 }
             }
             PackageMember::StateDef(s) => {
@@ -417,7 +453,8 @@ fn emit_rust_package(
     pkg: &Package,
     parent_mod_path: &str,
     pkg_map: &BTreeMap<String, String>,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    behaviors: &Behaviors<'_>,
+    global_defs: &GlobalDefs,
     has_stubs: bool,
     dropped: &mut Vec<RustDropped>,
     out: &mut String,
@@ -569,12 +606,12 @@ fn emit_rust_package(
             }
             PackageMember::ActionDef(a) => {
                 if local_names.insert(to_pascal_ident(&a.name)) {
-                    emit_rust_action_def(a, out);
+                    emit_action(a, pkg, behaviors, dropped, out);
                 }
             }
             PackageMember::StateDef(s) => {
                 if local_names.insert(to_pascal_ident(&s.name)) {
-                    emit_rust_state_def(s, out);
+                    emit_state(s, pkg, behaviors, dropped, out);
                 }
             }
             PackageMember::RequirementDef(r) => {
@@ -602,6 +639,7 @@ fn emit_rust_package(
                     kind: "attribute_def".to_string(),
                     name: ad.name.clone(),
                     owner: pkg.name.clone(),
+                    reason: None,
                 });
             }
             PackageMember::PartDef(p) => {
@@ -615,6 +653,7 @@ fn emit_rust_package(
                         kind: "attribute_def".to_string(),
                         name: ad.name.clone(),
                         owner: p.name.clone(),
+                        reason: None,
                     });
                 }
                 for ed in &p.enum_defs {
@@ -630,11 +669,13 @@ fn emit_rust_package(
                             kind: "enum_def".to_string(),
                             name: ed.name.clone(),
                             owner: p.name.clone(),
+                            reason: None,
                         });
                     }
                 }
                 if local_names.insert(to_pascal_ident(&p.name)) {
-                    emit_rust_part_def(p, global_defs, out);
+                    let inline = emit_inline_states(p, behaviors, dropped, out);
+                    emit_rust_part_def(p, &inline, global_defs, out);
                 }
                 for fl in &p.flows {
                     let from = fl.from.as_deref().unwrap_or("?");
@@ -653,6 +694,7 @@ fn emit_rust_package(
                         kind: "flow".to_string(),
                         name: format!("{from} to {to}"),
                         owner: p.name.clone(),
+                        reason: None,
                     });
                 }
                 for b in &p.bindings {
@@ -665,6 +707,7 @@ fn emit_rust_package(
                         kind: "binding".to_string(),
                         name: format!("{} = {}", b.lhs, b.rhs),
                         owner: p.name.clone(),
+                        reason: None,
                     });
                 }
             }
@@ -683,11 +726,15 @@ fn emit_rust_package(
                     kind: "satisfy".to_string(),
                     name: s.requirement.clone(),
                     owner: pkg.name.clone(),
+                    reason: None,
                 });
             }
             PackageMember::CalcDef(c) => {
                 if local_names.insert(to_pascal_ident(&c.name)) {
-                    emit_rust_calc_def(c, out);
+                    match behaviors.calls(c).then(|| behaviors.calc(c)) {
+                        Some(Ok(function)) => out.push_str(&function),
+                        _ => emit_rust_calc_def(c, out),
+                    }
                 }
             }
             PackageMember::AnalysisDef(a) => {
@@ -707,6 +754,7 @@ fn emit_rust_package(
                         sub,
                         &mod_path,
                         pkg_map,
+                        behaviors,
                         global_defs,
                         has_stubs,
                         dropped,
@@ -715,16 +763,138 @@ fn emit_rust_package(
                     out.push('\n');
                 }
             }
-            _ => {}
+            other => {
+                let (kind, name) = member_name(other);
+                drop_construct((kind, name, &pkg.name), None, dropped, out);
+            }
         }
     }
 
     let _ = writeln!(out, "}}");
 }
 
+/// The kind and the name of a package member that the Rust DSL has no form for.
+fn member_name(m: &PackageMember) -> (&'static str, &str) {
+    match m {
+        PackageMember::PartUsage(p) => ("part_usage", p.name.as_deref().unwrap_or("")),
+        PackageMember::AttributeUsage(a) => ("attribute_usage", a.name.as_deref().unwrap_or("")),
+        PackageMember::CalcUsage(c) => ("calc_usage", &c.name),
+        PackageMember::ViewUsage(v) => ("view", &v.name),
+        PackageMember::MetadataDef(d) => ("metadata_def", &d.name),
+        PackageMember::FlowDef(f) => ("flow_def", &f.name),
+        PackageMember::FlowUsage(_) => ("flow", ""),
+        PackageMember::Allocation(_) => ("allocation", ""),
+        _ => ("member", ""),
+    }
+}
+
+/// An action definition: a function when it has steps that Rust can run, else a declaration.
+fn emit_action(
+    a: &ActionDef,
+    pkg: &Package,
+    behaviors: &Behaviors<'_>,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) {
+    if !a.body.is_empty() {
+        match behaviors.action(a) {
+            Ok(function) => return out.push_str(&function),
+            Err(why) => {
+                let what = ("action_steps", a.name.as_str(), pkg.name.as_str());
+                drop_construct(what, Some(&why), dropped, out);
+            }
+        }
+    }
+    for s in &a.subactions {
+        if !is_plain_subaction(s) {
+            let what = ("action_steps", s.name.as_str(), a.name.as_str());
+            drop_construct(what, Some("steps written in place"), dropped, out);
+        }
+    }
+    emit_rust_action_def(a, out);
+}
+
+fn is_plain_subaction(s: &ActionUsage) -> bool {
+    s.references.is_none()
+        && s.arguments.is_empty()
+        && s.steps.is_empty()
+        && s.body.is_empty()
+        && s.doc.is_none()
+}
+
+/// A state definition: an enum when Rust can run it, else a declaration.
+fn emit_state(
+    s: &StateDef,
+    pkg: &Package,
+    behaviors: &Behaviors<'_>,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) {
+    let why = match behaviors.state(s, false) {
+        Ok(machine) => return out.push_str(&machine),
+        Err(why) => why,
+    };
+    // `#[sysml::do_action]` holds a list of actions.
+    let plain_do = |a: &ActionUsage| {
+        a.references.is_none() && a.type_name.is_none() && a.arguments.is_empty() && a.body.is_empty()
+    };
+    let has_more = !s.states.is_empty()
+        || !s.transitions.is_empty()
+        || s.is_parallel
+        || s.subject_type.is_some()
+        || s.entry_action.is_some()
+        || s.exit_action.is_some()
+        || !s.do_action.as_ref().is_none_or(plain_do);
+    if has_more {
+        let what = ("state_machine", s.name.as_str(), pkg.name.as_str());
+        drop_construct(what, Some(&why), dropped, out);
+    }
+    emit_rust_state_def(s, out);
+}
+
+/// `exhibit state x { ... }` in a part: the machine gets a Rust type of its own.
+/// Returns the usage name and the type of each.
+fn emit_inline_states(
+    p: &PartDef,
+    behaviors: &Behaviors<'_>,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) -> Vec<(String, String)> {
+    let mut types = Vec::new();
+    for st in p.exhibit_states.iter().filter(|st| st.type_name.is_none()) {
+        let name = format!("{}{}", to_pascal_ident(&p.name), to_pascal_ident(&st.name));
+        let machine = StateDef {
+            name: name.clone(),
+            is_abstract: false,
+            is_parallel: st.is_parallel,
+            doc: st.doc.clone(),
+            specializes: Vec::new(),
+            subject_type: None,
+            initial_state: st.initial_state.clone(),
+            entry_action: st.entry_action.clone(),
+            do_action: st.do_action.clone(),
+            exit_action: st.exit_action.clone(),
+            states: st.states.clone(),
+            transitions: st.transitions.clone(),
+            tbd: st.tbd.clone(),
+        };
+        match behaviors.state(&machine, true) {
+            Ok(code) => {
+                out.push_str(&code);
+                types.push((st.name.clone(), name));
+            }
+            Err(why) => {
+                let what = ("state_machine", st.name.as_str(), p.name.as_str());
+                drop_construct(what, Some(&why), dropped, out);
+            }
+        }
+    }
+    types
+}
+
 fn emit_rust_verification_def(
     vd: &VerificationDef,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    global_defs: &GlobalDefs,
     out: &mut String,
 ) {
     let rname = to_pascal_ident(&vd.name);
@@ -748,7 +918,7 @@ fn emit_rust_verification_def(
 
 fn rust_type_for_sysml(
     raw: &str,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    global_defs: &GlobalDefs,
 ) -> String {
     let simple = raw.rsplit("::").next().unwrap_or(raw).trim();
     match simple {
@@ -990,6 +1160,20 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
             let _ = writeln!(out, "    #[sysml::step({}: {sty})]", step.name);
         }
     }
+    for s in &a.subactions {
+        let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&s.name))];
+        if let Some(t) = &s.type_name {
+            let ty = to_pascal_ident(t.rsplit("::").next().unwrap_or(t));
+            opts.push(format!("action = {ty}"));
+        }
+        if let Some(m) = &s.multiplicity {
+            opts.push(format!("mult = \"{}\"", m.render()));
+        }
+        for r in &s.redefines {
+            opts.push(format!("redefines = \"{}\"", escape_rust_str(r)));
+        }
+        let _ = writeln!(out, "    #[sysml::subaction({})]", opts.join(", "));
+    }
     for rf in &a.refinements {
         let _ = writeln!(
             out,
@@ -1159,7 +1343,7 @@ fn emit_rust_requirement_def(r: &RequirementDef, out: &mut String) {
 
 fn emit_rust_specification(
     ru: &RequirementUsage,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    global_defs: &GlobalDefs,
     out: &mut String,
 ) {
     let rname = to_pascal_ident(&ru.name);
@@ -1234,7 +1418,7 @@ fn rust_pl_attr(
     m: &sysml_ir::PlMark,
     specializes: &[String],
     flags: &[&str],
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    global_defs: &GlobalDefs,
 ) -> (Option<String>, usize) {
     let ty = |s: &str| rust_type_for_sysml(s, global_defs);
     let simple = |s: &String| s.rsplit("::").next().unwrap_or(s).to_string();
@@ -1282,7 +1466,8 @@ fn rust_pl_attr(
 
 fn emit_rust_part_def(
     p: &PartDef,
-    global_defs: &BTreeMap<String, (String, String, DefCategory)>,
+    inline_states: &[(String, String)],
+    global_defs: &GlobalDefs,
     out: &mut String,
 ) {
     let rname = to_pascal_ident(&p.name);
@@ -1346,6 +1531,12 @@ fn emit_rust_part_def(
             let _ = writeln!(
                 out,
                 "    #[sysml::exhibit(name = \"{}\", state = {rst})]",
+                escape_rust_str(&st.name)
+            );
+        } else if let Some((_, ty)) = inline_states.iter().find(|(n, _)| *n == st.name) {
+            let _ = writeln!(
+                out,
+                "    #[sysml::exhibit(name = \"{}\", state = {ty}, inline)]",
                 escape_rust_str(&st.name)
             );
         }
@@ -1889,7 +2080,7 @@ fn unique_ident(base: &str, used: &mut BTreeSet<String>) -> String {
 }
 
 /// `#[sysml::tbd(reason = "...", owner = "...", resolve_by = "...")]` for each element TBD.
-fn emit_rust_tbd_attrs(marks: &[TbdMark], indent: &str, out: &mut String) {
+pub(crate) fn emit_rust_tbd_attrs(marks: &[TbdMark], indent: &str, out: &mut String) {
     for m in marks.iter().filter(|m| m.kind == TbdKind::Element) {
         let mut args = vec![format!("reason = \"{}\"", escape_rust_str(&m.reason))];
         if let Some(o) = &m.owner {

@@ -27,6 +27,10 @@ pub enum ExprContext<'a> {
     Calc {
         bindings: &'a BTreeMap<String, String>,
     },
+    /// Inside `#[sysml::action] fn`: the same names, and references to them.
+    Action {
+        bindings: &'a BTreeMap<String, String>,
+    },
 }
 
 /// Result of transpiling one closed expression into both OMG SysML v2 and Rust.
@@ -81,7 +85,7 @@ fn visit_expr(
                 let s = i.base10_digits().to_string();
                 let f: f64 = s.parse().unwrap_or(0.0);
                 let r = match ctx {
-                    ExprContext::Calc { .. } => quote!(#l),
+                    ExprContext::Calc { .. } | ExprContext::Action { .. } => quote!(#l),
                     _ => quote!(#f),
                 };
                 Ok((s, r))
@@ -142,12 +146,12 @@ fn visit_expr(
                         ))
                     }
                 }
-                ExprContext::Calc { bindings } => {
+                ExprContext::Calc { bindings } | ExprContext::Action { bindings } => {
                     let sysml_name = bindings.get(&rname).ok_or_else(|| {
                         syn::Error::new_spanned(
                             ident,
                             format!(
-                                "unknown variable `{rname}` in #[sysml::calc]; only declared parameters and `let` locals are allowed"
+                                "unknown variable `{rname}` in a #[sysml::calc] or #[sysml::action]; only its parameters and `let` locals are allowed"
                             ),
                         )
                     })?;
@@ -213,7 +217,7 @@ fn visit_expr(
                                 ))
                             }
                         }
-                        ExprContext::Calc { bindings } => {
+                        ExprContext::Calc { bindings } | ExprContext::Action { bindings } => {
                             let base_sysml = bindings.get(&root_str).ok_or_else(|| {
                                 syn::Error::new_spanned(
                                     root_ident,
@@ -241,6 +245,9 @@ fn visit_expr(
                 UnOp::Neg(_) => {
                     let r_num = wrap_scalar(r, ctx);
                     Ok((format!("-{s}"), quote!(-(#r_num))))
+                }
+                UnOp::Deref(_) if matches!(ctx, ExprContext::Action { .. }) => {
+                    Ok((s, quote!(*#r)))
                 }
                 _ => Err(syn::Error::new_spanned(
                     u,
@@ -308,7 +315,7 @@ fn visit_expr(
         Expr::Call(call) => {
             // Only allowed inside `#[sysml::calc]` — and every callee MUST be another
             // modeled `#[sysml::calc]` function (enforced via `__sysml_calc_marker_<fn>`!).
-            if !matches!(ctx, ExprContext::Calc { .. }) {
+            if !matches!(ctx, ExprContext::Calc { .. } | ExprContext::Action { .. }) {
                 return Err(syn::Error::new_spanned(
                     call,
                     "arbitrary function calls are forbidden in SysML constraints/guards (semantic leakage prevented)",
@@ -341,6 +348,36 @@ fn visit_expr(
                 quote!(#fn_path(#(#arg_rust),*)),
             ))
         }
+        Expr::Reference(r) if matches!(ctx, ExprContext::Action { .. }) => {
+            let (s, inner) = visit_expr(&r.expr, ctx, callees)?;
+            let mutability = &r.mutability;
+            Ok((s, quote!(& #mutability #inner)))
+        }
+        // A cast between number types says nothing in SysML.
+        Expr::Cast(c) if matches!(ctx, ExprContext::Action { .. }) => {
+            let (s, _) = visit_expr(&c.expr, ctx, callees)?;
+            Ok((s, quote!(#c)))
+        }
+        // The library functions `RealFunctions::min` and `max`; `value()` of a quantity is its
+        // number in the unit it is declared in.
+        Expr::MethodCall(m) if matches!(ctx, ExprContext::Action { .. }) => {
+            let method = m.method.to_string();
+            let mut values = vec![visit_expr(&m.receiver, ctx, callees)?.0];
+            for a in &m.args {
+                values.push(visit_expr(a, ctx, callees)?.0);
+            }
+            match (method.as_str(), values.len()) {
+                ("value", 1) => Ok((values.remove(0), quote!(#m))),
+                ("min" | "max", 2) => Ok((
+                    format!("RealFunctions::{method}({}, {})", values[0], values[1]),
+                    quote!(#m),
+                )),
+                _ => Err(syn::Error::new_spanned(
+                    m,
+                    "only `value()`, `min(..)` and `max(..)` can be called in a #[sysml::action]; put a formula in a #[sysml::calc]",
+                )),
+            }
+        }
         other => Err(syn::Error::new_spanned(
             other,
             "untranspilable Rust expression forbidden inside SysML model (semantic leakage prevented: move imperative logic to an external runner crate)",
@@ -367,7 +404,7 @@ fn extract_single_block_expr(block: &syn::Block) -> syn::Result<&Expr> {
 fn wrap_scalar(tokens: TokenStream, ctx: &ExprContext<'_>) -> TokenStream {
     match ctx {
         // Inside `#[sysml::calc]`, parameters are already typed Rust scalars (e.g. `f64`).
-        ExprContext::Calc { .. } => tokens,
+        ExprContext::Calc { .. } | ExprContext::Action { .. } => tokens,
         // In requirements and transition guards, fields may be `Quantity<f64>` or primitives.
         _ => quote!(::sysml_dsl::core_contracts::ToScalar::to_scalar(#tokens)),
     }

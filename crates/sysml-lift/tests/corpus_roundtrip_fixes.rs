@@ -440,6 +440,7 @@ package DropDemo {
             kind: "attribute_def".to_string(),
             name: "Temp".to_string(),
             owner: "DropDemo".to_string(),
+            reason: None,
         }),
         "{dropped:#?}"
     );
@@ -448,6 +449,7 @@ package DropDemo {
             kind: "satisfy".to_string(),
             name: "MaxTempReq".to_string(),
             owner: "DropDemo".to_string(),
+            reason: None,
         }),
         "{dropped:#?}"
     );

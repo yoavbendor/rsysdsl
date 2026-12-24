@@ -29,11 +29,13 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, Attribute, Item, ItemEnum, ItemMod, ItemStruct};
 
+mod action_fn;
 mod analysis;
 mod behavior;
 mod calc;
 mod expr_transpile;
 mod logic;
+mod machine;
 mod package;
 mod part;
 mod port;
@@ -184,8 +186,15 @@ pub fn enum_def(args: TokenStream, input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, input: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(input as ItemStruct);
-    behavior::expand_action(args.into(), item)
+    let expanded = match parse_macro_input!(input as Item) {
+        Item::Struct(item) => behavior::expand_action(args.into(), item),
+        Item::Fn(item) => action_fn::expand(args.into(), item),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "#[sysml::action] goes on a `fn` (an action that runs) or a `struct` (a declared one)",
+        )),
+    };
+    expanded
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

@@ -1,12 +1,13 @@
 //! 1:1 Deterministic IR -> OMG SysML v2 textual notation emitter.
 
 use std::fmt::Write;
+use crate::behavior::{emit_arguments, emit_body};
 use sysml_ir::*;
 
 pub use sysml_ir::names::escape_sysml_name;
 
 /// Format a qualified name or dot-separated feature chain, escaping individual segments as needed.
-fn format_ref(s: &str) -> String {
+pub(crate) fn format_ref(s: &str) -> String {
     if s.contains('.') {
         s.split('.')
             .map(format_qualified)
@@ -17,7 +18,7 @@ fn format_ref(s: &str) -> String {
     }
 }
 
-fn format_qualified(s: &str) -> String {
+pub(crate) fn format_qualified(s: &str) -> String {
     let trimmed = s.trim();
     if let Some(rest) = trimmed.strip_prefix("$::") {
         format!("$::{}", format_qualified(rest))
@@ -270,7 +271,7 @@ pub fn emit_package(pkg: &Package) -> String {
     out
 }
 
-fn indent(level: usize) -> String {
+pub(crate) fn indent(level: usize) -> String {
     "    ".repeat(level)
 }
 
@@ -1289,8 +1290,23 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
 }
 
 fn emit_action_usage(a: &ActionUsage, prefix_kw: &str, level: usize, out: &mut String) {
-    let ind = indent(level);
-    let _ = write!(out, "{ind}{prefix_kw}action {}", escape_sysml_name(&a.name));
+    let _ = write!(out, "{}{prefix_kw}", indent(level));
+    if !emit_action_head(a, level, out) {
+        out.push(';');
+    }
+    out.push('\n');
+}
+
+/// The action without the end of the line; `true` when it has a body.
+fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
+    if let Some(reference) = &a.references {
+        out.push_str(&format_ref(reference));
+    } else {
+        out.push_str("action");
+        if !a.name.is_empty() {
+            let _ = write!(out, " {}", escape_sysml_name(&a.name));
+        }
+    }
     if let Some(mult) = &a.multiplicity {
         let _ = write!(out, "{}", mult.render());
     }
@@ -1306,32 +1322,39 @@ fn emit_action_usage(a: &ActionUsage, prefix_kw: &str, level: usize, out: &mut S
             .join(", ");
         let _ = write!(out, " :>> {joined}");
     }
-    let has_body = a.doc.is_some() || a.has_initial_start || !a.steps.is_empty() || a.has_done;
-    if !has_body {
+    if a.doc.is_none()
+        && !a.has_initial_start
+        && a.steps.is_empty()
+        && !a.has_done
+        && a.body.is_empty()
+        && a.arguments.is_empty()
+    {
+        return false;
+    }
+    let _ = writeln!(out, " {{");
+    emit_doc(&a.doc, level + 1, out);
+    emit_arguments(&a.arguments, level + 1, out);
+    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
+    emit_body(&a.body, level + 1, out);
+    let _ = write!(out, "{}}}", indent(level));
+    true
+}
+
+fn emit_steps(start: bool, steps: &[ActionStep], done: bool, level: usize, out: &mut String) {
+    let ind = indent(level);
+    if start {
+        let _ = writeln!(out, "{ind}first start;");
+    }
+    for step in steps {
+        let then_kw = if step.is_then { "then " } else { "" };
+        let _ = write!(out, "{ind}{then_kw}action {}", escape_sysml_name(&step.name));
+        if let Some(ty) = &step.type_name {
+            let _ = write!(out, " : {}", format_qualified(ty));
+        }
         let _ = writeln!(out, ";");
-    } else {
-        let _ = writeln!(out, " {{");
-        emit_doc(&a.doc, level + 1, out);
-        if a.has_initial_start {
-            let _ = writeln!(out, "{}first start;", indent(level + 1));
-        }
-        for step in &a.steps {
-            let then_kw = if step.is_then { "then " } else { "" };
-            let _ = write!(
-                out,
-                "{}{then_kw}action {}",
-                indent(level + 1),
-                escape_sysml_name(&step.name)
-            );
-            if let Some(ty) = &step.type_name {
-                let _ = write!(out, " : {}", format_qualified(ty));
-            }
-            let _ = writeln!(out, ";");
-        }
-        if a.has_done {
-            let _ = writeln!(out, "{}then done;", indent(level + 1));
-        }
-        let _ = writeln!(out, "{ind}}}");
+    }
+    if done {
+        let _ = writeln!(out, "{ind}then done;");
     }
 }
 
@@ -1346,6 +1369,7 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
         || a.has_initial_start
         || !a.steps.is_empty()
         || a.has_done
+        || !a.body.is_empty()
         || !a.refinements.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1370,25 +1394,8 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
     for sub in &a.subactions {
         emit_action_usage(sub, "", level + 1, out);
     }
-    if a.has_initial_start {
-        let _ = writeln!(out, "{}first start;", indent(level + 1));
-    }
-    for step in &a.steps {
-        let then_kw = if step.is_then { "then " } else { "" };
-        let _ = write!(
-            out,
-            "{}{then_kw}action {}",
-            indent(level + 1),
-            escape_sysml_name(&step.name)
-        );
-        if let Some(ty) = &step.type_name {
-            let _ = write!(out, " : {}", format_qualified(ty));
-        }
-        let _ = writeln!(out, ";");
-    }
-    if a.has_done {
-        let _ = writeln!(out, "{}then done;", indent(level + 1));
-    }
+    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
+    emit_body(&a.body, level + 1, out);
     for r in &a.refinements {
         let _ = writeln!(
             out,
@@ -1420,11 +1427,17 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
             let _ = write!(out, " accept {}", format_qualified(trig));
         }
     }
+    if let Some(timing) = &t.timing {
+        let _ = write!(out, " accept {timing}");
+    }
     if let Some(guard) = &t.guard {
         let _ = write!(out, " if {guard}");
     }
     if let Some(effect) = &t.effect {
         let _ = write!(out, " do {effect}");
+    } else if let Some(effect) = &t.effect_action {
+        out.push_str(" do ");
+        emit_action_head(effect, level, out);
     }
     let _ = write!(out, " then {}", format_ref(&t.target));
     if t.doc.is_some() || !t.tbd.is_empty() {
@@ -1437,6 +1450,26 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
     }
 }
 
+/// `entry ...; then <initial state>;` (the state only when it is declared here).
+fn emit_entry(
+    entry: &Option<ActionUsage>,
+    initial: &Option<String>,
+    states: &[StateUsage],
+    level: usize,
+    out: &mut String,
+) {
+    let declared = |i: &&String| states.iter().any(|st| st.name == **i);
+    let initial = initial.as_ref().filter(declared);
+    if let Some(e) = entry {
+        emit_action_usage(e, "entry ", level, out);
+    } else if initial.is_some() {
+        let _ = writeln!(out, "{}entry;", indent(level));
+    }
+    if let Some(i) = initial {
+        let _ = writeln!(out, "{}then {};", indent(level), escape_sysml_name(i));
+    }
+}
+
 fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let ex = if s.is_exhibit { "exhibit " } else { "" };
@@ -1444,7 +1477,12 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     if let Some(ty) = &s.type_name {
         let _ = write!(out, " : {}", format_qualified(ty));
     }
-    let has_body = s.doc.is_some()
+    if s.is_parallel {
+        out.push_str(" parallel");
+    }
+    let has_body = s.is_parallel
+        || s.initial_state.is_some()
+        || s.doc.is_some()
         || s.entry_action.is_some()
         || s.do_action.is_some()
         || s.exit_action.is_some()
@@ -1458,9 +1496,7 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let _ = writeln!(out, " {{");
     emit_doc(&s.doc, level + 1, out);
     emit_tbd(&s.tbd, level + 1, out);
-    if let Some(e) = &s.entry_action {
-        emit_action_usage(e, "entry ", level + 1, out);
-    }
+    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }
@@ -1481,7 +1517,11 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
     let abs = if s.is_abstract { "abstract " } else { "" };
     let _ = write!(out, "{ind}{abs}state def {}", escape_sysml_name(&s.name));
     emit_specializes(&s.specializes, out);
-    let has_body = s.doc.is_some()
+    if s.is_parallel {
+        out.push_str(" parallel");
+    }
+    let has_body = s.is_parallel
+        || s.doc.is_some()
         || s.subject_type.is_some()
         || s.entry_action.is_some()
         || s.do_action.is_some()
@@ -1504,19 +1544,7 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
             format_qualified(subj_ty)
         );
     }
-    // The initial sub-state: `entry; then <state>;` (only when that state is declared here).
-    let initial = s
-        .initial_state
-        .as_ref()
-        .filter(|i| s.states.iter().any(|st| &st.name == *i));
-    if let Some(e) = &s.entry_action {
-        emit_action_usage(e, "entry ", level + 1, out);
-    } else if initial.is_some() {
-        let _ = writeln!(out, "{}entry;", indent(level + 1));
-    }
-    if let Some(i) = initial {
-        let _ = writeln!(out, "{}then {};", indent(level + 1), escape_sysml_name(i));
-    }
+    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }

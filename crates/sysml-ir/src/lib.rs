@@ -7,6 +7,7 @@
 //! - `sysml-lift` (lifts parsed `.sysml` ASTs into IR and Rust DSL code)
 //! - `sysml-cli` (agent-native CLI tooling)
 
+pub mod behavior;
 pub mod index;
 pub mod ir;
 pub mod names;
@@ -18,6 +19,7 @@ pub mod traits;
 pub mod values;
 pub mod verify;
 
+pub use behavior::*;
 pub use ir::*;
 pub use product_line::{
     product_line_metadata_package, PlMark, PlRole, PL_ELEMENT_DEF, PRODUCT_LINE_PACKAGE,

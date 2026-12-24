@@ -15,6 +15,7 @@ use syn::punctuated::Punctuated;
 use syn::{bracketed, Expr, ExprLit, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Path, Token};
 
 use crate::expr_transpile::{transpile_expr, ExprContext};
+use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_refinements, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, path_to_sysml_string, quote_opt_str, quote_vec_str,
@@ -90,13 +91,26 @@ enum GuardSpec {
     NativeExpr(Expr),
 }
 
+/// The value of `effect = ...`.
+enum EffectSpec {
+    /// The name of an action, for the SysML only.
+    Name(String),
+    /// `log_fault(subject, event.level)`: a call of a `#[sysml::action] fn`.
+    Call(Expr),
+}
+
 /// Parses `#[sysml::transition(on = TriggerItem, guard = event.v <= subject.max_v, to = TargetVariant)]`
 /// or `#[sysml::transition(to = TargetVariant)]`.
 struct TransitionArgs {
+    name: Option<String>,
     trigger: Option<Path>,
     to: Ident,
+    /// `after = 1.5`: seconds after the state was entered.
+    after: Option<Expr>,
+    /// `when = subject.temperature > 200.0`.
+    when: Option<Expr>,
     guard: Option<GuardSpec>,
-    effect: Option<String>,
+    effect: Option<EffectSpec>,
     doc: Option<String>,
     /// `tbd = "reason"`: the transition is a placeholder (emitted as @TBD).
     tbd: Option<(String, proc_macro2::Span)>,
@@ -104,7 +118,8 @@ struct TransitionArgs {
 
 impl Parse for TransitionArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut trigger = None;
+        let (mut name, mut trigger) = (None, None);
+        let (mut after, mut when) = (None, None);
         let mut to = None;
         let mut guard = None;
         let mut effect = None;
@@ -117,6 +132,9 @@ impl Parse for TransitionArgs {
                 "on" | "accept" => {
                     trigger = Some(input.parse::<Path>()?);
                 }
+                "name" => name = Some(input.parse::<LitStr>()?.value()),
+                "after" => after = Some(input.parse()?),
+                "when" => when = Some(input.parse()?),
                 "to" | "then" => {
                     to = Some(input.parse::<Ident>()?);
                 }
@@ -132,8 +150,12 @@ impl Parse for TransitionArgs {
                     }
                 }
                 "effect" => {
-                    let s: LitStr = input.parse()?;
-                    effect = Some(s.value());
+                    effect = Some(match input.parse()? {
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) => EffectSpec::Name(s.value()),
+                        call => EffectSpec::Call(call),
+                    });
                 }
                 "doc" => {
                     let s: LitStr = input.parse()?;
@@ -160,8 +182,17 @@ impl Parse for TransitionArgs {
                 let _comma: Token![,] = input.parse()?;
             }
         }
+        if [trigger.is_some(), after.is_some(), when.is_some()].iter().filter(|b| **b).count() > 1 {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "a transition has one trigger: `on = Item`, `after = seconds` or `when = condition`",
+            ));
+        }
         Ok(Self {
+            name,
             trigger,
+            after,
+            when,
             to: to.ok_or_else(|| {
                 syn::Error::new(input.span(), "missing `to = TargetVariant` in #[sysml::transition(...)]")
             })?,
@@ -189,6 +220,8 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
 
     let mut specializes_paths = Vec::new();
     let mut step_decls = Vec::new();
+    // `#[sysml::subaction(name = "burn", action = Burn)]`: a part of the action, in no order.
+    let mut subactions = Vec::new();
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
@@ -196,6 +229,8 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         } else if is_sysml_attr(attr, "step") {
             let s: StepDecl = attr.parse_args()?;
             step_decls.push(s);
+        } else if is_sysml_attr(attr, "subaction") {
+            subactions.push(attr.parse_args::<KvArgs>()?);
         }
     }
     let refinements = extract_refinements(&item.attrs, &sysml_name)?;
@@ -252,6 +287,33 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         });
     }
 
+    let mut subaction_tokens = Vec::new();
+    for sub in &subactions {
+        let name = sub.get_str("name").unwrap_or_default();
+        let ty = sub.get_path("action");
+        if let Some(p) = &ty {
+            step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
+        }
+        // The type's own name, which may differ from the Rust one.
+        let ty = match &ty {
+            Some(p) => quote!(::std::option::Option::Some(::std::string::String::from(
+                <#p as ::sysml_dsl::core_contracts::SysmlActionCore>::SYSML_NAME
+            ))),
+            None => quote!(::std::option::Option::None),
+        };
+        let mult = crate::util::quote_opt_mult(&sub.get_str("mult").map(|m| crate::util::parse_multiplicity_str(&m)));
+        let redefines = quote_vec_str(&sub.get_all_str("redefines"));
+        subaction_tokens.push(quote! {
+            ::sysml_dsl::ir::ActionUsage {
+                name: ::std::string::String::from(#name),
+                type_name: #ty,
+                multiplicity: #mult,
+                redefines: #redefines,
+                ..::std::default::Default::default()
+            }
+        });
+    }
+
     let has_steps = !step_decls.is_empty();
     let ref_tokens = refinements.iter().map(|(c, s)| {
         quote! {
@@ -291,10 +353,11 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
                     doc: #doc_tok,
                     specializes: #spec_tok,
                     params: ::std::vec![#(#param_tokens),*],
-                    subactions: ::std::vec![],
+                    subactions: ::std::vec![#(#subaction_tokens),*],
                     has_initial_start: #has_steps,
                     steps: ::std::vec![#(#step_tokens),*],
                     has_done: #has_steps,
+                    body: ::std::vec![],
                     refinements: ::std::vec![#(#ref_tokens),*],
                 }
             }
@@ -379,6 +442,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                 steps: ::std::vec![#(#step_toks),*],
                 has_done: #has_steps,
                 doc: ::std::option::Option::None,
+                ..::std::default::Default::default()
             })
         }
     } else {
@@ -413,6 +477,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                     is_abstract: #is_abstract,
                     doc: #doc_tok,
                     specializes: #spec_tok,
+                    is_parallel: false,
                     subject_type: ::std::option::Option::None,
                     initial_state: ::std::option::Option::None,
                     entry_action: ::std::option::Option::None,
@@ -470,6 +535,15 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
     let mut initial_variant: Option<Ident> = None;
     let mut initial_sysml_name: Option<String> = None;
     let mut first_sysml_name: Option<String> = None;
+    let mut actions = Actions::default();
+    let mut runs = Vec::new();
+    // The names in the SysML text, which a `#[sysml::name]` can change.
+    let mut names = std::collections::BTreeMap::new();
+    for v in &item.variants {
+        let name = extract_sysml_name_override(&v.attrs)?;
+        let name = name.unwrap_or_else(|| lower_first(&v.ident.to_string()));
+        names.insert(v.ident.to_string(), name);
+    }
 
     if let Some(subj) = &subject_ty {
         compile_checks.push(quote! { ::sysml_dsl::core_contracts::assert_part_core::<#subj>(); });
@@ -483,6 +557,8 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             .unwrap_or_else(|| lower_first(&v_ident.to_string()));
 
         let mut state_ty: Option<Path> = None;
+        let none = quote!(::std::option::Option::None);
+        let (mut entry_tok, mut do_tok, mut exit_tok) = (none.clone(), none.clone(), none);
         let mut variant_transitions = Vec::new();
         let v_tbd_tok = crate::tbd::tbd_vec_tokens(&variant.attrs)?;
         if first_sysml_name.is_none() {
@@ -496,6 +572,28 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             } else if is_sysml_attr(attr, "transition") {
                 let t: TransitionArgs = attr.parse_args()?;
                 variant_transitions.push(t);
+            } else if ["entry", "during", "exit"].iter().any(|n| is_sysml_attr(attr, n)) {
+                let call = ActionCall::parse(&attr.parse_args::<Expr>()?, has_subject, &sysml_name)?;
+                let marker = &call.marker;
+                compile_checks.push(quote! {
+                    ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
+                });
+                let (list, usage) = if is_sysml_attr(attr, "entry") {
+                    (&mut actions.entry, &mut entry_tok)
+                } else if is_sysml_attr(attr, "during") {
+                    (&mut actions.during, &mut do_tok)
+                } else {
+                    (&mut actions.exit, &mut exit_tok)
+                };
+                if list.iter().any(|(v, _)| *v == v_ident) {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        "a state has one action of each kind; call the others from it",
+                    ));
+                }
+                list.push((v_ident.clone(), call.rust));
+                let built = call.usage;
+                *usage = quote!(::std::option::Option::Some(#built));
             } else if is_sysml_attr(attr, "state_type") {
                 let p: Path = attr.parse_args()?;
                 state_ty = Some(p);
@@ -513,12 +611,13 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                 type_name: #state_ty_tok,
                 is_exhibit: false,
                 doc: #v_doc_tok,
-                entry_action: ::std::option::Option::None,
-                do_action: ::std::option::Option::None,
-                exit_action: ::std::option::Option::None,
+                entry_action: #entry_tok,
+                do_action: #do_tok,
+                exit_action: #exit_tok,
                 states: ::std::vec![],
                 transitions: ::std::vec![],
                 tbd: #v_tbd_tok,
+                ..::std::default::Default::default()
             }
         });
 
@@ -529,10 +628,68 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
         let mut allowed_triggers = Vec::new();
         for t in &variant_transitions {
             let target_ident = &t.to;
-            let target_sysml = lower_first(&target_ident.to_string());
+            let target_name = target_ident.to_string();
+            let target_sysml = names.get(&target_name).cloned();
+            let target_sysml = target_sysml.unwrap_or_else(|| lower_first(&target_name));
             let trigger_str = t.trigger.as_ref().map(path_to_sysml_string);
             let trigger_tok = quote_opt_str(&trigger_str);
-            let effect_tok = quote_opt_str(&t.effect);
+            let none = quote!(::std::option::Option::None);
+            let (effect_tok, effect_action_tok, effect_rust) = match &t.effect {
+                None => (none.clone(), none, None),
+                Some(EffectSpec::Name(n)) => (quote_opt_str(&Some(n.clone())), none, None),
+                Some(EffectSpec::Call(call)) => {
+                    let call = ActionCall::parse(call, has_subject, &sysml_name)?;
+                    let marker = &call.marker;
+                    compile_checks.push(quote! {
+                        ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
+                    });
+                    let usage = call.usage;
+                    let usage = quote!(::std::option::Option::Some(#usage));
+                    (none, usage, Some(call.rust))
+                }
+            };
+            let subject_or_unit = subject_ty.as_ref().map_or(quote!(()), |s| quote!(#s));
+            let (timing_tok, timed) = match (&t.after, &t.when) {
+                (Some(time), _) => {
+                    let ctx = ExprContext::TransitionGuard { has_subject };
+                    let time_t = transpile_expr(time, &ctx)?;
+                    let (sysml, rust) = (time_t.sysml, time_t.rust);
+                    // `1.5 [s]`, `target.bootTime`, `(target.a + target.b) [s]`
+                    let sysml = match time {
+                        Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) => format!("{i}.0"),
+                        Expr::Binary(_) => format!("({sysml})"),
+                        _ => sysml,
+                    };
+                    let tok = quote! {
+                        ::std::option::Option::Some(::sysml_dsl::ir::TimedTrigger::new(
+                            ::sysml_dsl::ir::TriggerKind::After,
+                            ::std::format!("{}{}", #sysml, ::sysml_dsl::core_contracts::seconds_unit(
+                                |__sysml_subject: &#subject_or_unit| #rust
+                            )),
+                        ))
+                    };
+                    (tok, Some(Trigger::After(rust)))
+                }
+                (_, Some(condition)) => {
+                    let ctx = ExprContext::TransitionGuard { has_subject };
+                    let c = transpile_expr(condition, &ctx)?;
+                    dim_checks.push(crate::units_check::guard_dim_asserts(
+                        condition,
+                        None,
+                        subject_ty.as_ref(),
+                    )?);
+                    let sysml = c.sysml;
+                    let tok = quote! {
+                        ::std::option::Option::Some(::sysml_dsl::ir::TimedTrigger::new(
+                            ::sysml_dsl::ir::TriggerKind::When,
+                            #sysml,
+                        ))
+                    };
+                    (tok, Some(Trigger::When(c.rust)))
+                }
+                _ => (quote!(::std::option::Option::None), None),
+            };
+            let is_timed = timed.is_some();
             let tdoc_tok = quote_opt_str(&t.doc);
             let t_tbd_tok = match &t.tbd {
                 Some((reason, span)) => crate::tbd::quote_marks(&[crate::tbd::mark_tokens(
@@ -568,26 +725,47 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             };
             let guard_tok = quote_opt_str(&guard_sysml);
 
-            let payload_name_tok = if guard_rust_opt.is_some() && t.trigger.is_some() {
+            runs.push(RunTransition {
+                from: v_ident.clone(),
+                to: target_ident.clone(),
+                trigger: match (timed, &t.trigger) {
+                    (Some(timed), _) => timed,
+                    (None, Some(item)) => Trigger::Event(item.clone()),
+                    (None, None) => Trigger::When(quote!(true)),
+                },
+                guard: guard_rust_opt.clone(),
+                effect: effect_rust.clone(),
+            });
+
+            // `payload` is what guards and effects call the event.
+            let reads_event = guard_rust_opt.is_some() || effect_rust.is_some();
+            let payload_name_tok = if reads_event && t.trigger.is_some() {
                 quote!(::std::option::Option::Some(::std::string::String::from("payload")))
             } else {
                 quote!(::std::option::Option::None)
             };
 
+            let name_tok = quote_opt_str(&t.name);
             transition_tokens.push(quote! {
                 ::sysml_dsl::ir::Transition {
-                    name: ::std::option::Option::None,
+                    name: #name_tok,
                     source: ::std::string::String::from(#v_sysml_name),
                     trigger: #trigger_tok,
                     trigger_payload_name: #payload_name_tok,
                     guard: #guard_tok,
+                    timing: #timing_tok,
                     effect: #effect_tok,
+                    effect_action: #effect_action_tok,
                     target: ::std::string::String::from(#target_sysml),
                     doc: #tdoc_tok,
                     tbd: #t_tbd_tok,
+                    ..::std::default::Default::default()
                 }
             });
 
+            if is_timed {
+                continue; // no event: only `Machine::advance` takes it
+            }
             let trig_key = trigger_str.unwrap_or_else(|| "auto".to_string());
             if !allowed_triggers.contains(&trig_key) {
                 allowed_triggers.push(trig_key.clone());
@@ -638,7 +816,11 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
         variant.attrs.retain(|a| !is_sysml_attr(a, "state_type"));
     }
 
-    let initial_fn = if let Some(init) = initial_variant.or_else(|| item.variants.first().map(|v| v.ident.clone())) {
+    let initial_variant = initial_variant.or_else(|| item.variants.first().map(|v| v.ident.clone()));
+    let machine_impl = initial_variant.as_ref().map(|init| {
+        machine::implement(&item.ident, subject_ty.as_ref(), init, &actions, &runs)
+    });
+    let initial_fn = if let Some(init) = initial_variant {
         quote! {
             pub fn initial_state() -> Self {
                 Self::#init
@@ -767,6 +949,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             quote! {
                 /// Evaluates typed trigger payload and compiled SysML v2 transition guards
                 /// against both `event` and `subject`, advancing the state machine atomically.
+                /// Moves the state only: `Machine` also runs the actions and the timed transitions.
                 pub fn step_with<E: ::sysml_dsl::core_contracts::SysmlItemCore + 'static>(
                     &mut self,
                     __any_event: &E,
@@ -861,6 +1044,8 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             #typed_step_fn
         }
 
+        #machine_impl
+
         impl ::sysml_dsl::core_contracts::SysmlStateCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
         }
@@ -873,6 +1058,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                     is_abstract: false,
                     doc: #doc_tok,
                     specializes: #spec_tok,
+                    is_parallel: false,
                     subject_type: #subject_type_tok,
                     initial_state: #initial_state_tok,
                     entry_action: ::std::option::Option::None,

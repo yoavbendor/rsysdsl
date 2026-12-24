@@ -1,0 +1,381 @@
+//! `#[sysml::action]` on a function: its body, a small part of Rust, is both the code that runs
+//! and the steps of the SysML `action def`.
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use std::collections::{BTreeMap, BTreeSet};
+use syn::spanned::Spanned;
+use syn::{
+    BinOp, Block, Expr, FnArg, ItemFn, Local, Member, Pat, Path, RangeLimits, ReturnType, Stmt,
+    Type,
+};
+
+use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
+use crate::util::{
+    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode,
+    path_to_sysml_string, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal,
+    strip_sysml_attrs, KvArgs,
+};
+
+const ALLOWED: &str = "an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`";
+
+/// `heat` -> `__sysml_action_marker_heat`, the type that stands for the action.
+pub fn action_marker_path(action: &Path) -> Path {
+    let mut marker = action.clone();
+    if let Some(last) = marker.segments.last_mut() {
+        last.ident = format_ident!("__sysml_action_marker_{}", last.ident);
+    }
+    marker
+}
+
+pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
+    let kv: KvArgs = if args.is_empty() {
+        KvArgs::default()
+    } else {
+        syn::parse2(args)?
+    };
+    let sig = &func.sig;
+    let refuse = |span: proc_macro2::Span, what: &str| {
+        syn::Error::new(span, format!("{what} in #[sysml::action]\nhelp: {ALLOWED}"))
+    };
+    if let Some(t) = &sig.asyncness {
+        let what = "`async` is not possible (a wait is a state with an `after` transition)";
+        return Err(refuse(t.span, what));
+    }
+    if let Some(t) = &sig.unsafety {
+        return Err(refuse(t.span, "`unsafe` is not possible"));
+    }
+    if let ReturnType::Type(_, ty) = &sig.output {
+        let what = "a return value is not possible (use `&mut` parameters, or #[sysml::calc])";
+        return Err(refuse(ty.span(), what));
+    }
+    let rcfg = reflect_cfg(has_no_std_mode(&kv, &func.attrs));
+    let ident = sig.ident.clone();
+    let name = extract_sysml_name_override(&func.attrs)?
+        .or_else(|| kv.get_str("name"))
+        .unwrap_or_else(|| snake_to_pascal(&ident.to_string()));
+
+    let mut body = Body {
+        owner: name.clone(),
+        ..Body::default()
+    };
+    let mut params = Vec::new();
+    for arg in &sig.inputs {
+        let FnArg::Typed(p) = arg else {
+            return Err(refuse(arg.span(), "`self` is not possible"));
+        };
+        let Pat::Ident(pat) = &*p.pat else {
+            return Err(refuse(p.pat.span(), "a parameter needs a simple name"));
+        };
+        let sysml = body.declare(&pat.ident.to_string());
+        let (direction, ty) = param_type(&p.ty)?;
+        params.push(quote! {
+            ::sysml_dsl::ir::ActionParam {
+                direction: ::sysml_dsl::ir::Direction::#direction,
+                name: ::std::string::String::from(#sysml),
+                type_name: ::std::string::String::from(#ty),
+            }
+        });
+    }
+    let steps = body.block(&func.block)?;
+    let (calcs, actions) = (body.calcs, body.actions);
+    crate::tbd::reject_tbd(&func.attrs, "action")?;
+    let doc = quote_opt_str(&extract_doc(&func.attrs));
+    func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
+    let marker = format_ident!("__sysml_action_marker_{}", ident);
+
+    Ok(quote! {
+        #func
+
+        #[doc(hidden)]
+        #[allow(non_camel_case_types)]
+        pub struct #marker;
+
+        impl ::sysml_dsl::core_contracts::SysmlActionCore for #marker {
+            const SYSML_NAME: &'static str = #name;
+        }
+
+        #rcfg
+        impl ::sysml_dsl::ir::SysmlAction for #marker {
+            fn action_params() -> ::std::vec::Vec<::sysml_dsl::ir::ActionParam> {
+                ::std::vec![#(#params),*]
+            }
+            fn action_def() -> ::sysml_dsl::ir::ActionDef {
+                ::sysml_dsl::ir::ActionDef {
+                    name: ::std::string::String::from(#name),
+                    doc: #doc,
+                    params: Self::action_params(),
+                    body: #steps,
+                    ..::std::default::Default::default()
+                }
+            }
+        }
+
+        const _: fn() = || {
+            #(::sysml_dsl::core_contracts::assert_calc_core::<#calcs>();)*
+            #(::sysml_dsl::core_contracts::assert_action_core::<#actions>();)*
+        };
+    })
+}
+
+/// `&mut T` is `inout`, anything else `in`. A queue (`&mut impl Receives<T>`) is just something
+/// that things are sent to.
+fn param_type(ty: &Type) -> syn::Result<(proc_macro2::Ident, String)> {
+    let (direction, inner) = match ty {
+        Type::Reference(r) if r.mutability.is_some() => ("InOut", &*r.elem),
+        Type::Reference(r) => ("In", &*r.elem),
+        other => ("In", other),
+    };
+    let name = match inner {
+        Type::ImplTrait(_) => "Occurrences::Occurrence".to_string(),
+        Type::Paren(p) if matches!(&*p.elem, Type::ImplTrait(_)) => {
+            "Occurrences::Occurrence".to_string()
+        }
+        _ => match analyze_rust_type(inner) {
+            (name, false, None) => name,
+            _ => {
+                let help = "an action parameter is a number, a bool or a modeled type, by value or by reference";
+                return Err(syn::Error::new(ty.span(), help));
+            }
+        },
+    };
+    Ok((format_ident!("{direction}"), name))
+}
+
+#[derive(Default)]
+struct Body {
+    /// The SysML name of the action.
+    owner: String,
+    /// Rust name -> SysML name of what is in scope.
+    names: BTreeMap<String, String>,
+    calcs: Vec<Path>,
+    actions: Vec<Path>,
+    /// Names of the actions performed so far: each usage needs its own.
+    performed: BTreeSet<String>,
+}
+
+impl Body {
+    fn declare(&mut self, rust: &str) -> String {
+        let sysml = snake_to_camel(rust);
+        self.names.insert(rust.to_string(), sysml.clone());
+        sysml
+    }
+
+    fn expr(&mut self, e: &Expr) -> syn::Result<String> {
+        let ctx = ExprContext::Action {
+            bindings: &self.names,
+        };
+        let t = transpile_expr(e, &ctx)?;
+        self.calcs.extend(t.calc_callees.iter().map(calc_marker_path));
+        Ok(t.sysml)
+    }
+
+    /// The steps of a block, as an expression that builds them.
+    fn block(&mut self, block: &Block) -> syn::Result<TokenStream> {
+        let outer = self.names.clone();
+        let nodes = (block.stmts.iter())
+            .map(|s| self.stmt(s))
+            .collect::<syn::Result<Vec<_>>>()?;
+        self.names = outer;
+        Ok(quote!(::sysml_dsl::ir::BodyStep::sequence(::std::vec![#(#nodes),*])))
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> syn::Result<TokenStream> {
+        match stmt {
+            Stmt::Local(local) => self.local(local),
+            Stmt::Expr(e, _) => self.step(e),
+            other => Err(not_a_step(other.span())),
+        }
+    }
+
+    fn local(&mut self, local: &Local) -> syn::Result<TokenStream> {
+        let (pat, ty) = match &local.pat {
+            Pat::Type(t) => (&*t.pat, Some(analyze_rust_type(&t.ty).0)),
+            p => (p, None),
+        };
+        let (Pat::Ident(pat), Some(init)) = (pat, &local.init) else {
+            return Err(not_a_step(local.span()));
+        };
+        if init.diverge.is_some() {
+            return Err(not_a_step(local.span()));
+        }
+        let value = self.expr(&init.expr)?;
+        let name = self.declare(&pat.ident.to_string());
+        let ty = quote_opt_str(&ty);
+        Ok(quote! {
+            ::sysml_dsl::ir::ActionNode::Local {
+                name: ::std::string::String::from(#name),
+                type_name: #ty,
+                value: ::std::option::Option::Some(::std::string::String::from(#value)),
+            }
+        })
+    }
+
+    fn step(&mut self, e: &Expr) -> syn::Result<TokenStream> {
+        match e {
+            Expr::Assign(a) => {
+                let (target, value) = (self.expr(&a.left)?, self.expr(&a.right)?);
+                Ok(assign(&target, &value))
+            }
+            Expr::Binary(b) => {
+                let op = match b.op {
+                    BinOp::AddAssign(_) => "+",
+                    BinOp::SubAssign(_) => "-",
+                    BinOp::MulAssign(_) => "*",
+                    BinOp::DivAssign(_) => "/",
+                    _ => return Err(not_a_step(e.span())),
+                };
+                let (target, value) = (self.expr(&b.left)?, self.expr(&b.right)?);
+                let value = match &*b.right {
+                    Expr::Binary(_) | Expr::If(_) => format!("({value})"),
+                    _ => value,
+                };
+                Ok(assign(&target, &format!("{target} {op} {value}")))
+            }
+            Expr::If(i) => {
+                let condition = self.expr(&i.cond)?;
+                let then_body = self.block(&i.then_branch)?;
+                let else_body = match i.else_branch.as_ref().map(|(_, e)| &**e) {
+                    None => quote!(::std::option::Option::None),
+                    Some(Expr::Block(b)) => {
+                        let body = self.block(&b.block)?;
+                        quote!(::std::option::Option::Some(#body))
+                    }
+                    Some(nested) => {
+                        let node = self.step(nested)?;
+                        quote!(::std::option::Option::Some(
+                            ::sysml_dsl::ir::BodyStep::sequence(::std::vec![#node])
+                        ))
+                    }
+                };
+                Ok(quote! {
+                    ::sysml_dsl::ir::ActionNode::If {
+                        condition: ::std::string::String::from(#condition),
+                        then_body: #then_body,
+                        else_body: #else_body,
+                    }
+                })
+            }
+            Expr::While(w) if w.label.is_none() => {
+                let condition = self.expr(&w.cond)?;
+                let body = self.block(&w.body)?;
+                Ok(quote! {
+                    ::sysml_dsl::ir::ActionNode::While {
+                        condition: ::std::option::Option::Some(
+                            ::std::string::String::from(#condition)
+                        ),
+                        body: #body,
+                        until: ::std::option::Option::None,
+                    }
+                })
+            }
+            Expr::ForLoop(f) if f.label.is_none() => self.for_loop(f),
+            Expr::MethodCall(m) if m.method == "send" && m.args.len() == 1 => {
+                let to = self.expr(&m.receiver)?;
+                let payload = self.item(&m.args[0])?;
+                Ok(quote! {
+                    ::sysml_dsl::ir::ActionNode::Send {
+                        payload: ::std::option::Option::Some(::std::string::String::from(#payload)),
+                        via: ::std::option::Option::None,
+                        to: ::std::option::Option::Some(::std::string::String::from(#to)),
+                    }
+                })
+            }
+            Expr::Call(c) => {
+                let Expr::Path(action) = &*c.func else {
+                    return Err(not_a_step(e.span()));
+                };
+                let values = (c.args.iter())
+                    .map(|a| self.expr(a))
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let marker = action_marker_path(&action.path);
+                let name = self.usage_name(&action.path);
+                let owner = &self.owner;
+                self.actions.push(marker.clone());
+                Ok(quote! {
+                    ::sysml_dsl::ir::perform_node::<#marker>(#owner, #name, &[#(#values),*])
+                })
+            }
+            other => Err(not_a_step(other.span())),
+        }
+    }
+
+    fn for_loop(&mut self, f: &syn::ExprForLoop) -> syn::Result<TokenStream> {
+        let (var, range) = match (&*f.pat, &*f.expr) {
+            (Pat::Ident(p), Expr::Range(r)) => (p.ident.to_string(), r),
+            (Pat::Wild(_), Expr::Range(r)) => ("step".to_string(), r),
+            _ => return Err(not_a_step(f.pat.span())),
+        };
+        let (Some(from), Some(to)) = (&range.start, &range.end) else {
+            return Err(not_a_step(range.span()));
+        };
+        let (from, mut to) = (self.expr(from)?, self.expr(to)?);
+        if matches!(range.limits, RangeLimits::HalfOpen(_)) {
+            // SysML ranges include their end.
+            to = format!("({to} - 1)");
+        }
+        let sequence = format!("{from} .. {to}");
+        let outer = self.names.clone();
+        let var = self.declare(&var);
+        let body = self.block(&f.body)?;
+        self.names = outer;
+        Ok(quote! {
+            ::sysml_dsl::ir::ActionNode::For {
+                var: ::std::string::String::from(#var),
+                sequence: ::std::string::String::from(#sequence),
+                body: #body,
+            }
+        })
+    }
+
+    /// `Item { a: x }` -> `new Item(a = x)`, `Item` -> `new Item()`.
+    fn item(&mut self, e: &Expr) -> syn::Result<String> {
+        match e {
+            Expr::Path(p) => Ok(format!("new {}()", path_to_sysml_string(&p.path))),
+            Expr::Struct(s) if s.rest.is_none() => {
+                let mut fields = Vec::new();
+                for f in &s.fields {
+                    let Member::Named(name) = &f.member else {
+                        return Err(not_a_step(f.span()));
+                    };
+                    let name = snake_to_camel(&name.to_string());
+                    fields.push(format!("{name} = {}", self.expr(&f.expr)?));
+                }
+                let item = path_to_sysml_string(&s.path);
+                Ok(format!("new {item}({})", fields.join(", ")))
+            }
+            other => Err(syn::Error::new(
+                other.span(),
+                "`send` takes an item written out here: `queue.send(DoorOpened { angle: x })`",
+            )),
+        }
+    }
+
+    fn usage_name(&mut self, action: &Path) -> String {
+        let last = action.segments.last();
+        let base = last.map_or(String::new(), |s| snake_to_camel(&s.ident.to_string()));
+        let mut name = base.clone();
+        let mut n = 1;
+        while !self.performed.insert(name.clone()) {
+            n += 1;
+            name = format!("{base}{n}");
+        }
+        name
+    }
+}
+
+fn assign(target: &str, value: &str) -> TokenStream {
+    quote! {
+        ::sysml_dsl::ir::ActionNode::Assign {
+            target: ::std::string::String::from(#target),
+            value: ::std::string::String::from(#value),
+        }
+    }
+}
+
+fn not_a_step(span: proc_macro2::Span) -> syn::Error {
+    syn::Error::new(
+        span,
+        format!("this is not a step of a #[sysml::action]\nhelp: {ALLOWED}"),
+    )
+}

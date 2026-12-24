@@ -1326,6 +1326,8 @@ pub fn expand_part_with(
                         exit_action: sd.exit_action,
                         states: sd.states,
                         transitions: sd.transitions,
+                        initial_state: sd.initial_state,
+                        is_parallel: sd.is_parallel,
                         tbd: sd.tbd,
                     }
                 }
@@ -1343,6 +1345,7 @@ pub fn expand_part_with(
                     states: ::std::vec![],
                     transitions: ::std::vec![],
                     tbd: ::std::vec![],
+                    ..::std::default::Default::default()
                 }
             });
         }

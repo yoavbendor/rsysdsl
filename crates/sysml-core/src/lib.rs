@@ -7,12 +7,14 @@
 
 #![no_std]
 
+pub mod machine;
 pub mod product_line;
 pub mod quantity;
 pub mod safety;
 pub mod traits;
 pub mod units;
 
+pub use machine::*;
 pub use product_line::{
     assert_pl_adapt, assert_pl_core, assert_pl_feature_of, assert_pl_module, pl_all_selected,
     pl_inherited, pl_none_selected, PlCore, PlFeature, PlModule, PlProduct, PlUsage,

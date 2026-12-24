@@ -797,13 +797,22 @@ pub struct ActionStep {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionUsage {
     pub name: String,
+    /// `entry turnOff;`: the action it is, instead of one declared here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<String>,
     pub type_name: Option<String>,
     pub multiplicity: Option<Multiplicity>,
     pub redefines: Vec<String>,
+    /// What its parameters are bound to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<crate::Argument>,
     pub has_initial_start: bool,
     pub steps: Vec<ActionStep>,
     pub has_done: bool,
     pub doc: Option<String>,
+    /// The steps, when it is more than a list of actions (`steps` and `subactions` are then empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<crate::BodyStep>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -818,6 +827,9 @@ pub struct ActionDef {
     pub steps: Vec<ActionStep>,
     pub has_done: bool,
     pub refinements: Vec<RefinementDependency>,
+    /// The steps, when it is more than a list of actions (`steps` and `subactions` are then empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body: Vec<crate::BodyStep>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -835,8 +847,15 @@ pub struct Transition {
     pub trigger: Option<String>,
     #[serde(default)]
     pub trigger_payload_name: Option<String>,
+    /// A trigger that is a time or a condition (`trigger` is then `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<crate::TimedTrigger>,
     pub guard: Option<String>,
     pub effect: Option<String>,
+    /// The effect, when it is declared in the transition (`do action a : T`, `do action { ... }`,
+    /// `do assign x := 1`) and not the name of an action (`effect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_action: Option<ActionUsage>,
     pub target: String,
     pub doc: Option<String>,
     /// TBD markers on this element (see [`TbdMark`]).
@@ -844,11 +863,25 @@ pub struct Transition {
     pub tbd: Vec<TbdMark>,
 }
 
+impl Transition {
+    /// The item or the time/condition that starts it, as text.
+    pub fn trigger_text(&self) -> Option<String> {
+        let timing = self.timing.as_ref().map(|t| t.to_string());
+        self.trigger.clone().or(timing)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StateUsage {
     pub name: String,
     pub type_name: Option<String>,
     pub is_exhibit: bool,
+    /// `state ... parallel { ... }`: its sub-states are active together.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_parallel: bool,
+    /// The sub-state entered first (`entry; then <state>;`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_state: Option<String>,
     pub doc: Option<String>,
     pub entry_action: Option<ActionUsage>,
     pub do_action: Option<ActionUsage>,
@@ -864,6 +897,9 @@ pub struct StateUsage {
 pub struct StateDef {
     pub name: String,
     pub is_abstract: bool,
+    /// `state ... parallel { ... }`: its sub-states are active together.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_parallel: bool,
     pub doc: Option<String>,
     pub specializes: Vec<String>,
     #[serde(default)]
