@@ -6,6 +6,7 @@
 //! and drop observations are separate events, not successful wire captures.
 
 use crate::packet::PacketBytes;
+use crate::pcapng;
 use sysml_sim::des::SimTimeNs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,27 +37,9 @@ pub trait CaptureSink {
 /// Streaming Ethernet PCAPNG writer. Timestamps are nanoseconds since simulation
 /// start (displayed relative to the Unix epoch by ordinary packet viewers).
 /// A section comment records that these are simulated observations.
-///
-/// Format: <https://www.ietf.org/archive/id/draft-ietf-opsawg-pcapng-06.html>
 pub struct PcapNgWriter<W: std::io::Write> {
     output: W,
     interfaces: std::collections::BTreeMap<String, u32>,
-}
-
-fn option(body: &mut Vec<u8>, code: u16, value: &[u8]) -> std::io::Result<()> {
-    let len = u16::try_from(value.len()).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "PCAPNG option exceeds 65535 bytes",
-        )
-    })?;
-    body.extend(code.to_le_bytes());
-    body.extend(len.to_le_bytes());
-    body.extend(value);
-    while !body.len().is_multiple_of(4) {
-        body.push(0);
-    }
-    Ok(())
 }
 
 impl<W: std::io::Write> PcapNgWriter<W> {
@@ -65,28 +48,9 @@ impl<W: std::io::Write> PcapNgWriter<W> {
             output,
             interfaces: Default::default(),
         };
-        let mut body = Vec::new();
-        body.extend(0x1a2b3c4du32.to_le_bytes());
-        body.extend(1u16.to_le_bytes());
-        body.extend(0u16.to_le_bytes());
-        body.extend(u64::MAX.to_le_bytes());
-        option(&mut body, 1, b"rsysdsl simulation; timestamps are elapsed simulation nanoseconds; Ethernet bytes exclude FCS")?;
-        option(&mut body, 0, &[])?;
-        writer.block(0x0a0d0d0a, &body)?;
+        let comment = "rsysdsl simulation; timestamps are elapsed simulation nanoseconds; Ethernet bytes exclude FCS";
+        pcapng::write_section(&mut writer.output, Some(comment))?;
         Ok(writer)
-    }
-
-    fn block(&mut self, kind: u32, body: &[u8]) -> std::io::Result<()> {
-        let len = u32::try_from(body.len())
-            .ok()
-            .and_then(|n| n.checked_add(12))
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "PCAPNG block too large")
-            })?;
-        self.output.write_all(&kind.to_le_bytes())?;
-        self.output.write_all(&len.to_le_bytes())?;
-        self.output.write_all(body)?;
-        self.output.write_all(&len.to_le_bytes())
     }
 
     /// Flush buffered output before reporting successful capture completion.
@@ -118,40 +82,28 @@ impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
                     "too many capture interfaces",
                 )
             })?;
-            let mut body = Vec::new();
-            body.extend(1u16.to_le_bytes()); // LINKTYPE_ETHERNET
-            body.extend(0u16.to_le_bytes());
-            body.extend(0u32.to_le_bytes()); // no snaplen limit
-            option(&mut body, 2, record.port.as_bytes())?;
-            option(&mut body, 9, &[9])?; // decimal nanoseconds
-            option(&mut body, 13, &[0])?; // no FCS
-            option(&mut body, 0, &[])?;
-            self.block(1, &body)?;
+            let no_fcs = (13, &[0][..]);
+            let no_limit = (pcapng::LINKTYPE_ETHERNET, 0);
+            pcapng::write_interface(&mut self.output, no_limit, &record.port, &[no_fcs])?;
             self.interfaces.insert(record.port.clone(), id);
             id
         };
-        let mut body = Vec::new();
-        body.extend(interface.to_le_bytes());
-        body.extend(((record.time.0 >> 32) as u32).to_le_bytes());
-        body.extend((record.time.0 as u32).to_le_bytes());
-        body.extend((record.packet.captured_len() as u32).to_le_bytes());
-        body.extend(record.packet.original_len().to_le_bytes());
-        body.extend(record.packet.bytes());
-        while !body.len().is_multiple_of(4) {
-            body.push(0);
-        }
         let flags: u32 = match record.direction {
             Direction::Ingress => 1,
             Direction::Egress => 2,
         };
-        option(&mut body, 2, &flags.to_le_bytes())?;
         let provenance = match record.packet.provenance() {
             crate::packet::PacketProvenance::Supplied => b"rsysdsl: supplied bytes".as_slice(),
             crate::packet::PacketProvenance::Synthetic => b"rsysdsl: synthetic bytes".as_slice(),
         };
-        option(&mut body, 1, provenance)?;
-        option(&mut body, 0, &[])?;
-        self.block(6, &body)
+        let packet = pcapng::CapturedPacket {
+            interface,
+            raw_time: record.time.0,
+            original_len: record.packet.original_len(),
+            bytes: record.packet.bytes(),
+        };
+        let options = [(2, &flags.to_le_bytes()[..]), (1, provenance)];
+        pcapng::write_packet(&mut self.output, &packet, &options)
     }
 }
 

@@ -18,6 +18,7 @@ pub mod library;
 pub mod net;
 pub mod observe;
 pub mod packet;
+pub mod pcapng;
 pub mod rules;
 pub mod sim;
 pub mod spec;

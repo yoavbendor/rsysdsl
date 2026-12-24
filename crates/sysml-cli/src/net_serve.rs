@@ -36,22 +36,16 @@ use std::time::{Duration, Instant};
 
 use clap::Args;
 use sysml_net::feed::{
-    convert_timestamp_ns, encode_rsys_custom_block, parse_rsys_custom_block, RsysCustomBlock,
-    PCAPNG_CUSTOM_BLOCK,
+    encode_rsys_custom_block, parse_rsys_custom_block, RsysCustomBlock, PCAPNG_CUSTOM_BLOCK,
 };
-
-const BLOCK_SHB: u32 = 0x0A0D_0D0A;
-const BLOCK_IDB: u32 = 0x0000_0001;
-const BLOCK_EPB: u32 = 0x0000_0006;
-const MAGIC_LE: u32 = 0x1A2B_3C4D;
-const MAGIC_BE: u32 = 0x4D3C_2B1A;
+use sysml_net::pcapng::{self, Block, CapturedPacket, Interface};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// What a page takes before its first credit: below its default frame limit in minimum frames.
 const INITIAL_CREDIT_WINDOW: u64 = 128 * 1024;
 /// Do not send into less headroom than this (one jumbo frame), unless the page is empty.
 const MIN_SEND_BYTES: u64 = 10 * 1024;
-/// Largest PCAPNG block, WebSocket message or HTTP chunk accepted from a peer.
+/// Largest WebSocket message or HTTP chunk accepted from a peer.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Args)]
@@ -237,10 +231,8 @@ fn stream_path_into_hub(source: &OpenSource, path: &Path) -> Result<(), String> 
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                for blk in framer.push(&buf[..n])? {
-                    if !source.push(blk) {
-                        return Ok(());
-                    }
+                if !framer.push(&buf[..n], |blk| source.push(blk))? {
+                    return Ok(());
                 }
             }
             Err(e) => return Err(e.to_string()),
@@ -627,14 +619,13 @@ fn handle_ingest(
             break;
         }
         bytes_in += n as u64;
-        let pushed = framer.push(&buf[..n]).and_then(|parsed| {
-            for blk in parsed {
-                blocks += 1;
-                if !source.push(blk) {
-                    return Err("the server is shutting down".into());
-                }
-            }
-            Ok(())
+        let pushed = framer.push(&buf[..n], |blk| {
+            blocks += 1;
+            source.push(blk)
+        });
+        let pushed = pushed.and_then(|open| match open {
+            true => Ok(()),
+            false => Err("the server is shutting down".into()),
         });
         if let Err(e) = pushed {
             let body = serde_json::json!({ "ok": false, "error": e }).to_string();
@@ -824,20 +815,21 @@ fn read_page_messages(
                     let _ = f.write_all(&payload);
                     let _ = f.flush();
                 }
-                for blk in framer.push(&payload).unwrap_or_default() {
-                    if blk.kind != PCAPNG_CUSTOM_BLOCK {
-                        continue;
+                // Damage in what a page sends back costs a credit, not the connection.
+                let _ = framer.push(&payload, |blk| {
+                    if blk.kind == PCAPNG_CUSTOM_BLOCK {
+                        if let Ok(Some(RsysCustomBlock::SyncCredit(c))) =
+                            parse_rsys_custom_block(blk.body)
+                        {
+                            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            g.free_bytes = c.free_bytes as u64;
+                            g.page_idle = c.queued_frames == 0;
+                            g.consumed = c.consumed_bytes;
+                            cv.notify_all();
+                        }
                     }
-                    let body = &blk.raw[8..blk.raw.len() - 4];
-                    if let Ok(Some(RsysCustomBlock::SyncCredit(c))) = parse_rsys_custom_block(body)
-                    {
-                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        g.free_bytes = c.free_bytes as u64;
-                        g.page_idle = c.queued_frames == 0;
-                        g.consumed = c.consumed_bytes;
-                        cv.notify_all();
-                    }
-                }
+                    Ok(true)
+                });
             }
             WsOpcode::Ping => {
                 let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -995,63 +987,40 @@ fn handle_ws_control(
 // PCAPNG block-boundary framer + late-joiner header cache + multi-stream min-heap merger
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-pub struct RawPcapBlock {
-    pub kind: u32,
-    pub le: bool,
-    pub raw: Vec<u8>,
-}
-
-/// Splits arbitrary byte chunks into complete 4-byte-aligned PCAPNG blocks.
-pub struct PcapNgBlockFramer {
+/// Splits arbitrary byte chunks into complete PCAPNG blocks.
+struct PcapNgBlockFramer {
     buf: Vec<u8>,
-    le: bool,
+    /// Byte order of the section. A producer may leave out the section header: little-endian then.
+    section: Option<bool>,
 }
 
 impl PcapNgBlockFramer {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             buf: Vec::new(),
-            le: true,
+            section: Some(true),
         }
     }
 
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<RawPcapBlock>, String> {
+    /// Give each block that `bytes` completes to `take`, until that says `false` (as this does then).
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        mut take: impl FnMut(Block) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         self.buf.extend_from_slice(bytes);
-        let mut out = Vec::new();
-        let mut off = 0usize;
-        while self.buf.len().saturating_sub(off) >= 12 {
-            let kind_le = u32::from_le_bytes(self.buf[off..off + 4].try_into().unwrap());
-            let le = if kind_le == BLOCK_SHB {
-                let magic = u32::from_le_bytes(self.buf[off + 8..off + 12].try_into().unwrap());
-                if magic == MAGIC_LE {
-                    self.le = true;
-                    true
-                } else if magic == MAGIC_BE {
-                    self.le = false;
-                    false
-                } else {
-                    return Err(format!("invalid PCAPNG SHB byte-order magic 0x{magic:08x}"));
-                }
-            } else {
-                self.le
-            };
-            let kind = read_u32(&self.buf[off..off + 4], le);
-            let total = read_u32(&self.buf[off + 4..off + 8], le) as usize;
-            if total < 12 || !total.is_multiple_of(4) || total > MAX_MESSAGE_BYTES {
-                return Err(format!("invalid PCAPNG block length {total}"));
-            }
-            if self.buf.len() - off < total {
+        let mut done = 0;
+        let mut go_on = true;
+        while go_on {
+            let Some((block, len)) = pcapng::next_block(&self.buf[done..], &mut self.section)?
+            else {
                 break;
-            }
-            let raw = self.buf[off..off + total].to_vec();
-            out.push(RawPcapBlock { kind, le, raw });
-            off += total;
+            };
+            done += len;
+            go_on = take(block)?;
         }
-        if off > 0 {
-            self.buf.drain(..off);
-        }
-        Ok(out)
+        self.buf.drain(..done);
+        Ok(go_on)
     }
 }
 
@@ -1093,12 +1062,10 @@ struct Source {
     last_seen: Instant,
 }
 
-/// One interface of a source: its number in the merged stream and its timestamp format.
-#[derive(Clone, Copy)]
+/// One interface of a source, and its number in the merged stream.
 struct SourceIf {
     merged_id: u32,
-    tsresol: u8,
-    tsoffset_s: i64,
+    own: Interface,
 }
 
 struct HubInner {
@@ -1146,12 +1113,15 @@ impl HubInner {
     }
 
     /// The merged interface with this description, added if it is new.
-    fn merged_if(&mut self, idb: Vec<u8>) -> u32 {
+    fn merged_if(&mut self, own: &Interface, name: &str) -> Result<u32, String> {
+        let mut idb = Vec::new();
+        pcapng::write_interface(&mut idb, (own.linktype, own.snaplen), name, &[])
+            .map_err(|e| e.to_string())?;
         let ix = self.idbs.iter().position(|b| *b == idb);
-        ix.unwrap_or_else(|| {
+        Ok(ix.unwrap_or_else(|| {
             self.idbs.push(idb);
             self.idbs.len() - 1
-        }) as u32
+        }) as u32)
     }
 }
 
@@ -1208,7 +1178,7 @@ impl OpenSource {
         }
     }
 
-    fn push(&self, blk: RawPcapBlock) -> bool {
+    fn push(&self, blk: Block) -> Result<bool, String> {
         self.hub.push_block(&self.name, blk)
     }
 }
@@ -1228,9 +1198,11 @@ impl Drop for OpenSource {
 
 impl PcapNgHub {
     pub fn new(max_queue_bytes: usize, drop_on_backpressure: bool, merge_hold: Duration) -> Self {
+        let mut shb = Vec::new();
+        pcapng::write_section(&mut shb, None).expect("a small block, to memory");
         Self {
             inner: Mutex::new(HubInner {
-                shb: canonical_le_shb(),
+                shb,
                 idbs: Vec::new(),
                 sources: HashMap::new(),
                 if_map: HashMap::new(),
@@ -1290,64 +1262,61 @@ impl PcapNgHub {
         self.lock().page == page
     }
 
-    /// Push a parsed block from `source_name`. Blocks if the hub is full and
-    /// `!drop_on_backpressure`; returns `false` if the hub was closed.
-    pub fn push_block(&self, source_name: &str, blk: RawPcapBlock) -> bool {
+    /// Push a block from `source_name`. Waits while the hub is full, unless
+    /// `drop_on_backpressure`; `false` if the hub was closed.
+    fn push_block(&self, source_name: &str, blk: Block) -> Result<bool, String> {
         let mut g = self.lock();
         if g.closed {
-            return false;
+            return Ok(false);
         }
         match blk.kind {
-            BLOCK_SHB => {
-                // Reset local interface numbering for this source on a new section.
+            pcapng::SECTION => {
+                // The interfaces are numbered from 0 in each section.
                 g.source_if_count.insert(source_name.to_string(), 0);
-                true
             }
-            BLOCK_IDB => {
-                let count = g.source_if_count.entry(source_name.into()).or_insert(0);
-                let local_id = *count;
-                *count += 1;
-                let meta = parse_idb_meta(&blk.raw, blk.le);
-                let label = match (source_name, meta.name) {
+            pcapng::INTERFACE => {
+                let own = Interface::read(&blk)?;
+                let label = match (source_name, &own.name) {
                     (KEEP_IF_NAMES, Some(own)) => own,
-                    _ => source_name.to_string(),
+                    _ => source_name,
                 };
-                let merged_id = g.merged_if(canonical_le_idb(meta.linktype, meta.snaplen, &label));
-                g.if_map.insert(
-                    (source_name.to_string(), local_id),
-                    SourceIf {
-                        merged_id,
-                        tsresol: meta.tsresol,
-                        tsoffset_s: meta.tsoffset_s,
-                    },
-                );
+                let merged_id = g.merged_if(&own, label)?;
+                let count = g.source_if_count.entry(source_name.into()).or_insert(0);
+                let key = (source_name.to_string(), *count);
+                *count += 1;
+                g.if_map.insert(key, SourceIf { merged_id, own });
                 self.cv.notify_all();
-                true
             }
-            BLOCK_EPB => {
-                if blk.raw.len() < 32 {
-                    return true;
+            pcapng::PACKET => {
+                let packet = CapturedPacket::read(&blk)?;
+                let key = (source_name.to_string(), packet.interface);
+                if !g.if_map.contains_key(&key) {
+                    // Ethernet with times in ns, if the producer does not describe it.
+                    let own = Interface {
+                        linktype: pcapng::LINKTYPE_ETHERNET,
+                        snaplen: 65535,
+                        name: None,
+                        tsresol: 9,
+                        tsoffset_s: 0,
+                    };
+                    let merged_id = g.merged_if(&own, source_name)?;
+                    g.if_map.insert(key.clone(), SourceIf { merged_id, own });
                 }
-                let local_if = read_u32(&blk.raw[8..12], blk.le);
-                let key = (source_name.to_string(), local_if);
-                let iface = match g.if_map.get(&key).copied() {
-                    Some(v) => v,
-                    None => {
-                        // Synthesize a default Ethernet/ns IDB if producer omitted IDB.
-                        let v = SourceIf {
-                            merged_id: g.merged_if(canonical_le_idb(1, 65535, source_name)),
-                            tsresol: 9,
-                            tsoffset_s: 0,
-                        };
-                        g.if_map.insert(key, v);
-                        v
-                    }
+                let from = &g.if_map[&key];
+                let time = from.own.time_ns(packet.raw_time)?;
+                let ts_ns = time.clamp(0, u64::MAX as i128) as u64;
+                let merged = CapturedPacket {
+                    interface: from.merged_id,
+                    raw_time: ts_ns,
+                    ..packet
                 };
-                let (ts_ns, raw) = rewrite_epb_to_le_ns(&blk.raw, blk.le, iface);
-                self.enqueue(g, source_name, ts_ns, raw)
+                let mut raw = Vec::with_capacity(blk.body.len() + 12);
+                pcapng::write_packet(&mut raw, &merged, &[]).map_err(|e| e.to_string())?;
+                return Ok(self.enqueue(g, source_name, ts_ns, raw));
             }
-            _ => true,
+            _ => {}
         }
+        Ok(true)
     }
 
     fn enqueue(
@@ -1430,7 +1399,7 @@ impl PcapNgHub {
             g.queued_bytes = g.queued_bytes.saturating_sub(item.raw.len());
             if item.ts_ns < g.sent_ts_ns {
                 g.late_frames += 1;
-                set_epb_timestamp(&mut item.raw, g.sent_ts_ns);
+                pcapng::set_packet_time(&mut item.raw, g.sent_ts_ns);
             } else {
                 g.sent_ts_ns = item.ts_ns;
             }
@@ -1450,143 +1419,6 @@ impl PcapNgHub {
             frames,
         })
     }
-}
-
-fn read_u16(b: &[u8], le: bool) -> u16 {
-    let a: [u8; 2] = b[0..2].try_into().unwrap();
-    if le {
-        u16::from_le_bytes(a)
-    } else {
-        u16::from_be_bytes(a)
-    }
-}
-
-fn read_u32(b: &[u8], le: bool) -> u32 {
-    let a: [u8; 4] = b[0..4].try_into().unwrap();
-    if le {
-        u32::from_le_bytes(a)
-    } else {
-        u32::from_be_bytes(a)
-    }
-}
-
-fn canonical_le_shb() -> Vec<u8> {
-    let mut body = Vec::with_capacity(16);
-    body.extend_from_slice(&MAGIC_LE.to_le_bytes());
-    body.extend_from_slice(&1u16.to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes());
-    body.extend_from_slice(&u64::MAX.to_le_bytes());
-    wrap_le_block(BLOCK_SHB, &body)
-}
-
-fn canonical_le_idb(linktype: u16, snaplen: u32, name: &str) -> Vec<u8> {
-    let mut body = Vec::with_capacity(32 + name.len());
-    body.extend_from_slice(&linktype.to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes());
-    body.extend_from_slice(&snaplen.to_le_bytes());
-    push_le_opt(&mut body, 2, name.as_bytes());
-    push_le_opt(&mut body, 9, &[9]);
-    push_le_opt(&mut body, 0, &[]);
-    wrap_le_block(BLOCK_IDB, &body)
-}
-
-fn push_le_opt(body: &mut Vec<u8>, code: u16, val: &[u8]) {
-    body.extend_from_slice(&code.to_le_bytes());
-    body.extend_from_slice(&(val.len() as u16).to_le_bytes());
-    body.extend_from_slice(val);
-    while !body.len().is_multiple_of(4) {
-        body.push(0);
-    }
-}
-
-fn wrap_le_block(kind: u32, body: &[u8]) -> Vec<u8> {
-    let total = (body.len() + 12) as u32;
-    let mut out = Vec::with_capacity(total as usize);
-    out.extend_from_slice(&kind.to_le_bytes());
-    out.extend_from_slice(&total.to_le_bytes());
-    out.extend_from_slice(body);
-    out.extend_from_slice(&total.to_le_bytes());
-    out
-}
-
-struct IdbMeta {
-    linktype: u16,
-    snaplen: u32,
-    name: Option<String>,
-    tsresol: u8,
-    tsoffset_s: i64,
-}
-
-fn parse_idb_meta(raw: &[u8], le: bool) -> IdbMeta {
-    let mut meta = IdbMeta {
-        linktype: 1,
-        snaplen: 65535,
-        name: None,
-        tsresol: 6,
-        tsoffset_s: 0,
-    };
-    if raw.len() < 20 {
-        return meta;
-    }
-    meta.linktype = read_u16(&raw[8..10], le);
-    meta.snaplen = read_u32(&raw[12..16], le);
-    let mut off = 16;
-    let end = raw.len() - 4;
-    while off + 4 <= end {
-        let code = read_u16(&raw[off..off + 2], le);
-        let len = read_u16(&raw[off + 2..off + 4], le) as usize;
-        off += 4;
-        if code == 0 || off + len > end {
-            break;
-        }
-        let val = &raw[off..off + len];
-        match code {
-            2 => {
-                let name = String::from_utf8_lossy(val);
-                let name = name.trim_end_matches('\0');
-                meta.name = (!name.is_empty()).then(|| name.to_string());
-            }
-            9 if len >= 1 => meta.tsresol = val[0],
-            14 if len >= 8 => {
-                let b: [u8; 8] = val[..8].try_into().unwrap();
-                meta.tsoffset_s = if le {
-                    i64::from_le_bytes(b)
-                } else {
-                    i64::from_be_bytes(b)
-                };
-            }
-            _ => {}
-        }
-        off += (len + 3) & !3;
-    }
-    meta
-}
-
-/// The EPB for the merged stream, little-endian with its time in ns, and that time.
-fn rewrite_epb_to_le_ns(raw: &[u8], le: bool, iface: SourceIf) -> (u64, Vec<u8>) {
-    let ts_hi = read_u32(&raw[12..16], le) as u64;
-    let ts_lo = read_u32(&raw[16..20], le) as u64;
-    let cap_len = (read_u32(&raw[20..24], le) as usize).min(raw.len() - 32);
-    let orig_len = read_u32(&raw[24..28], le);
-    let ts_ns = convert_timestamp_ns((ts_hi << 32) | ts_lo, iface.tsresol, iface.tsoffset_s)
-        .map_or(0, |ns| ns.clamp(0, u64::MAX as i128) as u64);
-    let mut body = Vec::with_capacity(24 + cap_len);
-    body.extend_from_slice(&iface.merged_id.to_le_bytes());
-    body.extend_from_slice(&[0; 8]);
-    body.extend_from_slice(&(cap_len as u32).to_le_bytes());
-    body.extend_from_slice(&orig_len.to_le_bytes());
-    body.extend_from_slice(&raw[28..28 + cap_len]);
-    while !body.len().is_multiple_of(4) {
-        body.push(0);
-    }
-    let mut block = wrap_le_block(BLOCK_EPB, &body);
-    set_epb_timestamp(&mut block, ts_ns);
-    (ts_ns, block)
-}
-
-fn set_epb_timestamp(block: &mut [u8], ts_ns: u64) {
-    block[12..16].copy_from_slice(&((ts_ns >> 32) as u32).to_le_bytes());
-    block[16..20].copy_from_slice(&(ts_ns as u32).to_le_bytes());
 }
 
 // ---------------------------------------------------------------------------------------------
