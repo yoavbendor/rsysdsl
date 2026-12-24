@@ -213,7 +213,12 @@ impl MonitorState {
         }
     }
 
-    pub(crate) fn into_verdict<S>(mut self, m: &Monitor<S>, scenario: &S, scenario_name: &str) -> Verdict {
+    pub(crate) fn into_verdict<S>(
+        mut self,
+        m: &Monitor<S>,
+        scenario: &S,
+        scenario_name: &str,
+    ) -> Verdict {
         let vacuous = self.samples > 0 && self.active_samples == 0;
         let pass = self.pass && !vacuous;
         let message = if vacuous {
@@ -227,11 +232,10 @@ impl MonitorState {
             m.fail_message.clone()
         };
         let active_samples = (self.active_samples != self.samples).then_some(self.active_samples);
-        let evidence = self.first_violation_evidence.take().unwrap_or_else(|| {
-            m.evidence
-                .as_ref()
-                .map_or(Value::Null, |e| e(scenario))
-        });
+        let evidence = self
+            .first_violation_evidence
+            .take()
+            .unwrap_or_else(|| m.evidence.as_ref().map_or(Value::Null, |e| e(scenario)));
         Verdict {
             scenario: scenario_name.to_string(),
             requirement_id: m.requirement_id.clone(),

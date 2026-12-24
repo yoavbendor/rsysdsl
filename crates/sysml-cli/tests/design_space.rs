@@ -34,9 +34,17 @@ fn power_tools_space_has_two_variations_bound_at_usage_sites() {
     assert_eq!(space.contexts, vec!["ToolConfiguration".to_string()]);
     assert_eq!(space.point_count(), 6);
     let ids: Vec<&str> = space.constraints.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids, ["TOOL-003@CordlessToolBase", "TOOL-001@ToolConfiguration"]);
+    assert_eq!(
+        ids,
+        ["TOOL-003@CordlessToolBase", "TOOL-001@ToolConfiguration"]
+    );
     // TOOL-002 has no binding: not part of the space, listed.
-    assert_eq!(space.unbound_requirements.len(), 1, "{:?}", space.unbound_requirements);
+    assert_eq!(
+        space.unbound_requirements.len(),
+        1,
+        "{:?}",
+        space.unbound_requirements
+    );
     assert!(space.unbound_requirements[0].starts_with("TOOL-002"));
 }
 
@@ -47,7 +55,11 @@ fn power_tools_points_evaluate_runtime_and_totals_from_the_model() {
     let mut rows = Vec::new();
     for p in space.grid_points() {
         let e = space.evaluate(&p);
-        let rt = space.constraints.iter().position(|c| c.id == "TOOL-001@ToolConfiguration").unwrap();
+        let rt = space
+            .constraints
+            .iter()
+            .position(|c| c.id == "TOOL-001@ToolConfiguration")
+            .unwrap();
         rows.push((
             space.point_id(&p),
             e.totals.mass_kg,
@@ -75,29 +87,63 @@ fn power_tools_points_evaluate_runtime_and_totals_from_the_model() {
 fn ranges_are_dimension_checked_and_cli_limits_bind_context_totals() {
     let model = power_tools_family::build_model();
     let bad_unit: RangeSpec = "Battery18V5Ah.energyCapacity=1[kg]..2[kg]".parse().unwrap();
-    let err = DesignSpace::new(&model, &SpaceOptions { ranges: vec![bad_unit], ..space_opts() })
-        .err()
-        .unwrap();
+    let err = DesignSpace::new(
+        &model,
+        &SpaceOptions {
+            ranges: vec![bad_unit],
+            ..space_opts()
+        },
+    )
+    .err()
+    .unwrap();
     assert!(err.contains("different dimension"), "{err}");
-    let scaled: RangeSpec = "Battery18V5Ah.energyCapacity=100[kJ]..400[kJ]".parse().unwrap();
-    let err = DesignSpace::new(&model, &SpaceOptions { ranges: vec![scaled], ..space_opts() })
-        .err()
+    let scaled: RangeSpec = "Battery18V5Ah.energyCapacity=100[kJ]..400[kJ]"
+        .parse()
         .unwrap();
+    let err = DesignSpace::new(
+        &model,
+        &SpaceOptions {
+            ranges: vec![scaled],
+            ..space_opts()
+        },
+    )
+    .err()
+    .unwrap();
     assert!(err.contains("not converted"), "{err}");
     let no_value: RangeSpec = "ToolConfiguration.runtime=1..2".parse().unwrap();
-    assert!(DesignSpace::new(&model, &SpaceOptions { ranges: vec![no_value], ..space_opts() }).is_err());
+    assert!(DesignSpace::new(
+        &model,
+        &SpaceOptions {
+            ranges: vec![no_value],
+            ..space_opts()
+        }
+    )
+    .is_err());
 
-    let r: RangeSpec = "Battery18V5Ah.energyCapacity=150000[J]..350000[J]".parse().unwrap();
+    let r: RangeSpec = "Battery18V5Ah.energyCapacity=150000[J]..350000[J]"
+        .parse()
+        .unwrap();
     let opts = SpaceOptions {
         ranges: vec![r],
         grid: 5,
-        limits: TotalLimits { max_mass_kg: Some(2.5), ..Default::default() },
+        limits: TotalLimits {
+            max_mass_kg: Some(2.5),
+            ..Default::default()
+        },
         ..space_opts()
     };
     let space = DesignSpace::new(&model, &opts).unwrap();
     assert_eq!(space.point_count(), 30);
-    let cli = space.constraints.iter().position(|c| c.id == "CLI-MAX-MASS").unwrap();
-    let rt = space.constraints.iter().position(|c| c.id == "TOOL-001@ToolConfiguration").unwrap();
+    let cli = space
+        .constraints
+        .iter()
+        .position(|c| c.id == "CLI-MAX-MASS")
+        .unwrap();
+    let rt = space
+        .constraints
+        .iter()
+        .position(|c| c.id == "TOOL-001@ToolConfiguration")
+        .unwrap();
     let pts = space.grid_points();
     // Impact on the 5 Ah pack at 150 kJ: 150000 / 650 = 230.8 s < 300 s; at 350 kJ: 538 s.
     let at = |id: &str| {
@@ -113,7 +159,6 @@ fn ranges_are_dimension_checked_and_cli_limits_bind_context_totals() {
     assert_eq!(drill.outcomes[cli].verdict, Verdict::Fail); // 2.63 kg > 2.5
     assert!((drill.outcomes[cli].margin.unwrap() + 0.13).abs() < 1e-9);
 }
-
 
 /// `refute --files` and `lint` read a model back from `.sysml`: the variations, and the unit of
 /// a derived value (`runtime = (battery.energyCapacity / tool.ratedPower) [s]`), must survive
@@ -154,7 +199,11 @@ fn units_of_attributes_without_values_survive_emit_and_lift() {
             for x in &pk.members {
                 if let sysml_ir::PackageMember::PartDef(d) = x {
                     for a in &d.attributes {
-                        let n = a.name.clone().or(a.redefines.first().cloned()).unwrap_or_default();
+                        let n = a
+                            .name
+                            .clone()
+                            .or(a.redefines.first().cloned())
+                            .unwrap_or_default();
                         out.push((format!("{}.{n}", d.name), a.value.clone(), a.unit.clone()));
                     }
                 }
@@ -164,12 +213,24 @@ fn units_of_attributes_without_values_survive_emit_and_lift() {
     }
     let model = power_tools_family::build_model();
     let text = sysml_emit::emit_model(&model);
-    assert!(text.contains("@SysmlStdUnits::Unit { symbol = \"J\"; }"), "no unit metadata");
-    assert!(text.contains("library package SysmlStdUnits"), "metadata package not attached");
+    assert!(
+        text.contains("@SysmlStdUnits::Unit { symbol = \"J\"; }"),
+        "no unit metadata"
+    );
+    assert!(
+        text.contains("library package SysmlStdUnits"),
+        "metadata package not attached"
+    );
     let lifted = sysml_lift::lift_sysml_units(&[("pt.sysml".to_string(), text.clone())]);
     let before = units(&model);
-    let unit_only = before.iter().filter(|(_, v, u)| v.is_none() && u.is_some()).count();
-    assert!(unit_only > 0, "the fixture must have attributes with a unit and no value");
+    let unit_only = before
+        .iter()
+        .filter(|(_, v, u)| v.is_none() && u.is_some())
+        .count();
+    assert!(
+        unit_only > 0,
+        "the fixture must have attributes with a unit and no value"
+    );
     assert_eq!(units(&lifted.model), before);
     let report = sysml_emit::validate_sysml_source_with_stdlib("pt.sysml", &text, None);
     assert!(report.valid, "{report:#?}");

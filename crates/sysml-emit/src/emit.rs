@@ -1,7 +1,7 @@
 //! 1:1 Deterministic IR -> OMG SysML v2 textual notation emitter.
 
-use std::fmt::Write;
 use crate::behavior::{emit_arguments, emit_body};
+use std::fmt::Write;
 use sysml_ir::*;
 
 pub use sysml_ir::names::escape_sysml_name;
@@ -37,7 +37,8 @@ pub(crate) fn format_qualified(s: &str) -> String {
 fn unit_operand(val: &str) -> std::borrow::Cow<'_, str> {
     let v = val.trim();
     let simple = v.parse::<f64>().is_ok()
-        || v.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\''))
+        || v.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\''))
         || is_one_group(v);
     if simple {
         std::borrow::Cow::Borrowed(val)
@@ -90,13 +91,13 @@ fn format_unit(unit: &str) -> String {
     });
     let is_operator_expr = u.chars().any(is_delim)
         && crate::expr_eval::parse_expr(&shape.collect::<String>()).is_ok()
-        && u
-            .split(is_delim)
+        && u.split(is_delim)
             .map(str::trim)
             .filter(|a| !a.is_empty())
             .all(|a| {
                 a.chars().all(|c| c.is_ascii_digit() || c == '-')
-                    || a.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
+                    || a.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
             });
     if sysml_core::units::parse_unit(u).is_none() && !is_operator_expr {
         // Model-defined / foreign unit name (e.g. `pound-force per square inch (psi)`):
@@ -179,7 +180,11 @@ pub(crate) fn needs_units_package(model: &Model, text: &str) -> bool {
 }
 
 fn units_marker() -> String {
-    format!("@{}::{}", sysml_ir::UNITS_METADATA_PACKAGE, sysml_ir::UNIT_DEF)
+    format!(
+        "@{}::{}",
+        sysml_ir::UNITS_METADATA_PACKAGE,
+        sysml_ir::UNIT_DEF
+    )
 }
 
 /// `library package SysmlStdUnits` defining the `Unit` metadata that carries the unit of an
@@ -219,7 +224,10 @@ pub fn emit_packages_separately(model: &Model) -> Vec<(String, String)> {
         .collect();
     let marker = units_marker();
     if out.iter().any(|(_, t)| t.contains(&marker))
-        && !model.packages.iter().any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
     {
         let pkg = units_metadata_package();
         out.push((pkg.name.clone(), emit_package(&pkg)));
@@ -245,7 +253,9 @@ fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
             .iter()
             .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
     {
-        model.packages.push(sysml_ir::product_line_metadata_package());
+        model
+            .packages
+            .push(sysml_ir::product_line_metadata_package());
     }
     crate::resolve::ensure_scalar_values_import(&mut model);
     let custom_units = crate::resolve::resolve_custom_units(&mut model);
@@ -269,7 +279,10 @@ fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
         model.packages.push(tbd_metadata_package());
     }
     if sysml_ir::has_laws(&model.packages)
-        && !model.packages.iter().any(|p| p.name == sysml_ir::LAWS_PACKAGE)
+        && !model
+            .packages
+            .iter()
+            .any(|p| p.name == sysml_ir::LAWS_PACKAGE)
     {
         model.packages.push(sysml_ir::laws_package());
     }
@@ -1201,15 +1214,35 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}detection = {};", indent(level + 2), f.detection);
         let _ = writeln!(out, "{}rpn = {};", indent(level + 2), f.rpn());
         if let Some(asil) = &f.asil {
-            let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), escape_text(asil));
+            let _ = writeln!(
+                out,
+                "{}asil = \"{}\";",
+                indent(level + 2),
+                escape_text(asil)
+            );
         }
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     for d in &p.asil_decompositions {
         let _ = writeln!(out, "{}@AsilDecomposition {{", indent(level + 1));
-        let _ = writeln!(out, "{}goal = \"{}\";", indent(level + 2), escape_text(&d.goal));
-        let _ = writeln!(out, "{}leftPart = \"{}\";", indent(level + 2), escape_text(&d.left_part));
-        let _ = writeln!(out, "{}leftAsil = \"{}\";", indent(level + 2), escape_text(&d.left_asil));
+        let _ = writeln!(
+            out,
+            "{}goal = \"{}\";",
+            indent(level + 2),
+            escape_text(&d.goal)
+        );
+        let _ = writeln!(
+            out,
+            "{}leftPart = \"{}\";",
+            indent(level + 2),
+            escape_text(&d.left_part)
+        );
+        let _ = writeln!(
+            out,
+            "{}leftAsil = \"{}\";",
+            indent(level + 2),
+            escape_text(&d.left_asil)
+        );
         let _ = writeln!(
             out,
             "{}rightPart = \"{}\";",
@@ -1606,7 +1639,12 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
     if let Some(sg) = &r.safety_goal {
         let ss = escape_text(&sg.safe_state);
         let _ = writeln!(out, "{}@SafetyGoal {{", indent(level + 1));
-        let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), escape_text(&sg.asil));
+        let _ = writeln!(
+            out,
+            "{}asil = \"{}\";",
+            indent(level + 2),
+            escape_text(&sg.asil)
+        );
         let _ = writeln!(out, "{}safeState = \"{ss}\";", indent(level + 2));
         if let Some(ftti) = sg.ftti_ms {
             let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), ftti);
@@ -1700,7 +1738,10 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
     let ind = indent(level);
     let assert_kw = if s.asserted { "assert " } else { "" };
     if s.is_typed {
-        let name = s.name.as_deref().map(|n| format!(" {}", escape_sysml_name(n)));
+        let name = s
+            .name
+            .as_deref()
+            .map(|n| format!(" {}", escape_sysml_name(n)));
         let _ = write!(
             out,
             "{ind}{assert_kw}satisfy requirement{} : {}",
@@ -1837,7 +1878,11 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     if let Some(feature) = &c.rate_of {
         let (package, def) = (sysml_ir::LAWS_PACKAGE, sysml_ir::RATE_OF_DEF);
         let inner = indent(level + 1);
-        let _ = writeln!(out, "{inner}@{package}::{def} {{ feature = \"{}\"; }}", escape_text(feature));
+        let _ = writeln!(
+            out,
+            "{inner}@{package}::{def} {{ feature = \"{}\"; }}",
+            escape_text(feature)
+        );
     }
     for p in &c.params {
         let mult = p
@@ -2013,10 +2058,16 @@ fn emit_pl_mark(m: &sysml_ir::PlMark, level: usize, out: &mut String) {
         body.push_str(&format!(" variantOf = \"{}\";", escape_text(v)));
     }
     if !m.requires.is_empty() {
-        body.push_str(&format!(" requires = \"{}\";", escape_text(&m.requires.join(" "))));
+        body.push_str(&format!(
+            " requires = \"{}\";",
+            escape_text(&m.requires.join(" "))
+        ));
     }
     if !m.excludes.is_empty() {
-        body.push_str(&format!(" excludes = \"{}\";", escape_text(&m.excludes.join(" "))));
+        body.push_str(&format!(
+            " excludes = \"{}\";",
+            escape_text(&m.excludes.join(" "))
+        ));
     }
     let _ = writeln!(
         out,
@@ -2224,7 +2275,10 @@ mod unit_format_tests {
     fn formats_atoms_and_composites() {
         assert_eq!(unit_operand("2.5"), "2.5");
         assert_eq!(unit_operand("-1e-3"), "-1e-3");
-        assert_eq!(unit_operand("battery.energyCapacity"), "battery.energyCapacity");
+        assert_eq!(
+            unit_operand("battery.energyCapacity"),
+            "battery.energyCapacity"
+        );
         assert_eq!(unit_operand("a / b"), "(a / b)");
         assert_eq!(unit_operand("(a / b)"), "(a / b)");
         assert_eq!(unit_operand("(a) + (b)"), "((a) + (b))");

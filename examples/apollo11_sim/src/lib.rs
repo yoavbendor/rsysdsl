@@ -289,8 +289,14 @@ impl Scenario for PoweredDescentScenario {
         vec![
             ("lunarModule.altitude_m", self.altitude_m),
             ("lunarModule.vertical_velocity_m_s", self.vy_m_s),
-            ("lunarModuleDescentStage.descent_propellant_kg", self.prop_remaining_kg),
-            ("lunarModuleDescentStage.dps_throttle_fraction", self.throttle_frac),
+            (
+                "lunarModuleDescentStage.descent_propellant_kg",
+                self.prop_remaining_kg,
+            ),
+            (
+                "lunarModuleDescentStage.dps_throttle_fraction",
+                self.throttle_frac,
+            ),
         ]
     }
 
@@ -414,11 +420,8 @@ pub fn simulate_powered_descent(
     spacecraft: &mut ApolloSpacecraft,
     fault: &FaultProfile,
 ) -> DescentTelemetry {
-    let mut scenario = PoweredDescentScenario::new(
-        "powered_descent",
-        std::mem::take(spacecraft),
-        fault.clone(),
-    );
+    let mut scenario =
+        PoweredDescentScenario::new("powered_descent", std::mem::take(spacecraft), fault.clone());
     sysml_sim::run(&mut scenario);
     let telemetry = scenario.telemetry().clone();
     *spacecraft = scenario.spacecraft;
@@ -532,12 +535,27 @@ mod tests {
         assert_eq!(report.failed, 0);
         // Verify auto-generated Default populated real Airbus Apollo 11 masses from SysML attributes
         let sc = ApolloSpacecraft::default();
-        assert_eq!(sc.lunar_module.lunar_module_descent_stage.dry_mass.value(), 2100.0);
-        assert_eq!(sc.lunar_module.lunar_module_descent_stage.dry_mass.unit, "kg");
-        assert_eq!(sc.lunar_module.lunar_module_ascent_stage.max_thrust.value(), 16000.0);
-        assert_eq!(sc.lunar_module.lunar_module_ascent_stage.max_thrust.unit, "N");
+        assert_eq!(
+            sc.lunar_module.lunar_module_descent_stage.dry_mass.value(),
+            2100.0
+        );
+        assert_eq!(
+            sc.lunar_module.lunar_module_descent_stage.dry_mass.unit,
+            "kg"
+        );
+        assert_eq!(
+            sc.lunar_module.lunar_module_ascent_stage.max_thrust.value(),
+            16000.0
+        );
+        assert_eq!(
+            sc.lunar_module.lunar_module_ascent_stage.max_thrust.unit,
+            "N"
+        );
         // Verify nominal touchdown reached LunarSurfaceOps via compiled SysML guard
-        assert_eq!(report.verdicts[0].evidence["final_phase"], "lunarSurfaceOps");
+        assert_eq!(
+            report.verdicts[0].evidence["final_phase"],
+            "lunarSurfaceOps"
+        );
     }
 
     #[test]

@@ -29,9 +29,21 @@ pub mod labels {
 fn string_defaults_are_quoted_and_audit_clean() {
     let model = Model::new(vec![labels::sysml_package()]);
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains(r#"attribute title : String default "Flight 7""#), "{sysml}");
-    assert!(sysml.contains(r#"attribute greeting : String = "Say \"hi\"""#), "{sysml}");
-    assert!(sysml.contains(r#"attribute note : String default "as is""#), "{sysml}");
+    assert!(
+        sysml.contains(r#"attribute title : String default "Flight 7""#),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains(r#"attribute greeting : String = "Say \"hi\"""#),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains(r#"attribute note : String default "as is""#),
+        "{sysml}"
+    );
     let audit = sysml_emit::audit_model_with_stdlib("labels", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{sysml}");
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{sysml}"
+    );
 }

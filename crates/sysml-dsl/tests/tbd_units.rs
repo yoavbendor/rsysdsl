@@ -47,7 +47,11 @@ pub mod custom_unit_demo {
     #[sysml::part]
     #[derive(Debug, Clone, Copy)]
     pub struct Fan {
-        #[sysml::attr(default = 3000.0, unit = "rpm", custom_unit = "supplier datasheet uses rpm")]
+        #[sysml::attr(
+            default = 3000.0,
+            unit = "rpm",
+            custom_unit = "supplier datasheet uses rpm"
+        )]
         pub speed: f64,
     }
 }
@@ -59,9 +63,15 @@ fn dimensionless_and_tbd_unit_emit_audit_and_round_trip() {
     assert!(sysml.contains("@TbdMetadata::TBD {"), "{sysml}");
     assert!(sysml.contains("category = \"unit\";"), "{sysml}");
     assert!(sysml.contains("resolveBy = \"preliminary\";"), "{sysml}");
-    assert!(sysml.contains("library package TbdMetadata"), "auto-included: {sysml}");
+    assert!(
+        sysml.contains("library package TbdMetadata"),
+        "auto-included: {sysml}"
+    );
     // Dimensionless values carry no unit in SysML.
-    assert!(sysml.contains("attribute impellerCount : Integer default 2;"), "{sysml}");
+    assert!(
+        sysml.contains("attribute impellerCount : Integer default 2;"),
+        "{sysml}"
+    );
 
     let audit = sysml_emit::audit_model_with_stdlib("tbd_units", &model, None, None, true);
     assert!(

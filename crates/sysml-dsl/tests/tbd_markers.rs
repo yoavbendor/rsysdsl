@@ -44,7 +44,11 @@ pub mod tbd_marker_demo {
 
     /// TM-001: The sensor shall report its status.
     #[sysml::requirement(id = "TM-001")]
-    #[sysml::tbd(reason = "reporting period not stated in the spec", owner = "systems", resolve_by = "release")]
+    #[sysml::tbd(
+        reason = "reporting period not stated in the spec",
+        owner = "systems",
+        resolve_by = "release"
+    )]
     #[derive(Debug, Clone, Copy, Default)]
     pub struct ReportStatus {}
 
@@ -122,10 +126,16 @@ fn tbd_markers_emit_audit_ledger_and_lift() {
         "TbdMarkerDemo::SensorMode::active",
         "TbdMarkerDemo::SensorMode::sleep -> active",
     ] {
-        assert!(elements.contains(&expected), "{expected} missing from {elements:#?}");
+        assert!(
+            elements.contains(&expected),
+            "{expected} missing from {elements:#?}"
+        );
     }
     assert!(ledger.iter().all(|e| e.kind == TbdKind::Element));
-    let req = ledger.iter().find(|e| e.element.ends_with("ReportStatus")).unwrap();
+    let req = ledger
+        .iter()
+        .find(|e| e.element.ends_with("ReportStatus"))
+        .unwrap();
     assert_eq!(req.owner.as_deref(), Some("systems"));
     assert_eq!(req.resolve_by, TbdPhase::Release);
 
@@ -149,10 +159,27 @@ fn trace_matrix_lists_tbds_on_requirement_and_satisfying_part() {
     assert_eq!(tm.summary.tbd_count, 11);
     let row = tm.rows.iter().find(|r| r.req_id == "TM-001").unwrap();
     let joined = row.tbds.join("\n");
-    assert!(joined.contains("TbdMarkerDemo::ReportStatus [element, resolve by release]"), "{joined}");
-    assert!(joined.contains("TbdMarkerDemo::Sensor [element, resolve by detailed]: sensor supplier not selected"), "{joined}");
-    assert!(joined.contains("TbdMarkerDemo::Sensor::sampleRate"), "{joined}");
-    assert!(!joined.contains("StatusLink"), "not within the satisfying part: {joined}");
+    assert!(
+        joined.contains("TbdMarkerDemo::ReportStatus [element, resolve by release]"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains(
+            "TbdMarkerDemo::Sensor [element, resolve by detailed]: sensor supplier not selected"
+        ),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("TbdMarkerDemo::Sensor::sampleRate"),
+        "{joined}"
+    );
+    assert!(
+        !joined.contains("StatusLink"),
+        "not within the satisfying part: {joined}"
+    );
     let md = sysml_emit::render_trace_matrix_markdown(&tm);
-    assert!(md.contains("| TBDs |") && md.contains("- **TBDs:** 11 open"), "{md}");
+    assert!(
+        md.contains("| TBDs |") && md.contains("- **TBDs:** 11 open"),
+        "{md}"
+    );
 }

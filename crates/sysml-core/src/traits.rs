@@ -120,7 +120,6 @@ pub trait SysmlEnumLabelFallback {
 }
 impl<T: ?Sized> SysmlEnumLabelFallback for T {}
 
-
 /// Zero-alloc compile-time marker trait for SysML `action def` types.
 pub trait SysmlActionCore: 'static {
     const SYSML_NAME: &'static str;

@@ -11,11 +11,11 @@ pub mod behavior;
 pub mod index;
 pub mod ir;
 pub mod laws;
-mod safety_metadata;
 pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
+mod safety_metadata;
 pub mod traits;
 pub mod usage;
 pub mod values;
@@ -24,19 +24,22 @@ pub mod verify;
 pub use behavior::*;
 pub use ir::*;
 pub use laws::*;
-pub use safety_metadata::iso26262_metadata_package;
+pub use probe::{CalcProbe, CompiledProbes, RequirementProbe};
 pub use product_line::{
     product_line_metadata_package, PlMark, PlRole, PL_ELEMENT_DEF, PRODUCT_LINE_PACKAGE,
 };
-pub use probe::{CalcProbe, CompiledProbes, RequirementProbe};
 pub use quantity::Quantity;
+pub use safety_metadata::iso26262_metadata_package;
 pub use traits::*;
 pub use usage::*;
 pub use verify::*;
 
 /// `s` as text or a quoted attribute in an HTML page.
 pub fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// The SysML value of an enum attribute: `Type::<label>` when the variant has a `#[sysml::name]` label
@@ -44,8 +47,14 @@ pub fn escape_html(s: &str) -> String {
 #[doc(hidden)]
 pub fn __enum_value(ty: &str, label: Option<&str>, fallback: &str) -> String {
     match label {
-        Some(l) if l.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
-            && l.chars().all(|c| c.is_alphanumeric() || c == '_') => format!("{ty}::{l}"),
+        Some(l)
+            if l.chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && l.chars().all(|c| c.is_alphanumeric() || c == '_') =>
+        {
+            format!("{ty}::{l}")
+        }
         Some(l) => format!("{ty}::'{}'", l.trim_matches('\'')),
         None => fallback.to_string(),
     }

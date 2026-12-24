@@ -125,7 +125,7 @@ jobs:
       # yet; add a crate here once it is clean (`--no-deps`: only the crates named are linted).
       - name: Format and clippy (network crates)
         run: |
-          cargo fmt --check -p sysml-net -p sysml-net-check -p network-live
+          cargo fmt --check
           cargo clippy --no-deps -p sysml-net -p sysml-net-check -p network-live --all-targets -- -D warnings
 
       - name: Run full workspace test suite

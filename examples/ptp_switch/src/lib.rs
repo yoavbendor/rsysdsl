@@ -76,7 +76,9 @@ pub mod ptp_switch_model {
     /// PTP-001: Under nominal uncongested operation, steady-state final clock offset shall
     /// converge to <= 2 us (syncsim `gptp-spike.yaml` final_tol_us = 2.0).
     #[sysml::requirement(id = "PTP-001")]
-    #[sysml::rationale("Source: syncsim/ns3/sim/scenarios/gptp-spike.yaml (report.final_tol_us = 2.0)")]
+    #[sysml::rationale(
+        "Source: syncsim/ns3/sim/scenarios/gptp-spike.yaml (report.final_tol_us = 2.0)"
+    )]
     #[sysml::require_constraint(actual_final_offset_s <= max_final_offset_s)]
     #[derive(Debug, Clone, Copy)]
     pub struct SteadyStateSyncRequirement {
@@ -137,11 +139,26 @@ pub mod ptp_switch_model {
     pub struct FastEthernetPtpLink {
         #[sysml::attr(redefines = "symbolRate", default = 100000000.0, unit = "Hz")]
         pub symbol_rate: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "maxLatency", default = 0.0005, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "maxLatency",
+            default = 0.0005,
+            unit = "s"
+        )]
         pub max_latency: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "propagationDelay", default = 0.000001, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "propagationDelay",
+            default = 0.000001,
+            unit = "s"
+        )]
         pub propagation_delay: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "delayAsymmetry", default = 0.0, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "delayAsymmetry",
+            default = 0.0,
+            unit = "s"
+        )]
         pub delay_asymmetry: Quantity<f64>,
         #[sysml::end]
         pub master: PtpMasterPort,
@@ -168,9 +185,19 @@ pub mod ptp_switch_model {
     pub struct GrandmasterClock {
         #[sysml::attr(dimensionless, redefines = "oscillatorDriftPpm", default = 0.0)]
         pub oscillator_drift_ppm: f64,
-        #[sysml::attr(budget = "none", redefines = "syncInterval", default = 0.125, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "syncInterval",
+            default = 0.125,
+            unit = "s"
+        )]
         pub sync_interval: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "pdelayInterval", default = 0.050, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "pdelayInterval",
+            default = 0.050,
+            unit = "s"
+        )]
         pub pdelay_interval: Quantity<f64>,
         #[sysml::port(redefines)]
         pub ptp_out: PtpMasterPort,
@@ -184,13 +211,28 @@ pub mod ptp_switch_model {
     pub struct CoreTimeAwareSwitch {
         #[sysml::attr(dimensionless, redefines = "oscillatorDriftPpm", default = 50.0)]
         pub oscillator_drift_ppm: f64,
-        #[sysml::attr(budget = "none", redefines = "syncInterval", default = 0.125, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "syncInterval",
+            default = 0.125,
+            unit = "s"
+        )]
         pub sync_interval: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "pdelayInterval", default = 0.050, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "pdelayInterval",
+            default = 0.050,
+            unit = "s"
+        )]
         pub pdelay_interval: Quantity<f64>,
         #[sysml::attr(dimensionless, redefines = "queueCapacity", default = 10.0)]
         pub queue_capacity: f64,
-        #[sysml::attr(budget = "none", redefines = "residenceTimeBudget", default = 0.000150, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "residenceTimeBudget",
+            default = 0.000150,
+            unit = "s"
+        )]
         pub residence_time_budget: Quantity<f64>,
         #[sysml::attr(dimensionless, default = 0.5)]
         pub role_trip_threshold: f64,
@@ -253,9 +295,19 @@ pub mod ptp_switch_model {
     #[sysml::perform(steer_clock: SteerLocalClock)]
     #[derive(Debug, Clone, Copy)]
     pub struct PtpClientStation {
-        #[sysml::attr(budget = "none", redefines = "syncInterval", default = 0.125, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "syncInterval",
+            default = 0.125,
+            unit = "s"
+        )]
         pub sync_interval: Quantity<f64>,
-        #[sysml::attr(budget = "none", redefines = "pdelayInterval", default = 0.050, unit = "s")]
+        #[sysml::attr(
+            budget = "none",
+            redefines = "pdelayInterval",
+            default = 0.050,
+            unit = "s"
+        )]
         pub pdelay_interval: Quantity<f64>,
         #[sysml::port(redefines)]
         pub ptp_in: Conjugated<PtpMasterPort>,

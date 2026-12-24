@@ -93,7 +93,11 @@ pub mod kit_model {
         pub pack: Pack,
         #[sysml::part]
         pub tool: Tool,
-        #[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]
+        #[sysml::attr(
+            unit = "s",
+            budget = "none",
+            expr = "pack.energyCapacity / tool.ratedPower"
+        )]
         pub runtime: Quantity<f64>,
     }
 }
@@ -112,14 +116,21 @@ fn pattern9_snippet_matches_patterns_md() {
         .and_then(|s| s.split("// --- END PATTERN 9 ---").next())
         .unwrap();
     let doc = include_str!("../../../.agents/skills/rsysdsl-modeling/references/PATTERNS.md");
-    assert!(doc.contains(snippet.trim()), "PATTERNS.md Pattern 9 differs from the compiled snippet");
+    assert!(
+        doc.contains(snippet.trim()),
+        "PATTERNS.md Pattern 9 differs from the compiled snippet"
+    );
 }
 
 #[test]
 fn pattern9_audits_strict_and_refutes_as_documented() {
     let model = model();
     let audit = sysml_emit::audit_model_with_stdlib("kit", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{}", sysml_emit::emit_model(&model));
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{}",
+        sysml_emit::emit_model(&model)
+    );
 
     // Pro pack: 324000 J / 550 W = 589 s and 1.95 + 0.68 = 2.63 kg <= 2.7 kg; Compact: 236 s.
     let rep = sysml_emit::refute_with(&model, &sysml_emit::RefuteOptions::default()).unwrap();
@@ -135,7 +146,11 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
         },
     )
     .unwrap();
-    let b = rep.boundaries.iter().find(|b| b.at.starts_with("pro")).unwrap();
+    let b = rep
+        .boundaries
+        .iter()
+        .find(|b| b.at.starts_with("pro"))
+        .unwrap();
     assert!((b.value - 1080.0).abs() < 1e-3, "{b:?}");
     assert_eq!(b.feasible_side, "below");
 
@@ -143,12 +158,19 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
     let rep = sysml_emit::refute_with(
         &model,
         &sysml_emit::RefuteOptions {
-            limits: sysml_emit::RefuteLimits { max_mass_kg: Some(2.5), ..Default::default() },
+            limits: sysml_emit::RefuteLimits {
+                max_mass_kg: Some(2.5),
+                ..Default::default()
+            },
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(rep.status, sysml_emit::RefuteStatus::Refuted);
-    let core: Vec<&str> = rep.minimal_unsat_core.iter().map(|c| c.id.as_str()).collect();
+    let core: Vec<&str> = rep
+        .minimal_unsat_core
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
     assert_eq!(core, ["KIT-001@Kit#1", "CLI-MAX-MASS"]);
 }

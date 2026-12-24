@@ -10,10 +10,10 @@ use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, UnaryOp};
 use sysmlv2_syntax::parser::parse_source;
 
-use crate::codegen_structure::Enums;
 use crate::codegen::{
     emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, to_pascal_ident, to_snake_ident,
 };
+use crate::codegen_structure::Enums;
 
 type Res<T> = Result<T, String>;
 
@@ -155,7 +155,9 @@ impl<'a> Behaviors<'a> {
         let started = Err(format!("`{}` performs itself", a.name));
         self.done.borrow_mut().insert(a.name.clone(), started);
         let result = self.convert_action(a);
-        self.done.borrow_mut().insert(a.name.clone(), result.clone());
+        self.done
+            .borrow_mut()
+            .insert(a.name.clone(), result.clone());
         result
     }
 
@@ -265,7 +267,11 @@ impl<'a> Behaviors<'a> {
         let law = c.rate_of.as_ref().map(|f| self.law(f)).transpose()?;
         let _ = writeln!(out, "    #[sysml::calc{}]", law.unwrap_or_default());
         let params = params.join(", ");
-        let _ = writeln!(out, "    pub fn {name}({params}) -> {} {{", rust_type(&returns));
+        let _ = writeln!(
+            out,
+            "    pub fn {name}({params}) -> {} {{",
+            rust_type(&returns)
+        );
         let _ = writeln!(out, "{}        {value}\n    }}", code.out);
         alias(&c.name, "calc", &name, &mut out);
         Ok(out)
@@ -278,7 +284,11 @@ impl<'a> Behaviors<'a> {
             of.iter().any(|a| a.name.as_deref() == Some(*name))
         });
         let (part, name) = known.ok_or(format!("`{feature}` is not a feature of the model"))?;
-        Ok(format!("(rate_of = {}::{})", to_pascal_ident(part), to_snake_ident(name)))
+        Ok(format!(
+            "(rate_of = {}::{})",
+            to_pascal_ident(part),
+            to_snake_ident(name)
+        ))
     }
 
     // ---- state machines ----
@@ -326,7 +336,10 @@ impl<'a> Behaviors<'a> {
         let mut variants = BTreeSet::new();
         for state in &s.states {
             if !variants.insert(to_pascal_ident(&state.name)) {
-                return Err(format!("two states become `{}`", to_pascal_ident(&state.name)));
+                return Err(format!(
+                    "two states become `{}`",
+                    to_pascal_ident(&state.name)
+                ));
             }
         }
         let known = |name: &str| s.states.iter().any(|st| st.name == name);
@@ -368,8 +381,16 @@ impl<'a> Behaviors<'a> {
                 let _ = writeln!(out, "        #[sysml::{key}({call})]");
             }
         }
-        for t in machine.transitions.iter().filter(|t| t.source == state.name) {
-            let _ = writeln!(out, "        #[sysml::transition({})]", self.transition(machine, t)?);
+        for t in machine
+            .transitions
+            .iter()
+            .filter(|t| t.source == state.name)
+        {
+            let _ = writeln!(
+                out,
+                "        #[sysml::transition({})]",
+                self.transition(machine, t)?
+            );
         }
         let _ = writeln!(out, "        {variant},");
         Ok(())
@@ -400,7 +421,9 @@ impl<'a> Behaviors<'a> {
         let scope = self.machine_scope(machine, Some(t));
         if let Some(item) = &t.trigger {
             if !self.attributes.contains_key(simple(item)) {
-                return Err(format!("`{item}`, which it accepts, is not an item of the model"));
+                return Err(format!(
+                    "`{item}`, which it accepts, is not an item of the model"
+                ));
             }
             args.push(format!("on = {}", to_pascal_ident(simple(item))));
         }
@@ -423,7 +446,10 @@ impl<'a> Behaviors<'a> {
             args.push(format!("effect = \"{}\"", escape_rust_str(e)));
         }
         if let Some(a) = &t.effect_action {
-            args.push(format!("effect = {}", self.action_call(machine, Some(t), a)?));
+            args.push(format!(
+                "effect = {}",
+                self.action_call(machine, Some(t), a)?
+            ));
         }
         if let Some(d) = &t.doc {
             args.push(format!("doc = \"{}\"", escape_rust_str(d)));
@@ -448,7 +474,10 @@ impl<'a> Behaviors<'a> {
             && a.multiplicity.is_none()
             && a.redefines.is_empty();
         let (true, Some(def)) = (plain, &a.type_name) else {
-            return Err(format!("action `{}` is not the use of an action definition", a.name));
+            return Err(format!(
+                "action `{}` is not the use of an action definition",
+                a.name
+            ));
         };
         self.machine_scope(machine, event)
             .call(&a.name, def, &a.arguments, 1)
@@ -458,7 +487,10 @@ impl<'a> Behaviors<'a> {
 /// `pub type SwitchOff = __sysml_action_marker_switch_off;`
 fn alias(def: &str, kind: &str, function: &str, out: &mut String) {
     let ty = to_pascal_ident(def);
-    let _ = writeln!(out, "    pub type {ty} = __sysml_{kind}_marker_{function};\n");
+    let _ = writeln!(
+        out,
+        "    pub type {ty} = __sysml_{kind}_marker_{function};\n"
+    );
 }
 
 /// The code of one function, or of the expressions of one state machine.
@@ -496,7 +528,10 @@ impl<'b> Code<'b> {
     fn param(&mut self, p: &ActionParam, body: &[BodyStep]) -> Res<String> {
         let ty = match simple(&p.type_name) {
             "Occurrence" => Ty::Receiver,
-            t => self.all.value_type(t).unwrap_or_else(|_| Ty::Def(t.to_string())),
+            t => self
+                .all
+                .value_type(t)
+                .unwrap_or_else(|_| Ty::Def(t.to_string())),
         };
         let rust = self.declare(&p.name, ty.clone())?;
         let ty = match &ty {
@@ -506,7 +541,9 @@ impl<'b> Code<'b> {
                 if items.is_empty() {
                     return Err(format!("nothing is sent to `{}`", p.name));
                 }
-                let items = items.iter().map(|i| format!("Receives<{}> + ", to_pascal_ident(i)));
+                let items = items
+                    .iter()
+                    .map(|i| format!("Receives<{}> + ", to_pascal_ident(i)));
                 format!("(impl {}?Sized)", items.collect::<String>())
             }
             Ty::Def(d) if self.all.attributes.contains_key(d) => to_pascal_ident(d),
@@ -556,7 +593,10 @@ impl<'b> Code<'b> {
                 }
                 let mutability = ["", "mut "][self.mutable.contains(name) as usize];
                 let name = self.declare(name, ty)?;
-                self.line(level, &format!("let {mutability}{name}{annotation} = {value};"));
+                self.line(
+                    level,
+                    &format!("let {mutability}{name}{annotation} = {value};"),
+                );
             }
             ActionNode::Assign { target, value } => {
                 let (target, want) = self.expr_text(target)?;
@@ -658,13 +698,17 @@ impl<'b> Code<'b> {
         let Some(action) = self.all.actions.get(def) else {
             return Err(format!("`{def}` is not an action of the model"));
         };
-        self.all.action(action).map_err(|e| format!("`{def}`: {e}"))?;
+        self.all
+            .action(action)
+            .map_err(|e| format!("`{def}`: {e}"))?;
         let expected = match n {
             1 => lower_first(def),
             n => format!("{}{n}", lower_first(def)),
         };
         if name != expected {
-            return Err(format!("the use of `{def}` is called `{name}`, not `{expected}`"));
+            return Err(format!(
+                "the use of `{def}` is called `{name}`, not `{expected}`"
+            ));
         }
         let mut args = Vec::new();
         for p in &action.params {
@@ -700,7 +744,11 @@ impl<'b> Code<'b> {
             let field = field.ok_or(format!("`{item}` has no `{name}`"))?;
             let want = self.all.attribute_type(field)?;
             let (value, ty) = self.expr(value)?;
-            fields.push(format!("{}: {}", rust_name(name)?, coerce(value, &ty, &want)?));
+            fields.push(format!(
+                "{}: {}",
+                rust_name(name)?,
+                coerce(value, &ty, &want)?
+            ));
         }
         match fields.is_empty() {
             true => Ok(ty),
@@ -717,10 +765,12 @@ impl<'b> Code<'b> {
         };
         match (unit.map(|u| &u.kind), self.expr(value)?) {
             (Some(ExprKind::Ref(u)), (v, Ty::Real)) if last(u) == "s" => Ok(v),
-            (Some(ExprKind::Ref(u)), (v, Ty::Int)) if last(u) == "s" => Ok(match v.parse::<u64>() {
-                Ok(_) => format!("{v}.0"),
-                Err(_) => return Err(format!("`{text}` is not a real number of seconds")),
-            }),
+            (Some(ExprKind::Ref(u)), (v, Ty::Int)) if last(u) == "s" => {
+                Ok(match v.parse::<u64>() {
+                    Ok(_) => format!("{v}.0"),
+                    Err(_) => return Err(format!("`{text}` is not a real number of seconds")),
+                })
+            }
             (None, (v, Ty::Quantity)) => Ok(v),
             _ => Err(format!("`{text}` is not a time in seconds")),
         }
@@ -843,12 +893,20 @@ impl<'b> Code<'b> {
             let is_enum = matches!(ty, Ty::Enum(_));
             if matches!(ty, Ty::Def(_) | Ty::Receiver)
                 || (is_enum && !matches!(symbol, "==" | "!="))
-                || (ty == Ty::Bool && !gives_bool) {
+                || (ty == Ty::Bool && !gives_bool)
+            {
                 return Err(format!("`{a} {symbol} {b}` is not about numbers"));
             }
             // A cast before `<` would read as the start of type arguments.
-            let a = if symbol.starts_with('<') && a.ends_with("as f64") { format!("({a})") } else { a };
-            Ok((format!("{a} {symbol} {b}"), if gives_bool { Ty::Bool } else { ty }))
+            let a = if symbol.starts_with('<') && a.ends_with("as f64") {
+                format!("({a})")
+            } else {
+                a
+            };
+            Ok((
+                format!("{a} {symbol} {b}"),
+                if gives_bool { Ty::Bool } else { ty },
+            ))
         }))
     }
 
@@ -892,7 +950,11 @@ impl<'b> Code<'b> {
         if let ("min" | "max", [a, b]) = (name, &args[..]) {
             let (a, b, ty) = same_type(a.clone(), b.clone())?;
             // `1.0.min(x)` has no type for Rust.
-            let a = if a.parse::<f64>().is_ok() { format!("{a}_{}", rust_type(&ty)) } else { a };
+            let a = if a.parse::<f64>().is_ok() {
+                format!("{a}_{}", rust_type(&ty))
+            } else {
+                a
+            };
             let a = if a.contains(' ') { format!("({a})") } else { a };
             return Ok((format!("{a}.{name}({b})"), ty));
         }
@@ -1052,9 +1114,10 @@ fn parse_expr(text: &str) -> Res<Expr> {
     let parsed = parse_source(&format!("attribute x = {text};"));
     let member = parsed.unit.members.into_iter().next();
     match member.map(|m| m.kind) {
-        Some(ast::MemberKind::Usage(u)) if parsed.diagnostics.is_empty() => {
-            u.value.map(|v| v.expr).ok_or_else(|| format!("`{text}` is empty"))
-        }
+        Some(ast::MemberKind::Usage(u)) if parsed.diagnostics.is_empty() => u
+            .value
+            .map(|v| v.expr)
+            .ok_or_else(|| format!("`{text}` is empty")),
         _ => Err(format!("`{text}` is not an expression")),
     }
 }
@@ -1074,7 +1137,10 @@ fn constructor(text: &str) -> Res<(String, Vec<(String, Expr)>)> {
     let mut values = Vec::new();
     for a in args {
         let name = a.name.as_ref().map(last).map(str::to_string);
-        values.push((name.ok_or(format!("a value in `{text}` has no name"))?, a.value));
+        values.push((
+            name.ok_or(format!("a value in `{text}` has no name"))?,
+            a.value,
+        ));
     }
     Ok((last(q).to_string(), values))
 }

@@ -421,11 +421,7 @@ mod tests {
     fn solar_system_lints_clean() {
         let model = build_model();
         let lint = lint_model("solar-system", &model);
-        assert!(
-            lint.clean,
-            "solar-system lint failed: {:#?}",
-            lint.findings
-        );
+        assert!(lint.clean, "solar-system lint failed: {:#?}", lint.findings);
     }
 
     #[test]
@@ -457,11 +453,8 @@ mod tests {
         );
 
         // 4. Sun-Earth gravitational force (~3.542e22 N) via sysml-std gravitational_force_n
-        let force = gravitational_force_n(
-            sun.mass.value,
-            earth.mass.value,
-            earth.orbital_radius.value,
-        );
+        let force =
+            gravitational_force_n(sun.mass.value, earth.mass.value, earth.orbital_radius.value);
         assert!(
             (force - 3.542e22).abs() < 1.0e20,
             "unexpected Sun-Earth gravitational force: {force}"

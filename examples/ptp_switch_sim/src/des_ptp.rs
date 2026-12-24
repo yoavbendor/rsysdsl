@@ -134,8 +134,8 @@ impl SteerableClock {
 
         if self.last_sync_ns.is_some() && !anomalous && self.nominal_interval_s > 0.0 {
             let implied_ppm = (offset_s / self.nominal_interval_s) * 1e6;
-            let step = (-K_INTEGRAL_GAIN * implied_ppm)
-                .clamp(-K_MAX_FREQ_STEP_PPM, K_MAX_FREQ_STEP_PPM);
+            let step =
+                (-K_INTEGRAL_GAIN * implied_ppm).clamp(-K_MAX_FREQ_STEP_PPM, K_MAX_FREQ_STEP_PPM);
             self.freq_integral_ppm =
                 (self.freq_integral_ppm + step).clamp(-K_FREQ_CLAMP_PPM, K_FREQ_CLAMP_PPM);
         }
@@ -174,7 +174,12 @@ pub struct StrictPriorityPort {
 }
 
 impl StrictPriorityPort {
-    pub fn new(capacity: usize, untagged_class: usize, bit_rate_hz: f64, prop_delay_ns: u64) -> Self {
+    pub fn new(
+        capacity: usize,
+        untagged_class: usize,
+        bit_rate_hz: f64,
+        prop_delay_ns: u64,
+    ) -> Self {
         Self {
             capacity,
             untagged_class: untagged_class.min(1),
@@ -337,9 +342,7 @@ pub enum PtpEvent {
     /// Bridge receives Sync from GM (after GM->Bridge propagation delay).
     BridgeRxSync { origin_gm_ns: f64 },
     /// Congested egress port (`swCore -> client[0]`) finishes serializing a frame.
-    CongestedPortTxDone {
-        ptp_origin_gm_ns: Option<f64>,
-    },
+    CongestedPortTxDone { ptp_origin_gm_ns: Option<f64> },
     /// Client `idx` receives Sync (SFD-equivalent arrival time).
     ClientRxSync {
         client_idx: usize,
@@ -510,12 +513,14 @@ impl DesScenario for PtpNetworkScenario {
                 if let Some(origin_at_enqueue_ns) = ptp_origin_gm_ns {
                     let prop = self.cfg.link_prop_delay_ns;
                     let ser_ns = self.congested_egress.ser_ns(PTP_SYNC_BYTES);
-                    let sfd_arrival = SimTimeNs(now.as_ns().saturating_sub(ser_ns).saturating_add(prop));
+                    let sfd_arrival =
+                        SimTimeNs(now.as_ns().saturating_sub(ser_ns).saturating_add(prop));
                     queue.schedule(
                         sfd_arrival.max(now),
                         PtpEvent::ClientRxSync {
                             client_idx: 0,
-                            reconstructed_gm_ns: origin_at_enqueue_ns + prop as f64
+                            reconstructed_gm_ns: origin_at_enqueue_ns
+                                + prop as f64
                                 + (sfd_arrival.as_ns().saturating_sub(now.as_ns()) as f64)
                                 - (prop as f64 - ser_ns as f64).min(0.0),
                         },
@@ -571,8 +576,14 @@ impl DesScenario for PtpNetworkScenario {
 
     fn signals(&self) -> Vec<(&'static str, f64)> {
         vec![
-            ("swCore.bridge_offset_us", self.bridge_clock.last_offset_s * 1e6),
-            ("sink.sink_offset_us", self.client_clocks[0].last_offset_s * 1e6),
+            (
+                "swCore.bridge_offset_us",
+                self.bridge_clock.last_offset_s * 1e6,
+            ),
+            (
+                "sink.sink_offset_us",
+                self.client_clocks[0].last_offset_s * 1e6,
+            ),
             (
                 "sink.sink_peak_offset_us",
                 self.client_clocks[0].peak_abs_offset_s * 1e6,

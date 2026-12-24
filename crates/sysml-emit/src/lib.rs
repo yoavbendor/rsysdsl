@@ -13,8 +13,8 @@ pub mod emit_cli;
 pub mod evidence;
 pub mod expr_eval;
 pub mod ir_validate;
-pub mod lint;
 pub mod layer_proposal;
+pub mod lint;
 pub mod product_line;
 pub mod product_line_view;
 pub mod reconcile;
@@ -53,14 +53,11 @@ pub use codependence::{
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use emit::{
-    budget_metadata_package, units_metadata_package, emit_model, emit_package, escape_sysml_name,
-    model_has_budget_roles, model_has_pl_roles, emit_packages_separately, tbd_metadata_package,
+    budget_metadata_package, emit_model, emit_package, emit_packages_separately, escape_sysml_name,
+    model_has_budget_roles, model_has_pl_roles, tbd_metadata_package, units_metadata_package,
 };
-pub use sysml_ir::iso26262_metadata_package;
 pub use emit_cli::{emit_model_split_std, is_sysml_std_package};
-pub use ir_validate::{
-    validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport,
-};
+pub use ir_validate::{validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport};
 pub use lint::{
     lint_model, render_lint_markdown, LintFinding, LintReport, LintSeverity, LintSummary,
 };
@@ -81,14 +78,15 @@ pub use refute::{
 pub use resolve::qualify_requirement_refs;
 #[cfg(feature = "validate")]
 pub use review::{
-    render_review_markdown, review_model, review_units, PackageAtlasRow, ReviewFinding, ReviewOptions,
-    ReviewReport, ReviewSeverity, ReviewSummary, ReviewVerdict,
+    render_review_markdown, review_model, review_units, PackageAtlasRow, ReviewFinding,
+    ReviewOptions, ReviewReport, ReviewSeverity, ReviewSummary, ReviewVerdict,
 };
 pub use safety_report::{
     build_safety_report, render_safety_report_markdown, AsilDecompositionSummary, FaultCutSet,
     FmeaSummary, SafetyGoalSummary, SafetyReport,
 };
 pub use sw_rules::{check_software_rules, SOFTWARE_PACKAGE};
+pub use sysml_ir::iso26262_metadata_package;
 pub use tbd::{
     check_tbd_ratchet, collect_tbd_ledger, count_by_kind, model_has_tbd, overdue_at,
     render_tbd_markdown, tbd_ledger_report, TbdEntry, TbdLedger, TbdRatchet,

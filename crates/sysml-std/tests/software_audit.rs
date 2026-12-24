@@ -136,12 +136,24 @@ fn software_bases_are_abstract_with_units_and_no_numeric_defaults() {
         if let PackageMember::PartDef(p) = m {
             assert!(p.is_abstract, "{} must be abstract", p.name);
             for a in &p.attributes {
-                assert!(a.value.is_none(), "{}.{:?} carries a default", p.name, a.name);
+                assert!(
+                    a.value.is_none(),
+                    "{}.{:?} carries a default",
+                    p.name,
+                    a.name
+                );
             }
             seen.push(p.name.clone());
         }
     }
-    for want in ["SwTask", "SwPartition", "AiComponent", "SafetyGuardrail", "ComputeNode", "BusChannel"] {
+    for want in [
+        "SwTask",
+        "SwPartition",
+        "AiComponent",
+        "SafetyGuardrail",
+        "ComputeNode",
+        "BusChannel",
+    ] {
         assert!(seen.iter().any(|s| s == want), "missing {want}: {seen:?}");
     }
     let task = pkg
@@ -153,7 +165,11 @@ fn software_bases_are_abstract_with_units_and_no_numeric_defaults() {
         })
         .unwrap();
     for name in ["period", "deadline", "wcet"] {
-        let a = task.attributes.iter().find(|a| a.name.as_deref() == Some(name)).unwrap();
+        let a = task
+            .attributes
+            .iter()
+            .find(|a| a.name.as_deref() == Some(name))
+            .unwrap();
         assert_eq!(a.unit.as_deref(), Some("s"), "{name}");
     }
     let bus = pkg
@@ -164,8 +180,15 @@ fn software_bases_are_abstract_with_units_and_no_numeric_defaults() {
             _ => None,
         })
         .unwrap();
-    let latency = bus.attributes.iter().find(|a| a.name.as_deref() == Some("latency")).unwrap();
-    assert_eq!(latency.budget_role, Some(sysml_dsl::ir::BudgetRole::Latency));
+    let latency = bus
+        .attributes
+        .iter()
+        .find(|a| a.name.as_deref() == Some("latency"))
+        .unwrap();
+    assert_eq!(
+        latency.budget_role,
+        Some(sysml_dsl::ir::BudgetRole::Latency)
+    );
 }
 
 #[test]
@@ -175,8 +198,14 @@ fn specializing_model_passes_strict_audit() {
     pkgs.push(software_demo::sysml_package());
     let model = Model::new(pkgs);
     let text = emit_model(&model);
-    assert!(text.contains("part def SpeedEstimator :> AiComponent"), "{text}");
-    assert!(text.contains("allocation allocEstimator allocate estimator to ecu;"), "{text}");
+    assert!(
+        text.contains("part def SpeedEstimator :> AiComponent"),
+        "{text}"
+    );
+    assert!(
+        text.contains("allocation allocEstimator allocate estimator to ecu;"),
+        "{text}"
+    );
     let audit = audit_model_with_stdlib("software-demo", &model, None, None, true);
     assert!(
         audit.ok
@@ -216,15 +245,25 @@ fn safety_goal_without_ftti_emits_no_number_and_is_a_tbd() {
     assert_eq!(<ftti_demo::NoFtti as SafetyGoal>::FTTI_MS, None);
     assert_eq!(<ftti_demo::WithFtti as SafetyGoal>::FTTI_MS, Some(75));
 
-    let model = Model::new(vec![iso26262_metadata_package(), ftti_demo::sysml_package()]);
+    let model = Model::new(vec![
+        iso26262_metadata_package(),
+        ftti_demo::sysml_package(),
+    ]);
     let text = emit_model(&model);
     assert!(text.contains("fttiMs = 75;"), "{text}");
-    assert_eq!(text.matches("fttiMs =").count(), 1, "absent FTTI must emit no value:\n{text}");
+    assert_eq!(
+        text.matches("fttiMs =").count(),
+        1,
+        "absent FTTI must emit no value:\n{text}"
+    );
     assert!(!text.contains("fttiMs = 0"), "{text}");
 
     let ledger = sysml_emit::collect_tbd_ledger(&model);
     assert_eq!(ledger.len(), 1, "{ledger:#?}");
-    assert!(ledger[0].reason.contains("FTTI not given in the source"), "{ledger:#?}");
+    assert!(
+        ledger[0].reason.contains("FTTI not given in the source"),
+        "{ledger:#?}"
+    );
 
     let audit = audit_model_with_stdlib("ftti-demo", &model, None, None, true);
     assert!(

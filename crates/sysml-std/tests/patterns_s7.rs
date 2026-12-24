@@ -32,7 +32,11 @@ pub mod gradual_design {
     #[sysml::require_constraint(measured_flow >= min_flow)]
     #[derive(Debug, Clone, Copy)]
     pub struct PumpFlow {
-        #[sysml::attr(unit = "m^3/s", tbd_value = "spec section 4 gives no minimum flow", tbd_owner = "hydraulics")]
+        #[sysml::attr(
+            unit = "m^3/s",
+            tbd_value = "spec section 4 gives no minimum flow",
+            tbd_owner = "hydraulics"
+        )]
         pub min_flow: Quantity<f64>,
         #[sysml::attr(unit = "m^3/s", evidence)]
         pub measured_flow: Quantity<f64>,
@@ -43,12 +47,20 @@ pub mod gradual_design {
     #[sysml::specializes(AcMainsSupply)]
     #[derive(Debug, Clone, Copy)]
     pub struct Mains {
-        #[sysml::attr(redefines = "nominalVoltage", tbd_value = "spec names the supply, not its voltage", unit = "V")]
+        #[sysml::attr(
+            redefines = "nominalVoltage",
+            tbd_value = "spec names the supply, not its voltage",
+            unit = "V"
+        )]
         pub nominal_voltage: Quantity<f64>,
     }
 
     #[sysml::part]
-    #[sysml::tbd(reason = "pump supplier not selected", owner = "procurement", resolve_by = "preliminary")]
+    #[sysml::tbd(
+        reason = "pump supplier not selected",
+        owner = "procurement",
+        resolve_by = "preliminary"
+    )]
     #[sysml::satisfy(req = PumpFlow, id = "GD-001")]
     #[derive(Debug, Clone, Copy)]
     pub struct Pump {
@@ -91,10 +103,15 @@ fn model() -> Model {
 fn pattern8_snippet_is_in_patterns_md() {
     let md = include_str!("../../../.agents/skills/rsysdsl-modeling/references/PATTERNS.md");
     let src = include_str!("patterns_s7.rs");
-    let start = src.find("#[sysml::package(name = \"GradualDesign\")]").unwrap();
+    let start = src
+        .find("#[sysml::package(name = \"GradualDesign\")]")
+        .unwrap();
     let end = src.find("\nfn model()").unwrap();
     let snippet = src[start..end].trim();
-    assert!(md.contains(snippet), "PATTERNS.md Pattern 8 drifted from patterns_s7.rs");
+    assert!(
+        md.contains(snippet),
+        "PATTERNS.md Pattern 8 drifted from patterns_s7.rs"
+    );
 }
 
 #[test]
@@ -108,13 +125,22 @@ fn pattern8_audits_lints_and_gates_by_maturity() {
     );
     assert_eq!(audit.tbd_count, 5, "{:#?}", audit.tbd_ledger);
     let kinds: Vec<TbdKind> = audit.tbd_ledger.iter().map(|e| e.kind).collect();
-    for k in [TbdKind::Value, TbdKind::Element, TbdKind::Unit, TbdKind::Channel] {
+    for k in [
+        TbdKind::Value,
+        TbdKind::Element,
+        TbdKind::Unit,
+        TbdKind::Channel,
+    ] {
         assert!(kinds.contains(&k), "{kinds:?}");
     }
 
     sysml_emit::apply_maturity(&mut audit, TbdPhase::Preliminary, true);
     assert!(!audit.ok);
-    assert_eq!(audit.overdue_tbds.len(), 1, "only the supplier TBD is due at preliminary");
+    assert_eq!(
+        audit.overdue_tbds.len(),
+        1,
+        "only the supplier TBD is due at preliminary"
+    );
     sysml_emit::apply_maturity(&mut audit, TbdPhase::Release, true);
     assert_eq!(audit.overdue_tbds.len(), 5);
 

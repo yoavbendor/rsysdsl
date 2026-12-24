@@ -11,9 +11,7 @@ use sysmlv2_syntax::parser::parse_source;
 use sysmlv2_syntax::print::print_expr_source;
 use sysmlv2_syntax::span::LineIndex;
 
-use crate::behavior::{
-    is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped,
-};
+use crate::behavior::{is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedConstruct {
@@ -891,7 +889,9 @@ impl LifterCtx {
                         }
                         ast::MemberKind::Usage(u)
                             if u.kind == ast::UsageKind::Ref
-                                && all_redefines(&u.declaration).iter().any(|r| r == "baseType")
+                                && all_redefines(&u.declaration)
+                                    .iter()
+                                    .any(|r| r == "baseType")
                                 && u.value.is_some() =>
                         {
                             md.base_type = u
@@ -1383,7 +1383,8 @@ impl LifterCtx {
                 }
                 ast::UsageKind::Perform => {
                     self.stats.perform_actions += 1;
-                    pd.performs.push(self.lift_perform((file, pkg_name, &pd.name), lines, m, u));
+                    pd.performs
+                        .push(self.lift_perform((file, pkg_name, &pd.name), lines, m, u));
                     LastMemberKind::Other
                 }
                 ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -1648,7 +1649,12 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                po.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
+                                po.performs.push(self.lift_perform(
+                                    (file, pkg_name, &label),
+                                    lines,
+                                    m,
+                                    sub,
+                                ));
                             }
                             ast::UsageKind::AssertConstraint => {
                                 if let Some(expr) = extract_constraint_expr(sub) {
@@ -1793,7 +1799,12 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                pu.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
+                                pu.performs.push(self.lift_perform(
+                                    (file, pkg_name, &label),
+                                    lines,
+                                    m,
+                                    sub,
+                                ));
                                 last_kind = LastMemberKind::Other;
                             }
                             ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -2413,7 +2424,10 @@ fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
-    match s.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+    match s
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+    {
         // `'a'::'b'`, or one name with `::` in it: only the quotes tell which.
         Some(inner) if inner.contains("::") => s.to_string(),
         // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
@@ -2608,13 +2622,18 @@ fn unconsumed_body_members(u: &ast::Usage, lines: &LineIndex) -> Vec<(String, us
         let consumed = match &m.kind {
             ast::MemberKind::Doc(_) => true,
             ast::MemberKind::Usage(sub) => {
-                matches!(sub.kind, ast::UsageKind::Attribute | ast::UsageKind::Default)
-                    || is_tbd_metadata(sub)
+                matches!(
+                    sub.kind,
+                    ast::UsageKind::Attribute | ast::UsageKind::Default
+                ) || is_tbd_metadata(sub)
             }
             _ => false,
         };
         if !consumed {
-            out.push((member_kind_label(&m.kind), lines.line_col(m.span.start).line as usize));
+            out.push((
+                member_kind_label(&m.kind),
+                lines.line_col(m.span.start).line as usize,
+            ));
         }
     }
     out

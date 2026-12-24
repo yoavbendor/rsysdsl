@@ -6,8 +6,8 @@ use std::fmt::Write;
 
 use sysml_ir::*;
 
-use crate::codegen_safety::Safety;
 use crate::codegen::{escape_rust_str, to_pascal_ident, to_snake_ident};
+use crate::codegen_safety::Safety;
 
 /// How a part is written: a definition, or a struct that is a usage, with what goes beside it.
 #[derive(Default)]
@@ -81,7 +81,8 @@ fn simple(name: &str) -> &str {
 }
 
 fn is_many(m: &Option<Multiplicity>) -> bool {
-    m.as_ref().is_some_and(|m| m.upper == "*" || m.lower.is_some())
+    m.as_ref()
+        .is_some_and(|m| m.upper == "*" || m.lower.is_some())
 }
 
 /// The enumerations of the packages of a model, each with its Rust path.
@@ -201,12 +202,14 @@ impl<'a> Features<'a> {
 
     fn inherited_port(&self, p: &PartDef, name: &str, depth: usize) -> Option<(String, bool)> {
         let bases = p.specializes.iter().filter(|_| depth < 32);
-        bases.filter_map(|b| self.parts.get(simple(b))).find_map(|base| {
-            let q = base.ports.iter().find(|q| q.name == name);
-            q.filter(|q| !q.type_name.trim().is_empty())
-                .map(|q| (q.type_name.clone(), q.conjugated))
-                .or_else(|| self.inherited_port(base, name, depth + 1))
-        })
+        bases
+            .filter_map(|b| self.parts.get(simple(b)))
+            .find_map(|base| {
+                let q = base.ports.iter().find(|q| q.name == name);
+                q.filter(|q| !q.type_name.trim().is_empty())
+                    .map(|q| (q.type_name.clone(), q.conjugated))
+                    .or_else(|| self.inherited_port(base, name, depth + 1))
+            })
     }
 
     fn has_field(&self, part: &str, name: &str, depth: usize) -> bool {
@@ -219,7 +222,9 @@ impl<'a> Features<'a> {
             || p.ports.iter().any(|q| q.name == name)
             || p.items.iter().any(|i| i.name == name)
             || p.requirements.iter().any(|r| r.name == name)
-            || p.specializes.iter().any(|b| self.has_field(b, name, depth + 1))
+            || p.specializes
+                .iter()
+                .any(|b| self.has_field(b, name, depth + 1))
     }
 
     fn step(&self, at: At<'a>, name: &str) -> Option<(String, At<'a>, String)> {
@@ -227,11 +232,19 @@ impl<'a> Features<'a> {
         let end = |ty: &str| Some((field.clone(), At::End, simple(ty).to_string()));
         match at {
             At::Part(p) => {
-                if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
+                if let Some(a) = p
+                    .attributes
+                    .iter()
+                    .find(|a| attribute_name(a) == Some(name))
+                {
                     return end(&format!("={}", self.enums.attribute_type(a)));
                 }
                 if let Some(i) = p.items.iter().find(|i| i.name == name) {
-                    return if i.multiplicity.is_none() { end(&i.type_name) } else { None };
+                    return if i.multiplicity.is_none() {
+                        end(&i.type_name)
+                    } else {
+                        None
+                    };
                 }
                 if let Some(q) = p.ports.iter().find(|q| q.name == name) {
                     let at = self.ports.get(simple(&q.type_name));
@@ -239,7 +252,10 @@ impl<'a> Features<'a> {
                     return Some((field, at, format!("port {}", q.type_name)));
                 }
                 let u = p.parts.iter().find(|u| {
-                    let own = u.name.as_deref().or(u.redefines.first().map(|r| r.as_str()));
+                    let own = u
+                        .name
+                        .as_deref()
+                        .or(u.redefines.first().map(|r| r.as_str()));
                     own.map(simple) == Some(name)
                 })?;
                 let at = self.of_usage(u);
@@ -248,7 +264,11 @@ impl<'a> Features<'a> {
                 Some((format!("{field}{index}"), at, format!("part {ty}")))
             }
             At::Port(p) => {
-                if let Some(a) = p.attributes.iter().find(|a| attribute_name(a) == Some(name)) {
+                if let Some(a) = p
+                    .attributes
+                    .iter()
+                    .find(|a| attribute_name(a) == Some(name))
+                {
                     return end(&format!("={}", self.enums.attribute_type(a)));
                 }
                 end(&p.items.iter().find(|i| i.name == name)?.type_name)
@@ -329,7 +349,11 @@ impl<'a> Features<'a> {
                 false => format!("{key} = {end}, {key}_sysml = {}", quoted(path)),
             }
         });
-        format!("#[sysml::allocate({}{})]", name.collect::<String>(), ends.join(", "))
+        format!(
+            "#[sysml::allocate({}{})]",
+            name.collect::<String>(),
+            ends.join(", ")
+        )
     }
 
     /// `#[sysml::bind(..)]`
@@ -345,7 +369,11 @@ impl<'a> Features<'a> {
                 quoted(&b.lhs),
                 quoted(&b.rhs)
             ),
-            None => format!("#[sysml::bind({} = {}{name})]", quoted(&b.lhs), quoted(&b.rhs)),
+            None => format!(
+                "#[sysml::bind({} = {}{name})]",
+                quoted(&b.lhs),
+                quoted(&b.rhs)
+            ),
         }
     }
 }
@@ -380,9 +408,10 @@ fn setting(a: &AttributeUsage) -> Option<String> {
 
 /// What of an attribute the Rust form cannot say.
 pub(crate) fn attribute_gap(a: &AttributeUsage) -> Option<&'static str> {
-    let gaps = [
-        (!a.nested_attributes.is_empty(), "attributes of an attribute"),
-    ];
+    let gaps = [(
+        !a.nested_attributes.is_empty(),
+        "attributes of an attribute",
+    )];
     gaps.iter().find(|g| g.0).map(|g| g.1)
 }
 
@@ -403,7 +432,10 @@ pub(crate) fn port_gap(q: &PortUsage) -> Option<&'static str> {
     let same_name = q.redefines == [q.name.as_str()];
     let gaps = [
         (!q.attributes.is_empty(), "values of its own"),
-        (same_name && !q.type_name.is_empty(), "redefined with a type of its own"),
+        (
+            same_name && !q.type_name.is_empty(),
+            "redefined with a type of its own",
+        ),
     ];
     gaps.iter().find(|g| g.0).map(|g| g.1)
 }

@@ -162,7 +162,10 @@ pub fn require_unit_decl(
             return Ok(());
         }
     }
-    if kv.get_all_str("subsets").iter().any(|s| s.starts_with("ISQ::"))
+    if kv
+        .get_all_str("subsets")
+        .iter()
+        .any(|s| s.starts_with("ISQ::"))
         || kv.get_str("expr").is_some()
     {
         return Ok(());
@@ -407,7 +410,11 @@ pub fn sysml_fields_impl(ident: &syn::Ident, fields: &syn::Fields) -> syn::Resul
             let rust = f.ident.as_ref().unwrap().to_string();
             let key = field_sysml_key(f)?;
             let unit = units.get(&rust).cloned().unwrap_or_default();
-            let unit = if unit.is_empty() || units::is_known_unit(&unit) { unit } else { String::new() };
+            let unit = if unit.is_empty() || units::is_known_unit(&unit) {
+                unit
+            } else {
+                String::new()
+            };
             rows.push(quote!((#rust, #key, #unit)));
         }
     }
@@ -655,7 +662,9 @@ impl DimEval for ConstEval {
         };
         let known = match e {
             Expr::Field(f) => match (of(&f.base), &f.member) {
-                (Some(Name::Modeled(ty)), Member::Named(m)) => Some(Self::field(ty, &m.to_string())),
+                (Some(Name::Modeled(ty)), Member::Named(m)) => {
+                    Some(Self::field(ty, &m.to_string()))
+                }
                 _ => None,
             },
             _ => match of(e) {
@@ -818,7 +827,9 @@ impl ConstEval {
     /// `Item { field: value }`
     fn item(&mut self, item: &syn::ExprStruct) -> syn::Result<()> {
         for f in &item.fields {
-            let Member::Named(name) = &f.member else { continue };
+            let Member::Named(name) = &f.member else {
+                continue;
+            };
             let to = Self::field(&item.path, &name.to_string());
             let from = walk(&f.expr, self)?;
             let target: Expr = syn::parse_quote!(#name);

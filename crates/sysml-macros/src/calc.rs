@@ -93,7 +93,13 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
             let type_name = fkv
                 .get_str("ty")
                 .or_else(|| fkv.get_str("type"))
-                .unwrap_or_else(|| if subsets.is_some() { String::new() } else { rust_ty });
+                .unwrap_or_else(|| {
+                    if subsets.is_some() {
+                        String::new()
+                    } else {
+                        rust_ty
+                    }
+                });
             let mult = fkv
                 .get_str("mult")
                 .map(|m| parse_multiplicity_str(&m))
@@ -172,7 +178,9 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     let sysml_name = extract_sysml_name_override(&func.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| snake_to_camel(&fn_ident.to_string()));
-    let return_name = kv.get_str("return_name").unwrap_or_else(|| "result".to_string());
+    let return_name = kv
+        .get_str("return_name")
+        .unwrap_or_else(|| "result".to_string());
 
     let mut roots = Roots::default();
     let mut bindings: BTreeMap<String, String> = BTreeMap::new();
@@ -412,9 +420,7 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
             FnArg::Receiver(_) => None,
         })
         .collect();
-    let is_changed = |p: &&&syn::PatType| {
-        matches!(&*p.ty, syn::Type::Reference(r) if *r.elem == syn::parse_quote!(#part))
-    };
+    let is_changed = |p: &&&syn::PatType| matches!(&*p.ty, syn::Type::Reference(r) if *r.elem == syn::parse_quote!(#part));
     let Some(changed) = typed.iter().find(is_changed) else {
         let part = quote!(#part).to_string();
         let help = format!("the law needs a parameter `&{part}`, whose feature changes");
@@ -428,7 +434,8 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
     let args = typed.iter().map(|p| &p.pat);
     let (vis, name) = (&func.vis, &func.sig.ident);
     let step = format_ident!("{name}_step");
-    let doc = format!("Changes `{field}` by [`{name}`] over `dt_s` seconds; the rest stays as it is.");
+    let doc =
+        format!("Changes `{field}` by [`{name}`] over `dt_s` seconds; the rest stays as it is.");
     let written = format!("feature.{}", quoted(&snake_to_camel(&field.to_string())));
     let name_of = quote!(::std::option::Option::Some(::std::format!(
         "{}::{}",
@@ -460,11 +467,13 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
 pub fn calc_probe_supported(func: &ItemFn) -> bool {
     fn numeric(ty: &syn::Type) -> bool {
         match ty {
-            syn::Type::Path(tp) => tp.path.segments.len() == 1
-                && matches!(
-                    tp.path.segments[0].ident.to_string().as_str(),
-                    "f64" | "f32" | "i64" | "i32" | "u64" | "u32" | "usize"
-                ),
+            syn::Type::Path(tp) => {
+                tp.path.segments.len() == 1
+                    && matches!(
+                        tp.path.segments[0].ident.to_string().as_str(),
+                        "f64" | "f32" | "i64" | "i32" | "u64" | "u32" | "usize"
+                    )
+            }
             _ => false,
         }
     }

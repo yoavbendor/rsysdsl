@@ -7,9 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
-use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 use sysml_net::columnar::RunFormat;
 use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
+use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum CliTopology {

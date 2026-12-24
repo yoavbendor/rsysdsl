@@ -1052,7 +1052,10 @@ mod tests {
 
         // The door stops everything; closing it goes on with the wash.
         assert!(cycle.dispatch(50.0, &door(0.0), &mut mcu).moved());
-        assert_eq!((cycle.state(), commands(&mcu)), (DoorOpenPause, (false, false, false)));
+        assert_eq!(
+            (cycle.state(), commands(&mcu)),
+            (DoorOpenPause, (false, false, false))
+        );
         assert!(cycle.dispatch(60.0, &door(1.0), &mut mcu).moved());
 
         // Time alone does not end the wash: the water has to be hot.
@@ -1072,7 +1075,10 @@ mod tests {
             flood_detected_flag: 0.0,
         };
         assert!(cycle.dispatch(1580.0, &done, &mut mcu).moved());
-        assert_eq!((cycle.state(), commands(&mcu)), (Idle, (false, false, false)));
+        assert_eq!(
+            (cycle.state(), commands(&mcu)),
+            (Idle, (false, false, false))
+        );
 
         // A flood while filling isolates the heater and drains.
         cycle.dispatch(1600.0, &start, &mut mcu);
@@ -1082,7 +1088,10 @@ mod tests {
         };
         assert!(cycle.dispatch(1610.0, &flood, &mut mcu).moved());
         cycle.advance(1610.0, &mut mcu);
-        assert_eq!((cycle.state(), commands(&mcu)), (FloodFault, (false, false, true)));
+        assert_eq!(
+            (cycle.state(), commands(&mcu)),
+            (FloodFault, (false, false, true))
+        );
         assert!(cycle.dispatch(1620.0, &done, &mut mcu).moved());
         assert_eq!(cycle.state(), Drain);
     }

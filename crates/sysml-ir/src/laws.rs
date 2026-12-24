@@ -60,7 +60,11 @@ pub fn integrate(x: f64, dt_s: f64, mut rate: impl FnMut(f64) -> f64) -> f64 {
     if is_line {
         let grown = slope * dt_s;
         // exp(z) - 1 over z, which is 1 at z = 0.
-        let factor = if grown.abs() < 1e-12 { 1.0 } else { grown.exp_m1() / grown };
+        let factor = if grown.abs() < 1e-12 {
+            1.0
+        } else {
+            grown.exp_m1() / grown
+        };
         return x + at_x * dt_s * factor;
     }
     let parts = (slope.abs() * dt_s * 20.0).ceil().clamp(4.0, 10_000.0);

@@ -333,7 +333,11 @@ pub mod sysml_std_flows {
 
     /// Sensible heating energy: `E = m * c_p * dT`.
     #[sysml::calc]
-    pub fn sensible_heat_energy_j(mass_kg: f64, specific_heat_j_kg_k: f64, delta_temp_k: f64) -> f64 {
+    pub fn sensible_heat_energy_j(
+        mass_kg: f64,
+        specific_heat_j_kg_k: f64,
+        delta_temp_k: f64,
+    ) -> f64 {
         mass_kg * specific_heat_j_kg_k * delta_temp_k
     }
 

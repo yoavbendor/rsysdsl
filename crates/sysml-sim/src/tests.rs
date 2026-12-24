@@ -88,7 +88,10 @@ fn zero_crossing_fires_mode_change_mid_run() {
     let mut s = Decay::new(0.1);
     let r = run(&mut s);
     let tc = s.crossed_at.expect("x crosses 0.5");
-    assert!((tc - std::f64::consts::LN_2).abs() < 0.01, "crossing at {tc}");
+    assert!(
+        (tc - std::f64::consts::LN_2).abs() < 0.01,
+        "crossing at {tc}"
+    );
     let modes: Vec<_> = r
         .trace
         .events
@@ -553,10 +556,12 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
             self.x += self.step_dx;
         }
         fn monitors(&self) -> Vec<Monitor<Self>> {
-            vec![Monitor::verified_by::<MyVerifCase, RampLimit>(|s: &Self| RampLimit {
-                actual: s.x,
-                limit: 0.5,
-            })]
+            vec![Monitor::verified_by::<MyVerifCase, RampLimit>(
+                |s: &Self| RampLimit {
+                    actual: s.x,
+                    limit: 0.5,
+                },
+            )]
         }
     }
 
@@ -591,4 +596,3 @@ fn verdict_default_serializes_without_optional_keys() {
     let roundtrip: Verdict = serde_json::from_value(json_val).expect("Verdict deserializes");
     assert_eq!(roundtrip, v);
 }
-

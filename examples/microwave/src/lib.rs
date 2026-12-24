@@ -772,7 +772,10 @@ mod tests {
             report.clean && report.summary.warning_count == 0,
             "lint report had warnings: {report:#?}"
         );
-        assert_eq!(report.summary.info_count, 0, "lint report had infos: {report:#?}");
+        assert_eq!(
+            report.summary.info_count, 0,
+            "lint report had infos: {report:#?}"
+        );
         println!(
             "LINT_OK: clean={}, warnings={}, infos={}, parts={}, specializations={}, redefinitions={}, reuse_pct={:.1}",
             report.clean,

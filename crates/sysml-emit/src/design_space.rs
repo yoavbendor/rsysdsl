@@ -91,13 +91,22 @@ impl std::str::FromStr for RangeSpec {
             return Err(format!("--range `{s}`: both bounds must use the same unit"));
         }
         if hi < lo {
-            return Err(format!("--range `{s}`: lower bound is above the upper bound"));
+            return Err(format!(
+                "--range `{s}`: lower bound is above the upper bound"
+            ));
         }
         let path = path.trim().to_string();
         if !path.contains('.') {
-            return Err(format!("--range `{s}`: the path must be `<Def>.<attribute>`"));
+            return Err(format!(
+                "--range `{s}`: the path must be `<Def>.<attribute>`"
+            ));
         }
-        Ok(RangeSpec { path, lo, hi, unit: ul.or(uh) })
+        Ok(RangeSpec {
+            path,
+            lo,
+            hi,
+            unit: ul.or(uh),
+        })
     }
 }
 
@@ -278,12 +287,16 @@ pub struct PointEval {
 impl PointEval {
     /// Every constraint passes (or is not applicable).
     pub fn feasible(&self, active: &[usize]) -> bool {
-        active.iter().all(|&i| self.outcomes[i].verdict == Verdict::Pass)
+        active
+            .iter()
+            .all(|&i| self.outcomes[i].verdict == Verdict::Pass)
     }
 
     /// Some constraint definitely fails.
     pub fn refuted_by(&self, active: &[usize]) -> bool {
-        active.iter().any(|&i| self.outcomes[i].verdict == Verdict::Fail)
+        active
+            .iter()
+            .any(|&i| self.outcomes[i].verdict == Verdict::Fail)
     }
 }
 
@@ -349,7 +362,11 @@ fn for_each_usage_mut(model: &mut Model, f: &mut dyn FnMut(&mut PartUsage)) {
             }
         }
     }
-    for pkg in model.packages.iter_mut().filter(|p| !is_sysml_std_package(p)) {
+    for pkg in model
+        .packages
+        .iter_mut()
+        .filter(|p| !is_sysml_std_package(p))
+    {
         walk(pkg, f);
     }
 }
@@ -443,7 +460,9 @@ impl<'m> DesignSpace<'m> {
             if u.is_ref {
                 return;
             }
-            let Some(t) = u.type_names.first() else { return };
+            let Some(t) = u.type_names.first() else {
+                return;
+            };
             let Some(v) = var_defs.iter().find(|v| v.name == simple(t)) else {
                 return;
             };
@@ -475,7 +494,9 @@ impl<'m> DesignSpace<'m> {
         let contexts: Vec<String> = if !opts.contexts.is_empty() {
             for c in &opts.contexts {
                 if idx.get(c).is_none() {
-                    return Err(format!("--context `{c}` is not a part definition of the model"));
+                    return Err(format!(
+                        "--context `{c}` is not a part definition of the model"
+                    ));
                 }
             }
             opts.contexts.clone()
@@ -484,7 +505,11 @@ impl<'m> DesignSpace<'m> {
             let pick = |names: BTreeSet<String>| -> Vec<String> {
                 roots
                     .iter()
-                    .filter(|r| reachable_types(&idx, r, true).iter().any(|t| names.contains(t)))
+                    .filter(|r| {
+                        reachable_types(&idx, r, true)
+                            .iter()
+                            .any(|t| names.contains(t))
+                    })
                     .cloned()
                     .collect()
             };
@@ -517,7 +542,8 @@ impl<'m> DesignSpace<'m> {
                     continue;
                 }
                 let scope = RequirementScope::new(model, req);
-                let bound: BTreeSet<&str> = s.bindings.iter().map(|b| b.attribute.as_str()).collect();
+                let bound: BTreeSet<&str> =
+                    s.bindings.iter().map(|b| b.attribute.as_str()).collect();
                 let mut list = Vec::new();
                 for (i, c) in req.require_constraints.iter().enumerate() {
                     match parse_expr(c) {
@@ -565,9 +591,24 @@ impl<'m> DesignSpace<'m> {
         }
         let lim = &opts.limits;
         for (id, flag, role, v) in [
-            ("CLI-MAX-MASS", "--max-mass-kg", BudgetRole::Mass, lim.max_mass_kg),
-            ("CLI-MAX-POWER", "--max-power-w", BudgetRole::Power, lim.max_power_w),
-            ("CLI-MAX-COST", "--max-cost-usd", BudgetRole::Cost, lim.max_cost_usd),
+            (
+                "CLI-MAX-MASS",
+                "--max-mass-kg",
+                BudgetRole::Mass,
+                lim.max_mass_kg,
+            ),
+            (
+                "CLI-MAX-POWER",
+                "--max-power-w",
+                BudgetRole::Power,
+                lim.max_power_w,
+            ),
+            (
+                "CLI-MAX-COST",
+                "--max-cost-usd",
+                BudgetRole::Cost,
+                lim.max_cost_usd,
+            ),
         ] {
             if let Some(limit) = v {
                 let unit = role_unit(role);
@@ -577,7 +618,11 @@ impl<'m> DesignSpace<'m> {
                         "total {} of {} <= {limit}{}",
                         role.as_str(),
                         contexts.join(" + "),
-                        if unit.is_empty() { String::new() } else { format!(" [{unit}]") }
+                        if unit.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{unit}]")
+                        }
                     ),
                     source: ConstraintSource::Total { role, limit },
                     unit: unit.to_string(),
@@ -619,7 +664,11 @@ impl<'m> DesignSpace<'m> {
 
     /// Number of grid points.
     pub fn point_count(&self) -> usize {
-        let d: usize = self.variations.iter().map(|v| v.variants.len().max(1)).product();
+        let d: usize = self
+            .variations
+            .iter()
+            .map(|v| v.variants.len().max(1))
+            .product();
         d * self.grid.pow(self.ranges.len() as u32)
     }
 
@@ -700,7 +749,11 @@ impl<'m> DesignSpace<'m> {
                 .map(|(a, v)| format!("{}={}", a.path, fmt_num(*v)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            id = if id.is_empty() { r } else { format!("{id} | {r}") };
+            id = if id.is_empty() {
+                r
+            } else {
+                format!("{id} | {r}")
+            };
         }
         id
     }
@@ -784,7 +837,11 @@ impl<'m> DesignSpace<'m> {
                     };
                     match t {
                         Some(v) => Outcome {
-                            verdict: if v <= limit + 1e-9 { Verdict::Pass } else { Verdict::Fail },
+                            verdict: if v <= limit + 1e-9 {
+                                Verdict::Pass
+                            } else {
+                                Verdict::Fail
+                            },
                             margin: Some(limit - v),
                             reasons: Vec::new(),
                         },
@@ -828,7 +885,8 @@ impl<'m> DesignSpace<'m> {
                     }
                     let mut per: Vec<Outcome> = Vec::new();
                     for inst in instances {
-                        let o = self.eval_at(m, c, req, satisfied_by, inst, &idx, &ev, &mut unbound);
+                        let o =
+                            self.eval_at(m, c, req, satisfied_by, inst, &idx, &ev, &mut unbound);
                         per.push(o);
                     }
                     combine_instances(per)
@@ -865,14 +923,18 @@ impl<'m> DesignSpace<'m> {
         };
         // The satisfy statement (with its bindings) from the satisfier's definition.
         let Some(sat) = idx.get(satisfied_by).and_then(|d| {
-            d.satisfies
-                .iter()
-                .find(|s| simple(&s.requirement) == req.name || Some(simple(&s.requirement)) == req.short_name.as_deref())
+            d.satisfies.iter().find(|s| {
+                simple(&s.requirement) == req.name
+                    || Some(simple(&s.requirement)) == req.short_name.as_deref()
+            })
         }) else {
             return Outcome {
                 verdict: Verdict::Error,
                 margin: None,
-                reasons: vec![format!("satisfy of `{}` not found on `{satisfied_by}`", req.name)],
+                reasons: vec![format!(
+                    "satisfy of `{}` not found on `{satisfied_by}`",
+                    req.name
+                )],
             };
         };
         let mut scope = RequirementScope::new(m, req);
@@ -929,7 +991,10 @@ impl<'m> DesignSpace<'m> {
                         return Outcome {
                             verdict: Verdict::Pass,
                             margin: None,
-                            reasons: vec![format!("not applicable at `{}`: assume `{a}` is false", inst.name)],
+                            reasons: vec![format!(
+                                "not applicable at `{}`: assume `{a}` is false",
+                                inst.name
+                            )],
                         }
                     }
                     None => {
@@ -1022,7 +1087,8 @@ fn collect_refs(e: &Expr, out: &mut Vec<String>) {
 fn combine_instances(per: Vec<Outcome>) -> Outcome {
     let pick = |v: Verdict| per.iter().filter(move |o| o.verdict == v);
     let min_margin = |it: &mut dyn Iterator<Item = &Outcome>| {
-        it.filter_map(|o| o.margin).fold(None, |a: Option<f64>, m| Some(a.map_or(m, |a| a.min(m))))
+        it.filter_map(|o| o.margin)
+            .fold(None, |a: Option<f64>, m| Some(a.map_or(m, |a| a.min(m))))
     };
     for v in [Verdict::Fail, Verdict::Error, Verdict::Unknown] {
         if pick(v).next().is_some() {
@@ -1036,7 +1102,11 @@ fn combine_instances(per: Vec<Outcome>) -> Outcome {
             }
             return Outcome {
                 verdict: v,
-                margin: if v == Verdict::Fail { min_margin(&mut pick(v)) } else { None },
+                margin: if v == Verdict::Fail {
+                    min_margin(&mut pick(v))
+                } else {
+                    None
+                },
                 reasons,
             };
         }
@@ -1051,7 +1121,9 @@ fn combine_instances(per: Vec<Outcome>) -> Outcome {
 
 /// Signed slack of a comparison atom (`l <= r` -> `r - l`), when both sides are known numbers.
 fn margin_of(atom: &Expr, scope: &RequirementScope<'_>, ev: &Evaluator<'_>) -> Option<f64> {
-    let Expr::Bin(op, l, r) = atom else { return None };
+    let Expr::Bin(op, l, r) = atom else {
+        return None;
+    };
     let a = ev.eval(l, scope).ok()?.as_f64()?;
     let b = ev.eval(r, scope).ok()?.as_f64()?;
     match op {
@@ -1112,7 +1184,9 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
     let mut def = idx
         .get(first)
         .ok_or_else(|| format!("--range `{}`: `{first}` is not a part definition", r.path))?;
-    let (attr, parts) = rest.split_last().ok_or_else(|| format!("--range `{}`: missing attribute", r.path))?;
+    let (attr, parts) = rest
+        .split_last()
+        .ok_or_else(|| format!("--range `{}`: missing attribute", r.path))?;
     for p in parts {
         let part = idx
             .effective_parts(def)
@@ -1123,7 +1197,12 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
             .type_name
             .as_deref()
             .and_then(|t| idx.get(t))
-            .ok_or_else(|| format!("--range `{}`: part `{p}` has no part definition type", r.path))?;
+            .ok_or_else(|| {
+                format!(
+                    "--range `{}`: part `{p}` has no part definition type",
+                    r.path
+                )
+            })?;
         if def.is_variation {
             return Err(format!(
                 "--range `{}`: `{p}` is typed by the variation `{}`; range a variant's attribute instead (`<Variant>.{attr}`)",
@@ -1132,10 +1211,12 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
         }
     }
     let eff = idx.effective_attributes(def);
-    let a = eff
-        .iter()
-        .find(|e| e.key == *attr)
-        .ok_or_else(|| format!("--range `{}`: `{}` has no attribute `{attr}`", r.path, def.name))?;
+    let a = eff.iter().find(|e| e.key == *attr).ok_or_else(|| {
+        format!(
+            "--range `{}`: `{}` has no attribute `{attr}`",
+            r.path, def.name
+        )
+    })?;
     let base = match a.value {
         AttrValue::Number(v) => v,
         _ => {
@@ -1190,7 +1271,11 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
                     }
                 }
                 PackageMember::PartDef(p) if p.name == owner => {
-                    match p.attributes.iter_mut().find(|a| attr_key(a).as_deref() == Some(attr)) {
+                    match p
+                        .attributes
+                        .iter_mut()
+                        .find(|a| attr_key(a).as_deref() == Some(attr))
+                    {
                         Some(a) => {
                             a.value = Some(format!("{v:?}"));
                             a.tbd.retain(|t| t.kind != sysml_ir::TbdKind::Value);

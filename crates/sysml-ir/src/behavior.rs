@@ -1,8 +1,8 @@
 //! What an action does, step by step, and what starts a transition besides an item: the parts of
 //! SysML v2 behavior that both the emitted text and the running Rust come from.
 
-use sysml_core::UnitOfField;
 use serde::{Deserialize, Serialize};
+use sysml_core::UnitOfField;
 
 use crate::{ActionUsage, Direction, SysmlAction};
 
@@ -205,7 +205,11 @@ pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
     let mut out = text.to_string();
     for (root, renamed) in roots {
         for (written, name) in *renamed {
-            out = replace_path(&out, &format!("{root}.{written}"), &format!("{root}.{name}"));
+            out = replace_path(
+                &out,
+                &format!("{root}.{written}"),
+                &format!("{root}.{name}"),
+            );
         }
     }
     out
@@ -328,6 +332,9 @@ mod tests {
             q("oven.level + level * limited(oven.power, 1.0)"),
             "Finish::oven.level + Finish::level * limited(Finish::oven.power, 1.0)"
         );
-        assert_eq!(q("other.oven + \"level\" + level2"), "other.oven + \"level\" + level2");
+        assert_eq!(
+            q("other.oven + \"level\" + level2"),
+            "other.oven + \"level\" + level2"
+        );
     }
 }

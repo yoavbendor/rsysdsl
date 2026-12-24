@@ -31,8 +31,14 @@ fn cycle1_shallow_lints_w001_only_and_audits_clean() {
     assert_eq!(lint.summary.warning_count, 2, "only W001: {lint:#?}");
 
     let sysml = emit_model(&model);
-    assert!(sysml.contains("part def FmuFlightStack :> SwPartition"), "{sysml}");
-    assert!(sysml.contains("requirement def FmuFlightStackIntegrity"), "{sysml}");
+    assert!(
+        sysml.contains("part def FmuFlightStack :> SwPartition"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("requirement def FmuFlightStackIntegrity"),
+        "{sysml}"
+    );
     let audit = audit_model_with_stdlib("px4-cycle1", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
@@ -52,14 +58,19 @@ fn cycle4_full_brownfield_lints_clean_and_audits_clean() {
     let sysml = emit_model(&model);
     assert_eq!(sysml.matches("\n        allocation ").count(), 6, "{sysml}");
     assert!(
-        sysml.contains("allocation allocAiOnCompanion allocate obstacleAvoidanceAi to companionSoc;"),
+        sysml.contains(
+            "allocation allocAiOnCompanion allocate obstacleAvoidanceAi to companionSoc;"
+        ),
         "{sysml}"
     );
     assert!(
         sysml.contains("allocation allocMixerOnIo allocate px4IoFailsafeMixer to ioMcu;"),
         "{sysml}"
     );
-    assert!(sysml.contains("attribute :>> latency default 0.2 [s];"), "{sysml}");
+    assert!(
+        sysml.contains("attribute :>> latency default 0.2 [s];"),
+        "{sysml}"
+    );
 
     let audit = audit_model_with_stdlib("px4-cycle4", &model, None, None, true);
     assert!(
@@ -134,7 +145,11 @@ fn e004_ai_bypassing_commander_guardrail_on_macro_model() {
 
     let lint = lint_model("px4-unsafe", &model);
     let e004: Vec<_> = lint.findings.iter().filter(|f| f.code == "E004").collect();
-    assert_eq!(e004.len(), 1, "only the unguarded, fallback-less path: {e004:#?}");
+    assert_eq!(
+        e004.len(),
+        1,
+        "only the unguarded, fallback-less path: {e004:#?}"
+    );
     let d = e004[0];
     assert_eq!(d.element, "unsafeAiToIo");
     assert_eq!(d.package, "Px4Unsafe");
@@ -155,12 +170,16 @@ fn safe_states_act_on_their_parts() {
     let mut monitor = CommanderSafetyMonitor::default();
     let mut mode: Machine<CommanderSafetyMonitorMode> = Machine::start(0.0, &mut monitor);
     assert!(monitor.companion_setpoints_accepted);
-    assert!(mode.dispatch(1.0, &ExternalModeCrash {}, &mut monitor).moved());
+    assert!(mode
+        .dispatch(1.0, &ExternalModeCrash {}, &mut monitor)
+        .moved());
     assert!(!monitor.companion_setpoints_accepted);
 
     let mut mixer = Px4IoFailsafeMixer::default();
     let mut mode: Machine<Px4IoFailsafeMixerMode> = Machine::start(0.0, &mut mixer);
     assert!(mixer.outputs_armed);
-    assert!(mode.dispatch(1.0, &SafetyDisarmInput {}, &mut mixer).moved());
+    assert!(mode
+        .dispatch(1.0, &SafetyDisarmInput {}, &mut mixer)
+        .moved());
     assert!(!mixer.outputs_armed);
 }

@@ -58,7 +58,9 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
         && !std_text.contains(&format!("package {}", sysml_ir::UNITS_METADATA_PACKAGE))
     {
         std_text.push('\n');
-        std_text.push_str(&crate::emit::emit_package(&crate::emit::units_metadata_package()));
+        std_text.push_str(&crate::emit::emit_package(
+            &crate::emit::units_metadata_package(),
+        ));
     }
     (own_text, std_text)
 }
@@ -159,7 +161,11 @@ pub fn run(args: impl IntoIterator<Item = String>, model: &Model) -> ExitCode {
 }
 
 /// The model `emit` writes: one product's slice and/or the products as a variation.
-pub fn product_line_view(model: &Model, product: Option<&str>, as_variation: bool) -> Result<Model, String> {
+pub fn product_line_view(
+    model: &Model,
+    product: Option<&str>,
+    as_variation: bool,
+) -> Result<Model, String> {
     let mut m = match product {
         Some(p) => crate::product_line::product_slice(model, p)?,
         None => model.clone(),

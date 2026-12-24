@@ -70,7 +70,9 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                         fkv = attr.parse_args()?;
                     }
                 } else if is_sysml_attr(attr, "inout_param") {
-                    dir_tok = quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::InOut));
+                    dir_tok = quote!(::std::option::Option::Some(
+                        ::sysml_dsl::ir::Direction::InOut
+                    ));
                     if let Meta::List(_) = &attr.meta {
                         fkv = attr.parse_args()?;
                     }

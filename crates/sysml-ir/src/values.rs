@@ -177,9 +177,11 @@ pub fn in_unit(value: &str, unit: Option<&str>, want: Option<&str>) -> Result<f6
     let want = match want {
         Some(want) => want,
         None if known.dim == parse_unit("B").unwrap().dim => "B",
-        None => return known.scale.map(|f| x * f).ok_or_else(|| {
-            format!("`{value}` cannot be converted: write the number in the unit that is meant")
-        }),
+        None => {
+            return known.scale.map(|f| x * f).ok_or_else(|| {
+                format!("`{value}` cannot be converted: write the number in the unit that is meant")
+            })
+        }
     };
     convert(x, unit, want).ok_or_else(|| format!("expected a value in [{want}], got [{unit}]"))
 }

@@ -60,8 +60,14 @@ fn model() -> Model {
 fn out_item_redefines_passes_strict_audit() {
     let model = model();
     let sysml = emit_model(&model);
-    assert!(sysml.contains("out item :>> electrical : MainsEnergy;"), "{sysml}");
-    assert!(sysml.contains("out item mains : MainsEnergy :>> electrical;"), "{sysml}");
+    assert!(
+        sysml.contains("out item :>> electrical : MainsEnergy;"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("out item mains : MainsEnergy :>> electrical;"),
+        "{sysml}"
+    );
     let audit = audit_model_with_stdlib("port_item_redefines", &model, None, None, true);
     assert!(audit.stdlib_loaded);
     assert!(

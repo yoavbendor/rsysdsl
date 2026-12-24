@@ -88,9 +88,8 @@ fn cli_verify_scenario_registry_list_all_and_trace() {
     let list_json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     let entries = list_json.as_array().unwrap();
     assert!(
-        entries
-            .iter()
-            .all(|s| s["requirement_ids"].is_array() && !s["requirement_ids"].as_array().unwrap().is_empty()),
+        entries.iter().all(|s| s["requirement_ids"].is_array()
+            && !s["requirement_ids"].as_array().unwrap().is_empty()),
         "every verify --list entry should include non-empty requirement_ids: {list_json}"
     );
     let names: Vec<_> = entries
@@ -1941,11 +1940,21 @@ fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
         .arg(&dir)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         report["sysml_packages"],
-        serde_json::json!(["PlDemoModules", "PlDemoCore", "PlDemoFeatures", "PlDemoProducts"])
+        serde_json::json!([
+            "PlDemoModules",
+            "PlDemoCore",
+            "PlDemoFeatures",
+            "PlDemoProducts"
+        ])
     );
     std::fs::copy(workspace_root().join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
     let manifest = dir.join("Cargo.toml");
@@ -1954,26 +1963,49 @@ fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
         .arg(&manifest)
         .output()
         .unwrap();
-    assert!(test.status.success(), "cargo test failed: {}", String::from_utf8_lossy(&test.stderr));
+    assert!(
+        test.status.success(),
+        "cargo test failed: {}",
+        String::from_utf8_lossy(&test.stderr)
+    );
 
     let sysml = dir.join("pl_demo.sysml");
     let emit = Command::new(env!("CARGO"))
-        .args(["run", "-q", "--offline", "--bin", "emit-pl-demo", "--manifest-path"])
+        .args([
+            "run",
+            "-q",
+            "--offline",
+            "--bin",
+            "emit-pl-demo",
+            "--manifest-path",
+        ])
         .arg(&manifest)
         .arg("--")
         .arg("-o")
         .arg(&sysml)
         .output()
         .unwrap();
-    assert!(emit.status.success(), "{}", String::from_utf8_lossy(&emit.stderr));
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
     let matrix = Command::new(bin_path())
         .args(["product-matrix", "--format", "json", "--files"])
         .arg(&sysml)
         .output()
         .unwrap();
-    assert_eq!(matrix.status.code(), Some(0), "{}", String::from_utf8_lossy(&matrix.stderr));
+    assert_eq!(
+        matrix.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&matrix.stderr)
+    );
     let m: serde_json::Value = serde_json::from_slice(&matrix.stdout).unwrap();
-    assert_eq!(m["products"], serde_json::json!(["PlDemoBasic", "PlDemoPlus"]));
+    assert_eq!(
+        m["products"],
+        serde_json::json!(["PlDemoBasic", "PlDemoPlus"])
+    );
 }
 
 /// `rsysdsl new --split --product-line`: one file per layer package, each with `require_source`,
@@ -1987,7 +2019,12 @@ fn cli_new_split_product_line_writes_one_file_per_layer() {
         .arg(&dir)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     for (module, pkg) in [
         ("modules", "PlSplitModules"),
@@ -1995,14 +2032,22 @@ fn cli_new_split_product_line_writes_one_file_per_layer() {
         ("features", "PlSplitFeatures"),
         ("products", "PlSplitProducts"),
     ] {
-        assert!(lib.contains(&format!("include!(\"{module}.rs\");")), "{lib}");
+        assert!(
+            lib.contains(&format!("include!(\"{module}.rs\");")),
+            "{lib}"
+        );
         let body = std::fs::read_to_string(dir.join(format!("src/{module}.rs"))).unwrap();
         assert!(
-            body.contains(&format!("#[sysml::package(name = \"{pkg}\", require_source, layer = ")),
+            body.contains(&format!(
+                "#[sysml::package(name = \"{pkg}\", require_source, layer = "
+            )),
             "{module}.rs: {body}"
         );
     }
-    assert!(lib.contains("fn every_product_slice_audits_on_its_own"), "{lib}");
+    assert!(
+        lib.contains("fn every_product_slice_audits_on_its_own"),
+        "{lib}"
+    );
     assert!(lib.contains("`src/modules.rs`, `src/core.rs`"), "{lib}");
 }
 
@@ -2023,20 +2068,48 @@ fn cli_layer_proposes_core_variants_and_features_from_listed_products() {
     )
     .unwrap();
     let run = |extra: &[&str]| {
-        let mut args = vec!["--pretty", "layer", "--files", f.to_str().unwrap(), "--format", "json"];
+        let mut args = vec![
+            "--pretty",
+            "layer",
+            "--files",
+            f.to_str().unwrap(),
+            "--format",
+            "json",
+        ];
         args.extend_from_slice(extra);
         Command::new(bin_path()).args(&args).output().unwrap()
     };
     let out = run(&["--products", "PumpA,PumpB,PumpC"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["source"], "--products");
-    let core: Vec<String> = v["core"].as_array().unwrap().iter().map(|c| format!("{}: {}", c["usage"].as_str().unwrap(), c["module"].as_str().unwrap())).collect();
+    let core: Vec<String> = v["core"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            format!(
+                "{}: {}",
+                c["usage"].as_str().unwrap(),
+                c["module"].as_str().unwrap()
+            )
+        })
+        .collect();
     assert_eq!(core, ["body: Body", "ctrl: Ctrl"]);
     assert_eq!(v["module_variants"][0]["usage"], "ctrl");
     assert_eq!(v["module_variants"][0]["by_product"]["PumpB"], "CtrlFast");
-    assert_eq!(v["features"][0]["products"], serde_json::json!(["PumpB", "PumpC"]));
-    assert_eq!(v["features"][0]["parts"], serde_json::json!(["heater: Heater"]));
+    assert_eq!(
+        v["features"][0]["products"],
+        serde_json::json!(["PumpB", "PumpC"])
+    );
+    assert_eq!(
+        v["features"][0]["parts"],
+        serde_json::json!(["heater: Heater"])
+    );
     assert_eq!(v["features"][0]["name"], "FeatHeater");
     // Without --products there is no variation to take them from: a clear error, exit 2.
     let none = run(&[]);
@@ -2060,11 +2133,16 @@ fn cli_verify_by_req_filters_scenarios_and_reports_missing() {
     );
     let mw_json: serde_json::Value = serde_json::from_slice(&mw.stdout).unwrap();
     assert_eq!(mw_json["ok"], true);
-    assert!(mw_json["missing_requirements"].as_array().unwrap().is_empty());
+    assert!(mw_json["missing_requirements"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(mw_json["matched_scenarios"].as_u64().unwrap() >= 1);
     let mw_verdicts = mw_json["verdicts"].as_array().unwrap();
     assert!(!mw_verdicts.is_empty());
-    assert!(mw_verdicts.iter().all(|v| v["verdict"]["req_id"] == "MW-001"));
+    assert!(mw_verdicts
+        .iter()
+        .all(|v| v["verdict"]["req_id"] == "MW-001"));
 
     // 2. Multiple requirements across models: MW-001 and PTP-001
     let both = Command::new(bin_path())
@@ -2079,7 +2157,10 @@ fn cli_verify_by_req_filters_scenarios_and_reports_missing() {
     );
     let both_json: serde_json::Value = serde_json::from_slice(&both.stdout).unwrap();
     assert_eq!(both_json["ok"], true);
-    assert!(both_json["missing_requirements"].as_array().unwrap().is_empty());
+    assert!(both_json["missing_requirements"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let both_ids: Vec<&str> = both_json["verdicts"]
         .as_array()
         .unwrap()
@@ -2121,7 +2202,10 @@ fn cli_blast_radius_reports_impact_coupling_and_missing() {
     assert_eq!(mw_json["req_id"], "MW-004");
     assert!(!mw_json["satisfied_by"].as_array().unwrap().is_empty());
     assert!(!mw_json["affected_safety"].as_array().unwrap().is_empty());
-    assert!(!mw_json["connected_neighbors"].as_array().unwrap().is_empty());
+    assert!(!mw_json["connected_neighbors"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let mw_md = Command::new(bin_path())
         .args([
@@ -2265,7 +2349,6 @@ fn cli_codependence_reports_matrix_pairwise_and_missing() {
     );
 }
 
-
 /// `rsysdsl --help` ends with the commands by task. Every command is in exactly one group, so a
 /// new command must be placed, and an agent reading the help finds where to start.
 #[test]
@@ -2304,6 +2387,9 @@ fn cli_help_groups_every_command_once() {
         assert_eq!(n, 1, "`{c}` is in {n} groups of the command guide");
     }
     for g in &grouped {
-        assert!(commands.contains(g), "the guide names `{g}`, which is not a command");
+        assert!(
+            commands.contains(g),
+            "the guide names `{g}`, which is not a command"
+        );
     }
 }

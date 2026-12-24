@@ -59,7 +59,10 @@ fn budget_roles_emit_audit_and_round_trip() {
         sysml.contains("@SysmlStdBudget::BudgetRole { role = \"power\"; }"),
         "{sysml}"
     );
-    assert!(sysml.contains("library package SysmlStdBudget"), "auto-included: {sysml}");
+    assert!(
+        sysml.contains("library package SysmlStdBudget"),
+        "auto-included: {sysml}"
+    );
 
     let audit = sysml_emit::audit_model_with_stdlib("budget_roles", &model, None, None, true);
     assert!(
@@ -97,5 +100,8 @@ fn omit_std_split_keeps_budget_package_with_the_std_half() {
     let (own, std_half) = sysml_emit::emit_model_split_std(&model);
     assert!(own.contains("@SysmlStdBudget::BudgetRole"), "{own}");
     assert!(!own.contains("library package SysmlStdBudget"), "{own}");
-    assert!(std_half.contains("library package SysmlStdBudget"), "{std_half}");
+    assert!(
+        std_half.contains("library package SysmlStdBudget"),
+        "{std_half}"
+    );
 }

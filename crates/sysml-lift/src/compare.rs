@@ -151,7 +151,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 for port in &p.ports {
                     record_port(&qp, port, g);
                 }
-                g.safety.extend(p.fmea.iter().map(|f| format!("{qp} {f:?}")));
+                g.safety
+                    .extend(p.fmea.iter().map(|f| format!("{qp} {f:?}")));
                 let split = p.asil_decompositions.iter();
                 g.safety.extend(split.map(|d| format!("{qp} {d:?}")));
                 for alloc in &p.allocations {
@@ -165,7 +166,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         .or(perf.references.as_deref())
                         .unwrap_or("_");
                     let detail = perform_detail(perf);
-                    g.perform_actions.insert(format!("{qp}.{pname} : {pty}{detail}"));
+                    g.perform_actions
+                        .insert(format!("{qp}.{pname} : {pty}{detail}"));
                 }
                 for conn in &p.connections {
                     record_connection(&qp, conn, g);
@@ -299,7 +301,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 let qr = format!("{qpkg}::{}", r.name);
                 let short = r.short_name.as_deref().unwrap_or("");
                 g.requirement_defs.insert(format!("{qr}<{short}>"));
-                g.safety.extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
+                g.safety
+                    .extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
                 for a in &r.attributes {
                     record_attr(&qr, a, g);
                 }
@@ -318,7 +321,10 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 let qr = format!("{qpkg}::{}", ru.name);
                 g.requirement_usages.insert(format!(
                     "{qr} : {}",
-                    ru.type_name.as_deref().map(norm_simple_ref).unwrap_or_default()
+                    ru.type_name
+                        .as_deref()
+                        .map(norm_simple_ref)
+                        .unwrap_or_default()
                 ));
                 for a in &ru.attributes {
                     record_attr(&qr, a, g);
@@ -429,7 +435,11 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     let pname = pu
         .name
         .clone()
-        .or_else(|| pu.redefines.first().map(|r| format!(":>>{}", norm_simple_ref(r))))
+        .or_else(|| {
+            pu.redefines
+                .first()
+                .map(|r| format!(":>>{}", norm_simple_ref(r)))
+        })
         .unwrap_or_else(|| "_".to_string());
     let qp = format!("{owner}{sep}{pname}");
     let kind = if pu.is_ref {
@@ -444,7 +454,13 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     let value = pu
         .default_value
         .as_deref()
-        .map(|v| format!(" {} {}", if pu.value_is_bound { "=" } else { "default" }, norm_ws(v)))
+        .map(|v| {
+            format!(
+                " {} {}",
+                if pu.value_is_bound { "=" } else { "default" },
+                norm_ws(v)
+            )
+        })
         .unwrap_or_default();
     g.nested_parts.insert(format!(
         "{kind}{qp} : {}{}{value}",
@@ -482,10 +498,8 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     }
     for req in &pu.requirements {
         let qr = format!("{qp}.{}", norm_simple_ref(&req.name));
-        g.requirement_usages.insert(format!(
-            "{qr} : {}",
-            req.type_name.as_deref().unwrap_or("")
-        ));
+        g.requirement_usages
+            .insert(format!("{qr} : {}", req.type_name.as_deref().unwrap_or("")));
         for a in &req.attributes {
             record_attr(&qr, a, g);
         }
@@ -569,7 +583,10 @@ fn record_flow(owner: &str, fl: &FlowUsage, g: &mut SemanticGraph) {
     g.flows.insert(format!(
         "{owner} {}{meta} {name} : {}{} [{item}]{ends}",
         if fl.is_abstract { "abstract " } else { "" },
-        fl.type_name.as_deref().map(norm_simple_ref).unwrap_or_default(),
+        fl.type_name
+            .as_deref()
+            .map(norm_simple_ref)
+            .unwrap_or_default(),
         fl.multiplicity
             .as_ref()
             .map(|m| m.render())
@@ -583,7 +600,10 @@ fn record_flow(owner: &str, fl: &FlowUsage, g: &mut SemanticGraph) {
 
 /// The arguments and steps of a performed action.
 fn perform_detail(p: &sysml_ir::PerformAction) -> String {
-    p.detail.as_ref().map(|d| format!(" {d:?}")).unwrap_or_default()
+    p.detail
+        .as_ref()
+        .map(|d| format!(" {d:?}"))
+        .unwrap_or_default()
 }
 
 fn record_allocation(owner: &str, a: &AllocationUsage, g: &mut SemanticGraph) {
@@ -795,7 +815,8 @@ fn record_state(path: &str, st: &StateUsage, g: &mut SemanticGraph) {
         ("exit", &st.exit_action),
     ] {
         if let Some(a) = action {
-            g.behaviors.insert(norm_numbers(&format!("{path} {what} {a:?}")));
+            g.behaviors
+                .insert(norm_numbers(&format!("{path} {what} {a:?}")));
         }
     }
     for tr in &st.transitions {
@@ -832,7 +853,11 @@ fn norm_numbers(text: &str) -> String {
     map_words(text, |w| {
         let whole = w.strip_suffix(".0").unwrap_or(w);
         let is_number = !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit());
-        if is_number { whole } else { w }
+        if is_number {
+            whole
+        } else {
+            w
+        }
     })
 }
 
@@ -855,7 +880,11 @@ fn map_words(text: &str, f: impl Fn(&str) -> &str) -> String {
             end += 1 + fraction;
         }
         let member = out.ends_with(['.', ':']);
-        out.push_str(if member { &rest[..end] } else { f(&rest[..end]) });
+        out.push_str(if member {
+            &rest[..end]
+        } else {
+            f(&rest[..end])
+        });
         rest = &rest[end..];
     }
     out

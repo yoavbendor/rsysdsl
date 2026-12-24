@@ -12,11 +12,13 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{bracketed, Expr, ExprLit, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Path, Token};
+use syn::{
+    bracketed, Expr, ExprLit, Fields, Ident, Item, ItemEnum, ItemStruct, Lit, LitStr, Path, Token,
+};
 
 use crate::expr_transpile::{transpile_expr, ExprContext};
-use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::field_names::Roots;
+use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_refinements, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, path_to_sysml_string, quote_opt_str, quote_vec_str,
@@ -80,7 +82,10 @@ impl Parse for DoActionArgs {
         }
         Ok(Self {
             name: name.ok_or_else(|| {
-                syn::Error::new(input.span(), "missing `name = \"...\"` in #[sysml::do_action(...)]")
+                syn::Error::new(
+                    input.span(),
+                    "missing `name = \"...\"` in #[sysml::do_action(...)]",
+                )
             })?,
             steps,
         })
@@ -183,7 +188,12 @@ impl Parse for TransitionArgs {
                 let _comma: Token![,] = input.parse()?;
             }
         }
-        if [trigger.is_some(), after.is_some(), when.is_some()].iter().filter(|b| **b).count() > 1 {
+        if [trigger.is_some(), after.is_some(), when.is_some()]
+            .iter()
+            .filter(|b| **b)
+            .count()
+            > 1
+        {
             return Err(syn::Error::new(
                 proc_macro2::Span::call_site(),
                 "a transition has one trigger: `on = Item`, `after = seconds` or `when = condition`",
@@ -195,7 +205,10 @@ impl Parse for TransitionArgs {
             after,
             when,
             to: to.ok_or_else(|| {
-                syn::Error::new(input.span(), "missing `to = TargetVariant` in #[sysml::transition(...)]")
+                syn::Error::new(
+                    input.span(),
+                    "missing `to = TargetVariant` in #[sysml::transition(...)]",
+                )
             })?,
             guard,
             effect,
@@ -302,7 +315,10 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             ))),
             None => quote!(::std::option::Option::None),
         };
-        let mult = crate::util::quote_opt_mult(&sub.get_str("mult").map(|m| crate::util::parse_multiplicity_str(&m)));
+        let mult = crate::util::quote_opt_mult(
+            &sub.get_str("mult")
+                .map(|m| crate::util::parse_multiplicity_str(&m)),
+        );
         let redefines = quote_vec_str(&sub.get_all_str("redefines"));
         subaction_tokens.push(quote! {
             ::sysml_dsl::ir::ActionUsage {
@@ -421,7 +437,8 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                 let stype = s.action_type.as_ref().map(path_to_sysml_string);
                 let stype_tok = quote_opt_str(&stype);
                 if let Some(p) = &s.action_type {
-                    action_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
+                    action_checks
+                        .push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
                 }
                 quote! {
                     ::sysml_dsl::ir::ActionStep {
@@ -575,8 +592,16 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             } else if is_sysml_attr(attr, "transition") {
                 let t: TransitionArgs = attr.parse_args()?;
                 variant_transitions.push(t);
-            } else if ["entry", "during", "exit"].iter().any(|n| is_sysml_attr(attr, n)) {
-                let call = ActionCall::parse(&attr.parse_args::<Expr>()?, has_subject, &sysml_name, &roots)?;
+            } else if ["entry", "during", "exit"]
+                .iter()
+                .any(|n| is_sysml_attr(attr, n))
+            {
+                let call = ActionCall::parse(
+                    &attr.parse_args::<Expr>()?,
+                    has_subject,
+                    &sysml_name,
+                    &roots,
+                )?;
                 let marker = &call.marker;
                 compile_checks.push(quote! {
                     ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
@@ -605,7 +630,8 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
 
         let state_ty_str = state_ty.as_ref().map(path_to_sysml_string);
         if let Some(st) = &state_ty {
-            compile_checks.push(quote! { ::sysml_dsl::core_contracts::assert_state_core::<#st>(); });
+            compile_checks
+                .push(quote! { ::sysml_dsl::core_contracts::assert_state_core::<#st>(); });
         }
         let state_ty_tok = quote_opt_str(&state_ty_str);
         state_usage_tokens.push(quote! {
@@ -661,7 +687,9 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                     let (sysml, rust) = (time_t.sysml, time_t.rust);
                     // `1.5 [s]`, `target.bootTime`, `(target.a + target.b) [s]`
                     let sysml = match time {
-                        Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) => format!("{i}.0"),
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Int(i), ..
+                        }) => format!("{i}.0"),
                         Expr::Binary(_) => format!("({sysml})"),
                         _ => sysml,
                     };
@@ -754,7 +782,9 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
             // `payload` is what guards and effects call the event.
             let reads_event = guard_rust_opt.is_some() || effect_rust.is_some();
             let payload_name_tok = if reads_event && t.trigger.is_some() {
-                quote!(::std::option::Option::Some(::std::string::String::from("payload")))
+                quote!(::std::option::Option::Some(::std::string::String::from(
+                    "payload"
+                )))
             } else {
                 quote!(::std::option::Option::None)
             };
@@ -829,10 +859,11 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
         variant.attrs.retain(|a| !is_sysml_attr(a, "state_type"));
     }
 
-    let initial_variant = initial_variant.or_else(|| item.variants.first().map(|v| v.ident.clone()));
-    let machine_impl = initial_variant.as_ref().map(|init| {
-        machine::implement(&item.ident, subject_ty.as_ref(), init, &actions, &runs)
-    });
+    let initial_variant =
+        initial_variant.or_else(|| item.variants.first().map(|v| v.ident.clone()));
+    let machine_impl = initial_variant
+        .as_ref()
+        .map(|init| machine::implement(&item.ident, subject_ty.as_ref(), init, &actions, &runs));
     let initial_fn = if let Some(init) = initial_variant {
         quote! {
             pub fn initial_state() -> Self {

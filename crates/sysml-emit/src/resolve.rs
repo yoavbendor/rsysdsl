@@ -9,8 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::{
     AttributeUsage, Import, ImportWildcard, Model, Package, PackageMember, PartDef, PartUsage,
-    PortionUsage, RequirementUsage, SatisfyStmt, TbdKind, VerifyStmt,
-    CUSTOM_UNIT_METADATA_PACKAGE,
+    PortionUsage, RequirementUsage, SatisfyStmt, TbdKind, VerifyStmt, CUSTOM_UNIT_METADATA_PACKAGE,
 };
 
 /// Qualify every unqualified `satisfy` / `verify` requirement reference that is not visible
@@ -142,14 +141,14 @@ fn imports_pkg(pkg: &Package, name: &str) -> bool {
 }
 
 fn attrs_use_si(attrs: &[AttributeUsage]) -> bool {
-    attrs.iter().any(|a| a.unit.is_some() || attrs_use_si(&a.nested_attributes))
+    attrs
+        .iter()
+        .any(|a| a.unit.is_some() || attrs_use_si(&a.nested_attributes))
 }
 
 fn portions_use_si(portions: &[PortionUsage]) -> bool {
     portions.iter().any(|p| {
-        attrs_use_si(&p.attributes)
-            || part_usages_use_si(&p.parts)
-            || portions_use_si(&p.portions)
+        attrs_use_si(&p.attributes) || part_usages_use_si(&p.parts) || portions_use_si(&p.portions)
     })
 }
 
@@ -203,7 +202,8 @@ fn ensure_scalar_in_package(
             has_scalar = true;
         }
         if !has_mm && package_uses_modeling_metadata_direct(pkg) {
-            pkg.imports.insert(0, Import::private_star("ModelingMetadata"));
+            pkg.imports
+                .insert(0, Import::private_star("ModelingMetadata"));
             has_mm = true;
         }
     }
@@ -542,12 +542,18 @@ mod tests {
     #[test]
     fn qualifies_unimported_cross_package_satisfy() {
         let m = Model::new(vec![req_pkg(), arch_pkg(vec![])]);
-        assert_eq!(satisfy_target(&qualify_requirement_refs(&m)), "Reqs::MaxPower");
+        assert_eq!(
+            satisfy_target(&qualify_requirement_refs(&m)),
+            "Reqs::MaxPower"
+        );
     }
 
     #[test]
     fn leaves_imported_satisfy_alone() {
-        let m = Model::new(vec![req_pkg(), arch_pkg(vec![Import::private_star("Reqs")])]);
+        let m = Model::new(vec![
+            req_pkg(),
+            arch_pkg(vec![Import::private_star("Reqs")]),
+        ]);
         assert_eq!(satisfy_target(&qualify_requirement_refs(&m)), "MaxPower");
     }
 
@@ -577,7 +583,10 @@ mod tests {
             },
         ]);
         ensure_scalar_values_import(&mut m);
-        assert_eq!(m.packages[0].imports, vec![Import::private_star("ScalarValues")]);
+        assert_eq!(
+            m.packages[0].imports,
+            vec![Import::private_star("ScalarValues")]
+        );
         assert!(m.packages[1].imports.is_empty());
     }
 

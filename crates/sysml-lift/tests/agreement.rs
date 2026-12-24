@@ -84,7 +84,12 @@ impl Gen {
     }
 
     fn leaf(&mut self, kind: Kind) -> Text {
-        let locals: Vec<String> = self.locals.iter().filter(|l| l.1 == kind).map(|l| l.0.clone()).collect();
+        let locals: Vec<String> = self
+            .locals
+            .iter()
+            .filter(|l| l.1 == kind)
+            .map(|l| l.0.clone())
+            .collect();
         if !locals.is_empty() && self.below(2) == 0 {
             return (locals[self.below(locals.len())].clone(), ATOM);
         }
@@ -92,16 +97,24 @@ impl Gen {
         if kind == Ratio && self.below(4) == 0 {
             let literal = self.pick(&["0.5", "2.0", "3.0", "1e-3", "7.25", "1000.0", "0.0"]);
             // `(0.5).round()` needs to know the type.
-            let ty = if self.place == Place::Calc { "_f64" } else { "" };
+            let ty = if self.place == Place::Calc {
+                "_f64"
+            } else {
+                ""
+            };
             return (format!("{literal}{ty}"), ATOM);
         }
         match kind {
             Mass => self.field(&["load"], &["limit"]),
             Time => self.field(&["wait"], &["delay"]),
-            Ratio if self.place != Place::Calc && self.below(4) == 0 => (self.pick(&["2", "10"]).into(), ATOM),
-            Ratio if self.place == Place::Calc && self.below(3) == 0 => {
-                (self.pick(&["(count as f64)", "((count + 2 * steps) as f64)"]).into(), ATOM)
+            Ratio if self.place != Place::Calc && self.below(4) == 0 => {
+                (self.pick(&["2", "10"]).into(), ATOM)
             }
+            Ratio if self.place == Place::Calc && self.below(3) == 0 => (
+                self.pick(&["(count as f64)", "((count + 2 * steps) as f64)"])
+                    .into(),
+                ATOM,
+            ),
             Ratio => self.field(&["share"], &["gain"]),
         }
     }
@@ -186,7 +199,10 @@ impl Gen {
             4 if kind == Ratio => format!("{of}.round()"),
             5 if self.calcs > 0 => {
                 let i = self.below(self.calcs.min(40));
-                format!("calc_{i}({}, delay, limit, wait, gain, share, steps, count, on)", of)
+                format!(
+                    "calc_{i}({}, delay, limit, wait, gain, share, steps, count, on)",
+                    of
+                )
             }
             _ => format!("{of}.abs()"),
         };
@@ -255,11 +271,15 @@ impl Gen {
     }
 }
 
-
 /// The program: the model, and a `main` that prints how many results it compared and each that differs.
 fn program(seed: u64, count: usize) -> String {
     let place = Place::Calc;
-    let mut g = Gen { state: seed, place, locals: Vec::new(), calcs: 0 };
+    let mut g = Gen {
+        state: seed,
+        place,
+        locals: Vec::new(),
+        calcs: 0,
+    };
     let mut model = String::new();
     let mut checks = String::new();
     for i in 0..count {
@@ -300,7 +320,9 @@ fn program(seed: u64, count: usize) -> String {
         );
         let _ = writeln!(checks, "    t.truth(m::Mode{i}::state_def().transitions[0].guard.as_ref().unwrap(), |p| m::Mode{i}::No.step_with(&p.event(), &p.subject()) == Ok(m::Mode{i}::Yes));");
     }
-    include_str!("common/agreement_main.rs").replace("// MODEL", &model).replace("// CHECKS", &checks)
+    include_str!("common/agreement_main.rs")
+        .replace("// MODEL", &model)
+        .replace("// CHECKS", &checks)
 }
 
 #[test]
@@ -309,7 +331,10 @@ fn rust_and_sysml_compute_the_same() {
         Ok(value) => value.parse().unwrap(),
         Err(_) => default,
     };
-    let (seed, count) = (env("AGREEMENT_SEED", 1), env("AGREEMENT_COUNT", 300) as usize);
+    let (seed, count) = (
+        env("AGREEMENT_SEED", 1),
+        env("AGREEMENT_COUNT", 300) as usize,
+    );
     let program = program(seed, count);
     if let Ok(path) = std::env::var("AGREEMENT_KEEP") {
         std::fs::write(path, &program).unwrap();
@@ -322,7 +347,11 @@ fn rust_and_sysml_compute_the_same() {
     // The full SysML parser reads the text, and writes one of the same meaning.
     let sysml = format!("package M{sysml}");
     let lifted = sysml_lift::lift_sysml_source("m.sysml", &sysml);
-    assert!(lifted.parse_errors.is_empty(), "seed {seed}: {:?}", lifted.parse_errors);
+    assert!(
+        lifted.parse_errors.is_empty(),
+        "seed {seed}: {:?}",
+        lifted.parse_errors
+    );
     let again = sysml_emit::emit_model(&lifted.model);
     let again = sysml_lift::lift_sysml_source("again.sysml", &again).model;
     let (first, second) = (Evaluator::new(&lifted.model), Evaluator::new(&again));
@@ -330,15 +359,24 @@ fn rust_and_sysml_compute_the_same() {
         let name = format!("calc{i}");
         for n in 0..8 {
             let args = || -> Vec<Value> {
-                let number = |k: usize| Value::number([1.0, -2.0, 0.5, 3.0, 7.25][(n + k * k) % 5], None);
-                (0..8).map(number).chain([Value::Bool(Some(n % 2 == 0), Vec::new())]).collect()
+                let number =
+                    |k: usize| Value::number([1.0, -2.0, 0.5, 3.0, 7.25][(n + k * k) % 5], None);
+                (0..8)
+                    .map(number)
+                    .chain([Value::Bool(Some(n % 2 == 0), Vec::new())])
+                    .collect()
             };
             let value = |ev: &Evaluator<'_>| {
                 let calc = ev.calc(&name).unwrap();
-                ev.call_calc(calc, args()).unwrap_or_else(|e| panic!("{e:?} in {calc:?}")).as_f64()
+                ev.call_calc(calc, args())
+                    .unwrap_or_else(|e| panic!("{e:?} in {calc:?}"))
+                    .as_f64()
             };
             let (a, b) = (value(&first).unwrap(), value(&second).unwrap());
-            assert!(a == b || a.is_nan() && b.is_nan(), "seed {seed}, {name}: {a} and {b}");
+            assert!(
+                a == b || a.is_nan() && b.is_nan(),
+                "seed {seed}, {name}: {a} and {b}"
+            );
         }
     }
 }

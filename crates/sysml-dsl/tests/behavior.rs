@@ -37,7 +37,11 @@ pub mod oven {
 
     #[sysml::calc]
     pub fn limited(x: f64, highest: f64) -> f64 {
-        if x > highest { highest } else { x }
+        if x > highest {
+            highest
+        } else {
+            x
+        }
     }
 
     /// Full power below 200 degrees, a tenth above.
@@ -66,7 +70,9 @@ pub mod oven {
     #[sysml::action]
     pub fn finish(oven: &mut Oven, speaker: &mut (impl Receives<Beep> + ?Sized)) {
         for i in 1..=3 {
-            speaker.send(Beep { volume: i as f64 * 0.5 });
+            speaker.send(Beep {
+                volume: i as f64 * 0.5,
+            });
         }
         while oven.temperature > 100.0 {
             oven.temperature -= 30.0;

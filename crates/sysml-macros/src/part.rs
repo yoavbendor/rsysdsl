@@ -547,7 +547,10 @@ pub(crate) fn expr_chain_to_sysml(expr: &Expr) -> String {
         // SysML addresses the usage itself, so the index is dropped.
         Expr::Index(ei) => expr_chain_to_sysml(&ei.expr),
         // A SysML path as text: a feature Rust does not see (inherited from another usage).
-        Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => s.value(),
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => s.value(),
         other => quote!(#other).to_string(),
     }
 }
@@ -628,11 +631,15 @@ pub fn expand_part_with(
             let c: ConnectArgs = attr.parse_args()?;
             connects.push(c);
         } else if is_sysml_attr(attr, "flows") {
-            let (usage, check) = attr.parse_args::<crate::links::FlowArgs>()?.expand(Some(&item.ident));
+            let (usage, check) = attr
+                .parse_args::<crate::links::FlowArgs>()?
+                .expand(Some(&item.ident));
             flow_tokens.push(usage);
             link_checks.push(check);
         } else if is_sysml_attr(attr, "bind") {
-            let (usage, check) = attr.parse_args::<crate::links::BindFeatures>()?.expand(&item.ident);
+            let (usage, check) = attr
+                .parse_args::<crate::links::BindFeatures>()?
+                .expand(&item.ident);
             binding_tokens.push(usage);
             link_checks.push(check);
         } else if is_sysml_attr(attr, "nested") {
@@ -786,8 +793,7 @@ pub fn expand_part_with(
     let mut attr_tokens = Vec::new();
     let mut part_tokens = Vec::new();
     // Rust does not see what a usage inherits from the usages it subsets or redefines.
-    let inherits_from_usage =
-        kv.get_str("subsets").is_some() || kv.get_str("redefines").is_some();
+    let inherits_from_usage = kv.get_str("subsets").is_some() || kv.get_str("redefines").is_some();
     let mut port_tokens = Vec::new();
     let mut item_tokens = Vec::new();
     let mut req_tokens = Vec::new();
@@ -804,7 +810,11 @@ pub fn expand_part_with(
             let fname_sysml_default = given_name.unwrap_or_else(|| snake_to_camel(&fname_rust));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml_default.clone());
-            declared_fields.push((fname_rust.clone(), fname_sysml_default.clone(), field.ty.clone()));
+            declared_fields.push((
+                fname_rust.clone(),
+                fname_sysml_default.clone(),
+                field.ty.clone(),
+            ));
             if has_values {
                 field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
                 continue;
@@ -903,7 +913,10 @@ pub fn expand_part_with(
 
                 // Compile-time check: verify `redefines` target exists on some specialized ancestor
                 // (walking the full multi-level inheritance chain across crates).
-                if !specializes_paths.is_empty() && !inherits_from_usage && !fkv.has_flag("sysml_only") {
+                if !specializes_paths.is_empty()
+                    && !inherits_from_usage
+                    && !fkv.has_flag("sysml_only")
+                {
                     for r in &redefines {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
@@ -943,7 +956,9 @@ pub fn expand_part_with(
                 let field_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
 
                 let inner_ty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
-                let with_body = fkv.has_flag("body").then(|| quote!(.with_body(<#inner_ty>::__sysml_usage())));
+                let with_body = fkv
+                    .has_flag("body")
+                    .then(|| quote!(.with_body(<#inner_ty>::__sysml_usage())));
                 part_tokens.push(quote! {
                     ::sysml_dsl::ir::PartUsage {
                         name: #fname_tok,
@@ -1131,7 +1146,10 @@ pub fn expand_part_with(
                     if redefs.is_empty() && akv.has_flag("redefines") {
                         redefs.push(fname_sysml_default.clone());
                     }
-                    for r in redefs.iter().filter(|_| !inherits_from_usage && !akv.has_flag("sysml_only")) {
+                    for r in redefs
+                        .iter()
+                        .filter(|_| !inherits_from_usage && !akv.has_flag("sysml_only"))
+                    {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
                             let ancestor_checks = specializes_paths
@@ -1492,8 +1510,14 @@ pub fn expand_part_with(
     let mut alloc_checks = Vec::new();
     for a in &allocates {
         let aname_tok = quote_opt_str(&a.name);
-        let from_s = a.from_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.from_expr));
-        let to_s = a.to_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.to_expr));
+        let from_s = a
+            .from_sysml
+            .clone()
+            .unwrap_or_else(|| expr_chain_to_sysml(&a.from_expr));
+        let to_s = a
+            .to_sysml
+            .clone()
+            .unwrap_or_else(|| expr_chain_to_sysml(&a.to_expr));
         let from_acc = prefix_with_self_param(&a.from_expr);
         let to_acc = prefix_with_self_param(&a.to_expr);
         alloc_tokens.push(quote! {
@@ -1619,7 +1643,10 @@ pub fn expand_part_with(
 /// A `connect` end `rover.core.x.y` where `rover` is a field typed by a product: the product's Rust struct
 /// has no fields for its core's parts, so the access tokens type-check `x.y` against the product's core
 /// (`PlProduct::Core`), and the SysML path is `rover.x.y` (the product specializes its core).
-fn product_core_access(expr: &Expr, fields: &[(String, String, Type)]) -> Option<(TokenStream, String)> {
+fn product_core_access(
+    expr: &Expr,
+    fields: &[(String, String, Type)],
+) -> Option<(TokenStream, String)> {
     let mut members = Vec::new();
     let mut cur = expr;
     while let Expr::Field(ef) = cur {
@@ -1881,7 +1908,9 @@ fn as_usage(
     let value = quote_opt_str(&kv.get_str("default"));
     let (is_ref, is_bare_ref) = (kv.has_flag("ref"), kv.has_flag("bare_ref"));
     let (is_ordered, bound) = (kv.has_flag("ordered"), kv.has_flag("bound"));
-    let anonymous = kv.has_flag("anonymous").then(|| quote!(u.name = ::std::option::Option::None;));
+    let anonymous = kv
+        .has_flag("anonymous")
+        .then(|| quote!(u.name = ::std::option::Option::None;));
     Ok(quote! {
         #rcfg
         impl #ident {

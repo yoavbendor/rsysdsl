@@ -179,7 +179,11 @@ struct ReqEntry<'a> {
     logic_terms: BTreeSet<String>,
 }
 
-fn collect_reqs<'a>(pkg: &'a Package, prefix: &str, out: &mut Vec<(&'a str, String, &'a RequirementDef)>) {
+fn collect_reqs<'a>(
+    pkg: &'a Package,
+    prefix: &str,
+    out: &mut Vec<(&'a str, String, &'a RequirementDef)>,
+) {
     if is_library_pkg(pkg) {
         return;
     }
@@ -226,12 +230,7 @@ fn req_matches_ref(entry: &ReqEntry<'_>, raw: &str, case_insensitive: bool) -> b
         false
     } else {
         let simp = simple_name(trimmed);
-        eq(simp, &entry.def.name)
-            || entry
-                .def
-                .short_name
-                .as_deref()
-                .is_some_and(|s| eq(simp, s))
+        eq(simp, &entry.def.name) || entry.def.short_name.as_deref().is_some_and(|s| eq(simp, s))
     }
 }
 
@@ -364,7 +363,11 @@ pub fn compute_codependence(
             let satisfied_by: BTreeSet<String> = blast.satisfied_by.iter().cloned().collect();
             let mut bindings = BTreeSet::new();
             for b in &blast.bound_attributes {
-                bindings.insert(format!("{}.{}", b.part, normalize_binding_path(&b.design_path)));
+                bindings.insert(format!(
+                    "{}.{}",
+                    b.part,
+                    normalize_binding_path(&b.design_path)
+                ));
             }
             for bb in &blast.budget_bindings {
                 bindings.insert(format!("{}.budget({})", bb.part, bb.role));
@@ -491,10 +494,8 @@ pub fn compute_codependence(
         let shared_bindings = set_intersection(&a.bindings, &b.bindings);
         let shared_budget_contributors =
             set_intersection(&a.budget_contributors, &b.budget_contributors);
-        let shared_states_or_safety =
-            set_intersection(&a.states_and_safety, &b.states_and_safety);
-        let shared_logic_predicates =
-            set_intersection(&a.logic_predicates, &b.logic_predicates);
+        let shared_states_or_safety = set_intersection(&a.states_and_safety, &b.states_and_safety);
+        let shared_logic_predicates = set_intersection(&a.logic_predicates, &b.logic_predicates);
         let shared_logic_terms = set_intersection(&a.logic_terms, &b.logic_terms);
 
         let mut sensitivity_drivers = Vec::new();
@@ -637,13 +638,22 @@ pub fn render_codependence_markdown(report: &CodependenceReport) -> String {
             signals.push(format!("bindings: {}", p.shared_bindings.join(", ")));
         }
         if !p.shared_budget_contributors.is_empty() {
-            signals.push(format!("budget: {}", p.shared_budget_contributors.join(", ")));
+            signals.push(format!(
+                "budget: {}",
+                p.shared_budget_contributors.join(", ")
+            ));
         }
         if !p.shared_states_or_safety.is_empty() {
-            signals.push(format!("states/safety: {}", p.shared_states_or_safety.join(", ")));
+            signals.push(format!(
+                "states/safety: {}",
+                p.shared_states_or_safety.join(", ")
+            ));
         }
         if !p.shared_logic_predicates.is_empty() {
-            signals.push(format!("logic_pred: {}", p.shared_logic_predicates.join(", ")));
+            signals.push(format!(
+                "logic_pred: {}",
+                p.shared_logic_predicates.join(", ")
+            ));
         }
         if !p.shared_logic_terms.is_empty() {
             signals.push(format!("logic_terms: {}", p.shared_logic_terms.join(", ")));
@@ -726,7 +736,12 @@ mod tests {
         );
         assert_eq!(
             terms,
-            BTreeSet::from(["ac_adapter".into(), "bus".into(), "opaque".into(), "window".into()])
+            BTreeSet::from([
+                "ac_adapter".into(),
+                "bus".into(),
+                "opaque".into(),
+                "window".into()
+            ])
         );
     }
 
@@ -815,12 +830,7 @@ mod tests {
         assert_eq!(p.shared_logic_terms, vec!["ac_adapter"]);
 
         // Pairwise query ["R1", "R3"] explicitly reports "independent"
-        let pair = compute_codependence(
-            "coupling_demo",
-            &model,
-            &["R1".into(), "R3".into()],
-            10.0,
-        );
+        let pair = compute_codependence("coupling_demo", &model, &["R1".into(), "R3".into()], 10.0);
         assert_eq!(pair.coupled_pairs, 0);
         assert_eq!(pair.pairs.len(), 1);
         assert_eq!(pair.pairs[0].relationship, "independent");

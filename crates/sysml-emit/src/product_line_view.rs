@@ -63,19 +63,51 @@ fn upper_nodes(m: &ProductMatrix) -> (Vec<Node>, Vec<Node>) {
     let products = m
         .products
         .iter()
-        .map(|p| Node { label: p.clone(), kind: "product", products: vec![p.clone()], notes: vec![], x: 0.0, y: Y_PRODUCTS, w: 0.0 })
+        .map(|p| Node {
+            label: p.clone(),
+            kind: "product",
+            products: vec![p.clone()],
+            notes: vec![],
+            x: 0.0,
+            y: Y_PRODUCTS,
+            w: 0.0,
+        })
         .collect();
     let mut middle = Vec::new();
     if let Some(core) = &m.core {
-        middle.push(Node { label: core.clone(), kind: "core", products: m.products.clone(), notes: vec!["product core".into()], x: 0.0, y: Y_MIDDLE, w: 0.0 });
+        middle.push(Node {
+            label: core.clone(),
+            kind: "core",
+            products: m.products.clone(),
+            notes: vec!["product core".into()],
+            x: 0.0,
+            y: Y_MIDDLE,
+            w: 0.0,
+        });
     }
-    let mut ordered: Vec<_> = m.features.iter().filter(|f| f.variant_of.is_none()).collect();
+    let mut ordered: Vec<_> = m
+        .features
+        .iter()
+        .filter(|f| f.variant_of.is_none())
+        .collect();
     for base in ordered.clone() {
-        let at = ordered.iter().position(|f| f.feature == base.feature).unwrap_or(0) + 1;
-        let vars: Vec<_> = m.features.iter().filter(|f| f.variant_of.as_deref() == Some(base.feature.as_str())).collect();
+        let at = ordered
+            .iter()
+            .position(|f| f.feature == base.feature)
+            .unwrap_or(0)
+            + 1;
+        let vars: Vec<_> = m
+            .features
+            .iter()
+            .filter(|f| f.variant_of.as_deref() == Some(base.feature.as_str()))
+            .collect();
         ordered.splice(at..at, vars);
     }
-    let orphans: Vec<_> = m.features.iter().filter(|f| !ordered.iter().any(|o| o.feature == f.feature)).collect();
+    let orphans: Vec<_> = m
+        .features
+        .iter()
+        .filter(|f| !ordered.iter().any(|o| o.feature == f.feature))
+        .collect();
     ordered.extend(orphans);
     for f in ordered {
         let mut notes = Vec::new();
@@ -86,13 +118,29 @@ fn upper_nodes(m: &ProductMatrix) -> (Vec<Node>, Vec<Node>) {
         notes.extend(f.excludes.iter().map(|r| format!("excludes {r}")));
         let mut products = f.products.clone();
         // A product that picks a variant of this feature also carries this feature's modules.
-        for v in m.features.iter().filter(|v| v.variant_of.as_deref() == Some(f.feature.as_str())) {
+        for v in m
+            .features
+            .iter()
+            .filter(|v| v.variant_of.as_deref() == Some(f.feature.as_str()))
+        {
             for p in &v.products {
                 add_products(&mut products, p);
             }
         }
-        let kind = if f.variant_of.is_some() { "feature variant" } else { "feature" };
-        middle.push(Node { label: f.feature.clone(), kind, products, notes, x: 0.0, y: Y_MIDDLE, w: 0.0 });
+        let kind = if f.variant_of.is_some() {
+            "feature variant"
+        } else {
+            "feature"
+        };
+        middle.push(Node {
+            label: f.feature.clone(),
+            kind,
+            products,
+            notes,
+            x: 0.0,
+            y: Y_MIDDLE,
+            w: 0.0,
+        });
     }
     (products, middle)
 }
@@ -101,15 +149,32 @@ fn upper_nodes(m: &ProductMatrix) -> (Vec<Node>, Vec<Node>) {
 fn module_nodes_and_edges(m: &ProductMatrix) -> (Vec<Node>, Vec<Edge>) {
     let mut modules: Vec<Node> = Vec::new();
     let mut edges: BTreeMap<(String, String, bool), Vec<String>> = BTreeMap::new();
-    let find_or_add = |modules: &mut Vec<Node>, name: &str, after: Option<&str>, kind: &'static str| -> usize {
-        if let Some(i) = modules.iter().position(|n| n.label == name) {
-            return i;
-        }
-        let at = after.and_then(|a| modules.iter().position(|n| n.label == a)).map(|i| i + 1).unwrap_or(modules.len());
-        let notes = after.map(|a| vec![format!("variant of {a}")]).unwrap_or_default();
-        modules.insert(at, Node { label: name.to_string(), kind, products: vec![], notes, x: 0.0, y: Y_MODULES, w: 0.0 });
-        at
-    };
+    let find_or_add =
+        |modules: &mut Vec<Node>, name: &str, after: Option<&str>, kind: &'static str| -> usize {
+            if let Some(i) = modules.iter().position(|n| n.label == name) {
+                return i;
+            }
+            let at = after
+                .and_then(|a| modules.iter().position(|n| n.label == a))
+                .map(|i| i + 1)
+                .unwrap_or(modules.len());
+            let notes = after
+                .map(|a| vec![format!("variant of {a}")])
+                .unwrap_or_default();
+            modules.insert(
+                at,
+                Node {
+                    label: name.to_string(),
+                    kind,
+                    products: vec![],
+                    notes,
+                    x: 0.0,
+                    y: Y_MODULES,
+                    w: 0.0,
+                },
+            );
+            at
+        };
     for row in &m.rows {
         let source = match row.layer.as_str() {
             "core" => m.core.clone().unwrap_or_else(|| "core".into()),
@@ -137,14 +202,23 @@ fn module_nodes_and_edges(m: &ProductMatrix) -> (Vec<Node>, Vec<Edge>) {
                 p.clone()
             } else {
                 let named = cell.split("->").next().unwrap_or("").trim();
-                if named.is_empty() || named == "core" || named == "specific" { source.clone() } else { named.to_string() }
+                if named.is_empty() || named == "core" || named == "specific" {
+                    source.clone()
+                } else {
+                    named.to_string()
+                }
             };
             add_products(edges.entry((from, target, dashed)).or_default(), p);
         }
     }
     let edges = edges
         .into_iter()
-        .map(|((from, to, dashed), products)| Edge { from, to, products, dashed })
+        .map(|((from, to, dashed), products)| Edge {
+            from,
+            to,
+            products,
+            dashed,
+        })
         .collect();
     (modules, edges)
 }
@@ -154,10 +228,20 @@ fn product_edges(m: &ProductMatrix) -> Vec<Edge> {
     let mut out = Vec::new();
     for pr in &m.product_rows {
         if let Some(core) = &m.core {
-            out.push(Edge { from: pr.product.clone(), to: core.clone(), products: vec![pr.product.clone()], dashed: false });
+            out.push(Edge {
+                from: pr.product.clone(),
+                to: core.clone(),
+                products: vec![pr.product.clone()],
+                dashed: false,
+            });
         }
         for f in &pr.features {
-            out.push(Edge { from: pr.product.clone(), to: f.clone(), products: vec![pr.product.clone()], dashed: false });
+            out.push(Edge {
+                from: pr.product.clone(),
+                to: f.clone(),
+                products: vec![pr.product.clone()],
+                dashed: false,
+            });
         }
     }
     out
@@ -183,7 +267,14 @@ fn center(band: &mut [Node], band_w: f64, page_w: f64) {
 }
 
 fn tag(products: &[String]) -> String {
-    format!("|{}|", products.iter().map(|p| escape_html(p)).collect::<Vec<_>>().join("|"))
+    format!(
+        "|{}|",
+        products
+            .iter()
+            .map(|p| escape_html(p))
+            .collect::<Vec<_>>()
+            .join("|")
+    )
 }
 
 fn draw_node(out: &mut String, n: &Node) {
@@ -202,7 +293,13 @@ fn draw_node(out: &mut String, n: &Node) {
         escape_html(&n.label)
     );
     for (i, note) in n.notes.iter().enumerate() {
-        let _ = write!(out, "<text x=\"{:.1}\" y=\"{:.1}\" class=\"note\">{}</text>", n.x + n.w / 2.0, n.y + BOX_H + 13.0 + 12.0 * i as f64, escape_html(note));
+        let _ = write!(
+            out,
+            "<text x=\"{:.1}\" y=\"{:.1}\" class=\"note\">{}</text>",
+            n.x + n.w / 2.0,
+            n.y + BOX_H + 13.0 + 12.0 * i as f64,
+            escape_html(note)
+        );
     }
     out.push_str("</g>");
 }
@@ -242,7 +339,11 @@ pub fn product_line_html(m: &ProductMatrix, title: &str, selected: Option<&str>)
     let (mut products, mut middle) = upper_nodes(m);
     let (mut modules, mut edges) = module_nodes_and_edges(m);
     edges.extend(product_edges(m));
-    let widths = [place(&mut products), place(&mut middle), place(&mut modules)];
+    let widths = [
+        place(&mut products),
+        place(&mut middle),
+        place(&mut modules),
+    ];
     let page_w = widths.iter().cloned().fold(400.0, f64::max);
     center(&mut products, widths[0], page_w);
     center(&mut middle, widths[1], page_w);
@@ -254,8 +355,15 @@ pub fn product_line_html(m: &ProductMatrix, title: &str, selected: Option<&str>)
         at.entry(n.label.clone()).or_insert((n.x, n.y, n.w));
     }
     let mut svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{page_w:.0}\" height=\"{page_h:.0}\" viewBox=\"0 0 {page_w:.0} {page_h:.0}\">");
-    for (y, name) in [(Y_PRODUCTS - 10.0, "PRODUCTS"), (Y_MIDDLE - 10.0, "CORE AND PRODUCT FEATURES"), (Y_MODULES - 10.0, "MODULES")] {
-        let _ = write!(svg, "<text x=\"{MARGIN}\" y=\"{y}\" class=\"band\">{name}</text>");
+    for (y, name) in [
+        (Y_PRODUCTS - 10.0, "PRODUCTS"),
+        (Y_MIDDLE - 10.0, "CORE AND PRODUCT FEATURES"),
+        (Y_MODULES - 10.0, "MODULES"),
+    ] {
+        let _ = write!(
+            svg,
+            "<text x=\"{MARGIN}\" y=\"{y}\" class=\"band\">{name}</text>"
+        );
     }
     for e in &edges {
         draw_edge(&mut svg, e, &at);
@@ -266,7 +374,11 @@ pub fn product_line_html(m: &ProductMatrix, title: &str, selected: Option<&str>)
     svg.push_str("</svg>");
     let mut buttons = String::from("<button data-p=\"\" onclick=\"pick('')\">all</button>");
     for p in &m.products {
-        let _ = write!(buttons, "<button data-p=\"{0}\" onclick=\"pick('{0}')\">{0}</button>", escape_html(p));
+        let _ = write!(
+            buttons,
+            "<button data-p=\"{0}\" onclick=\"pick('{0}')\">{0}</button>",
+            escape_html(p)
+        );
     }
     let start = selected.map(escape_html).unwrap_or_default();
     format!(

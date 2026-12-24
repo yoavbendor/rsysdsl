@@ -80,7 +80,10 @@ fn unstable(source: &str) -> Option<(String, String)> {
     let _ = generate_rust_dsl(&model, &Default::default());
     let first = sysml_emit::emit_model(&model);
     let second = sysml_emit::emit_model(&lift_sysml_source("m.sysml", &first).model);
-    let mut lines = first.lines().chain(["<end>"]).zip(second.lines().chain(["<end>"]));
+    let mut lines = first
+        .lines()
+        .chain(["<end>"])
+        .zip(second.lines().chain(["<end>"]));
     let (a, b) = lines.find(|(a, b)| a != b)?;
     Some((a.trim().to_string(), b.trim().to_string()))
 }
@@ -118,15 +121,25 @@ fn damaged_files_are_read_without_panic_and_without_change() {
         Ok(value) => value.parse().unwrap(),
         Err(_) => default,
     };
-    let (seconds, seed) = (env("DAMAGE_SECONDS", 5), env("DAMAGE_SEED", 88172645463325252));
+    let (seconds, seed) = (
+        env("DAMAGE_SECONDS", 5),
+        env("DAMAGE_SEED", 88172645463325252),
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     for dir in ["golden", "tests/fixtures"] {
         sysml_files(&root.join(dir), &mut files);
     }
     files.sort();
-    let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    let texts: Vec<_> = texts.iter().map(|t| tokens(t)).filter(|t| t.len() < 9000).collect();
+    let texts: Vec<String> = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect();
+    let texts: Vec<_> = texts
+        .iter()
+        .map(|t| tokens(t))
+        .filter(|t| t.len() < 9000)
+        .collect();
     assert!(texts.len() > 20);
 
     let (mut random, start) = (Random(seed.max(1)), Instant::now());
@@ -137,7 +150,10 @@ fn damaged_files_are_read_without_panic_and_without_change() {
         random.damage(&mut damaged);
         let source = damaged.concat();
         count += 1;
-        let write = |name: String| keep.iter().for_each(|dir| std::fs::write(format!("{dir}/{name}.sysml"), &source).unwrap());
+        let write = |name: String| {
+            keep.iter()
+                .for_each(|dir| std::fs::write(format!("{dir}/{name}.sysml"), &source).unwrap())
+        };
         write("last".into());
         let problem = match catch_unwind(|| unstable(&source)) {
             Ok(None) => continue,

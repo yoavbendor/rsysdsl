@@ -91,7 +91,11 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 }
 
 /// A definition with attributes only: `attribute def` or `flow def`.
-pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
+pub fn expand_features(
+    kind: &str,
+    args: TokenStream,
+    mut item: ItemStruct,
+) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
     let rcfg = reflect_cfg(has_no_std_mode(&kv, &item.attrs));
     let doc = quote_opt_str(&extract_doc(&item.attrs));
@@ -101,7 +105,11 @@ pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> s
         .unwrap_or_else(|| item.ident.to_string());
     let mut bases = kv.get_all_str("specializes");
     let mut base_checks = Vec::new();
-    for attr in item.attrs.iter().filter(|a| is_sysml_attr(a, "specializes")) {
+    for attr in item
+        .attrs
+        .iter()
+        .filter(|a| is_sysml_attr(a, "specializes"))
+    {
         for base in attr.parse_args::<PathList>()?.paths {
             bases.push(path_to_sysml_string(&base));
             base_checks.push(quote!(const _: fn(&#base) = |_| {};));
@@ -111,7 +119,11 @@ pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> s
     let auto_default = crate::util::build_auto_default_impl(&item)?;
     let mut attributes = Vec::new();
     for field in &mut item.fields {
-        let fname = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+        let fname = field
+            .ident
+            .as_ref()
+            .map(|i| i.to_string())
+            .unwrap_or_default();
         attributes.push(build_attr_usage_tokens(&fname, &field.ty, &field.attrs)?);
         field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
     }
@@ -121,7 +133,10 @@ pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> s
     let ident = &item.ident;
     let (def, nested) = match kind {
         "flow_def" => (quote!(FlowDef), quote!()),
-        _ => (quote!(AttributeDef), nested_impl(ident, &rcfg, quote!(Self::__sysml_def()))),
+        _ => (
+            quote!(AttributeDef),
+            nested_impl(ident, &rcfg, quote!(Self::__sysml_def())),
+        ),
     };
     Ok(quote! {
         #item
@@ -297,14 +312,16 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 .attrs
                 .iter()
                 .any(|a| is_sysml_attr(a, "in_item") || is_sysml_attr(a, "in_param"));
-            let is_out = field
-                .attrs
-                .iter()
-                .any(|a| is_sysml_attr(a, "out") || is_sysml_attr(a, "out_item") || is_sysml_attr(a, "out_param"));
-            let is_inout = field
-                .attrs
-                .iter()
-                .any(|a| is_sysml_attr(a, "inout") || is_sysml_attr(a, "inout_item") || is_sysml_attr(a, "inout_param"));
+            let is_out = field.attrs.iter().any(|a| {
+                is_sysml_attr(a, "out")
+                    || is_sysml_attr(a, "out_item")
+                    || is_sysml_attr(a, "out_param")
+            });
+            let is_inout = field.attrs.iter().any(|a| {
+                is_sysml_attr(a, "inout")
+                    || is_sysml_attr(a, "inout_item")
+                    || is_sysml_attr(a, "inout_param")
+            });
             let is_attr = field.attrs.iter().any(|a| is_sysml_attr(a, "attr"));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml.clone());
@@ -314,15 +331,26 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
             }
 
             if is_attr {
-                attr_tokens.push(build_attr_usage_tokens(&fname_rust, &field.ty, &field.attrs)?);
+                attr_tokens.push(build_attr_usage_tokens(
+                    &fname_rust,
+                    &field.ty,
+                    &field.attrs,
+                )?);
             } else {
                 has_any_item = true;
                 // `#[sysml::out_item(redefines)]` / `#[sysml::out_item(redefines = "reading")]`
                 let mut ikv = KvArgs::default();
                 for a in &field.attrs {
                     let is_dir_attr = [
-                        "in_item", "out_item", "inout_item", "in", "out", "inout", "in_param",
-                        "out_param", "inout_param",
+                        "in_item",
+                        "out_item",
+                        "inout_item",
+                        "in",
+                        "out",
+                        "inout",
+                        "in_param",
+                        "out_param",
+                        "inout_param",
                     ]
                     .iter()
                     .any(|k| is_sysml_attr(a, k));
@@ -368,7 +396,9 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     all_inout = false;
                     quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::Out))
                 } else if is_inout {
-                    quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::InOut))
+                    quote!(::std::option::Option::Some(
+                        ::sysml_dsl::ir::Direction::InOut
+                    ))
                 } else {
                     all_inout = false;
                     quote!(::std::option::Option::None)
@@ -379,7 +409,8 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                 if !carried.contains(fty) {
                     carried.push(fty.clone());
                 }
-                item_type_checks.push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#fty>(); });
+                item_type_checks
+                    .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#fty>(); });
                 item_tokens.push(quote! {
                     ::sysml_dsl::ir::DirectedItem {
                         direction: #dir_tok,
@@ -541,9 +572,9 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
                     for r in &redefs {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
-                            let ancestor_checks = specializes_paths.iter().map(|base_path| {
-                                quote!(#base_path::__sysml_has_field(#r_str))
-                            });
+                            let ancestor_checks = specializes_paths
+                                .iter()
+                                .map(|base_path| quote!(#base_path::__sysml_has_field(#r_str)));
                             redef_checks.push(quote! {
                                 const _: () = assert!(
                                     #(#ancestor_checks)||*,
@@ -553,7 +584,11 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
                         }
                     }
                 }
-                attr_tokens.push(build_attr_usage_tokens(&fname_rust, &field.ty, &field.attrs)?);
+                attr_tokens.push(build_attr_usage_tokens(
+                    &fname_rust,
+                    &field.ty,
+                    &field.attrs,
+                )?);
                 field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
                 continue;
             }
@@ -661,12 +696,12 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
         }
     });
 
-    let own_field_checks = declared_field_names.iter().map(|n| {
-        quote!(::sysml_dsl::core_contracts::const_str_eq(name, #n))
-    });
-    let parent_field_checks = specializes_paths.iter().map(|base| {
-        quote!(#base::__sysml_has_field(name))
-    });
+    let own_field_checks = declared_field_names
+        .iter()
+        .map(|n| quote!(::sysml_dsl::core_contracts::const_str_eq(name, #n)));
+    let parent_field_checks = specializes_paths
+        .iter()
+        .map(|base| quote!(#base::__sysml_has_field(name)));
     let has_field_expr = quote!(false #(|| #own_field_checks)* #(|| #parent_field_checks)*);
 
     Ok(quote! {
@@ -732,7 +767,10 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
                 .unwrap_or_else(|| snake_to_camel(&fname_rust));
             let mut fkv = KvArgs::default();
             for a in &field.attrs {
-                if is_sysml_attr(a, "end") || is_sysml_attr(a, "part") || is_sysml_attr(a, "requirement_ref") {
+                if is_sysml_attr(a, "end")
+                    || is_sysml_attr(a, "part")
+                    || is_sysml_attr(a, "requirement_ref")
+                {
                     if let syn::Meta::List(_) = &a.meta {
                         fkv = a.parse_args()?;
                     }

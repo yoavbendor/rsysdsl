@@ -112,10 +112,15 @@ fn model() -> Model {
 fn pattern9_snippet_is_in_patterns_md() {
     let md = include_str!("../../../.agents/skills/rsysdsl-modeling/references/PATTERNS.md");
     let src = include_str!("patterns_c4.rs");
-    let start = src.find("#[sysml::package(name = \"SwExecution\")]").unwrap();
+    let start = src
+        .find("#[sysml::package(name = \"SwExecution\")]")
+        .unwrap();
     let end = src.find("\nfn model()").unwrap();
     let snippet = src[start..end].trim();
-    assert!(md.contains(snippet), "PATTERNS.md Pattern 10 drifted from patterns_c4.rs");
+    assert!(
+        md.contains(snippet),
+        "PATTERNS.md Pattern 10 drifted from patterns_c4.rs"
+    );
 }
 
 #[test]
@@ -146,7 +151,8 @@ fn pattern9_rules_fire_when_broken() {
                     }
                 }
                 if p.name == "DriveSoftware" {
-                    p.allocations.retain(|a| a.name.as_deref() != Some("allocMonitor"));
+                    p.allocations
+                        .retain(|a| a.name.as_deref() != Some("allocMonitor"));
                 }
             }
         }

@@ -9,7 +9,9 @@
 //! | E004 AI -> ASIL D without guardrail    | `lint` E004 on a macro model below | (same rule on any IR)                |
 //! | W001 unallocated ASIL partitions       | `lint` W001 on Stage 1             |                                      |
 
-use automotive_aeb::{aeb_requirements, aeb_shallow, aeb_types, build_stage1_model, build_stage2_model};
+use automotive_aeb::{
+    aeb_requirements, aeb_shallow, aeb_types, build_stage1_model, build_stage2_model,
+};
 use sysml_dsl::prelude::*;
 use sysml_emit::{
     audit_model_with_stdlib, emit_model, lint_model, validate_model_ir, LintFinding, LintReport,
@@ -40,8 +42,14 @@ fn stage1_shallow_lints_w001_only_and_audits_clean() {
     assert_eq!(lint.summary.warning_count, 2, "only W001: {lint:#?}");
 
     let sysml = emit_model(&model);
-    assert!(sysml.contains("part def PerceptionAi :> AiComponent"), "{sysml}");
-    assert!(sysml.contains("requirement def <'REQ-SAFE-01'> AebSafeBrakingGoal"), "{sysml}");
+    assert!(
+        sysml.contains("part def PerceptionAi :> AiComponent"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("requirement def <'REQ-SAFE-01'> AebSafeBrakingGoal"),
+        "{sysml}"
+    );
     let audit = audit_model_with_stdlib("aeb-stage1", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
@@ -85,19 +93,30 @@ fn e003_timing_and_node_overutilization_on_lifted_sysml() {
     // wcet 6 ms > deadline 4 ms; SafetyMcu then carries 0.9 + 0.6 = 150% > 2 x 70% = 140%.
     let text = emit_model(&build_stage2_model());
     let faulty = text
-        .replacen(":>> wcet default 0.0018 [s];", ":>> wcet default 0.009 [s];", 1)
-        .replacen(":>> wcet default 0.0012 [s];", ":>> wcet default 0.006 [s];", 1);
+        .replacen(
+            ":>> wcet default 0.0018 [s];",
+            ":>> wcet default 0.009 [s];",
+            1,
+        )
+        .replacen(
+            ":>> wcet default 0.0012 [s];",
+            ":>> wcet default 0.006 [s];",
+            1,
+        );
     assert_ne!(faulty, text, "seed must apply:\n{text}");
     let lint = lint_model("aeb-faulty", &lift(&faulty));
     let e003: Vec<_> = lint.findings.iter().filter(|f| f.code == "E003").collect();
-    assert_eq!(e003.len(), 3, "2 task timing errors + 1 node utilization error: {e003:#?}");
+    assert_eq!(
+        e003.len(),
+        3,
+        "2 task timing errors + 1 node utilization error: {e003:#?}"
+    );
     assert!(e003.iter().all(|f| f.severity == LintSeverity::Error));
-    assert!(e003
-        .iter()
-        .any(|f| f.element == "PlausibilityCheckTask" && f.message.contains("wcet (0.009 s) > deadline (0.005 s)")));
-    assert!(e003
-        .iter()
-        .any(|f| f.element == "SafetyMcu" && f.message.contains("utilization 150.0% exceeds limit 140.0%")));
+    assert!(e003.iter().any(|f| f.element == "PlausibilityCheckTask"
+        && f.message.contains("wcet (0.009 s) > deadline (0.005 s)")));
+    assert!(e003.iter().any(|f| f.element == "SafetyMcu"
+        && f.message
+            .contains("utilization 150.0% exceeds limit 140.0%")));
     assert!(!lint.clean);
 
     // The unmodified text lifts to a model that is still clean.
@@ -131,7 +150,10 @@ fn e001_e002_on_lifted_ir_are_caught_by_audit_and_validate_model_ir() {
         .any(|d| d.code == "E002" && d.message.contains("REQ-NONEXISTENT-99")));
     let audit = audit_model_with_stdlib("aeb-broken", &model, None, None, true);
     // Unresolved references are `model_ref` findings (strict warnings), so the strict audit fails.
-    assert!(!audit.ok && audit.validation_errors + audit.validation_warnings > 0, "{audit:#?}");
+    assert!(
+        !audit.ok && audit.validation_errors + audit.validation_warnings > 0,
+        "{audit:#?}"
+    );
     for needle in ["nonExistentPort", "missingPartition", "REQ-NONEXISTENT-99"] {
         assert!(
             audit.findings.iter().any(|f| f.message.contains(needle)),
@@ -215,12 +237,19 @@ fn e004_ai_into_asil_d_without_guardrail_on_macro_model() {
     model.packages.push(aeb_unsafe::sysml_package());
     let lint = lint_model("aeb-unsafe", &model);
     let e004: Vec<_> = lint.findings.iter().filter(|f| f.code == "E004").collect();
-    assert_eq!(e004.len(), 1, "only the unguarded, fallback-less path: {e004:#?}");
+    assert_eq!(
+        e004.len(),
+        1,
+        "only the unguarded, fallback-less path: {e004:#?}"
+    );
     let d = e004[0];
     assert_eq!(d.element, "unsafeDirectAiToBrake");
     assert_eq!(d.package, "AebUnsafe");
     assert_eq!(d.severity, LintSeverity::Error);
-    assert!(d.message.contains("BrakeActuator") && d.message.contains("UnsafePerceptionAi"), "{d:#?}");
+    assert!(
+        d.message.contains("BrakeActuator") && d.message.contains("UnsafePerceptionAi"),
+        "{d:#?}"
+    );
     assert!(d.suggestion.contains("SafetyGuardrail"));
     assert!(!lint.clean);
 }

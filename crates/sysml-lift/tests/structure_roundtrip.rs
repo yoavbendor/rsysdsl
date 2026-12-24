@@ -39,7 +39,16 @@ fn text_diff(original: &[(String, String)], generated: &[(String, String)]) -> V
     let lines: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
     let differ = lines.into_iter().filter(|l| count(&a, l) != count(&b, l));
     differ
-        .map(|l| format!("{} {l}", if count(&a, l) > count(&b, l) { "-" } else { "+" }))
+        .map(|l| {
+            format!(
+                "{} {l}",
+                if count(&a, l) > count(&b, l) {
+                    "-"
+                } else {
+                    "+"
+                }
+            )
+        })
         .collect()
 }
 
@@ -69,7 +78,11 @@ fn lost(name: &str, units: &[(String, String)]) -> Lost {
     let generated = [("generated.sysml".to_string(), sysml)];
     let lines = text_diff(units, &generated);
     if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
-        std::fs::write(Path::new(&dir).join(format!("{name}.diff")), lines.join("\n")).unwrap();
+        std::fs::write(
+            Path::new(&dir).join(format!("{name}.diff")),
+            lines.join("\n"),
+        )
+        .unwrap();
     }
     let diff = compare_sysml_roundtrip(units, &generated);
     let mut facts = Vec::new();
@@ -81,7 +94,11 @@ fn lost(name: &str, units: &[(String, String)]) -> Lost {
         .iter()
         .map(|d| format!("{} {}/{}", d.kind, d.owner, d.name))
         .collect();
-    Lost { facts, lines, reports }
+    Lost {
+        facts,
+        lines,
+        reports,
+    }
 }
 
 fn fixture(dir: &str) -> Vec<(String, String)> {
@@ -91,7 +108,12 @@ fn fixture(dir: &str) -> Vec<(String, String)> {
     files.sort();
     files
         .into_iter()
-        .map(|f| (f.display().to_string(), std::fs::read_to_string(&f).unwrap()))
+        .map(|f| {
+            (
+                f.display().to_string(),
+                std::fs::read_to_string(&f).unwrap(),
+            )
+        })
         .collect()
 }
 
@@ -101,7 +123,11 @@ fn check(name: &str, dir: &str, reported: &[&str]) {
 }
 
 fn check_units(name: &str, units: &[(String, String)], reported: &[&str]) {
-    let Lost { facts, lines, mut reports } = lost(name, units);
+    let Lost {
+        facts,
+        lines,
+        mut reports,
+    } = lost(name, units);
     if reported.is_empty() {
         assert!(lines.is_empty(), "the text is not the same: {lines:#?}");
     }
@@ -111,9 +137,14 @@ fn check_units(name: &str, units: &[(String, String)], reported: &[&str]) {
     let owners: Vec<(&str, &str)> = names.map(|n| n.split_once('/').unwrap()).collect();
     let silent: Vec<&String> = facts
         .iter()
-        .filter(|f| f.starts_with('+') || !owners.iter().any(|(o, n)| f.contains(o) && f.contains(n)))
+        .filter(|f| {
+            f.starts_with('+') || !owners.iter().any(|(o, n)| f.contains(o) && f.contains(n))
+        })
         .collect();
-    assert!(silent.is_empty(), "lost or added without a report: {silent:#?}");
+    assert!(
+        silent.is_empty(),
+        "lost or added without a report: {silent:#?}"
+    );
 }
 
 #[test]
@@ -155,7 +186,10 @@ fn laws_and_enumerations() {
 #[test]
 fn network_library() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sysml-net/sysml/SysmlStdNet.sysml");
-    let units = [("SysmlStdNet.sysml".to_string(), std::fs::read_to_string(file).unwrap())];
+    let units = [(
+        "SysmlStdNet.sysml".to_string(),
+        std::fs::read_to_string(file).unwrap(),
+    )];
     let reported = [
         "flow SysmlStdNet/streams",
         "attribute_detail SwitchManagement/ptpReceive",

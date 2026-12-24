@@ -109,7 +109,12 @@ pub fn init(cli_level: Option<u8>, cli_log: Option<PathBuf>, cli_stderr: bool) {
     };
 
     let env_stderr = std::env::var("RSYSDSL_TRACE_STDERR")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
         .unwrap_or(false);
 
     let _ = CONFIG.set(TraceConfig {
@@ -184,9 +189,7 @@ pub fn emit(event: &str, min_level: u8, fields: Map<String, Value>) {
 pub fn emit_agent_note(intent: &str, phase: Option<&str>, model: Option<&str>) -> PathBuf {
     let path = resolved_log_path();
     let cfg = CONFIG.get();
-    let run_id = cfg
-        .map(|c| c.run_id.clone())
-        .unwrap_or_else(make_run_id);
+    let run_id = cfg.map(|c| c.run_id.clone()).unwrap_or_else(make_run_id);
     let to_stderr = cfg.map(|c| c.to_stderr).unwrap_or(false);
 
     let mut obj = Map::new();

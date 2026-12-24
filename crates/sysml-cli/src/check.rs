@@ -54,7 +54,8 @@ pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
         return "fix: invalid ISO 26262 ASIL split — valid splits: AsilD -> (B,B)|(C,A)|(D,QM), AsilC -> (B,A)|(C,QM), AsilB -> (A,A)|(B,QM).".into();
     }
     if combined.contains("IndependentFrom") {
-        return "fix: add #[sysml::independent(PartA, PartB)] on the parent assembly struct.".into();
+        return "fix: add #[sysml::independent(PartA, PartB)] on the parent assembly struct."
+            .into();
     }
     if combined.contains("Specializes<") || combined.contains("Specializes`") {
         return "fix: add #[sysml::specializes(BasePart)] on the subtype struct (or match the base type of #[sysml::variation(of = ...)]).".into();
@@ -85,7 +86,8 @@ pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
     if combined.contains("cannot find type `") || combined.contains("cannot find value `") {
         return "fix: import the missing type/item with `use super::<layer>::*;` (Rust) and `#[sysml::import(\"<Pkg>::*\")]` (SysML).".into();
     }
-    "fix: inspect the compiler error at the file/line above (see MINI_SKILL.md or ERRORS.md).".into()
+    "fix: inspect the compiler error at the file/line above (see MINI_SKILL.md or ERRORS.md)."
+        .into()
 }
 
 /// Discover the emit binary name and package name from a crate's `Cargo.toml`.
@@ -198,7 +200,9 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             });
         }
         if diagnostics.is_empty() {
-            let stderr = String::from_utf8_lossy(&check_out.stderr).trim().to_string();
+            let stderr = String::from_utf8_lossy(&check_out.stderr)
+                .trim()
+                .to_string();
             diagnostics.push(CheckDiagnostic {
                 stage: "rustc".into(),
                 severity: "error".into(),
@@ -209,7 +213,8 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 } else {
                     stderr
                 },
-                fix: "fix: run `cargo check` inside the crate directory to inspect build setup.".into(),
+                fix: "fix: run `cargo check` inside the crate directory to inspect build setup."
+                    .into(),
             });
         }
         return Ok(CheckReport {
@@ -260,7 +265,9 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 file: Some("src/bin/emit.rs".into()),
                 line: None,
                 message: String::from_utf8_lossy(&emit_out.stderr).trim().to_string(),
-                fix: format!("fix: verify `{bin_name}` builds and writes valid SysML via build_model()."),
+                fix: format!(
+                    "fix: verify `{bin_name}` builds and writes valid SysML via build_model()."
+                ),
             }],
         });
     }
@@ -269,13 +276,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     let stdlib_dir = discover_omg_stdlib();
     let all_units = crate::read_units_with_std(&[sysml_path.clone()])?;
     let lifted = lift_sysml_units(&all_units);
-    let audit = audit_units_with_lib(
-        &all_units,
-        &lifted.model,
-        None,
-        stdlib_dir.as_deref(),
-        true,
-    );
+    let audit = audit_units_with_lib(&all_units, &lifted.model, None, stdlib_dir.as_deref(), true);
     let readiness = Some(audit.readiness.clone());
     let mut diagnostics = Vec::new();
     for f in &audit.findings {
@@ -543,7 +544,9 @@ fn snake_redefines_hint(message: &str) -> Option<String> {
 /// Hint for "feature redefines `x` but none of its declared types conform to the target's type `T`":
 /// the new type must specialize the old one.
 fn redefines_type_hint(message: &str) -> Option<String> {
-    let rest = message.split("none of its declared types conform to the target's type `").nth(1)?;
+    let rest = message
+        .split("none of its declared types conform to the target's type `")
+        .nth(1)?;
     let target = rest.split('`').next()?;
     let feature = message
         .split("redefines `")
@@ -565,7 +568,10 @@ mod redefines_type_hint_tests {
     fn names_the_target_type() {
         let m = "file.sysml:105:44: feature redefines `processor` but none of its declared types conform to the target's type `Stm32Processor`";
         let h = redefines_type_hint(m).unwrap();
-        assert!(h.contains("specialize `Stm32Processor`") && h.contains("`processor`"), "{h}");
+        assert!(
+            h.contains("specialize `Stm32Processor`") && h.contains("`processor`"),
+            "{h}"
+        );
         assert!(redefines_type_hint("unresolved reference `x`").is_none());
     }
 }

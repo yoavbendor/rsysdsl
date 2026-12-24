@@ -93,12 +93,26 @@ pub mod pump_line {
 fn requires_may_name_a_variant_and_counts_are_integers() {
     let model = Model::new(vec![pump_line::sysml_package()]);
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains("attribute flights : Integer default 5"), "{sysml}");
+    assert!(
+        sysml.contains("attribute flights : Integer default 5"),
+        "{sysml}"
+    );
     let report = sysml_emit::lint_model("pumps", &model);
-    let unit: Vec<_> = report.findings.iter().filter(|f| f.code == "missing_physical_unit").collect();
+    let unit: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "missing_physical_unit")
+        .collect();
     assert!(unit.is_empty(), "{unit:#?}");
-    let pl: Vec<_> = report.findings.iter().filter(|f| f.code.starts_with("PL")).collect();
+    let pl: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.code.starts_with("PL"))
+        .collect();
     assert!(pl.is_empty(), "{pl:#?}");
     let audit = sysml_emit::audit_model_with_stdlib("pumps", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{sysml}");
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{sysml}"
+    );
 }

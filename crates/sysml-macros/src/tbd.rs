@@ -75,9 +75,19 @@ pub fn attr_marks(kv: &KvArgs, span: Span) -> syn::Result<Vec<TokenStream>> {
     let resolve_by = kv.get_str("tbd_resolve_by");
     let rb_span = kv.get_str_span("tbd_resolve_by").unwrap_or(span);
     let mut out = Vec::new();
-    for (key, kind) in [("tbd_unit", "Unit"), ("tbd_value", "Value"), ("custom_unit", "CustomUnit")] {
+    for (key, kind) in [
+        ("tbd_unit", "Unit"),
+        ("tbd_value", "Value"),
+        ("custom_unit", "CustomUnit"),
+    ] {
         if let Some(reason) = non_empty_reason(kv, key, span)? {
-            out.push(mark_tokens(kind, &reason, owner.clone(), resolve_by.clone(), rb_span)?);
+            out.push(mark_tokens(
+                kind,
+                &reason,
+                owner.clone(),
+                resolve_by.clone(),
+                rb_span,
+            )?);
         }
     }
     if out.is_empty() && (owner.is_some() || resolve_by.is_some()) {
@@ -110,7 +120,13 @@ fn parse_tbd_attr(attr: &Attribute) -> syn::Result<TokenStream> {
         ));
     };
     let rb_span = kv.get_str_span("resolve_by").unwrap_or(span);
-    mark_tokens("Element", &reason, kv.get_str("owner"), kv.get_str("resolve_by"), rb_span)
+    mark_tokens(
+        "Element",
+        &reason,
+        kv.get_str("owner"),
+        kv.get_str("resolve_by"),
+        rb_span,
+    )
 }
 
 /// All `#[sysml::tbd(...)]` markers among `attrs`.

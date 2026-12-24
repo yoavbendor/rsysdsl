@@ -163,7 +163,10 @@ struct DomainAcc {
 
 impl DomainAcc {
     fn push_unique(list: &mut Vec<UntrackedAttr>, e: UntrackedAttr) {
-        if !list.iter().any(|x| x.element == e.element && x.attribute == e.attribute) {
+        if !list
+            .iter()
+            .any(|x| x.element == e.element && x.attribute == e.attribute)
+        {
             list.push(e);
         }
     }
@@ -413,7 +416,11 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
                     // Optional recursion (`part subcomponents[*] : Self`): zero instances are
                     // required; a recursive definition with role values of its own is open.
                     let own = part_items(&child.name, &self.idx.effective_attributes(child));
-                    let mult = p.multiplicity.as_ref().map(|m| m.render()).unwrap_or_default();
+                    let mult = p
+                        .multiplicity
+                        .as_ref()
+                        .map(|m| m.render())
+                        .unwrap_or_default();
                     for d in DOMS {
                         if own.items.iter().any(|(x, _)| *x == d) {
                             DomainAcc::push_unique(
@@ -434,7 +441,11 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             match instance_count(p.multiplicity.as_ref()) {
                 Ok(n) => kids.absorb(child_sub, n),
                 Err(lower) => {
-                    let mult = p.multiplicity.as_ref().map(|m| m.render()).unwrap_or_default();
+                    let mult = p
+                        .multiplicity
+                        .as_ref()
+                        .map(|m| m.render())
+                        .unwrap_or_default();
                     for d in DOMS {
                         if !child_sub.items[d as usize].is_empty() {
                             DomainAcc::push_unique(
@@ -567,11 +578,7 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
             collect_usage_types(n, used);
         }
     }
-    fn walk<'a>(
-        pkg: &'a Package,
-        used: &mut BTreeSet<String>,
-        usages: &mut Vec<&'a PartUsage>,
-    ) {
+    fn walk<'a>(pkg: &'a Package, used: &mut BTreeSet<String>, usages: &mut Vec<&'a PartUsage>) {
         for m in &pkg.members {
             match m {
                 PackageMember::Package(sub) => walk(sub, used, usages),
@@ -611,7 +618,10 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
     // An `individual part def` names one specific instance (e.g. the serial unit `'SN-1042'`
     // of `PumpP40`); it is a root only when there is no other context part.
     let roots = if candidates.iter().any(|p| !p.is_individual) {
-        candidates.into_iter().filter(|p| !p.is_individual).collect()
+        candidates
+            .into_iter()
+            .filter(|p| !p.is_individual)
+            .collect()
     } else {
         candidates
     };
@@ -650,8 +660,16 @@ pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, def: &PartDef) -> SubtreeTotal
         let i = d as usize;
         out.totals[i] = sub.items[i].iter().map(|(_, v, _)| *v).sum();
         let open = &mut out.open[i];
-        open.extend(sub.unresolved[i].iter().map(|e| format!("unresolved `{}.{}`", e.element, e.attribute)));
-        open.extend(sub.untracked[i].iter().map(|e| format!("untracked `{}.{}` [{}]", e.element, e.attribute, e.unit)));
+        open.extend(
+            sub.unresolved[i]
+                .iter()
+                .map(|e| format!("unresolved `{}.{}`", e.element, e.attribute)),
+        );
+        open.extend(
+            sub.untracked[i]
+                .iter()
+                .map(|e| format!("untracked `{}.{}` [{}]", e.element, e.attribute, e.unit)),
+        );
         open.extend(walker.overlaps[i].iter().cloned());
         open.extend(walker.issues.iter().cloned());
     }
@@ -660,7 +678,11 @@ pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, def: &PartDef) -> SubtreeTotal
 
 /// Names of the top-level context part definitions (see [`BudgetReport::roots`]).
 pub(crate) fn root_names(model: &Model) -> Vec<String> {
-    find_roots(model).0.into_iter().map(|d| d.name.clone()).collect()
+    find_roots(model)
+        .0
+        .into_iter()
+        .map(|d| d.name.clone())
+        .collect()
 }
 
 /// Analyze cross-domain budgets, DAG critical-path latency, pipeline FPS bottleneck, and top-3
@@ -731,7 +753,10 @@ pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
                                 element: name.clone(),
                                 attribute: format!(
                                     "multiplicity {}",
-                                    u.multiplicity.as_ref().map(|m| m.render()).unwrap_or_default()
+                                    u.multiplicity
+                                        .as_ref()
+                                        .map(|m| m.render())
+                                        .unwrap_or_default()
                                 ),
                                 unit: dom_unit(d).to_string(),
                                 value: None,
@@ -988,7 +1013,11 @@ fn render_attr_list(label: &str, list: &[UntrackedAttr], out: &mut String) {
         .iter()
         .map(|u| {
             let v = u.value.map(|v| format!(" = {v}")).unwrap_or_default();
-            let unit = if u.unit.is_empty() { String::new() } else { format!(" [{}]", u.unit) };
+            let unit = if u.unit.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", u.unit)
+            };
             format!("`{}.{}`{v}{unit}", u.element, u.attribute)
         })
         .collect::<Vec<_>>()
@@ -1028,7 +1057,11 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
         if r.roots.is_empty() {
             "—".to_string()
         } else {
-            r.roots.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")
+            r.roots
+                .iter()
+                .map(|x| format!("`{x}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
     ));
     out.push_str(&format!(
@@ -1053,11 +1086,22 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
         ));
     }
     render_attr_list("untracked (no budget role)", &r.timing.untracked, &mut out);
-    render_attr_list("unresolved (role, no usable value)", &r.timing.unresolved, &mut out);
+    render_attr_list(
+        "unresolved (role, no usable value)",
+        &r.timing.unresolved,
+        &mut out,
+    );
     for d in [&r.mass, &r.power, &r.waste_heat, &r.cost] {
         let lim = d
             .limit
-            .map(|l| format!(" / limit {:.2} {} (margin {:+.2})", l, d.unit, d.margin.unwrap_or(0.0)))
+            .map(|l| {
+                format!(
+                    " / limit {:.2} {} (margin {:+.2})",
+                    l,
+                    d.unit,
+                    d.margin.unwrap_or(0.0)
+                )
+            })
             .unwrap_or_default();
         let top = d
             .hot_spots
@@ -1080,8 +1124,16 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
             }
         ));
         render_attr_list("untracked (no budget role)", &d.untracked, &mut out);
-        render_attr_list("unresolved (role, no usable value)", &d.unresolved, &mut out);
-        render_attr_list("uninstantiated (not reached from a context part)", &d.uninstantiated, &mut out);
+        render_attr_list(
+            "unresolved (role, no usable value)",
+            &d.unresolved,
+            &mut out,
+        );
+        render_attr_list(
+            "uninstantiated (not reached from a context part)",
+            &d.uninstantiated,
+            &mut out,
+        );
         if d.limit.is_some() && d.status == BudgetStatus::Incomplete {
             for reason in &d.reasons {
                 out.push_str(&format!("  - incomplete: {reason}\n"));
@@ -1107,10 +1159,16 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
     let contributors: usize = merged.iter().map(|(_, _, k)| *k).sum();
     let mut reasons = std::mem::take(&mut acc.reasons);
     if !acc.untracked.is_empty() {
-        reasons.push(format!("{} attribute(s) of this dimension have no budget role (untracked)", acc.untracked.len()));
+        reasons.push(format!(
+            "{} attribute(s) of this dimension have no budget role (untracked)",
+            acc.untracked.len()
+        ));
     }
     if !acc.unresolved.is_empty() {
-        reasons.push(format!("{} role value(s) cannot be summed (unresolved)", acc.unresolved.len()));
+        reasons.push(format!(
+            "{} role value(s) cannot be summed (unresolved)",
+            acc.unresolved.len()
+        ));
     }
     if !acc.uninstantiated.is_empty() {
         reasons.push(format!(
@@ -1125,7 +1183,11 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
         None if merged.is_empty() => BudgetStatus::NotApplicable,
         None => BudgetStatus::Pass,
         // An overlap double-counts, so an excess proves nothing: incomplete, not fail (D7).
-        Some(_) if reasons.iter().any(|r| r.starts_with("overlapping aggregate")) => {
+        Some(_)
+            if reasons
+                .iter()
+                .any(|r| r.starts_with("overlapping aggregate")) =>
+        {
             BudgetStatus::Incomplete
         }
         Some(l) if total > l + 1e-9 => BudgetStatus::Fail,
@@ -1247,7 +1309,6 @@ mod tests {
         })
     }
 
-
     /// D7: a parent role value and a descendant's of the same role overlap (incomplete, never
     /// a false fail); `budget_aggregate` on the parent replaces the subtree's contributions.
     #[test]
@@ -1258,7 +1319,10 @@ mod tests {
             Model::new(vec![Package {
                 name: "Agg".into(),
                 members: vec![
-                    part("Motor", vec![attr("mass", "0.5", Some("kg"), Some(BudgetRole::Mass))]),
+                    part(
+                        "Motor",
+                        vec![attr("mass", "0.5", Some("kg"), Some(BudgetRole::Mass))],
+                    ),
                     PackageMember::PartDef(PartDef {
                         name: "Tool".into(),
                         attributes: vec![tool_mass],
@@ -1293,8 +1357,17 @@ mod tests {
         // Overlap: 2 x (2.0 + 0.5) = 5.0 > 4.5, but the excess is a double count -> incomplete.
         let r = analyze_budgets(&build(false), &limits);
         assert_eq!(r.mass.total, 5.0);
-        assert_eq!(r.mass.status, BudgetStatus::Incomplete, "{:?}", r.mass.reasons);
-        assert!(r.mass.reasons.iter().any(|x| x.starts_with("overlapping aggregate")));
+        assert_eq!(
+            r.mass.status,
+            BudgetStatus::Incomplete,
+            "{:?}",
+            r.mass.reasons
+        );
+        assert!(r
+            .mass
+            .reasons
+            .iter()
+            .any(|x| x.starts_with("overlapping aggregate")));
         assert!(!r.ok);
         // Aggregate: the tool mass replaces the motor's -> 2 x 2.0 = 4.0, pass.
         let r = analyze_budgets(&build(true), &limits);
@@ -1312,7 +1385,12 @@ mod tests {
         pkg.members.push(part(
             "Camera",
             vec![
-                attr("frameLatency", "0.016", Some("s"), Some(BudgetRole::Latency)),
+                attr(
+                    "frameLatency",
+                    "0.016",
+                    Some("s"),
+                    Some(BudgetRole::Latency),
+                ),
                 attr("ratedPower", "3.0", Some("W"), Some(BudgetRole::Power)),
                 attr("mass", "0.05", Some("kg"), Some(BudgetRole::Mass)),
                 attr("unitCost", "45.0", None, Some(BudgetRole::Cost)),
@@ -1343,13 +1421,35 @@ mod tests {
         pkg.members.push(PackageMember::PartDef(PartDef {
             name: "SmartRobot".into(),
             parts: vec![
-                PartUsage { name: Some("cam".into()), type_names: vec!["Camera".into()], ..Default::default() },
-                PartUsage { name: Some("llm".into()), type_names: vec!["EdgeLlmAccelerator".into()], ..Default::default() },
-                PartUsage { name: Some("ctrl".into()), type_names: vec!["MotorCtrl".into()], ..Default::default() },
+                PartUsage {
+                    name: Some("cam".into()),
+                    type_names: vec!["Camera".into()],
+                    ..Default::default()
+                },
+                PartUsage {
+                    name: Some("llm".into()),
+                    type_names: vec!["EdgeLlmAccelerator".into()],
+                    ..Default::default()
+                },
+                PartUsage {
+                    name: Some("ctrl".into()),
+                    type_names: vec!["MotorCtrl".into()],
+                    ..Default::default()
+                },
             ],
             connections: vec![
-                ConnectionUsage { kind: ConnectionKind::Connection, from: Some("cam.out".into()), to: Some("llm.in".into()), ..Default::default() },
-                ConnectionUsage { kind: ConnectionKind::Connection, from: Some("llm.out".into()), to: Some("ctrl.in".into()), ..Default::default() },
+                ConnectionUsage {
+                    kind: ConnectionKind::Connection,
+                    from: Some("cam.out".into()),
+                    to: Some("llm.in".into()),
+                    ..Default::default()
+                },
+                ConnectionUsage {
+                    kind: ConnectionKind::Connection,
+                    from: Some("llm.out".into()),
+                    to: Some("ctrl.in".into()),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         }));
@@ -1366,7 +1466,10 @@ mod tests {
         let report = analyze_budgets(&model, &limits);
         assert!(!report.ok);
         assert!((report.timing.critical_path_ms - 641.0).abs() < 1e-6);
-        assert_eq!(report.timing.critical_path_nodes, vec!["cam", "llm", "ctrl"]);
+        assert_eq!(
+            report.timing.critical_path_nodes,
+            vec!["cam", "llm", "ctrl"]
+        );
         assert!(!report.timing.latency_pass);
         assert_eq!(report.timing.status, BudgetStatus::Fail);
         assert_eq!(report.timing.fps_bottleneck_stage.as_deref(), Some("llm"));
@@ -1526,7 +1629,10 @@ mod tests {
             attributes: vec![AttributeUsage {
                 redefines: vec!["ratedPower".into()],
                 unit: Some("W".into()),
-                tbd: vec![sysml_ir::TbdMark::new(sysml_ir::TbdKind::Value, "datasheet pending")],
+                tbd: vec![sysml_ir::TbdMark::new(
+                    sysml_ir::TbdKind::Value,
+                    "datasheet pending",
+                )],
                 ..Default::default()
             }],
             ..Default::default()
@@ -1565,7 +1671,15 @@ mod tests {
 
     fn fan_model(context_parts: Vec<PartUsage>, extra: Vec<PackageMember>) -> Model {
         let mut members = vec![
-            part("Fan", vec![attr("ratedPower", "170.0", Some("W"), Some(BudgetRole::Power))]),
+            part(
+                "Fan",
+                vec![attr(
+                    "ratedPower",
+                    "170.0",
+                    Some("W"),
+                    Some(BudgetRole::Power),
+                )],
+            ),
             PackageMember::PartDef(PartDef {
                 name: "VentUnit".into(),
                 parts: context_parts,
@@ -1590,14 +1704,22 @@ mod tests {
     /// C1.6: two usages of one fan definition total 2 x 170 W (used to be 170 W).
     #[test]
     fn two_usages_of_one_definition_count_twice() {
-        let model = fan_model(vec![usage("supplyFan", "Fan"), usage("exhaustFan", "Fan")], vec![]);
+        let model = fan_model(
+            vec![usage("supplyFan", "Fan"), usage("exhaustFan", "Fan")],
+            vec![],
+        );
         let r = analyze_budgets(&model, &power_limit(300.0));
         assert_eq!(r.rollup, RollupMode::UsageTree);
         assert_eq!(r.roots, vec!["VentUnit"]);
         assert!((r.power.total - 340.0).abs() < 1e-9, "{:?}", r.power);
         assert_eq!(r.power.contributors, 2);
         assert_eq!(r.power.status, BudgetStatus::Fail);
-        let els: Vec<&str> = r.power.hot_spots.iter().map(|h| h.element.as_str()).collect();
+        let els: Vec<&str> = r
+            .power
+            .hot_spots
+            .iter()
+            .map(|h| h.element.as_str())
+            .collect();
         assert!(els.contains(&"VentUnit.supplyFan") && els.contains(&"VentUnit.exhaustFan"));
     }
 
@@ -1644,7 +1766,15 @@ mod tests {
 
     #[test]
     fn uninstantiated_definitions_are_listed_and_make_limited_domains_incomplete() {
-        let heater = part("Heater", vec![attr("ratedPower", "2000.0", Some("W"), Some(BudgetRole::Power))]);
+        let heater = part(
+            "Heater",
+            vec![attr(
+                "ratedPower",
+                "2000.0",
+                Some("W"),
+                Some(BudgetRole::Power),
+            )],
+        );
         // `Spare` is only used inside an abstract definition nobody specializes or uses.
         let orphan_holder = PackageMember::PartDef(PartDef {
             name: "UnusedAssembly".into(),
@@ -1655,7 +1785,12 @@ mod tests {
         let model = fan_model(vec![usage("fan", "Fan")], vec![heater, orphan_holder]);
         let r = analyze_budgets(&model, &power_limit(1000.0));
         assert!((r.power.total - 170.0).abs() < 1e-9);
-        assert_eq!(r.power.uninstantiated.len(), 1, "{:?}", r.power.uninstantiated);
+        assert_eq!(
+            r.power.uninstantiated.len(),
+            1,
+            "{:?}",
+            r.power.uninstantiated
+        );
         assert_eq!(r.power.uninstantiated[0].element, "Heater");
         assert_eq!(r.power.uninstantiated[0].value, Some(2000.0));
         assert_eq!(r.power.status, BudgetStatus::Incomplete);
@@ -1707,13 +1842,23 @@ mod tests {
             members: vec![
                 PackageMember::PartDef(PartDef {
                     name: "A".into(),
-                    attributes: vec![attr("ratedPower", "10.0", Some("W"), Some(BudgetRole::Power))],
+                    attributes: vec![attr(
+                        "ratedPower",
+                        "10.0",
+                        Some("W"),
+                        Some(BudgetRole::Power),
+                    )],
                     parts: vec![usage("b", "B")],
                     ..Default::default()
                 }),
                 PackageMember::PartDef(PartDef {
                     name: "B".into(),
-                    attributes: vec![attr("ratedPower", "5.0", Some("W"), Some(BudgetRole::Power))],
+                    attributes: vec![attr(
+                        "ratedPower",
+                        "5.0",
+                        Some("W"),
+                        Some(BudgetRole::Power),
+                    )],
                     parts: vec![usage("a", "A")],
                     ..Default::default()
                 }),
@@ -1725,6 +1870,10 @@ mod tests {
         assert!(r.roots.is_empty());
         assert!((r.power.total - 15.0).abs() < 1e-9);
         assert_eq!(r.power.status, BudgetStatus::Incomplete);
-        assert!(r.power.reasons.iter().any(|x| x.contains("no top-level context part")));
+        assert!(r
+            .power
+            .reasons
+            .iter()
+            .any(|x| x.contains("no top-level context part")));
     }
 }

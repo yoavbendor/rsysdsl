@@ -7,12 +7,12 @@
 
 #![no_std]
 
+pub mod keywords;
 pub mod links;
 pub mod machine;
 pub mod numbers;
 pub mod product_line;
 pub mod quantity;
-pub mod keywords;
 pub mod safety;
 pub mod traits;
 pub mod units;
@@ -33,10 +33,11 @@ pub use traits::{
     assert_action_core, assert_calc_core, assert_interface_connect_core, assert_interface_core,
     assert_interface_ends_core, assert_item_core, assert_part_core, assert_port_core,
     assert_ports_connect_core, assert_requirement_core, assert_satisfies_subject,
-    assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, AnySubject,
-    unit_of, Conjugated, EvaluableRequirement, FieldNames, NoInterfaceEnds, NoStdTransitionError, Performs,
-    PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
-    SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlEnumLabelFallback, SysmlField, SysmlFields,
-    SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,
-    SysmlStateCore, SysmlVerificationCore, ToScalar, UnitOfField, Verifies,
+    assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, unit_of,
+    AnySubject, Conjugated, EvaluableRequirement, FieldNames, NoInterfaceEnds,
+    NoStdTransitionError, Performs, PortConnectable, Satisfies, SatisfiesSubject, SetScalar,
+    Specializes, StepOutcome, SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore,
+    SysmlEnumLabelFallback, SysmlField, SysmlFields, SysmlInterfaceCore, SysmlItemCore,
+    SysmlPartCore, SysmlPortCore, SysmlRequirementCore, SysmlStateCore, SysmlVerificationCore,
+    ToScalar, UnitOfField, Verifies,
 };

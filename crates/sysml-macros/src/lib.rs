@@ -39,13 +39,13 @@ mod field_names;
 mod links;
 mod logic;
 mod machine;
+mod numbers;
 mod package;
 mod part;
 mod port;
 mod product_line;
 mod requirement;
 mod tbd;
-mod numbers;
 mod units_check;
 mod util;
 mod values;
@@ -226,9 +226,7 @@ pub fn action(args: TokenStream, input: TokenStream) -> TokenStream {
             "#[sysml::action] goes on a `fn` (an action that runs) or a `struct` (a declared one)",
         )),
     };
-    expanded
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    expanded.unwrap_or_else(|e| e.to_compile_error()).into()
 }
 
 #[proc_macro_attribute]

@@ -31,7 +31,9 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
             let name = f.attrs.iter().find_map(name_in).map(|n| quoted(&n));
             let sysml = name.as_ref().unwrap_or(&written);
             let field = f.ident.as_ref().unwrap().to_string();
-            let unit = known.iter().find(|(n, unit)| *n == field && !unit.is_empty());
+            let unit = known
+                .iter()
+                .find(|(n, unit)| *n == field && !unit.is_empty());
             if let Some((_, unit)) = unit {
                 let is_plain = !is_quantity_type(&f.ty);
                 units.push(quote!(::sysml_dsl::core_contracts::UnitOfField {
@@ -96,8 +98,7 @@ pub struct Roots(Vec<(String, Path)>);
 
 impl Roots {
     pub fn add(&mut self, sysml: &str, ty: Option<&Path>) {
-        self.0
-            .extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
+        self.0.extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
     }
 
     /// A parameter, if its type is a modeled one.
@@ -114,9 +115,9 @@ impl Roots {
     /// `sysml` after `accept after`: `unit` is what the number needs behind it.
     pub fn after_text(&self, sysml: &str, unit: &TokenStream) -> TokenStream {
         let text = self.text(sysml);
-        let roots = self.0.iter().map(|(root, ty)| {
-            quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS))
-        });
+        let roots = self.0.iter().map(
+            |(root, ty)| quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS)),
+        );
         quote!(::sysml_dsl::ir::after_text(#text, #unit, &[#(#roots),*]))
     }
 

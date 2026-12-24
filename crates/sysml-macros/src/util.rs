@@ -4,7 +4,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type};
+use syn::{
+    Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type,
+};
 use sysml_core::units::CONVERSIONS;
 
 /// Extract concatenated Rust `///` doc comments from attributes, if any.
@@ -41,8 +43,12 @@ pub fn is_sysml_attr(attr: &Attribute, name: &str) -> bool {
         .collect();
     match segs.as_slice() {
         [last] => last == name,
-        [first, last] => (first == "sysml" || first == "sysml_macros" || first == "sysml_dsl") && last == name,
-        [.., prev, last] => (prev == "sysml" || prev == "sysml_macros" || prev == "sysml_dsl") && last == name,
+        [first, last] => {
+            (first == "sysml" || first == "sysml_macros" || first == "sysml_dsl") && last == name
+        }
+        [.., prev, last] => {
+            (prev == "sysml" || prev == "sysml_macros" || prev == "sysml_dsl") && last == name
+        }
         _ => false,
     }
 }
@@ -160,7 +166,11 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, St
                 if let PathArguments::AngleBracketed(args) = &last.arguments {
                     if let Some(GenericArgument::Type(inner)) = args.args.first() {
                         let (inner_name, conj, _) = analyze_rust_type(inner);
-                        return (inner_name, conj, Some((Some("0".to_string()), "1".to_string())));
+                        return (
+                            inner_name,
+                            conj,
+                            Some((Some("0".to_string()), "1".to_string())),
+                        );
                     }
                 }
             }
@@ -359,8 +369,10 @@ impl Parse for KvArgs {
                                 ),
                             ));
                         };
-                        out.conv_units.push((key_str.clone(), si_unit, cname, unit_id.span()));
-                        out.strings.push((key_str, format_si_value(num_val * factor)));
+                        out.conv_units
+                            .push((key_str.clone(), si_unit, cname, unit_id.span()));
+                        out.strings
+                            .push((key_str, format_si_value(num_val * factor)));
                     } else {
                         out.strings.push((key_str, raw_s));
                     }
@@ -619,7 +631,10 @@ pub fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>,
 
 /// Parse `#refinement dependency` helper attributes:
 /// `#[sysml::refines(supplier = "Pkg::Target")]` or `#[sysml::refines(client = "...", supplier = "...")]`
-pub fn extract_refinements(attrs: &[Attribute], default_client: &str) -> syn::Result<Vec<(String, String)>> {
+pub fn extract_refinements(
+    attrs: &[Attribute],
+    default_client: &str,
+) -> syn::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     for attr in attrs {
         if is_sysml_attr(attr, "refines") {
@@ -628,7 +643,10 @@ pub fn extract_refinements(attrs: &[Attribute], default_client: &str) -> syn::Re
                 .get_str("client")
                 .unwrap_or_else(|| default_client.to_string());
             let supplier = args.get_str("supplier").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `supplier = \"...\"` in #[sysml::refines(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `supplier = \"...\"` in #[sysml::refines(...)]",
+                )
             })?;
             out.push((client, supplier));
         }
@@ -665,7 +683,10 @@ pub fn build_attr_usage_tokens(
     }
     crate::units_check::require_unit_decl(&kv, field_name_rust, field_ty, attr_span)?;
     if kv.get_str("tbd_value").is_some() {
-        if let Some(key) = ["default", "value", "expr"].into_iter().find(|k| kv.get_str(k).is_some()) {
+        if let Some(key) = ["default", "value", "expr"]
+            .into_iter()
+            .find(|k| kv.get_str(k).is_some())
+        {
             return Err(syn::Error::new(
                 kv.get_str_span(key).unwrap_or(attr_span),
                 format!(
@@ -693,7 +714,10 @@ pub fn build_attr_usage_tokens(
     let is_evidence = kv.has_flag("evidence");
     let is_anonymous_redef = kv.has_flag("anonymous")
         || (!redefines.is_empty() && name_override.is_none() && kv.get_str("keep_name").is_none())
-        || (is_keywordless && !subsets.is_empty() && name_override.is_none() && kv.get_str("keep_name").is_none());
+        || (is_keywordless
+            && !subsets.is_empty()
+            && name_override.is_none()
+            && kv.get_str("keep_name").is_none());
 
     let attr_name: Option<String> = if is_anonymous_redef {
         None
@@ -703,10 +727,16 @@ pub fn build_attr_usage_tokens(
 
     let (rust_ty_name, _, rust_mult) = analyze_rust_type(field_ty);
     let explicit_ty = kv.get_str("ty").or_else(|| kv.get_str("type"));
-    let is_text = matches!(explicit_ty.as_deref(), Some("String" | "ScalarValues::String"))
-        || (explicit_ty.is_none() && rust_ty_name == "String");
+    let is_text = matches!(
+        explicit_ty.as_deref(),
+        Some("String" | "ScalarValues::String")
+    ) || (explicit_ty.is_none() && rust_ty_name == "String");
     let type_name: Option<String> = if let Some(t) = explicit_ty {
-        if t.is_empty() { None } else { Some(t) }
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
     } else if !subsets.is_empty() || !redefines.is_empty() || is_keywordless {
         // In SysML v2, `attribute mass :> ISQ::mass`, `attribute :>> dryMass = 2100 [kg]`,
         // or `:> influenceLevel = ...` does not also emit `: Real`.
@@ -795,8 +825,15 @@ pub fn build_attr_usage_tokens(
     let subsets_tok = quote_vec_str(&subsets);
     let redefines_tok = quote_vec_str(&redefines);
     let mult_tok = quote_opt_mult(&mult);
-    let enum_path = if kv.get_str("value").or_else(|| kv.get_str("default")).or_else(|| kv.get_str("expr")).is_none() {
-        kv.get_path("value").or_else(|| kv.get_path("default")).filter(|p| enum_literal_value(Some(p.clone())).is_some())
+    let enum_path = if kv
+        .get_str("value")
+        .or_else(|| kv.get_str("default"))
+        .or_else(|| kv.get_str("expr"))
+        .is_none()
+    {
+        kv.get_path("value")
+            .or_else(|| kv.get_path("default"))
+            .filter(|p| enum_literal_value(Some(p.clone())).is_some())
     } else {
         None
     };
@@ -1019,7 +1056,10 @@ fn enum_literal_value(path: Option<Path>) -> Option<String> {
     let upper = |x: &str| x.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     // `Type::Variant` only: not a `module::CONST` path, nor an associated `Type::MAX_X` constant (a
     // single capital letter, `MissionType::C`, is a variant).
-    let is_const = var.len() > 1 && var.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let is_const = var.len() > 1
+        && var
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     if !upper(&ty) || !upper(&var) || is_const {
         return None;
     }

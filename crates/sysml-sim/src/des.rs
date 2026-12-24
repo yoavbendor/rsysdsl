@@ -233,12 +233,7 @@ pub trait DesScenario: Sized + 'static {
     }
 }
 
-fn note_des_mode<S: DesScenario>(
-    s: &S,
-    t_s: f64,
-    last: &mut Option<String>,
-    trace: &mut Trace,
-) {
+fn note_des_mode<S: DesScenario>(s: &S, t_s: f64, last: &mut Option<String>, trace: &mut Trace) {
     if let Some(mode) = s.mode() {
         if last.as_deref() != Some(mode) {
             trace.events.push(TraceEvent {

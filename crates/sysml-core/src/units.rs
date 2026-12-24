@@ -141,12 +141,7 @@ impl UnitDef {
     }
 }
 
-const fn u(
-    symbol: &'static str,
-    dim: Dim,
-    scale: f64,
-    name: &'static str,
-) -> UnitDef {
+const fn u(symbol: &'static str, dim: Dim, scale: f64, name: &'static str) -> UnitDef {
     x(symbol, dim, scale, name, "")
 }
 
@@ -159,7 +154,11 @@ const fn x(
     name: &'static str,
     use_instead: &'static str,
 ) -> UnitDef {
-    let scale = if scale == NO_FACTOR { None } else { Some(scale) };
+    let scale = if scale == NO_FACTOR {
+        None
+    } else {
+        Some(scale)
+    };
     UnitDef {
         symbol,
         unit: Unit { dim, scale },
@@ -868,7 +867,12 @@ pub const fn assert_same_unit(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: Di
 /// `budget(cost)` total): the requirement side must be dimensionless or not checkable. Rules:
 /// both sides checkable and of the same dimension *and* the same unit symbol (values are never
 /// scale-converted, as in the compiled constraint code), or neither side checkable.
-pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src: &str, design_unit: &'static str) {
+pub const fn assert_bind_units(
+    req_src: &str,
+    req_unit: &'static str,
+    design_src: &str,
+    design_unit: &'static str,
+) {
     let r = DimVal::from_unit(req_unit);
     if bytes_eq(design_unit.as_bytes(), b"*") {
         if matches!(r.kind, DimKind::Known) && !r.unit.dim.is_dimensionless() {
@@ -889,7 +893,11 @@ pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src
     let rk = matches!(r.kind, DimKind::Known);
     let dk = matches!(d.kind, DimKind::Known);
     if rk != dk {
-        let (side, other) = if rk { (design_src, req_src) } else { (req_src, design_src) };
+        let (side, other) = if rk {
+            (design_src, req_src)
+        } else {
+            (req_src, design_src)
+        };
         let m = MsgBuf::new()
             .push("binding `")
             .push(req_src)
@@ -1007,10 +1015,21 @@ mod tests {
     #[test]
     fn named_factors_are_the_table_s() {
         use factors::*;
-        for (factor, value) in [(MM, 1e-3), (G, 1e-3), (KN, 1e3), (WH, 3600.0), (DAY, 86_400.0), (BAR, 1e5)] {
+        for (factor, value) in [
+            (MM, 1e-3),
+            (G, 1e-3),
+            (KN, 1e3),
+            (WH, 3600.0),
+            (DAY, 86_400.0),
+            (BAR, 1e5),
+        ] {
             assert_eq!(factor, value);
         }
-        for (factor, value) in [(KM_H, 1.0 / 3.6), (KNOT, 0.514_444_444), (DEG, 0.017_453_292_5)] {
+        for (factor, value) in [
+            (KM_H, 1.0 / 3.6),
+            (KNOT, 0.514_444_444),
+            (DEG, 0.017_453_292_5),
+        ] {
             assert!((factor / value - 1.0).abs() < 1e-8, "{factor} {value}");
         }
     }
@@ -1065,16 +1084,50 @@ mod tests {
     fn every_factor_is_right() {
         let si = |u: &str| parse_unit(u).unwrap().scale;
         for (unit, scale) in [
-            ("g", 1e-3), ("mg", 1e-6), ("t", 1e3), ("ms", 1e-3), ("us", 1e-6), ("μs", 1e-6),
-            ("µs", 1e-6), ("ns", 1e-9), ("min", 60.0), ("h", 3600.0), ("d", 86400.0),
-            ("mW", 1e-3), ("kW", 1e3), ("MW", 1e6), ("kJ", 1e3), ("MJ", 1e6), ("Wh", 3600.0),
-            ("kWh", 3.6e6), ("km", 1e3), ("cm", 1e-2), ("mm", 1e-3), ("kHz", 1e3), ("MHz", 1e6),
-            ("GHz", 1e9), ("bit/s", 1.0), ("kbit/s", 1e3), ("Mbit/s", 1e6), ("Gbit/s", 1e9),
-            ("B/s", 8.0), ("byte", 8.0), ("kB", 8e3), ("KiB", 8192.0), ("MB", 8e6),
-            ("MiB", 8388608.0), ("km/h", 1000.0 / 3600.0), ("L/min", 1e-3 / 60.0),
-            ("m/s^2", 1.0), ("mm^2", 1e-6),
+            ("g", 1e-3),
+            ("mg", 1e-6),
+            ("t", 1e3),
+            ("ms", 1e-3),
+            ("us", 1e-6),
+            ("μs", 1e-6),
+            ("µs", 1e-6),
+            ("ns", 1e-9),
+            ("min", 60.0),
+            ("h", 3600.0),
+            ("d", 86400.0),
+            ("mW", 1e-3),
+            ("kW", 1e3),
+            ("MW", 1e6),
+            ("kJ", 1e3),
+            ("MJ", 1e6),
+            ("Wh", 3600.0),
+            ("kWh", 3.6e6),
+            ("km", 1e3),
+            ("cm", 1e-2),
+            ("mm", 1e-3),
+            ("kHz", 1e3),
+            ("MHz", 1e6),
+            ("GHz", 1e9),
+            ("bit/s", 1.0),
+            ("kbit/s", 1e3),
+            ("Mbit/s", 1e6),
+            ("Gbit/s", 1e9),
+            ("B/s", 8.0),
+            ("byte", 8.0),
+            ("kB", 8e3),
+            ("KiB", 8192.0),
+            ("MB", 8e6),
+            ("MiB", 8388608.0),
+            ("km/h", 1000.0 / 3600.0),
+            ("L/min", 1e-3 / 60.0),
+            ("m/s^2", 1.0),
+            ("mm^2", 1e-6),
         ] {
-            assert!((si(unit).unwrap() / scale - 1.0).abs() < 1e-12, "{unit}: {:?}", si(unit));
+            assert!(
+                (si(unit).unwrap() / scale - 1.0).abs() < 1e-12,
+                "{unit}: {:?}",
+                si(unit)
+            );
         }
         assert_eq!(si("°C"), None);
         assert_eq!(si("W/°C"), None);
@@ -1095,14 +1148,26 @@ mod tests {
         let mixed = |a, b| {
             unit_mismatch("<=", "a", DimVal::from_unit(a), "b", DimVal::from_unit(b)).is_some()
         };
-        assert!(mixed("g", "kg") && mixed("kg", "g") && mixed("°C", "K") && mixed("ms", "s") && mixed("eV", "J"));
+        assert!(
+            mixed("g", "kg")
+                && mixed("kg", "g")
+                && mixed("°C", "K")
+                && mixed("ms", "s")
+                && mixed("eV", "J")
+        );
         assert!(!mixed("W", "J/s") && !mixed("°C", "°C") && !mixed("°", "deg"));
     }
 
     #[test]
     #[should_panic(expected = "mixed units in `<=`")]
     fn the_assertion_refuses_a_mix() {
-        assert_same_unit("<=", "a", DimVal::from_unit("g"), "b", DimVal::from_unit("kg"));
+        assert_same_unit(
+            "<=",
+            "a",
+            DimVal::from_unit("g"),
+            "b",
+            DimVal::from_unit("kg"),
+        );
     }
 
     #[test]
@@ -1124,7 +1189,15 @@ mod tests {
         assert_eq!(text("mol^12/cd^10"), "mol^12*cd^-10");
         // What does not fit is left out whole.
         let long = "x".repeat(511);
-        assert_eq!(MsgBuf::new().push(&long).push("ab").push("c").as_str().len(), 512);
+        assert_eq!(
+            MsgBuf::new()
+                .push(&long)
+                .push("ab")
+                .push("c")
+                .as_str()
+                .len(),
+            512
+        );
         assert_eq!(MsgBuf::default().as_str(), "");
         assert_eq!(MsgBuf::new().push_i8(0).as_str(), "0");
     }
@@ -1138,7 +1211,14 @@ mod tests {
         assert_eq!(n.div(m).unit.dim, dim("1/m").unwrap());
         let none = DimVal::from_unit("");
         assert_eq!(n.div(n).div(m), n.div(m));
-        for unknown in [none.mul(m), m.mul(none), none.div(m), m.div(none), none.add(m), m.add(none)] {
+        for unknown in [
+            none.mul(m),
+            m.mul(none),
+            none.div(m),
+            m.div(none),
+            none.add(m),
+            m.add(none),
+        ] {
             assert_eq!(unknown.kind, DimKind::Unknown);
         }
     }
@@ -1149,16 +1229,22 @@ mod tests {
         let difference = DimVal::known(c.unit);
         assert!(difference.same_scale(c) && c.same_scale(difference));
         assert!(!c.same_scale(k) && !k.same_scale(c));
-        let (km, area) = (DimVal::from_unit("km"), DimVal::known(parse_unit("m").unwrap()));
+        let (km, area) = (
+            DimVal::from_unit("km"),
+            DimVal::known(parse_unit("m").unwrap()),
+        );
         assert!(!km.same_scale(area));
         let said = unit_mismatch("+", "a", km, "b * c", area).unwrap();
-        assert!(said.as_str().contains("`a` is in [km], but `b * c` is in another multiple of m"));
+        assert!(said
+            .as_str()
+            .contains("`a` is in [km], but `b * c` is in another multiple of m"));
     }
 
     #[test]
     fn a_binding_needs_one_unit_on_both_sides() {
         let refused = |required: &'static str, design: &'static str| {
-            let said = std::panic::catch_unwind(|| assert_bind_units("r", required, "d", design)).err()?;
+            let said =
+                std::panic::catch_unwind(|| assert_bind_units("r", required, "d", design)).err()?;
             said.downcast_ref::<String>().cloned()
         };
         for (required, design) in [("kg", "kg"), ("", ""), ("1", "*"), ("", "*"), ("1", "1")] {

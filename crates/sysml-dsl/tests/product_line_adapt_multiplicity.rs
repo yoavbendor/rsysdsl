@@ -58,7 +58,10 @@ fn adapt_reaches_a_multiplicity_usage() {
         .collect();
     assert!(pl.is_empty(), "{pl:#?}");
     let audit = sysml_emit::audit_model_with_stdlib("sat", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{sysml}");
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{sysml}"
+    );
     let slice = sysml_emit::product_line::product_slice(&model, "SatB").unwrap();
     let audit = sysml_emit::audit_model_with_stdlib("SatB", &slice, None, None, true);
     assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}");

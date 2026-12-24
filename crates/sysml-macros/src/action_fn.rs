@@ -174,7 +174,8 @@ impl Body {
             bindings: &self.names,
         };
         let t = transpile_expr(e, &ctx)?;
-        self.calcs.extend(t.calc_callees.iter().map(calc_marker_path));
+        self.calcs
+            .extend(t.calc_callees.iter().map(calc_marker_path));
         Ok(t.sysml)
     }
 
@@ -196,7 +197,9 @@ impl Body {
             .map(|s| self.stmt(s))
             .collect::<syn::Result<Vec<_>>>()?;
         self.names = outer;
-        Ok(quote!(::sysml_dsl::ir::BodyStep::sequence(::std::vec![#(#nodes),*])))
+        Ok(quote!(::sysml_dsl::ir::BodyStep::sequence(
+            ::std::vec![#(#nodes),*]
+        )))
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> syn::Result<TokenStream> {

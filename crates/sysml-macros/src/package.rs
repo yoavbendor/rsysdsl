@@ -53,9 +53,8 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
         Some(all) => all.combine(e),
         None => errors = Some(e),
     };
-    let has_source = |attrs: &[syn::Attribute]| {
-        extract_doc(attrs).is_some_and(|d| d.contains("Source:"))
-    };
+    let has_source =
+        |attrs: &[syn::Attribute]| extract_doc(attrs).is_some_and(|d| d.contains("Source:"));
     for sub in items {
         let Item::Struct(s) = sub else { continue };
         let is_req = s.attrs.iter().any(|a| is_sysml_attr(a, "requirement"));
@@ -63,7 +62,8 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
         if is_req {
             let rationale_has_source = s.attrs.iter().any(|a| {
                 is_sysml_attr(a, "rationale")
-                    && a.parse_args::<LitStr>().is_ok_and(|l| l.value().contains("Source:"))
+                    && a.parse_args::<LitStr>()
+                        .is_ok_and(|l| l.value().contains("Source:"))
             });
             req_sourced = rationale_has_source || has_source(&s.attrs);
             if !req_sourced {
@@ -90,7 +90,11 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
             };
             let valued = ["default", "value"].iter().any(|k| kv.get_str(k).is_some());
             if valued && !has_source(&field.attrs) {
-                let name = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+                let name = field
+                    .ident
+                    .as_ref()
+                    .map(|i| i.to_string())
+                    .unwrap_or_default();
                 push(syn::Error::new_spanned(
                     field.ident.as_ref().map_or_else(|| quote!(#field), |i| quote!(#i)),
                     format!(
@@ -127,7 +131,9 @@ fn check_duplicate_req_ids(items: &[Item]) -> syn::Result<()> {
         if let Some(first) = seen.get(&id) {
             return Err(syn::Error::new_spanned(
                 &s.ident,
-                format!("duplicate requirement id `{id}` in package (already declared on `{first}`)"),
+                format!(
+                    "duplicate requirement id `{id}` in package (already declared on `{first}`)"
+                ),
             ));
         }
         seen.insert(id, s.ident.to_string());
@@ -218,7 +224,8 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     }
                     if c.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
                         let usage = crate::constant::attribute_usage(c)?;
-                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::AttributeUsage(#usage)));
+                        member_tokens
+                            .push(quote!(::sysml_dsl::ir::PackageMember::AttributeUsage(#usage)));
                     } else if !had_import {
                         return Err(syn::Error::new_spanned(
                             c,
@@ -246,12 +253,17 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     }
                     if s.attrs.iter().any(is_inline) {
                         // It is written where a part has it.
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "part") && has_flag(a, "usage")) {
+                    } else if s
+                        .attrs
+                        .iter()
+                        .any(|a| is_sysml_attr(a, "part") && has_flag(a, "usage"))
+                    {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::PartUsage(#id::__sysml_usage())
                         });
                     } else if let Some(def) = features_def(&s.attrs) {
-                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::#def(#id::__sysml_def())));
+                        member_tokens
+                            .push(quote!(::sysml_dsl::ir::PackageMember::#def(#id::__sysml_def())));
                     } else if s.attrs.iter().any(|a| {
                         ["part", "module", "product_core", "feature", "product"]
                             .iter()
@@ -460,12 +472,16 @@ fn is_inline(attr: &syn::Attribute) -> bool {
     ["state", "part", "enum_def", "attribute_def", "data"]
         .iter()
         .any(|n| is_sysml_attr(attr, n))
-        && ["inline", "snapshot", "timeslice"].iter().any(|f| has_flag(attr, f))
+        && ["inline", "snapshot", "timeslice"]
+            .iter()
+            .any(|f| has_flag(attr, f))
 }
 
 fn has_flag(attr: &syn::Attribute, flag: &str) -> bool {
     matches!(&attr.meta, syn::Meta::List(_))
-        && attr.parse_args::<KvArgs>().is_ok_and(|kv| kv.has_flag(flag))
+        && attr
+            .parse_args::<KvArgs>()
+            .is_ok_and(|kv| kv.has_flag(flag))
 }
 
 /// `#[sysml::attribute_def]` / `#[sysml::flow_def]`: the package member they are.
@@ -516,6 +532,9 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
 
 fn required(attr: &syn::Attribute, kv: &KvArgs, key: &str) -> syn::Result<String> {
     kv.get_str(key).ok_or_else(|| {
-        syn::Error::new_spanned(attr, format!("on a package, `{key} = \"SysML path\"` is needed"))
+        syn::Error::new_spanned(
+            attr,
+            format!("on a package, `{key} = \"SysML path\"` is needed"),
+        )
     })
 }

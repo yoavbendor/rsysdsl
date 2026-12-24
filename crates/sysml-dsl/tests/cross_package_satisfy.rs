@@ -39,7 +39,10 @@ pub mod cross_arch {
 
 #[test]
 fn cross_package_satisfy_passes_strict_audit_without_manual_import() {
-    let model = Model::new(vec![cross_reqs::sysml_package(), cross_arch::sysml_package()]);
+    let model = Model::new(vec![
+        cross_reqs::sysml_package(),
+        cross_arch::sysml_package(),
+    ]);
     let sysml = sysml_emit::emit_model(&model);
     assert!(
         sysml.contains("satisfy requirement : CrossReqs::MinPower;"),

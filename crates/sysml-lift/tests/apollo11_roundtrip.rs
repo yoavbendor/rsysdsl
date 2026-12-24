@@ -52,7 +52,9 @@ fn gate2_handwritten_apollo11_model_validates_and_audits_cleanly() {
     assert_eq!(report.model_errors.len(), 0);
     // Verify modeled #[sysml::calc] defs and compiled state guards appear in emitted .sysml!
     assert!(emitted.contains("calc def ascentBurnDuration"));
-    assert!(emitted.contains("if (payload.verticalVelocity <= target.maxTouchdownVerticalVelocity)"));
+    assert!(
+        emitted.contains("if (payload.verticalVelocity <= target.maxTouchdownVerticalVelocity)")
+    );
 
     let verification = apollo11_sim::run_nominal_verification();
     let audit = sysml_emit::audit_model("apollo11_model", &model, Some(&verification));
@@ -72,11 +74,8 @@ fn gate2_handwritten_apollo11_model_validates_and_audits_cleanly() {
 fn gate2_apollo11_model_zero_errors_zero_warnings_with_omg_stdlib() {
     let model = apollo11_model::build_apollo11_model();
     let emitted = apollo11_model::emit_apollo11_model_sysml();
-    let report = sysml_emit::validate_sysml_source_with_stdlib(
-        "apollo11_model.sysml",
-        &emitted,
-        None,
-    );
+    let report =
+        sysml_emit::validate_sysml_source_with_stdlib("apollo11_model.sysml", &emitted, None);
     assert!(
         report.stdlib_loaded,
         "Expected OMG sysml.library to be discovered and loaded"
@@ -160,7 +159,10 @@ fn gate3_apollo11_vertical_slice_full_compiled_roundtrip() {
     assert!(!reemitted_sysml.trim().is_empty());
 
     // Step 3 (Gate 2): Validate re-emitted .sysml with Open-MBEE sysml-toolkit -> 0 errors!
-    let val = validate_sysml_units(&[("apollo11_reemitted.sysml".to_string(), reemitted_sysml.clone())]);
+    let val = validate_sysml_units(&[(
+        "apollo11_reemitted.sysml".to_string(),
+        reemitted_sysml.clone(),
+    )]);
     assert!(
         val.valid,
         "Re-emitted Apollo 11 SysML v2 failed Open-MBEE validation:\n{}",
@@ -189,7 +191,11 @@ fn gate2_and_gate3_full_apollo11_corpus_audit() {
     let mut files = Vec::new();
     collect_sysml_files(&fixture_root, &fixture_root, &mut files);
     files.sort();
-    assert!(files.len() >= 25, "Expected full Apollo 11 corpus, found {}", files.len());
+    assert!(
+        files.len() >= 25,
+        "Expected full Apollo 11 corpus, found {}",
+        files.len()
+    );
 
     let units: Vec<(String, String)> = files
         .iter()
@@ -247,7 +253,11 @@ fn collect_sysml_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         if path.is_dir() {
             collect_sysml_files(base, &path, out);
         } else if path.extension().and_then(|s| s.to_str()) == Some("sysml") {
-            let rel = path.strip_prefix(base).unwrap().to_string_lossy().to_string();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
             out.push(rel);
         }
     }
@@ -259,10 +269,9 @@ fn gate5_reproducible_docs_and_coverage_present() {
     let root = workspace_root();
     let readme = fs::read_to_string(root.join("README.md")).expect("README.md must exist");
     let coverage = fs::read_to_string(root.join("COVERAGE.md")).expect("COVERAGE.md must exist");
-    let provenance = fs::read_to_string(
-        root.join("tests/fixtures/apollo-11-sysml-v2/PROVENANCE.md"),
-    )
-    .expect("PROVENANCE.md must exist");
+    let provenance =
+        fs::read_to_string(root.join("tests/fixtures/apollo-11-sysml-v2/PROVENANCE.md"))
+            .expect("PROVENANCE.md must exist");
 
     assert!(readme.contains("cargo test --workspace"));
     assert!(readme.contains("rsysdsl"));

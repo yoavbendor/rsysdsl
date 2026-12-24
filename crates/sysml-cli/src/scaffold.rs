@@ -368,7 +368,10 @@ mod tests {
 /// single-file `lib.rs` into its own file, leave `include!("<module>.rs");` in its place, and
 /// swap the placeholder-specific tests for [`SPLIT_TESTS`]. Every package gets
 /// `require_source`, so a valued attribute without a `/// Source:` line is a compile error.
-pub fn split_lib(lib: &str, names: &ScaffoldNames) -> Result<(String, Vec<(String, String)>), String> {
+pub fn split_lib(
+    lib: &str,
+    names: &ScaffoldNames,
+) -> Result<(String, Vec<(String, String)>), String> {
     split_lib_layers(lib, names, &LAYERS, false)
 }
 
@@ -516,7 +519,11 @@ pub fn scaffold_with(
     } else {
         cargo_toml_standalone(&names, &norm_root)
     };
-    let template = if product_line { PRODUCT_LINE_TEMPLATE } else { LIB_TEMPLATE };
+    let template = if product_line {
+        PRODUCT_LINE_TEMPLATE
+    } else {
+        LIB_TEMPLATE
+    };
     let lib = render(template, &names, in_repo_example);
     let mut files: Vec<(PathBuf, String)> = vec![(target.join("Cargo.toml"), cargo_toml)];
     if split {
@@ -561,7 +568,9 @@ pub fn scaffold_with(
             .to_string();
         (
             format!("cargo test --manifest-path {manifest}"),
-            format!("cargo run -q --manifest-path {manifest} --bin {bin_name} -- -o {out} --omit-std"),
+            format!(
+                "cargo run -q --manifest-path {manifest} --bin {bin_name} -- -o {out} --omit-std"
+            ),
             out,
         )
     } else {
@@ -587,8 +596,8 @@ pub fn scaffold_with(
             ["Types", "Requirements", "Subsystems", "Context"]
         }
         .iter()
-            .map(|l| format!("{}{l}", names.pascal))
-            .collect(),
+        .map(|l| format!("{}{l}", names.pascal))
+        .collect(),
         files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
         workspace_member,
         next_steps: vec![
@@ -598,7 +607,9 @@ pub fn scaffold_with(
             format!("rsysdsl lint --files {out} --strict --format markdown"),
         ]
         .into_iter()
-        .chain(product_line.then(|| format!("rsysdsl product-matrix --files {out} --format markdown")))
+        .chain(
+            product_line.then(|| format!("rsysdsl product-matrix --files {out} --format markdown")),
+        )
         .collect(),
     })
 }
