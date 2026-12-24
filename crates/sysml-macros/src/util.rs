@@ -1107,3 +1107,14 @@ pub fn refinement_tokens(attrs: &[Attribute], client: &str) -> syn::Result<Vec<T
     });
     Ok(tokens.collect())
 }
+
+/// The types in `#[sysml::specializes(A, B)]`.
+pub fn specialized(attrs: &[Attribute]) -> syn::Result<Vec<Path>> {
+    let mut out = Vec::new();
+    for attr in attrs {
+        if is_sysml_attr(attr, "specializes") {
+            out.extend(attr.parse_args::<PathList>()?.paths);
+        }
+    }
+    Ok(out)
+}

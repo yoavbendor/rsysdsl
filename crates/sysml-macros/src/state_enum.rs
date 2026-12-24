@@ -16,8 +16,8 @@ use crate::field_names::Roots;
 use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::util::{
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first,
-    path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, strip_sysml_attrs, KvArgs,
-    PathList,
+    path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, specialized,
+    strip_sysml_attrs, KvArgs,
 };
 use args::{EffectSpec, GuardSpec, TransitionArgs};
 
@@ -55,12 +55,7 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
     let rcfg = reflect_cfg(is_no_std);
     let tbd = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     let machine = Machine::new(&kv, &item)?;
-    let mut bases = Vec::new();
-    for attr in &item.attrs {
-        if is_sysml_attr(attr, "specializes") {
-            bases.extend(attr.parse_args::<PathList>()?.paths);
-        }
-    }
+    let bases = specialized(&item.attrs)?;
 
     let mut out = Out::default();
     if let Some(subject) = &machine.subject {
@@ -81,16 +76,7 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
 
     let (ident, sysml_name) = (&machine.ident, &machine.sysml_name);
     let subject = machine.subject.as_ref();
-    let runs = initial
-        .as_ref()
-        .map(|init| machine::implement(ident, subject, init, &out.actions, &out.runs));
-    let initial_fn = initial.as_ref().map(|init| {
-        quote! {
-            pub fn initial_state() -> Self {
-                Self::#init
-            }
-        }
-    });
+    let start = initial.as_ref().map(|init| machine.start(init, &out));
     let states = item.variants.iter().map(|v| &v.ident);
     let state_names = states.clone().map(|s| machine.name_of(s));
     let steps = steps::methods(&out.arms, sysml_name, subject, is_no_std, &rcfg);
@@ -102,8 +88,6 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
         #item
 
         impl #ident {
-            #initial_fn
-
             /// Returns the SysML v2 state name of the current variant.
             pub fn sysml_state_name(&self) -> &'static str {
                 match self {
@@ -114,7 +98,7 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
             #steps
         }
 
-        #runs
+        #start
 
         impl ::sysml_dsl::core_contracts::SysmlStateCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
@@ -179,6 +163,21 @@ impl Machine {
             roots,
             names,
         })
+    }
+
+    /// Where the machine starts, and how it runs from there.
+    fn start(&self, init: &Ident, out: &Out) -> TokenStream {
+        let (ident, subject) = (&self.ident, self.subject.as_ref());
+        let runs = machine::implement(ident, subject, init, &out.actions, &out.runs);
+        quote! {
+            impl #ident {
+                pub fn initial_state() -> Self {
+                    Self::#init
+                }
+            }
+
+            #runs
+        }
     }
 
     fn name_of(&self, state: &Ident) -> String {

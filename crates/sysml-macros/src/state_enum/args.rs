@@ -74,17 +74,7 @@ impl Parse for TransitionArgs {
             }
             input.parse::<Option<Token![,]>>()?;
         }
-        if usize::from(trigger.is_some())
-            + usize::from(after.is_some())
-            + usize::from(when.is_some())
-            > 1
-        {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "a transition has one trigger: `on = Item`, `after = seconds` or `when = condition`",
-            ));
-        }
-        Ok(Self {
+        let out = Self {
             name,
             trigger,
             after,
@@ -99,7 +89,26 @@ impl Parse for TransitionArgs {
             effect,
             doc,
             tbd,
-        })
+        };
+        out.check_one_trigger()?;
+        Ok(out)
+    }
+}
+
+impl TransitionArgs {
+    fn check_one_trigger(&self) -> syn::Result<()> {
+        let given = [
+            self.trigger.is_some(),
+            self.after.is_some(),
+            self.when.is_some(),
+        ];
+        match given.iter().filter(|g| **g).count() {
+            0 | 1 => Ok(()),
+            _ => Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "a transition has one trigger: `on = Item`, `after = seconds` or `when = condition`",
+            )),
+        }
     }
 }
 
