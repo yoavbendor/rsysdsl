@@ -155,3 +155,21 @@ fn e004_ai_bypassing_commander_guardrail_on_macro_model() {
     assert!(d.suggestion.contains("SafetyGuardrail"));
     assert!(!lint.clean);
 }
+
+#[test]
+fn safe_states_act_on_their_parts() {
+    use px4_fmuv6x::px4_brownfield::*;
+    use sysml_dsl::prelude::Machine;
+
+    let mut monitor = CommanderSafetyMonitor::default();
+    let mut mode: Machine<CommanderSafetyMonitorMode> = Machine::start(0.0, &mut monitor);
+    assert!(monitor.companion_setpoints_accepted);
+    assert!(mode.dispatch(1.0, &ExternalModeCrash {}, &mut monitor).moved());
+    assert!(!monitor.companion_setpoints_accepted);
+
+    let mut mixer = Px4IoFailsafeMixer::default();
+    let mut mode: Machine<Px4IoFailsafeMixerMode> = Machine::start(0.0, &mut mixer);
+    assert!(mixer.outputs_armed);
+    assert!(mode.dispatch(1.0, &SafetyDisarmInput {}, &mut mixer).moved());
+    assert!(!mixer.outputs_armed);
+}

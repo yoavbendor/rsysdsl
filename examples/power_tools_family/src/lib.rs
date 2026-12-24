@@ -107,6 +107,9 @@ pub mod power_tools_family_model {
         pub cutoff_temp: Quantity<f64>,
         #[sysml::attr(default = 65.0, unit = "A")]
         pub overcurrent_limit: Quantity<f64>,
+        /// Command to the inverter: PWM runs only in `Running`.
+        #[sysml::attr(default = false)]
+        pub motor_enabled: bool,
         #[sysml::port(redefines)]
         pub power_in: Conjugated<ElectricalPowerPort>,
         #[sysml::port(redefines)]
@@ -381,6 +384,18 @@ pub mod power_tools_family_model {
         pub phase_current: f64,
     }
 
+    /// The inverter drives the motor.
+    #[sysml::action]
+    pub fn start_motor(mcu: &mut ToolControllerMcu) {
+        mcu.motor_enabled = true;
+    }
+
+    /// The inverter is off, whatever the trigger says.
+    #[sysml::action]
+    pub fn stop_motor(mcu: &mut ToolControllerMcu) {
+        mcu.motor_enabled = false;
+    }
+
     /// Guarded operating & safety-cutoff state machine for the 18V cordless tool controller.
     #[sysml::state(subject = ToolControllerMcu)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,6 +422,8 @@ pub mod power_tools_family_model {
             guard = event.trigger_demand <= 0.05 && event.motor_temp <= subject.cutoff_temp && event.phase_current <= subject.overcurrent_limit,
             to = Idle
         )]
+        #[sysml::entry(start_motor(subject))]
+        #[sysml::exit(stop_motor(subject))]
         Running,
         #[sysml::transition(
             on = ToolSafetyTelemetry,

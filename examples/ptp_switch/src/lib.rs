@@ -194,6 +194,9 @@ pub mod ptp_switch_model {
         pub residence_time_budget: Quantity<f64>,
         #[sysml::attr(dimensionless, default = 0.5)]
         pub role_trip_threshold: f64,
+        /// The clock servo follows the grandmaster; otherwise the oscillator runs free.
+        #[sysml::attr(default = false)]
+        pub servo_tracking: bool,
         #[sysml::port(redefines)]
         pub ptp_in: Conjugated<PtpMasterPort>,
         #[sysml::port(redefines)]
@@ -307,6 +310,18 @@ pub mod ptp_switch_model {
     // 5. Executable BMCA / Holdover Port State Machine
     // =========================================================================
 
+    /// Follow the grandmaster's Sync messages.
+    #[sysml::action]
+    pub fn track_grandmaster(switch: &mut CoreTimeAwareSwitch) {
+        switch.servo_tracking = true;
+    }
+
+    /// Keep the last frequency: nothing to follow.
+    #[sysml::action]
+    pub fn hold_frequency(switch: &mut CoreTimeAwareSwitch) {
+        switch.servo_tracking = false;
+    }
+
     /// IEEE 802.1AS bridge port role & holdover safety state machine.
     #[sysml::state(subject = CoreTimeAwareSwitch)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +354,8 @@ pub mod ptp_switch_model {
             guard = event.link_down > subject.role_trip_threshold,
             to = Faulty
         )]
+        #[sysml::entry(track_grandmaster(subject))]
+        #[sysml::exit(hold_frequency(subject))]
         Slave,
 
         #[sysml::transition(
@@ -430,6 +447,23 @@ mod tests {
             "OMG stdlib warnings:\n{:#?}\n\nEmitted SysML:\n{}",
             report.warnings, text
         );
+    }
+
+    #[test]
+    fn the_servo_follows_the_grandmaster_only_as_slave() {
+        let mut sw = CoreTimeAwareSwitch::default();
+        let mut role: Machine<PtpPortRole> = Machine::start(0.0, &mut sw);
+        assert!(!sw.servo_tracking);
+        let found = BmcaAnnounceEvent {
+            gm_available: 1.0,
+            promote_master: 0.0,
+        };
+        assert!(role.dispatch(1.0, &found, &mut sw).moved());
+        assert!(sw.servo_tracking);
+        let lost = GmLossEvent { gm_lost: 1.0 };
+        assert!(role.dispatch(2.0, &lost, &mut sw).moved());
+        assert_eq!(role.state(), PtpPortRole::Holdover);
+        assert!(!sw.servo_tracking);
     }
 
     #[test]

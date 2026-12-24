@@ -1068,3 +1068,136 @@ pub mod pump_line_products {
     pub struct ProductC {}
 }
 ```
+
+---
+
+## Pattern 12: Behavior That Runs (timers, actions, laws)
+
+**When to use it:** the source says what the system *does* in a mode ("on entry the pump stops", "after 90 s give up"), lists steps, or gives a formula for a rate of change. One definition is both the SysML and the code of the simulation, so a sim crate never repeats it by hand.
+
+| You want | Write | SysML |
+| --- | --- | --- |
+| steps | `#[sysml::action] pub fn stop(pump: &mut Pump) { pump.on = false; }` | `action def` with `assign`, `if`, `while`, `for`, `send`, and calls of other actions |
+| on entering / while in / on leaving a state | `#[sysml::entry(stop(subject))]`, `#[sysml::during(..)]`, `#[sysml::exit(..)]` on the variant | `entry` / `do` / `exit action` |
+| on a transition | `effect = heat(subject, event.wanted)` | `do action` of the transition |
+| after a time | `after = subject.longest_heating` or `after = 60` (seconds) | `accept after` |
+| when something becomes true | `when = subject.temperature >= subject.target` | `accept when` |
+| a law of physics | `#[sysml::calc(rate_of = Kettle::temperature)] pub fn warming(kettle: &Kettle, ..) -> f64` | `calc def` with `@LawMetadata::RateOf` |
+
+**A wait is a state.** An action runs to its end without time passing, so `async` and "wait for" inside an action are compile errors: split the sequence at the wait, and give the waiting its own state with `on =`, `after =` or `when =`.
+
+*Example values: never copy into a model; use `tbd_value` unless your source gives the value.*
+
+```rust
+#[sysml::package(name = "KettleModel")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod kettle_model {
+    use super::*;
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StartPressed {
+        #[sysml::attr(unit = "K")]
+        pub wanted: f64,
+    }
+
+    /// Tells the display that the water is ready.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Ready {
+        #[sysml::attr(unit = "K")]
+        pub temperature: f64,
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    #[sysml::exhibit(name = "mode", state = KettleMode)]
+    pub struct Kettle {
+        #[sysml::attr(default = 293.0, unit = "K")]
+        pub temperature: f64,
+        #[sysml::attr(default = 373.0, unit = "K")]
+        pub target: f64,
+        #[sysml::attr(default = 0.0, unit = "W")]
+        pub heater_power: f64,
+        #[sysml::attr(default = 4200.0, unit = "J/K")]
+        pub heat_capacity: f64,
+        #[sysml::attr(default = 300.0, unit = "s")]
+        pub longest_heating: f64,
+    }
+
+    /// How fast the water warms, in K/s. The simulator integrates it.
+    #[sysml::calc(rate_of = Kettle::temperature)]
+    pub fn warming(kettle: &Kettle, losses: f64) -> f64 {
+        (kettle.heater_power - losses) / kettle.heat_capacity
+    }
+
+    #[sysml::action]
+    pub fn heat(kettle: &mut Kettle, wanted: f64) {
+        kettle.target = wanted;
+        kettle.heater_power = 2000.0;
+    }
+
+    #[sysml::action]
+    pub fn stop(kettle: &mut Kettle) {
+        kettle.heater_power = 0.0;
+    }
+
+    /// An action may send events; who receives them is a parameter.
+    #[sysml::action]
+    pub fn announce(kettle: &mut Kettle, display: &mut (impl Receives<Ready> + ?Sized)) {
+        if kettle.temperature >= kettle.target {
+            display.send(Ready { temperature: kettle.temperature });
+        }
+    }
+
+    #[sysml::state(subject = Kettle)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum KettleMode {
+        #[sysml::initial]
+        #[sysml::entry(stop(subject))]
+        #[sysml::transition(on = StartPressed, effect = heat(subject, event.wanted), to = Heating)]
+        Off,
+        #[sysml::exit(stop(subject))]
+        #[sysml::transition(when = subject.temperature >= subject.target, to = Off)]
+        #[sysml::transition(after = subject.longest_heating, to = Fault)]
+        Heating,
+        Fault,
+    }
+}
+```
+
+**Running it** (tests or a separate sim crate):
+
+```rust
+let mut mode = Machine::<KettleMode>::start(0.0, &mut kettle); // runs the entry action
+mode.dispatch(now, &StartPressed { wanted: 333.0 }, &mut kettle); // an event: guard, exit, effect, entry
+warming_step(&mut kettle, losses, dt_s); // generated from the law: kettle.temperature moves on by dt_s
+mode.advance(now, &mut kettle); // time: `after`, `when` and the `during` action
+mode.deadline_s(&kettle); // when the next `after` is due, for an event-driven simulator
+```
+
+- `dispatch_with` / `step_with` (Pattern 4) only choose the next state; they run no action. Use them to explore all states, and `Machine` to simulate.
+- `during` runs at each `advance`, so it must give the same result when run twice (set a value, do not add to it).
+- If `after` is due but its guard is false, the guard is asked again at each `advance`. Strict SysML would ask only once.
+- `rustc` rejects a missing state, an event of the wrong type, an action that is not modeled, a law of an unknown field, and `after` on a plain number in a unit other than `s`.
+- An action sets plain fields (`f64`, `bool`, integers, modeled enums). Setting a `Quantity` field is not supported: make a field that changes a plain `f64` with a `unit`.
+
+---
+
+## Pattern 13: Flows With Contents, Bindings, Nested Definitions
+
+| SysML | Rust |
+| --- | --- |
+| `flow def Stream { attribute period; }` | `#[sysml::flow_def] pub struct Stream { .. }` |
+| `flow frames : Stream of Image from a.x to b.x { :>> period = 0.04 [s]; }` | on the owning part: `#[sysml::flows(name = "frames", flow = Stream, of = Image, from = a.x, to = b.x, set(period = 0.04 [s]))]` |
+| `bind camera.supply = screen.supply;` | `#[sysml::bind(camera.supply = screen.supply)]` |
+| `allocate` / `satisfy` / `flow` in a package | the same attributes on the package module |
+| `attribute def` / `enum def` inside a part | `#[sysml::attribute_def(inline)]` / `#[sysml::enum_def(inline)]`, then `#[sysml::nested(Mode, Lens)]` on the part |
+| a package-level part (`part rig : Rig { .. }`) | `#[sysml::part(usage)]` on a struct that specializes `Rig` |
+| a package-level value | `#[sysml::attr(unit = "s")] pub const MAX_EXPOSURE: f64 = 0.5;` |
+| `public import Lib::*;` | `#[sysml::import("public Lib::*")]` (imports are private otherwise) |
+
+`rustc` checks the paths, that a flow carries the item its ends have, and that both sides of a `bind` have one type. A complete compiled example: [`crates/sysml-dsl/tests/structure.rs`](../../../../crates/sysml-dsl/tests/structure.rs).
+
+`rsysdsl lift` writes all these forms from SysML. What has no Rust form is listed as left out, never dropped without a word: attributes inside attributes (units defined in the model), attributes of an attribute, connections with ends of their own, `calc` usages, views, `metadata def` other than the built-in ones, and abstract flows.

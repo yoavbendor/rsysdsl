@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use sysml_ir::*;
 
+use crate::codegen_safety::Safety;
 use crate::codegen::{escape_rust_str, to_pascal_ident, to_snake_ident};
 
 /// How a part is written: a definition, or a struct that is a usage, with what goes beside it.
@@ -59,6 +60,7 @@ pub(crate) struct Features<'a> {
     pub enums: Enums<'a>,
     parts: BTreeMap<&'a str, &'a PartDef>,
     ports: BTreeMap<&'a str, &'a PortDef>,
+    pub safety: Safety<'a>,
 }
 
 /// Where a path has come to.
@@ -146,6 +148,7 @@ impl<'a> Features<'a> {
             enums: Enums::new(model),
             parts: BTreeMap::new(),
             ports: BTreeMap::new(),
+            safety: Safety::new(model),
         };
         model.packages.iter().for_each(|p| all.add(p));
         all
@@ -185,6 +188,25 @@ impl<'a> Features<'a> {
         let mut names = redefines.iter().filter(plain);
         !p.specializes.is_empty()
             && names.any(|r| !p.specializes.iter().any(|b| self.has_field(b, r, 0)))
+    }
+
+    /// The type of a port, from what it redefines if it does not say.
+    pub fn port_type(&self, p: &PartDef, q: &PortUsage) -> Option<(String, bool)> {
+        if !q.type_name.trim().is_empty() {
+            return Some((q.type_name.clone(), q.conjugated));
+        }
+        let name = q.redefines.first().map(|r| simple(r))?;
+        self.inherited_port(p, name, 0)
+    }
+
+    fn inherited_port(&self, p: &PartDef, name: &str, depth: usize) -> Option<(String, bool)> {
+        let bases = p.specializes.iter().filter(|_| depth < 32);
+        bases.filter_map(|b| self.parts.get(simple(b))).find_map(|base| {
+            let q = base.ports.iter().find(|q| q.name == name);
+            q.filter(|q| !q.type_name.trim().is_empty())
+                .map(|q| (q.type_name.clone(), q.conjugated))
+                .or_else(|| self.inherited_port(base, name, depth + 1))
+        })
     }
 
     fn has_field(&self, part: &str, name: &str, depth: usize) -> bool {
@@ -239,8 +261,16 @@ impl<'a> Features<'a> {
         if u.has_body() {
             return At::Part(PartDef::of_usage(u, ""));
         }
-        let def = u.type_names.first().and_then(|t| self.parts.get(simple(t)));
+        let ty = u.type_names.first();
+        let ty = ty.map(|t| self.variation_base(t).unwrap_or(t));
+        let def = ty.and_then(|t| self.parts.get(simple(t)));
         def.map_or(At::End, |d| At::Part((*d).clone()))
+    }
+
+    /// What the choices of a variation have in common.
+    pub fn variation_base(&self, ty: &str) -> Option<&'a str> {
+        let def = self.parts.get(simple(ty)).filter(|d| d.is_variation)?;
+        def.specializes.first().map(String::as_str)
     }
 
     /// The end of a link: a checked field path, else the SysML path as text.
@@ -287,6 +317,19 @@ impl<'a> Features<'a> {
             args.push(format!("set({})", set.join(", ")));
         }
         Ok(format!("#[sysml::flows({})]", args.join(", ")))
+    }
+
+    /// `#[sysml::allocate(..)]`
+    pub fn allocate(&self, owner: &PartDef, a: &AllocationUsage) -> String {
+        let name = a.name.iter().map(|n| format!("name = {}, ", quoted(n)));
+        let ends = [("from", &a.from), ("to", &a.to)].map(|(key, path)| {
+            let end = self.end(owner, path);
+            match end.starts_with('"') {
+                true => format!("{key} = {end}"),
+                false => format!("{key} = {end}, {key}_sysml = {}", quoted(path)),
+            }
+        });
+        format!("#[sysml::allocate({}{})]", name.collect::<String>(), ends.join(", "))
     }
 
     /// `#[sysml::bind(..)]`
@@ -339,6 +382,28 @@ fn setting(a: &AttributeUsage) -> Option<String> {
 pub(crate) fn attribute_gap(a: &AttributeUsage) -> Option<&'static str> {
     let gaps = [
         (!a.nested_attributes.is_empty(), "attributes of an attribute"),
+    ];
+    gaps.iter().find(|g| g.0).map(|g| g.1)
+}
+
+/// `limit = self.motor.rated_power` in the `bind(..)` of a `satisfy`.
+pub(crate) fn requirement_binding(b: &RequirementBinding) -> String {
+    let value = match (&b.total, &b.value) {
+        (Some(role), _) => format!("budget({})", role.as_str()),
+        (None, value) => {
+            let path = value.as_deref().unwrap_or_default();
+            let fields: Vec<String> = path.split('.').map(to_snake_ident).collect();
+            format!("self.{}", fields.join("."))
+        }
+    };
+    format!("{} = {value}", to_snake_ident(&b.attribute))
+}
+
+pub(crate) fn port_gap(q: &PortUsage) -> Option<&'static str> {
+    let same_name = q.redefines == [q.name.as_str()];
+    let gaps = [
+        (!q.attributes.is_empty(), "values of its own"),
+        (same_name && !q.type_name.is_empty(), "redefined with a type of its own"),
     ];
     gaps.iter().find(|g| g.0).map(|g| g.1)
 }

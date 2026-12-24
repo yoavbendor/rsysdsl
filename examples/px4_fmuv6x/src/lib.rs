@@ -521,12 +521,19 @@ pub mod px4_brownfield {
     #[derive(Debug, Clone, Copy, Default)]
     pub struct ExternalModeCrash {}
 
+    /// The companion's setpoints no longer reach the allocator; the vehicle flies home.
+    #[sysml::action]
+    pub fn reject_companion_setpoints(monitor: &mut CommanderSafetyMonitor) {
+        monitor.companion_setpoints_accepted = false;
+    }
+
     #[sysml::state(subject = CommanderSafetyMonitor)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CommanderSafetyMonitorMode {
         #[sysml::initial]
         #[sysml::transition(on = ExternalModeCrash, to = ReturnMode)]
         Nominal,
+        #[sysml::entry(reject_companion_setpoints(subject))]
         ReturnMode,
     }
 
@@ -542,6 +549,8 @@ pub mod px4_brownfield {
     #[sysml::exhibit(name = "mode", state = CommanderSafetyMonitorMode)]
     #[derive(Debug, Clone, Copy)]
     pub struct CommanderSafetyMonitor {
+        #[sysml::attr(default = true)]
+        pub companion_setpoints_accepted: bool,
         #[sysml::port]
         pub vehicle_state_in: Conjugated<VehicleLocalPositionPort>,
         #[sysml::port]
@@ -570,12 +579,19 @@ pub mod px4_brownfield {
     #[derive(Debug, Clone, Copy, Default)]
     pub struct SafetyDisarmInput {}
 
+    /// The PWM outputs go to their disarmed value, whatever the FMU commands.
+    #[sysml::action]
+    pub fn disarm_outputs(mixer: &mut Px4IoFailsafeMixer) {
+        mixer.outputs_armed = false;
+    }
+
     #[sysml::state(subject = Px4IoFailsafeMixer)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Px4IoFailsafeMixerMode {
         #[sysml::initial]
         #[sysml::transition(on = SafetyDisarmInput, to = Disarmed)]
         Nominal,
+        #[sysml::entry(disarm_outputs(subject))]
         Disarmed,
     }
 
@@ -588,6 +604,8 @@ pub mod px4_brownfield {
     #[sysml::exhibit(name = "mode", state = Px4IoFailsafeMixerMode)]
     #[derive(Debug, Clone, Copy)]
     pub struct Px4IoFailsafeMixer {
+        #[sysml::attr(default = true)]
+        pub outputs_armed: bool,
         #[sysml::port]
         pub actuator_cmd_in: Conjugated<ActuatorMotorsPort>,
     }

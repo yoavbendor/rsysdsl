@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sysml_lift::{
@@ -20,8 +21,37 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The facts lost on the way, and the reports about them.
-fn lost(name: &str, units: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+/// The lines of canonical SysML, without the parentheses that change nothing.
+fn canonical_lines(units: &[(String, String)]) -> BTreeMap<String, i32> {
+    let text = sysml_emit::emit_model(&lift_sysml_units(units).model);
+    let mut lines = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim().replace(['(', ')'], "");
+        *lines.entry(line).or_default() += 1;
+    }
+    lines
+}
+
+/// The lines that only one of the texts has: `- original` and `+ generated`.
+fn text_diff(original: &[(String, String)], generated: &[(String, String)]) -> Vec<String> {
+    let (a, b) = (canonical_lines(original), canonical_lines(generated));
+    let count = |m: &BTreeMap<String, i32>, line: &String| m.get(line).copied().unwrap_or(0);
+    let lines: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    let differ = lines.into_iter().filter(|l| count(&a, l) != count(&b, l));
+    differ
+        .map(|l| format!("{} {l}", if count(&a, l) > count(&b, l) { "-" } else { "+" }))
+        .collect()
+}
+
+struct Lost {
+    facts: Vec<String>,
+    /// Lines of text, also of what the facts do not know.
+    lines: Vec<String>,
+    reports: Vec<String>,
+}
+
+/// What is lost on the way, and the reports about it.
+fn lost(name: &str, units: &[(String, String)]) -> Lost {
     let lifted = lift_sysml_units(units);
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
     let options = CodegenOptions {
@@ -36,7 +66,12 @@ fn lost(name: &str, units: &[(String, String)]) -> (Vec<String>, Vec<String>) {
     if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
         std::fs::write(Path::new(&dir).join(format!("{name}.sysml")), &sysml).unwrap();
     }
-    let diff = compare_sysml_roundtrip(units, &[("generated.sysml".to_string(), sysml)]);
+    let generated = [("generated.sysml".to_string(), sysml)];
+    let lines = text_diff(units, &generated);
+    if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
+        std::fs::write(Path::new(&dir).join(format!("{name}.diff")), lines.join("\n")).unwrap();
+    }
+    let diff = compare_sysml_roundtrip(units, &generated);
     let mut facts = Vec::new();
     for c in &diff.categories {
         facts.extend(c.missing.iter().map(|m| format!("- {}: {m}", c.category)));
@@ -46,7 +81,7 @@ fn lost(name: &str, units: &[(String, String)]) -> (Vec<String>, Vec<String>) {
         .iter()
         .map(|d| format!("{} {}/{}", d.kind, d.owner, d.name))
         .collect();
-    (facts, reports)
+    Lost { facts, lines, reports }
 }
 
 fn fixture(dir: &str) -> Vec<(String, String)> {
@@ -66,7 +101,10 @@ fn check(name: &str, dir: &str, reported: &[&str]) {
 }
 
 fn check_units(name: &str, units: &[(String, String)], reported: &[&str]) {
-    let (facts, mut reports) = lost(name, units);
+    let Lost { facts, lines, mut reports } = lost(name, units);
+    if reported.is_empty() {
+        assert!(lines.is_empty(), "the text is not the same: {lines:#?}");
+    }
     reports.dedup();
     assert_eq!(reports, reported, "what the generator says it leaves out");
     let names = reported.iter().map(|r| r.split_once(' ').unwrap().1);
@@ -131,4 +169,40 @@ fn network_library() {
         "metadata_def SysmlStdNet/Probe",
     ];
     check_units("std-net", &units, &reported);
+}
+
+/// One of our own example models, with its state machines, actions and safety metadata.
+fn example(name: &str, model: &sysml_ir::Model) {
+    let text = sysml_emit::emit_model(model);
+    check_units(name, &[(format!("{name}.sysml"), text)], &[]);
+}
+
+#[test]
+fn example_microwave() {
+    example("microwave", &microwave::build_model());
+}
+
+#[test]
+fn example_power_tools() {
+    example("power-tools", &power_tools_family::build_model());
+}
+
+#[test]
+fn example_ptp_switch() {
+    example("ptp-switch", &ptp_switch::build_model());
+}
+
+#[test]
+fn example_dishwasher() {
+    example("dishwasher", &dishwasher::build_model());
+}
+
+#[test]
+fn example_water_cycle() {
+    example("water-cycle", &earth_water_cycle::build_model());
+}
+
+#[test]
+fn example_px4() {
+    example("px4", &px4_fmuv6x::build_cycle4_model());
 }

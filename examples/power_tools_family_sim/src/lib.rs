@@ -8,12 +8,13 @@
 //!   battery energy capacity (324 kJ for 5 Ah, 129.6 kJ for 2 Ah), drill `ratedPower` (550 W),
 //!   inverter `efficiency` (0.96), motor `efficiency` (0.89), MCU `cutoffTemp` (343.15 K),
 //!   ambient temperature (295.15 K), and `maxNoiseDb` (79 dB).
-//! - **Behaviour** is driven by `ToolOperatingState::step_with(...)` with `ZeroCrossing` thermal
+//! - **Behaviour** is the model's `ToolOperatingState` machine: its actions switch the motor. With `ZeroCrossing` thermal
 //!   cutoff detection.
 //! - **Verdicts** evaluate `BatteryRuntimeRequirement` (TOOL-001), `MotorThermalSafetyRequirement`
 //!   (TOOL-002), and `AcousticEmissionLimitRequirement` (TOOL-003).
 
 use serde_json::json;
+use sysml_dsl::prelude::Machine;
 use sysml_ir::{Quantity, VerificationReport, VerificationStatus, VerificationVerdict};
 use sysml_sim::{
     rk4_step, Crossing, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome, ZeroCrossing,
@@ -74,7 +75,8 @@ pub struct ToolDutyScenario {
     cfg: ToolSimConfig,
     pub drill: CordlessDrill,
     pub ambient: WorkshopAmbient,
-    pub state: ToolOperatingState,
+    pub control: Machine<ToolOperatingState>,
+    now_s: f64,
     battery_energy_j: f64,
     initial_energy_j: f64,
     motor_temp_k: f64,
@@ -89,7 +91,8 @@ pub struct ToolDutyScenario {
 
 impl ToolDutyScenario {
     pub fn new(name: impl Into<String>, cfg: ToolSimConfig) -> Self {
-        let drill = CordlessDrill::default();
+        let mut drill = CordlessDrill::default();
+        let control = Machine::start(0.0, &mut drill.base.mcu);
         let ambient = WorkshopAmbient::default();
         let energy_j = match cfg.pack {
             PackChoice::Pack5Ah => Battery18V5Ah::default().energy_capacity.value(),
@@ -101,7 +104,8 @@ impl ToolDutyScenario {
             cfg,
             drill,
             ambient,
-            state: ToolOperatingState::initial_state(),
+            control,
+            now_s: 0.0,
             battery_energy_j: energy_j,
             initial_energy_j: energy_j,
             motor_temp_k: t_amb,
@@ -115,8 +119,19 @@ impl ToolDutyScenario {
         }
     }
 
-    fn mcu(&self) -> ToolControllerMcu {
-        self.drill.base.mcu
+    fn state(&self) -> ToolOperatingState {
+        self.control.state()
+    }
+
+    /// The controller reads its sensors; its machine moves on and commands the motor.
+    fn read_sensors(&mut self, trigger_demand: f64) {
+        let ev = ToolSafetyTelemetry {
+            trigger_demand,
+            motor_temp: self.motor_temp_k,
+            phase_current: self.phase_current_a,
+        };
+        self.control
+            .dispatch(self.now_s, &ev, &mut self.drill.base.mcu);
     }
 
     fn t_amb(&self) -> f64 {
@@ -159,13 +174,7 @@ impl Scenario for ToolDutyScenario {
     }
 
     fn initialize(&mut self) {
-        let mcu = self.mcu();
-        let ev = ToolSafetyTelemetry {
-            trigger_demand: 1.0,
-            motor_temp: self.motor_temp_k,
-            phase_current: 0.0,
-        };
-        let _ = self.state.step_with(&ev, &mcu);
+        self.read_sensors(1.0);
     }
 
     fn step(&mut self, t: f64, dt: f64) {
@@ -178,7 +187,7 @@ impl Scenario for ToolDutyScenario {
         let t_amb = self.t_amb();
         let g_th = self.thermal_cond_w_per_k;
 
-        let running = self.state == ToolOperatingState::Running && self.battery_energy_j > 0.0;
+        let running = self.drill.base.mcu.motor_enabled && self.battery_energy_j > 0.0;
         let p_batt = if running { p_rated } else { 0.0 };
         let p_loss = if running {
             p_rated * (1.0 - eta_inv * eta_mot)
@@ -205,25 +214,19 @@ impl Scenario for ToolDutyScenario {
         self.peak_temp_rise_k = self.peak_temp_rise_k.max(self.motor_temp_k - t_amb);
 
         // Sub-step crossing of MCU cutoff temperature
-        let cutoff_k = self.mcu().cutoff_temp.value();
+        let cutoff_k = self.drill.base.mcu.cutoff_temp.value();
         if let Some(tc) = self.cutoff_cross.update(t_next, self.motor_temp_k - cutoff_k) {
             self.last_event_t = Some(tc);
         }
 
-        // Feed telemetry into ToolOperatingState
-        let mcu = self.mcu();
+        self.now_s = t_next;
         let trigger = if self.battery_energy_j > 0.0 { 1.0 } else { 0.0 };
-        let ev = ToolSafetyTelemetry {
-            trigger_demand: trigger,
-            motor_temp: self.motor_temp_k,
-            phase_current: self.phase_current_a,
-        };
-        let _ = self.state.step_with(&ev, &mcu);
+        self.read_sensors(trigger);
     }
 
     fn is_done(&self, _t: f64) -> bool {
         self.battery_energy_j <= 0.0
-            || (self.vents_blocked && self.state == ToolOperatingState::ThermalCutoff)
+            || (self.vents_blocked && self.state() == ToolOperatingState::ThermalCutoff)
     }
 
     fn signals(&self) -> Vec<(&'static str, f64)> {
@@ -243,7 +246,7 @@ impl Scenario for ToolDutyScenario {
     }
 
     fn mode(&self) -> Option<&str> {
-        Some(self.state.sysml_state_name())
+        Some(self.state().sysml_state_name())
     }
 
     fn event_time(&self) -> Option<f64> {
@@ -285,7 +288,7 @@ impl Scenario for ToolDutyScenario {
                     json!({
                         "motor_temp_rise_k": ((s.motor_temp_k - s.t_amb()) * 100.0).round() / 100.0,
                         "max_temp_rise_k": s.tool_002().max_temp_rise_k.value(),
-                        "state": s.state.sysml_state_name(),
+                        "state": s.state().sysml_state_name(),
                     })
                 }),
             Monitor::requirement(Self::tool_003)

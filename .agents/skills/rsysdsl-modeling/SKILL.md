@@ -29,6 +29,8 @@ Use this skill to incrementally build and validate **System as Code** models in 
    - Pattern 9: Requirement <-> Design Binding, Variations & Ranges
    - Pattern 10: SW Partitions, Tasks & Allocation
    - **Pattern 11: Product Lines in Layers** (several products from shared modules), including **Deriving the layers from the sources**
+   - Pattern 12: Behavior That Runs (timers, entry/do/exit actions, effects, laws)
+   - Pattern 13: Flows With Contents, Bindings, Nested Definitions
 2. **Hit a `rustc` or `rsysdsl audit` error/warning?** -> Read [`references/ERRORS.md`](references/ERRORS.md)
    - Direct diagnostic -> 1-line fix table + allowed OMG SI unit cheat sheet.
 

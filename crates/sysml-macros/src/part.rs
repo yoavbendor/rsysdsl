@@ -359,6 +359,8 @@ pub struct ConnectArgs {
     pub to_expr: Expr,
     pub from_sysml: Option<String>,
     pub to_sysml: Option<String>,
+    /// `untyped = "interface"`: an `interface` without a definition.
+    pub untyped_interface: bool,
     /// `tbd = "reason"`: without `interface = ...` an untyped placeholder channel (port
     /// compatibility unchecked, protocol TBD); with an interface a typed connection marked TBD.
     pub tbd: Option<(String, proc_macro2::Span)>,
@@ -374,11 +376,19 @@ impl Parse for ConnectArgs {
         let mut from_sysml = None;
         let mut to_sysml = None;
         let mut tbd = None;
+        let mut untyped_interface = false;
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             let _eq: Token![=] = input.parse()?;
             match key.to_string().as_str() {
+                "untyped" => {
+                    let s: LitStr = input.parse()?;
+                    if s.value() != "interface" {
+                        return Err(syn::Error::new(s.span(), "only `untyped = \"interface\"`"));
+                    }
+                    untyped_interface = true;
+                }
                 "tbd" => {
                     let s: LitStr = input.parse()?;
                     if s.value().trim().is_empty() {
@@ -442,6 +452,7 @@ impl Parse for ConnectArgs {
             })?,
             from_sysml,
             to_sysml,
+            untyped_interface,
             tbd,
         })
     }
@@ -453,6 +464,9 @@ pub struct AllocateArgs {
     pub name: Option<String>,
     pub from_expr: Expr,
     pub to_expr: Expr,
+    /// The SysML paths, where they are not the Rust names in camelCase.
+    pub from_sysml: Option<String>,
+    pub to_sysml: Option<String>,
 }
 
 impl Parse for AllocateArgs {
@@ -460,6 +474,7 @@ impl Parse for AllocateArgs {
         let mut name = None;
         let mut from_expr = None;
         let mut to_expr = None;
+        let (mut from_sysml, mut to_sysml) = (None, None);
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -472,6 +487,8 @@ impl Parse for AllocateArgs {
                 "from" => {
                     from_expr = Some(input.parse::<Expr>()?);
                 }
+                "from_sysml" => from_sysml = Some(input.parse::<LitStr>()?.value()),
+                "to_sysml" => to_sysml = Some(input.parse::<LitStr>()?.value()),
                 "to" => {
                     to_expr = Some(input.parse::<Expr>()?);
                 }
@@ -489,6 +506,8 @@ impl Parse for AllocateArgs {
 
         Ok(Self {
             name,
+            from_sysml,
+            to_sysml,
             from_expr: from_expr.ok_or_else(|| {
                 syn::Error::new(
                     input.span(),
@@ -782,8 +801,8 @@ pub fn expand_part_with(
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
             let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let fname_sysml_default = extract_sysml_name_override(&field.attrs)?
-                .unwrap_or_else(|| snake_to_camel(&fname_rust));
+            let given_name = field.attrs.iter().find_map(crate::field_names::name_in);
+            let fname_sysml_default = given_name.unwrap_or_else(|| snake_to_camel(&fname_rust));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml_default.clone());
             declared_fields.push((fname_rust.clone(), fname_sysml_default.clone(), field.ty.clone()));
@@ -1000,6 +1019,7 @@ pub fn expand_part_with(
                     }
                 }
                 let port_redefs_tok = quote_vec_str(&port_redefs);
+                let port_subsets_tok = quote_vec_str(&fkv.get_all_str("subsets"));
                 let port_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
                 let is_untyped = fkv.has_flag("untyped");
                 if !is_untyped {
@@ -1018,7 +1038,7 @@ pub fn expand_part_with(
                         doc: #fdoc_tok,
                         tbd: #port_tbd_tok,
                         attributes: ::std::vec![],
-                        subsets: ::std::vec![],
+                        subsets: #port_subsets_tok,
                     }
                 });
             } else if is_item {
@@ -1322,9 +1342,13 @@ pub fn expand_part_with(
             });
         } else {
             let ctype_tok = quote_opt_str(&c.connection_type);
+            let kind = match c.untyped_interface {
+                true => quote!(Interface),
+                false => quote!(Connection),
+            };
             conn_tokens.push(quote! {
                 ::sysml_dsl::ir::ConnectionUsage {
-                    kind: ::sysml_dsl::ir::ConnectionKind::Connection,
+                    kind: ::sysml_dsl::ir::ConnectionKind::#kind,
                     is_abstract: false,
                     name: #cname_tok,
                     type_name: #ctype_tok,
@@ -1467,8 +1491,8 @@ pub fn expand_part_with(
     let mut alloc_checks = Vec::new();
     for a in &allocates {
         let aname_tok = quote_opt_str(&a.name);
-        let from_s = expr_chain_to_sysml(&a.from_expr);
-        let to_s = expr_chain_to_sysml(&a.to_expr);
+        let from_s = a.from_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.from_expr));
+        let to_s = a.to_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.to_expr));
         let from_acc = prefix_with_self_param(&a.from_expr);
         let to_acc = prefix_with_self_param(&a.to_expr);
         alloc_tokens.push(quote! {

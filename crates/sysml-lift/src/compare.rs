@@ -60,6 +60,9 @@ pub struct SemanticGraph {
     pub metadata_defs: BTreeSet<String>,
     #[serde(default)]
     pub flow_defs: BTreeSet<String>,
+    /// `@SafetyGoal`, `@FMEA` and `@AsilDecomposition` annotations.
+    #[serde(default)]
+    pub safety: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +151,9 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 for port in &p.ports {
                     record_port(&qp, port, g);
                 }
+                g.safety.extend(p.fmea.iter().map(|f| format!("{qp} {f:?}")));
+                let split = p.asil_decompositions.iter();
+                g.safety.extend(split.map(|d| format!("{qp} {d:?}")));
                 for alloc in &p.allocations {
                     record_allocation(&qp, alloc, g);
                 }
@@ -292,6 +298,7 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                 let qr = format!("{qpkg}::{}", r.name);
                 let short = r.short_name.as_deref().unwrap_or("");
                 g.requirement_defs.insert(format!("{qr}<{short}>"));
+                g.safety.extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
                 for a in &r.attributes {
                     record_attr(&qr, a, g);
                 }
@@ -502,6 +509,13 @@ fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {
     let qp = format!("{owner}.{}", port.name);
     g.port_usages
         .insert(format!("{qp} : {conj}{}", port.type_name));
+    for r in &port.redefines {
+        g.port_usages
+            .insert(format!("{qp} :>> {}", norm_simple_ref(r)));
+    }
+    if let Some(m) = &port.multiplicity {
+        g.port_usages.insert(format!("{qp} {}", m.render()));
+    }
     for sub in &port.subsets {
         g.port_usages
             .insert(format!("{qp} :> {}", norm_simple_ref(sub)));
@@ -730,6 +744,7 @@ pub fn compare_sysml_roundtrip(
         diff_set("allocations", &og.allocations, &rg.allocations),
         diff_set("metadata_defs", &og.metadata_defs, &rg.metadata_defs),
         diff_set("flow_defs", &og.flow_defs, &rg.flow_defs),
+        diff_set("safety", &og.safety, &rg.safety),
     ];
 
     let total_original_facts: usize = categories.iter().map(|c| c.original_count).sum();

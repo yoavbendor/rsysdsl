@@ -129,10 +129,19 @@ pub mod flight_controller {
         /// A limit (fault-tolerant time interval), not a stage latency.
         #[sysml::attr(budget = "none", default = 0.050, unit = "s")]
         pub max_allowed_fault_duration_s: Quantity<f64>,
+        /// Fuel valve command: closed from the safe cutoff on.
+        #[sysml::attr(default = true)]
+        pub thrust_enabled: bool,
         #[sysml::part]
         pub primary: PrimaryControlChannel,
         #[sysml::part]
         pub monitor: MonitorChannel,
+    }
+
+    /// Close the fuel valve.
+    #[sysml::action]
+    pub fn cut_thrust(controller: &mut FlightControllerAssembly) {
+        controller.thrust_enabled = false;
     }
 
     /// Guarded `#![no_std]` controller safety state machine.
@@ -146,6 +155,7 @@ pub mod flight_controller {
             to = SafeCutoff
         )]
         Nominal,
+        #[sysml::entry(cut_thrust(subject))]
         SafeCutoff,
     }
 
@@ -216,6 +226,14 @@ mod tests {
             StepOutcome::Moved(ControllerMode::SafeCutoff)
         );
         assert_eq!(mode, ControllerMode::SafeCutoff);
+
+        // The running machine also does the action of the state it enters
+        let mut controller = assembly;
+        let mut machine: Machine<ControllerMode> = Machine::start(0.0, &mut controller);
+        assert!(machine.dispatch(0.1, &transient, &mut controller).is_ignored());
+        assert!(controller.thrust_enabled);
+        assert!(machine.dispatch(0.2, &fault, &mut controller).moved());
+        assert!(!controller.thrust_enabled);
     }
 
     #[cfg(feature = "reflect")]

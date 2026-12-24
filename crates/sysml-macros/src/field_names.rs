@@ -60,7 +60,7 @@ fn is_f64(ty: &Type) -> bool {
 }
 
 /// The `name = "..."` of a `#[sysml::..]` attribute of a field.
-fn name_in(attr: &Attribute) -> Option<String> {
+pub(crate) fn name_in(attr: &Attribute) -> Option<String> {
     match &attr.meta {
         Meta::NameValue(nv) if is_sysml_attr(attr, "name") => match &nv.value {
             Expr::Lit(ExprLit {

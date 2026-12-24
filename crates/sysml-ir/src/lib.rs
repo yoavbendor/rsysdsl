@@ -11,6 +11,7 @@ pub mod behavior;
 pub mod index;
 pub mod ir;
 pub mod laws;
+mod safety_metadata;
 pub mod names;
 pub mod probe;
 pub mod product_line;
@@ -24,6 +25,7 @@ pub mod verify;
 pub use behavior::*;
 pub use ir::*;
 pub use laws::*;
+pub use safety_metadata::iso26262_metadata_package;
 pub use product_line::{
     product_line_metadata_package, PlMark, PlRole, PL_ELEMENT_DEF, PRODUCT_LINE_PACKAGE,
 };

@@ -20,16 +20,27 @@ use crate::util::{
     reflect_cfg, snake_to_pascal, strip_sysml_attrs, KvArgs,
 };
 
-fn parse_import_spec(spec: &str) -> (String, TokenStream) {
-    if let Some(base) = spec.strip_suffix("::**") {
-        (
-            base.to_string(),
-            quote!(::sysml_dsl::ir::ImportWildcard::RecursiveStar),
-        )
-    } else if let Some(base) = spec.strip_suffix("::*") {
-        (base.to_string(), quote!(::sysml_dsl::ir::ImportWildcard::Star))
+/// `"Lib::*"`, `"Lib::**"` or `"Lib::Name"`, with `public` or `protected` before it if the
+/// package passes the names on.
+fn import(spec: &str) -> TokenStream {
+    let (visibility, target) = match spec.split_once(' ') {
+        Some(("public", rest)) => (quote!(Public), rest.trim()),
+        Some(("protected", rest)) => (quote!(Protected), rest.trim()),
+        _ => (quote!(Private), spec),
+    };
+    let (target, wildcard) = if let Some(base) = target.strip_suffix("::**") {
+        (base, quote!(RecursiveStar))
+    } else if let Some(base) = target.strip_suffix("::*") {
+        (base, quote!(Star))
     } else {
-        (spec.to_string(), quote!(::sysml_dsl::ir::ImportWildcard::None))
+        (target, quote!(None))
+    };
+    quote! {
+        ::sysml_dsl::ir::Import {
+            visibility: ::sysml_dsl::ir::Visibility::#visibility,
+            target: ::std::string::String::from(#target),
+            wildcard: ::sysml_dsl::ir::ImportWildcard::#wildcard,
+        }
     }
 }
 
@@ -171,14 +182,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
     for attr in &item.attrs {
         if is_sysml_attr(attr, "import") {
             let s: LitStr = attr.parse_args()?;
-            let (target, wildcard) = parse_import_spec(&s.value());
-            import_tokens.push(quote! {
-                ::sysml_dsl::ir::Import {
-                    visibility: ::sysml_dsl::ir::Visibility::Private,
-                    target: ::std::string::String::from(#target),
-                    wildcard: #wildcard,
-                }
-            });
+            import_tokens.push(import(&s.value()));
         }
     }
 
@@ -208,14 +212,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     for attr in &c.attrs {
                         if is_sysml_attr(attr, "import") {
                             let s: LitStr = attr.parse_args()?;
-                            let (target, wildcard) = parse_import_spec(&s.value());
-                            import_tokens.push(quote! {
-                                ::sysml_dsl::ir::Import {
-                                    visibility: ::sysml_dsl::ir::Visibility::Private,
-                                    target: ::std::string::String::from(#target),
-                                    wildcard: #wildcard,
-                                }
-                            });
+                            import_tokens.push(import(&s.value()));
                             had_import = true;
                         }
                     }

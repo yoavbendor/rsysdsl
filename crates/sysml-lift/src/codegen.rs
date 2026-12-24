@@ -6,6 +6,7 @@ use std::fmt::Write;
 use sysml_ir::*;
 
 use crate::codegen_behavior::Behaviors;
+use crate::codegen_safety as safety;
 use crate::codegen_structure::{self as structure, Enums, Features, PartForm};
 
 /// SysML name -> (Rust module path, Rust name, category) of every definition.
@@ -233,7 +234,7 @@ pub fn generate_rust_dsl_with_drops(
 
     let behaviors = Behaviors::new(model);
     let features = Features::new(model);
-    for pkg in &model.packages {
+    for pkg in model.packages.iter().filter(|p| !safety::is_metadata_package(p)) {
         emit_rust_package(
             pkg,
             "",
@@ -256,6 +257,10 @@ pub fn generate_rust_dsl_with_drops(
         let _ = writeln!(out, "pub fn sysml_model() -> ::sysml_ir::Model {{");
         let _ = writeln!(out, "    ::sysml_ir::Model::new(vec![");
         for pkg in &model.packages {
+            if safety::is_metadata_package(pkg) {
+                let _ = writeln!(out, "        ::sysml_ir::{}(),", safety::METADATA_PACKAGE_FN);
+                continue;
+            }
             let mod_name = to_snake_ident(&pkg.name);
             let _ = writeln!(out, "        {mod_name}::sysml_package(),");
         }
@@ -494,9 +499,14 @@ fn emit_rust_package(
             ImportWildcard::Star => "::*",
             ImportWildcard::RecursiveStar => "::**",
         };
+        let visibility = match imp.visibility {
+            Visibility::Private => "",
+            Visibility::Public => "public ",
+            Visibility::Protected => "protected ",
+        };
         let _ = writeln!(
             out,
-            "#[sysml::import(\"{}{suffix}\")]",
+            "#[sysml::import(\"{visibility}{}{suffix}\")]",
             escape_rust_str(&imp.target)
         );
     }
@@ -603,7 +613,7 @@ fn emit_rust_package(
             }
             PackageMember::InterfaceDef(i) => {
                 if local_names.insert(to_pascal_ident(&i.name)) {
-                    emit_rust_interface_def(i, out);
+                    emit_rust_interface_def(i, &features.enums, out);
                 }
             }
             PackageMember::ConnectionDef(c) => {
@@ -623,7 +633,7 @@ fn emit_rust_package(
             }
             PackageMember::RequirementDef(r) => {
                 if local_names.insert(to_pascal_ident(&r.name)) {
-                    emit_rust_requirement_def(r, &features.enums, out);
+                    emit_rust_requirement_def(r, &features.enums, dropped, out);
                 }
             }
             PackageMember::RequirementUsage(ru) => {
@@ -1006,6 +1016,9 @@ fn emit_features_def(
 /// Everything of a part besides its struct: its state machines, nested definitions, the bodies
 /// of its parts, flows and bindings.
 fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut PartContext<'_, '_>, out: &mut String) {
+    if p.is_variation {
+        return emit_variation(p, cx, out);
+    }
     let owner = form.rust_name.clone().unwrap_or_else(|| to_pascal_ident(&p.name));
     let inline = emit_inline_states(p, cx.behaviors, cx.dropped, out);
     let mut nested = Vec::new();
@@ -1038,7 +1051,13 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut PartContext<'_, '_>, out:
             }
         }
     }
+    form.lines.extend(p.allocations.iter().map(|a| cx.features.allocate(p, a)));
     form.lines.extend(p.bindings.iter().map(|b| cx.features.bind(p, b)));
+    let (safety, gaps) = cx.features.safety.part(p);
+    form.lines.extend(safety);
+    for why in gaps {
+        drop_construct(("safety_metadata", "", &p.name), Some(why), cx.dropped, out);
+    }
     report_gaps(p, cx.dropped, out);
     emit_rust_part_def(p, &inline, &form, cx.features, cx.global_defs, out);
 }
@@ -1086,6 +1105,37 @@ fn emit_portion(p: &PortionUsage, owner: &str, cx: &mut PartContext<'_, '_>, out
     name
 }
 
+/// The choices of a product line as an enum of parts.
+fn emit_variation(p: &PartDef, cx: &mut PartContext<'_, '_>, out: &mut String) {
+    let plain = PartDef {
+        name: p.name.clone(),
+        is_variation: true,
+        doc: p.doc.clone(),
+        tbd: p.tbd.clone(),
+        specializes: p.specializes.clone(),
+        variants: p.variants.clone(),
+        ..PartDef::default()
+    };
+    if *p != plain || p.specializes.len() > 1 {
+        let what = ("variation", p.name.as_str(), "");
+        drop_construct(what, Some("more than a list of choices"), cx.dropped, out);
+    }
+    let part = |ty: &String| rust_type_as(DefCategory::Part, ty, cx.global_defs);
+    emit_doc_comments(&p.doc, "    ", out);
+    let of = p.specializes.first().map(|b| format!("(of = {})", part(b)));
+    let _ = writeln!(out, "    #[sysml::variation{}]", of.unwrap_or_default());
+    emit_rust_tbd_attrs(&p.tbd, "    ", out);
+    let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&p.name));
+    let _ = writeln!(out, "    #[derive(Debug, Clone)]");
+    let _ = writeln!(out, "    pub enum {} {{", to_pascal_ident(&p.name));
+    for v in &p.variants {
+        emit_doc_comments(&v.doc, "        ", out);
+        let _ = writeln!(out, "        #[sysml::name = \"{}\"]", escape_rust_str(&v.name));
+        let _ = writeln!(out, "        {}({}),", to_pascal_ident(&v.name), part(&v.type_name));
+    }
+    let _ = writeln!(out, "    }}\n");
+}
+
 /// What the Rust form of a part's features leaves out.
 fn report_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
     for a in &p.attributes {
@@ -1102,8 +1152,10 @@ fn report_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
         let name = c.name.as_deref().unwrap_or("");
         drop_construct(("connection_detail", name, &p.name), Some("no ends, or values of its own"), dropped, out);
     }
-    for q in p.ports.iter().filter(|q| !q.attributes.is_empty() || !q.subsets.is_empty() || !q.redefines.is_empty()) {
-        drop_construct(("port_detail", &q.name, &p.name), Some("redefined, or values of its own"), dropped, out);
+    for q in &p.ports {
+        if let Some(why) = structure::port_gap(q) {
+            drop_construct(("port_detail", &q.name, &p.name), Some(why), dropped, out);
+        }
     }
 }
 
@@ -1153,10 +1205,13 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
         .items
         .iter()
         .any(|it| matches!(it.direction, Some(Direction::In | Direction::Out)));
-    if p.is_symmetric || !has_directed_item {
-        let _ = writeln!(out, "    #[sysml::port(symmetric)]");
-    } else {
+    let mut args = Vec::new();
+    args.extend(p.is_abstract.then_some("abstract"));
+    args.extend((p.is_symmetric || !has_directed_item).then_some("symmetric"));
+    if args.is_empty() {
         let _ = writeln!(out, "    #[sysml::port]");
+    } else {
+        let _ = writeln!(out, "    #[sysml::port({})]", args.join(", "));
     }
     emit_rust_tbd_attrs(&p.tbd, "    ", out);
     if rname != p.name {
@@ -1207,7 +1262,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_interface_def(i: &InterfaceDef, out: &mut String) {
+fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String) {
     let rname = to_pascal_ident(&i.name);
     emit_doc_comments(&i.doc, "    ", out);
     if i.is_abstract || (i.ends.is_empty() && i.specializes.is_empty()) {
@@ -1248,6 +1303,9 @@ fn emit_rust_interface_def(i: &InterfaceDef, out: &mut String) {
             base_ty
         };
         let _ = writeln!(out, "        pub {fname}: {rty},");
+    }
+    for a in &i.attributes {
+        emit_rust_attr_field(a, enums, &mut used, out);
     }
     let _ = writeln!(out, "    }}");
     out.push('\n');
@@ -1420,7 +1478,12 @@ fn emit_rust_state_def(s: &StateDef, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_requirement_def(r: &RequirementDef, enums: &Enums<'_>, out: &mut String) {
+fn emit_rust_requirement_def(
+    r: &RequirementDef,
+    enums: &Enums<'_>,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) {
     let rname = to_pascal_ident(&r.name);
     emit_doc_comments(&r.doc, "    ", out);
     let mut args = Vec::new();
@@ -1447,6 +1510,11 @@ fn emit_rust_requirement_def(r: &RequirementDef, enums: &Enums<'_>, out: &mut St
             .collect::<Vec<_>>()
             .join(", ");
         let _ = writeln!(out, "    #[sysml::specializes({specs})]");
+    }
+    match r.safety_goal.as_ref().map(safety::goal) {
+        Some(Ok(line)) => drop(writeln!(out, "    {line}")),
+        Some(Err(why)) => drop_construct(("safety_metadata", "SafetyGoal", &r.name), Some(why), dropped, out),
+        None => {}
     }
     if let Some(rat) = &r.rationale {
         let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
@@ -1699,7 +1767,17 @@ fn emit_rust_part_def(
         if let Some(by) = &sat.by {
             parts.push(format!("by = \"{}\"", escape_rust_str(by)));
         }
+        parts.extend(sat.asserted.then(|| "assert".to_string()));
+        if !sat.bindings.is_empty() {
+            let bindings: Vec<String> = sat.bindings.iter().map(structure::requirement_binding).collect();
+            parts.push(format!("bind({})", bindings.join(", ")));
+        }
         let _ = writeln!(out, "    #[sysml::satisfy({})]", parts.join(", "));
+    }
+    for v in &p.verifies {
+        let req_ty = rust_type_as(DefCategory::Requirement, &v.requirement, global_defs);
+        let by = v.by.iter().map(|by| format!(", by = \"{}\"", escape_rust_str(by)));
+        let _ = writeln!(out, "    #[sysml::verify(req = {req_ty}{})]", by.collect::<String>());
     }
     for st in &p.exhibit_states {
         if let Some(sty) = &st.type_name {
@@ -1798,6 +1876,8 @@ fn emit_rust_part_def(
                         "interface = {}",
                         rust_type_for_sysml(ty, global_defs)
                     ));
+                } else {
+                    parts.push("untyped = \"interface\"".to_string());
                 }
             } else if let Some(ty) = &conn.type_name {
                 parts.push(format!("connection = \"{}\"", escape_rust_str(ty)));
@@ -1889,8 +1969,12 @@ fn emit_rust_part_def(
             opts.push("body".to_string());
             if is_many { format!("Vec<{body}>") } else { body.clone() }
         } else if let Some(first_ty) = sub.type_names.first() {
-            let base = rust_type_as(DefCategory::Part, first_ty, global_defs);
-            if sub.type_names.len() > 1 {
+            let mut base = rust_type_as(DefCategory::Part, first_ty, global_defs);
+            if let Some(common) = features.variation_base(first_ty) {
+                // A choice: the field has what all its variants share.
+                opts.push(format!("variation = {base}"));
+                base = rust_type_as(DefCategory::Part, common, global_defs);
+            } else if sub.type_names.len() > 1 {
                 opts.push(format!(
                     "ty = \"{}\"",
                     escape_rust_str(&sub.type_names.join(", "))
@@ -1917,17 +2001,21 @@ fn emit_rust_part_def(
     for port in &p.ports {
         let fname = unique_ident(&to_snake_ident(&port.name), &mut used);
         let mut popts = vec![format!("name = \"{}\"", escape_rust_str(&port.name))];
-        let rty = if port.type_name.trim().is_empty() {
-            popts.push("untyped".to_string());
-            "()".to_string()
-        } else {
-            let base_ty = rust_type_for_sysml(&port.type_name, global_defs);
-            if port.conjugated {
-                format!("Conjugated<{base_ty}>")
-            } else {
-                base_ty
+        let text = |key: &str, s: &String| format!("{key} = \"{}\"", escape_rust_str(s));
+        popts.extend(port.redefines.iter().map(|r| text("redefines", r)));
+        popts.extend(port.subsets.iter().map(|r| text("subsets", r)));
+        popts.extend(port.multiplicity.iter().map(|m| text("mult", &m.render())));
+        let rty = match features.port_type(p, port) {
+            None => {
+                popts.push("untyped".to_string());
+                "()".to_string()
+            }
+            Some((ty, conjugated)) => {
+                let base_ty = rust_type_for_sysml(&ty, global_defs);
+                if conjugated { format!("Conjugated<{base_ty}>") } else { base_ty }
             }
         };
+        emit_doc_comments(&port.doc, "        ", out);
         let _ = writeln!(out, "        #[sysml::port({})]", popts.join(", "));
         emit_rust_tbd_attrs(&port.tbd, "        ", out);
         let _ = writeln!(out, "        pub {fname}: {rty},");
@@ -2233,6 +2321,15 @@ fn attr_args(a: &AttributeUsage) -> String {
             }
             ValueKind::Bound => opts.push(format!("value = \"{}\"", escape_rust_str(val))),
         }
+    }
+    if a.is_evidence {
+        opts.push("evidence".to_string());
+    }
+    if let Some(role) = a.budget_role {
+        opts.push(format!("budget = \"{}\"", role.as_str()));
+    }
+    if a.budget_aggregate {
+        opts.push("budget_aggregate".to_string());
     }
     let mark = |k: TbdKind| a.tbd.iter().find(|m| m.kind == k);
     if let Some(unit) = &a.unit {

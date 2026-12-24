@@ -11,6 +11,7 @@
 mod behavior;
 pub mod codegen;
 mod codegen_behavior;
+mod codegen_safety;
 mod codegen_structure;
 pub mod compare;
 pub mod lift;
