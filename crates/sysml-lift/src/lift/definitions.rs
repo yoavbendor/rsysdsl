@@ -11,13 +11,6 @@ fn bases(def: &ast::Definition) -> Vec<String> {
     def.specializes.iter().map(target_ref_to_string).collect()
 }
 
-pub(super) fn dependency(dep: &ast::Dependency) -> Option<RefinementDependency> {
-    Some(RefinementDependency {
-        client: dep.clients.first()?.to_display_string(),
-        supplier: dep.suppliers.first()?.to_display_string(),
-    })
-}
-
 impl LifterCtx {
     /// `at` is the package; `m` is the member of it that holds `def`.
     pub(super) fn lift_definition(
@@ -101,10 +94,10 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Item => {
-                    out.items.extend(lift_directed_item(u));
+                    out.items.extend(self.item(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(u));
+                    out.attributes.push(self.attribute(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_tbd_metadata(u) => {
                     out.tbd.extend(extract_tbd_mark(u));
@@ -129,9 +122,10 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(u));
+                    out.attributes.push(self.attribute(at, u));
                 }
                 ast::MemberKind::Usage(u) if u.prefix.is_end => {
+                    self.check_body(at, "end", u, |_| false);
                     let (type_name, conjugated) = first_typed_by(&u.declaration);
                     out.ends.push(InterfaceEnd {
                         name: name_of(&u.declaration.id).unwrap_or_else(|| "end".to_string()),
@@ -161,6 +155,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) => {
+                    self.check_body(at, "end", u, |_| false);
                     let keyword = match u.kind {
                         ast::UsageKind::Requirement => "requirement",
                         ast::UsageKind::Port => "port",
@@ -194,7 +189,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(u));
+                    out.attributes.push(self.attribute(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_tbd_metadata(u) => {
                     out.tbd.extend(extract_tbd_mark(u));
@@ -218,6 +213,7 @@ impl LifterCtx {
                 ast::MemberKind::Usage(u)
                     if matches!(u.kind, ast::UsageKind::Enum | ast::UsageKind::Default) =>
                 {
+                    self.check_body(at, "variant", u, |_| false);
                     out.variants.extend(name_of(&u.declaration.id));
                 }
                 _ => self.unsupported_member(at, m, "enum def"),
@@ -238,11 +234,11 @@ impl LifterCtx {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    let mut attribute = self.attribute(u);
+                    let mut attribute = self.attribute(at, u);
                     attribute.is_private = m.visibility == Some(ast::Visibility::Private);
                     out.attributes.push(attribute);
                 }
-                _ => {}
+                _ => self.unsupported_member(at, m, "attribute def"),
             }
         }
         out
@@ -282,13 +278,16 @@ impl LifterCtx {
             ast::MemberKind::InitialNode(node) => {
                 out.has_initial_start |= node.to_display_string() == "start";
             }
-            ast::MemberKind::Dependency(dep) => out.refinements.extend(dependency(dep)),
+            ast::MemberKind::Dependency(dep) => out.refinements.extend(self.dependency(at, m, dep)),
             ast::MemberKind::Usage(u) => match (u.prefix.direction, u.kind) {
-                (Some(direction), _) => out.params.push(ActionParam {
-                    direction: lift_direction(direction),
-                    name: name_of(&u.declaration.id).unwrap_or_default(),
-                    type_name: type_of(u).unwrap_or_default(),
-                }),
+                (Some(direction), _) => {
+                    self.check_body(at, "parameter", u, |_| false);
+                    out.params.push(ActionParam {
+                        direction: lift_direction(direction),
+                        name: name_of(&u.declaration.id).unwrap_or_default(),
+                        type_name: type_of(u).unwrap_or_default(),
+                    });
+                }
                 (None, ast::UsageKind::Action) if m.leading_then => out.steps.push(ActionStep {
                     name: name_of(&u.declaration.id).unwrap_or_default(),
                     type_name: type_of(u),
@@ -361,17 +360,19 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
-                ast::MemberKind::Subject(u) => out.subject = Some(lift_subject(u)),
-                ast::MemberKind::Dependency(dep) => out.refinements.extend(dependency(dep)),
+                ast::MemberKind::Subject(u) => out.subject = Some(self.subject(at, u)),
+                ast::MemberKind::Dependency(dep) => {
+                    out.refinements.extend(self.dependency(at, m, dep))
+                }
                 ast::MemberKind::RequirementConstraint { kind, usage } => {
                     let constraints = match kind {
                         ast::RequirementConstraintKind::Requirement => &mut out.require_constraints,
                         ast::RequirementConstraintKind::Assumption => &mut out.assume_constraints,
                     };
-                    constraints.extend(extract_constraint_expr(usage));
+                    constraints.extend(self.constraint(at, m, usage));
                 }
                 ast::MemberKind::Usage(u) => match u.kind {
-                    ast::UsageKind::Attribute => out.attributes.push(self.attribute(u)),
+                    ast::UsageKind::Attribute => out.attributes.push(self.attribute(at, u)),
                     ast::UsageKind::Requirement => {
                         out.nested_requirements.push(self.requirement_usage(at, u));
                     }
@@ -412,16 +413,21 @@ impl LifterCtx {
         for m in members(&def.body) {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Subject(u) => out.subject = Some(lift_subject(u)),
-                ast::MemberKind::RequirementVerification(u) => out.verifies.push(self.verify(u)),
+                ast::MemberKind::Subject(u) => out.subject = Some(self.subject(at, u)),
+                ast::MemberKind::RequirementVerification(u) => {
+                    out.verifies.push(self.verify(at, u))
+                }
                 ast::MemberKind::Objective(objective) => {
                     for m in members(&objective.body) {
-                        if let ast::MemberKind::RequirementVerification(u) = &m.kind {
-                            out.verifies.push(self.verify(u));
+                        match &m.kind {
+                            ast::MemberKind::RequirementVerification(u) => {
+                                out.verifies.push(self.verify(at, u));
+                            }
+                            _ => self.unsupported_member(at, m, "objective"),
                         }
                     }
                 }
-                _ => {}
+                _ => self.unsupported_member(at, m, "verification def"),
             }
         }
         out
@@ -438,7 +444,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    out.attributes.push(self.attribute(u));
+                    out.attributes.push(self.attribute(at, u));
                 }
                 _ => self.unsupported_member(at, m, "flow def"),
             }
@@ -461,6 +467,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
+                    self.check_attributes(at, "attribute", u, parts::is_attribute_metadata);
                     out.attributes.push(lift_attribute_usage(u));
                 }
                 ast::MemberKind::Usage(u) if is_base_type(u) && u.value.is_some() => {
@@ -488,6 +495,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Return(u) => {
+                    self.check_body(at, "parameter", u, |_| false);
                     out.return_name = name_of(&u.declaration.id).unwrap_or_default();
                     out.return_type = type_of(u).unwrap_or_default();
                     out.return_subsets = all_subsets(&u.declaration).into_iter().next();
@@ -509,7 +517,10 @@ impl LifterCtx {
         let name = name_of(&u.declaration.id);
         if let Some(feature) = rate_of(u) {
             out.rate_of = Some(feature);
-        } else if u.prefix.direction == Some(ast::FeatureDirection::In) {
+            return;
+        }
+        self.check_body(at, "parameter", u, |_| false);
+        if u.prefix.direction == Some(ast::FeatureDirection::In) {
             out.params.push(CalcParam {
                 name: name.unwrap_or_default(),
                 type_name: type_of(u).unwrap_or_default(),
@@ -533,11 +544,14 @@ impl LifterCtx {
         for m in members(body) {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Subject(u) => out.subject = Some(lift_subject(u)),
+                ast::MemberKind::Subject(u) => out.subject = Some(self.subject(at, u)),
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::AssertConstraint => {
-                    out.assert_constraints.extend(extract_constraint_expr(u));
+                    out.assert_constraints.extend(self.constraint(at, m, u));
                 }
-                ast::MemberKind::Usage(u) => out.params.push(analysis_param(u)),
+                ast::MemberKind::Usage(u) => {
+                    self.check_body(at, "parameter", u, |_| false);
+                    out.params.push(analysis_param(u));
+                }
                 _ => self.unsupported_member(at, m, "analysis"),
             }
         }

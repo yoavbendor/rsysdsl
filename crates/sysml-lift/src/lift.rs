@@ -12,6 +12,7 @@ use sysmlv2_syntax::print::print_expr_source;
 use sysmlv2_syntax::span::LineIndex;
 
 mod definitions;
+mod parts;
 mod usages;
 
 use crate::behavior::{is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped};
@@ -209,11 +210,6 @@ impl LifterCtx {
         }
     }
 
-    fn attribute(&mut self, u: &ast::Usage) -> AttributeUsage {
-        self.stats.attributes += 1;
-        lift_attribute_usage(u)
-    }
-
     fn comment(&mut self, c: &ast::Comment) -> Comment {
         self.stats.comments += 1;
         Comment {
@@ -296,6 +292,10 @@ fn successor(u: &ast::Usage) -> Option<String> {
         ast::UsageDetail::Succession { target, .. } => Some(target_ref_to_string(&target.target)),
         _ => None,
     }
+}
+
+fn is_doc(m: &ast::Member) -> bool {
+    matches!(m.kind, ast::MemberKind::Doc(_))
 }
 
 fn body_doc(u: &ast::Usage) -> Option<String> {
@@ -736,15 +736,6 @@ fn lift_body_attributes(u: &ast::Usage) -> (Option<String>, Vec<AttributeUsage>)
     (doc, attrs)
 }
 
-/// Body members of a usage that [`lift_body_attributes`] and [`body_tbd_marks`] do not read.
-fn unconsumed_body_members(u: &ast::Usage) -> impl Iterator<Item = &ast::Member> {
-    u.body.iter().flatten().filter(|m| match &m.kind {
-        ast::MemberKind::Doc(_) => false,
-        ast::MemberKind::Usage(sub) => !is_attribute(sub) && !is_tbd_metadata(sub),
-        _ => true,
-    })
-}
-
 /// `ref <name> : T;`, `ref :>> f = expr;`, `ref f : T default expr;` -> a bare-ref [`PartUsage`].
 fn lift_ref_usage(u: &ast::Usage) -> PartUsage {
     let (doc, attributes) = lift_body_attributes(u);
@@ -884,27 +875,16 @@ fn lift_verify(u: &ast::Usage) -> VerifyStmt {
     }
 }
 
-fn extract_constraint_expr(u: &ast::Usage) -> Option<String> {
-    if let Some(body) = &u.body {
-        for m in body {
-            match &m.kind {
-                ast::MemberKind::Result(expr) => {
-                    return Some(print_expr_source(expr, Dialect::Sysml));
-                }
-                ast::MemberKind::Usage(sub) => {
-                    if let (Some(name), Some(fv)) = (&sub.declaration.id.name, &sub.value) {
-                        return Some(format!(
-                            "{} = {};",
-                            name.value,
-                            print_expr_source(&fv.expr, Dialect::Sysml)
-                        ));
-                    }
-                }
-                _ => {}
-            }
+/// The condition that a member of a constraint states: `a < b` or `x = 3;`.
+fn constraint_expr(m: &ast::Member) -> Option<String> {
+    match &m.kind {
+        ast::MemberKind::Result(expr) => Some(print_expr_source(expr, Dialect::Sysml)),
+        ast::MemberKind::Usage(u) => {
+            let (name, value) = (name_of(&u.declaration.id)?, value_of(u)?);
+            Some(format!("{name} = {value};"))
         }
+        _ => None,
     }
-    None
 }
 
 /// The feature of `@LawMetadata::RateOf { feature = "Part::feature"; }`.

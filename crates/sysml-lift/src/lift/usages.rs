@@ -1,6 +1,5 @@
 //! `part`, `state`, `requirement`, ...: one function for each kind of usage.
 
-use super::definitions::dependency;
 use super::*;
 
 /// The member read just before, if a `:> name;` after it belongs to it.
@@ -97,7 +96,7 @@ impl LifterCtx {
                     ..self.analysis(at, &u.body)
                 })
             }
-            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(u)),
+            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(at, u)),
             ast::UsageKind::Calc => {
                 self.stats.calc_defs += 1;
                 let short_name = short_name_of(&u.declaration.id);
@@ -105,18 +104,16 @@ impl LifterCtx {
             }
             ast::UsageKind::View => {
                 self.stats.views += 1;
+                self.check_body(at, "view", u, is_doc);
                 PackageMember::ViewUsage(ViewUsage {
                     name: name.clone(),
                     type_name: type_of(u),
                     doc: body_doc(u),
                 })
             }
-            ast::UsageKind::Satisfy => {
-                self.stats.satisfy_links += 1;
-                PackageMember::Satisfy(lift_satisfy(u))
-            }
+            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, u)),
             ast::UsageKind::Flow => PackageMember::FlowUsage(self.flow(at, u)),
-            ast::UsageKind::Allocation => PackageMember::Allocation(lift_allocation(u)?),
+            ast::UsageKind::Allocation => PackageMember::Allocation(self.allocation(at, m, u)?),
             other => {
                 let detail = format!("{other:?} {name}");
                 self.not_lifted(at, m, format!("top_usage:{other:?}"), detail);
@@ -137,47 +134,47 @@ impl LifterCtx {
         let before = std::mem::replace(last, LastMember::Other);
         match u.kind {
             ast::UsageKind::Attribute | ast::UsageKind::Enum => {
-                to.attributes.push(self.attribute(u));
+                to.attributes.push(self.attribute(at, u));
             }
             ast::UsageKind::Default => {
                 if !to.add_subsets(u, before) {
-                    to.attributes.push(self.attribute(u));
+                    to.attributes.push(self.attribute(at, u));
                 }
             }
             ast::UsageKind::Part | ast::UsageKind::Ref => {
                 self.stats.part_usages += 1;
                 to.parts.push(match u.kind {
                     ast::UsageKind::Part => self.part_usage(at, u),
-                    _ => lift_ref_usage(u),
+                    _ => {
+                        self.check_attributes(at, "ref", u, |_| false);
+                        lift_ref_usage(u)
+                    }
                 });
                 *last = LastMember::Part;
             }
             ast::UsageKind::Port => {
                 self.stats.port_usages += 1;
+                self.check_attributes(at, "port", u, is_tbd_metadata);
                 to.ports.push(lift_port_usage(u));
             }
             ast::UsageKind::Item => {
-                if let Some(item) = lift_directed_item(u) {
+                if let Some(item) = self.item(at, m, u) {
                     to.items.push(item);
                     *last = LastMember::Item;
                 }
             }
             ast::UsageKind::Perform => to.performs.push(self.perform(at, m, u)),
             ast::UsageKind::Interface | ast::UsageKind::Connection => {
-                self.stats.connections += 1;
-                to.connections.push(lift_connection_usage(u));
+                to.connections.push(self.connection(at, m, u));
                 *last = LastMember::Connection;
             }
             ast::UsageKind::Requirement => {
                 to.requirements.push(self.requirement_usage(at, u));
                 *last = LastMember::Requirement;
             }
-            ast::UsageKind::Satisfy => {
-                self.stats.satisfy_links += 1;
-                to.satisfies.push(lift_satisfy(u));
-            }
+            ast::UsageKind::Satisfy => to.satisfies.push(self.satisfy(at, u)),
             ast::UsageKind::Flow => to.flows.push(self.flow(at, u)),
-            ast::UsageKind::Binding => to.bindings.extend(lift_binding_usage(u)),
+            ast::UsageKind::Binding => to.bindings.extend(self.binding(at, m, u)),
             _ => return false,
         }
         true
@@ -202,9 +199,9 @@ impl LifterCtx {
         match &m.kind {
             ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
             ast::MemberKind::Comment(c) => out.comments.push(self.comment(c)),
-            ast::MemberKind::RequirementVerification(u) => out.verifies.push(self.verify(u)),
+            ast::MemberKind::RequirementVerification(u) => out.verifies.push(self.verify(at, u)),
             ast::MemberKind::Dependency(dep) => {
-                if let Some(refinement) = dependency(dep) {
+                if let Some(refinement) = self.dependency(at, m, dep) {
                     self.stats.refinements += 1;
                     out.refinements.push(refinement);
                 }
@@ -237,7 +234,7 @@ impl LifterCtx {
                 });
             }
             // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).
-            ast::UsageKind::Allocation => out.allocations.extend(lift_allocation(u)),
+            ast::UsageKind::Allocation => out.allocations.extend(self.allocation(at, m, u)),
             ast::UsageKind::Exhibit => {
                 let state = self.state_usage(at, u);
                 out.exhibit_states.push(StateUsage {
@@ -305,11 +302,8 @@ impl LifterCtx {
             out.portions.push(self.portion(at, m, kind, u));
         } else if let Some(mark) = extract_tbd_mark(u) {
             out.tbd.push(mark);
-        } else if let Some(allocation) = lift_allocation(u) {
-            out.allocations.push(allocation);
         } else if u.kind == ast::UsageKind::Allocation {
-            let detail = "allocation without `allocate X to Y`";
-            self.not_lifted(at, m, "part_usage_member:Allocation", detail);
+            out.allocations.extend(self.allocation(at, m, u));
         } else {
             self.not_lifted_usage(at, m, u, format!("part_usage_member:{:?}", u.kind));
         }
@@ -360,14 +354,14 @@ impl LifterCtx {
             return;
         }
         match u.kind {
-            _ if is_attribute(u) => out.attributes.push(self.attribute(u)),
+            _ if is_attribute(u) => out.attributes.push(self.attribute(at, u)),
             ast::UsageKind::Part => {
                 self.stats.part_usages += 1;
                 out.parts.push(self.part_usage(at, u));
             }
             ast::UsageKind::Perform => out.performs.push(self.perform(at, m, u)),
             ast::UsageKind::AssertConstraint => {
-                out.assert_constraints.extend(extract_constraint_expr(u));
+                out.assert_constraints.extend(self.constraint(at, m, u));
             }
             other => {
                 let kind = format!("portion_member:{other:?}");
@@ -445,27 +439,23 @@ impl LifterCtx {
         for m in u.body.iter().flatten() {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Subject(u) => out.subject = Some(lift_subject(u)),
-                ast::MemberKind::RequirementVerification(u) => out.verifies.push(self.verify(u)),
+                ast::MemberKind::Subject(u) => out.subject = Some(self.subject(at, u)),
+                ast::MemberKind::RequirementVerification(u) => {
+                    out.verifies.push(self.verify(at, u))
+                }
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Requirement => {
                     out.nested_requirements.push(self.requirement_usage(at, u));
                 }
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Satisfy => {
-                    self.stats.satisfy_links += 1;
-                    out.satisfies.push(lift_satisfy(u));
+                    out.satisfies.push(self.satisfy(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    out.attributes.push(self.attribute(u));
+                    out.attributes.push(self.attribute(at, u));
                 }
                 _ => self.unsupported_member(at, m, "requirement usage"),
             }
         }
         out
-    }
-
-    pub(super) fn verify(&mut self, u: &ast::Usage) -> VerifyStmt {
-        self.stats.verify_links += 1;
-        lift_verify(u)
     }
 
     /// `m` is the member that holds `u`.
@@ -475,13 +465,5 @@ impl LifterCtx {
         let performed = lift_perform_action(u, &mut dropped);
         self.log_dropped(at, dropped, m.span.start);
         performed
-    }
-
-    fn flow(&mut self, at: Place, u: &ast::Usage) -> FlowUsage {
-        for m in unconsumed_body_members(u) {
-            let kind = format!("flow_member:{}", member_kind_label(&m.kind));
-            self.not_lifted(at, m, kind, "unsupported flow body member");
-        }
-        lift_flow_usage(u)
     }
 }

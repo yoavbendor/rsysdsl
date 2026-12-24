@@ -1,0 +1,51 @@
+//! What the lifter cannot put into the model, it lists: nothing gets lost without a word.
+
+use sysml_lift::lift_sysml_source;
+
+/// Each source has a `Lost` that the model has no place for.
+const LOSSES: &[(&str, &str)] = &[
+    ("verification def", "verification def V { part Lost; }"),
+    ("verification objective", "verification def V { objective { part Lost; } }"),
+    ("attribute def", "attribute def A { part Lost; }"),
+    ("port", "port def D; part def P { port p : D { part Lost; } }"),
+    ("connection", "part def P { part a; part b; connection c connect a to b { part Lost; } }"),
+    ("reference", "part def D; part def P { ref r : D { part Lost; } }"),
+    ("item", "item def D; part def P { item i : D { part Lost; } }"),
+    ("attribute", "part def P { attribute a { part Lost; } }"),
+    ("binding", "part def P { part a; part b; bind a = b { part Lost; } }"),
+    ("allocation", "part def P { part a; part b; allocate a to b { part Lost; } }"),
+    ("satisfy", "requirement def R; part def P { satisfy requirement : R { part Lost; } }"),
+    ("verify", "requirement def R; verification def V { objective { verify requirement : R { part Lost; } } }"),
+    ("view", "view v { part Lost; }"),
+    ("constraint", "requirement def R { require constraint { doc /* Lost */ 1 < 2 } }"),
+    ("constraint by name", "constraint def Lost; requirement def R { require constraint c : Lost; }"),
+    ("end", "port def D; interface def I { end a : D { part Lost; } }"),
+    ("connection end", "part def D; connection def C { end part a : D { part Lost; } }"),
+    ("enum value", "enum def E { enum a { part Lost; } }"),
+    ("parameter", "action def A { in x : Real { part Lost; } }"),
+    ("calc parameter", "calc def C { in x : Real { part Lost; } return : Real; }"),
+    ("third end", "part def P { part a; part b; part Lost; connection connect (a, b, Lost.x); }"),
+    ("dependency", "part def A; part def B; part def P { dependency from A to B, Lost; }"),
+    ("nested attribute", "part def P { attribute a { attribute b { part Lost; } } }"),
+    ("subject", "part def D; requirement def R { subject s : D { part Lost; } }"),
+];
+
+#[test]
+fn what_is_not_lifted_is_listed() {
+    let silent: Vec<&str> = LOSSES
+        .iter()
+        .filter(|(_, member)| {
+            let report = lift_sysml_source("m.sysml", &format!("package M {{ {member} }}"));
+            assert!(
+                report.parse_errors.is_empty(),
+                "{member}: {:?}",
+                report.parse_errors
+            );
+            let written = sysml_emit::emit_model(&report.model);
+            let is_kept = written.matches("Lost").count() == member.matches("Lost").count();
+            !is_kept && report.unsupported.is_empty()
+        })
+        .map(|(place, _)| *place)
+        .collect();
+    assert!(silent.is_empty(), "lost without a word in: {silent:?}");
+}
