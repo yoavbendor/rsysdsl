@@ -167,7 +167,9 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, St
             }
             let mapped = match ident.as_str() {
                 "f64" | "f32" => "Real".to_string(),
-                "i64" | "i32" | "isize" | "u64" | "u32" | "usize" => "Integer".to_string(),
+                "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
+                    "Integer".to_string()
+                }
                 "bool" => "Boolean".to_string(),
                 "String" => "String".to_string(),
                 _ => path_to_sysml_string(&tp.path),
@@ -225,6 +227,8 @@ pub struct KvArgs {
     pub paths: Vec<(String, Path)>,
     /// Source spans of string-literal values (for precise diagnostics, e.g. `unit = "..."`).
     pub str_spans: Vec<(String, proc_macro2::Span)>,
+    /// Other expressions (`default = Some(3)`), which only a `values` type takes.
+    pub exprs: Vec<(String, Expr)>,
     /// Compile-time unit conversions parsed from `<num> * <CONST>` (`(key, expected_si_unit, const_name, span)`).
     pub conv_units: Vec<(String, &'static str, String, proc_macro2::Span)>,
 }
@@ -302,7 +306,7 @@ pub fn normalize_redefines_name(raw: String) -> String {
 }
 
 /// Inject missing `Debug` / `Clone` (and `Default` when `include_default` is true, e.g. for
-/// `#[sysml::item]` / `#[sysml::port]` which do not generate a custom `impl Default`).
+/// types which do not generate a custom `impl Default`).
 pub fn ensure_default_derives(item: &mut syn::ItemStruct, include_default: bool) {
     let mut has_debug = false;
     let mut has_clone = false;
@@ -356,6 +360,13 @@ impl Parse for KvArgs {
             let key_str = key.to_string();
             if input.peek(Token![=]) {
                 let _eq: Token![=] = input.parse()?;
+                if !is_simple_value(input) {
+                    out.exprs.push((key_str, input.parse()?));
+                    if input.peek(Token![,]) {
+                        let _comma: Token![,] = input.parse()?;
+                    }
+                    continue;
+                }
                 if input.peek(syn::LitStr) {
                     let s: syn::LitStr = input.parse()?;
                     out.str_spans.push((key_str.clone(), s.span()));
@@ -403,6 +414,24 @@ impl Parse for KvArgs {
             }
         }
         Ok(out)
+    }
+}
+
+/// Whether the next value is a literal, a path or `<number> * <CONSTANT>`.
+fn is_simple_value(input: ParseStream) -> bool {
+    let ahead = input.fork();
+    let ended = |p: ParseStream| p.is_empty() || p.peek(Token![,]);
+    if ahead.parse::<Lit>().is_ok() {
+        return ended(&ahead)
+            || (ahead.parse::<Token![*]>().is_ok()
+                && ahead.parse::<Ident>().is_ok()
+                && ended(&ahead));
+    }
+    let ahead = input.fork();
+    // Anything else is left to the path parser, whose error is the clearer one.
+    match ahead.parse::<Path>() {
+        Ok(_) => ended(&ahead),
+        Err(_) => input.fork().parse::<Expr>().is_err(),
     }
 }
 
@@ -569,6 +598,9 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "asil_decompose",
         "no_std_reflect",
         "tbd",
+        "base",
+        "usage_name",
+        "skip",
     ];
     attrs
         .into_iter()
@@ -650,6 +682,15 @@ pub fn build_attr_usage_tokens(
                 kv = attr.parse_args()?;
             }
         }
+    }
+    if let Some((key, e)) = kv.exprs.first() {
+        return Err(syn::Error::new_spanned(
+            e,
+            format!(
+                "`{key}` of attribute `{field_name_rust}` is not a literal\n\
+                 help: write a number, text or `Enum::Variant`; an expression needs a `values` type (`#[sysml::part(values)]`)"
+            ),
+        ));
     }
     crate::units_check::require_unit_decl(&kv, field_name_rust, field_ty, attr_span)?;
     if kv.get_str("tbd_value").is_some() {
@@ -872,6 +913,14 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
         }
         let raw_val = kv.get_str("value").or_else(|| kv.get_str("default"));
         let unit = kv.get_str("unit").unwrap_or_default();
+        // `default = Mode::CutThrough`: that variant
+        let variant = kv.get_path("value").or_else(|| kv.get_path("default"));
+        if let Some(path) =
+            variant.filter(|p| raw_val.is_none() && enum_literal_value(Some(p.clone())).is_some())
+        {
+            field_inits.push(quote!(#fname: #path));
+            continue;
+        }
         let is_float = is_quantity_type(&field.ty)
             || is_prim_ident(&field.ty, "f64")
             || is_prim_ident(&field.ty, "f32");
@@ -902,7 +951,10 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
                 } else {
                     quote!(::core::default::Default::default())
                 }
-            } else if is_prim_ident(&field.ty, "i64")
+            } else if ["i8", "i16", "u8", "u16"]
+                .iter()
+                .any(|t| is_prim_ident(&field.ty, t))
+                || is_prim_ident(&field.ty, "i64")
                 || is_prim_ident(&field.ty, "i32")
                 || is_prim_ident(&field.ty, "u32")
                 || is_prim_ident(&field.ty, "u64")

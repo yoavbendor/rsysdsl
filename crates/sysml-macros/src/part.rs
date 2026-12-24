@@ -698,9 +698,24 @@ pub fn expand_part_with(
         }
     }
 
+    // `values`: the fields are declared, written and read by `crate::values`
+    let values = match kv.has_flag("values") {
+        true => Some(crate::values::expand_struct(&item, &kv)?),
+        false => None,
+    };
+    let has_values = values.is_some();
+    let mut values_impls = quote!();
+    if let Some(v) = values {
+        specializes_paths.extend(v.bases);
+        values_impls = v.impls;
+    }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
-    let auto_default_impl = build_auto_default_impl(&item)?;
+    let auto_default_impl = if has_values {
+        quote!()
+    } else {
+        build_auto_default_impl(&item)?
+    };
     ensure_default_derives(&mut item, false);
     let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
@@ -725,6 +740,10 @@ pub fn expand_part_with(
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml_default.clone());
             declared_fields.push((fname_rust.clone(), fname_sysml_default.clone(), field.ty.clone()));
+            if has_values {
+                field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+                continue;
+            }
             let fdoc = extract_doc(&field.attrs);
             let fdoc_tok = quote_opt_str(&fdoc);
 
@@ -930,9 +949,9 @@ pub fn expand_part_with(
                 }
                 let port_redefs_tok = quote_vec_str(&port_redefs);
                 let port_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
-                let fty = &field.ty;
                 let is_untyped = fkv.has_flag("untyped");
                 if !is_untyped {
+                    let fty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
                     field_type_checks
                         .push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#fty>(); });
                 }
@@ -1407,6 +1426,8 @@ pub fn expand_part_with(
         });
     }
 
+    let fill_values = has_values.then(|| crate::values::fill_part(&item.ident));
+
     let own_field_checks = declared_field_names
         .iter()
         .map(|n| quote!(::sysml_dsl::core_contracts::const_str_eq(name, #n)));
@@ -1428,6 +1449,7 @@ pub fn expand_part_with(
         #item
 
         #auto_default_impl
+        #values_impls
 
         #field_unit_fn
         #sysml_fields_impl
@@ -1447,7 +1469,8 @@ pub fn expand_part_with(
         #rcfg
         impl ::sysml_dsl::ir::SysmlPart for #ident {
             fn part_def() -> ::sysml_dsl::ir::PartDef {
-                ::sysml_dsl::ir::PartDef {
+                #[allow(unused_mut)]
+                let mut d = ::sysml_dsl::ir::PartDef {
                     name: ::std::string::String::from(#sysml_name),
                     is_abstract: #is_abstract,
                     is_individual: #is_individual,
@@ -1476,7 +1499,9 @@ pub fn expand_part_with(
                     flows: ::std::vec![],
                     bindings: ::std::vec![],
                     pl: #pl_tok,
-                }
+                };
+                #fill_values
+                d
             }
         }
 

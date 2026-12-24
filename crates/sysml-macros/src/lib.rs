@@ -42,6 +42,7 @@ mod requirement;
 mod tbd;
 mod units_check;
 mod util;
+mod values;
 
 use util::{is_sysml_attr, PathList};
 
@@ -143,6 +144,32 @@ pub fn connection(args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn item(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
     port::expand_item(args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// An `attribute def`: a struct of values, or an enum whose variants hold values (a `kind`
+/// enumeration and every variant's values). Its objects can be written as SysML and read back.
+#[proc_macro_attribute]
+pub fn data(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as syn::Item);
+    match item {
+        syn::Item::Struct(s) => values::expand_def("data", args.into(), s),
+        syn::Item::Enum(e) => values::expand_choice(args.into(), e),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "#[sysml::data] goes on a struct or an enum",
+        )),
+    }
+    .unwrap_or_else(|e| e.to_compile_error())
+    .into()
+}
+
+/// A `flow def`; its objects are the values of a flow usage.
+#[proc_macro_attribute]
+pub fn flow(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    values::expand_def("flow", args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

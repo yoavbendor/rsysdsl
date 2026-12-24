@@ -39,6 +39,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
+    let auto_default_impl = crate::util::build_auto_default_impl(&item)?;
     let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let mut attr_tokens = Vec::new();
     if let Fields::Named(fields) = &mut item.fields {
@@ -51,7 +52,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    ensure_default_derives(&mut item, true);
+    ensure_default_derives(&mut item, false);
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
@@ -64,6 +65,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     Ok(quote! {
         #item
+        #auto_default_impl
 
         impl ::sysml_dsl::core_contracts::SysmlItemCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
@@ -101,6 +103,10 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
+    let (value_names, values_impls) = match kv.has_flag("values") {
+        true => crate::values::expand_enum(&item, &kv).map(|(n, i)| (Some(n), i))?,
+        false => (None, quote!()),
+    };
 
     let mut variant_names = Vec::new();
     let mut label_arms = Vec::new();
@@ -119,10 +125,12 @@ pub fn expand_enum_def(args: TokenStream, mut item: ItemEnum) -> syn::Result<Tok
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
-    let variants_tok = quote_vec_str(&variant_names);
+    let variants_tok = quote_vec_str(value_names.as_ref().unwrap_or(&variant_names));
 
     Ok(quote! {
         #item
+
+        #values_impls
 
         impl ::sysml_dsl::core_contracts::SysmlEnumCore for #ident {
             const SYSML_NAME: &'static str = #sysml_name;
@@ -177,6 +185,18 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
+    let values_impls = match kv.has_flag("values") {
+        true => Some(crate::values::expand_struct(&item, &kv)?.impls),
+        false => None,
+    };
+    let fill_values = values_impls
+        .is_some()
+        .then(|| crate::values::fill_attributes(&item.ident));
+    let auto_default_impl = match &values_impls {
+        Some(_) => quote!(),
+        None => crate::util::build_auto_default_impl(&item)?,
+    };
+
     let mut item_tokens = Vec::new();
     let mut attr_tokens = Vec::new();
     let mut item_type_checks = Vec::new();
@@ -205,6 +225,10 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
             let is_attr = field.attrs.iter().any(|a| is_sysml_attr(a, "attr"));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml.clone());
+            if values_impls.is_some() {
+                field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+                continue;
+            }
 
             if is_attr {
                 attr_tokens.push(build_attr_usage_tokens(&fname_rust, &field.ty, &field.attrs)?);
@@ -298,7 +322,7 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    ensure_default_derives(&mut item, true);
+    ensure_default_derives(&mut item, false);
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
@@ -321,6 +345,8 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
 
     Ok(quote! {
         #item
+        #auto_default_impl
+        #values_impls
 
         impl #ident {
             #[doc(hidden)]
@@ -338,7 +364,8 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         #rcfg
         impl ::sysml_dsl::ir::SysmlPort for #ident {
             fn port_def() -> ::sysml_dsl::ir::PortDef {
-                ::sysml_dsl::ir::PortDef {
+                #[allow(unused_mut)]
+                let mut d = ::sysml_dsl::ir::PortDef {
                     name: ::std::string::String::from(#sysml_name),
                     is_abstract: #is_abstract,
                     doc: #doc_tok,
@@ -347,7 +374,9 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
                     items: ::std::vec![#(#item_tokens),*],
                     attributes: ::std::vec![#(#attr_tokens),*],
                     tbd: #def_tbd_tok,
-                }
+                };
+                #fill_values
+                d
             }
         }
 
@@ -367,8 +396,11 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
     let kv: KvArgs = if args.is_empty() {
         KvArgs::default()
     } else {
-        syn::parse2(args)?
+        syn::parse2(args.clone())?
     };
+    if kv.has_flag("values") {
+        return crate::values::expand_def("interface", args, item);
+    }
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&item.attrs);

@@ -21,6 +21,8 @@ fn gate1_compile_time_safety() {
     t.pass("tests/ui/valid_system.rs");
     // Structural & traceability safety
     t.compile_fail("tests/ui/bad_port_polarity.rs");
+    t.compile_fail("tests/ui/bad_values_field_without_form.rs");
+    t.compile_fail("tests/ui/bad_values_enum_payload.rs");
     t.compile_fail("tests/ui/bad_port_mismatch.rs");
     t.compile_fail("tests/ui/bad_specialization_kind.rs");
     t.compile_fail("tests/ui/bad_requirement_id.rs");

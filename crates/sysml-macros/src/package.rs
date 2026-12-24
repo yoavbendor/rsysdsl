@@ -255,6 +255,14 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::PortDef(<#id as ::sysml_dsl::ir::SysmlPort>::port_def())
                         });
+                    } else if s.attrs.iter().any(|a| {
+                        is_sysml_attr(a, "data")
+                            || is_sysml_attr(a, "flow")
+                            || (is_sysml_attr(a, "interface")
+                                && a.parse_args::<KvArgs>()
+                                    .is_ok_and(|kv| kv.has_flag("values")))
+                    }) {
+                        member_tokens.push(quote!(#id::__sysml_members()));
                     } else if s.attrs.iter().any(|a| is_sysml_attr(a, "interface")) {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::InterfaceDef(<#id as ::sysml_dsl::ir::SysmlInterface>::interface_def())
@@ -312,7 +320,9 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
                     if is_no_std {
                         e.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
                     }
-                    if e.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
+                    if e.attrs.iter().any(|a| is_sysml_attr(a, "data")) {
+                        member_tokens.push(quote!(#id::__sysml_members()));
+                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
                         member_tokens.push(quote! {
                             ::sysml_dsl::ir::PackageMember::StateDef(<#id as ::sysml_dsl::ir::SysmlState>::state_def())
                         });
@@ -388,13 +398,16 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
             /// Deterministically builds the `sysml_ir::Package` IR for this module.
             #rcfg
             pub fn sysml_package() -> ::sysml_dsl::ir::Package {
+                #[allow(unused_mut)]
+                let mut __members: ::std::vec::Vec<::sysml_dsl::ir::PackageMember> = ::std::vec::Vec::new();
+                #(::sysml_dsl::ir::PackageMembers::add_to(#member_tokens, &mut __members);)*
                 ::sysml_dsl::ir::Package {
                     name: ::std::string::String::from(#sysml_name),
                     is_library: #is_library,
                     doc: #doc_tok,
                     comments: ::std::vec![#(#comment_tokens),*],
                     imports: ::std::vec![#(#import_tokens),*],
-                    members: ::std::vec![#(#member_tokens),*],
+                    members: __members,
                 }
             }
         })?;
