@@ -354,6 +354,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     let doc_tok = quote_opt_str(&doc);
 
     let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
+    *func.block = crate::numbers::checked(*func.block);
     Ok(quote! {
         #func
         #unit_checks

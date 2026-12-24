@@ -81,6 +81,7 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
     }
     let steps = body.block(&func.block)?;
     let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
+    *func.block = crate::numbers::checked(*func.block);
     let (calcs, actions) = (body.calcs, body.actions);
     crate::tbd::reject_tbd(&func.attrs, "action")?;
     let doc = quote_opt_str(&extract_doc(&func.attrs));

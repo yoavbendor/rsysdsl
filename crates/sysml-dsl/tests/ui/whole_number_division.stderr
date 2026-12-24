@@ -1,0 +1,65 @@
+error[E0277]: a whole number is divided: Rust drops the rest (7 / 2 is 3), SysML does not (3.5)
+  --> tests/ui/whole_number_division.rs:15:5
+   |
+15 |     batch.items / batch.boxes
+   |     -----^^^^^^
+   |     |
+   |     this is `u32`
+   |     required by a bound introduced by this call
+   |
+   = help: the trait `Divides` is not implemented for `u32`
+   = note: write `a as f64 / b as f64`; to drop the rest, `(a as f64 / b as f64).floor() as u32`
+help: the following other types implement trait `Divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | impl Divides for f64 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f64`
+   | impl Divides for f32 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f32`
+note: required by a bound in `sysml_dsl::sysml_core::numbers::divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | pub const fn divides<T: Divides + Copy>(number: T) -> T {
+   |                         ^^^^^^^ required by this bound in `divides`
+
+error[E0277]: a whole number is divided: Rust drops the rest (7 / 2 is 3), SysML does not (3.5)
+  --> tests/ui/whole_number_division.rs:21:10
+   |
+21 |     x * (1 / 2) as f64
+   |          ^ this is `{integer}`
+   |
+   = help: the trait `Divides` is not implemented for `{integer}`
+   = note: write `a as f64 / b as f64`; to drop the rest, `(a as f64 / b as f64).floor() as u32`
+help: the following other types implement trait `Divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | impl Divides for f64 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f64`
+   | impl Divides for f32 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f32`
+note: required by a bound in `sysml_dsl::sysml_core::numbers::divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | pub const fn divides<T: Divides + Copy>(number: T) -> T {
+   |                         ^^^^^^^ required by this bound in `divides`
+
+error[E0277]: a whole number is divided: Rust drops the rest (7 / 2 is 3), SysML does not (3.5)
+  --> tests/ui/whole_number_division.rs:26:20
+   |
+26 |     batch.items /= 2;
+   |                    ^ this is `{integer}`
+   |
+   = help: the trait `Divides` is not implemented for `{integer}`
+   = note: write `a as f64 / b as f64`; to drop the rest, `(a as f64 / b as f64).floor() as u32`
+help: the following other types implement trait `Divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | impl Divides for f64 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f64`
+   | impl Divides for f32 {}
+   | ^^^^^^^^^^^^^^^^^^^^ `f32`
+note: required by a bound in `sysml_dsl::sysml_core::numbers::divides`
+  --> $WORKSPACE/crates/sysml-core/src/numbers.rs
+   |
+   | pub const fn divides<T: Divides + Copy>(number: T) -> T {
+   |                         ^^^^^^^ required by this bound in `divides`

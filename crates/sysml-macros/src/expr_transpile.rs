@@ -359,12 +359,12 @@ fn visit_expr(
             let mutability = &r.mutability;
             Ok((s, quote!(& #mutability #inner)))
         }
-        // A cast between number types says nothing in SysML.
-        Expr::Cast(c) if matches!(ctx, ExprContext::Action { .. }) => {
+        // A cast says nothing in SysML: `numbers` refuses those that change the number.
+        Expr::Cast(c) if matches!(ctx, ExprContext::Calc { .. } | ExprContext::Action { .. }) => {
             let (s, _) = visit_expr(&c.expr, ctx, callees)?;
             Ok((s, quote!(#c)))
         }
-        // The library functions `RealFunctions::min` and `max`; `value()` of a quantity is its
+        // Functions of the library package `RealFunctions`; `value()` of a quantity is its
         // number in the unit it is declared in.
         Expr::MethodCall(m)
             if matches!(ctx, ExprContext::Calc { .. } | ExprContext::Action { .. }) =>
@@ -376,13 +376,13 @@ fn visit_expr(
             }
             match (method.as_str(), values.len()) {
                 ("value", 1) => Ok((values.remove(0), quote!(#m))),
-                ("min" | "max", 2) => Ok((
-                    format!("RealFunctions::{method}({}, {})", values[0], values[1]),
+                ("min" | "max", 2) | ("abs" | "sqrt" | "floor" | "round", 1) => Ok((
+                    format!("RealFunctions::{method}({})", values.join(", ")),
                     quote!(#m),
                 )),
                 _ => Err(syn::Error::new_spanned(
                     m,
-                    "only `value()`, `min(..)` and `max(..)` can be called in a #[sysml::action]; put a formula in a #[sysml::calc]",
+                    "SysML has no function for this method; `value()`, `min(..)`, `max(..)`, `abs()`, `sqrt()`, `floor()` and `round()` are possible",
                 )),
             }
         }

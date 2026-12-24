@@ -9,6 +9,7 @@
 
 pub mod links;
 pub mod machine;
+pub mod numbers;
 pub mod product_line;
 pub mod quantity;
 pub mod keywords;
