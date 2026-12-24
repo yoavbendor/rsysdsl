@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
+use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 use sysml_net::columnar::RunFormat;
 use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
 
@@ -52,12 +53,12 @@ pub struct NetConfigArgs {
     ip: CliIp,
     #[arg(long, value_enum, default_value = "coherent")]
     phases: CliPhases,
-    /// paced | perLineBurst | singleBurst (default: the library's perLineBurst).
-    #[arg(long)]
-    pattern: Option<String>,
+    /// paced | perLineBurst | singleBurst.
+    #[arg(long, value_parser = named::<TxPattern>, default_value = "perLineBurst")]
+    pattern: TxPattern,
     /// timeAware | transparent.
-    #[arg(long, default_value = "timeAware")]
-    bridges: String,
+    #[arg(long, value_parser = named::<BridgeKind>, default_value = "timeAware")]
+    bridges: BridgeKind,
     #[arg(long, default_value_t = 10.0)]
     duration: f64,
     #[arg(long, default_value_t = 2.0)]
@@ -65,8 +66,8 @@ pub struct NetConfigArgs {
     #[arg(long, default_value_t = 1)]
     seed: u64,
     /// Simulation trace level written into the model: off | summary | events | full.
-    #[arg(long = "trace", default_value = "events")]
-    trace: String,
+    #[arg(long = "trace", value_parser = named::<TraceLevel>, default_value = "events")]
+    trace: TraceLevel,
     /// Sampling interval (s) of continuous states such as the true clock offset.
     #[arg(long, default_value_t = 1.0e-3)]
     sample_interval: f64,
@@ -77,6 +78,11 @@ pub struct NetConfigArgs {
     /// Output `.sysml` file (stdout when omitted).
     #[arg(short, long)]
     output: Option<PathBuf>,
+}
+
+/// A value of an enumeration of the network library, by its name in SysML.
+fn named<T: serde::de::DeserializeOwned>(name: &str) -> Result<T, String> {
+    serde_json::from_value(name.into()).map_err(|e| e.to_string())
 }
 
 pub fn cmd_net_config(a: NetConfigArgs) -> ExitCode {
@@ -114,11 +120,13 @@ pub fn cmd_net_config(a: NetConfigArgs) -> ExitCode {
         },
         pattern: a.pattern,
         bridge_kind: a.bridges,
-        duration_s: a.duration,
-        warmup_s: a.warmup,
-        seed: a.seed,
-        trace_level: a.trace,
-        trace_sample_interval_s: a.sample_interval,
+        sim: SimulationConfig {
+            duration_s: a.duration,
+            warmup_s: a.warmup,
+            seed: a.seed,
+            trace_level: a.trace,
+            trace_sample_interval_s: a.sample_interval,
+        },
     };
     let text = match build(&p) {
         Ok(t) => t,

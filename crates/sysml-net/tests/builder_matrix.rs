@@ -2,8 +2,9 @@
 //! elaborates to the requested shape, and (sampled) validates against the OMG stdlib with
 //! 0 errors and 0 warnings. Baseline8 from the builder is equivalent to NetSensorsRef.
 
-use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
+use sysml_net::builder::{build, network, BuilderParams, IpMode, Phases, Topology};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
+use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 use sysml_net::spec::{NetSpec, NodeKind};
 
 fn units(text: &str) -> Vec<(String, String)> {
@@ -38,6 +39,8 @@ fn check_point(p: &BuilderParams, validate: bool) -> NetSpec {
         "{p:?}: {:?}",
         spec.code_defaults
     );
+    // The text says what the model says.
+    assert_eq!(network(p).unwrap().to_spec().unwrap(), spec, "{p:?}");
     let count = |k: NodeKind| spec.nodes.iter().filter(|n| n.kind == k).count() as u32;
     assert_eq!(count(NodeKind::Sensor), p.sensors);
     assert_eq!(count(NodeKind::Bridge), p.switches);
@@ -94,8 +97,8 @@ fn sampled_points_validate_cleanly_against_the_omg_stdlib() {
             topology: Topology::Ring,
             ip: IpMode::V6,
             phases: Phases::Random,
-            pattern: Some("paced".into()),
-            bridge_kind: "transparent".into(),
+            pattern: TxPattern::Paced,
+            bridge_kind: BridgeKind::Transparent,
             ..Default::default()
         },
         BuilderParams {
@@ -119,8 +122,11 @@ fn sampled_points_validate_cleanly_against_the_omg_stdlib() {
 fn builder_baseline8_is_equivalent_to_net_sensors_ref() {
     let p = BuilderParams {
         system: "baseline8".into(),
-        trace_level: "full".into(),
-        trace_sample_interval_s: 1.0e-4,
+        sim: SimulationConfig {
+            trace_level: TraceLevel::Full,
+            trace_sample_interval_s: 1.0e-4,
+            ..BuilderParams::default().sim
+        },
         ..Default::default()
     };
     let gen = check_point(&p, false);

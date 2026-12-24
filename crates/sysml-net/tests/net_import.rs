@@ -105,8 +105,8 @@ fn every_builder_point_round_trips() {
             topology: Topology::Ring,
             ip: IpMode::V6,
             phases: Phases::Random,
-            pattern: Some("paced".into()),
-            bridge_kind: "transparent".into(),
+            pattern: TxPattern::Paced,
+            bridge_kind: BridgeKind::Transparent,
             ..Default::default()
         },
         BuilderParams {
