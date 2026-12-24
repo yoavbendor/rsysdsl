@@ -12,6 +12,7 @@ sysml-core = { workspace = true }
 sysml-ir = { workspace = true }
 sysmlv2-syntax = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 sysml-std = { workspace = true }
@@ -24,5 +25,4 @@ ptp-switch = { workspace = true }
 dishwasher = { workspace = true }
 earth-water-cycle = { workspace = true }
 px4-fmuv6x = { path = "../../examples/px4_fmuv6x" }
-serde_json = { workspace = true }
 tempfile = { workspace = true }

@@ -62,3 +62,21 @@ fn a_second_definition_of_a_rust_name_is_reported() {
         .collect();
     assert_eq!(names, [("part_def", "OilPump")]);
 }
+
+/// What is lifted is written again in full, and the text can be read.
+#[test]
+fn what_is_lifted_is_written() {
+    for member in [
+        "attribute a : Real; analysis def A { in p : Real[0..*] :> a, b; }",
+        "attribute a : Real; calc def C { in p : Real[0..*] :> a; return r : Real :> a = p; }",
+        "calc def C { in p : Real; }",
+    ] {
+        let unit = |text: String| [("m.sysml".to_string(), text)];
+        let source = unit(format!("package M {{ {member} }}"));
+        let model = sysml_lift::lift_sysml_units(&source).model;
+        let written = unit(sysml_emit::emit_model(&model));
+        let diff = sysml_lift::compare_sysml_roundtrip(&source, &written);
+        let fields: Vec<_> = diff.categories.iter().flat_map(|c| &c.missing).collect();
+        assert!(diff.fidelity_ok, "{fields:#?}\n{}", written[0].1);
+    }
+}

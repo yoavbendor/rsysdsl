@@ -15,6 +15,8 @@
 //! - `require constraint` predicates (`owner`, `expr`)
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use sysml_ir::*;
 
@@ -188,7 +190,8 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
         PackageMember::Satisfy(sat) => {
             satisfies(qpkg, std::slice::from_ref(sat), g);
         }
-        _ => {}
+        // Compared field by field only, see `fields`.
+        PackageMember::ConnectionDef(_) | PackageMember::VerificationDef(_) => {}
     }
 }
 
@@ -644,6 +647,75 @@ fn record_attr(owner: &str, a: &AttributeUsage, g: &mut SemanticGraph) {
     }
 }
 
+/// Every field of every member, whether the categories above name it or not: `path = value`, by
+/// name where there is one, so that order between members does not count.
+fn fields(model: &Model) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let auto = [
+        TBD_METADATA_PACKAGE,
+        CUSTOM_UNIT_METADATA_PACKAGE,
+        BUDGET_METADATA_PACKAGE,
+    ];
+    for pkg in &model.packages {
+        if !auto.contains(&pkg.name.as_str()) {
+            let members = serde_json::to_value(&pkg.members).unwrap_or_default();
+            walk(&pkg.name, &members, &mut out);
+        }
+    }
+    out
+}
+
+fn walk(path: &str, value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        // The mark the Rust writer puts on a unit it does not know, so that it compiles.
+        Value::Object(map) if map.get("kind") == Some(&"custom_unit".into()) => {}
+        Value::Object(map) => {
+            let payload = map.get("trigger_payload_name").and_then(Value::as_str);
+            for (key, v) in map.iter().filter(|(k, _)| *k != "trigger_payload_name") {
+                let v = rename(v, payload);
+                walk(&format!("{path}.{key}"), &v, out);
+            }
+        }
+        Value::Array(list) => {
+            for (i, v) in list.iter().enumerate() {
+                let key = name_of(v).map_or(i.to_string(), str::to_string);
+                walk(&format!("{path}[{key}]"), v, out);
+            }
+        }
+        Value::Null | Value::Bool(false) => {}
+        Value::String(text) => {
+            out.insert(format!("{path} = {}", norm_numbers(&norm_ws(text))));
+        }
+        other => {
+            out.insert(format!("{path} = {other}"));
+        }
+    }
+}
+
+/// The same with `payload` for the name a transition gives what it accepts, see [`norm_payload`].
+fn rename<'a>(value: &'a Value, payload: Option<&str>) -> Cow<'a, Value> {
+    let Some(name) = payload else {
+        return Cow::Borrowed(value);
+    };
+    let each = |v: &Value| rename(v, payload).into_owned();
+    Cow::Owned(match value {
+        Value::String(text) => map_words(text, |w| if w == name { "payload" } else { w }).into(),
+        Value::Array(list) => list.iter().map(each).collect(),
+        Value::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (k.clone(), each(v))).collect())
+        }
+        other => other.clone(),
+    })
+}
+
+/// The name of a member (`{"PartDef": {"name": ...}}`) or of what it owns.
+fn name_of(value: &Value) -> Option<&str> {
+    let object = value.as_object()?;
+    let own = object.get("name");
+    let inner = || object.values().next()?.get("name");
+    own.or_else(inner)?.as_str()
+}
+
 fn diff_set(name: &str, orig: &BTreeSet<String>, reemit: &BTreeSet<String>) -> CategoryDiff {
     let missing: Vec<String> = orig.difference(reemit).cloned().collect();
     let extra: Vec<String> = reemit.difference(orig).cloned().collect();
@@ -730,6 +802,11 @@ pub fn compare_sysml_roundtrip(
         diff_set("metadata_defs", &og.metadata_defs, &rg.metadata_defs),
         diff_set("flow_defs", &og.flow_defs, &rg.flow_defs),
         diff_set("safety", &og.safety, &rg.safety),
+        diff_set(
+            "fields",
+            &fields(&orig_lift.model),
+            &fields(&reemit_lift.model),
+        ),
     ];
 
     let total_original_facts: usize = categories.iter().map(|c| c.original_count).sum();

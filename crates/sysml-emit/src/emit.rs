@@ -1866,6 +1866,19 @@ fn emit_verification_def(
     let _ = writeln!(out, "{ind}}}");
 }
 
+/// ` : Type[1..*] :> a, b`, or without a type ` :> a, b[1..*]`.
+fn typing(ty: Option<&str>, mult: &str, subsets: &[String]) -> String {
+    let refs: Vec<_> = subsets.iter().map(|s| format_ref(s)).collect();
+    let subsets = match refs.is_empty() {
+        true => String::new(),
+        false => format!(" :> {}", refs.join(", ")),
+    };
+    match ty.filter(|ty| !ty.is_empty()) {
+        Some(ty) => format!(" : {}{mult}{subsets}", format_qualified(ty)),
+        None => subsets + mult,
+    }
+}
+
 fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     let ind = indent(level);
     let def_kw = if is_def { " def" } else { "" };
@@ -1896,13 +1909,7 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
             indent(level + 1),
             escape_sysml_name(&p.name)
         );
-        if !p.type_name.is_empty() {
-            let _ = write!(out, " : {}{mult}", format_qualified(&p.type_name));
-        } else if let Some(sub) = &p.subsets {
-            let _ = write!(out, " :> {}{mult}", format_ref(sub));
-        } else if !mult.is_empty() {
-            let _ = write!(out, "{mult}");
-        }
+        out.push_str(&typing(Some(&p.type_name), &mult, p.subsets.as_slice()));
         let _ = writeln!(out, ";");
     }
     for local in &c.locals {
@@ -1914,19 +1921,18 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
             local.expr
         );
     }
-    let _ = write!(out, "{}return", indent(level + 1));
-    if !c.return_name.is_empty() {
-        let _ = write!(out, " {}", escape_sysml_name(&c.return_name));
-    }
-    if !c.return_type.is_empty() {
-        let _ = write!(out, " : {}", format_qualified(&c.return_type));
-    } else if let Some(sub) = &c.return_subsets {
-        let _ = write!(out, " :> {}", format_ref(sub));
-    }
+    let name = match c.return_name.as_str() {
+        "" => String::new(),
+        name => format!(" {}", escape_sysml_name(name)),
+    };
+    let typing = typing(Some(&c.return_type), "", c.return_subsets.as_slice());
+    let mut result = name + &typing;
     if !c.result_expr.is_empty() {
-        let _ = write!(out, " = {}", c.result_expr);
+        let _ = write!(result, " = {}", c.result_expr);
     }
-    let _ = writeln!(out, ";");
+    if !result.is_empty() {
+        let _ = writeln!(out, "{}return{result};", indent(level + 1));
+    }
     let _ = writeln!(out, "{ind}}}");
 }
 
@@ -1959,19 +1965,7 @@ fn emit_analysis_param(p: &AnalysisParam, level: usize, out: &mut String) {
         .map(|m| m.render())
         .unwrap_or_default();
     let _ = write!(out, "{ind}{dir}{}", escape_sysml_name(&p.name));
-    if let Some(ty) = &p.type_name {
-        let _ = write!(out, " : {}{mult}", format_qualified(ty));
-    } else if !p.subsets.is_empty() {
-        let joined = p
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :> {joined}{mult}");
-    } else if !mult.is_empty() {
-        let _ = write!(out, "{mult}");
-    }
+    out.push_str(&typing(p.type_name.as_deref(), &mult, &p.subsets));
     if let Some(val) = &p.value {
         match &p.unit {
             Some(unit) => {
