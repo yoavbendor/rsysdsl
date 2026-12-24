@@ -1174,6 +1174,7 @@ pub fn expand_part_with(
                 action_type: ::std::option::Option::Some(::std::string::String::from(#aname)),
                 references: ::std::option::Option::None,
                 redefines: ::std::vec![],
+                detail: ::std::option::Option::None,
             }
         });
         perform_impls.push(quote! {

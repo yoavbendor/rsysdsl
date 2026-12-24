@@ -854,29 +854,17 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
 }
 
 fn emit_perform_action(p: &PerformAction, level: usize, out: &mut String) {
-    let ind = indent(level);
-    if let Some(ref_target) = &p.references {
-        let _ = write!(out, "{ind}perform {}", format_ref(ref_target));
-        if !p.redefines.is_empty() {
-            let joined = p
-                .redefines
-                .iter()
-                .map(|r| format_ref(r))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let _ = write!(out, " :>> {joined}");
-        }
-        let _ = writeln!(out, ";");
-    } else {
-        let _ = write!(out, "{ind}perform action");
-        if let Some(name) = &p.name {
-            let _ = write!(out, " {}", escape_sysml_name(name));
-        }
-        if let Some(ty) = &p.action_type {
-            let _ = write!(out, " : {}", format_qualified(ty));
-        }
-        let _ = writeln!(out, ";");
-    }
+    let detail = p.detail.clone().unwrap_or_default();
+    let performed = ActionUsage {
+        name: p.name.clone().unwrap_or_default(),
+        references: p.references.clone(),
+        type_name: p.action_type.clone(),
+        redefines: p.redefines.clone(),
+        ..detail
+    };
+    let _ = write!(out, "{}perform ", indent(level));
+    let has_body = emit_action_head(&performed, level, out);
+    out.push_str(if has_body { "\n" } else { ";\n" });
 }
 
 fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {

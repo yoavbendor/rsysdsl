@@ -838,6 +838,9 @@ pub struct PerformAction {
     pub action_type: Option<String>,
     pub references: Option<String>,
     pub redefines: Vec<String>,
+    /// What else it says: its multiplicity, arguments and steps. The name and the type stand above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ActionUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

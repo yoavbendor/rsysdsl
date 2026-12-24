@@ -109,6 +109,27 @@ fn behavior_is_written_back_as_it_was_read() {
 }
 
 /// What a comparison of two models must not overlook.
+/// The names of transitions and the steps of a plain list of actions: what a comparison of two texts
+/// does not miss, when reading loses it both times.
+#[test]
+fn names_and_plain_steps_are_read() {
+    let text = "package P {
+    state def Mode { state A; state B; transition go first A then B; }
+    part def Lamp { perform action glow : On :>> old { in x = 1; } perform a.b { in y = 2; } perform action blink { first start; then action on : On; action off; then done; } }
+}";
+    let model = lift_sysml_units(&[("m.sysml".into(), text.into())]).model;
+    let again = emit_model(&model);
+    for line in ["transition go", "first start;", "then action on : On;", " action off;", "then done;", "glow : On :>> old {", "in x = 1;", "perform a.b {"] {
+        assert!(again.contains(line), "{line} is not in\n{again}");
+    }
+    assert!(!again.contains("then action off"), "{again}");
+    let without_end = text.replace(" then done;", "");
+    let model = lift_sysml_units(&[("m.sysml".into(), without_end)]).model;
+    assert!(!emit_model(&model).contains("done"));
+    let (_, dropped) = to_rust(text);
+    assert_eq!(dropped.iter().filter(|d| d.kind == "perform_detail").count(), 3, "{dropped:?}");
+}
+
 #[test]
 fn a_changed_behavior_is_seen() {
     for (from, to) in [

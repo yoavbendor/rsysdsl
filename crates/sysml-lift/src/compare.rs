@@ -164,7 +164,8 @@ fn extract_pkg(pkg: &Package, prefix: &str, g: &mut SemanticGraph) {
                         .as_deref()
                         .or(perf.references.as_deref())
                         .unwrap_or("_");
-                    g.perform_actions.insert(format!("{qp}.{pname} : {pty}"));
+                    let detail = perform_detail(perf);
+                    g.perform_actions.insert(format!("{qp}.{pname} : {pty}{detail}"));
                 }
                 for conn in &p.connections {
                     record_connection(&qp, conn, g);
@@ -580,6 +581,11 @@ fn record_flow(owner: &str, fl: &FlowUsage, g: &mut SemanticGraph) {
     }
 }
 
+/// The arguments and steps of a performed action.
+fn perform_detail(p: &sysml_ir::PerformAction) -> String {
+    p.detail.as_ref().map(|d| format!(" {d:?}")).unwrap_or_default()
+}
+
 fn record_allocation(owner: &str, a: &AllocationUsage, g: &mut SemanticGraph) {
     g.allocations.insert(format!(
         "{owner}: {}allocate {} to {}",
@@ -617,12 +623,13 @@ fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
         }
         for perf in &sub.performs {
             g.perform_actions.insert(format!(
-                "{qs} perform {}",
+                "{qs} perform {}{}",
                 perf.references
                     .as_deref()
                     .or(perf.name.as_deref())
                     .map(norm_simple_ref)
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                perform_detail(perf)
             ));
         }
     }

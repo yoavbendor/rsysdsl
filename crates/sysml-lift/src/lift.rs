@@ -189,6 +189,19 @@ impl LifterCtx {
         }
     }
 
+    fn lift_perform(
+        &mut self,
+        context: (&str, &str, &str),
+        lines: &LineIndex,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> PerformAction {
+        let mut dropped = Dropped::new();
+        let performed = lift_perform_action(u, &mut dropped);
+        self.log_dropped(context, dropped, lines, m.span.start as usize);
+        performed
+    }
+
     /// Log every body member of `u` that the IR does not carry (so nothing is dropped silently).
     fn log_unconsumed(
         &mut self,
@@ -1370,7 +1383,7 @@ impl LifterCtx {
                 }
                 ast::UsageKind::Perform => {
                     self.stats.perform_actions += 1;
-                    pd.performs.push(lift_perform_action(u));
+                    pd.performs.push(self.lift_perform((file, pkg_name, &pd.name), lines, m, u));
                     LastMemberKind::Other
                 }
                 ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -1635,7 +1648,7 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                po.performs.push(lift_perform_action(sub));
+                                po.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
                             }
                             ast::UsageKind::AssertConstraint => {
                                 if let Some(expr) = extract_constraint_expr(sub) {
@@ -1780,7 +1793,7 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                pu.performs.push(lift_perform_action(sub));
+                                pu.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
                                 last_kind = LastMemberKind::Other;
                             }
                             ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -2464,13 +2477,21 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
     }
 }
 
-fn lift_perform_action(u: &ast::Usage) -> PerformAction {
-    let (ty, _) = first_typed_by(&u.declaration);
+fn lift_perform_action(u: &ast::Usage, dropped: &mut Dropped) -> PerformAction {
+    let said = lift_action_usage(u, dropped);
+    let detail = ActionUsage {
+        name: String::new(),
+        references: None,
+        type_name: None,
+        redefines: Vec::new(),
+        ..said
+    };
     PerformAction {
         name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
-        action_type: ty,
+        action_type: said.type_name,
         references: first_references(&u.declaration),
-        redefines: all_redefines(&u.declaration),
+        redefines: said.redefines,
+        detail: (detail != ActionUsage::default()).then_some(detail),
     }
 }
 

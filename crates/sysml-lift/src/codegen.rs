@@ -1148,6 +1148,10 @@ fn report_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
         let name = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
         drop_construct(("perform", name, &p.name), Some("neither typed nor a plain reference"), dropped, out);
     }
+    for x in p.performs.iter().filter(|x| x.detail.is_some()) {
+        let name = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
+        drop_construct(("perform_detail", name, &p.name), Some("its arguments and steps"), dropped, out);
+    }
     for c in p.connections.iter().filter(|c| c.from.is_none() || c.to.is_none() || !c.attributes.is_empty()) {
         let name = c.name.as_deref().unwrap_or("");
         drop_construct(("connection_detail", name, &p.name), Some("no ends, or values of its own"), dropped, out);
