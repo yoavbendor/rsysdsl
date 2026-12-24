@@ -610,7 +610,7 @@ pub fn reflect_cfg(is_no_std: bool) -> TokenStream {
 }
 
 /// Parse `#[sysml::comment("...")]` or `#[sysml::comment(name = "...", body = "...")]`.
-pub fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>, String)>> {
+fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>, String)>> {
     let mut out = Vec::new();
     for attr in attrs {
         if is_sysml_attr(attr, "comment") {
@@ -634,7 +634,7 @@ pub fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>,
 
 /// Parse `#refinement dependency` helper attributes:
 /// `#[sysml::refines(supplier = "Pkg::Target")]` or `#[sysml::refines(client = "...", supplier = "...")]`
-pub fn extract_refinements(
+fn extract_refinements(
     attrs: &[Attribute],
     default_client: &str,
 ) -> syn::Result<Vec<(String, String)>> {
@@ -1077,4 +1077,33 @@ pub fn lower_first(s: &str) -> String {
         None => String::new(),
         Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
     }
+}
+
+/// `#[sysml::comment(...)]`, as the comments of the model.
+pub fn comment_tokens(attrs: &[Attribute]) -> syn::Result<Vec<TokenStream>> {
+    let comments = extract_comments(attrs)?;
+    let tokens = comments.iter().map(|(name, body)| {
+        let name = quote_opt_str(name);
+        quote! {
+            ::sysml_dsl::ir::Comment {
+                name: #name,
+                body: ::std::string::String::from(#body),
+            }
+        }
+    });
+    Ok(tokens.collect())
+}
+
+/// `#[sysml::refines(...)]`, as the dependencies of the model.
+pub fn refinement_tokens(attrs: &[Attribute], client: &str) -> syn::Result<Vec<TokenStream>> {
+    let refinements = extract_refinements(attrs, client)?;
+    let tokens = refinements.iter().map(|(client, supplier)| {
+        quote! {
+            ::sysml_dsl::ir::RefinementDependency {
+                client: ::std::string::String::from(#client),
+                supplier: ::std::string::String::from(#supplier),
+            }
+        }
+    });
+    Ok(tokens.collect())
 }

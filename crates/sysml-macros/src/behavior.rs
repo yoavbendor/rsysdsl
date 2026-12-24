@@ -15,9 +15,9 @@ use syn::punctuated::Punctuated;
 use syn::{bracketed, Fields, Ident, Item, ItemStruct, LitStr, Path, Token};
 
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_refinements, extract_sysml_name_override,
-    has_no_std_mode, is_sysml_attr, path_to_sysml_string, quote_opt_str, quote_vec_str,
-    reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    path_to_sysml_string, quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg,
+    snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
 };
 
 /// Step declaration `step_name: ActionType` inside `#[sysml::do_action(...)]` or `#[sysml::step(...)]`.
@@ -116,7 +116,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             subactions.push(attr.parse_args::<KvArgs>()?);
         }
     }
-    let refinements = extract_refinements(&item.attrs, &sysml_name)?;
+    let ref_tokens = refinement_tokens(&item.attrs, &sysml_name)?;
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
     let mut param_tokens = Vec::new();
@@ -201,15 +201,6 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
     }
 
     let has_steps = !step_decls.is_empty();
-    let ref_tokens = refinements.iter().map(|(c, s)| {
-        quote! {
-            ::sysml_dsl::ir::RefinementDependency {
-                client: ::std::string::String::from(#c),
-                supplier: ::std::string::String::from(#s),
-            }
-        }
-    });
-
     let ident = &item.ident;
     let spec_impls = specializes_paths.iter().map(|base| {
         quote! {

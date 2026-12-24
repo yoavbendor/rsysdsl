@@ -23,10 +23,10 @@ pub use args::{PerformArgs, ReqLinkArgs};
 pub(crate) use links::expr_chain_to_sysml;
 
 use crate::util::{
-    analyze_rust_type, build_auto_default_impl, ensure_default_derives, extract_comments,
-    extract_doc, extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    analyze_rust_type, build_auto_default_impl, comment_tokens, ensure_default_derives,
+    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
 };
 use args::{AllocateArgs, ConnectArgs, PerformRef};
 
@@ -246,8 +246,8 @@ fn part_def(
     let is_abstract = kv.has_flag("abstract");
     let is_individual = kv.has_flag("individual");
     let doc = quote_opt_str(&extract_doc(&item.attrs));
-    let comments = comments(item)?;
-    let refinements = refinements(item, sysml_name)?;
+    let comments = comment_tokens(&item.attrs)?;
+    let refinements = refinement_tokens(&item.attrs, sysml_name)?;
     let tbd = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     let bases: Vec<String> = attrs.specializes.iter().map(path_to_sysml_string).collect();
     let bases = quote_vec_str(&bases);
@@ -321,33 +321,6 @@ fn part_def(
             }
         }
     })
-}
-
-fn comments(item: &ItemStruct) -> syn::Result<Vec<TokenStream>> {
-    let comments = extract_comments(&item.attrs)?;
-    let tokens = comments.iter().map(|(name, body)| {
-        let name = quote_opt_str(name);
-        quote! {
-            ::sysml_dsl::ir::Comment {
-                name: #name,
-                body: ::std::string::String::from(#body),
-            }
-        }
-    });
-    Ok(tokens.collect())
-}
-
-fn refinements(item: &ItemStruct, sysml_name: &str) -> syn::Result<Vec<TokenStream>> {
-    let refinements = extract_refinements(&item.attrs, sysml_name)?;
-    let tokens = refinements.iter().map(|(client, supplier)| {
-        quote! {
-            ::sysml_dsl::ir::RefinementDependency {
-                client: ::std::string::String::from(#client),
-                supplier: ::std::string::String::from(#supplier),
-            }
-        }
-    });
-    Ok(tokens.collect())
 }
 
 /// `__sysml_has_field`: whether a field of this name, in Rust or SysML, is here or in a part this
