@@ -1,0 +1,19 @@
+error[E0425]: cannot find type `vidio` in module `streams`
+  --> tests/ui/network_missing_stream.rs:22:18
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+22 | |         arrives: vidio = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
+   | |                  ^^^^^
+23 | |     }
+24 | | }
+   | |_- similarly named struct `video` defined here
+   |
+help: a struct with a similar name exists
+   |
+22 -         arrives: vidio = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
+22 +         arrives: video = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
+   |

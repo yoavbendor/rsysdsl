@@ -382,7 +382,7 @@ onmessage = async ({ data }) => {
       history.replaceState(null, "", url);
       location.reload();
     });
-    const exportButtons = [[exportButton, "rust"], [byId("export-sysml"), "sysml"]].filter(([b]) => b);
+    const exportButtons = [[exportButton, "rust"], [document.getElementById("export-sysml"), "sysml"]].filter(([b]) => b);
     const enableExport = on => exportButtons.forEach(([button]) => { button.disabled = !on; });
     for (const [button, language] of exportButtons) button.onclick = () => {
       enableExport(false);

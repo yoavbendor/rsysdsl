@@ -1,5 +1,6 @@
 //! VLAN admission, MAC forwarding, and VLAN-scoped replication.
 
+use crate::rules::{is_queue, is_vlan_tag};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
@@ -101,7 +102,7 @@ impl L2Runtime {
         }
         let mut vlans = BTreeMap::new();
         for (&vid, domain) in &config.vlans {
-            if vid > 4094 {
+            if !is_vlan_tag(vid) {
                 return Err(error(&format!("invalid VLAN {vid}")));
             }
             let ports = domain
@@ -142,7 +143,7 @@ impl L2Runtime {
             .ingress_priority
             .iter()
             .map(|(name, &priority)| {
-                if priority.queues.iter().flatten().any(|&q| q > 7) {
+                if priority.queues.iter().flatten().any(|&q| !is_queue(q)) {
                     return Err(error(&format!("invalid ingress queue on {name}")));
                 }
                 Ok((port_index(name)?, priority))

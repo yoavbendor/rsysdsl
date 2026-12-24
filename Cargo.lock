@@ -824,6 +824,7 @@ dependencies = [
  "sysml-ir",
  "sysml-lift",
  "sysml-sim",
+ "trybuild",
 ]
 
 [[package]]

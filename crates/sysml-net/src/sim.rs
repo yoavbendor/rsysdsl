@@ -23,6 +23,7 @@
 //! gPTP and Pdelay messages that cross transparent bridges are sent once per downstream
 //! gPTP node (no multicast replication inside the transparent bridge).
 
+use crate::rules::{is_vlan_id, is_vlan_tag};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -1103,7 +1104,7 @@ impl NetSim {
             let port_base = ports.len();
             let l2 = l2::L2Runtime::new(n, port_base)?;
             for (pi, p) in n.ports.iter().enumerate() {
-                if p.gptp_vlan.is_some_and(|vid| !(1..=4094).contains(&vid)) {
+                if p.gptp_vlan.is_some_and(|vid| !is_vlan_id(vid)) {
                     return Err(format!("{path}.{}: invalid gPTP VLAN", p.name));
                 }
                 let ppath = format!("{path}.egress[{}]", p.name);
@@ -1370,7 +1371,7 @@ impl NetSim {
         let mut streams = Vec::new();
         for (spec_ix, s) in spec.streams.iter().enumerate() {
             if let Some(vid) = s.traffic.vid {
-                if vid > 4094 {
+                if !is_vlan_tag(vid) {
                     return Err(format!("{sys}.{}: invalid VLAN ID {vid}", s.name));
                 }
             }

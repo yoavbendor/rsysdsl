@@ -91,10 +91,12 @@ impl Network {
     }
 }
 
-/// What the reader would drop with a warning has no SysML form either.
+/// What the reader would drop with a warning has no SysML form either. The library is the Rust
+/// vocabulary itself: the hand-written rest is text, and the parser would double the web page.
 fn reads_back(model: &Model) -> Result<(), String> {
     let mut all = model.clone();
-    all.packages.insert(0, crate::library::std_net_package()?);
+    all.packages
+        .insert(0, super::net_vocabulary::sysml_package());
     let read = Network::from_sysml(&all, &Default::default())?;
     match read.warnings.is_empty() {
         true => Ok(()),
@@ -123,6 +125,9 @@ struct Writer {
     /// The names of the system's parts so far.
     parts: BTreeSet<String>,
 }
+
+/// A requirement's limit: attribute, value and unit.
+type Bound = (&'static str, f64, Option<&'static str>);
 
 impl Writer {
     fn problem(&mut self, what: &str, why: &str) {
@@ -208,7 +213,7 @@ impl Writer {
             }
             of.2.push(i);
         }
-        let package = crate::library::std_net_package().expect("tests/library.rs checks it");
+        let package = super::net_vocabulary::sysml_package();
         let library = Model::new(vec![package]);
         let library = Index::new(&library);
         let mut defs = Vec::new();
@@ -216,7 +221,8 @@ impl Writer {
             if ty == base {
                 continue;
             }
-            if library.defs.contains_key(ty) {
+            let rest = crate::library::REST.contains(&format!(" def {ty} "));
+            if rest || library.defs.contains_key(ty) {
                 let node = &nodes[members[0]].name;
                 self.problem(
                     node,
@@ -334,8 +340,7 @@ impl Writer {
     ) -> Vec<RequirementUsage> {
         let mut out: Vec<RequirementUsage> = Vec::new();
         for r in requirements {
-            let (ty, values): (&str, Vec<(&'static str, f64, Option<&'static str>)>) = match r.kind
-            {
+            let (ty, values): (&str, Vec<Bound>) = match r.kind {
                 RequirementKind::SyncAccuracy {
                     max_offset_s,
                     settle_time_s,

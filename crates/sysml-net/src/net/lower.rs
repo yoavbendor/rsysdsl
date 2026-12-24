@@ -7,6 +7,7 @@
 //! context strings.
 
 use super::*;
+use crate::rules::is_vlan_id;
 use crate::spec::{
     ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
     ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
@@ -408,7 +409,7 @@ fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortS
 fn lower_vlans(p: &EthPort, c: &str, w: &mut Vec<String>) -> Vec<u16> {
     let mut out = Vec::new();
     for &v in &p.vlans {
-        if (1..=4094).contains(&v) {
+        if is_vlan_id(v) {
             out.push(v);
         } else {
             w.push(format!(

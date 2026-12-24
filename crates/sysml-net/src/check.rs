@@ -13,11 +13,12 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{Allow, LoopProtection, NetSpec};
+use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 7] = [
+pub const CHECKS: [&str; 8] = [
+    "shared_port",
     "mac_clash",
     "ip_clash",
     "l2_loop",
@@ -196,7 +197,8 @@ fn management_overload(spec: &NetSpec) -> Vec<Finding> {
 /// The configuration checks (addresses and loops); `NetSpec::findings` holds their result.
 pub fn check_config(spec: &NetSpec) -> Vec<Finding> {
     let g = Graph::new(spec);
-    let mut out = address_clashes(spec, &g);
+    let mut out = shared_ports(spec, &g);
+    out.extend(address_clashes(spec, &g));
     out.extend(loops(spec, &g));
     out
 }
@@ -335,6 +337,34 @@ fn addresses(spec: &NetSpec, g: &Graph) -> Vec<((usize, usize), String, String)>
 
 /// Two ports with the same MAC or IP address in one broadcast domain (one VLAN, connected).
 /// The same address in separate domains is not flagged.
+/// A port takes one cable: with a second link, the simulator would use only one of them.
+fn shared_ports(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
+    let mut cables: BTreeMap<PortAt, Vec<&LinkSpec>> = BTreeMap::new();
+    for l in &spec.links {
+        for end in [l.a, l.b] {
+            cables.entry(end).or_default().push(l);
+        }
+    }
+    cables.retain(|_, links| links.len() > 1);
+    let find = |(at, links): (PortAt, Vec<&LinkSpec>)| {
+        let names: Vec<&str> = links.iter().map(|l| l.name.as_str()).collect();
+        let allow = spec.nodes[at.0].ports[at.1].allow.iter();
+        Finding {
+            check: "shared_port".into(),
+            message: format!(
+                "{} has {} cables: {}",
+                g.port_path(at),
+                names.len(),
+                names.join(", ")
+            ),
+            elements: vec![g.port_path(at)],
+            allowed: allowed_by(allow, "shared_port"),
+            severity: Severity::Error,
+        }
+    };
+    cables.into_iter().map(find).collect()
+}
+
 fn address_clashes(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
     let addrs = addresses(spec, g);
     // (check, address, vlan, domain root) -> ports

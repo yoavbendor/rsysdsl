@@ -39,6 +39,7 @@ pub mod management;
 pub mod packet;
 pub mod reference;
 mod to_sysml;
+pub mod typed;
 pub mod vocabulary;
 
 pub use dynamics::{DynamicValue, Dynamics, LawInputs, PortLoad};

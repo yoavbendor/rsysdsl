@@ -19,6 +19,7 @@ pub mod model;
 pub mod net;
 pub mod observe;
 pub mod packet;
+pub mod rules;
 pub mod sim;
 pub mod spec;
 pub mod view;

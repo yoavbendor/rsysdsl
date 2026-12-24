@@ -1,0 +1,19 @@
+error[E0425]: cannot find type `p7` in module `sw`
+  --> tests/ui/network_rule_at_missing_port.rs:8:29
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+ 7 | |             port p1 vlans [10, 20];
+ 8 | |             rule closed on [p7] { offset = 12; }
+   | |                             ^^
+...  |
+24 | | }
+   | |_- similarly named struct `p1` defined here
+   |
+help: a struct with a similar name exists
+   |
+ 8 -             rule closed on [p7] { offset = 12; }
+ 8 +             rule closed on [p1] { offset = 12; }
+   |

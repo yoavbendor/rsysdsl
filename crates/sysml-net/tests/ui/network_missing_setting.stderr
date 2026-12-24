@@ -1,0 +1,10 @@
+error[E0609]: no field `drift_pm` on type `PtpClock`
+ --> tests/ui/network_missing_setting.rs:7:25
+  |
+7 |             set { clock.drift_pm = Some(1.0); }
+  |                         ^^^^^^^^ unknown field
+  |
+help: a field with a similar name exists
+  |
+7 |             set { clock.drift_ppm = Some(1.0); }
+  |                                +

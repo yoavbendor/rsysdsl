@@ -9,13 +9,17 @@ description = "Networked-sensor domain for rsysdsl: the SysmlStdNet SysML v2 lib
 
 [dependencies]
 sysml-dsl = { workspace = true }
-sysml-emit = { workspace = true }
+# Only the text emitter: `validate` brings the OMG tool, which does not run in a plain wasm module.
+sysml-emit = { path = "../sysml-emit", default-features = false }
 sysml-ir = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-sim = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rnanoarrow = { workspace = true }
+
+[dev-dependencies]
+trybuild = { workspace = true }
 
 [features]
 # Parquet run output (`net-sim --out <dir> --format parquet`): compiles the vendored C++

@@ -216,10 +216,7 @@ impl Elements {
         let mut out = Vec::new();
         let edges = self.links.iter().chain(&self.streams);
         let parts = self.parts.kids.iter();
-        for (name, f) in parts
-            .map(|(k, f)| (k, f))
-            .chain(edges.map(|e| (&e.name, &e.values)))
-        {
+        for (name, f) in parts.chain(edges.map(|e| (&e.name, &e.values))) {
             f.unused(&format!("{system}.{name}"), &mut out);
         }
         out
