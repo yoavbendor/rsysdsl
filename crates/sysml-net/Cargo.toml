@@ -19,6 +19,8 @@ serde_json = { workspace = true }
 rnanoarrow = { workspace = true }
 
 [dev-dependencies]
+# With `validate`, for the tests that run the OMG tool.
+sysml-emit = { workspace = true }
 trybuild = { workspace = true }
 
 [features]

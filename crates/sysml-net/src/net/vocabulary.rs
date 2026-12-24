@@ -1406,7 +1406,7 @@ pub mod net_vocabulary {
         /// `None`: the talker's packetization (a sensor's), else the library default.
         #[sysml::attr]
         pub packetization: Option<Packetization>,
-        /// `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`.
+        /// `None`: the talker's average data rate / frame rate / 8.
         #[sysml::attr(unit = "B")]
         pub bytes_per_frame: Option<f64>,
         /// Multicast group: a talker's streams with the same group are sent once.

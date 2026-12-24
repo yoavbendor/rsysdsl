@@ -143,6 +143,11 @@ the same. The page shows what agents do: steps, pauses, speed, restarts and the 
 `scripts/check-network-live.py PAGE.html --serve target/release/rsysdsl` checks all of this in
 headless Chromium.
 
+## Save the edited network
+
+**Export model (Rust)** and **Export model (SysML)** save the network with your edits. Both build the
+same network again: put the Rust file back into this page, or give the SysML file to `net-sim`.
+
 ## Synthetic TCAM example
 
 Two switches classify a tagged IPv4 UDP stream and rewrite its VLAN from

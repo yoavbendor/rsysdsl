@@ -293,7 +293,7 @@ library package SysmlStdNet {
         ref grandmaster[0..1] : PtpClock {
             doc /*
                 The node whose clock is the grandmaster, or one of its further clocks
-                (`ecu1.clockB`); `None`: the first grandmaster-capable node.
+                (`ecu1.clockB`); absent: the first grandmaster-capable node.
             */
         }
     }
@@ -317,7 +317,7 @@ library package SysmlStdNet {
         }
         attribute frameSizeLimits : FrameSizeLimits[0..1];
         attribute macAddress : String[0..1] {
-            doc /* `None`: derived from the model's structure, unique by construction. */
+            doc /* Absent: derived from the model's structure, unique by construction. */
         }
         attribute ipAddress : String[0..1] {
             doc /* "192.168.1.10" or "fd00::10". */
@@ -328,7 +328,7 @@ library package SysmlStdNet {
         }
         attribute nativeVlan : Natural default 1;
         attribute pcpToQueue : Natural[0..8] {
-            doc /* The port's own PCP -> queue map, used when the node's egress gives none; `None`: identity. */
+            doc /* The port's own PCP -> queue map, used when the node's egress gives none; absent: identity. */
         }
         attribute allow : String[0..*] {
             doc /* Configuration checks this port may fail on purpose. */
@@ -353,16 +353,16 @@ library package SysmlStdNet {
         doc /* One egress port with up to 8 traffic-class queues. */
         attribute shaper : ShaperKind default ShaperKind::strictPriority;
         attribute pcpToQueue : Natural[0..8] {
-            doc /* `None`: identity (PCP p -> queue p; queue 7 served first). */
+            doc /* Absent: identity (PCP p -> queue p; queue 7 served first). */
         }
         attribute preemptionEnabled : Boolean default false {
             doc /* 802.1Qbu / 802.3br. */
         }
         attribute cellSize : StorageCapacityValue[0..1] {
-            doc /* Optional buffer cell/block granularity in bytes (e.g. 256 B). `None`: byte-exact. */
+            doc /* Optional buffer cell/block granularity in bytes (e.g. 256 B). Absent: byte-exact. */
         }
         attribute maxFrames : Natural[0..1] {
-            doc /* Optional per-queue frame/descriptor cap. `None`: unlimited descriptors. */
+            doc /* Optional per-queue frame/descriptor cap. Absent: unlimited descriptors. */
         }
         attribute expressQueueMask : Natural default 128;
         attribute gcl : GateControlList[0..1];
@@ -442,7 +442,7 @@ library package SysmlStdNet {
             attribute :>> mean default 0.0001 [s];
         }
         attribute backgroundPeriod : DurationValue[0..1] {
-            doc /* Other periodic work of the same CPU; `None`: none. */
+            doc /* Other periodic work of the same CPU; absent: none. */
         }
         attribute backgroundWork : DurationDistribution;
         attribute flashSector : StorageCapacityValue default 4096.0 [B];
@@ -585,7 +585,7 @@ library package SysmlStdNet {
         }
         attribute sharedBuffer : StorageCapacityValue[0..1];
         attribute multicastEntries : Natural[0..1] {
-            doc /* Multicast forwarding table size (entries); `None`: unlimited. */
+            doc /* Multicast forwarding table size (entries); absent: unlimited. */
         }
         attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood {
             doc /* What to do with a multicast frame no table entry matches. */
@@ -628,7 +628,7 @@ library package SysmlStdNet {
         attribute interruptCoalescing : DurationValue default 0.0 [s];
         attribute hwTimestamping : Boolean default true;
         attribute shapingRate : BinaryDigitRateValue[0..1] {
-            doc /* Egress token-bucket rate for data; `None`: line rate. */
+            doc /* Egress token-bucket rate for data; absent: line rate. */
         }
         attribute shapingBurst : StorageCapacityValue default 1542.0 [B];
     }
@@ -659,7 +659,7 @@ library package SysmlStdNet {
         }
         attribute timeDomain : String[0..1] {
             doc /*
-                The gPTP domain whose time the station's applications use, by name; `None`: the first
+                The gPTP domain whose time the station's applications use, by name; absent: the first
                 domain that reaches it.
             */
         }
@@ -713,15 +713,15 @@ library package SysmlStdNet {
         }
         attribute release : ReleaseSpec[0..1] {
             doc /*
-                `None`: the talker's release (a sensor's), else the library default. A value given here
+                absent: the talker's release (a sensor's), else the library default. A value given here
                 replaces the talker's whole release.
             */
         }
         attribute packetization : PacketizationSpec[0..1] {
-            doc /* `None`: the talker's packetization (a sensor's), else the library default. */
+            doc /* Absent: the talker's packetization (a sensor's), else the library default. */
         }
         attribute bytesPerFrame : StorageCapacityValue[0..1] {
-            doc /* `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`. */
+            doc /* Absent: the talker's average data rate / frame rate / 8. */
         }
         attribute group : String[0..1] {
             doc /* Multicast group: a talker's streams with the same group are sent once. */

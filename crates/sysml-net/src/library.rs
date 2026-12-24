@@ -36,7 +36,12 @@ pub fn std_net_package() -> Result<Package, String> {
 /// The text of `SysmlStdNet.sysml`.
 pub fn std_net() -> Result<String, String> {
     let model = Model::new(vec![std_net_package()?]);
-    Ok(format!("{HEADER}{}", sysml_emit::emit_model(&model)))
+    // The docs are written for Rust, where an optional value that is not there is `None`.
+    let text = sysml_emit::emit_model(&model)
+        .replace("/* `None`", "/* Absent")
+        .replace(". `None`", ". Absent")
+        .replace("`None`", "absent");
+    Ok(format!("{HEADER}{text}"))
 }
 
 const HEADER: &str = "\

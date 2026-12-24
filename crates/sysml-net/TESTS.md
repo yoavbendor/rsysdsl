@@ -77,6 +77,9 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 - **MIPI CSI-2, reactive & periodic FPS (9/10/18/20/30/36 Hz) pipelines, clock sync vs free-running drift, RX sink budget:** `tests/phase3_mipi_pipeline.rs`, `tests/phase5_ecu_fps_sync.rs`, `tests/mutation_log_pcap_suite.rs`
 - **Queues, shaping, analytic burst bounds, multicast fanout:** `tests/queues.rs`, `tests/shaping.rs`, `tests/burst_bounds.rs`, `tests/multicast.rs`
 - **Live simulation, dynamic laws (thermal/drift), live editing, multicast load scaling, live viewer & run directories:** `tests/live_sim.rs`, `tests/live_edit.rs`, `tests/live_laws.rs`, `tests/live_state.rs`, `tests/live_view.rs`, `tests/view.rs`, `tests/run_dir.rs`, `tests/coverage_hardening.rs`
+- **`Network` → SysML → `Network` with every vocabulary value, changed values, all example networks; values without a SysML form are named:** `tests/sysml_roundtrip.rs`, `examples/network_live/tests/sysml_roundtrip.rs`, `crates/sysml-cli/tests/net_export_cli.rs`
+- **The checked-in SysML library is what the Rust vocabulary gives:** `tests/library.rs`; the macros themselves: `crates/sysml-dsl/tests/values.rs`
+- **`network!` refuses wrong structures (one `tests/ui/network_*.rs` each); `shared_port`:** `tests/typed_network.rs`
 - **Rust model ↔ SysML ↔ JSON ↔ codegen round-trips, drafts, watch, config checks:** `tests/rust_model.rs`, `tests/shared_types.rs`, `tests/net_import.rs`, `tests/net_codegen.rs`, `tests/net_drafts.rs`, `tests/net_watch.rs`, `tests/config_check.rs`, `tests/builder_matrix.rs`, `tests/model_params.rs`, `tests/coverage_hardening.rs`
 - **End-to-end 30-case mutation, log & pcap verification:** `tests/mutation_log_pcap_suite.rs`
 - **Performance guard (release, `--ignored`):** `tests/sim_speed.rs`
