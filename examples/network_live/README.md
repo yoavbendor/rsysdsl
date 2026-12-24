@@ -135,9 +135,9 @@ the same. The page shows what agents do: steps, pauses, speed, restarts and the 
 - **The end of the feed does not end the page's run**, since more sensors can connect. Use Stop.
 - **Another network.** If an agent loads one with other nodes or ports, the page keeps drawing the
   one before it and says so.
-- **Security.** Without `--token`, any program on the machine, and any web page open in its
-  browser, can reach the server. Set a token when that matters, and before binding to anything but
-  `127.0.0.1`.
+- **Security.** A page of another site is refused; `--allow-origin https://...` lets one in. Any
+  program on the machine can still reach the server. Set a `--token` when that matters, and before
+  binding to anything but `127.0.0.1`.
 - `net-serve` ignores pcapng's Simple Packet Blocks, which have no timestamp.
 
 `scripts/check-network-live.py PAGE.html --serve target/release/rsysdsl` checks all of this in

@@ -26,7 +26,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -100,6 +100,11 @@ pub struct NetServeArgs {
     /// on `/ws/sim`, `/ws/control`, and `/ingest/*`.
     #[arg(long)]
     pub token: Option<String>,
+
+    /// Also accept pages of this origin (`https://sim.example`, repeatable). Without it, or the
+    /// right `--token`, only pages of this computer and of this server's own address get in.
+    #[arg(long = "allow-origin", value_name = "ORIGIN")]
+    pub allow_origins: Vec<String>,
 }
 
 pub fn cmd_net_serve(args: NetServeArgs) -> ExitCode {
@@ -181,6 +186,7 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
         static_dir: args.dir,
         coop_coep: args.coop_coep,
         token: args.token,
+        allow_origins: args.allow_origins,
         batch_bytes: args.batch_bytes.max(4096),
         batch_ms: args.batch_ms.max(1),
         feed_out,
@@ -247,6 +253,7 @@ struct ServerState {
     static_dir: Option<PathBuf>,
     coop_coep: bool,
     token: Option<String>,
+    allow_origins: Vec<String>,
     batch_bytes: usize,
     batch_ms: u64,
     feed_out: Option<Arc<Mutex<io::BufWriter<File>>>>,
@@ -254,6 +261,20 @@ struct ServerState {
 }
 
 impl ServerState {
+    /// Why this request may not read the feed, send into it or control the run.
+    fn refusal(&self, req: &HttpRequest) -> Option<(u16, &'static str, &'static str)> {
+        if !self.check_auth(&req.query, &req.headers) {
+            return Some((401, "Unauthorized", "unauthorized"));
+        }
+        let header = |name| req.headers.get(name).map(String::as_str);
+        let origin = header("origin")?;
+        let is_known = self.token.is_some()
+            || self.allow_origins.iter().any(|o| o == origin)
+            || is_local_page(origin, header("host").unwrap_or(""));
+        let hint = "a page of another site; start net-serve with --allow-origin or --token";
+        (!is_known).then_some((403, "Forbidden", hint))
+    }
+
     fn check_auth(
         &self,
         query: &HashMap<String, String>,
@@ -274,6 +295,22 @@ impl ServerState {
             }
         }
         false
+    }
+}
+
+/// A page of this computer, or one that this server sent (`host` is how the browser calls it).
+/// A name other than `localhost` proves nothing: its owner can point it at any address.
+fn is_local_page(origin: &str, host: &str) -> bool {
+    let Some((_, site)) = origin.split_once("://") else {
+        return false;
+    };
+    let name = match site.parse::<SocketAddr>() {
+        Ok(addr) => return addr.ip().is_loopback() || site == host,
+        Err(_) => site.trim_start_matches('[').trim_end_matches(']'),
+    };
+    match name.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || site == host,
+        Err(_) => name.split(':').next() == Some("localhost"),
     }
 }
 
@@ -404,59 +441,40 @@ fn handle_connection(
         );
     }
 
-    if req.path == "/ws/sim" {
-        if !state.check_auth(&req.query, &req.headers) {
+    let ingest = (req.method == "POST").then(|| req.path.strip_prefix("/ingest/"));
+    let ingest = ingest.flatten();
+    if ingest.is_some() || ["/ws/sim", "/ws/control"].contains(&req.path.as_str()) {
+        if let Some((status, reason, body)) = state.refusal(&req) {
+            let body = body.as_bytes();
             return write_http_response(
                 &mut writer,
-                401,
-                "Unauthorized",
+                status,
+                reason,
                 "text/plain",
-                b"unauthorized",
+                body,
                 state.coop_coep,
             );
         }
+    }
+    if req.path == "/ws/sim" {
         return handle_ws_sim(reader, writer, &req, state);
     }
-
     if req.path == "/ws/control" {
-        if !state.check_auth(&req.query, &req.headers) {
+        return handle_ws_control(reader, writer, &req, state);
+    }
+    if let Some(if_name) = ingest {
+        let if_name = percent_decode(if_name.trim_matches('/'));
+        if if_name.is_empty() {
             return write_http_response(
                 &mut writer,
-                401,
-                "Unauthorized",
+                400,
+                "Bad Request",
                 "text/plain",
-                b"unauthorized",
+                b"missing interface name",
                 state.coop_coep,
             );
         }
-        return handle_ws_control(reader, writer, &req, state);
-    }
-
-    if req.method == "POST" {
-        if let Some(if_name) = req.path.strip_prefix("/ingest/") {
-            if !state.check_auth(&req.query, &req.headers) {
-                return write_http_response(
-                    &mut writer,
-                    401,
-                    "Unauthorized",
-                    "text/plain",
-                    b"unauthorized",
-                    state.coop_coep,
-                );
-            }
-            let if_name = percent_decode(if_name.trim_matches('/'));
-            if if_name.is_empty() {
-                return write_http_response(
-                    &mut writer,
-                    400,
-                    "Bad Request",
-                    "text/plain",
-                    b"missing interface name",
-                    state.coop_coep,
-                );
-            }
-            return handle_ingest(reader, writer, &req, &if_name, &state);
-        }
+        return handle_ingest(reader, writer, &req, &if_name, &state);
     }
 
     if req.method == "GET" {

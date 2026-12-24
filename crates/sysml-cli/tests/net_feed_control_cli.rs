@@ -2,7 +2,7 @@
 //! `--feed-map`, `--feed-mode`, `--speed`) and JSON-lines control (`--control stdio|tcp|unix`).
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -290,6 +290,23 @@ fn net_sim_control_tcp_socket() {
     assert!(out.status.success());
     let summary: Value = serde_json::from_slice(&out.stdout).expect("summary JSON");
     assert_eq!(summary["system"], "baseline8");
+}
+
+/// Any page open in the browser can post to a local port. Its commands must not be carried out.
+#[test]
+fn a_web_page_cannot_control_a_run() {
+    let (mut child, addr) = spawn_with_tcp_control(&[], Stdio::null());
+    let mut page = TcpStream::connect(&addr).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let body = r#"{"v":1,"id":"x","op":"stop"}"#;
+    let request = format!("POST / HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n{body}\n");
+    page.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    // The end of the stream or a reset: closed either way.
+    let _ = page.read_to_string(&mut answer);
+    assert_eq!(answer, "");
+    Agent::connect(&addr, "agent").ask(r#""op":"stop""#);
+    child.wait().unwrap();
 }
 
 #[cfg(unix)]
