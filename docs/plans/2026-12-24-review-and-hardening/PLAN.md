@@ -244,6 +244,16 @@ Status on 2026-12-24: all six steps are done.
 | 3.4 Split the longest functions, starting with those that decide meaning: macros, lifter, simulator setup | golden record unchanged; no more than 1% more instructions |
 | 3.5 Split `sim.rs` by subject | pure moves |
 
+**Done on 2026-12-24**, except for what the length list still holds:
+
+- 3.3 and 3.4: from 279 functions over 60 lines to 214 (23,700 lines). The macros, the lifter, the Rust writer
+  and the simulator's setup and reception are split. Still long: reports in `sysml-emit` (blast radius, safe
+  states, audit, lint) and the CLI. The list may only shrink.
+- Splitting showed five silent losses, each now fixed with a test: nested members the lifter passed over, a
+  second definition with the same Rust name, what a typed parameter subsets, a calc without a result (its text
+  could not be read back), and `end`, the base and attributes of a connection definition.
+- The round-trip check compared about 30 kinds of fact. It now compares every field of the model.
+
 ### Phase 4: the best tool for agents and learners
 
 | Step | Done when |
