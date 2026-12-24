@@ -11,11 +11,7 @@ use crate::util::{
 };
 
 pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&item.attrs);

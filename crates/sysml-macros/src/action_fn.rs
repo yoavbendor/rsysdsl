@@ -30,11 +30,7 @@ pub fn action_marker_path(action: &Path) -> Path {
 }
 
 pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let sig = &func.sig;
     let refuse = |span: proc_macro2::Span, what: &str| {
         syn::Error::new(span, format!("{what} in #[sysml::action]\nhelp: {ALLOWED}"))

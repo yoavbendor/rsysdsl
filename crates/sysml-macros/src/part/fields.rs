@@ -5,11 +5,11 @@ use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Field, Fields, Meta, Path, Type};
 
+use crate::attr_usage::build_attr_usage_tokens;
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, extract_doc, extract_sysml_name_override,
-    is_sysml_attr, normalize_redefines_name, parse_multiplicity_str, path_to_sysml_string,
-    quote_opt_mult, quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, KvArgs,
-    Multiplicity,
+    analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
+    normalize_redefines_name, parse_multiplicity_str, path_to_sysml_string, quote_opt_mult,
+    quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity,
 };
 
 /// What the fields need to know about their part.

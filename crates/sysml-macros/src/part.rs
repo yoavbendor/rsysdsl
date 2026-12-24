@@ -120,11 +120,7 @@ pub fn expand_part_with(
     mut item: ItemStruct,
     pl: Option<crate::product_line::PlContext>,
 ) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
@@ -166,7 +162,7 @@ pub fn expand_part_with(
     };
     let model = part_def(&kv, &item, &sysml_name, &attrs, &fields, &links, pl_mark)?;
     let usage_fn = as_usage(&kv, &item.attrs, &ident, &rcfg(&kv, &item))?;
-    let has_field = has_field_fn(&ident, &fields.names, &attrs.specializes);
+    let has_field = crate::def::has_field_fn(&ident, &fields.names, &attrs.specializes);
     let checks = checks(&ident, &attrs, &fields, &links);
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
@@ -323,20 +319,6 @@ fn part_def(
     })
 }
 
-/// `__sysml_has_field`: whether a field of this name, in Rust or SysML, is here or in a part this
-/// one specializes. Redefinitions are checked against it.
-fn has_field_fn(ident: &Ident, names: &[String], bases: &[Path]) -> TokenStream {
-    quote! {
-        impl #ident {
-            #[doc(hidden)]
-            #[allow(dead_code)]
-            pub const fn __sysml_has_field(name: &str) -> bool {
-                false #(|| ::sysml_dsl::core_contracts::const_str_eq(name, #names))* #(|| #bases::__sysml_has_field(name))*
-            }
-        }
-    }
-}
-
 /// Everything `rustc` checks about the part, and the traits that say what it is.
 fn checks(
     ident: &Ident,
@@ -380,11 +362,7 @@ fn checks(
 /// Expands `#[sysml::variation(of = BasePart)]` on a Rust `enum` whose tuple variants
 /// name concrete product-line variants specializing `BasePart`.
 pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&item.attrs);

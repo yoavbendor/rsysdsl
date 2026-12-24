@@ -31,11 +31,14 @@ use syn::{parse_macro_input, Attribute, Item, ItemEnum, ItemMod, ItemStruct};
 
 mod action_fn;
 mod analysis;
+mod attr_usage;
 mod behavior;
 mod calc;
 mod constant;
+mod def;
 mod expr_transpile;
 mod field_names;
+mod interface;
 mod links;
 mod logic;
 mod machine;
@@ -138,7 +141,7 @@ pub fn port(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn interface(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_interface(args.into(), item)
+    interface::expand_interface(args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

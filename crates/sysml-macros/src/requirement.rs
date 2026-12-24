@@ -6,14 +6,15 @@ use quote::quote;
 use std::collections::BTreeMap;
 use syn::{Attribute, Expr, ExprLit, Fields, Ident, ItemStruct, Lit, LitStr, Meta, Path};
 
+use crate::attr_usage::build_attr_usage_tokens;
 use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::part::ReqLinkArgs;
 use crate::units_check::check_requirement_dims;
 use crate::util::{
-    analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
-    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first,
-    path_to_sysml_string, quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg,
-    snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, build_auto_default_impl, ensure_default_derives, extract_doc,
+    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, path_to_sysml_string,
+    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
+    strip_sysml_attrs, KvArgs, PathList,
 };
 
 /// The fields of a requirement, by their Rust names.
@@ -299,11 +300,7 @@ fn evaluable(
 }
 
 pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let rcfg = reflect_cfg(has_no_std_mode(&kv, &item.attrs));
     let (strength, strength_line) = requirement_strength(&kv, &item)?;
     let doc = with_logic_lines(extract_doc(&item.attrs), &item.attrs)?;
@@ -422,11 +419,7 @@ fn requirement_def(
 
 /// Expands `#[sysml::specification]` (a SysML v2 `requirement <name> { subject ...; requirement ...; satisfy ... by ...; }` usage).
 pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&item.attrs);
@@ -613,11 +606,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
 }
 
 pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&item.attrs);

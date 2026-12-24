@@ -408,11 +408,7 @@ fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
 }
 
 pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let comments = comment_tokens(&item.attrs)?;
     let mut reader = Reader::new(&kv)?;
     let sysml_name = extract_sysml_name_override(&item.attrs)?

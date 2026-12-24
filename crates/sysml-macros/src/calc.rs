@@ -32,11 +32,7 @@ pub fn expand_calc(args: TokenStream, item: Item) -> syn::Result<TokenStream> {
 }
 
 fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &st.attrs);
     let rcfg = reflect_cfg(is_no_std);
     let doc = extract_doc(&st.attrs);
@@ -152,256 +148,259 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
     })
 }
 
-fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
-    let is_no_std = has_no_std_mode(&kv, &func.attrs);
-    let rcfg = reflect_cfg(is_no_std);
-    if func.sig.asyncness.is_some() {
+/// Accumulated while the function is read from top to bottom.
+#[derive(Default)]
+struct CalcBody {
+    roots: Roots,
+    /// The SysML name of each parameter and local so far.
+    bindings: BTreeMap<String, String>,
+    params: Vec<TokenStream>,
+    locals: Vec<TokenStream>,
+    /// The calcs it calls.
+    callees: Vec<syn::Path>,
+}
+
+impl CalcBody {
+    fn param(&mut self, arg: &FnArg) -> syn::Result<()> {
+        let arg = match arg {
+            FnArg::Typed(arg) => arg,
+            FnArg::Receiver(r) => {
+                let help = "`self` receiver is not allowed on #[sysml::calc] free functions";
+                return Err(syn::Error::new_spanned(r, help));
+            }
+        };
+        let Pat::Ident(ident) = &*arg.pat else {
+            let help = "#[sysml::calc] parameters must be simple identifiers";
+            return Err(syn::Error::new_spanned(&arg.pat, help));
+        };
+        let rust_name = ident.ident.to_string();
+        let name = snake_to_camel(&rust_name);
+        let by_value = match &*arg.ty {
+            syn::Type::Reference(r) => &*r.elem,
+            ty => ty,
+        };
+        let (type_name, _, _) = analyze_rust_type(by_value);
+        self.bindings.insert(rust_name, quoted(&name));
+        self.roots.add_param(&quoted(&name), &arg.ty);
+        self.params.push(quote! {
+            ::sysml_dsl::ir::CalcParam {
+                name: ::std::string::String::from(#name),
+                type_name: ::std::string::String::from(#type_name),
+                subsets: ::std::option::Option::None,
+                multiplicity: ::std::option::Option::None,
+            }
+        });
+        Ok(())
+    }
+
+    /// The `let` bindings and the expression after them: the result.
+    fn statements(&mut self, block: &syn::Block) -> syn::Result<TokenStream> {
+        let (last, lets) = match block.stmts.split_last() {
+            Some((last, lets)) => (Some(last), lets),
+            None => (None, &[][..]),
+        };
+        for stmt in lets {
+            match stmt {
+                Stmt::Local(local) => self.local(local)?,
+                other => return Err(imperative(other)),
+            }
+        }
+        match last {
+            Some(Stmt::Expr(expr, None)) => self.expr(expr),
+            Some(Stmt::Local(local)) => {
+                let help = "#[sysml::calc] must end with a return expression";
+                Err(syn::Error::new_spanned(local, help))
+            }
+            Some(other) => Err(imperative(other)),
+            None => {
+                let help =
+                    "#[sysml::calc] body must end with a SysML-transpilable return expression";
+                Err(syn::Error::new_spanned(block, help))
+            }
+        }
+    }
+
+    fn local(&mut self, local: &syn::Local) -> syn::Result<()> {
+        let pat = match &local.pat {
+            Pat::Type(typed) => &*typed.pat,
+            pat => pat,
+        };
+        let Pat::Ident(ident) = pat else {
+            let help = "#[sysml::calc] `let` binding must use a simple identifier";
+            return Err(syn::Error::new_spanned(pat, help));
+        };
+        let LocalInit { expr, diverge, .. } = local.init.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(local, "#[sysml::calc] `let` binding must be initialized")
+        })?;
+        if let Some((else_tok, _)) = diverge {
+            let help = "`let ... else` is forbidden in #[sysml::calc]";
+            return Err(syn::Error::new_spanned(else_tok, help));
+        }
+        let expr = self.expr(expr)?;
+        let rust_name = ident.ident.to_string();
+        let name = snake_to_camel(&rust_name);
+        self.bindings.insert(rust_name, quoted(&name));
+        self.locals.push(quote! {
+            ::sysml_dsl::ir::CalcLocal {
+                name: ::std::string::String::from(#name),
+                expr: #expr,
+            }
+        });
+        Ok(())
+    }
+
+    /// An expression as SysML text.
+    fn expr(&mut self, expr: &syn::Expr) -> syn::Result<TokenStream> {
+        let ctx = ExprContext::Calc {
+            bindings: &self.bindings,
+        };
+        let transpiled = transpile_expr(expr, &ctx)?;
+        self.callees.extend(transpiled.calc_callees);
+        Ok(self.roots.text(&transpiled.sysml))
+    }
+}
+
+fn imperative(stmt: &Stmt) -> syn::Error {
+    syn::Error::new_spanned(
+        stmt,
+        "forbidden imperative statement inside #[sysml::calc]; only `let` bindings and a trailing SysML-transpilable return expression are permitted",
+    )
+}
+
+/// The rest of the signature: no `async`, no `unsafe`, and a return type.
+fn return_type(sig: &syn::Signature) -> syn::Result<String> {
+    match &sig.output {
+        ReturnType::Type(_, ty) => Ok(analyze_rust_type(ty).0),
+        ReturnType::Default => Err(syn::Error::new_spanned(
+            sig,
+            "#[sysml::calc] function must declare an explicit return type",
+        )),
+    }
+}
+
+fn reject_qualifiers(sig: &syn::Signature) -> syn::Result<()> {
+    if sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
-            func.sig.asyncness,
+            sig.asyncness,
             "`async fn` is forbidden in #[sysml::calc] (semantic leakage prevented)",
         ));
     }
-    if func.sig.unsafety.is_some() {
+    if sig.unsafety.is_some() {
         return Err(syn::Error::new_spanned(
-            func.sig.unsafety,
+            sig.unsafety,
             "`unsafe fn` is forbidden in #[sysml::calc] (semantic leakage prevented)",
         ));
     }
+    Ok(())
+}
 
-    let doc = extract_doc(&func.attrs);
-    let fn_ident = func.sig.ident.clone();
-    let sysml_name = extract_sysml_name_override(&func.attrs)?
-        .or_else(|| kv.get_str("name"))
-        .unwrap_or_else(|| snake_to_camel(&fn_ident.to_string()));
-    let return_name = kv
-        .get_str("return_name")
-        .unwrap_or_else(|| "result".to_string());
-
-    let mut roots = Roots::default();
-    let mut bindings: BTreeMap<String, String> = BTreeMap::new();
-    let mut param_tokens = Vec::new();
-    for arg in &func.sig.inputs {
-        match arg {
-            FnArg::Typed(pt) => {
-                let pname_ident = match &*pt.pat {
-                    Pat::Ident(pi) => &pi.ident,
-                    other => {
-                        return Err(syn::Error::new_spanned(
-                            other,
-                            "#[sysml::calc] parameters must be simple identifiers",
-                        ));
-                    }
-                };
-                let p_rust = pname_ident.to_string();
-                let p_sysml = snake_to_camel(&p_rust);
-                let by_value = match &*pt.ty {
-                    syn::Type::Reference(r) => &*r.elem,
-                    ty => ty,
-                };
-                let (p_ty, _, _) = analyze_rust_type(by_value);
-                bindings.insert(p_rust, quoted(&p_sysml));
-                roots.add_param(&quoted(&p_sysml), &pt.ty);
-                param_tokens.push(quote! {
-                    ::sysml_dsl::ir::CalcParam {
-                        name: ::std::string::String::from(#p_sysml),
-                        type_name: ::std::string::String::from(#p_ty),
-                        subsets: ::std::option::Option::None,
-                        multiplicity: ::std::option::Option::None,
-                    }
-                });
-            }
-            FnArg::Receiver(r) => {
-                return Err(syn::Error::new_spanned(
-                    r,
-                    "`self` receiver is not allowed on #[sysml::calc] free functions",
-                ));
-            }
-        }
-    }
-
-    let return_type = match &func.sig.output {
-        ReturnType::Type(_, ty) => analyze_rust_type(ty).0,
-        ReturnType::Default => {
-            return Err(syn::Error::new_spanned(
-                &func.sig,
-                "#[sysml::calc] function must declare an explicit return type",
-            ));
-        }
-    };
-
-    let mut local_tokens = Vec::new();
-    let mut all_callees = Vec::new();
-    let mut result_expr_sysml: Option<String> = None;
-
-    let stmts = &func.block.stmts;
-    for (idx, stmt) in stmts.iter().enumerate() {
-        let is_last = idx + 1 == stmts.len();
-        match stmt {
-            Stmt::Local(loc) => {
-                if is_last {
-                    return Err(syn::Error::new_spanned(
-                        loc,
-                        "#[sysml::calc] must end with a return expression",
-                    ));
-                }
-                let pat_ident = match &loc.pat {
-                    Pat::Ident(pi) => &pi.ident,
-                    Pat::Type(pt) => match &*pt.pat {
-                        Pat::Ident(pi) => &pi.ident,
-                        other => {
-                            return Err(syn::Error::new_spanned(
-                                other,
-                                "#[sysml::calc] `let` binding must use a simple identifier",
-                            ));
-                        }
-                    },
-                    other => {
-                        return Err(syn::Error::new_spanned(
-                            other,
-                            "#[sysml::calc] `let` binding must use a simple identifier",
-                        ));
-                    }
-                };
-                let LocalInit { expr, diverge, .. } = loc.init.as_ref().ok_or_else(|| {
-                    syn::Error::new_spanned(loc, "#[sysml::calc] `let` binding must be initialized")
-                })?;
-                if let Some((else_tok, _)) = diverge {
-                    return Err(syn::Error::new_spanned(
-                        else_tok,
-                        "`let ... else` is forbidden in #[sysml::calc]",
-                    ));
-                }
-                let ctx = ExprContext::Calc {
-                    bindings: &bindings,
-                };
-                let transpiled = transpile_expr(expr, &ctx)?;
-                all_callees.extend(transpiled.calc_callees);
-                let l_rust = pat_ident.to_string();
-                let l_sysml = snake_to_camel(&l_rust);
-                let expr_str = roots.text(&transpiled.sysml);
-                bindings.insert(l_rust, quoted(&l_sysml));
-                local_tokens.push(quote! {
-                    ::sysml_dsl::ir::CalcLocal {
-                        name: ::std::string::String::from(#l_sysml),
-                        expr: #expr_str,
-                    }
-                });
-            }
-            Stmt::Expr(expr, None) if is_last => {
-                let ctx = ExprContext::Calc {
-                    bindings: &bindings,
-                };
-                let transpiled = transpile_expr(expr, &ctx)?;
-                all_callees.extend(transpiled.calc_callees);
-                result_expr_sysml = Some(transpiled.sysml);
-            }
-            other => {
-                return Err(syn::Error::new_spanned(
-                    other,
-                    "forbidden imperative statement inside #[sysml::calc]; only `let` bindings and a trailing SysML-transpilable return expression are permitted",
-                ));
-            }
-        }
-    }
-
-    let result_expr = result_expr_sysml.ok_or_else(|| {
-        syn::Error::new_spanned(
-            &func.block,
-            "#[sysml::calc] body must end with a SysML-transpilable return expression",
-        )
-    })?;
-
-    let result_expr = roots.text(&result_expr);
-    let callee_checks = all_callees.iter().map(|callee| {
-        let marker = calc_marker_path(callee);
-        quote! {
-            ::sysml_dsl::core_contracts::assert_calc_core::<#marker>();
-        }
-    });
-
-    let (rate_of, step) = match kv.get_path("rate_of") {
-        Some(feature) => law(&feature, &func)?,
-        None if kv.get_str("rate_of").is_some() => {
+/// The feature whose rate of change the function computes, and the code that applies it.
+fn rate_law(args: &KvArgs, func: &ItemFn) -> syn::Result<(TokenStream, TokenStream)> {
+    match args.get_path("rate_of") {
+        Some(feature) => law(&feature, func),
+        None if args.get_str("rate_of").is_some() => {
             let help = "`rate_of` of a function is a path: `rate_of = ThermalMass::temperature_c`";
-            return Err(syn::Error::new_spanned(&func.sig.ident, help));
+            Err(syn::Error::new_spanned(&func.sig.ident, help))
         }
-        None => (quote!(::std::option::Option::None), quote!()),
-    };
-    crate::tbd::reject_tbd(&func.attrs, "calc")?;
-    let probe_impl = if calc_probe_supported(&func) {
-        let arity = func.sig.inputs.len();
-        let args = (0..arity).map(|i| quote!(a[#i] as _));
-        let marker_ident = format_ident!("__sysml_calc_marker_{}", fn_ident);
-        quote! {
-            #rcfg
-            impl #marker_ident {
-                /// IR-agreement probe (tests only): call the compiled calc with `f64` arguments.
-                #[doc(hidden)]
-                pub fn __sysml_calc_probe() -> ::sysml_dsl::ir::CalcProbe {
-                    fn __eval(a: &[f64]) -> f64 {
-                        #fn_ident(#(#args),*) as f64
-                    }
-                    ::sysml_dsl::ir::CalcProbe {
-                        name: #sysml_name,
-                        arity: #arity,
-                        eval: __eval,
-                    }
-                }
-            }
-        }
-    } else {
-        quote!()
-    };
-    func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
-    let marker_ident = format_ident!("__sysml_calc_marker_{}", fn_ident);
-    let doc_tok = quote_opt_str(&doc);
+        None => Ok((quote!(::std::option::Option::None), quote!())),
+    }
+}
 
+fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
+    let args: KvArgs = syn::parse2(args)?;
+    let reflect = reflect_cfg(has_no_std_mode(&args, &func.attrs));
+    reject_qualifiers(&func.sig)?;
+    let doc = quote_opt_str(&extract_doc(&func.attrs));
+    let name = extract_sysml_name_override(&func.attrs)?
+        .or_else(|| args.get_str("name"))
+        .unwrap_or_else(|| snake_to_camel(&func.sig.ident.to_string()));
+    let return_name = args.get_str("return_name");
+    let return_name = return_name.unwrap_or_else(|| "result".to_string());
+
+    let mut body = CalcBody::default();
+    for arg in &func.sig.inputs {
+        body.param(arg)?;
+    }
+    let return_type = return_type(&func.sig)?;
+    let result = body.statements(&func.block)?;
+    let (rate_of, step) = rate_law(&args, &func)?;
+    crate::tbd::reject_tbd(&func.attrs, "calc")?;
+
+    let marker = format_ident!("__sysml_calc_marker_{}", func.sig.ident);
+    let probe = calc_probe_supported(&func).then(|| probe_impl(&func, &marker, &name, &reflect));
+    func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
     let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
     *func.block = crate::numbers::checked(*func.block);
+    let callees = body.callees.iter().map(calc_marker_path);
+    let CalcBody { params, locals, .. } = &body;
     Ok(quote! {
         #func
         #unit_checks
 
         #[doc(hidden)]
         #[allow(non_camel_case_types)]
-        pub struct #marker_ident;
+        pub struct #marker;
 
-        #probe_impl
+        #probe
 
-        #rcfg
+        #reflect
         #step
 
-        impl ::sysml_dsl::core_contracts::SysmlCalcCore for #marker_ident {
-            const SYSML_NAME: &'static str = #sysml_name;
+        impl ::sysml_dsl::core_contracts::SysmlCalcCore for #marker {
+            const SYSML_NAME: &'static str = #name;
         }
 
-        #rcfg
-        impl ::sysml_dsl::ir::SysmlCalc for #marker_ident {
+        #reflect
+        impl ::sysml_dsl::ir::SysmlCalc for #marker {
             fn calc_def() -> ::sysml_dsl::ir::CalcDef {
                 ::sysml_dsl::ir::CalcDef {
                     short_name: ::std::option::Option::None,
-                    name: ::std::string::String::from(#sysml_name),
-                    doc: #doc_tok,
-                    params: ::std::vec![#(#param_tokens),*],
-                    locals: ::std::vec![#(#local_tokens),*],
+                    name: ::std::string::String::from(#name),
+                    doc: #doc,
+                    params: ::std::vec![#(#params),*],
+                    locals: ::std::vec![#(#locals),*],
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: ::std::option::Option::None,
-                    result_expr: #result_expr,
+                    result_expr: #result,
                     rate_of: #rate_of,
                 }
             }
         }
 
         const _: fn() = || {
-            #(#callee_checks)*
+            #(::sysml_dsl::core_contracts::assert_calc_core::<#callees>();)*
         };
     })
+}
+
+/// Lets a test call the compiled function with plain numbers and compare it with the SysML text.
+fn probe_impl(
+    func: &ItemFn,
+    marker: &syn::Ident,
+    name: &str,
+    reflect: &TokenStream,
+) -> TokenStream {
+    let fn_ident = &func.sig.ident;
+    let arity = func.sig.inputs.len();
+    let args = (0..arity).map(|i| quote!(a[#i] as _));
+    quote! {
+        #reflect
+        impl #marker {
+            /// IR-agreement probe (tests only): call the compiled calc with `f64` arguments.
+            #[doc(hidden)]
+            pub fn __sysml_calc_probe() -> ::sysml_dsl::ir::CalcProbe {
+                fn __eval(a: &[f64]) -> f64 {
+                    #fn_ident(#(#args),*) as f64
+                }
+                ::sysml_dsl::ir::CalcProbe {
+                    name: #name,
+                    arity: #arity,
+                    eval: __eval,
+                }
+            }
+        }
+    }
 }
 
 /// `rate_of = ThermalMass::temperature_c` on `fn heating(mass: &ThermalMass, ..)`: the SysML name
