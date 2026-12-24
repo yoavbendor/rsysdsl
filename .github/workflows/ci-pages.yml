@@ -231,12 +231,14 @@ jobs:
           python3 scripts/check-network-live.py _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html --serve target/release/rsysdsl
 
+      # A copy to look at. No reason to fail when the account's artifact storage is full.
       - name: Upload showcase artifact for review
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: rsysdsl-pages-site
           path: _site
-          retention-days: 14
+          retention-days: 3
 
       # Deploying needs the repository's Settings > Pages > Source set to "GitHub Actions" (it is). If
       # Configure Pages fails anyway, the site is still built, checked and uploaded above, the run stays
