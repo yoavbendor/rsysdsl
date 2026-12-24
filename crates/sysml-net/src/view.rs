@@ -680,9 +680,7 @@ pub fn html(b: &Bundle) -> String {
     let json = serde_json::to_string(b)
         .unwrap_or_default()
         .replace("</", "<\\/");
-    let title = format!("{} · net-view", b.system)
-        .replace('&', "&amp;")
-        .replace('<', "&lt;");
+    let title = sysml_ir::escape_html(&format!("{} · net-view", b.system));
     TEMPLATE
         .replacen("/*TITLE*/", &title, 1)
         .replacen("/*BUNDLE*/", &json, 1)
