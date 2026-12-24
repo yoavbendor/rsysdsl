@@ -1512,6 +1512,7 @@ const STANDALONE_THEME_CSS: &str = r#"
 "#;
 
 /// Escape closing `</script>` sequences so arbitrary JS/JSON embeds safely in `<script>` tags.
+#[cfg(feature = "viewer")]
 fn escape_script_tag(s: &str) -> String {
     s.replace("</script", "<\\/script")
         .replace("</SCRIPT", "<\\/SCRIPT")
