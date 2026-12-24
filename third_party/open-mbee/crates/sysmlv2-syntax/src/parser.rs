@@ -1079,7 +1079,18 @@ impl<'s> Parser<'s> {
         true
     }
 
+    /// A member that read nothing is none: the loops over members would read it for ever.
     fn parse_member(&mut self) -> Option<Member> {
+        let before = self.pos;
+        let member = self.read_member()?;
+        if self.pos == before {
+            self.error_here(format!("expected a member, found `{}`", self.describe_cur()));
+            return None;
+        }
+        Some(member)
+    }
+
+    fn read_member(&mut self) -> Option<Member> {
         let start = self.cur().span;
         let visibility = if self.eat_kw("public") {
             Some(Visibility::Public)
@@ -5620,6 +5631,10 @@ impl<'s> Parser<'s> {
                 break;
             }
             items.push(self.branch(Self::parse_expr)?);
+        }
+        // `(a, )` is `(a)`.
+        if items.len() == 1 {
+            return items.pop();
         }
         let span = items.first().unwrap().span.join(items.last().unwrap().span);
         Some(Expr {

@@ -82,7 +82,14 @@ fn format_unit(unit: &str) -> String {
         return format!("[{}]", format_qualified(u));
     }
     let is_delim = |c: char| matches!(c, '/' | '*' | '^' | '(' | ')');
+    // `'/'` is the name of a unit, not an expression.
+    let shape = u.chars().map(|c| match c {
+        '^' => '*',
+        c if is_delim(c) || c == ' ' => c,
+        _ => 'a',
+    });
     let is_operator_expr = u.chars().any(is_delim)
+        && crate::expr_eval::parse_expr(&shape.collect::<String>()).is_ok()
         && u
             .split(is_delim)
             .map(str::trim)
@@ -440,7 +447,15 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let priv_kw = if a.is_private { "private " } else { "" };
     let mut need_space = false;
-    if a.is_keywordless {
+    // Nothing is known about it: without the keyword there would be a `;` alone, which is not SysML.
+    let is_blank = a.short_name.is_none()
+        && a.name.is_none()
+        && a.type_name.is_none()
+        && a.multiplicity.is_none()
+        && a.subsets.is_empty()
+        && a.redefines.is_empty()
+        && a.value.is_none();
+    if a.is_keywordless && !is_blank {
         let _ = write!(out, "{ind}{priv_kw}");
     } else {
         let _ = write!(out, "{ind}{priv_kw}attribute");
@@ -550,7 +565,7 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
                 indent(level + 1),
                 sysml_ir::UNITS_METADATA_PACKAGE,
                 sysml_ir::UNIT_DEF,
-                tbd_str(unit)
+                escape_text(unit)
             );
         }
         if let Some(role) = a.budget_role {
@@ -1188,8 +1203,8 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         emit_comment(c, level + 1, out);
     }
     for f in &p.fmea {
-        let fm = f.failure_mode.replace('\\', "\\\\").replace('"', "\\\"");
-        let eff = f.effect.replace('\\', "\\\\").replace('"', "\\\"");
+        let fm = escape_text(&f.failure_mode);
+        let eff = escape_text(&f.effect);
         let _ = writeln!(out, "{}@FMEA {{", indent(level + 1));
         let _ = writeln!(out, "{}failureMode = \"{fm}\";", indent(level + 2));
         let _ = writeln!(out, "{}effect = \"{eff}\";", indent(level + 2));
@@ -1198,26 +1213,26 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         let _ = writeln!(out, "{}detection = {};", indent(level + 2), f.detection);
         let _ = writeln!(out, "{}rpn = {};", indent(level + 2), f.rpn());
         if let Some(asil) = &f.asil {
-            let _ = writeln!(out, "{}asil = \"{asil}\";", indent(level + 2));
+            let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), escape_text(asil));
         }
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     for d in &p.asil_decompositions {
         let _ = writeln!(out, "{}@AsilDecomposition {{", indent(level + 1));
-        let _ = writeln!(out, "{}goal = \"{}\";", indent(level + 2), d.goal);
-        let _ = writeln!(out, "{}leftPart = \"{}\";", indent(level + 2), d.left_part);
-        let _ = writeln!(out, "{}leftAsil = \"{}\";", indent(level + 2), d.left_asil);
+        let _ = writeln!(out, "{}goal = \"{}\";", indent(level + 2), escape_text(&d.goal));
+        let _ = writeln!(out, "{}leftPart = \"{}\";", indent(level + 2), escape_text(&d.left_part));
+        let _ = writeln!(out, "{}leftAsil = \"{}\";", indent(level + 2), escape_text(&d.left_asil));
         let _ = writeln!(
             out,
             "{}rightPart = \"{}\";",
             indent(level + 2),
-            d.right_part
+            escape_text(&d.right_part)
         );
         let _ = writeln!(
             out,
             "{}rightAsil = \"{}\";",
             indent(level + 2),
-            d.right_asil
+            escape_text(&d.right_asil)
         );
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
@@ -1352,7 +1367,10 @@ fn emit_steps(start: bool, steps: &[ActionStep], done: bool, level: usize, out: 
     }
     for step in steps {
         let then_kw = if step.is_then { "then " } else { "" };
-        let _ = write!(out, "{ind}{then_kw}action {}", escape_sysml_name(&step.name));
+        let _ = write!(out, "{ind}{then_kw}action");
+        if !step.name.is_empty() {
+            let _ = write!(out, " {}", escape_sysml_name(&step.name));
+        }
         if let Some(ty) = &step.type_name {
             let _ = write!(out, " : {}", format_qualified(ty));
         }
@@ -1592,15 +1610,15 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
     emit_doc(&r.doc, level + 1, out);
     emit_tbd(&r.tbd, level + 1, out);
     if let Some(rat) = &r.rationale {
-        let escaped = rat.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = escape_text(rat);
         let _ = writeln!(out, "{}@Rationale {{", indent(level + 1));
         let _ = writeln!(out, "{}text = \"{escaped}\";", indent(level + 2));
         let _ = writeln!(out, "{}}}", indent(level + 1));
     }
     if let Some(sg) = &r.safety_goal {
-        let ss = sg.safe_state.replace('\\', "\\\\").replace('"', "\\\"");
+        let ss = escape_text(&sg.safe_state);
         let _ = writeln!(out, "{}@SafetyGoal {{", indent(level + 1));
-        let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), sg.asil);
+        let _ = writeln!(out, "{}asil = \"{}\";", indent(level + 2), escape_text(&sg.asil));
         let _ = writeln!(out, "{}safeState = \"{ss}\";", indent(level + 2));
         if let Some(ftti) = sg.ftti_ms {
             let _ = writeln!(out, "{}fttiMs = {};", indent(level + 2), ftti);
@@ -1829,7 +1847,7 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     if let Some(feature) = &c.rate_of {
         let (package, def) = (sysml_ir::LAWS_PACKAGE, sysml_ir::RATE_OF_DEF);
         let inner = indent(level + 1);
-        let _ = writeln!(out, "{inner}@{package}::{def} {{ feature = \"{feature}\"; }}");
+        let _ = writeln!(out, "{inner}@{package}::{def} {{ feature = \"{}\"; }}", escape_text(feature));
     }
     for p in &c.params {
         let mult = p
@@ -2002,13 +2020,13 @@ fn emit_analysis_usage(a: &AnalysisUsage, level: usize, out: &mut String) {
 fn emit_pl_mark(m: &sysml_ir::PlMark, level: usize, out: &mut String) {
     let mut body = format!("role = \"{}\";", m.role.as_str());
     if let Some(v) = &m.variant_of {
-        body.push_str(&format!(" variantOf = \"{}\";", tbd_str(v)));
+        body.push_str(&format!(" variantOf = \"{}\";", escape_text(v)));
     }
     if !m.requires.is_empty() {
-        body.push_str(&format!(" requires = \"{}\";", tbd_str(&m.requires.join(" "))));
+        body.push_str(&format!(" requires = \"{}\";", escape_text(&m.requires.join(" "))));
     }
     if !m.excludes.is_empty() {
-        body.push_str(&format!(" excludes = \"{}\";", tbd_str(&m.excludes.join(" "))));
+        body.push_str(&format!(" excludes = \"{}\";", escape_text(&m.excludes.join(" "))));
     }
     let _ = writeln!(
         out,
@@ -2031,7 +2049,8 @@ pub fn model_has_pl_roles(model: &Model) -> bool {
     model.packages.iter().any(pkg)
 }
 
-fn tbd_str(s: &str) -> String {
+/// What stands between the `"` of a SysML string.
+fn escape_text(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
@@ -2047,9 +2066,9 @@ fn emit_tbd(marks: &[TbdMark], level: usize, out: &mut String) {
         );
         let ind2 = indent(level + 1);
         let _ = writeln!(out, "{ind2}category = \"{}\";", m.kind.as_str());
-        let _ = writeln!(out, "{ind2}reason = \"{}\";", tbd_str(&m.reason));
+        let _ = writeln!(out, "{ind2}reason = \"{}\";", escape_text(&m.reason));
         if let Some(o) = &m.owner {
-            let _ = writeln!(out, "{ind2}owner = \"{}\";", tbd_str(o));
+            let _ = writeln!(out, "{ind2}owner = \"{}\";", escape_text(o));
         }
         let _ = writeln!(out, "{ind2}resolveBy = \"{}\";", m.resolve_by.as_str());
         let _ = writeln!(out, "{}}}", indent(level));

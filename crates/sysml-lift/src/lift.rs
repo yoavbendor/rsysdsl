@@ -1042,7 +1042,7 @@ impl LifterCtx {
                     let (ty, _) = first_typed_by(&u.declaration);
                     let (value, unit) = if let Some(fv) = &u.value {
                         match &fv.expr.kind {
-                            ast::ExprKind::Bracket { target, arg } => {
+                            ast::ExprKind::Bracket { target, arg } if is_unit(arg) => {
                                 let val_str = print_expr_source(target, Dialect::Sysml);
                                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                                 let unit_clean = clean_lifted_unit(&unit_raw);
@@ -2291,7 +2291,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
             ast::ValueKind::DefaultInitial => ValueKind::DefaultInitial,
         };
         match &fv.expr.kind {
-            ast::ExprKind::Bracket { target, arg } => {
+            ast::ExprKind::Bracket { target, arg } if is_unit(arg) => {
                 let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                 let unit_clean = clean_lifted_unit(&unit_raw);
@@ -2385,13 +2385,25 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
     })
 }
 
+/// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
+fn is_unit(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Ref(_) | ast::ExprKind::Literal(_) => true,
+        ast::ExprKind::Binary { lhs, rhs, .. } => is_unit(lhs) && is_unit(rhs),
+        ast::ExprKind::Unary { operand, .. } => is_unit(operand),
+        _ => false,
+    }
+}
+
 fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
     match s.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+        // `'a'::'b'`, or one name with `::` in it: only the quotes tell which.
+        Some(inner) if inner.contains("::") => s.to_string(),
         // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
-        Some(inner) => inner.to_string(),
+        Some(_) => sysmlv2_syntax::lexer::unescape(s),
         // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
         None => s.chars().filter(|c| !c.is_whitespace()).collect(),
     }

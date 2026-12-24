@@ -127,7 +127,10 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
             arguments,
             body,
         } => {
-            let _ = write!(out, "action {}", escape_sysml_name(name));
+            out.push_str("action");
+            if !name.is_empty() {
+                let _ = write!(out, " {}", escape_sysml_name(name));
+            }
             if let Some(t) = type_name {
                 let _ = write!(out, " : {}", format_qualified(t));
             }
