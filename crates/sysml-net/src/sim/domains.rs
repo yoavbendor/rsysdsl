@@ -578,7 +578,7 @@ fn start_grandmaster(
     }
 }
 
-fn gptp_capable(spec: &NetSpec, i: usize) -> bool {
+pub(crate) fn gptp_capable(spec: &NetSpec, i: usize) -> bool {
     spec.nodes[i]
         .bridge
         .as_ref()

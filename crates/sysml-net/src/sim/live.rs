@@ -254,6 +254,12 @@ impl LiveSim {
         Ok(())
     }
 
+    /// A node's clock in one gPTP domain.
+    pub(crate) fn clock_in(&self, node: usize, domain: usize) -> crate::net::ClockLive {
+        let clock = &self.sim.nodes[node].domains[domain];
+        model_map::domain_live(clock, domain, &self.sim)
+    }
+
     /// Count the traffic from here on, for the three reads below. A run that nobody watches
     /// does not pay for it.
     pub(crate) fn count_traffic(&mut self) {
@@ -332,6 +338,16 @@ impl LiveSim {
         mut f: impl FnMut(&Network, f64),
     ) -> Result<(), String> {
         self.sync_if_dirty()?;
+        self.sample_until(t_s, sample_s, |live| f(&live.model, live.sim.now_s()))
+    }
+
+    /// The same for a reader that needs more than the model shows.
+    pub(crate) fn sample_until(
+        &mut self,
+        t_s: f64,
+        sample_s: f64,
+        mut f: impl FnMut(&Self),
+    ) -> Result<(), String> {
         let target = s_to_ns(t_s).min(self.sim.duration_ns);
         let step = s_to_ns(sample_s).max(1);
         while self.sim.now_ns < target {
@@ -344,7 +360,7 @@ impl LiveSim {
             }
             self.sim.advance_to(t);
             self.publish_all();
-            f(&self.model, self.sim.now_s());
+            f(self);
         }
         Ok(())
     }

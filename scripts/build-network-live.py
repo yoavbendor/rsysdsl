@@ -52,11 +52,12 @@ def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | N
 
 
 def model_name(model_rs: Path) -> str:
-    """The name of the one model function (plain, or in `network!`), as the model selector shows it."""
+    """What the model selector shows: the name of the one model function (plain, or in
+    `network!`), or of its file when the function is just called `model`."""
     names = re.findall(r"^\s*pub fn (\w+)\(\) -> Network", model_rs.read_text(encoding="utf-8"), re.M)
     if len(names) != 1:
         raise SystemExit(f"{model_rs}: expected one `pub fn <name>() -> Network`, found {len(names)}")
-    return names[0]
+    return model_rs.stem if names[0] == "model" else names[0]
 
 
 def page(root: Path, wasm: Path, buckets: int, models: list[str], rolling: bool) -> str:

@@ -62,9 +62,11 @@ rsysdsl net-view run -o run.html                 # --buckets 600 (default), --ex
 `net-view` folds the run into time buckets and draws two panels with one time scrubber.
 The topology panel colours each link by how busy it was in the bucket (the busier direction)
 and shows each node's servo state, its highest queue occupancy, and frames dropped in the bucket.
-The clocks panel has one row per clock: the worst |offset from the grandmaster| per bucket on a
+The clocks panel has one row per clock, grouped by gPTP domain when there are several (a clock that
+follows two domains has two rows): the worst |offset from the grandmaster| per bucket on a
 log scale, over a strip of servo states. Hover for values and click a node to select it.
-Tables below the panels list every port and clock at the scrubbed time. The page has a dark
+Tables below the panels list every port and clock at the scrubbed time. A live page also counts the
+frames and bytes that the chosen port sent, where they were received, and its time messages. The page has a dark
 mode and makes no network requests. Its size depends on the network, not on the run's length: Baseline8 is
 0.5 MB and the 32x6 tree is 1.9 MB at 600 buckets. A bucket is a summary of its span: the mean
 of `txBusy`, the highest occupancy of any queue, the extremes of `trueOffsetFromGm`, and the
