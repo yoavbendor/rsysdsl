@@ -166,6 +166,11 @@ mod tests {
     }
 
     #[test]
+    fn value_is_the_number_as_given() {
+        assert_eq!(q(2.5, "km").value(), 2.5);
+    }
+
+    #[test]
     fn compares_what_is_measured() {
         assert!(q(2.0, "N") < q(1.0, "kN"));
         assert!(q(500.0, "g") < q(1.0, "kg"));

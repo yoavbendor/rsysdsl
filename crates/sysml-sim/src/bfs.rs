@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, StateDef, VerificationReport, VerificationStatus, VerificationVerdict};
@@ -235,6 +235,9 @@ pub struct BfsReport {
     pub elapsed_ms: f64,
     pub states_per_sec: f64,
     pub violations: Vec<ViolationReport>,
+    /// Was every reachable state seen? Only then does "no violation" mean that there is none. `false`
+    /// after a depth limit, a full table, or a stop at the first violation.
+    pub exhaustive: bool,
 }
 
 impl BfsReport {
@@ -243,7 +246,8 @@ impl BfsReport {
     ///
     /// Each entry in `requirements` is `(req_id, req_name, satisfied_by)`. Any violation
     /// whose invariant name starts with `req_id` (e.g. `"MW-004:..."`) fails that
-    /// requirement; a `TableFull` run marks all requirements as `Fail`.
+    /// requirement; a `TableFull` run marks all requirements as `Fail`. A requirement without a violation
+    /// passes only when the search was exhaustive, and is `Skipped` otherwise.
     pub fn to_verification_report(
         &self,
         model: &str,
@@ -282,6 +286,19 @@ impl BfsReport {
                         "failing_states": v.failing_states,
                         "first_depth": v.first_depth,
                         "trace": v.trace
+                    }),
+                )
+            } else if !self.exhaustive {
+                (
+                    VerificationStatus::Skipped,
+                    format!(
+                        "{} is not decided: the search stopped after {} states (depth {})",
+                        req_id, self.distinct_states, self.depth
+                    ),
+                    serde_json::json!({
+                        "distinct_states": self.distinct_states,
+                        "generated_states": self.generated_states,
+                        "depth": self.depth
                     }),
                 )
             } else {
@@ -459,18 +476,6 @@ impl<St> WorkerAcc<St> {
             violations: BTreeMap::new(),
         }
     }
-
-    fn record_violation(&mut self, kind: ViolationKind, depth: usize) {
-        self.violations
-            .entry(kind)
-            .and_modify(|(count, first_d)| {
-                *count += 1;
-                if depth < *first_d {
-                    *first_d = depth;
-                }
-            })
-            .or_insert((1, depth));
-    }
 }
 
 /// Run multi-core level-synchronous explicit-state BFS on `model`.
@@ -500,7 +505,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
             InsertResult::Inserted => {
                 distinct_states += 1;
                 if let Some(inv) = model.check_invariants(&st) {
-                    record_global(&mut all_violations, ViolationKind::Invariant(inv.to_string()), 0);
+                    record(&mut all_violations, ViolationKind::Invariant(inv.to_string()), 1, 0);
                     if !config.continue_past_violations {
                         break;
                     }
@@ -552,10 +557,8 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                         InsertResult::Inserted => {
                             acc.distinct += 1;
                             if let Some(inv) = model.check_invariants(&next_st) {
-                                acc.record_violation(
-                                    ViolationKind::Invariant(inv.to_string()),
-                                    next_depth,
-                                );
+                                let kind = ViolationKind::Invariant(inv.to_string());
+                                record(&mut acc.violations, kind, 1, next_depth);
                                 if !cont {
                                     stop_flag.store(true, Ordering::Relaxed);
                                     return;
@@ -567,7 +570,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                 });
 
                 if check_deadlocks && succ_count == 0 && !acc.table_full {
-                    acc.record_violation(ViolationKind::Deadlock, depth);
+                    record(&mut acc.violations, ViolationKind::Deadlock, 1, depth);
                     if !cont {
                         stop_flag.store(true, Ordering::Relaxed);
                     }
@@ -583,15 +586,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                 table_full = true;
             }
             for (kind, (cnt, first_d)) in w.violations {
-                all_violations
-                    .entry(kind)
-                    .and_modify(|(c, d)| {
-                        *c += cnt;
-                        if first_d < *d {
-                            *d = first_d;
-                        }
-                    })
-                    .or_insert((cnt, first_d));
+                record(&mut all_violations, kind, cnt, first_d);
             }
             for chunk in w.next.into_vecs() {
                 if !chunk.is_empty() {
@@ -626,7 +621,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         })
         .collect();
 
-    let elapsed_s = t0.elapsed().as_secs_f64();
+    let (elapsed_ms, states_per_sec) = speed(distinct_states, t0.elapsed());
     let status = if table_full {
         BfsStatus::TableFull
     } else if !violations.is_empty() {
@@ -641,29 +636,24 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         generated_states,
         depth,
         threads,
-        elapsed_ms: elapsed_s * 1_000.0,
-        states_per_sec: if elapsed_s > 0.0 {
-            distinct_states as f64 / elapsed_s
-        } else {
-            distinct_states as f64
-        },
+        elapsed_ms,
+        states_per_sec,
         violations,
+        exhaustive: frontier.is_empty() && !stop_flag.into_inner(),
     }
 }
 
-fn record_global(
-    map: &mut BTreeMap<ViolationKind, (u64, usize)>,
-    kind: ViolationKind,
-    depth: usize,
-) {
-    map.entry(kind)
-        .and_modify(|(c, d)| {
-            *c += 1;
-            if depth < *d {
-                *d = depth;
-            }
-        })
-        .or_insert((1, depth));
+/// Milliseconds, and states in a second.
+fn speed(states: u64, elapsed: Duration) -> (f64, f64) {
+    let seconds = elapsed.as_secs_f64();
+    let per_second = if seconds > 0.0 { states as f64 / seconds } else { states as f64 };
+    (seconds * 1_000.0, per_second)
+}
+
+/// Count `n` more states with this violation. The search goes level by level, so the first depth seen is
+/// the smallest.
+fn record(found: &mut BTreeMap<ViolationKind, (u64, usize)>, kind: ViolationKind, n: u64, depth: usize) {
+    found.entry(kind).or_insert((0, depth)).0 += n;
 }
 
 struct TraceNode<St, Act> {
@@ -808,20 +798,17 @@ pub fn check_dfid<M: BfsModel>(
         }
         best_depth.insert(fp, 0);
         if let Some(inv) = model.check_invariants(&st) {
-            let elapsed_s = t0.elapsed().as_secs_f64();
             let distinct = best_depth.len() as u64;
+            let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
             return BfsReport {
                 status: BfsStatus::Violations,
                 distinct_states: distinct,
                 generated_states,
                 depth: 0,
                 threads: 1,
-                elapsed_ms: elapsed_s * 1_000.0,
-                states_per_sec: if elapsed_s > 0.0 {
-                    distinct as f64 / elapsed_s
-                } else {
-                    distinct as f64
-                },
+                elapsed_ms,
+                states_per_sec,
+                exhaustive: false,
                 violations: vec![ViolationReport {
                     kind: ViolationKind::Invariant(inv.to_string()),
                     failing_states: 1,
@@ -921,6 +908,7 @@ pub fn check_dfid<M: BfsModel>(
 
     let mut reached_depth = 0usize;
     let mut final_violation: Option<ViolationReport> = None;
+    let mut exhaustive = false;
 
     for limit in 1..=max_depth {
         let mut out = DfidOutcome {
@@ -967,12 +955,13 @@ pub fn check_dfid<M: BfsModel>(
         if out.found_new_at_limit {
             reached_depth = limit;
         } else {
-            break; // fixed point reached — full state space explored
+            exhaustive = true; // no new state: all were seen
+            break;
         }
     }
 
-    let elapsed_s = t0.elapsed().as_secs_f64();
     let distinct = best_depth.len() as u64;
+    let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
     let (status, violations) = match final_violation {
         Some(v) => (BfsStatus::Violations, vec![v]),
         None => (BfsStatus::Ok, Vec::new()),
@@ -983,13 +972,10 @@ pub fn check_dfid<M: BfsModel>(
         generated_states,
         depth: reached_depth,
         threads: 1,
-        elapsed_ms: elapsed_s * 1_000.0,
-        states_per_sec: if elapsed_s > 0.0 {
-            distinct as f64 / elapsed_s
-        } else {
-            distinct as f64
-        },
+        elapsed_ms,
+        states_per_sec,
         violations,
+        exhaustive,
     }
 }
 
@@ -1399,6 +1385,44 @@ mod tests {
     }
 
     #[test]
+    fn a_violation_in_the_first_state_ends_the_search_unless_told_to_go_on() {
+        /// 0 is wrong; from each state to the next, up to 5.
+        struct WrongStart;
+        impl BfsModel for WrongStart {
+            type State = u64;
+            type Action = ();
+            fn init(&self, out: &mut Vec<u64>) {
+                out.extend([0, 0, 1]);
+            }
+            fn fingerprint(&self, state: &u64) -> u64 {
+                mix64(*state)
+            }
+            fn successors(&self, state: &u64, emit: &mut impl FnMut((), u64)) {
+                emit((), (state + 1).min(5));
+            }
+            fn check_invariants(&self, state: &u64) -> Option<&'static str> {
+                (*state == 0).then_some("NotZero")
+            }
+            fn fmt_state(&self, state: &u64) -> String {
+                state.to_string()
+            }
+            fn fmt_action(&self, _: &()) -> String {
+                "next".into()
+            }
+        }
+        let search = |go_on| {
+            let cfg = BfsConfig { continue_past_violations: go_on, ..BfsConfig::default() };
+            let found = check_bfs(&WrongStart, &cfg);
+            assert_eq!(found.violations.len(), 1);
+            assert_eq!((found.violations[0].failing_states, found.violations[0].first_depth), (1, 0));
+            (found.generated_states, found.distinct_states)
+        };
+        assert_eq!(search(false), (1, 1));
+        // Three first states, of which two are the same, and a step from each of six.
+        assert_eq!(search(true), (9, 6));
+    }
+
+    #[test]
     fn a_report_gives_each_requirement_its_own_verdict() {
         let m = CounterModel { limit: 6, deadlock_at: Some(6), inv_max: 4 };
         let cfg = BfsConfig { continue_past_violations: true, ..BfsConfig::default() };
@@ -1414,9 +1438,67 @@ mod tests {
         found.violations[0].kind = ViolationKind::Invariant("R-1: x <= 4".into());
         found.violations.truncate(1);
         assert_eq!(verdicts(&found), [true, true, false]);
-        // A search that was cut short proves nothing.
         found.status = BfsStatus::TableFull;
         assert_eq!(verdicts(&found), [false, false, false]);
+    }
+
+    #[test]
+    fn a_search_that_was_cut_short_proves_nothing() {
+        let m = CounterModel { limit: 6, deadlock_at: None, inv_max: 4 };
+        let shallow = BfsConfig { max_depth: Some(2), ..BfsConfig::default() };
+        // To depth 2 (states 0 to 4) nothing is wrong. State 5 is.
+        let seen = check_bfs(&m, &shallow);
+        assert_eq!((seen.status, seen.distinct_states, seen.depth), (BfsStatus::Ok, 5, 2));
+        let undecided = [
+            seen,
+            check_dfid(&m, 2, true),
+            // Stopped at the first violation, of another requirement.
+            check_bfs(&m, &BfsConfig::default()),
+        ];
+        for found in undecided {
+            assert!(!found.exhaustive);
+            let report = found.to_verification_report("m", "s", &[("Other", "a", "P")]);
+            assert_eq!(report.verdicts[0].status, VerificationStatus::Skipped);
+            assert!(!report.all_passed);
+        }
+
+        let fine = CounterModel { inv_max: 6, ..m };
+        for found in [check_bfs(&fine, &BfsConfig::default()), check_dfid(&fine, 10, true)] {
+            assert_eq!((found.status, found.exhaustive), (BfsStatus::Ok, true));
+        }
+    }
+
+    /// The values that the authors of SplitMix64 publish for seed 0. A weaker mixer still finds every
+    /// state, but takes two states for one now and then, and says "proved" for less than it saw.
+    #[test]
+    fn the_mixer_is_splitmix64() {
+        const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+        let outputs = [0xe220_a839_7b1d_cdaf, 0x6e78_9e6a_a1b9_65f4, 0x06c4_5d18_8009_454f];
+        for (n, out) in (1u64..).zip(outputs) {
+            assert_eq!(mix64(STEP.wrapping_mul(n)), out);
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_depends_on_every_word_and_is_never_zero() {
+        assert_eq!(fingerprint_words(&[0]), 1, "0 marks an empty slot");
+        let mut seen: Vec<u64> = (0..100_000u64).map(|n| fingerprint_words(&[n >> 8, n & 255])).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 100_000);
+        assert_ne!(fingerprint_words(&[1, 2]), fingerprint_words(&[2, 1]));
+    }
+
+    #[test]
+    fn speed_is_states_in_a_second() {
+        assert_eq!(speed(500, Duration::from_millis(250)), (250.0, 2000.0));
+        assert_eq!(speed(500, Duration::ZERO), (0.0, 500.0));
+    }
+
+    #[test]
+    fn a_word_holds_one_64_bit_field() {
+        let packed = BitPacker::new().push_bits(u64::MAX - 1, 64).finish();
+        assert_eq!(BitUnpacker::new(packed).next_bits(64), u64::MAX - 1);
     }
 
     /// Threads that insert the same states at the same time: each state is new exactly once.
