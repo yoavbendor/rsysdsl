@@ -45,6 +45,15 @@ struct Out {
     arms: steps::Arms,
 }
 
+/// Takes our own attributes off, so that `rustc` sees a plain `enum`.
+fn strip(item: &mut ItemEnum) {
+    for variant in &mut item.variants {
+        variant.attrs = strip_sysml_attrs(std::mem::take(&mut variant.attrs));
+        variant.attrs.retain(|a| !is_sysml_attr(a, "state_type"));
+    }
+    item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+}
+
 pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream> {
     let kv: KvArgs = if args.is_empty() {
         KvArgs::default()
@@ -68,11 +77,7 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
 
     let item_doc = quote_opt_str(&extract_doc(&item.attrs));
     let initial = initial_state(&item);
-    for variant in &mut item.variants {
-        variant.attrs = strip_sysml_attrs(std::mem::take(&mut variant.attrs));
-        variant.attrs.retain(|a| !is_sysml_attr(a, "state_type"));
-    }
-    item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+    strip(&mut item);
 
     let (ident, sysml_name) = (&machine.ident, &machine.sysml_name);
     let subject = machine.subject.as_ref();
