@@ -41,6 +41,8 @@ pub struct Feature {
     /// The model itself gave the value by redefining a feature (not a library default, not a
     /// new attribute): if nothing reads it, the modeller should know.
     pub redefined: bool,
+    /// Declared by a library.
+    pub library: bool,
     pub used: Cell<bool>,
     pub kids: BTreeMap<String, Feature>,
 }
@@ -57,6 +59,7 @@ impl Feature {
         self.is_port |= other.is_port;
         self.is_part |= other.is_part;
         self.is_collection |= other.is_collection;
+        self.library |= other.library;
         self.optional = other.optional;
         if !other.subsets.is_empty() {
             self.subsets = other.subsets.clone();
@@ -107,12 +110,23 @@ impl Feature {
         Some(cur)
     }
 
-    pub fn get_mut(&mut self, path: &str) -> Option<&mut Feature> {
+    /// Gives the declared feature `path` a value. False when there is none, or when it belongs to
+    /// an optional part that the model does not have or to the members of a collection.
+    pub fn set(&mut self, path: &str, value: &str, unit: Option<&str>) -> bool {
         let mut cur = self;
-        for seg in path.split('.') {
-            cur = cur.kids.get_mut(seg)?;
+        let mut segments = path.split('.').peekable();
+        while let Some(seg) = segments.next() {
+            let Some(kid) = cur.kids.get_mut(seg) else {
+                return false;
+            };
+            if segments.peek().is_some() && (kid.optional || kid.is_collection && kid.is_port) {
+                return false;
+            }
+            cur = kid;
         }
-        Some(cur)
+        cur.value = Some((value.into(), unit.map(str::to_string)));
+        cur.optional = false;
+        true
     }
 
     pub fn raw(&self, path: &str) -> Option<&str> {
@@ -127,13 +141,18 @@ impl Feature {
         self.kids.values().for_each(Feature::use_all);
     }
 
-    /// The paths below this feature that the model set by redefinition and nothing has read.
+    /// The paths, this one or below it, of library features that the model gives a value and
+    /// nothing has read. A part of which nothing was read is one path.
     pub fn unused(&self, path: &str, out: &mut Vec<String>) {
-        if self.redefined && self.value.is_some() && !self.used.get() {
-            out.push(path.to_string());
-        }
+        let mut below = Vec::new();
         for (k, v) in &self.kids {
-            v.unused(&format!("{path}.{k}"), out);
+            v.unused(&format!("{path}.{k}"), &mut below);
+        }
+        let own = self.library && self.redefined && self.value.is_some();
+        if !self.used.get() && (own || !below.is_empty()) {
+            out.push(path.to_string());
+        } else {
+            out.extend(below);
         }
     }
 }
@@ -225,6 +244,8 @@ pub enum FeatureKind {
     Attribute,
     Part,
     Port,
+    /// A `ref` to a part defined elsewhere.
+    Reference,
 }
 
 /// How a field appears in SysML.
@@ -347,7 +368,7 @@ impl Body {
                     ..AttributeUsage::default()
                 });
             }
-            FeatureKind::Part => self.parts.push(PartUsage {
+            FeatureKind::Part | FeatureKind::Reference => self.parts.push(PartUsage {
                 name,
                 type_names: type_names.into_iter().collect(),
                 subsets,
@@ -390,7 +411,9 @@ impl Body {
                 nested_attributes: inner.attributes,
                 ..AttributeUsage::default()
             }),
-            FeatureKind::Part => self.parts.push(PartUsage {
+            FeatureKind::Part | FeatureKind::Reference => self.parts.push(PartUsage {
+                is_ref: d.kind == FeatureKind::Reference,
+                is_bare_ref: d.kind == FeatureKind::Reference,
                 name: Some(d.name.into()),
                 type_names: vec![ty.into()],
                 multiplicity: mult,
@@ -468,6 +491,7 @@ impl<'a> Reader<'a> {
     /// A new `T` from the features below `node`.
     pub fn object<T: SysmlStruct>(&mut self, name: &str, node: &Feature) -> T {
         let mut out = T::default();
+        node.used.set(true);
         self.within(name, |r| out.read_features(node, r));
         out.set_usage_name(name);
         out
@@ -478,6 +502,9 @@ impl<'a> Reader<'a> {
 pub trait SysmlValue: Sized {
     /// Its SysML type.
     const TYPE: &'static str;
+
+    /// What a new value holds before it is read.
+    fn blank() -> Self;
 
     /// Declares the feature `d`; `default`: its value when a model says nothing.
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body);
@@ -493,29 +520,35 @@ pub trait SysmlValue: Sized {
         -> Option<Vec<Self>>;
 }
 
-/// The items of a SysML list value `(a, "b, c")`: split on commas outside quotes, unquoted.
+/// The items of a SysML list value `(a, "b, c")`: split on commas outside quotes. Each keeps its
+/// quotes.
 pub fn list_items(raw: &str) -> Vec<String> {
     let v = raw.trim();
     let v = v
         .strip_prefix('(')
         .and_then(|x| x.strip_suffix(')'))
         .unwrap_or(v);
-    let (mut items, mut cur, mut quoted, mut escaped) = (Vec::new(), String::new(), false, false);
+    let (mut items, mut cur) = (Vec::new(), String::new());
+    let (mut quoted, mut escaped) = (None, false);
     for ch in v.chars() {
         match ch {
             _ if escaped => {
                 cur.push(ch);
                 escaped = false;
             }
-            '\\' if quoted => {
+            '\\' if quoted.is_some() => {
                 cur.push(ch);
                 escaped = true;
             }
-            '"' => {
-                quoted = !quoted;
+            '"' | '\'' => {
+                match quoted {
+                    Some(q) if q == ch => quoted = None,
+                    None => quoted = Some(ch),
+                    _ => {}
+                }
                 cur.push(ch);
             }
-            ',' if !quoted => items.push(std::mem::take(&mut cur)),
+            ',' if quoted.is_none() => items.push(std::mem::take(&mut cur)),
             _ => cur.push(ch),
         }
     }
@@ -561,6 +594,8 @@ pub fn quote(text: &str) -> String {
 /// A value written as one SysML literal.
 pub trait SysmlLiteral: Sized + PartialEq {
     const TYPE: &'static str;
+    /// Any value: what a new one holds until its literal is read.
+    fn blank() -> Self;
     /// `Err`: the value has no SysML form.
     fn literal(&self) -> Result<String, String>;
     fn parse_literal(raw: &str, unit: Option<&str>, want: Option<&str>) -> Result<Self, String>;
@@ -690,6 +725,9 @@ macro_rules! sysml_literal_value {
     ($ty:ty) => {
         impl $crate::values::SysmlValue for $ty {
             const TYPE: &'static str = <$ty as $crate::values::SysmlLiteral>::TYPE;
+            fn blank() -> Self {
+                <$ty as $crate::values::SysmlLiteral>::blank()
+            }
             fn declare(
                 default: Option<&Self>,
                 d: &$crate::values::Decl,
@@ -745,6 +783,9 @@ macro_rules! ints {
     ($sysml:literal: $($ty:ty),*) => {$(
         impl SysmlLiteral for $ty {
             const TYPE: &'static str = $sysml;
+            fn blank() -> Self {
+                0
+            }
             fn literal(&self) -> Result<String, String> {
                 Ok(self.to_string())
             }
@@ -776,6 +817,9 @@ macro_rules! floats {
     ($($ty:ty),*) => {$(
         impl SysmlLiteral for $ty {
             const TYPE: &'static str = "Real";
+            fn blank() -> Self {
+                0.0
+            }
             fn literal(&self) -> Result<String, String> {
                 match self.is_finite() {
                     // Rust's shortest form reads back exactly.
@@ -807,6 +851,9 @@ floats!(f64, f32);
 
 impl SysmlLiteral for bool {
     const TYPE: &'static str = "Boolean";
+    fn blank() -> Self {
+        false
+    }
     fn literal(&self) -> Result<String, String> {
         Ok(self.to_string())
     }
@@ -822,6 +869,9 @@ sysml_literal_value!(bool);
 
 impl SysmlLiteral for String {
     const TYPE: &'static str = "String";
+    fn blank() -> Self {
+        String::new()
+    }
     fn literal(&self) -> Result<String, String> {
         Ok(quote(self))
     }
@@ -833,6 +883,9 @@ sysml_literal_value!(String);
 
 impl SysmlLiteral for IpAddr {
     const TYPE: &'static str = "String";
+    fn blank() -> Self {
+        IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+    }
     fn literal(&self) -> Result<String, String> {
         Ok(quote(&self.to_string()))
     }
@@ -846,6 +899,9 @@ sysml_literal_value!(IpAddr);
 
 impl SysmlLiteral for crate::Quantity<f64> {
     const TYPE: &'static str = "Real";
+    fn blank() -> Self {
+        crate::Quantity::new(0.0, "")
+    }
     fn literal(&self) -> Result<String, String> {
         self.value.literal()
     }
@@ -857,6 +913,9 @@ impl SysmlLiteral for crate::Quantity<f64> {
 /// `Quantity` keeps its unit when read, so it goes through the plain number.
 impl SysmlValue for crate::Quantity<f64> {
     const TYPE: &'static str = "Real";
+    fn blank() -> Self {
+        SysmlLiteral::blank()
+    }
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body) {
         literal::declare(default.map(|q| &q.value), d, out)
     }
@@ -887,8 +946,11 @@ impl SysmlValue for crate::Quantity<f64> {
     }
 }
 
-impl<T: SysmlValue + Default> SysmlValue for Option<T> {
+impl<T: SysmlValue> SysmlValue for Option<T> {
     const TYPE: &'static str = T::TYPE;
+    fn blank() -> Self {
+        None
+    }
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body) {
         T::declare(default.and_then(Option::as_ref), d, out)
     }
@@ -902,17 +964,19 @@ impl<T: SysmlValue + Default> SysmlValue for Option<T> {
     fn read(&mut self, owner: &Feature, d: &Decl, siblings: &[&str], r: &mut Reader) {
         let f = owner
             .get(d.name)
-            .filter(|f| !f.optional && !f.is_collection);
+            .filter(|f| !f.optional && (d.kind == FeatureKind::Attribute || !f.is_collection));
+        // `part cpu : SwitchManagement`: the optional part under a name of the model's own.
+        let mut own = match d.kind {
+            FeatureKind::Attribute => Vec::new(),
+            _ => T::read_list(owner, d, siblings, r).unwrap_or_default(),
+        };
+        if own.len() + usize::from(f.is_some()) > 1 {
+            let ty = d.ty.unwrap_or(T::TYPE);
+            r.warn(d.name, &format!("more than one {ty} part; using the first"));
+        }
         let Some(f) = f else {
-            // `part cpu : SwitchManagement`: the optional part under a name of the model's own.
-            if d.kind != FeatureKind::Attribute {
-                let mut found = T::read_list(owner, d, siblings, r).unwrap_or_default();
-                if found.len() > 1 {
-                    r.warn(d.name, "more than one part of its type; using the first");
-                }
-                if !found.is_empty() {
-                    *self = Some(found.swap_remove(0));
-                }
+            if !own.is_empty() {
+                *self = Some(own.swap_remove(0));
             }
             return;
         };
@@ -921,7 +985,7 @@ impl<T: SysmlValue + Default> SysmlValue for Option<T> {
             *self = None;
         } else if d.kind != FeatureKind::Attribute || f.value.is_some() || !f.kids.is_empty() {
             let warned = r.warnings.len();
-            let mut v = self.take().unwrap_or_default();
+            let mut v = self.take().unwrap_or_else(T::blank);
             v.read(owner, d, siblings, r);
             // A literal that could not be read is no value.
             *self = (r.warnings.len() == warned || !f.kids.is_empty()).then_some(v);
@@ -943,6 +1007,9 @@ impl<T: SysmlValue + Default> SysmlValue for Option<T> {
 
 impl<T: SysmlValue> SysmlValue for Vec<T> {
     const TYPE: &'static str = T::TYPE;
+    fn blank() -> Self {
+        Vec::new()
+    }
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body) {
         T::declare_list(default.map_or(&[], Vec::as_slice), d, out)
     }
@@ -967,6 +1034,9 @@ impl<T: SysmlValue> SysmlValue for Vec<T> {
 
 impl<T: SysmlValue + Copy + PartialEq, const N: usize> SysmlValue for [T; N] {
     const TYPE: &'static str = T::TYPE;
+    fn blank() -> Self {
+        [T::blank(); N]
+    }
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body) {
         let n = match default {
             Some(_) => N.to_string(),
@@ -1000,6 +1070,88 @@ impl<T: SysmlValue + Copy + PartialEq, const N: usize> SysmlValue for [T; N] {
     }
     fn read_list(_: &Feature, _: &Decl, _: &[&str], _: &mut Reader) -> Option<Vec<Self>> {
         None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// References
+// ---------------------------------------------------------------------------------------------
+
+/// The paths a reference field names (`ecu1.clock`).
+pub trait Referenced {
+    const MANY: bool;
+    fn paths(&self) -> Vec<String>;
+    fn from_paths(paths: Vec<String>) -> Self;
+}
+/// Empty: nothing is named.
+impl Referenced for String {
+    const MANY: bool = false;
+    fn paths(&self) -> Vec<String> {
+        Some(self.clone())
+            .filter(|p| !p.is_empty())
+            .into_iter()
+            .collect()
+    }
+    fn from_paths(paths: Vec<String>) -> Self {
+        paths.into_iter().next().unwrap_or_default()
+    }
+}
+impl Referenced for Option<String> {
+    const MANY: bool = false;
+    fn paths(&self) -> Vec<String> {
+        self.iter().cloned().collect()
+    }
+    fn from_paths(paths: Vec<String>) -> Self {
+        paths.into_iter().next()
+    }
+}
+impl Referenced for Vec<String> {
+    const MANY: bool = true;
+    fn paths(&self) -> Vec<String> {
+        self.clone()
+    }
+    fn from_paths(paths: Vec<String>) -> Self {
+        paths
+    }
+}
+
+pub mod reference {
+    //! Fields marked `#[sysml::reference(ty = "..")]`.
+    use super::*;
+    use crate::names::{escape_path, unescape_path};
+
+    pub fn declare<T: Referenced>(d: &Decl, out: &mut Body) {
+        let mult = if T::MANY { many(d) } else { optional() };
+        out.declare(d, d.ty.unwrap_or("Part"), mult, Body::default());
+    }
+
+    /// `ref :>> name = path;`
+    pub fn write<T: Referenced + PartialEq>(v: &T, base: &T, d: &Decl, out: &mut Body) {
+        if v == base {
+            return;
+        }
+        let paths: Vec<String> = v.paths().iter().map(|p| escape_path(p)).collect();
+        let value = match paths.as_slice() {
+            [] => "null".to_string(),
+            [one] => one.clone(),
+            _ => format!("({})", paths.join(", ")),
+        };
+        out.parts.push(PartUsage {
+            is_ref: true,
+            is_bare_ref: true,
+            redefines: vec![d.name.into()],
+            default_value: Some(value),
+            value_is_bound: true,
+            ..PartUsage::default()
+        });
+    }
+
+    pub fn read<T: Referenced>(v: &mut T, owner: &Feature, d: &Decl) {
+        let Some(raw) = owner.raw(d.name) else { return };
+        *v = T::from_paths(match raw.trim() {
+            "null" => Vec::new(),
+            raw => list_items(raw).iter().map(|p| unescape_path(p)).collect(),
+        });
     }
 }
 
@@ -1050,7 +1202,7 @@ pub mod structured {
         }
         let renamed = v.usage_name().is_some_and(|n| n != d.name);
         if base.is_none() || renamed || !inner.is_empty() {
-            out.place(d, T::TYPE, v.usage_name(), false, inner);
+            out.place(d, d.ty.unwrap_or(T::TYPE), v.usage_name(), false, inner);
         }
     }
 
@@ -1081,7 +1233,7 @@ pub mod structured {
                 .usage_name()
                 .filter(|n| !n.is_empty())
                 .unwrap_or(&numbered);
-            out.place(d, T::TYPE, Some(name), true, inner);
+            out.place(d, d.ty.unwrap_or(T::TYPE), Some(name), true, inner);
         }
     }
 
@@ -1100,6 +1252,7 @@ pub mod structured {
                 FeatureKind::Attribute => !f.is_part && !f.is_port,
                 FeatureKind::Part => f.is_part,
                 FeatureKind::Port => f.is_port,
+                FeatureKind::Reference => false,
             };
             let other = |n: &str| siblings.contains(&n);
             kind && !f.is_collection
@@ -1131,6 +1284,9 @@ macro_rules! sysml_struct_value {
     ($ty:ty) => {
         impl $crate::values::SysmlValue for $ty {
             const TYPE: &'static str = <$ty as $crate::values::SysmlStruct>::TYPE;
+            fn blank() -> Self {
+                Self::default()
+            }
             fn declare(
                 default: Option<&Self>,
                 d: &$crate::values::Decl,
@@ -1234,11 +1390,14 @@ impl RustLiteral for IpAddr {
         match self {
             IpAddr::V4(a) => {
                 let [a, b, c, d] = a.octets();
-                format!("std::net::Ipv4Addr::new({a}, {b}, {c}, {d}).into()")
+                format!("std::net::IpAddr::V4(std::net::Ipv4Addr::new({a}, {b}, {c}, {d}))")
             }
             IpAddr::V6(a) => {
                 let s: Vec<String> = a.segments().iter().map(|x| format!("{x:#x}")).collect();
-                format!("std::net::Ipv6Addr::new({}).into()", s.join(", "))
+                format!(
+                    "std::net::IpAddr::V6(std::net::Ipv6Addr::new({}))",
+                    s.join(", ")
+                )
             }
         }
     }
@@ -1272,7 +1431,7 @@ impl<T: RustLiteral> RustLiteral for Vec<T> {
         match items.as_slice() {
             [] => "Vec::new()".into(),
             [one] => format!("vec![{one}]"),
-            many if many.iter().all(|i| !i.contains('\n')) && many.join(", ").len() < 80 => {
+            many if many.iter().all(|i| !i.contains('\n')) => {
                 format!("vec![{}]", many.join(", "))
             }
             many => {

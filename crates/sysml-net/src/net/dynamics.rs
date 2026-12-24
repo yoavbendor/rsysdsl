@@ -58,18 +58,6 @@ pub trait Dynamics {
     }
 }
 
-/// The surroundings of the network.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Environment {
-    pub ambient_c: f64,
-}
-
-impl Default for Environment {
-    fn default() -> Self {
-        Self { ambient_c: 25.0 }
-    }
-}
-
 /// Exact step of the first-order law `dx/dt = (target - x) / tau` over `dt`.
 pub fn first_order(x: f64, target: f64, tau_s: f64, dt_s: f64) -> f64 {
     if tau_s <= 0.0 {

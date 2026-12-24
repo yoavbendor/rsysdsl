@@ -11,15 +11,17 @@ mod mac {
     pub fn to_sysml(m: &Option<[u8; 2]>) -> Sysml {
         m.map(|m| format!("{:02x}:{:02x}", m[0], m[1]))
     }
-    pub fn from_sysml(t: Sysml) -> Result<Option<[u8; 2]>, String> {
-        let Some(t) = t else { return Ok(None) };
+    pub fn from_sysml(t: Sysml, warn: &mut dyn FnMut(&str)) -> Option<[u8; 2]> {
+        let t = t?;
         let b: Vec<u8> = t
             .split(':')
             .filter_map(|p| u8::from_str_radix(p, 16).ok())
             .collect();
-        <[u8; 2]>::try_from(b)
-            .map(Some)
-            .map_err(|_| format!("`{t}` is not an address"))
+        let mac = <[u8; 2]>::try_from(b).ok();
+        if mac.is_none() {
+            warn(&format!("`{t}` is not an address"));
+        }
+        mac
     }
 }
 
@@ -119,6 +121,11 @@ pub mod demo {
         pub spare: Option<Rule>,
         #[sysml::attr(dimensionless)]
         pub weights: [u8; 3],
+        /// The rule that decides first.
+        #[sysml::reference(ty = "Rule")]
+        pub main_rule: Option<String>,
+        #[sysml::reference(ty = "Rule")]
+        pub off: Vec<String>,
     }
 }
 use demo::*;
@@ -180,6 +187,7 @@ fn the_definition_has_the_rust_defaults() {
         "attribute :>> mean default 2E-6 [s];",
         "part spare[0..1] : Rule;",
         "attribute weights : Natural[3] default (0, 0, 0);",
+        "ref off[0..*] : Rule;",
     ] {
         assert!(sysml.contains(want), "no `{want}` in\n{sysml}");
     }
@@ -237,6 +245,8 @@ fn a_changed_object_goes_to_sysml_and_back() {
             ..Rule::default()
         },
     ];
+    s.main_rule = Some("first".into());
+    s.off = vec!["second".into(), "first".into()];
     s.spare = Some(Rule {
         name: "spare".into(),
         ..Rule::default()

@@ -3,6 +3,12 @@
 //! Every field comes from a SysmlStdNet attribute (model value, or the library default). All
 //! quantities are SI: seconds, bit/s for rates, bytes for sizes.
 
+pub use crate::net::vocabulary::net_vocabulary::{
+    BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
+    LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
+    PipelineTrigger, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
+    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
+};
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use serde::{Deserialize, Serialize};
 
@@ -15,74 +21,6 @@ pub enum NodeKind {
     Actuator,
     EndStation,
     Bridge,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BridgeKind {
-    TimeAware,
-    Transparent,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TxPattern {
-    Paced,
-    PerLineBurst,
-    SingleBurst,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IpVersion {
-    Ipv4,
-    Ipv6,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TimestampPoint {
-    Phy,
-    Mac,
-    Software,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TraceLevel {
-    Off,
-    Summary,
-    Events,
-    Full,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DistKind {
-    Fixed,
-    Uniform,
-    Normal,
-    Exponential,
-}
-
-/// `DurationDistribution` (seconds).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct Dist {
-    pub kind: DistKind,
-    pub mean: f64,
-    pub spread: f64,
-    pub bound: f64,
-}
-
-impl Default for Dist {
-    fn default() -> Self {
-        Self {
-            kind: DistKind::Fixed,
-            mean: 0.0,
-            spread: 0.0,
-            bound: 0.0,
-        }
-    }
 }
 
 /// A port of the network as it runs: the model's own [`EthPort`], resolved, and what the node
@@ -117,14 +55,6 @@ impl std::ops::DerefMut for PortSpec {
     }
 }
 
-/// Ethernet wire lengths in bytes, including the FCS and excluding preamble and IFG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FrameSizeLimits {
-    pub rx_untagged: u32,
-    pub rx_tagged: u32,
-    pub tx: u32,
-}
-
 /// `allow = ("mac_clash: <reason>")`: a configuration check (`crate::check`) that may fail on
 /// this element, on purpose, for the stated reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,17 +63,28 @@ pub struct Allow {
     pub reason: String,
 }
 
-/// A bridge's protection against layer-2 loops (`loopProtection`). The simulator does not run
-/// any of these protocols; the configuration check uses it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LoopProtection {
-    #[default]
-    None,
-    Stp,
-    Rstp,
-    Mstp,
-    Erps,
+/// `check: reason`, how SysML writes it. A check needs a reason to be allowed to fail.
+impl std::str::FromStr for Allow {
+    type Err = String;
+    fn from_str(item: &str) -> Result<Self, String> {
+        let (check, reason) = item.split_once(':').unwrap_or((item, ""));
+        let (check, reason) = (check.trim(), reason.trim());
+        if !crate::check::CHECKS.contains(&check) {
+            return Err(format!(
+                "`{check}` is not a configuration check ({}); ignored",
+                crate::check::CHECKS.join(", ")
+            ));
+        }
+        if reason.is_empty() {
+            return Err(format!(
+                "`{check}` is allowed without a reason (`{check}: <why>`); ignored"
+            ));
+        }
+        Ok(Self {
+            check: check.into(),
+            reason: reason.into(),
+        })
+    }
 }
 
 impl PortSpec {
@@ -210,149 +151,11 @@ pub struct IngressMeter {
     pub burst_bytes: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MeterTraffic {
-    Broadcast,
-    KnownMulticast,
-}
-
 /// Optional queue override for each PCP, with an explicit DEI policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngressPriority {
     pub queues: [Option<u8>; 8],
     pub include_dei: bool,
-}
-
-/// Wire tagging for a physical member of a VLAN.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum VlanTagMode {
-    Tagged,
-    Untagged,
-}
-
-/// A permanent unicast destination in the forwarding database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StaticMacEntry {
-    pub fid: u16,
-    pub mac: [u8; 6],
-    pub port: String,
-}
-
-/// A configured multicast group within a forwarding database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StaticGroupEntry {
-    pub fid: u16,
-    pub mac: [u8; 6],
-    pub ports: Vec<String>,
-}
-
-/// Bounded dynamic unicast learning. Static entries have separate storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MacLearning {
-    pub capacity: u32,
-    pub age_ns: u64,
-    pub prevent_moves: bool,
-}
-
-/// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TcamRule {
-    pub name: String,
-    /// Empty matches any ingress port.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ingress_ports: Vec<String>,
-    /// Match the normalized control key of a framed monitor copy.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub match_envelope: bool,
-    /// Reserve four zero bytes at the tag position of an untagged frame.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub normalize_untagged: bool,
-    /// Optional switch counter shared with other rules on the same bridge.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub counter: Option<u16>,
-    /// Select an internal VID and rewrite the outer tag before VLAN admission.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ingress_vlan: Option<u16>,
-    pub offset: u16,
-    pub value: Vec<u8>,
-    pub mask: Vec<u8>,
-    pub action: TcamAction,
-}
-
-/// What a matching TCAM rule does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TcamAction {
-    /// Discard the frame (an ACL deny).
-    Drop,
-    /// Rewrite the frame's VLAN PCP (and its egress queue) to this value.
-    SetPcp(u8),
-    /// Override the queue without changing the wire PCP or choosing an egress.
-    SetQueue(u8),
-    /// Select a single egress for a unicast frame, with optional queue override
-    /// and replacement of an existing 802.1Q VID.
-    Forward {
-        port: String,
-        queue: Option<u8>,
-        vlan: Option<u16>,
-    },
-    /// Combine explicit output ports with the VLAN bridge's L2 decision.
-    ForwardVector {
-        mode: PortVectorMode,
-        /// Permit a matched explicit vector to transmit through its ingress.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_ingress: bool,
-        outputs: Vec<TcamEgress>,
-        /// Queue override for every output without a per-port override.
-        queue: Option<u8>,
-        /// An observational copy. It cannot satisfy a stream listener.
-        mirror: Option<TcamEgress>,
-    },
-    /// Only count it.
-    Count,
-}
-
-/// How the TCAM port vector modifies the destination set from the VLAN bridge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PortVectorMode {
-    Replace,
-    Add,
-    Intersect,
-}
-
-/// Wire and queue settings of one TCAM output copy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TcamEgress {
-    pub port: String,
-    pub queue: Option<u8>,
-    pub tag: VlanEdit,
-}
-
-/// Edits to a single 802.1Q header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum VlanEdit {
-    /// Use the port's VLAN tagging policy when one is configured.
-    Preserve,
-    /// Preserve the wire tag even when the port has a default policy.
-    KeepWire,
-    /// Suppress this egress copy.
-    Drop,
-    /// Wrap the original wire frame with an 802.1ad service tag.
-    PushService {
-        vid: Option<u16>,
-    },
-    /// Ensure the admitted VLAN is tagged on egress.
-    Tag,
-    Replace(u16),
-    Insert {
-        vid: u16,
-        pcp: u8,
-    },
-    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -524,16 +327,6 @@ impl std::ops::DerefMut for GptpSpec {
     }
 }
 
-/// Select the master end of a physical link in a static gPTP domain.
-/// The opposite end is the slave. Both ends initiate Pdelay independently.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GptpSyncLink {
-    pub link: String,
-    pub master: String,
-    pub master_log_pdelay: Option<i32>,
-    pub slave_log_pdelay: Option<i32>,
-}
-
 /// 2026-01-01T00:00:00 UTC on the PTP timescale (TAI = UTC + 37 s).
 pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
 
@@ -612,105 +405,10 @@ fn default_execution_model() -> String {
     "eventTriggered".into()
 }
 
-fn default_active_fraction() -> f64 {
-    0.8
-}
-
-fn default_decimation() -> u32 {
-    1
-}
-
-/// How a camera or periodic ECU pipeline schedules its frame ticks.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "camelCase")]
-pub enum FrameSync {
-    #[default]
-    FreeRunning,
-    DomainClock {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        domain: Option<String>,
-    },
-    ExternalSync {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        domain: Option<String>,
-    },
-}
-
 impl FrameSync {
     pub fn is_free_running(&self) -> bool {
         matches!(self, Self::FreeRunning)
     }
-}
-
-/// A MIPI CSI-2 camera channel into an ECU port.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MipiChannelSpec {
-    pub name: String,
-    pub camera: String,
-    pub ecu: String,
-    pub port: String,
-    #[serde(default)]
-    pub virtual_channel: u8,
-    pub lanes: u8,
-    pub lane_rate_bps: f64,
-    pub frame_rate_hz: f64,
-    #[serde(default)]
-    pub phase_s: f64,
-    #[serde(default = "default_active_fraction")]
-    pub active_fraction: f64,
-    pub bytes_per_frame: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rx_fifo_bytes: Option<f64>,
-    #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
-    pub sync: FrameSync,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drift_ppm: Option<f64>,
-}
-
-/// An input source sampled by a periodic ECU processing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum PipelineInput {
-    MipiChannel { channel: String },
-    EthStream { stream: String },
-}
-
-/// What triggers a reactive or periodic ECU processing pipeline.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum PipelineTrigger {
-    MipiChannel {
-        channel: String,
-    },
-    EthStream {
-        stream: String,
-    },
-    Periodic {
-        fps: f64,
-        #[serde(default)]
-        phase_s: f64,
-        #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
-        sync: FrameSync,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        inputs: Vec<PipelineInput>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        require_fresh_input: bool,
-    },
-}
-
-/// A reactive or periodic ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PipelineSpec {
-    pub name: String,
-    pub ecu: String,
-    pub trigger: PipelineTrigger,
-    #[serde(default)]
-    pub processing_delay: Dist,
-    #[serde(default = "default_decimation")]
-    pub decimation: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_in_flight: Option<u32>,
-    pub emits: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

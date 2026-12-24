@@ -38,8 +38,8 @@ fn the_reference_model_needs_no_value_from_code() {
 fn a_value_missing_from_model_and_library_is_reported() {
     // A library without the clock's drift bound: the elaborator must say it supplied one.
     let lib = sysml_net::STD_NET_SYSML.replace(
-        "attribute nominalDriftPpm : Real default 25.0;",
-        "attribute nominalDriftPpm : Real;",
+        "attribute nominalDriftPpm : Real default 25.0 {",
+        "attribute nominalDriftPpm : Real {",
     );
     assert_ne!(
         lib,
@@ -57,7 +57,7 @@ fn a_value_missing_from_model_and_library_is_reported() {
     assert!(
         s.code_defaults
             .iter()
-            .any(|d| d.ends_with(".clock.nominalDriftPpm = 25")),
+            .any(|d| d.ends_with(".nominalDriftPpm")),
         "{:?}",
         s.code_defaults
     );

@@ -259,7 +259,7 @@ fn an_unknown_shaper_name_is_reported_and_simulated_as_strict_priority() {
     let sw1 = &spec.nodes[spec.node_index("sw1").unwrap()];
     let shaper = sw1.bridge.as_ref().unwrap().egress.shaper;
     assert_eq!(shaper, ShaperKind::StrictPriority);
-    let warned = |w: &&String| w.contains("sw1.egress.shaper = bogus");
+    let warned = |w: &&String| w.contains("sw1.egress.shaper") && w.contains("bogus");
     assert_eq!(spec.warnings.iter().filter(warned).count(), 1);
     assert!(Network::from_spec(&spec).is_ok());
 }

@@ -187,8 +187,10 @@ impl<'a> Index<'a> {
             .unwrap();
         let node = t.kids.get_mut(&key).unwrap();
         if let Some(v) = &a.value {
-            node.value = Some((v.clone(), a.unit.clone()));
-            node.redefined = !a.redefines.is_empty();
+            let value = Some((v.clone(), a.unit.clone()));
+            // Saying what is so already changes nothing.
+            node.redefined |= !a.redefines.is_empty() && value != node.value;
+            node.value = value;
         }
         node.subsets = a.subsets.iter().map(|s| simple(s).to_string()).collect();
         node.optional = is_optional(&a.multiplicity) && a.value.is_none();
@@ -305,6 +307,7 @@ fn def_name(m: &PackageMember) -> Option<&str> {
 
 fn not_redefined(t: &mut Feature) {
     t.redefined = false;
+    t.library = true;
     t.kids.values_mut().for_each(not_redefined);
 }
 

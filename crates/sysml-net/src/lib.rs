@@ -14,6 +14,7 @@ pub mod columnar;
 pub mod control;
 pub mod elaborate;
 pub mod feed;
+pub mod library;
 pub mod model;
 pub mod net;
 pub mod observe;

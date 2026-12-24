@@ -8,6 +8,7 @@
 //!
 //! Every field needs one of
 //! - `#[sysml::attr(..)]`, `#[sysml::part]`, `#[sysml::port]`,
+//! - `#[sysml::reference(ty = "..")]`: a `ref` to parts defined elsewhere, by their paths,
 //! - `#[sysml::base]`: the features of a part this one specializes,
 //! - `#[sysml::usage_name]`: the usage's own name,
 //! - `#[sysml::skip = "why"]`: not part of the model, for the stated reason.
@@ -86,6 +87,7 @@ enum Role {
     Attribute,
     Part,
     Port,
+    Reference,
     Base,
     Name,
     Skip,
@@ -126,6 +128,7 @@ fn role_of(attrs: &[Attribute], what: &dyn quote::ToTokens) -> syn::Result<(Role
         ("attr", Role::Attribute),
         ("part", Role::Part),
         ("port", Role::Port),
+        ("reference", Role::Reference),
         ("base", Role::Base),
         ("usage_name", Role::Name),
         ("skip", Role::Skip),
@@ -167,7 +170,7 @@ fn field(f: &syn::Field, name: Ident) -> syn::Result<Field> {
     let (role, args, span) = role_of(&f.attrs, &name)?;
     let allowed: &[&str] = match role {
         Role::Attribute => ATTR_KEYS,
-        Role::Part | Role::Port => &["name", "ty", "default", "with", "mult"],
+        Role::Part | Role::Port | Role::Reference => &["name", "ty", "default", "with", "mult"],
         _ => &["default"],
     };
     args.reject_unknown(allowed)?;
@@ -232,6 +235,7 @@ impl Field {
         let kind = match self.role {
             Role::Part => quote!(Part),
             Role::Port => quote!(Port),
+            Role::Reference => quote!(Reference),
             _ => quote!(Attribute),
         };
         quote!(::sysml_dsl::ir::values::Decl {
@@ -245,7 +249,10 @@ impl Field {
     }
 
     fn is_modelled(&self) -> bool {
-        matches!(self.role, Role::Attribute | Role::Part | Role::Port)
+        matches!(
+            self.role,
+            Role::Attribute | Role::Part | Role::Port | Role::Reference
+        )
     }
 
     /// The value as SysML sees it: the field, or what `with` makes of it.
@@ -264,10 +271,7 @@ impl Field {
         let range = self.range(&quote!(__v));
         let assign = match &self.with {
             Some(w) => quote! {
-                match #w::from_sysml(__v) {
-                    ::std::result::Result::Ok(x) => #target = x,
-                    ::std::result::Result::Err(e) => r.warn(#name, &e),
-                }
+                #target = #w::from_sysml(__v, &mut |why: &str| r.warn(#name, why));
             },
             None => quote!(#target = __v;),
         };
@@ -275,10 +279,18 @@ impl Field {
             Some(w) => quote!(#w::to_sysml(&#target)),
             None => quote!(::std::clone::Clone::clone(&#target)),
         };
+        let read = match self.role {
+            Role::Reference => {
+                quote!(::sysml_dsl::ir::values::reference::read(&mut __v, node, &#d);)
+            }
+            _ => {
+                quote!(::sysml_dsl::ir::values::SysmlValue::read(&mut __v, node, &#d, SIBLINGS, r);)
+            }
+        };
         quote! {{
             let __before = #start;
             let mut __v = ::std::clone::Clone::clone(&__before);
-            ::sysml_dsl::ir::values::SysmlValue::read(&mut __v, node, &#d, SIBLINGS, r);
+            #read
             #range
             if __v != __before { #assign }
         }}
@@ -387,6 +399,25 @@ pub fn expand_struct(item: &ItemStruct, kv: &KvArgs) -> syn::Result<Expanded> {
                 reads.push(quote! {
                     ::sysml_dsl::ir::values::SysmlStruct::read_features(&mut self.#id, node, r);
                 });
+            }
+            Role::Reference => {
+                let d = f.decl();
+                let (own, base) = (f.seen(quote!(self)), f.seen(quote!(base)));
+                let dflt = f.seen(quote!(__d));
+                declares.push(quote! {{
+                    fn declare<T: ::sysml_dsl::ir::values::Referenced>(
+                        _: &T,
+                        d: &::sysml_dsl::ir::values::Decl,
+                        out: &mut ::sysml_dsl::ir::values::Body,
+                    ) {
+                        ::sysml_dsl::ir::values::reference::declare::<T>(d, out)
+                    }
+                    declare(#dflt, &#d, out);
+                }});
+                writes.push(quote! {
+                    ::sysml_dsl::ir::values::reference::write(#own, #base, &#d, out);
+                });
+                reads.push(f.read(quote!(self.#id)));
             }
             Role::Attribute | Role::Part | Role::Port => {
                 let d = f.decl();
@@ -651,6 +682,7 @@ pub fn expand_enum(item: &ItemEnum, kv: &KvArgs) -> syn::Result<(Vec<String>, To
     let vs: Vec<&Ident> = item.variants.iter().map(|v| &v.ident).collect();
     let rust: Vec<String> = vs.iter().map(|v| format!("{ident}::{v}")).collect();
     let known = names.join(", ");
+    let first = vs.first();
     let impls = quote! {
         impl #ident {
             /// The variant with this SysML literal.
@@ -667,6 +699,9 @@ pub fn expand_enum(item: &ItemEnum, kv: &KvArgs) -> syn::Result<(Vec<String>, To
         }
         impl ::sysml_dsl::ir::values::SysmlLiteral for #ident {
             const TYPE: &'static str = #name;
+            fn blank() -> Self {
+                Self::#first
+            }
             fn literal(&self) -> ::std::result::Result<::std::string::String, ::std::string::String> {
                 ::std::result::Result::Ok(::std::format!("{}::{}", #name, self.as_str()))
             }

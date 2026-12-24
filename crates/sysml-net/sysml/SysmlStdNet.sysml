@@ -1,27 +1,21 @@
 /*
- * SysmlStdNet - DRAFT domain library for time-synchronized, switched-Ethernet sensor networks
- * with closed-loop control (IEEE 802.1AS gPTP, IEEE 802.1Q TSN shaping, IPv4/IPv6 UDP).
+ * SysmlStdNet - domain library for time-synchronized, switched-Ethernet sensor networks with
+ * closed-loop control (IEEE 802.1AS gPTP, IEEE 802.1Q TSN shaping, IPv4/IPv6 UDP).
  *
- * Status: shipped with crates/sysml-net (2026-12-07). Every knob the simulator reads has a
- * visible default here; models override with `:>> x = v` and the CLI with `--set path=v`.
- * Pure SysML v2: it uses only standard model-library and
- * semantic-metadata extension. It says WHAT a stream, clock, bridge or loop is. The DES/network
- * calculus engine in `sysml-sim` is ONE documented interpretation of it (see PLAN.md).
+ * GENERATED: do not edit. The definitions come from the Rust types of crates/sysml-net
+ * (src/net/vocabulary.rs), the rest from SysmlStdNetRest.sysml. After a change there:
+ *     REGENERATE=1 cargo test -p sysml-net --test library
  *
- * Rule: every simulator parameter is an attribute here, so it appears in the emitted SysML.
+ * Every knob the simulator reads has a visible default here; models override with `:>> x = v`
+ * and the CLI with `--set path=v`.
  */
 library package SysmlStdNet {
+    doc /* Networked sensing, time sync and feedback control on a shared Ethernet substrate. */
     private import ScalarValues::*;
     private import ISQ::*;
     private import SI::*;
     private import Time::*;
     private import Metaobjects::SemanticMetadata;
-
-    doc /* Networked sensing, time sync and feedback control on a shared Ethernet substrate. */
-
-    // =====================================================================================
-    // 1. Enumerations (every option the simulator understands is named here)
-    // =====================================================================================
 
     enum def Criticality {
         doc /* Traffic intent; drives default PCP mapping, monitors and the interference report. */
@@ -32,117 +26,926 @@ library package SysmlStdNet {
         enum management;
         enum bestEffort;
     }
-    enum def IpVersion { enum ipv4; enum ipv6; }
+
+    enum def IpVersion {
+        enum ipv4;
+        enum ipv6;
+    }
+
     enum def TxPattern {
         doc /* How a sensor spreads one frame's datagrams over its active window. */
-        enum paced;        // evenly spaced datagrams across activeFraction * period
-        enum perLineBurst; // one back-to-back burst per scan line, lines evenly spaced
-        enum singleBurst;  // whole frame back-to-back at frame start (worst case)
+        enum paced;
+        enum perLineBurst;
+        enum singleBurst;
     }
+
     enum def TimestampPoint {
         doc /* Where event messages are timestamped; sets which delays gPTP can compensate. */
         enum phy;
         enum mac;
         enum software;
     }
+
     enum def BridgeKind {
-        doc /* timeAware: 802.1AS relay with residence-time correction. transparent: plain switch (queueing becomes time error). */
+        doc /*
+            timeAware: 802.1AS relay with residence-time correction. transparent: plain switch
+            (queueing becomes time error).
+        */
         enum timeAware;
         enum transparent;
     }
-    enum def ForwardingMode { enum storeAndForward; enum cutThrough; }
+
+    enum def ForwardingMode {
+        doc /* Saved as "is it cut-through". */
+        enum storeAndForward;
+        enum cutThrough;
+    }
+
     enum def LoopProtection {
         doc /* A bridge's protection against layer-2 loops (spanning tree or ring protection). */
-        enum none; enum stp; enum rstp; enum mstp; enum erps;
+        enum none;
+        enum stp;
+        enum rstp;
+        enum mstp;
+        enum erps;
     }
+
     enum def ManagementEventKind {
         doc /* What a switch's management controller is told to do. */
-        enum settingsUpdate;   // write switch tables, then save the settings to flash
-        enum firmwareUpdate;   // write a new image to flash, then reboot
+        enum settingsUpdate;
+        enum firmwareUpdate;
         enum reboot;
     }
+
     enum def UnknownMulticastAction {
         doc /* What a bridge does with a multicast frame its table has no entry for. */
-        enum flood;   // to every port but the ingress (IGMP/MLD snooping off)
+        enum flood;
         enum drop;
     }
+
     enum def ShaperKind {
-        enum strictPriority; // 802.1Q
-        enum creditBased;    // 802.1Qav CBS
-        enum timeAware;      // 802.1Qbv TAS (gate control list)
-        enum asynchronous;   // 802.1Qcr ATS
+        enum strictPriority;
+        enum creditBased;
+        enum timeAware;
+        enum asynchronous;
     }
+
     enum def TimeSource {
-        doc /* What keeps a grandmaster's time: its own oscillator, or an external reference such as GPS (true time). */
-        enum oscillator; enum external;
+        doc /*
+            What keeps a grandmaster's time: its own oscillator, or an external reference such as
+            GPS (true time).
+        */
+        enum oscillator;
+        enum external;
     }
-    enum def ServoState { enum unlocked; enum locking; enum locked; enum holdover; }
+
     enum def ExecutionModel {
         doc /* When a controller reads inputs and writes outputs. */
         enum eventTriggered;
         enum timeTriggered;
         enum logicalExecutionTime;
     }
-    enum def TraceLevel { enum off; enum summary; enum events; enum full; }
-    enum def DistributionKind { enum fixed; enum uniform; enum normal; enum exponential; enum empirical; }
 
-    // =====================================================================================
-    // 2. Stochastic parameters (not in the OMG libraries)
-    // =====================================================================================
+    enum def TraceLevel {
+        enum off;
+        enum summary;
+        enum events;
+        enum full;
+    }
+
+    enum def DistributionKind {
+        enum fixed;
+        enum uniform;
+        enum normal;
+        enum exponential;
+    }
+
+    enum def PortVectorMode {
+        doc /* How the TCAM port vector modifies the destination set from the VLAN bridge. */
+        enum replace;
+        enum add;
+        enum intersect;
+    }
+
+    enum def VlanTagMode {
+        doc /* Wire tagging for a physical member of a VLAN. */
+        enum tagged;
+        enum untagged;
+    }
+
+    enum def MeterTraffic {
+        enum broadcast;
+        enum knownMulticast;
+    }
 
     attribute def DurationDistribution {
         doc /* A random duration; `fixed` uses only `mean`. Seeds come from SimulationConfig. */
         attribute kind : DistributionKind default DistributionKind::fixed;
         attribute mean : DurationValue default 0.0 [s];
-        attribute spread : DurationValue default 0.0 [s]; // std-dev (normal) or half-width (uniform)
-        attribute bound : DurationValue default 0.0 [s];  // hard upper bound used by worst-case analysis
+        attribute spread : DurationValue default 0.0 [s] {
+            doc /* Std-dev (normal) or half-width (uniform). */
+        }
+        attribute bound : DurationValue default 0.0 [s] {
+            doc /* Hard upper bound used by worst-case analysis. */
+        }
     }
-
-    // =====================================================================================
-    // 3. Clocks and gPTP (IEEE 802.1AS, peer-to-peer delay mechanism)
-    // =====================================================================================
 
     part def ClockServo {
         doc /* PI clock servo of a gPTP slave. `servoState` is exposed for observability. */
-        attribute kp : Real default 0.7;                // fraction of the measured phase error removed per Sync
-        attribute ki : Real default 0.4;                // frequency gain on the offset/interval slope
+        attribute kp : Real default 0.7 {
+            doc /* Fraction of the measured phase error removed per Sync. */
+        }
+        attribute ki : Real default 0.4 {
+            doc /* Frequency gain on the offset/interval slope. */
+        }
         attribute freqClampPpm : Real default 500.0;
         attribute maxFreqStepPpm : Real default 50.0;
-        attribute stepThreshold : DurationValue default 1.0E-3 [s];   // offsets above this are stepped, not slewed
-        attribute lockThreshold : DurationValue default 1.0E-6 [s];   // |offset| below this counts as locked
-        attribute lockCount : Natural default 3;                     // consecutive in-threshold Syncs: locking -> locked
+        attribute stepThreshold : DurationValue default 0.001 [s] {
+            doc /* Offsets above this are stepped, not slewed. */
+        }
+        attribute lockThreshold : DurationValue default 1E-6 [s] {
+            doc /* |offset| below this counts as locked. */
+        }
+        attribute lockCount : Natural default 3 {
+            doc /* Consecutive in-threshold Syncs: locking -> locked. */
+        }
         attribute servoState : ServoState default ServoState::unlocked;
     }
 
     part def PtpClock :> Clock {
         doc /* Local oscillator plus gPTP servo. Each node redefines `localClock` to its PtpClock. */
-        attribute nominalDriftPpm : Real default 25.0;            // |drift| bound; each clock draws its drift in +-bound from (seed, path)
-        attribute driftWanderPpmPerS : Real default 0.0;          // random-walk intensity of the drift
-        attribute initialOffset : DurationValue default 1.0E-3 [s]; // |offset| bound at t = 0, drawn like the drift
-        attribute driftPpm : Real[0..1];                         // exact drift; when set it replaces the draw
-        attribute startOffset : DurationValue[0..1];             // exact offset at t = 0; when set it replaces the draw
-        attribute timestampResolution : DurationValue default 8.0E-9 [s];
+        attribute nominalDriftPpm : Real default 25.0 {
+            doc /* |drift| bound; each clock draws its drift in +-bound from (seed, path). */
+        }
+        attribute driftWanderPpmPerS : Real default 0.0 {
+            doc /* Random-walk intensity of the drift. */
+        }
+        attribute initialOffset : DurationValue default 0.001 [s] {
+            doc /* |offset| bound at t = 0 (`initialOffset`). */
+        }
+        attribute driftPpm : Real[0..1] {
+            doc /* Exact drift; replaces the draw. */
+        }
+        attribute startOffset : DurationValue[0..1] {
+            doc /* Exact offset at t = 0; replaces the draw. */
+        }
+        attribute timestampResolution : DurationValue default 8E-9 [s];
         attribute timestampPoint : TimestampPoint default TimestampPoint::phy;
         attribute timestampJitter : DurationDistribution;
+        attribute domains : String[0..*] {
+            doc /* The gPTP domains this clock follows, by name. Empty: every domain that reaches its port. */
+        }
+        attribute ethPort : String[0..1];
         part servo : ClockServo;
-        attribute domains : String[0..*];                        // names of the GptpDomains it follows; absent: every domain that reaches its port
-        attribute ethPort : String[0..1];                        // a further clock of an end station: the name of the port it is tied to
     }
 
     attribute def GptpProfile {
-        doc /* How one gPTP domain runs: P2P (peer delay) mechanism, fixed grandmaster. Intervals are log2 seconds as in 802.1AS. */
-        attribute domainNumber : Natural default 0;             // 0 to 127, different for every domain
+        doc /*
+            How one gPTP domain runs: P2P (peer delay) mechanism, fixed grandmaster. Intervals are
+            log2 seconds as in 802.1AS.
+        */
+        attribute domainNumber : Natural default 0 {
+            doc /* 0 to 127, different for every domain of a network. */
+        }
         attribute logSyncInterval : Integer default -3;
         attribute logPdelayReqInterval : Integer default 0;
-        attribute logAnnounceInterval : Integer default 0;
-        attribute syncReceiptTimeout : Natural default 3;      // Sync intervals without a Sync before a slave enters holdover
+        attribute logAnnounceInterval : Integer default 0 {
+            doc /* Kept for the model; no Announce is simulated. */
+        }
+        attribute syncReceiptTimeout : Natural default 3 {
+            doc /* Sync intervals without a Sync before a slave enters holdover. */
+        }
         attribute allowedLostResponses : Natural default 3;
-        attribute neighborPropDelayThresh : DurationValue default 8.0E-7 [s];
-        attribute bmcaEnabled : Boolean default false;  // false = static grandmaster (automotive profile)
+        attribute neighborPropDelayThresh : DurationValue default 8E-7 [s];
+        attribute bmcaEnabled : Boolean default false {
+            doc /* Not simulated: a warning says so and the grandmaster stays fixed. */
+        }
         attribute twoStep : Boolean default true;
-        attribute asCapableStatic : Boolean default true; // automotive profile: ports are asCapable from start-up; false: 802.1AS asCapable from Pdelay
-        attribute neighborRateRatioWindow : Natural default 8; // Pdelay exchanges the neighborRateRatio estimate spans
-        attribute ptpPcp : Natural default 7;       // PCP/VLAN priority carried by gPTP frames (untagged -> port default)
+        attribute asCapableStatic : Boolean default true {
+            doc /*
+                Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
+                only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
+                delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
+            */
+        }
+        attribute neighborRateRatioWindow : Natural default 8 {
+            doc /* Pdelay exchanges the neighborRateRatio estimate spans. */
+        }
+        attribute ptpPcp : Natural default 7 {
+            doc /*
+                Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS)
+                unless the port has a `gptp_vlan`.
+            */
+        }
+    }
+
+    attribute def GptpSyncLink {
+        doc /*
+            Select the master end of a physical link in a static gPTP domain.
+            The opposite end is the slave. Both ends initiate Pdelay independently.
+        */
+        attribute link : String default "";
+        attribute master : String default "";
+        attribute masterLogPdelay : Integer[0..1];
+        attribute slaveLogPdelay : Integer[0..1];
+    }
+
+    attribute def TimeStep {
+        doc /* A jump of a grandmaster's time. */
+        attribute atTime : DurationValue default 0.0 [s];
+        attribute change : DurationValue default 0.0 [s] {
+            doc /* Positive: forwards. */
+        }
+    }
+
+    part def GptpDomain {
+        doc /*
+            One time domain. A system may hold several, each with its own profile and domainNumber;
+            the lowest domainNumber is the main one. `grandmaster` names the GM clock.
+        */
+        attribute profile : GptpProfile;
+        attribute syncLinks : GptpSyncLink[0..*] {
+            doc /*
+                The links that carry Sync, each with its master end: the whole tree, fixed. Empty: the
+                shortest paths from the grandmaster.
+            */
+        }
+        attribute timeSource : TimeSource default TimeSource::oscillator {
+            doc /* What keeps the grandmaster's time. */
+        }
+        attribute timeSteps : TimeStep[0..*] {
+            doc /*
+                Jumps of the grandmaster's time during the run (a GPS correction, a manual set). The
+                domain is monotonic without them.
+            */
+        }
+        attribute ptpEpoch : Real default 1767225637 {
+            doc /*
+                PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
+                timestamp on the wire is this plus the node's local time.
+            */
+        }
+        attribute currentUtcOffset : Integer default 37 {
+            doc /* TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this). */
+        }
+        attribute timeStep : DurationValue[0..1];
+        attribute timeStepAt : DurationValue default 0.0 [s];
+        ref grandmaster[0..1] : PtpClock {
+            doc /*
+                The node whose clock is the grandmaster, or one of its further clocks
+                (`ecu1.clockB`); `None`: the first grandmaster-capable node.
+            */
+        }
+    }
+
+    attribute def FrameSizeLimits {
+        doc /* Ethernet wire lengths in bytes, including the FCS and excluding preamble and IFG. */
+        attribute rxUntagged : StorageCapacityValue default 0 [B];
+        attribute rxTagged : StorageCapacityValue default 0 [B];
+        attribute tx : StorageCapacityValue default 0 [B];
+    }
+
+    port def EthPort {
+        doc /* A full-duplex Ethernet MAC/PHY port. */
+        attribute linkSpeed : BinaryDigitRateValue default 1000000000.0 [bit/s] {
+            doc /* A link runs at the slower of its two ends. */
+        }
+        attribute phyTxLatency : DurationValue default 0.0 [s];
+        attribute phyRxLatency : DurationValue default 0.0 [s];
+        attribute gptpVlan : Natural[0..1] {
+            doc /* Optional 802.1Q tag used by gPTP messages on this modeled port. */
+        }
+        attribute frameSizeLimits : FrameSizeLimits[0..1];
+        attribute macAddress : String[0..1] {
+            doc /* `None`: derived from the model's structure, unique by construction. */
+        }
+        attribute ipAddress : String[0..1] {
+            doc /* "192.168.1.10" or "fd00::10". */
+        }
+        attribute prefixLength : Natural[0..1];
+        attribute vlans : Natural[0..*] {
+            doc /* VLANs the port carries; empty: `native_vlan` only. */
+        }
+        attribute nativeVlan : Natural default 1;
+        attribute pcpToQueue : Natural[0..8] {
+            doc /* The port's own PCP -> queue map, used when the node's egress gives none; `None`: identity. */
+        }
+        attribute allow : String[0..*] {
+            doc /* Configuration checks this port may fail on purpose. */
+        }
+    }
+
+    interface def EthLink {
+        doc /* Full-duplex cable. `delayAsymmetry` is the uncompensable part for gPTP. */
+        attribute propagationDelay : DurationValue default 2.5E-8 [s];
+        attribute delayAsymmetry : DurationValue default 0.0 [s] {
+            doc /* A->b is propagationDelay + delayAsymmetry/2. */
+        }
+        attribute bitErrorRate : Real default 0.0;
+        attribute allow : String[0..*] {
+            doc /* Checks this link may fail on purpose ("l2_loop: <reason>"). */
+        }
+        end a : EthPort;
+        end b : EthPort;
+    }
+
+    part def EgressPort {
+        doc /* One egress port with up to 8 traffic-class queues. */
+        attribute shaper : ShaperKind default ShaperKind::strictPriority;
+        attribute pcpToQueue : Natural[0..8] {
+            doc /* `None`: identity (PCP p -> queue p; queue 7 served first). */
+        }
+        attribute preemptionEnabled : Boolean default false {
+            doc /* 802.1Qbu / 802.3br. */
+        }
+        attribute cellSize : StorageCapacityValue[0..1] {
+            doc /* Optional buffer cell/block granularity in bytes (e.g. 256 B). `None`: byte-exact. */
+        }
+        attribute maxFrames : Natural[0..1] {
+            doc /* Optional per-queue frame/descriptor cap. `None`: unlimited descriptors. */
+        }
+        attribute expressQueueMask : Natural default 128;
+        attribute gcl : GateControlList[0..1];
+        part queues[1..8] : EgressQueue;
+    }
+
+    part def ManagementEvent {
+        doc /* Something a switch's controller does during the run (one after the other, in time order). */
+        attribute kind : ManagementEventKind default ManagementEventKind::settingsUpdate;
+        attribute atTime : DurationValue default 0.0 [s] {
+            doc /* Simulation time. */
+        }
+        attribute tableWrites : Natural default 0 {
+            doc /* `SettingsUpdate`: further table entries to write (VLANs, addresses). They cost time only. */
+        }
+        attribute save : Boolean default true {
+            doc /*
+                `SettingsUpdate`: also write the settings to flash. Without it a reboot brings the old
+                rules back.
+            */
+        }
+        attribute imageSize : StorageCapacityValue default 262144.0 [B] {
+            doc /* `FirmwareUpdate`: size of the image. */
+        }
+        ref disableRules[0..*] : TcamRule {
+            doc /*
+                `SettingsUpdate`: the bridge's TCAM rules (by name) to turn off, then those to turn on.
+                Each takes effect when the CPU has written it.
+            */
+        }
+        ref enableRules[0..*] : TcamRule;
+    }
+
+    part def SwitchManagement {
+        doc /*
+            A switch's management controller: one CPU on an internal port of the switch core. It
+            runs the gPTP of every port and every domain, writes the switch tables, keeps the
+            settings in flash and updates itself. Timestamps are still taken at the ports; the
+            messages wait for this CPU, so the ports and clocks can disturb each other. The default
+            times are plausible, not from a data sheet: set your controller's. Its events are parts:
+            `part update : ManagementEvent { ... }`.
+        */
+        attribute internalPort : String default "port0" {
+            doc /* The internal port of the switch core it is on. Not one of the bridge's `ports`. */
+        }
+        attribute linkSpeed : BinaryDigitRateValue default 100000000.0 [bit/s];
+        attribute linkLatency : DurationValue default 5E-6 [s] {
+            doc /* Switch core and PHY latency between a front port and the CPU, each way. */
+        }
+        attribute portTag : StorageCapacityValue default 4 [B] {
+            doc /* Bytes added to a frame on the internal port to name its front port. */
+        }
+        attribute queueLimit : Natural default 32 {
+            doc /* Tasks that may wait for the CPU. One more is dropped, with its gPTP message. */
+        }
+        attribute ptpFirst : Boolean default false {
+            doc /* Take waiting gPTP work before the rest. A task that runs is never interrupted. */
+        }
+        attribute ptpReceive : DurationDistribution {
+            doc /* CPU time to take in one gPTP message. */
+            attribute :>> mean default 2E-5 [s];
+        }
+        attribute ptpTransmit : DurationDistribution {
+            doc /* CPU time to build and send one gPTP message. */
+            attribute :>> mean default 2E-5 [s];
+        }
+        attribute timestampRead : DurationDistribution {
+            doc /* Time to read one hardware timestamp from the switch core (its register bus). */
+            attribute :>> mean default 5E-5 [s];
+        }
+        attribute servoUpdate : DurationDistribution {
+            doc /* CPU time of one clock servo update (one per Follow_Up from the grandmaster's side). */
+            attribute :>> mean default 2E-5 [s];
+        }
+        attribute tableWrite : DurationDistribution {
+            doc /* Time to write one entry of a switch table (TCAM, VLAN, address). */
+            attribute :>> mean default 0.0001 [s];
+        }
+        attribute backgroundPeriod : DurationValue[0..1] {
+            doc /* Other periodic work of the same CPU; `None`: none. */
+        }
+        attribute backgroundWork : DurationDistribution;
+        attribute flashSector : StorageCapacityValue default 4096.0 [B];
+        attribute flashSectorWrite : DurationDistribution {
+            doc /* Time to erase and program one flash sector. */
+            attribute :>> mean default 0.045 [s];
+        }
+        attribute flashBlocksCpu : Boolean default true {
+            doc /* The CPU stands still while a sector is written (code runs from the same flash). */
+        }
+        attribute settingsSize : StorageCapacityValue default 4096.0 [B] {
+            doc /* Size of the saved settings. */
+        }
+        attribute bootTime : DurationValue default 0.2 [s] {
+            doc /* From reset until the CPU runs again (boot loader, start-up, reading the settings). */
+        }
+        attribute bootResetsSwitch : Boolean default false {
+            doc /*
+                A reboot also resets the switch core: no frame is forwarded and the tables are empty until
+                the CPU has written them again. Otherwise the core goes on with what it has.
+            */
+        }
+        attribute coldStart : Boolean default false {
+            doc /* The run starts with the CPU booting; otherwise it is already running at t = 0. */
+        }
+        ref inactiveRules[0..*] : TcamRule {
+            doc /*
+                The bridge's TCAM rules (by name) that the saved settings do not have: off until an event
+                enables them.
+            */
+        }
+        part events[0..*] : ManagementEvent;
+    }
+
+    enum def VlanEditKind {
+        enum preserve;
+        enum keepWire;
+        enum drop;
+        enum pushService;
+        enum tag;
+        enum replace;
+        enum insert;
+        enum remove;
+    }
+
+    attribute def VlanEdit {
+        doc /* Edits to a single 802.1Q header. */
+        attribute kind : VlanEditKind default VlanEditKind::preserve;
+        attribute vid : Natural[0..1];
+        attribute pcp : Natural[0..1];
+    }
+
+    attribute def TcamEgress {
+        doc /* Wire and queue settings of one TCAM output copy. */
+        attribute toPort : String default "";
+        attribute queue : Natural[0..1];
+        attribute tag : VlanEdit;
+    }
+
+    enum def TcamActionKind {
+        enum drop;
+        enum setPcp;
+        enum setQueue;
+        enum forward;
+        enum forwardVector;
+        enum count;
+    }
+
+    attribute def TcamAction {
+        doc /* What a matching TCAM rule does. */
+        attribute kind : TcamActionKind default TcamActionKind::count;
+        attribute pcp : Natural[0..1];
+        attribute queue : Natural[0..1];
+        attribute toPort : String[0..1];
+        attribute vlan : Natural[0..1];
+        attribute mode : PortVectorMode[0..1];
+        attribute allowIngress : Boolean[0..1] {
+            doc /* Permit a matched explicit vector to transmit through its ingress. */
+        }
+        attribute outputs : TcamEgress[0..*];
+        attribute mirror : TcamEgress[0..1] {
+            doc /* An observational copy. It cannot satisfy a stream listener. */
+        }
+    }
+
+    part def TcamRule {
+        doc /* A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`. */
+        attribute ingressPorts : String[0..*] {
+            doc /* Empty matches any ingress port. */
+        }
+        attribute matchEnvelope : Boolean default false {
+            doc /* Match the normalized control key of a framed monitor copy. */
+        }
+        attribute normalizeUntagged : Boolean default false {
+            doc /* Reserve four zero bytes at the tag position of an untagged frame. */
+        }
+        attribute counter : Natural[0..1] {
+            doc /* Optional switch counter shared with other rules on the same bridge. */
+        }
+        attribute ingressVlan : Natural[0..1] {
+            doc /* Select an internal VID and rewrite the outer tag before VLAN admission. */
+        }
+        attribute offset : Natural default 0;
+        attribute value : String default "";
+        attribute mask : String default "";
+        attribute act : TcamAction;
+    }
+
+    attribute def StaticMacEntry {
+        doc /* A permanent unicast destination in the forwarding database. */
+        attribute fid : Natural default 0;
+        attribute mac : String default "00:00:00:00:00:00";
+        attribute toPort : String default "";
+    }
+
+    attribute def StaticGroupEntry {
+        doc /* A configured multicast group within a forwarding database. */
+        attribute fid : Natural default 0;
+        attribute mac : String default "00:00:00:00:00:00";
+        attribute ports : String[0..*];
+    }
+
+    attribute def MacLearning {
+        doc /* Bounded dynamic unicast learning. Static entries have separate storage. */
+        attribute capacity : Natural default 0;
+        attribute ageNs : Natural default 0;
+        attribute preventMoves : Boolean default false;
+    }
+
+    part def Bridge {
+        doc /*
+            Switch. timeAware bridges correct gPTP for residence time; transparent ones do not. A
+            switch whose gPTP is run by a controller on an internal port adds `part management :
+            SwitchManagement { ... }`; without one gPTP costs no time.
+        */
+        attribute kind : BridgeKind default BridgeKind::timeAware;
+        attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
+        attribute fabricLatency : DurationDistribution {
+            attribute :>> mean default 2E-6 [s];
+        }
+        attribute sharedBuffer : StorageCapacityValue[0..1];
+        attribute multicastEntries : Natural[0..1] {
+            doc /* Multicast forwarding table size (entries); `None`: unlimited. */
+        }
+        attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood {
+            doc /* What to do with a multicast frame no table entry matches. */
+        }
+        attribute loopProtection : LoopProtection default LoopProtection::none;
+        attribute allow : String[0..*] {
+            doc /* Configuration checks this bridge may fail on purpose. */
+        }
+        attribute isGrandmasterCapable : Boolean default false;
+        attribute parserDepth : StorageCapacityValue default 128 [B] {
+            doc /*
+                How deep the classifier looks into a frame (bytes): packets keep at least this many bytes
+                eagerly, and a TCAM rule beyond it never matches.
+            */
+        }
+        attribute tcamOnly : Boolean default false {
+            doc /* Require a TCAM egress decision for data crossing this bridge. */
+        }
+        part clock : PtpClock;
+        part egress : EgressPort;
+        part tcam[0..*] : TcamRule {
+            doc /*
+                Classifier rules on the frame's bytes, checked in order at ingress; the first match
+                acts.
+            */
+        }
+        part l2[0..1] : L2Forwarding {
+            doc /* VLAN admission and MAC forwarding on TCAM rules without an egress. */
+        }
+        part management[0..1] : SwitchManagement {
+            doc /* The controller on an internal port that runs the switch's gPTP and writes its tables. */
+        }
+        ref :>> localClock = clock;
+        port ports[0..*] : EthPort;
+    }
+
+    part def Nic {
+        doc /* A saved network has the shaper at the node instead. */
+        attribute txQueues : Natural default 8;
+        attribute interruptCoalescing : DurationValue default 0.0 [s];
+        attribute hwTimestamping : Boolean default true;
+        attribute shapingRate : BinaryDigitRateValue[0..1] {
+            doc /* Egress token-bucket rate for data; `None`: line rate. */
+        }
+        attribute shapingBurst : StorageCapacityValue default 1542.0 [B];
+    }
+
+    part def HostStack {
+        doc /* Software path between application and NIC (IP stack, driver, scheduler). */
+        attribute txProcessing : DurationDistribution;
+        attribute rxProcessing : DurationDistribution;
+        attribute reassemblyTimeout : DurationValue default 30.0 [s] {
+            doc /* IP fragment reassembly (Linux ipfrag_time). */
+        }
+        attribute reassemblyBuffer : StorageCapacityValue default 4194304.0 [B] {
+            doc /* Linux ipfrag_high_thresh. */
+        }
+        attribute rxSinkRate : BinaryDigitRateValue[0..1];
+        attribute rxSinkBuffer : StorageCapacityValue[0..1];
+    }
+
+    part def EndStation {
+        doc /*
+            Any network node with its own clock (sensor, ECU, actuator). Further ports (`port eth1 :
+            EthPort`) may have their own clocks: `part clock1 : PtpClock { :>> ethPort = "eth1"; }`.
+            Ports without one use `clock`. A station does not forward between its ports.
+        */
+        attribute isGrandmasterCapable : Boolean default false;
+        attribute gptpRelay : Boolean default false {
+            doc /* Relay gPTP `Sync`/`Follow_Up` as a boundary clock without L2 data switching. */
+        }
+        attribute timeDomain : String[0..1] {
+            doc /*
+                The gPTP domain whose time the station's applications use, by name; `None`: the first
+                domain that reaches it.
+            */
+        }
+        part clock : PtpClock;
+        part nic : Nic {
+            doc /* The shaper applies to each port. */
+        }
+        part stack : HostStack;
+        part egress : EgressPort;
+        part otherClocks[0..*] : PtpClock {
+            doc /* Further clocks, each tied to a port. */
+        }
+        ref :>> localClock = clock;
+        port eth : EthPort;
+        port otherPorts[0..*] : EthPort {
+            doc /* Further Ethernet ports. The station does not forward between its ports. */
+        }
+    }
+
+    attribute def ReleaseSpec {
+        doc /* Frame release relative to the node's localClock (so sync quality moves the bursts). */
+        attribute period : DurationValue[0..1] {
+            doc /* No library default: a stream without a period is not simulated (with a warning). */
+        }
+        attribute phase : DurationValue default 0.0 [s] {
+            doc /* Offset within period; equal phases = coherent bursts. */
+        }
+        attribute activeFraction : Real default 0.9 {
+            doc /* E.g. 0.9 = data spread over 90 % of the slot. */
+        }
+        attribute pattern : TxPattern default TxPattern::perLineBurst;
+        attribute linesPerFrame : Natural default 1;
+    }
+
+    attribute def PacketizationSpec {
+        doc /* Datagrams larger than mtu - ip/udp headers are IP-fragmented. */
+        attribute ipVersion : IpVersion default IpVersion::ipv4;
+        attribute mtu : StorageCapacityValue default 1500.0 [B];
+        attribute udpPayloadPerDatagram : StorageCapacityValue default 1472.0 [B];
+        attribute vlanTagged : Boolean default true;
+        attribute vid : Natural[0..1];
+        attribute pcp : Natural default 0;
+        attribute dscp : Natural default 0;
+    }
+
+    abstract flow def Stream {
+        doc /* A periodic application stream from one talker to one or more listeners. */
+        attribute criticality : Criticality default Criticality::bestEffort;
+        attribute deadline : DurationValue[0..1] {
+            doc /* Per datagram: its release -> its last byte delivered. */
+        }
+        attribute release : ReleaseSpec[0..1] {
+            doc /*
+                `None`: the talker's release (a sensor's), else the library default. A value given here
+                replaces the talker's whole release.
+            */
+        }
+        attribute packetization : PacketizationSpec[0..1] {
+            doc /* `None`: the talker's packetization (a sensor's), else the library default. */
+        }
+        attribute bytesPerFrame : StorageCapacityValue[0..1] {
+            doc /* `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`. */
+        }
+        attribute group : String[0..1] {
+            doc /* Multicast group: a talker's streams with the same group are sent once. */
+        }
+        attribute groupMac : String[0..1];
+        attribute udpMulticast : String[0..1] {
+            doc /* Explicit IPv4 multicast address and UDP destination port. */
+        }
+        attribute broadcast : Boolean default false {
+            doc /* Sent to ff:ff:ff:ff:ff:ff and flooded by every bridge. */
+        }
+    }
+
+    part def NetworkedSensor :> EndStation {
+        doc /* Scanning sensor: avgDataRate at frameRate, spread over release.activeFraction. */
+        attribute frameRate : FrequencyValue[0..1];
+        attribute avgDataRate : BinaryDigitRateValue[0..1];
+        attribute release : ReleaseSpec;
+        attribute packetization : PacketizationSpec;
+    }
+
+    part def ControlEcu :> EndStation {
+        doc /* Consumes sensor streams and drives actuators. May also host the grandmaster. */
+        attribute cores : Natural[0..1];
+    }
+
+    part def Mcu :> EndStation {
+        attribute cores : Natural[0..1];
+    }
+
+    part def Actuator :> EndStation {
+        attribute commandTimeout : DurationValue[0..1] {
+            doc /* Safe-state if no fresh command. */
+        }
+        attribute responseTime : DurationValue[0..1];
+    }
+
+    part def ControlLoop {
+        doc /* Sensor -> network -> controller -> network -> actuator -> plant -> sensor. */
+        attribute samplePeriod : DurationValue[0..1];
+        attribute executionModel : ExecutionModel default ExecutionModel::eventTriggered;
+        attribute delayCompensation : Boolean default false {
+            doc /* Use UdpDatagram.releaseTimestamp. */
+        }
+        attribute maxInputAge : DurationValue[0..1] {
+            doc /* Older inputs count as stale. */
+        }
+        ref controller[0..1] : ControlEcu;
+        ref inputs[0..*] : NetworkedSensor;
+        ref outputs[0..*] : Actuator;
+    }
+
+    enum def FrameSyncKind {
+        enum freeRunning;
+        enum domainClock;
+        enum externalSync;
+    }
+
+    attribute def FrameSync {
+        doc /* How a camera or periodic ECU pipeline schedules its frame ticks. */
+        attribute kind : FrameSyncKind default FrameSyncKind::freeRunning;
+        attribute domain : String[0..1];
+    }
+
+    part def MipiChannel {
+        doc /* A MIPI CSI-2 camera channel into an ECU port. */
+        attribute camera : String default "";
+        attribute inputPort : String default "";
+        attribute virtualChannel : Natural default 0;
+        attribute lanes : Natural default 1;
+        attribute laneRate : BinaryDigitRateValue default 0.0 [bit/s];
+        attribute frameRate : FrequencyValue default 0.0 [Hz];
+        attribute phase : DurationValue default 0.0 [s];
+        attribute activeFraction : Real default 0.8;
+        attribute bytesPerFrame : StorageCapacityValue default 0.0 [B];
+        attribute rxFifo : StorageCapacityValue[0..1];
+        attribute sync : FrameSync;
+        attribute driftPpm : Real[0..1];
+        ref ecu[0..1] : EndStation;
+    }
+
+    enum def PipelineInputKind {
+        enum mipiChannel;
+        enum ethStream;
+    }
+
+    attribute def PipelineInput {
+        doc /* An input source sampled by a periodic ECU processing pipeline. */
+        attribute kind : PipelineInputKind default PipelineInputKind::mipiChannel;
+        attribute channel : String[0..1];
+        attribute stream : String[0..1];
+    }
+
+    enum def PipelineTriggerKind {
+        enum mipiChannel;
+        enum ethStream;
+        enum periodic;
+    }
+
+    attribute def PipelineTrigger {
+        doc /* What triggers a reactive or periodic ECU processing pipeline. */
+        attribute kind : PipelineTriggerKind default PipelineTriggerKind::mipiChannel;
+        attribute channel : String[0..1];
+        attribute stream : String[0..1];
+        attribute frameRate : FrequencyValue[0..1];
+        attribute phase : DurationValue[0..1];
+        attribute sync : FrameSync[0..1];
+        attribute inputs : PipelineInput[0..*];
+        attribute requireFreshInput : Boolean[0..1];
+    }
+
+    part def Pipeline {
+        doc /* A reactive or periodic ECU processing pipeline: trigger -> processing delay -> Ethernet egress streams. */
+        attribute trigger : PipelineTrigger;
+        attribute processingDelay : DurationDistribution;
+        attribute decimation : Natural default 1;
+        attribute maxInFlight : Natural[0..1];
+        attribute emits : String[0..*];
+        ref ecu[0..1] : EndStation;
+    }
+
+    part def SimulationConfig {
+        doc /* Run control. Everything is overridable from the CLI with --set path=value. */
+        attribute duration : DurationValue default 1.0 [s];
+        attribute warmup : DurationValue default 0.0 [s];
+        attribute seed : Natural default 1;
+        attribute traceLevel : TraceLevel default TraceLevel::events;
+        attribute traceSampleInterval : DurationValue default 0.001 [s];
+        attribute replications : Natural default 1;
+        attribute captureFrames : Boolean default false;
+        attribute sweep : SweepAxis[0..*];
+    }
+
+    part def Environment {
+        doc /* The surroundings of the network. */
+        attribute ambientCelsius : Real default 25.0 {
+            doc /* Air temperature in degrees Celsius. */
+        }
+    }
+
+    attribute def Draft {
+        doc /* A value or part that is a placeholder until the modeller fills it in. */
+        attribute path : String default "" {
+            doc /* Model path of the drafted value (`cam.eth.linkSpeed`). */
+        }
+        attribute assumed : String default "" {
+            doc /* The value assumed, as text. */
+        }
+        attribute note : String default "" {
+            doc /* Why, or what the modeller should decide. */
+        }
+    }
+
+    part def L2Forwarding {
+        doc /* VLAN-aware unicast forwarding of a bridge: its tables. */
+        attribute vlans : VlanEntry[0..*];
+        attribute egressTags : EgressTag[0..*] {
+            doc /* Wire tagging of a VLAN's members; a member without an entry keeps the packet's tag. */
+        }
+        attribute pvids : PortVlan[0..*] {
+            doc /* The VLAN of untagged and priority-tagged ingress; a port without one admits neither. */
+        }
+        attribute staticEntries : StaticMacEntry[0..*];
+        attribute staticGroups : StaticGroupEntry[0..*];
+        attribute ingressPriority : PortPriority[0..*];
+        attribute ingressMeters : PortMeter[0..*];
+        attribute mirrorEnvelopes : PortEnvelope[0..*];
+        attribute floodUnknownUnicast : String[0..*] {
+            doc /* Eligible egress ports for unknown unicast, still limited to VLAN members. */
+        }
+        attribute floodUnknownMulticast : String[0..*];
+        attribute floodBroadcast : String[0..*];
+        attribute learning : MacLearning[0..1];
+    }
+
+    attribute def VlanEntry {
+        doc /* A VLAN's member ports and its forwarding database. VLAN 0: the untagged domain. */
+        attribute vid : Natural default 0;
+        attribute fid : Natural default 0;
+        attribute ports : String[0..*];
+    }
+
+    attribute def EgressTag {
+        attribute vid : Natural default 0;
+        attribute onPort : String default "";
+        attribute mode : VlanTagMode default VlanTagMode::tagged;
+    }
+
+    attribute def PortVlan {
+        attribute onPort : String default "";
+        attribute vid : Natural default 0;
+    }
+
+    attribute def PortPriority {
+        doc /* The queue of each PCP of a port's tagged ingress, before the TCAM rules. */
+        attribute onPort : String default "";
+        attribute queues : Integer[8] default (-1, -1, -1, -1, -1, -1, -1, -1) {
+            doc /* One per PCP; -1: no override. */
+        }
+        attribute includeDei : Boolean default false;
+    }
+
+    attribute def PortMeter {
+        doc /* An ingress token bucket with an exact rational bit rate. */
+        attribute onPort : String default "";
+        attribute traffic : MeterTraffic default MeterTraffic::broadcast;
+        attribute rateNumerator : BinaryDigitRateValue default 0 [bit/s];
+        attribute rateDenominator : Natural default 1;
+        attribute burst : StorageCapacityValue default 0 [B];
+    }
+
+    attribute def PortEnvelope {
+        doc /* An eight-byte monitor envelope that replaces a VLAN tag on this port. */
+        attribute onPort : String default "";
+        attribute prefix : String default "" {
+            doc /* The outer EtherType, two marker bytes and two control bytes. */
+        }
+    }
+
+    enum def ServoState {
+        enum unlocked;
+        enum locking;
+        enum locked;
+        enum holdover;
     }
 
     attribute def AutomotiveGptpProfile :> GptpProfile {
@@ -157,196 +960,25 @@ library package SysmlStdNet {
         attribute :>> asCapableStatic default false;
     }
 
-    part def GptpDomain {
-        doc /* One time domain. A system may hold several, each with its own profile and domainNumber; the lowest domainNumber is the main one. `grandmaster` names the GM clock. */
-        attribute profile : GptpProfile;
-        ref grandmaster : PtpClock;
-        attribute timeSource : TimeSource default TimeSource::oscillator; // what keeps the grandmaster's time
-        attribute timeStep : DurationValue[0..1];          // the grandmaster's time jumps by this (a GPS correction); absent: monotonic
-        attribute timeStepAt : DurationValue default 0.0 [s]; // when it jumps
-        attribute ptpEpoch : Real default 1767225637.0;    // PTP (TAI) seconds the GM reads at simulation start (2026-01-01 UTC)
-        attribute currentUtcOffset : Integer default 37;  // TAI - UTC seconds; hosts stamp data in UTC
-    }
-
-    // =====================================================================================
-    // 4. Physical network: ports, links, bridges, NICs
-    // =====================================================================================
-
-    port def EthPort {
-        doc /* A full-duplex Ethernet MAC/PHY port. */
-        attribute linkSpeed : BinaryDigitRateValue default 1.0E9 [bit/s]; // a link runs at the slower of its two ends
-        attribute phyTxLatency : DurationValue default 0.0 [s];
-        attribute phyRxLatency : DurationValue default 0.0 [s];
-        // Addressing. Absent: derived from the model's structure, unique by construction
-        // (MAC 02:00:<node>:00:<port>, IPv4 10.0.x.y, IPv6 fd00::<node>).
-        attribute macAddress : String[0..1];             // "02:00:5e:10:00:01"
-        attribute ipAddress : String[0..1];              // "192.168.1.10" or "fd00::10"
-        attribute prefixLength : Natural[0..1];
-        // VLAN membership: the VLANs this port carries; absent: its nativeVlan only.
-        attribute vlans : Natural[0..*] ordered;
-        attribute nativeVlan : Natural default 1;
-        // Configuration checks this port may fail on purpose: ("mac_clash: <reason>", ...).
-        attribute allow : String[0..*];
-    }
-
-    interface def EthLink {
-        doc /* Full-duplex cable. `delayAsymmetry` is the uncompensable part for gPTP. */
-        end port a : EthPort;
-        end port b : EthPort;
-        attribute propagationDelay : DurationValue default 2.5E-8 [s];
-        attribute delayAsymmetry : DurationValue default 0.0 [s]; // a->b is propagationDelay + delayAsymmetry/2
-        attribute bitErrorRate : Real default 0.0;
-        attribute allow : String[0..*]; // checks this link may fail on purpose ("l2_loop: <reason>")
-    }
-
     attribute def GateControlEntry {
-        attribute gateMask : Natural;      // bit i = queue i open
+        attribute gateMask : Natural;
         attribute interval : DurationValue;
     }
+
     attribute def GateControlList {
         doc /* 802.1Qbv schedule, phase-locked to the gPTP domain time. */
         attribute baseTime : DurationValue;
         attribute cycleTime : DurationValue;
-        attribute entries : GateControlEntry[1..*] ordered;
+        attribute entries : GateControlEntry[1..*];
     }
 
     part def EgressQueue {
         attribute trafficClass : Natural;
-        attribute capacity : StorageCapacityValue[0..1];  // absent: bounded only by the node's sharedBuffer
-        attribute idleSlope : BinaryDigitRateValue[0..1]; // CBS only
-        attribute occupancy : StorageCapacityValue;      // observed state
+        attribute capacity : StorageCapacityValue[0..1];
+        attribute idleSlope : BinaryDigitRateValue[0..1];
+        attribute occupancy : StorageCapacityValue;
     }
 
-    part def EgressPort {
-        doc /* One egress port with up to 8 traffic-class queues. */
-        attribute shaper : ShaperKind default ShaperKind::strictPriority;
-        attribute pcpToQueue : Natural[8] ordered;       // absent: identity (PCP p -> queue p, queue 7 served first)
-        attribute preemptionEnabled : Boolean default false;            // 802.1Qbu / 802.3br
-        attribute expressQueueMask : Natural default 128;
-        attribute gcl : GateControlList[0..1];
-        part queues : EgressQueue[1..8];
-    }
-
-    part def ManagementEvent {
-        doc /* Something a switch's controller does during the run (one after the other). */
-        attribute kind : ManagementEventKind default ManagementEventKind::settingsUpdate;
-        attribute atTime : DurationValue default 0.0 [s];             // simulation time
-        attribute tableWrites : Natural default 0;                     // settingsUpdate: switch table entries to write
-        attribute save : Boolean default true;                         // settingsUpdate: also write the settings to flash
-        attribute imageSize : StorageCapacityValue default 262144.0 [B]; // firmwareUpdate
-    }
-    part def SwitchManagement {
-        doc /* A switch's management controller: one CPU on an internal port of the switch core. It
-             * runs the gPTP of every port and every domain, writes the switch tables, keeps the
-             * settings in flash and updates itself. Timestamps are still taken at the ports; the
-             * messages wait for this CPU, so the ports and clocks can disturb each other.
-             * The default times are plausible, not from a data sheet: set your controller's.
-             * Its events are parts: `part update : ManagementEvent { ... }`. */
-        attribute internalPort : String default "port0";
-        attribute linkSpeed : BinaryDigitRateValue default 100.0E6 [bit/s];
-        attribute linkLatency : DurationValue default 5.0E-6 [s];      // front port to CPU, each way
-        attribute portTag : StorageCapacityValue default 4.0 [B];      // names the front port of a frame
-        attribute queueLimit : Natural default 32;                     // tasks waiting for the CPU; more are dropped
-        attribute ptpFirst : Boolean default false;                    // take waiting gPTP work before the rest
-        attribute ptpReceive : DurationDistribution { :>> mean default 20.0E-6 [s]; }   // CPU time per message
-        attribute ptpTransmit : DurationDistribution { :>> mean default 20.0E-6 [s]; }  // CPU time per message
-        attribute timestampRead : DurationDistribution { :>> mean default 50.0E-6 [s]; } // one timestamp over the register bus
-        attribute servoUpdate : DurationDistribution { :>> mean default 20.0E-6 [s]; }
-        attribute tableWrite : DurationDistribution { :>> mean default 100.0E-6 [s]; }  // one switch table entry
-        attribute backgroundPeriod : DurationValue[0..1];              // other periodic work; absent: none
-        attribute backgroundWork : DurationDistribution;
-        attribute flashSector : StorageCapacityValue default 4096.0 [B];
-        attribute flashSectorWrite : DurationDistribution { :>> mean default 45.0E-3 [s]; } // erase and program
-        attribute flashBlocksCpu : Boolean default true;               // code runs from the same flash
-        attribute settingsSize : StorageCapacityValue default 4096.0 [B];
-        attribute bootTime : DurationValue default 0.2 [s];
-        attribute bootResetsSwitch : Boolean default false;            // a reboot also stops forwarding and clears the tables
-        attribute coldStart : Boolean default false;                   // the run starts with the CPU booting
-    }
-
-    part def Bridge {
-        doc /* Switch. timeAware bridges correct gPTP for residence time; transparent ones do not.
-             * A switch whose gPTP is run by a controller on an internal port adds
-             * `part management : SwitchManagement { ... }`; without one gPTP costs no time. */
-        attribute kind : BridgeKind default BridgeKind::timeAware;
-        attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
-        attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }
-        attribute sharedBuffer : StorageCapacityValue[0..1]; // absent: unlimited
-        attribute multicastEntries : Natural[0..1]; // multicast forwarding table size; absent: unlimited
-        attribute unknownMulticast : UnknownMulticastAction default UnknownMulticastAction::flood;
-        attribute loopProtection : LoopProtection default LoopProtection::none; // not simulated; checked
-        attribute allow : String[0..*]; // checks this bridge may fail on purpose ("l2_loop: <reason>")
-        attribute parserDepth : StorageCapacityValue default 128.0 [B]; // how deep the classifier (TCAM) looks into a frame
-        part clock : PtpClock;
-        ref :>> localClock = clock;
-        attribute isGrandmasterCapable : Boolean default false;
-        port ports : EthPort[1..*];
-        part egress : EgressPort[1..*];
-    }
-
-    part def Nic {
-        attribute txQueues : Natural default 8;
-        attribute interruptCoalescing : DurationValue default 0.0 [s];
-        attribute hwTimestamping : Boolean default true;
-        // Egress token-bucket shaper for data (gPTP is not shaped). Absent: line rate, so a
-        // burst leaves back to back. Counted on the wire: frame + 20 B preamble and gap.
-        attribute shapingRate : BinaryDigitRateValue[0..1];
-        attribute shapingBurst : StorageCapacityValue default 1542.0 [B];
-    }
-    part def HostStack {
-        doc /* Software path between application and NIC (IP stack, driver, scheduler). */
-        attribute txProcessing : DurationDistribution;
-        attribute rxProcessing : DurationDistribution;
-        attribute reassemblyTimeout : DurationValue default 30.0 [s];     // IP fragment reassembly (Linux ipfrag_time)
-        attribute reassemblyBuffer : StorageCapacityValue default 4194304.0 [B]; // Linux ipfrag_high_thresh
-    }
-
-    part def EndStation {
-        doc /* Any network node with its own clock (sensor, ECU, actuator).
-             * Further ports (`port eth1 : EthPort`) may have their own clocks: `part clock1 : PtpClock { :>> ethPort = "eth1"; }`.
-             * Ports without one use `clock`. A station does not forward between its ports. */
-        attribute timeDomain : String[0..1]; // name of the GptpDomain whose time its applications use; absent: the first (lowest domainNumber) that reaches it
-        part clock : PtpClock;
-        ref :>> localClock = clock;
-        attribute isGrandmasterCapable : Boolean default false;
-        part nic : Nic;
-        part stack : HostStack;
-        port eth : EthPort;
-    }
-
-    // =====================================================================================
-    // 5. Traffic: streams, packetization, fragmentation
-    // =====================================================================================
-
-    attribute def ReleaseSpec {
-        doc /* Frame release relative to the node's localClock (so sync quality moves the bursts). */
-        attribute period : DurationValue;
-        attribute phase : DurationValue default 0.0 [s];     // offset within period; equal phases = coherent bursts
-        attribute activeFraction : Real default 0.9;     // e.g. 0.9 = data spread over 90 % of the slot
-        attribute pattern : TxPattern default TxPattern::perLineBurst;
-        attribute linesPerFrame : Natural default 1;
-    }
-
-    attribute def PacketizationSpec {
-        doc /* Datagrams larger than mtu - ip/udp headers are IP-fragmented. */
-        attribute ipVersion : IpVersion default IpVersion::ipv4;
-        attribute mtu : StorageCapacityValue default 1500.0 [B];
-        attribute udpPayloadPerDatagram : StorageCapacityValue default 1472.0 [B];
-        attribute vlanTagged : Boolean default true;
-        attribute pcp : Natural default 0;
-        attribute dscp : Natural default 0;
-    }
-
-    abstract flow def Stream {
-        doc /* A periodic application stream from one talker to one or more listeners. */
-        attribute criticality : Criticality default Criticality::bestEffort;
-        attribute release : ReleaseSpec;                // absent: the talker's release (sensors)
-        attribute packetization : PacketizationSpec;    // absent: the talker's packetization (sensors)
-        attribute bytesPerFrame : StorageCapacityValue[0..1]; // absent: talker avgDataRate / frameRate
-        attribute deadline : DurationValue[0..1];   // per datagram: its release -> its last byte delivered
-        attribute group : String[0..1];   // multicast group: a talker's streams with the same group are sent once
-        attribute broadcast : Boolean default false; // sent to ff:ff:ff:ff:ff:ff and flooded by every bridge
-    }
     abstract flow streams : Stream[0..*] nonunique;
 
     metadata def <stream> StreamMetadata :> SemanticMetadata {
@@ -358,45 +990,8 @@ library package SysmlStdNet {
         attribute payload : StorageCapacityValue;
         attribute ipVersion : IpVersion;
         attribute frameIndex : Natural;
-        attribute releaseTimestamp : DurationValue; // gPTP time at release, carried for delay compensation
+        attribute releaseTimestamp : DurationValue;
     }
-
-    // =====================================================================================
-    // 6. Applications: sensors, ECUs, actuators, control loops
-    // =====================================================================================
-
-    part def NetworkedSensor :> EndStation {
-        doc /* Scanning sensor: avgDataRate at frameRate, spread over release.activeFraction. */
-        attribute frameRate : FrequencyValue;
-        attribute avgDataRate : BinaryDigitRateValue;
-        attribute release : ReleaseSpec;
-        attribute packetization : PacketizationSpec;
-    }
-
-    part def ControlEcu :> EndStation {
-        doc /* Consumes sensor streams and drives actuators. May also host the grandmaster. */
-        attribute cores : Natural;
-    }
-
-    part def Actuator :> EndStation {
-        attribute commandTimeout : DurationValue;  // safe-state if no fresh command
-        attribute responseTime : DurationValue;
-    }
-
-    part def ControlLoop {
-        doc /* sensor -> network -> controller -> network -> actuator -> plant -> sensor. */
-        attribute samplePeriod : DurationValue;
-        attribute executionModel : ExecutionModel;
-        attribute delayCompensation : Boolean;     // use UdpDatagram.releaseTimestamp
-        attribute maxInputAge : DurationValue;     // older inputs count as stale
-        ref controller : ControlEcu;
-        ref inputs : NetworkedSensor[1..*];
-        ref outputs : Actuator[1..*];
-    }
-
-    // =====================================================================================
-    // 7. Static analysis formulas (interpreted by `rsysdsl net-check`)
-    // =====================================================================================
 
     calc def SerializationTime {
         doc /* Wire time of one frame incl. preamble+SFD(8) and IFG(12). */
@@ -404,18 +999,21 @@ library package SysmlStdNet {
         in linkBitsPerSecond : Real;
         return : Real = (frameBytes + 20.0) * 8.0 / linkBitsPerSecond;
     }
+
     calc def ActiveRate {
         doc /* Instantaneous talker rate while active = avg rate / activeFraction. */
         in avgBitsPerSecond : Real;
         in activeFraction : Real;
         return : Real = avgBitsPerSecond / activeFraction;
     }
+
     calc def CoherentBurstDelay {
         doc /* Critical instant: n frames of equal size arrive together; the last waits (n-1) serializations. */
         in n : Natural;
         in frameSeconds : Real;
         return : Real = (n - 1) * frameSeconds;
     }
+
     calc def ResidenceCorrectionError {
         doc /* Residual gPTP error of a time-aware bridge = residence time * rate-ratio error. */
         in residenceSeconds : Real;
@@ -423,28 +1021,22 @@ library package SysmlStdNet {
         return : Real = residenceSeconds * rateRatioErrorPpm * 1.0E-6;
     }
 
-    // =====================================================================================
-    // 8. Requirements templates
-    // =====================================================================================
-
     requirement def SyncAccuracy {
         doc /* Every slave clock stays within maxOffset of the grandmaster after settleTime. */
         attribute maxOffset : DurationValue;
         attribute settleTime : DurationValue;
     }
+
     requirement def StreamDeadline {
         doc /* Every frame of the stream is delivered within its deadline; at most maxLossRatio lost. */
         attribute maxLossRatio : Real;
     }
+
     requirement def LoopPerformance {
         doc /* Closed-loop cost and input age stay bounded. */
         attribute maxIae : Real;
         attribute maxStaleInputs : Natural;
     }
-
-    // =====================================================================================
-    // 9. Observability and simulation configuration
-    // =====================================================================================
 
     metadata def Probe {
         doc /* Marks an element whose internal state is traced; level overrides the global level. */
@@ -455,18 +1047,6 @@ library package SysmlStdNet {
     attribute def SweepAxis {
         doc /* One sweep dimension: a qualified feature path and its values (as text, parsed by type). */
         attribute featurePath : String;
-        attribute values : String[1..*] ordered;
-    }
-
-    part def SimulationConfig {
-        doc /* Run control. Everything is overridable from the CLI with --set path=value. */
-        attribute duration : DurationValue default 1.0 [s];
-        attribute warmup : DurationValue default 0.0 [s];
-        attribute seed : Natural default 1;
-        attribute replications : Natural default 1;
-        attribute traceLevel : TraceLevel default TraceLevel::events;
-        attribute traceSampleInterval : DurationValue default 1.0E-3 [s];
-        attribute captureFrames : Boolean default false;        // pcapng export of every frame
-        attribute sweep : SweepAxis[0..*];
+        attribute values : String[1..*];
     }
 }

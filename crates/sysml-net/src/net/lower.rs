@@ -286,9 +286,8 @@ fn lower_station(
         type_name,
         clock,
         ports,
-        other_clocks: st
-            .other_clocks
-            .iter()
+        other_clocks: sorted_clocks(&st.other_clocks)
+            .into_iter()
             .map(|c| PortClock {
                 clock: lower_clock(&c.clock, &format!("{ctx}.{}", c.name), w),
                 ..c.clone()
@@ -305,6 +304,13 @@ fn lower_station(
         cores: None,
         gptp_relay: st.gptp_relay,
     }
+}
+
+/// Further clocks in name order, like the ports.
+fn sorted_clocks(clocks: &[PortClock]) -> Vec<&PortClock> {
+    let mut v: Vec<&PortClock> = clocks.iter().collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
 }
 
 /// Ports in name order (the elaborator's BTreeMap order); a stable sort keeps duplicates in

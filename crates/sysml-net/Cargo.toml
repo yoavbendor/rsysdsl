@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Networked-sensor domain for rsysdsl: the SysmlStdNet SysML v2 library, IR elaboration, the net-config builder and a gPTP/TSN discrete-event network simulator with full state observability"
 
 [dependencies]
+sysml-dsl = { workspace = true }
+sysml-emit = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-sim = { workspace = true }
@@ -20,9 +22,6 @@ rnanoarrow = { workspace = true }
 # nanoarrow2parquet writer through rnanoarrow. Needs a C++23 compiler: GCC >= 12 or clang >= 16
 # (an older default, e.g. GCC 11 on Ubuntu 22.04: `CXX=g++-13 cargo build --features parquet`).
 parquet = ["rnanoarrow/parquet"]
-
-[dev-dependencies]
-sysml-emit = { workspace = true }
 
 [[example]]
 name = "network_wasm"

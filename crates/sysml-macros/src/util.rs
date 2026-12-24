@@ -599,6 +599,7 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "no_std_reflect",
         "tbd",
         "base",
+        "reference",
         "usage_name",
         "skip",
     ];

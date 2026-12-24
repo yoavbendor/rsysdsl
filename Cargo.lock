@@ -819,6 +819,7 @@ dependencies = [
  "rnanoarrow",
  "serde",
  "serde_json",
+ "sysml-dsl",
  "sysml-emit",
  "sysml-ir",
  "sysml-lift",

@@ -9,6 +9,7 @@
 
 pub mod index;
 pub mod ir;
+pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
