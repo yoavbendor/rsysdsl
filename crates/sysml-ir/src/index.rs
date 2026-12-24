@@ -4,7 +4,9 @@
 //! (base first), then the feature's typed definition, then the redefinitions written on the
 //! usage. `default` and bound values are treated alike: the most specific one wins.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::values::Feature;
 use crate::{
@@ -24,6 +26,8 @@ pub struct Index<'a> {
     /// The definitions of library packages: what they set is a default, not the model's choice.
     library: HashSet<String>,
     pub system_parts: Vec<&'a PartUsage>,
+    /// Trees already built, by definition and nesting depth.
+    trees: RefCell<HashMap<(String, usize), Rc<Feature>>>,
 }
 
 pub fn simple(name: &str) -> &str {
@@ -37,6 +41,7 @@ impl<'a> Index<'a> {
             requirements: HashMap::new(),
             library: HashSet::new(),
             system_parts: Vec::new(),
+            trees: RefCell::default(),
         };
         for p in &model.packages {
             ix.add_members(&p.members, p.is_library);
@@ -112,10 +117,20 @@ impl<'a> Index<'a> {
 
     /// Value tree of a definition, specializations first.
     pub fn def_tree(&self, name: &str) -> Feature {
-        self.def_tree_depth(name, 0)
+        Feature::clone(&self.def_tree_depth(name, 0))
     }
 
-    fn def_tree_depth(&self, name: &str, depth: usize) -> Feature {
+    fn def_tree_depth(&self, name: &str, depth: usize) -> Rc<Feature> {
+        let key = (simple(name).to_string(), depth);
+        if let Some(t) = self.trees.borrow().get(&key) {
+            return t.clone();
+        }
+        let t = Rc::new(self.build_tree(name, depth));
+        self.trees.borrow_mut().insert(key, t.clone());
+        t
+    }
+
+    fn build_tree(&self, name: &str, depth: usize) -> Feature {
         let mut t = Feature::default();
         if depth > 32 {
             return t;
@@ -212,7 +227,7 @@ impl<'a> Index<'a> {
         };
         let mut node = take(t, &key, &pu.redefines);
         if let Some(ty) = pu.type_names.first() {
-            let mut base = self.def_tree_depth(ty, depth + 1);
+            let mut base = Feature::clone(&self.def_tree_depth(ty, depth + 1));
             base.overlay(&node);
             base.ty = Some(simple(ty).to_string());
             base.order = node.order;
@@ -259,7 +274,7 @@ impl<'a> Index<'a> {
             }
         }
         if !p.type_name.is_empty() {
-            let mut base = self.def_tree_depth(&p.type_name, depth + 1);
+            let mut base = Feature::clone(&self.def_tree_depth(&p.type_name, depth + 1));
             base.overlay(&node);
             base.order = node.order;
             node = base;
