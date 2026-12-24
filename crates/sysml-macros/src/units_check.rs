@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Lit, Member, Pat, Path, Signature, Stmt, Type, UnOp};
 use sysml_core::units::{self, DimVal, UnitCheck, UNITS};
 
+use crate::expr_transpile::quantity_parts;
 use crate::util::{is_quantity_type, is_sysml_attr, KvArgs};
 
 // ---------------------------------------------------------------------------------------------
@@ -255,7 +256,7 @@ pub fn budget_role(kv: &KvArgs, field_name: &str, span: Span) -> syn::Result<Opt
     ))
 }
 
-fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
+pub(crate) fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
     match units::check_unit(unit) {
         UnitCheck::Ok(_) => return Ok(()),
         UnitCheck::BareOne => {
@@ -441,6 +442,7 @@ fn render(e: &Expr) -> String {
 trait DimEval {
     type V: Clone;
     fn leaf(&mut self, e: &Expr) -> Self::V;
+    fn unit(&self, unit: &syn::LitStr) -> Self::V;
     fn wildcard(&self) -> Self::V;
     fn unknown(&self) -> Self::V;
     fn mul(&self, a: Self::V, b: Self::V) -> Self::V;
@@ -467,6 +469,13 @@ fn walk<E: DimEval>(e: &Expr, ev: &mut E) -> syn::Result<E::V> {
             _ => ev.unknown(),
         },
         Expr::Path(_) | Expr::Field(_) => ev.leaf(e),
+        Expr::Call(c) => match quantity_parts(c)? {
+            Some((value, unit)) => {
+                walk(value, ev)?;
+                ev.unit(unit)
+            }
+            None => ev.unknown(),
+        },
         Expr::Cast(c) => walk(&c.expr, ev)?,
         Expr::Index(i) => walk(&i.expr, ev)?,
         Expr::MethodCall(m) => method(e, m, ev)?,
@@ -581,6 +590,9 @@ impl DimEval for ReqEval<'_> {
             _ => DimVal::UNKNOWN,
         }
     }
+    fn unit(&self, unit: &syn::LitStr) -> DimVal<'static> {
+        DimVal::from_unit(Box::leak(unit.value().into_boxed_str()))
+    }
     fn wildcard(&self) -> DimVal<'static> {
         DimVal::WILDCARD
     }
@@ -673,6 +685,9 @@ impl DimEval for ConstEval {
             },
         };
         known.unwrap_or_else(|| self.unknown())
+    }
+    fn unit(&self, unit: &syn::LitStr) -> TokenStream {
+        quote!(::sysml_dsl::core_contracts::units::DimVal::from_unit(#unit))
     }
     fn wildcard(&self) -> TokenStream {
         quote!(::sysml_dsl::core_contracts::units::DimVal::WILDCARD)

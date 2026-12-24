@@ -312,6 +312,15 @@ package Oven {
         then assign oven.starts := oven.starts + 1;
     }
 
+    action def Preheat {
+        inout oven : Oven;
+        in extra : Real;
+        assign oven.warmUp := oven.warmUp + 0.5 [s] - (extra * 2.0) [s];
+        then if oven.warmUp > 3.0 [s] {
+            assign oven.warmUp := 3.0 [s];
+        }
+    }
+
     action def Finish {
         inout oven : Oven;
         inout speaker : Occurrences::Occurrence;
@@ -375,6 +384,8 @@ fn behavior_becomes_rust_and_comes_back() {
         "for i in 1..=3 {",
         "speaker.send(Beep { volume: i as f64 * 0.5 });",
         "let full = crate::oven::limited(level, 1.0);",
+        r#"oven.warm_up = oven.warm_up + Quantity::new(0.5, "s") - Quantity::new(extra * 2.0, "s");"#,
+        r#"if oven.warm_up > Quantity::new(3.0, "s") {"#,
         "#[sysml::entry(crate::oven::switch_off(subject))]",
         "#[sysml::transition(after = subject.warm_up, to = Hot)]",
     ] {

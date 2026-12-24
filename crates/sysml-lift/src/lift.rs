@@ -549,7 +549,7 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
 }
 
 /// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
-fn is_unit(e: &ast::Expr) -> bool {
+pub(crate) fn is_unit(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Literal(l) => !matches!(l, ast::Literal::String(_)),
         ast::ExprKind::Ref(_) => true,
@@ -559,7 +559,7 @@ fn is_unit(e: &ast::Expr) -> bool {
     }
 }
 
-fn clean_lifted_unit(raw: &str) -> String {
+pub(crate) fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);

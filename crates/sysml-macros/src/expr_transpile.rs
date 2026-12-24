@@ -13,6 +13,7 @@ use syn::{
     ExprPath, ExprUnary, Ident, Lit, Member, Path, UnOp,
 };
 
+use crate::field_names::quoted;
 use crate::util::snake_to_camel;
 
 /// Transpilation target context controlling identifier resolution and allowed callees.
@@ -331,6 +332,15 @@ impl Translator<'_> {
                 "only direct calls to modeled `#[sysml::calc]` functions are allowed inside `#[sysml::calc]`",
             );
         };
+        if let Some((value, unit)) = quantity_parts(call)? {
+            let (sysml, rust) = self.visit(value)?;
+            let sysml = match value {
+                Expr::Binary(_) | Expr::Unary(_) | Expr::If(_) => format!("({sysml})"),
+                _ => sysml,
+            };
+            let unit_ref = unit_reference(&unit.value());
+            return Ok((format!("{sysml} [{unit_ref}]"), quote!(#path(#rust, #unit))));
+        }
         let args = call.args.iter().map(|arg| self.visit(arg));
         let (sysml, rust): (Vec<_>, Vec<_>) =
             args.collect::<syn::Result<Vec<_>>>()?.into_iter().unzip();
@@ -418,6 +428,51 @@ fn operand(sysml: String, e: &Expr) -> String {
         Expr::If(_) => format!("({sysml})"),
         _ => sysml,
     }
+}
+
+/// `Quantity::new(value, "unit")`: the value and the unit, which has to be a known one.
+pub fn quantity_parts(call: &ExprCall) -> syn::Result<Option<(&Expr, &syn::LitStr)>> {
+    let Expr::Path(f) = &*call.func else {
+        return Ok(None);
+    };
+    let mut names = f.path.segments.iter().rev().map(|s| s.ident.to_string());
+    if (names.next().as_deref(), names.next().as_deref()) != (Some("new"), Some("Quantity")) {
+        return Ok(None);
+    }
+    let mut args = call.args.iter();
+    let (
+        Some(value),
+        Some(Expr::Lit(ExprLit {
+            lit: Lit::Str(unit),
+            ..
+        })),
+        None,
+    ) = (args.next(), args.next(), args.next())
+    else {
+        return refuse(call, "write the unit out: `Quantity::new(value, \"K\")`");
+    };
+    crate::units_check::validate_unit_str(&unit.value(), unit.span())?;
+    Ok(Some((value, unit)))
+}
+
+/// `W/°C` -> `W/'°C'`: a unit as an expression over the names of the library.
+fn unit_reference(unit: &str) -> String {
+    let mut out = String::new();
+    let mut atom = String::new();
+    for c in unit.chars().chain(['\0']) {
+        if matches!(c, '*' | '/' | '^' | '(' | ')' | '\0') {
+            let name = std::mem::take(&mut atom);
+            match name.trim_start_matches('-').parse::<u32>() {
+                Ok(_) => out += &name,
+                Err(_) if name.is_empty() => {}
+                Err(_) => out += &quoted(name.trim()),
+            }
+            out.extend((c != '\0').then_some(c));
+        } else {
+            atom.push(c);
+        }
+    }
+    out
 }
 
 fn extract_single_block_expr(block: &syn::Block) -> syn::Result<&Expr> {

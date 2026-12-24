@@ -11,9 +11,10 @@ use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, Un
 use sysmlv2_syntax::parser::parse_source;
 
 use crate::codegen::{
-    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, to_pascal_ident, to_snake_ident,
+    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident, to_snake_ident,
 };
 use crate::codegen_structure::Enums;
+use crate::lift::{clean_lifted_unit, is_unit};
 
 type Res<T> = Result<T, String>;
 
@@ -600,11 +601,7 @@ impl<'b> Code<'b> {
             }
             ActionNode::Assign { target, value } => {
                 let (target, want) = self.expr_text(target)?;
-                if want == Ty::Quantity {
-                    return Err(format!("`{target}` has a unit"));
-                }
-                let (value, ty) = self.expr_text(value)?;
-                let value = coerce(value, &ty, &want)?;
+                let value = self.value(&parse_expr(value)?, &want)?;
                 self.line(level, &format!("{target} = {value};"));
             }
             ActionNode::If {
@@ -743,11 +740,10 @@ impl<'b> Code<'b> {
             let field = attributes.iter().find(|a| a.name.as_ref() == Some(name));
             let field = field.ok_or(format!("`{item}` has no `{name}`"))?;
             let want = self.all.attribute_type(field)?;
-            let (value, ty) = self.expr(value)?;
             fields.push(format!(
                 "{}: {}",
                 rust_name(name)?,
-                coerce(value, &ty, &want)?
+                self.value(value, &want)?
             ));
         }
         match fields.is_empty() {
@@ -782,6 +778,39 @@ impl<'b> Code<'b> {
         self.expr(&parse_expr(text)?)
     }
 
+    /// The expression as a value of the type `want`.
+    fn value(&self, e: &Expr, want: &Ty) -> Res<String> {
+        match want {
+            Ty::Quantity => self.quantity(e),
+            _ => {
+                let (value, ty) = self.expr(e)?;
+                coerce(value, &ty, want)
+            }
+        }
+    }
+
+    /// A quantity: written out, a value of the model, or a sum of such.
+    fn quantity(&self, e: &Expr) -> Res<String> {
+        let sum = match &e.kind {
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::Add => Some(('+', lhs, rhs)),
+                BinaryOp::Sub => Some(('-', lhs, rhs)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((symbol, lhs, rhs)) = sum {
+            let (a, mut b) = (self.quantity(lhs)?, self.quantity(rhs)?);
+            if matches!(rhs.kind, ExprKind::Binary { .. }) {
+                b = format!("({b})");
+            }
+            return Ok(format!("{a} {symbol} {b}"));
+        }
+        let (value, ty) = self.expr(e)?;
+        coerce(value, &ty, &Ty::Quantity)
+            .map_err(|_| format!("`{}` has no unit, and one is needed", print(e)))
+    }
+
     fn expr(&self, e: &Expr) -> Res<(String, Ty)> {
         let no = || Err(format!("no Rust form for `{}`", print(e)));
         match &e.kind {
@@ -802,6 +831,19 @@ impl<'b> Code<'b> {
                     at = self.member(at, last(m))?;
                 }
                 Ok(at)
+            }
+            ExprKind::Bracket { target, arg } if is_unit(arg) => {
+                // The parentheses of `(a * b) [s]` are those of the call.
+                let number = match &target.kind {
+                    ExprKind::Sequence(items) if items.len() == 1 => &items[0],
+                    _ => &**target,
+                };
+                let value = self.value(number, &Ty::Real)?;
+                let unit = clean_lifted_unit(&print(arg));
+                if !is_checked_si_unit(&unit) {
+                    return Err(format!("`{unit}` is not a unit that the Rust form knows"));
+                }
+                Ok((format!("Quantity::new({value}, \"{unit}\")"), Ty::Quantity))
             }
             ExprKind::Sequence(items) if items.len() == 1 => {
                 let (v, ty) = self.expr(&items[0])?;
@@ -884,6 +926,9 @@ impl<'b> Code<'b> {
             // The generated code converts every number itself.
             let ty = if gives_bool { Ty::Bool } else { Ty::Real };
             return Some(Ok((format!("{} {symbol} {}", a.0, b.0), ty)));
+        }
+        if gives_bool && (&a.1, &b.1) == (&Ty::Quantity, &Ty::Quantity) {
+            return Some(Ok((format!("{} {symbol} {}", a.0, b.0), Ty::Bool)));
         }
         Some(same_type(a, b).and_then(|(a, b, ty)| {
             if symbol == "/" && ty == Ty::Int {

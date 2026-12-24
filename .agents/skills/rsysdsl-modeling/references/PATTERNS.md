@@ -1094,6 +1094,7 @@ pub mod pump_line_products {
 | You want | Write | SysML |
 | --- | --- | --- |
 | steps | `#[sysml::action] pub fn stop(pump: &mut Pump) { pump.on = false; }` | `action def` with `assign`, `if`, `while`, `for`, `send`, and calls of other actions |
+| a step that sets a value with a unit | `tank.level = tank.level + Quantity::new(0.5, "m");` | `assign tank.level := tank.level + 0.5 [m];` |
 | on entering / while in / on leaving a state | `#[sysml::entry(stop(subject))]`, `#[sysml::during(..)]`, `#[sysml::exit(..)]` on the variant | `entry` / `do` / `exit action` |
 | on a transition | `effect = heat(subject, event.wanted)` | `do action` of the transition |
 | after a time | `after = subject.longest_heating` or `after = 60` (seconds) | `accept after` |

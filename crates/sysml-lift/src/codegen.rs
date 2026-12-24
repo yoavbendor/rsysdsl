@@ -1832,7 +1832,7 @@ fn lifted_attr_needs_dimensionless(a: &AttributeUsage) -> bool {
 /// `true` if `unit` is accepted by the DSL's closed, OMG-resolvable SI unit table. Otherwise the
 /// lifted attribute is marked `custom_unit` (a unit defined by the source model or another
 /// library, e.g. `'%'`, `kN`, `SI::kg`), which opts out of the compile-time unit/dimension checks.
-fn is_checked_si_unit(unit: &str) -> bool {
+pub(crate) fn is_checked_si_unit(unit: &str) -> bool {
     matches!(
         sysml_core::units::check_unit(unit),
         sysml_core::units::UnitCheck::Ok(_)
