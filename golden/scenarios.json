@@ -1,0 +1,719 @@
+{
+  "ok": true,
+  "nominal": {
+    "model": "Apollo11PoweredDescentModel",
+    "passed": 4,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "HLR-R002",
+        "req_name": "LunarLanderSoftLandingRequirement",
+        "status": "pass",
+        "scenario": "nominal_tranquility_base_landing",
+        "satisfied_by": "ApolloSpacecraft.lunarModule",
+        "evidence": {
+          "actual_horizontal_velocity_m_s": 0.22,
+          "actual_landing_zone_deviation_m": 185.0,
+          "actual_vertical_velocity_m_s": 0.835,
+          "final_phase": "lunarSurfaceOps",
+          "max_horizontal_velocity_m_s": 0.5,
+          "max_landing_zone_deviation_m": 1000.0,
+          "max_vertical_velocity_m_s": 2.0
+        },
+        "message": "Soft landing within Tranquility Base limits achieved"
+      },
+      {
+        "req_id": "CLR-R050",
+        "req_name": "LMDSVelocityLimits",
+        "status": "pass",
+        "scenario": "nominal_tranquility_base_landing",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleDescentStage",
+        "evidence": {
+          "actual_horizontal_velocity_m_s": 0.22,
+          "actual_vertical_velocity_m_s": 0.835,
+          "limit_horizontal_velocity_m_s": 1.22,
+          "limit_vertical_velocity_m_s": 3.05
+        },
+        "message": "Touchdown velocities within footpad structural limits"
+      },
+      {
+        "req_id": "CLR-R057",
+        "req_name": "DPSThrottlingRange",
+        "status": "pass",
+        "scenario": "nominal_tranquility_base_landing",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleDescentStage",
+        "evidence": {
+          "actual_max_throttle_percent": 100.0,
+          "actual_min_throttle_percent": 10.0,
+          "required_max_throttle_percent": 100.0,
+          "required_min_throttle_percent": 10.0
+        },
+        "message": "DPS throttling range covers 10%..100%"
+      },
+      {
+        "req_id": "CLR-R058",
+        "req_name": "LMASBurnDuration",
+        "status": "pass",
+        "scenario": "nominal_tranquility_base_landing",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleAscentStage",
+        "evidence": {
+          "actual_ascent_burn_duration_s": 388.515,
+          "max_ascent_burn_duration_s": 400.0,
+          "remaining_descent_propellant_kg": 979.805
+        },
+        "message": "LMAS ascent burn achieves lunar orbit within 400 s limit"
+      }
+    ]
+  },
+  "fault_injection": {
+    "model": "Apollo11PoweredDescentModel",
+    "passed": 1,
+    "failed": 3,
+    "all_passed": false,
+    "verdicts": [
+      {
+        "req_id": "HLR-R002",
+        "req_name": "LunarLanderSoftLandingRequirement",
+        "status": "fail",
+        "scenario": "fault_dps_throttle_stuck_65pct",
+        "satisfied_by": "ApolloSpacecraft.lunarModule",
+        "evidence": {
+          "actual_horizontal_velocity_m_s": 1.67,
+          "actual_landing_zone_deviation_m": 1420.0,
+          "actual_vertical_velocity_m_s": 4.2,
+          "final_phase": "abortToLunarOrbit",
+          "max_horizontal_velocity_m_s": 0.5,
+          "max_landing_zone_deviation_m": 1000.0,
+          "max_vertical_velocity_m_s": 2.0
+        },
+        "message": "Soft landing envelope violated"
+      },
+      {
+        "req_id": "CLR-R050",
+        "req_name": "LMDSVelocityLimits",
+        "status": "fail",
+        "scenario": "fault_dps_throttle_stuck_65pct",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleDescentStage",
+        "evidence": {
+          "actual_horizontal_velocity_m_s": 1.67,
+          "actual_vertical_velocity_m_s": 4.2,
+          "limit_horizontal_velocity_m_s": 1.22,
+          "limit_vertical_velocity_m_s": 3.05
+        },
+        "message": "Footpad touchdown velocity structural limit exceeded"
+      },
+      {
+        "req_id": "CLR-R057",
+        "req_name": "DPSThrottlingRange",
+        "status": "fail",
+        "scenario": "fault_dps_throttle_stuck_65pct",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleDescentStage",
+        "evidence": {
+          "actual_max_throttle_percent": 100.0,
+          "actual_min_throttle_percent": 65.0,
+          "required_max_throttle_percent": 100.0,
+          "required_min_throttle_percent": 10.0
+        },
+        "message": "DPS throttling range degraded below 10%..100% envelope"
+      },
+      {
+        "req_id": "CLR-R058",
+        "req_name": "LMASBurnDuration",
+        "status": "pass",
+        "scenario": "fault_dps_throttle_stuck_65pct",
+        "satisfied_by": "ApolloSpacecraft.lunarModule.lunarModuleAscentStage",
+        "evidence": {
+          "actual_ascent_burn_duration_s": 388.515,
+          "max_ascent_burn_duration_s": 400.0,
+          "remaining_descent_propellant_kg": 990.22
+        },
+        "message": "LMAS ascent burn achieves lunar orbit within 400 s limit"
+      }
+    ]
+  },
+  "microwave_nominal": {
+    "model": "MicrowaveModel",
+    "passed": 1,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "MW-001",
+        "req_name": "MagnetronRfOutputRequirement",
+        "status": "pass",
+        "scenario": "microwave_reheat_nominal",
+        "satisfied_by": "MicrowaveOven.rfCooking.magnetron",
+        "evidence": {
+          "absorbed_energy_j": 93139.2,
+          "final_state": "standby",
+          "min_rf_output_while_cooking_w": 900.0,
+          "min_rf_power_w": 800.0,
+          "parameter_source": "MagnetronTube.radiativeOutputPower (model default)"
+        },
+        "message": "Magnetron RF output stayed >= 800 W while cooking"
+      }
+    ]
+  },
+  "microwave_door_open": {
+    "model": "MicrowaveModel",
+    "passed": 2,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "MW-001",
+        "req_name": "MagnetronRfOutputRequirement",
+        "status": "pass",
+        "scenario": "microwave_door_open_mid_cook",
+        "satisfied_by": "MicrowaveOven.rfCooking.magnetron",
+        "evidence": {
+          "absorbed_energy_j": 34937.29,
+          "final_state": "doorOpenCutoff",
+          "min_rf_output_while_cooking_w": 900.0,
+          "min_rf_power_w": 800.0,
+          "parameter_source": "MagnetronTube.radiativeOutputPower (model default)"
+        },
+        "message": "Magnetron RF output stayed >= 800 W while cooking"
+      },
+      {
+        "req_id": "MW-004",
+        "req_name": "DoorInterlockCutoffRequirement",
+        "status": "pass",
+        "scenario": "microwave_door_open_mid_cook",
+        "satisfied_by": "MicrowaveOven.controlSafety",
+        "evidence": {
+          "actual_cutoff_latency_s": 0.013,
+          "cutoff_complete_s": 45.013,
+          "door_opened_s": 45.0,
+          "final_rf_power_w": 0.0,
+          "final_state": "doorOpenCutoff",
+          "ftti_ms": 20,
+          "injected_fmea": [],
+          "max_cutoff_latency_s": 0.02,
+          "monitor_interlock_reported_open": true,
+          "primary_interlock_reported_open": true,
+          "rejected_events": [],
+          "safe_state": "doorOpenCutoff"
+        },
+        "message": "HV/RF cut off and safe state reached within the 20 ms limit after door opening"
+      }
+    ]
+  },
+  "microwave_primary_interlock_welded": {
+    "model": "MicrowaveModel",
+    "passed": 2,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "MW-001",
+        "req_name": "MagnetronRfOutputRequirement",
+        "status": "pass",
+        "scenario": "microwave_door_open_primary_interlock_welded",
+        "satisfied_by": "MicrowaveOven.rfCooking.magnetron",
+        "evidence": {
+          "absorbed_energy_j": 34939.619,
+          "final_state": "doorOpenCutoff",
+          "min_rf_output_while_cooking_w": 900.0,
+          "min_rf_power_w": 800.0,
+          "parameter_source": "MagnetronTube.radiativeOutputPower (model default)"
+        },
+        "message": "Magnetron RF output stayed >= 800 W while cooking"
+      },
+      {
+        "req_id": "MW-004",
+        "req_name": "DoorInterlockCutoffRequirement",
+        "status": "pass",
+        "scenario": "microwave_door_open_primary_interlock_welded",
+        "satisfied_by": "MicrowaveOven.controlSafety",
+        "evidence": {
+          "actual_cutoff_latency_s": 0.016,
+          "cutoff_complete_s": 45.016,
+          "door_opened_s": 45.0,
+          "final_rf_power_w": 0.0,
+          "final_state": "doorOpenCutoff",
+          "ftti_ms": 20,
+          "injected_fmea": [
+            {
+              "effect": "DoorOpenNotReportedByPrimaryInterlock",
+              "failure_mode": "ContactsWeldedClosed",
+              "part": "PrimaryDoorInterlock"
+            }
+          ],
+          "max_cutoff_latency_s": 0.02,
+          "monitor_interlock_reported_open": true,
+          "primary_interlock_reported_open": false,
+          "rejected_events": [],
+          "safe_state": "doorOpenCutoff"
+        },
+        "message": "HV/RF cut off and safe state reached within the 20 ms limit after door opening"
+      }
+    ]
+  },
+  "microwave_broken_interlock": {
+    "model": "MicrowaveModel",
+    "passed": 1,
+    "failed": 1,
+    "all_passed": false,
+    "verdicts": [
+      {
+        "req_id": "MW-001",
+        "req_name": "MagnetronRfOutputRequirement",
+        "status": "pass",
+        "scenario": "microwave_door_open_both_interlocks_welded",
+        "satisfied_by": "MicrowaveOven.rfCooking.magnetron",
+        "evidence": {
+          "absorbed_energy_j": 93139.2,
+          "final_state": "standby",
+          "min_rf_output_while_cooking_w": 900.0,
+          "min_rf_power_w": 800.0,
+          "parameter_source": "MagnetronTube.radiativeOutputPower (model default)"
+        },
+        "message": "Magnetron RF output stayed >= 800 W while cooking"
+      },
+      {
+        "req_id": "MW-004",
+        "req_name": "DoorInterlockCutoffRequirement",
+        "status": "fail",
+        "scenario": "microwave_door_open_both_interlocks_welded",
+        "satisfied_by": "MicrowaveOven.controlSafety",
+        "evidence": {
+          "actual_cutoff_latency_s": 75.0,
+          "cutoff_complete_s": null,
+          "door_opened_s": 45.0,
+          "final_rf_power_w": 900.0,
+          "final_state": "standby",
+          "ftti_ms": 20,
+          "injected_fmea": [
+            {
+              "effect": "DoorOpenNotReportedByPrimaryInterlock",
+              "failure_mode": "ContactsWeldedClosed",
+              "part": "PrimaryDoorInterlock"
+            },
+            {
+              "effect": "RedundantDoorOpenDetectionLost",
+              "failure_mode": "ContactsWeldedClosed",
+              "part": "MonitorDoorInterlock"
+            }
+          ],
+          "max_cutoff_latency_s": 0.02,
+          "monitor_interlock_reported_open": false,
+          "primary_interlock_reported_open": false,
+          "rejected_events": [],
+          "safe_state": "doorOpenCutoff"
+        },
+        "message": "HV/RF not cut off within the 20 ms limit after door opening"
+      }
+    ]
+  },
+  "dishwasher_nominal": {
+    "model": "DishwasherModel",
+    "passed": 3,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "DW-002",
+        "req_name": "QuietOperationNoiseReq",
+        "status": "pass",
+        "scenario": "dishwasher_wash_nominal",
+        "satisfied_by": "Dishwasher.fluidicMech.washTub",
+        "evidence": {
+          "max_noise_db": 46.0,
+          "peak_emitted_noise_db": 31.0
+        },
+        "message": "Emitted acoustic noise stayed within 46 dB limit"
+      },
+      {
+        "req_id": "DW-003",
+        "req_name": "PeakMainsPowerBudgetReq",
+        "status": "pass",
+        "scenario": "dishwasher_wash_nominal",
+        "satisfied_by": "Dishwasher.power",
+        "evidence": {
+          "max_mains_power_w": 2200.0,
+          "peak_power_w": 1915.0
+        },
+        "message": "Peak mains power stayed within 2200 W budget"
+      },
+      {
+        "req_id": "DW-001",
+        "req_name": "HygienicWashTemperatureReq",
+        "status": "pass",
+        "scenario": "dishwasher_wash_nominal",
+        "satisfied_by": "Dishwasher.power.washHeater",
+        "evidence": {
+          "final_state": "idle",
+          "min_wash_temp_k": 333.15,
+          "peak_water_temp_k": 338.24
+        },
+        "message": "Wash water reached >= 333.15 K (60 C) hygienic temperature"
+      }
+    ]
+  },
+  "dishwasher_door_open": {
+    "model": "DishwasherModel",
+    "passed": 4,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "DW-002",
+        "req_name": "QuietOperationNoiseReq",
+        "status": "pass",
+        "scenario": "dishwasher_door_open_pause",
+        "satisfied_by": "Dishwasher.fluidicMech.washTub",
+        "evidence": {
+          "max_noise_db": 46.0,
+          "peak_emitted_noise_db": 31.0
+        },
+        "message": "Emitted acoustic noise stayed within 46 dB limit"
+      },
+      {
+        "req_id": "DW-003",
+        "req_name": "PeakMainsPowerBudgetReq",
+        "status": "pass",
+        "scenario": "dishwasher_door_open_pause",
+        "satisfied_by": "Dishwasher.power",
+        "evidence": {
+          "max_mains_power_w": 2200.0,
+          "peak_power_w": 1915.0
+        },
+        "message": "Peak mains power stayed within 2200 W budget"
+      },
+      {
+        "req_id": "DW-001",
+        "req_name": "HygienicWashTemperatureReq",
+        "status": "pass",
+        "scenario": "dishwasher_door_open_pause",
+        "satisfied_by": "Dishwasher.power.washHeater",
+        "evidence": {
+          "final_state": "idle",
+          "min_wash_temp_k": 333.15,
+          "peak_water_temp_k": 338.24
+        },
+        "message": "Wash water reached >= 333.15 K (60 C) hygienic temperature"
+      },
+      {
+        "req_id": "DW-004",
+        "req_name": "DoorOpenSafetyInterlockReq",
+        "status": "pass",
+        "scenario": "dishwasher_door_open_pause",
+        "satisfied_by": "Dishwasher.electronics",
+        "evidence": {
+          "cutoff_latency_s": 0.015,
+          "max_interlock_latency_s": 0.05
+        },
+        "message": "Door-open interlock cut heater and pump power within 50 ms"
+      }
+    ]
+  },
+  "dishwasher_flood_fault": {
+    "model": "DishwasherModel",
+    "passed": 2,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "DW-002",
+        "req_name": "QuietOperationNoiseReq",
+        "status": "pass",
+        "scenario": "dishwasher_flood_fault",
+        "satisfied_by": "Dishwasher.fluidicMech.washTub",
+        "evidence": {
+          "max_noise_db": 46.0,
+          "peak_emitted_noise_db": 31.0
+        },
+        "message": "Emitted acoustic noise stayed within 46 dB limit"
+      },
+      {
+        "req_id": "DW-003",
+        "req_name": "PeakMainsPowerBudgetReq",
+        "status": "pass",
+        "scenario": "dishwasher_flood_fault",
+        "satisfied_by": "Dishwasher.power",
+        "evidence": {
+          "max_mains_power_w": 2200.0,
+          "peak_power_w": 55.0
+        },
+        "message": "Peak mains power stayed within 2200 W budget"
+      }
+    ]
+  },
+  "power_tool_5ah": {
+    "model": "PowerToolsFamily",
+    "passed": 3,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "TOOL-001",
+        "req_name": "BatteryRuntimeRequirement",
+        "status": "pass",
+        "scenario": "power_tool_drill_5ah_nominal",
+        "satisfied_by": "CordlessDrill.base.battery",
+        "evidence": {
+          "actual_runtime_s": 590.0,
+          "min_runtime_s": 300.0,
+          "pack": "Pack5Ah"
+        },
+        "message": "Battery pack met >= 300 s sustained runtime requirement"
+      },
+      {
+        "req_id": "TOOL-002",
+        "req_name": "MotorThermalSafetyRequirement",
+        "status": "pass",
+        "scenario": "power_tool_drill_5ah_nominal",
+        "satisfied_by": "CordlessDrill.base.motor",
+        "evidence": {
+          "max_temp_rise_k": 45.0,
+          "motor_temp_rise_k": 30.79,
+          "state": "idle"
+        },
+        "message": "Motor temperature rise stayed within 45 K safety limit"
+      },
+      {
+        "req_id": "TOOL-003",
+        "req_name": "AcousticEmissionLimitRequirement",
+        "status": "pass",
+        "scenario": "power_tool_drill_5ah_nominal",
+        "satisfied_by": "CordlessDrill",
+        "evidence": {
+          "max_noise_db": 95.0,
+          "measured_noise_db": 79.0
+        },
+        "message": "Tool acoustic emission stayed within 95 dBA limit"
+      }
+    ]
+  },
+  "power_tool_2ah": {
+    "model": "PowerToolsFamily",
+    "passed": 2,
+    "failed": 1,
+    "all_passed": false,
+    "verdicts": [
+      {
+        "req_id": "TOOL-001",
+        "req_name": "BatteryRuntimeRequirement",
+        "status": "fail",
+        "scenario": "power_tool_drill_2ah_short_runtime",
+        "satisfied_by": "CordlessDrill.base.battery",
+        "evidence": {
+          "actual_runtime_s": 236.0,
+          "min_runtime_s": 300.0,
+          "pack": "Pack2Ah"
+        },
+        "message": "Battery pack depleted before 300 s minimum runtime"
+      },
+      {
+        "req_id": "TOOL-002",
+        "req_name": "MotorThermalSafetyRequirement",
+        "status": "pass",
+        "scenario": "power_tool_drill_2ah_short_runtime",
+        "satisfied_by": "CordlessDrill.base.motor",
+        "evidence": {
+          "max_temp_rise_k": 45.0,
+          "motor_temp_rise_k": 29.37,
+          "state": "idle"
+        },
+        "message": "Motor temperature rise stayed within 45 K safety limit"
+      },
+      {
+        "req_id": "TOOL-003",
+        "req_name": "AcousticEmissionLimitRequirement",
+        "status": "pass",
+        "scenario": "power_tool_drill_2ah_short_runtime",
+        "satisfied_by": "CordlessDrill",
+        "evidence": {
+          "max_noise_db": 95.0,
+          "measured_noise_db": 79.0
+        },
+        "message": "Tool acoustic emission stayed within 95 dBA limit"
+      }
+    ]
+  },
+  "power_tool_overheat": {
+    "model": "PowerToolsFamily",
+    "passed": 1,
+    "failed": 2,
+    "all_passed": false,
+    "verdicts": [
+      {
+        "req_id": "TOOL-001",
+        "req_name": "BatteryRuntimeRequirement",
+        "status": "fail",
+        "scenario": "power_tool_overheat_cutoff",
+        "satisfied_by": "CordlessDrill.base.battery",
+        "evidence": {
+          "actual_runtime_s": 170.0,
+          "min_runtime_s": 300.0,
+          "pack": "Pack5Ah"
+        },
+        "message": "Battery pack depleted before 300 s minimum runtime"
+      },
+      {
+        "req_id": "TOOL-002",
+        "req_name": "MotorThermalSafetyRequirement",
+        "status": "fail",
+        "scenario": "power_tool_overheat_cutoff",
+        "satisfied_by": "CordlessDrill.base.motor",
+        "evidence": {
+          "max_temp_rise_k": 45.0,
+          "motor_temp_rise_k": 45.01,
+          "state": "running"
+        },
+        "message": "Motor temperature rise exceeded 45 K safety limit"
+      },
+      {
+        "req_id": "TOOL-003",
+        "req_name": "AcousticEmissionLimitRequirement",
+        "status": "pass",
+        "scenario": "power_tool_overheat_cutoff",
+        "satisfied_by": "CordlessDrill",
+        "evidence": {
+          "max_noise_db": 95.0,
+          "measured_noise_db": 79.0
+        },
+        "message": "Tool acoustic emission stayed within 95 dBA limit"
+      }
+    ]
+  },
+  "ptp_gptp_spike": {
+    "model": "PtpSwitchModel",
+    "passed": 1,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "PTP-001",
+        "req_name": "SteadyStateSyncRequirement",
+        "status": "pass",
+        "scenario": "ptp_gptp_spike",
+        "satisfied_by": "PtpSwitchLan.sink",
+        "evidence": {
+          "bridge_final_us": 0.0,
+          "bridge_peak_us": 13.000024000018836,
+          "client0_final_us": 0.0,
+          "client0_peak_us": 32.5003384000063,
+          "client1_final_us": 0.0,
+          "client1_peak_us": 56.875209999978544,
+          "sync_samples": 159
+        },
+        "message": "All nodes converged within <= 2 us steady-state gPTP offset"
+      }
+    ]
+  },
+  "ptp_qos_protected": {
+    "model": "PtpSwitchModel",
+    "passed": 2,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "PTP-002",
+        "req_name": "CongestedPeakOffsetRequirement",
+        "status": "pass",
+        "scenario": "ptp_qos_protected",
+        "satisfied_by": "PtpSwitchLan.swCore",
+        "evidence": {
+          "q0_dropped": 0,
+          "q0_max_sojourn_us": 136.8,
+          "q1_dropped": 105849,
+          "q1_max_sojourn_us": 2672.089,
+          "sink_final_offset_us": 23.93667418289185,
+          "sink_peak_offset_us": 115.89872237396241,
+          "untagged_class": 0
+        },
+        "message": "Congested sink peak gPTP offset stayed <= 150 us under strict-priority QoS"
+      },
+      {
+        "req_id": "PTP-003",
+        "req_name": "ZeroPtpFrameDropsRequirement",
+        "status": "pass",
+        "scenario": "ptp_qos_protected",
+        "satisfied_by": "PtpSwitchLan.swCore",
+        "evidence": {
+          "ptp_dropped": 0,
+          "ptp_enqueued": 159,
+          "q0_enqueued": 119233,
+          "q1_enqueued": 131985,
+          "untagged_class": 0
+        },
+        "message": "Zero gPTP frames dropped on congested switch egress"
+      }
+    ]
+  },
+  "ptp_qos_unprotected": {
+    "model": "PtpSwitchModel",
+    "passed": 0,
+    "failed": 2,
+    "all_passed": false,
+    "verdicts": [
+      {
+        "req_id": "PTP-002",
+        "req_name": "CongestedPeakOffsetRequirement",
+        "status": "fail",
+        "scenario": "ptp_qos_unprotected",
+        "satisfied_by": "PtpSwitchLan.swCore",
+        "evidence": {
+          "q0_dropped": 0,
+          "q0_max_sojourn_us": 75.678,
+          "q1_dropped": 105934,
+          "q1_max_sojourn_us": 2678.169,
+          "sink_final_offset_us": -284.98987636566164,
+          "sink_peak_offset_us": 1109.9407905523776,
+          "untagged_class": 1
+        },
+        "message": "Congested sink peak gPTP offset exceeded 150 us limit"
+      },
+      {
+        "req_id": "PTP-003",
+        "req_name": "ZeroPtpFrameDropsRequirement",
+        "status": "fail",
+        "scenario": "ptp_qos_unprotected",
+        "satisfied_by": "PtpSwitchLan.swCore",
+        "evidence": {
+          "ptp_dropped": 90,
+          "ptp_enqueued": 69,
+          "q0_enqueued": 119074,
+          "q1_enqueued": 132059,
+          "untagged_class": 1
+        },
+        "message": "gPTP frames dropped on congested switch egress"
+      }
+    ]
+  },
+  "networked_sensors_baseline8": {
+    "model": "NetworkedSensorsModel",
+    "passed": 2,
+    "failed": 0,
+    "all_passed": true,
+    "verdicts": [
+      {
+        "req_id": "SyncWithin1us",
+        "req_name": "SyncWithin1us",
+        "status": "pass",
+        "scenario": "networked_sensors_baseline8",
+        "satisfied_by": "",
+        "evidence": {
+          "limit": "1000.0 ns",
+          "measured": "max |offset from GM| after 2 s = 14.0 ns (c2, 960780 samples)"
+        },
+        "message": "measured max |offset from GM| after 2 s = 14.0 ns (c2, 960780 samples); limit 1000.0 ns"
+      },
+      {
+        "req_id": "ControlStreamsOnTime",
+        "req_name": "ControlStreamsOnTime",
+        "status": "pass",
+        "scenario": "networked_sensors_baseline8",
+        "satisfied_by": "",
+        "evidence": {
+          "limit": "0.000001",
+          "measured": "0 of 720 frames late or lost (0) on sc1, sc2, cmd"
+        },
+        "message": "measured 0 of 720 frames late or lost (0) on sc1, sc2, cmd; limit 0.000001"
+      }
+    ]
+  }
+}

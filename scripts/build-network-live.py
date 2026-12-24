@@ -84,6 +84,7 @@ def main() -> None:
     parser.add_argument("model", nargs="+", type=Path, help="model .rs files (more than one: the page offers a choice), or the .sysml files of one model")
     parser.add_argument("-o", "--output", type=Path, required=True, help="the HTML page to write")
     parser.add_argument("--buckets", type=int, default=600, help="time buckets the run is drawn in")
+    parser.add_argument("--max-kib", type=int, help="fail when the WebAssembly module is larger than this")
     parser.add_argument("--rolling", action="store_true",
                         help="run on in real time until stopped, with adjustable multicast load; "
                              "the page keeps the last --buckets buckets of 50 ms")
@@ -103,7 +104,10 @@ def main() -> None:
         model_list.write_text("".join(f"{m}\n" for m in sources), encoding="utf-8")
         wasm = build_wasm(root, model_list=model_list)
     args.output.write_text(page(root, wasm, args.buckets, names, args.rolling), encoding="utf-8")
-    print(f"wrote {args.output.resolve()} ({wasm.stat().st_size // 1024} KiB module)")
+    kib = wasm.stat().st_size // 1024
+    print(f"wrote {args.output.resolve()} ({kib} KiB module)")
+    if args.max_kib and kib > args.max_kib:
+        raise SystemExit(f"error: the module has {kib} KiB, more than the budget of {args.max_kib}")
 
 
 if __name__ == "__main__":
