@@ -49,6 +49,13 @@ fn drop_construct(
     });
 }
 
+/// `#[sysml::satisfy]` has no place for the `r1` of `satisfy requirement r1 : Req;`.
+fn report_satisfy_name(s: &sysml_ir::SatisfyStmt, owner: &str, dropped: &mut Vec<RustDropped>, out: &mut String) {
+    if let Some(name) = &s.name {
+        drop_construct(("satisfy_name", name, owner), None, dropped, out);
+    }
+}
+
 /// Configuration options for generating Rust DSL source code from a lifted IR `Model`.
 #[derive(Debug, Clone)]
 pub struct CodegenOptions {
@@ -638,6 +645,9 @@ fn emit_rust_package(
             }
             PackageMember::RequirementUsage(ru) => {
                 if local_names.insert(to_pascal_ident(&ru.name)) {
+                    for s in &ru.satisfies {
+                        report_satisfy_name(s, &ru.name, dropped, out);
+                    }
                     emit_rust_specification(ru, global_defs, out);
                 }
             }
@@ -750,6 +760,7 @@ fn emit_package_links(
         let mut args = Vec::new();
         let kind = match m {
             PackageMember::Satisfy(s) => {
+                report_satisfy_name(s, &pkg.name, dropped, out);
                 args.push(format!("requirement = {}", text(&s.requirement)));
                 args.extend(s.by.iter().map(|b| format!("by = {}", text(b))));
                 args.extend(s.asserted.then(|| "assert".to_string()));
@@ -1151,6 +1162,9 @@ fn report_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
     for x in p.performs.iter().filter(|x| x.detail.is_some()) {
         let name = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
         drop_construct(("perform_detail", name, &p.name), Some("its arguments and steps"), dropped, out);
+    }
+    for s in &p.satisfies {
+        report_satisfy_name(s, &p.name, dropped, out);
     }
     for c in p.connections.iter().filter(|c| c.from.is_none() || c.to.is_none() || !c.attributes.is_empty()) {
         let name = c.name.as_deref().unwrap_or("");

@@ -503,6 +503,7 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
                 ::sysml_dsl::ir::SatisfyStmt {
                     asserted: #asserted,
                     is_typed: false,
+                    name: ::std::option::Option::None,
                     requirement: ::std::string::String::from(#requirement),
                     by: #by,
                     bindings: ::std::vec![],

@@ -2704,9 +2704,11 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
     let ref_target = first_references(&u.declaration);
     let typed_target = first_typed_by(&u.declaration).0;
     let is_typed = ref_target.is_none() && typed_target.is_some();
+    let mut name = u.declaration.id.name.as_ref().map(|n| n.value.clone());
+    // `satisfy requirement r1;` names nothing else: `r1` is the requirement.
     let req = ref_target
-        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .or(typed_target)
+        .or_else(|| name.take())
         .unwrap_or_default();
     let (asserted, by) = match &u.detail {
         ast::UsageDetail::Satisfy { asserted, by, .. } => {
@@ -2742,6 +2744,7 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
     SatisfyStmt {
         asserted,
         is_typed,
+        name,
         requirement: req,
         by,
         bindings,
@@ -2750,8 +2753,8 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
 
 fn lift_verify(u: &ast::Usage) -> VerifyStmt {
     let req = first_references(&u.declaration)
-        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .or_else(|| first_typed_by(&u.declaration).0)
+        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .unwrap_or_default();
     VerifyStmt {
         requirement: req,

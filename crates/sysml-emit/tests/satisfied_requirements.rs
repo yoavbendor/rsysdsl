@@ -41,6 +41,7 @@ fn every_place_of_a_satisfy_counts() {
         "part p { part q { satisfy requirement : Reqs::Mass; } }",
         "part def P { part q { part r { satisfy requirement : Reqs::Mass; } } }",
         "part def P; part p : P; satisfy Reqs::Mass by p;",
+        "part def P { satisfy requirement mine : Reqs::Mass; }",
         // Of a usage: the definition it is typed by.
         "requirement mass : Reqs::Mass; part def P { satisfy mass; }",
         "part def P { requirement mass : Reqs::Mass; satisfy mass; }",
@@ -67,6 +68,7 @@ fn a_name_means_what_its_scope_makes_of_it() {
         ("Power", "private import Reqs::*;", "Reqs::Power"),
         ("Power", "private import Other::Power;", "Other::Power"),
         ("Noise", "private import Reqs::**;", "Noise"),
+        ("Power", "private import Reqs::**;", "Reqs::Power"),
         // Unique in the whole model; two of one name are none.
         ("Mass", "", "Mass"),
         ("Power", "", ""),

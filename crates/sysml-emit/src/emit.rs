@@ -1700,9 +1700,11 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
     let ind = indent(level);
     let assert_kw = if s.asserted { "assert " } else { "" };
     if s.is_typed {
+        let name = s.name.as_deref().map(|n| format!(" {}", escape_sysml_name(n)));
         let _ = write!(
             out,
-            "{ind}{assert_kw}satisfy requirement : {}",
+            "{ind}{assert_kw}satisfy requirement{} : {}",
+            name.unwrap_or_default(),
             format_qualified(&s.requirement)
         );
     } else {

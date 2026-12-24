@@ -970,6 +970,9 @@ pub struct SatisfyStmt {
     pub asserted: bool,
     #[serde(default)]
     pub is_typed: bool,
+    /// `r1` in `satisfy requirement r1 : Req;`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub requirement: String,
     pub by: Option<String>,
     /// C3 / D6: requirement attributes bound to design values of the satisfying part. Emitted as
