@@ -141,8 +141,11 @@ pub fn path_to_sysml_string(path: &Path) -> String {
     }
 }
 
+/// A multiplicity: the lower bound, when it is given, and the upper one.
+pub type Multiplicity = (Option<String>, String);
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
-pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, String)>) {
+pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
         if let Some(last) = tp.path.segments.last() {
             let ident = last.ident.to_string();
@@ -496,7 +499,7 @@ impl KvArgs {
 }
 
 /// Parse a multiplicity string such as `"*"`, `"1..*"`, `"0..2"`, `"3"`.
-pub fn parse_multiplicity_str(s: &str) -> (Option<String>, String) {
+pub fn parse_multiplicity_str(s: &str) -> Multiplicity {
     let trimmed = s.trim().trim_start_matches('[').trim_end_matches(']');
     if let Some((l, u)) = trimmed.split_once("..") {
         (Some(l.trim().to_string()), u.trim().to_string())
@@ -505,8 +508,8 @@ pub fn parse_multiplicity_str(s: &str) -> (Option<String>, String) {
     }
 }
 
-/// Quote an `Option<(Option<String>, String)>` as `Option<sysml_ir::Multiplicity>`.
-pub fn quote_opt_mult(opt: &Option<(Option<String>, String)>) -> TokenStream {
+/// Quote an `Option<Multiplicity>` as `Option<sysml_ir::Multiplicity>`.
+pub fn quote_opt_mult(opt: &Option<Multiplicity>) -> TokenStream {
     match opt {
         Some((lower, upper)) => {
             let l = quote_opt_str(lower);

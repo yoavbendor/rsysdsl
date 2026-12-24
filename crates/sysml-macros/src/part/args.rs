@@ -1,0 +1,381 @@
+//! What the attributes of a part say: one type for each, with its parser.
+
+use proc_macro2::TokenStream;
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::{Expr, Ident, LitStr, Path, Token};
+
+use crate::util::{quote_vec_str, KvArgs};
+
+/// Parses `#[sysml::perform(execute_descent_burn: ExecuteDescentBurn)]`
+/// or `#[sysml::perform(execute_descent_burn: ExecuteDescentBurn, name = "executeDescentBurn")]`.
+pub struct PerformArgs {
+    pub local_name: Ident,
+    pub action_path: Path,
+    pub sysml_name: Option<String>,
+}
+
+impl Parse for PerformArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let local_name: Ident = input.parse()?;
+        let _colon: Token![:] = input.parse()?;
+        let action_path: Path = input.parse()?;
+        let mut sysml_name = None;
+        if input.peek(Token![,]) {
+            let _comma: Token![,] = input.parse()?;
+            let kv: KvArgs = input.parse()?;
+            sysml_name = kv.get_str("name");
+        }
+        Ok(Self {
+            local_name,
+            action_path,
+            sysml_name,
+        })
+    }
+}
+
+/// `#[sysml::perform("Crew::land", redefines = "land")]`: an action declared somewhere else.
+pub struct PerformRef {
+    pub path: String,
+    pub redefines: TokenStream,
+}
+
+impl Parse for PerformRef {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let path = input.parse::<LitStr>()?.value();
+        let mut redefines = Vec::new();
+        while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key != "redefines" {
+                return Err(syn::Error::new(key.span(), "only `redefines` can follow"));
+            }
+            input.parse::<Token![=]>()?;
+            redefines.push(input.parse::<LitStr>()?.value());
+        }
+        let redefines = quote_vec_str(&redefines);
+        Ok(PerformRef { path, redefines })
+    }
+}
+
+/// Right-hand side of one `bind(req_attr = ...)` entry of `#[sysml::satisfy]` (C3 / D6).
+pub enum BindTarget {
+    /// `self.motor.rated_power` (or `motor.rated_power`): Rust field path on the satisfying part.
+    Path(Vec<Ident>),
+    /// `budget(mass)`: the budget rollup total of the satisfying part's subtree for that role.
+    Budget(Ident),
+}
+
+/// One `req_attr = target` entry of `bind(...)`.
+pub struct BindArg {
+    pub req_field: Ident,
+    pub target: BindTarget,
+}
+
+impl Parse for BindArg {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let req_field: Ident = input.parse()?;
+        let _eq: Token![=] = input.parse()?;
+        if input.peek(Ident) && input.peek2(syn::token::Paren) {
+            let fork = input.fork();
+            let f: Ident = fork.parse()?;
+            if f == "budget" {
+                let _: Ident = input.parse()?;
+                let inner;
+                syn::parenthesized!(inner in input);
+                let role: Ident = inner.parse()?;
+                if !inner.is_empty() {
+                    return Err(inner.error("expected a single role: `budget(mass)`"));
+                }
+                return Ok(Self {
+                    req_field,
+                    target: BindTarget::Budget(role),
+                });
+            }
+        }
+        let expr: Expr = input.parse()?;
+        let mut segs = Vec::new();
+        fn walk(e: &Expr, out: &mut Vec<Ident>) -> bool {
+            match e {
+                Expr::Field(f) => {
+                    if !walk(&f.base, out) {
+                        return false;
+                    }
+                    match &f.member {
+                        syn::Member::Named(id) => {
+                            out.push(id.clone());
+                            true
+                        }
+                        syn::Member::Unnamed(_) => false,
+                    }
+                }
+                Expr::Path(p) if p.path.is_ident("self") => true,
+                Expr::Path(p) => match p.path.get_ident() {
+                    Some(id) => {
+                        out.push(id.clone());
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            }
+        }
+        if !walk(&expr, &mut segs) || segs.is_empty() {
+            return Err(syn::Error::new_spanned(
+                &expr,
+                "expected a field path of the satisfying part (`self.motor.rated_power`) or `budget(<role>)` in bind(...)",
+            ));
+        }
+        Ok(Self {
+            req_field,
+            target: BindTarget::Path(segs),
+        })
+    }
+}
+
+/// Parses `#[sysml::satisfy(req = ReqPath, id = "HLR-R002", by = "path")]`
+/// or shorthand `#[sysml::satisfy(ReqPath)]`, plus an optional
+/// `bind(req_attr = self.design.path, total_mass = budget(mass))` list (C3 / D6).
+pub struct ReqLinkArgs {
+    pub req_path: Path,
+    pub expected_id: Option<String>,
+    pub by: Option<String>,
+    pub asserted: bool,
+    pub raw_req_name: Option<String>,
+    pub bindings: Vec<BindArg>,
+}
+
+/// Split a `bind(...)` group (and its separating comma) out of an argument token stream.
+fn extract_bind_group(input: TokenStream) -> syn::Result<(TokenStream, Vec<BindArg>)> {
+    use proc_macro2::TokenTree;
+    let toks: Vec<TokenTree> = input.into_iter().collect();
+    let mut rest: Vec<TokenTree> = Vec::new();
+    let mut binds = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if let (TokenTree::Ident(id), Some(TokenTree::Group(g))) = (&toks[i], toks.get(i + 1)) {
+            if id == "bind" && g.delimiter() == proc_macro2::Delimiter::Parenthesis {
+                let list = syn::parse::Parser::parse2(
+                    Punctuated::<BindArg, Token![,]>::parse_terminated,
+                    g.stream(),
+                )?;
+                binds.extend(list);
+                i += 2;
+                // drop the comma that followed the group
+                if let Some(TokenTree::Punct(p)) = toks.get(i) {
+                    if p.as_char() == ',' {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+        }
+        rest.push(toks[i].clone());
+        i += 1;
+    }
+    // A trailing comma left before a removed group is harmless for the parsers below.
+    while matches!(rest.last(), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
+        rest.pop();
+    }
+    Ok((rest.into_iter().collect(), binds))
+}
+
+impl Parse for ReqLinkArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let all: TokenStream = input.parse()?;
+        let (rest, bindings) = extract_bind_group(all)?;
+        let mut out: ReqLinkArgs = syn::parse2(rest).map(|ReqLinkCore(c)| c)?;
+        out.bindings = bindings;
+        Ok(out)
+    }
+}
+
+struct ReqLinkCore(ReqLinkArgs);
+
+impl Parse for ReqLinkCore {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        // Support shorthand `#[sysml::satisfy(MyReq)]` or key-value `#[sysml::satisfy(req = MyReq, ...)]`
+        let lookahead = input.fork();
+        let is_kv = lookahead.parse::<Ident>().is_ok() && lookahead.peek(Token![=]);
+        if !is_kv {
+            let req_path: Path = input.parse()?;
+            let mut expected_id = None;
+            let mut by = None;
+            let mut asserted = false;
+            let mut raw_req_name = None;
+            if input.peek(Token![,]) {
+                let _comma: Token![,] = input.parse()?;
+                let kv: KvArgs = input.parse()?;
+                expected_id = kv.get_str("id");
+                by = kv.get_str("by");
+                asserted = kv.has_flag("assert");
+                raw_req_name = kv.get_str("requirement");
+            }
+            return Ok(Self(ReqLinkArgs {
+                req_path,
+                expected_id,
+                by,
+                asserted,
+                raw_req_name,
+                bindings: Vec::new(),
+            }));
+        }
+        let kv: KvArgs = input.parse()?;
+        let req_path = kv.get_path("req").ok_or_else(|| {
+            syn::Error::new(
+                input.span(),
+                "expected `req = RequirementType` in #[sysml::satisfy(...)] / #[sysml::verify(...)]",
+            )
+        })?;
+        Ok(Self(ReqLinkArgs {
+            req_path,
+            expected_id: kv.get_str("id"),
+            by: kv.get_str("by"),
+            asserted: kv.has_flag("assert"),
+            raw_req_name: kv.get_str("requirement"),
+            bindings: Vec::new(),
+        }))
+    }
+}
+
+/// Parses `#[sysml::connect(from = a.p1, to = b.p2)]` or
+/// `#[sysml::connect(interface = IfaceTy, name = "lmInterstage", from = a.p1, to = b.p2)]`.
+pub struct ConnectArgs {
+    pub interface_path: Option<Path>,
+    pub connection_type: Option<String>,
+    pub name: Option<String>,
+    pub from: End,
+    pub to: End,
+    /// `untyped = "interface"`: an `interface` without a definition.
+    pub untyped_interface: bool,
+    /// `tbd = "reason"`: without `interface = ...` an untyped placeholder channel (port
+    /// compatibility unchecked, protocol TBD); with an interface a typed connection marked TBD.
+    pub tbd: Option<(String, proc_macro2::Span)>,
+}
+
+/// One end of a `connect` or an `allocate`.
+pub struct End {
+    pub expr: Expr,
+    /// The SysML path, where it is not the Rust names in camelCase.
+    pub sysml: Option<String>,
+}
+
+impl End {
+    fn new(
+        expr: Option<Expr>,
+        sysml: Option<String>,
+        input: ParseStream,
+        missing: &str,
+    ) -> syn::Result<Self> {
+        let expr =
+            expr.ok_or_else(|| syn::Error::new(input.span(), format!("missing {missing}")))?;
+        Ok(Self { expr, sysml })
+    }
+}
+
+/// The text after `key =`.
+fn text(input: ParseStream) -> syn::Result<String> {
+    Ok(input.parse::<LitStr>()?.value())
+}
+
+impl Parse for ConnectArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let (mut interface_path, mut connection_type, mut name) = (None, None, None);
+        let (mut from, mut to, mut from_sysml, mut to_sysml) = (None, None, None, None);
+        let (mut tbd, mut untyped_interface) = (None, false);
+
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            let _eq: Token![=] = input.parse()?;
+            match key.to_string().as_str() {
+                "untyped" => {
+                    let s: LitStr = input.parse()?;
+                    if s.value() != "interface" {
+                        return Err(syn::Error::new(s.span(), "only `untyped = \"interface\"`"));
+                    }
+                    untyped_interface = true;
+                }
+                "tbd" => {
+                    let s: LitStr = input.parse()?;
+                    if s.value().trim().is_empty() {
+                        return Err(syn::Error::new(
+                            s.span(),
+                            "`tbd` needs a non-empty reason\n\
+                             help: say what is open, e.g. `tbd = \"protocol between A and B not in the ICD\"`",
+                        ));
+                    }
+                    tbd = Some((s.value(), s.span()));
+                }
+                "interface" => interface_path = Some(input.parse::<Path>()?),
+                "connection" => connection_type = Some(text(input)?),
+                "name" => name = Some(text(input)?),
+                "from" => from = Some(input.parse::<Expr>()?),
+                "to" => to = Some(input.parse::<Expr>()?),
+                "from_sysml" => from_sysml = Some(text(input)?),
+                "to_sysml" => to_sysml = Some(text(input)?),
+                other => {
+                    let what = format!("unknown key `{other}` in #[sysml::connect(...)]");
+                    return Err(syn::Error::new(key.span(), what));
+                }
+            }
+            input.parse::<Option<Token![,]>>()?;
+        }
+
+        Ok(Self {
+            interface_path,
+            connection_type,
+            name,
+            from: End::new(
+                from,
+                from_sysml,
+                input,
+                "`from = ...` in #[sysml::connect(...)]",
+            )?,
+            to: End::new(to, to_sysml, input, "`to = ...` in #[sysml::connect(...)]")?,
+            untyped_interface,
+            tbd,
+        })
+    }
+}
+
+/// Parses `#[sysml::allocate(from = logical_part, to = physical_part)]` or
+/// `#[sysml::allocate(name = "ctrlToMcu", from = logical_ctrl, to = mcu_hw)]`.
+pub struct AllocateArgs {
+    pub name: Option<String>,
+    pub from: End,
+    pub to: End,
+}
+
+impl Parse for AllocateArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut name = None;
+        let (mut from, mut to, mut from_sysml, mut to_sysml) = (None, None, None, None);
+
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            let _eq: Token![=] = input.parse()?;
+            match key.to_string().as_str() {
+                "name" => name = Some(text(input)?),
+                "from" => from = Some(input.parse::<Expr>()?),
+                "to" => to = Some(input.parse::<Expr>()?),
+                "from_sysml" => from_sysml = Some(text(input)?),
+                "to_sysml" => to_sysml = Some(text(input)?),
+                other => {
+                    let what = format!("unknown key `{other}` in #[sysml::allocate(...)]");
+                    return Err(syn::Error::new(key.span(), what));
+                }
+            }
+            input.parse::<Option<Token![,]>>()?;
+        }
+
+        Ok(Self {
+            name,
+            from: End::new(
+                from,
+                from_sysml,
+                input,
+                "`from = ...` in #[sysml::allocate(...)]",
+            )?,
+            to: End::new(to, to_sysml, input, "`to = ...` in #[sysml::allocate(...)]")?,
+        })
+    }
+}
