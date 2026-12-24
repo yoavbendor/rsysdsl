@@ -192,7 +192,8 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
 - `perform action a { ... }` in a part lost its arguments and steps on reading, without a word.
 - Comparisons in the state search that could never matter, and one formula written three times: removed.
 
-`scripts/planted-bugs.py` holds the list of files; a night covers one part of fourteen.
+`scripts/planted-bugs.py` holds the list of files. CI runs a quarter of it every
+week, not every night as planned: a night would cost more minutes than the rest of the CI together.
 `tests/planted-bugs.txt` lists the bugs that no test notices yet and may only get shorter. Still to join:
 `expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
 

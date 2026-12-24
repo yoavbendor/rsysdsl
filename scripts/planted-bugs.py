@@ -8,7 +8,7 @@ notices is a missing test, or code that makes no difference. Those that are know
 holds fails the run too.
 
     scripts/planted-bugs.py                      all of it (hours)
-    scripts/planted-bugs.py --shard 3/20         one part; CI takes the next part every night
+    scripts/planted-bugs.py --shard 3/4          one part; CI takes the next part every week
     scripts/planted-bugs.py --file crates/sysml-core/src/quantity.rs
 
 Needs `cargo install cargo-mutants --locked`.
@@ -28,7 +28,7 @@ KNOWN = ROOT / "tests/planted-bugs.txt"
 
 # The trusted core: each file, and the crates whose tests have to notice.
 CORE = {
-    "crates/sysml-core/src/units.rs": ["sysml-core", "sysml-emit"],
+    "crates/sysml-core/src/units.rs": ["sysml-core"],
     "crates/sysml-core/src/quantity.rs": ["sysml-core"],
     "crates/sysml-emit/src/audit.rs": ["sysml-emit", "sysml-lift"],
     "crates/sysml-lift/src/behavior.rs": ["sysml-lift"],
@@ -49,7 +49,7 @@ def known() -> Counter:
 def plant(file: str, packages: list[str], shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     """The outcome (`CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`) of each planted bug."""
     command = ["cargo", "mutants", "--file", file, "--output", str(out), "--jobs", str(jobs)]
-    command += ["--test-package", ",".join(packages), "--timeout", "120", "--no-shuffle", "--colors=never"]
+    command += ["--test-package", ",".join(packages), "--timeout", "60", "--no-shuffle", "--colors=never"]
     if shard:
         command += ["--shard", shard]
     out.mkdir(parents=True, exist_ok=True)

@@ -927,7 +927,9 @@ pub const fn assert_bind_units(req_src: &str, req_unit: &'static str, design_src
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::string::String;
 
     fn dim(unit: &str) -> Option<Dim> {
         parse_unit(unit).map(|u| u.dim)
@@ -949,6 +951,69 @@ mod tests {
         assert_eq!(dim("dB"), Some(ONE));
         assert_eq!(dim("L"), Some(VOL));
         assert_eq!(dim("°C"), Some(TEMP));
+    }
+
+    /// The definitions in base units, from the SI brochure (9th edition, table 4).
+    #[test]
+    fn derived_units_are_what_the_si_says() {
+        for (symbol, base) in [
+            ("Hz", "1/s"),
+            ("N", "kg*m/s^2"),
+            ("Pa", "kg/(m*s^2)"),
+            ("J", "kg*m^2/s^2"),
+            ("W", "kg*m^2/s^3"),
+            ("C", "A*s"),
+            ("V", "kg*m^2/(s^3*A)"),
+            ("F", "A^2*s^4/(kg*m^2)"),
+            ("Ω", "kg*m^2/(s^3*A^2)"),
+            ("S", "A^2*s^3/(kg*m^2)"),
+            ("Wb", "kg*m^2/(s^2*A)"),
+            ("T", "kg/(s^2*A)"),
+            ("H", "kg*m^2/(s^2*A^2)"),
+            ("lx", "cd/m^2"),
+            ("L", "m^3"),
+            ("ha", "m^2"),
+        ] {
+            assert_eq!(dim(symbol), dim(base), "{symbol}");
+        }
+        // Each base unit is a dimension of its own.
+        let base = ["m", "kg", "s", "A", "K", "mol", "cd", "bit"];
+        for (i, unit) in base.iter().enumerate() {
+            let mut exponents = [0; BASES];
+            exponents[i] = 1;
+            assert_eq!(dim(unit), Some(Dim(exponents)), "{unit}");
+            assert!(!dim(unit).unwrap().is_dimensionless());
+        }
+        assert!(dim("%").unwrap().is_dimensionless());
+    }
+
+    #[test]
+    fn powers_and_spaces() {
+        assert_eq!(dim("m^2"), Some(d(2, 0, 0, 0, 0, 0, 0)));
+        assert_eq!(dim("(m^2)^3"), dim("m^6"));
+        assert_eq!(dim("m^16"), dim("(m^4)^4"));
+        assert_eq!(dim("m^17"), None);
+        assert_eq!(dim("m^0"), Some(ONE));
+        assert_eq!(convert(1.0, "km^2", "m^2"), Some(1e6));
+        assert_eq!(dim(" ( kg * m ) / s ^ 2 "), Some(FORCE));
+        assert_eq!(dim("kg m"), None);
+        // The same number to the last bit where both names stand for one size.
+        assert_eq!(convert(0.1, "l", "L"), Some(0.1));
+        assert_eq!(convert(0.07, "mg", "mg"), Some(0.07));
+        assert!(matches!(check_unit("1^-2"), UnitCheck::BareOne));
+        assert!(matches!(check_unit("m ^ -12 * s"), UnitCheck::Ok(_)));
+        assert!(matches!(check_unit("m^2*kN"), UnitCheck::NotInOmg(def) if def.symbol == "kN"));
+    }
+
+    #[test]
+    fn named_factors_are_the_table_s() {
+        use factors::*;
+        for (factor, value) in [(MM, 1e-3), (G, 1e-3), (KN, 1e3), (WH, 3600.0), (DAY, 86_400.0), (BAR, 1e5)] {
+            assert_eq!(factor, value);
+        }
+        for (factor, value) in [(KM_H, 1.0 / 3.6), (KNOT, 0.514_444_444), (DEG, 0.017_453_292_5)] {
+            assert!((factor / value - 1.0).abs() < 1e-8, "{factor} {value}");
+        }
     }
 
     #[test]
@@ -1043,5 +1108,64 @@ mod tests {
             m.as_str(),
             "dimension mismatch in `<=`: `temp_k` [K] has dimension K, but `power_w` [W] has dimension kg*m^2*s^-3 (both sides of comparisons, `+` and `-` must have the same dimension)"
         );
+    }
+
+    #[test]
+    fn a_dimension_is_written_in_base_units() {
+        let text = |unit: &str| String::from(MsgBuf::new().push_dim(dim(unit).unwrap()).as_str());
+        assert_eq!(text("1"), "1");
+        assert_eq!(text("bit/s"), "s^-1*bit");
+        assert_eq!(text("V/m"), "kg*m*s^-3*A^-1");
+        assert_eq!(text("mol^12/cd^10"), "mol^12*cd^-10");
+        // What does not fit is left out whole.
+        let long = "x".repeat(511);
+        assert_eq!(MsgBuf::new().push(&long).push("ab").push("c").as_str().len(), 512);
+        assert_eq!(MsgBuf::default().as_str(), "");
+    }
+
+    #[test]
+    fn numbers_without_a_unit_take_that_of_the_other_side() {
+        let (n, m) = (DimVal::WILDCARD, DimVal::from_unit("m"));
+        assert_eq!((n.mul(m), m.mul(n), m.div(n)), (m, m, m));
+        assert_eq!((n.add(m), m.add(n), m.add(m)), (m, m, m));
+        assert_eq!((n.mul(n), n.div(n)), (n, n));
+        assert_eq!(n.div(m).unit.dim, dim("1/m").unwrap());
+        let none = DimVal::from_unit("");
+        for unknown in [none.mul(m), m.mul(none), none.div(m), m.div(none), none.add(m), m.add(none)] {
+            assert_eq!(unknown.kind, DimKind::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_difference_of_temperatures_has_no_zero() {
+        let (c, k) = (DimVal::from_unit("°C"), DimVal::from_unit("K"));
+        let difference = DimVal::known(c.unit);
+        assert!(difference.same_scale(c) && c.same_scale(difference));
+        assert!(!c.same_scale(k) && !k.same_scale(c));
+        let (km, area) = (DimVal::from_unit("km"), DimVal::known(parse_unit("m").unwrap()));
+        assert!(!km.same_scale(area));
+        let said = unit_mismatch("+", "a", km, "b * c", area).unwrap();
+        assert!(said.as_str().contains("`a` is in [km], but `b * c` is in another multiple of m"));
+    }
+
+    #[test]
+    fn a_binding_needs_one_unit_on_both_sides() {
+        let refused = |required: &'static str, design: &'static str| {
+            let said = std::panic::catch_unwind(|| assert_bind_units("r", required, "d", design)).err()?;
+            said.downcast_ref::<String>().cloned()
+        };
+        for (required, design) in [("kg", "kg"), ("", ""), ("1", "*"), ("", "*"), ("1", "1")] {
+            assert_eq!(refused(required, design), None, "{required} = {design}");
+        }
+        for (required, design, why) in [
+            ("kg", "*", "dimensionless amount"),
+            ("kg", "", "`d` declares no checkable unit"),
+            ("", "kg", "`r` declares no checkable unit"),
+            ("kg", "m", "dimension mismatch"),
+            ("kg", "g", "units `kg` and `g` differ"),
+        ] {
+            let said = refused(required, design).expect(why);
+            assert!(said.contains(why), "{said}");
+        }
     }
 }
