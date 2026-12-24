@@ -3,8 +3,9 @@
 
 A test suite that is green proves nothing if it would also be green with a bug in the code. `cargo
 mutants` changes one operator or empties one function, builds, and runs the tests. A bug that nobody
-notices is a missing test. Those that are known are in `tests/planted-bugs.txt`, each with its reason; a
-new one fails the run. That file may only get shorter: a line that no longer holds fails the run too.
+notices is a missing test, or code that makes no difference. Those that are known are in
+`tests/planted-bugs.txt`; a new one fails the run. That file may only get shorter: a line that no longer
+holds fails the run too.
 
     scripts/planted-bugs.py                      all of it (hours)
     scripts/planted-bugs.py --shard 3/20         one part; CI takes the next part every night
@@ -15,6 +16,7 @@ Needs `cargo install cargo-mutants --locked`.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -24,8 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tests/planted-bugs.txt"
 
-# The trusted core: each file, and the crates whose tests have to notice. Add a file once its misses are
-# tested or explained.
+# The trusted core: each file, and the crates whose tests have to notice.
 CORE = {
     "crates/sysml-core/src/units.rs": ["sysml-core", "sysml-emit"],
     "crates/sysml-core/src/quantity.rs": ["sysml-core"],
@@ -51,7 +52,11 @@ def plant(file: str, packages: list[str], shard: str | None, jobs: int, out: Pat
     command += ["--test-package", ",".join(packages), "--timeout", "120", "--no-shuffle", "--colors=never"]
     if shard:
         command += ["--shard", shard]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    out.mkdir(parents=True, exist_ok=True)
+    # Each copy of the repository builds for itself; the random tests are kept short.
+    env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    env |= {"AGREEMENT_COUNT": "20", "DAMAGE_SECONDS": "2"}
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
     outcomes = out / "mutants.out/outcomes.json"
     if done.returncode not in (0, 2, 3) or not outcomes.exists():
         if "No mutants" in done.stdout + done.stderr:

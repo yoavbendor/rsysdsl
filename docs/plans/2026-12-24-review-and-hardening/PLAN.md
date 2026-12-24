@@ -184,8 +184,16 @@ two levels down (`rover.battery.charge`), because a macro cannot look up the typ
 Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `whole_number_division`,
 `lossy_cast`), not by the agreement test: a mix does not compile, so there is nothing to run.
 
-For 1.6, `scripts/planted-bugs.py` holds the list of files; a file joins when each bug nobody notices is
-tested or explained in `tests/planted-bugs.txt`. A night covers one part of fourteen. Still to join:
+**What 1.6 found:**
+
+- The state checker called a requirement proved ("holds across all reachable states") after a search that
+  had stopped early: at a depth limit, or at the first violation of another requirement. It is now
+  `Skipped`, reports say `exhaustive`, and `all_passed` is false when something was skipped.
+- `perform action a { ... }` in a part lost its arguments and steps on reading, without a word.
+- Comparisons in the state search that could never matter, and one formula written three times: removed.
+
+`scripts/planted-bugs.py` holds the list of files; a night covers one part of fourteen.
+`tests/planted-bugs.txt` lists the bugs that no test notices yet and may only get shorter. Still to join:
 `expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
