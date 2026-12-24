@@ -102,6 +102,7 @@ fn known_damage() {
         "part def P { attribute p : Real default 1.0 [{@A::'B'{role = \"x\";}}]; }",
         "part def P { attribute p : Real = 1.0 ['km\n:> A'::'B = 2 [m]; attribute q = 1']; }",
         "part def P { attribute p : Real = 45 ['/']; attribute q : Real = 1 ['(']; attribute r : Real = 1 [')']; }",
+        "package P { attribute p : Real = 1.0 [\"::\"]; }",
         "requirement def R { @SafetyGoal { asil = \"-\"ASIL_D\"\"; safeState = \"\"a\"\"; } }",
         "calc def C { @LawMetadata::RateOf { feature = \"\"A::b; }\"; } }",
         "part def P { part[5] :>> engines = (engine1, ); }",

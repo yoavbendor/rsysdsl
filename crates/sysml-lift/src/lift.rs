@@ -2401,7 +2401,8 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
 /// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
 fn is_unit(e: &ast::Expr) -> bool {
     match &e.kind {
-        ast::ExprKind::Ref(_) | ast::ExprKind::Literal(_) => true,
+        ast::ExprKind::Literal(l) => !matches!(l, ast::Literal::String(_)),
+        ast::ExprKind::Ref(_) => true,
         ast::ExprKind::Binary { lhs, rhs, .. } => is_unit(lhs) && is_unit(rhs),
         ast::ExprKind::Unary { operand, .. } => is_unit(operand),
         _ => false,
