@@ -59,7 +59,7 @@ pub use emit::{
 pub use sysml_ir::iso26262_metadata_package;
 pub use emit_cli::{emit_model_split_std, is_sysml_std_package};
 pub use ir_validate::{
-    validate_ir, validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport,
+    validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport,
 };
 pub use lint::{
     lint_model, render_lint_markdown, LintFinding, LintReport, LintSeverity, LintSummary,

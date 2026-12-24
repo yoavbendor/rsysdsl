@@ -701,7 +701,7 @@ rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # 
 
 ## Pattern 10: SW Partitions, Tasks & Allocation (`SysmlStdSoftware`)
 
-Software/hardware execution architecture is authored with macros on the `SysmlStdSoftware` package of `sysml-std` (never with the internal `SwHwSystem` builder, which exists only to lower brownfield imports):
+Software/hardware execution architecture is authored with macros on the `SysmlStdSoftware` package of `sysml-std`:
 
 | Concept | Write |
 | --- | --- |

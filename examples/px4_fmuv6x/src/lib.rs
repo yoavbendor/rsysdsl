@@ -1,7 +1,6 @@
 //! Experiment A (doc-batched brownfield model): PX4 Autopilot on Pixhawk 6X (FMUv6X) + IO
 //! co-processor + companion AI computer, authored with macros on `sysml-std`'s
-//! `SysmlStdSoftware` package (C4.4: migrated from the former `SwHwSystem` builder example
-//! `crates/sysml-emit/examples/px4_fmuv6x_brownfield.rs`, removed).
+//! `SysmlStdSoftware` package.
 //!
 //! Built from `target/px4_corpus/` (fetched via `scripts/fetch-px4-corpus.sh`) in doc batches:
 //! - Batch 1 (Hardware): DS-012 FMUv6X, DS-010 Autopilot Bus, DS-019, autopilot_pixhawk_standard.md

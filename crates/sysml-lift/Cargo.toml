@@ -14,6 +14,7 @@ sysmlv2-syntax = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
 apollo11-model = { workspace = true }
 apollo11-sim = { workspace = true }

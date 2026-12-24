@@ -1,9 +1,8 @@
 //! C4.2 / D5: SW/HW execution rules on the generic IR (`E003`, `E004`, `W001`).
 //!
 //! The rules find software concepts by **specialization of the `SysmlStdSoftware` types**, never
-//! by element or attribute names chosen by the author, so they run unchanged on macro-authored
-//! models, on lifted `.sysml` files and on `SwHwSystem` builder models lowered with
-//! [`sysml_ir::SwHwSystem::to_sysml_model`] (which is how [`crate::validate_ir`] runs them):
+//! by element or attribute names chosen by the author, so they are the same for
+//! models written with the macros and for lifted `.sysml` files:
 //!
 //! - **Kinds.** A part definition is a partition / task / compute node / bus when its
 //!   specialization chain reaches `SysmlStdSoftware::SwPartition` / `SwTask` / `ComputeNode` /
@@ -33,7 +32,7 @@
 //! `E001` (broken connections) and `E002` (dangling `satisfy`) are compile errors on the macro
 //! path. On lifted IR they are covered by the OMG validation in `rsysdsl audit` (unresolved
 //! endpoint / requirement references are `model_ref` errors) and by
-//! [`crate::validate_model_ir`]; on a builder model by `validate_ir`'s import checks.
+//! [`crate::validate_model_ir`].
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1,5 +1,9 @@
 # Failure Speed & Error Quality Audit (`rsysdsl`)
 
+> **Historical.** The `SwHwSystem` builder and `validate_ir` measured here were removed on 2026-12-24.
+> Models are written with the macros or as `.sysml`; `rsysdsl lint` applies the same rules to both
+> (`crates/sysml-lift/tests/software_rules.rs`).
+
 This report benchmarks `rsysdsl` at **500-element** and **2,000-element** scale and audits both **compile-time macro checks (`rustc`)** and **fast in-memory IR validation (`validate_ir`)** + **external Open-MBEE OMG Standard Library validation**.
 
 All timings were measured on this Linux devbox (`rustup run 1.97.0`, debug profile, warm Cargo cache) using:

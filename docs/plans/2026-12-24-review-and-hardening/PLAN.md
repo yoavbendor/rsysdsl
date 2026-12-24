@@ -93,7 +93,7 @@ to close.
 
 ### Dead ends and leftovers
 
-**F8. An abandoned second way to write models.** `SwHwSystem` (`sysml-ir/src/swhw.rs`, 772 lines, plus
+**F8. An abandoned second way to write models.** *(Removed on 2026-12-24.)* `SwHwSystem` (`sysml-ir/src/swhw.rs`, 772 lines, plus
 about half of `ir_validate.rs`) is the old string-based builder. The docs say never to use it. Only its own
 tests still do; the examples moved to the macros.
 
