@@ -197,9 +197,9 @@ sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
 sysml-net/src/sim/transmit.rs NetSim::enqueue 138
 sysml-net/src/sim/transmit.rs NetSim::on_group_release 92
 sysml-net/src/sim/transmit.rs NetSim::start_tx 113
-sysml-net/src/view.rs LiveView::bucket 86
-sysml-net/src/view.rs fold_bundle 138
-sysml-net/src/view.rs frame 107
+sysml-net/src/view.rs LiveView::bucket 80
+sysml-net/src/view.rs fold_bundle 109
+sysml-net/src/view.rs frame 80
 sysml-net/src/view.rs layout 91
 sysml-net/src/watch.rs run_diff 68
 sysml-net/src/wire.rs parse_ptp_message 115

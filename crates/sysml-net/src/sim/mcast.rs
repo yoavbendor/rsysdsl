@@ -420,6 +420,7 @@ impl NetSim {
             for out in outs {
                 let mut frame = frame.clone();
                 frame.shared_slot = shared_slot;
+                let lat = lat + self.held_for_faster_port(out as usize, &frame);
                 if lat == 0 {
                     self.enqueue(now, out as usize, frame, q);
                 } else {

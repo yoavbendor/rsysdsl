@@ -6,7 +6,7 @@
 //!   (in-path style) / IPv6 (source fragment header) fragmentation.
 //! - **Ports and links**: full duplex, per-direction propagation delay with asymmetry,
 //!   bit errors (frame corruption), serialization with preamble/SFD and the inter-frame gap.
-//! - **Bridges**: store-and-forward, fabric latency, 8 queues per egress port served in
+//! - **Bridges**: store-and-forward or cut-through, fabric latency, 8 queues per egress port served in
 //!   strict priority, per-queue capacity and a shared buffer, tail drop.
 //! - **gPTP (802.1AS, P2P)**: Pdelay_Req/Resp/Resp_Follow_Up (meanLinkDelay,
 //!   neighborRateRatio), two-step Sync/Follow_Up from a static grandmaster, time-aware relays
@@ -19,7 +19,7 @@
 //! Every internal state is registered in [`Observer`] under its SysML path.
 //!
 //! Known simplifications (reported in `NetSpec::warnings` when the model asks for them):
-//! CBS/TAS shapers, preemption, cut-through, BMCA and closed control loops are later phases.
+//! CBS/TAS shapers, preemption, BMCA and closed control loops are later phases.
 //! gPTP and Pdelay messages that cross transparent bridges are sent once per downstream
 //! gPTP node (no multicast replication inside the transparent bridge).
 
@@ -35,7 +35,8 @@ use sysml_sim::des::{EventQueue, SimTimeNs};
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;
 use crate::net::{
-    Bridge, ClockServo, GptpProfile, HostStack, PtpClock, TimeSource, UnknownMulticast,
+    Bridge, ClockServo, ForwardingMode, GptpProfile, HostStack, PtpClock, TimeSource,
+    UnknownMulticast,
 };
 use crate::observe::{EventKind, EventRec, LocId, Note, Observer, StateId, WhatId};
 use crate::packet::{PacketBytes, PacketProvenance};
@@ -158,6 +159,9 @@ impl GroupRelease {
 }
 
 const MAX_SWITCH_HOPS: u8 = 32;
+/// What a cut-through switch reads of a frame before it forwards it: the shortest frame, so
+/// addresses, VLAN tag and the headers its rules look at are all in.
+const CUT_THROUGH_WINDOW_B: u32 = 64;
 
 /// Ingress and egress port (`None`: the node's own clock) and the on-wire domain number.
 type TimingKey = (Option<usize>, Option<usize>, u8);

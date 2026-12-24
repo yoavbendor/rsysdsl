@@ -567,6 +567,11 @@ impl NetSim {
         }
         // Wire, then the receiver's PHY: `rx_start` is when the frame starts at its MAC.
         let after = phy_tx + prop + self.ports[peer].phy_rx_ns;
+        let end_ns = if self.cuts_through(self.ports[peer].node, &frame) {
+            (CUT_THROUGH_WINDOW_B.min(frame.bytes) as f64 * 8.0 * bit_ns).ceil() as u64 + sfd_ns
+        } else {
+            end_ns
+        };
         q.schedule(
             SimTimeNs(now + end_ns + after),
             Ev::Rx {

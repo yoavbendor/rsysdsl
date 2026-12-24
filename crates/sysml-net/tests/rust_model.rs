@@ -133,7 +133,6 @@ fn lowering_warns_like_elaborate() {
     let expected = [
         "lab.cam.nic.shapingRate = 4000000 bit/s is below avgDataRate = 8000000 bit/s: the NIC queue grows without bound",
         "lab.cam.clock.timestampPoint = software: stack timestamping latency is not simulated yet; timestamps are taken at the MAC",
-        "lab.sw.forwarding = cutThrough: simulated as storeAndForward for now",
         "lab.sw.egress.preemptionEnabled: 802.3br preemption is not simulated yet",
         "lab.l1: port `eth` or `p9` not found; link ignored",
         "lab.l2: end is not a network node; link ignored",

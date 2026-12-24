@@ -139,7 +139,9 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     per switch queue, aligned unshaped bursts lose frames at both switches. Staggered phases or
     shaped cameras lose none; shaping only some talkers leaves the others' bursts dropping.
 - **Bridges.**
-  - Store-and-forward, with fabric latency.
+  - Store-and-forward, with fabric latency. With `forwarding = cutThrough` a data frame moves on once
+    its first 64 bytes are in; a frame for a faster port still waits for its end, and gPTP
+    messages are always received whole.
   - 8 queues per egress port, served in strict priority.
   - Per-queue capacity and a shared buffer, with tail drop.
     The capacity is `egress.queues.capacity` (bytes, uniform over the 8 queues; absent means
@@ -679,7 +681,6 @@ The simulator reports each of these as a warning; none is ignored silently.
 |---|---|
 | CBS / TAS shapers | P3 |
 | 802.3br preemption | P3 |
-| Cut-through forwarding | P3 |
 | Announce and BMCA (`bmcaEnabled`) | P3 |
 | Closed control loops | P4 |
 | Prefixed units (G8) | — |

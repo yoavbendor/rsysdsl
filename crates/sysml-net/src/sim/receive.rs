@@ -299,6 +299,29 @@ impl NetSim {
             .is_none_or(|vid| vlans.is_empty() || vlans.contains(&vid))
     }
 
+    /// The node forwards this frame once its header is in. A gPTP message always arrives whole.
+    pub(super) fn cuts_through(&self, node: usize, frame: &Frame) -> bool {
+        let mode = self.nodes[node].bridge.as_ref().map(|b| b.forwarding);
+        mode == Some(ForwardingMode::CutThrough) && !matches!(frame.payload, Payload::Ptp { .. })
+    }
+
+    /// A port faster than the one a frame comes in by would run out of bits, so a cut-through
+    /// switch waits for the rest of the frame first. How long after the header that is (ns).
+    pub(super) fn held_for_faster_port(&self, out: usize, frame: &Frame) -> u64 {
+        if !self.cuts_through(self.ports[out].node, frame) {
+            return 0;
+        }
+        let from = frame.ingress_port.and_then(|p| self.ports[p].peer);
+        let Some(rate) = from.map(|p| self.ports[p].speed_bps) else {
+            return 0;
+        };
+        if self.ports[out].speed_bps <= rate {
+            return 0;
+        }
+        let rest = frame.bytes.saturating_sub(CUT_THROUGH_WINDOW_B);
+        (rest as f64 * 8.0 * 1e9 / rate).ceil() as u64
+    }
+
     pub(super) fn bridge_egress(
         &mut self,
         now: u64,
@@ -306,11 +329,13 @@ impl NetSim {
         frame: Frame,
         q: &mut EventQueue<Ev>,
     ) {
+        let held = self.held_for_faster_port(port, &frame);
         let n = &mut self.nodes[self.ports[port].node];
         let latency = n
             .bridge
             .as_ref()
             .map_or(0, |b| s_to_ns(n.rng.sample(&b.fabric_latency)));
+        let latency = latency + held;
         if latency == 0 {
             self.enqueue(now, port, frame, q);
         } else {
