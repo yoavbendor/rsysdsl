@@ -52,6 +52,29 @@ impl Parse for PerformArgs {
     }
 }
 
+/// `#[sysml::perform("Crew::land", redefines = "land")]`: an action declared somewhere else.
+struct PerformRef {
+    path: String,
+    redefines: TokenStream,
+}
+
+impl Parse for PerformRef {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let path = input.parse::<LitStr>()?.value();
+        let mut redefines = Vec::new();
+        while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key != "redefines" {
+                return Err(syn::Error::new(key.span(), "only `redefines` can follow"));
+            }
+            input.parse::<Token![=]>()?;
+            redefines.push(input.parse::<LitStr>()?.value());
+        }
+        let redefines = quote_vec_str(&redefines);
+        Ok(PerformRef { path, redefines })
+    }
+}
+
 /// Right-hand side of one `bind(req_attr = ...)` entry of `#[sysml::satisfy]` (C3 / D6).
 pub enum BindTarget {
     /// `self.motor.rated_power` (or `motor.rated_power`): Rust field path on the satisfying part.
@@ -336,6 +359,8 @@ pub struct ConnectArgs {
     pub to_expr: Expr,
     pub from_sysml: Option<String>,
     pub to_sysml: Option<String>,
+    /// `untyped = "interface"`: an `interface` without a definition.
+    pub untyped_interface: bool,
     /// `tbd = "reason"`: without `interface = ...` an untyped placeholder channel (port
     /// compatibility unchecked, protocol TBD); with an interface a typed connection marked TBD.
     pub tbd: Option<(String, proc_macro2::Span)>,
@@ -351,11 +376,19 @@ impl Parse for ConnectArgs {
         let mut from_sysml = None;
         let mut to_sysml = None;
         let mut tbd = None;
+        let mut untyped_interface = false;
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             let _eq: Token![=] = input.parse()?;
             match key.to_string().as_str() {
+                "untyped" => {
+                    let s: LitStr = input.parse()?;
+                    if s.value() != "interface" {
+                        return Err(syn::Error::new(s.span(), "only `untyped = \"interface\"`"));
+                    }
+                    untyped_interface = true;
+                }
                 "tbd" => {
                     let s: LitStr = input.parse()?;
                     if s.value().trim().is_empty() {
@@ -419,6 +452,7 @@ impl Parse for ConnectArgs {
             })?,
             from_sysml,
             to_sysml,
+            untyped_interface,
             tbd,
         })
     }
@@ -430,6 +464,9 @@ pub struct AllocateArgs {
     pub name: Option<String>,
     pub from_expr: Expr,
     pub to_expr: Expr,
+    /// The SysML paths, where they are not the Rust names in camelCase.
+    pub from_sysml: Option<String>,
+    pub to_sysml: Option<String>,
 }
 
 impl Parse for AllocateArgs {
@@ -437,6 +474,7 @@ impl Parse for AllocateArgs {
         let mut name = None;
         let mut from_expr = None;
         let mut to_expr = None;
+        let (mut from_sysml, mut to_sysml) = (None, None);
 
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -449,6 +487,8 @@ impl Parse for AllocateArgs {
                 "from" => {
                     from_expr = Some(input.parse::<Expr>()?);
                 }
+                "from_sysml" => from_sysml = Some(input.parse::<LitStr>()?.value()),
+                "to_sysml" => to_sysml = Some(input.parse::<LitStr>()?.value()),
                 "to" => {
                     to_expr = Some(input.parse::<Expr>()?);
                 }
@@ -466,6 +506,8 @@ impl Parse for AllocateArgs {
 
         Ok(Self {
             name,
+            from_sysml,
+            to_sysml,
             from_expr: from_expr.ok_or_else(|| {
                 syn::Error::new(
                     input.span(),
@@ -484,7 +526,7 @@ impl Parse for AllocateArgs {
 
 /// Convert a Rust field-access chain like `lunar_module_descent_stage.upper_stage_port`
 /// into SysML camelCase chain `lunarModuleDescentStage.upperStagePort`.
-fn expr_chain_to_sysml(expr: &Expr) -> String {
+pub(crate) fn expr_chain_to_sysml(expr: &Expr) -> String {
     match expr {
         Expr::Field(ef) => {
             let base = expr_chain_to_sysml(&ef.base);
@@ -504,6 +546,8 @@ fn expr_chain_to_sysml(expr: &Expr) -> String {
         // `engines[0].air_in`: an element of a multiplicity usage (`[T; n]`).
         // SysML addresses the usage itself, so the index is dropped.
         Expr::Index(ei) => expr_chain_to_sysml(&ei.expr),
+        // A SysML path as text: a feature Rust does not see (inherited from another usage).
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => s.value(),
         other => quote!(#other).to_string(),
     }
 }
@@ -541,7 +585,7 @@ pub fn expand_part_with(
     // Collect `#[sysml::specializes(...)]`
     let mut specializes_paths = Vec::new();
     // Collect `#[sysml::perform(...)]`
-    let mut performs = Vec::new();
+    let mut performs: Vec<PerformArgs> = Vec::new();
     // Collect `#[sysml::satisfy(...)]`
     let mut satisfies = Vec::new();
     // Collect `#[sysml::verify(...)]`
@@ -554,6 +598,11 @@ pub fn expand_part_with(
     let mut exhibits = Vec::new();
     // Collect ISO 26262 `#[sysml::fmea(...)]`, `#[sysml::independent(...)]`, `#[sysml::asil_decompose(...)]`
     let mut fmea_tokens = Vec::new();
+    let mut flow_tokens = Vec::new();
+    let mut perform_refs = Vec::new();
+    let mut binding_tokens = Vec::new();
+    let mut link_checks = Vec::new();
+    let mut nested_defs = Vec::new();
     let mut independent_paths = Vec::new();
     let mut asil_decomp_tokens = Vec::new();
     let mut asil_decomp_checks = Vec::new();
@@ -563,8 +612,12 @@ pub fn expand_part_with(
             let list: PathList = attr.parse_args()?;
             specializes_paths.extend(list.paths.into_iter());
         } else if is_sysml_attr(attr, "perform") {
-            let p: PerformArgs = attr.parse_args()?;
-            performs.push(p);
+            if let Ok(PerformRef { path, redefines }) = attr.parse_args() {
+                perform_refs
+                    .push(quote!(::sysml_dsl::ir::PerformAction::of_reference(#path, #redefines)));
+            } else {
+                performs.push(attr.parse_args()?);
+            }
         } else if is_sysml_attr(attr, "satisfy") {
             let s: ReqLinkArgs = attr.parse_args()?;
             satisfies.push(s);
@@ -574,6 +627,16 @@ pub fn expand_part_with(
         } else if is_sysml_attr(attr, "connect") {
             let c: ConnectArgs = attr.parse_args()?;
             connects.push(c);
+        } else if is_sysml_attr(attr, "flows") {
+            let (usage, check) = attr.parse_args::<crate::links::FlowArgs>()?.expand(Some(&item.ident));
+            flow_tokens.push(usage);
+            link_checks.push(check);
+        } else if is_sysml_attr(attr, "bind") {
+            let (usage, check) = attr.parse_args::<crate::links::BindFeatures>()?.expand(&item.ident);
+            binding_tokens.push(usage);
+            link_checks.push(check);
+        } else if is_sysml_attr(attr, "nested") {
+            nested_defs.extend(attr.parse_args::<PathList>()?.paths);
         } else if is_sysml_attr(attr, "allocate") {
             let a: AllocateArgs = attr.parse_args()?;
             allocates.push(a);
@@ -698,9 +761,24 @@ pub fn expand_part_with(
         }
     }
 
+    // `values`: the fields are declared, written and read by `crate::values`
+    let values = match kv.has_flag("values") {
+        true => Some(crate::values::expand_struct(&item, &kv)?),
+        false => None,
+    };
+    let has_values = values.is_some();
+    let mut values_impls = quote!();
+    if let Some(v) = values {
+        specializes_paths.extend(v.bases);
+        values_impls = v.impls;
+    }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
-    let auto_default_impl = build_auto_default_impl(&item)?;
+    let auto_default_impl = if has_values {
+        quote!()
+    } else {
+        build_auto_default_impl(&item)?
+    };
     ensure_default_derives(&mut item, false);
     let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
@@ -708,6 +786,9 @@ pub fn expand_part_with(
     // Parse fields into attributes, nested parts, ports, items, requirement usages
     let mut attr_tokens = Vec::new();
     let mut part_tokens = Vec::new();
+    // Rust does not see what a usage inherits from the usages it subsets or redefines.
+    let inherits_from_usage =
+        kv.get_str("subsets").is_some() || kv.get_str("redefines").is_some();
     let mut port_tokens = Vec::new();
     let mut item_tokens = Vec::new();
     let mut req_tokens = Vec::new();
@@ -720,11 +801,15 @@ pub fn expand_part_with(
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
             let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let fname_sysml_default = extract_sysml_name_override(&field.attrs)?
-                .unwrap_or_else(|| snake_to_camel(&fname_rust));
+            let given_name = field.attrs.iter().find_map(crate::field_names::name_in);
+            let fname_sysml_default = given_name.unwrap_or_else(|| snake_to_camel(&fname_rust));
             declared_field_names.push(fname_rust.clone());
             declared_field_names.push(fname_sysml_default.clone());
             declared_fields.push((fname_rust.clone(), fname_sysml_default.clone(), field.ty.clone()));
+            if has_values {
+                field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+                continue;
+            }
             let fdoc = extract_doc(&field.attrs);
             let fdoc_tok = quote_opt_str(&fdoc);
 
@@ -754,6 +839,8 @@ pub fn expand_part_with(
                                     "untyped",
                                     "bound",
                                     "bare_ref",
+                                    "body",
+                                    "sysml_only",
                                 ],
                                 &["name", "ty", "mult", "subsets", "redefines", "default"],
                                 &["variation"],
@@ -817,7 +904,7 @@ pub fn expand_part_with(
 
                 // Compile-time check: verify `redefines` target exists on some specialized ancestor
                 // (walking the full multi-level inheritance chain across crates).
-                if !specializes_paths.is_empty() {
+                if !specializes_paths.is_empty() && !inherits_from_usage && !fkv.has_flag("sysml_only") {
                     for r in &redefines {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
@@ -856,6 +943,8 @@ pub fn expand_part_with(
                 let value_bound_tok = fkv.has_flag("bound") && default_val.is_some();
                 let field_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
 
+                let inner_ty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
+                let with_body = fkv.has_flag("body").then(|| quote!(.with_body(<#inner_ty>::__sysml_usage())));
                 part_tokens.push(quote! {
                     ::sysml_dsl::ir::PartUsage {
                         name: #fname_tok,
@@ -885,6 +974,7 @@ pub fn expand_part_with(
                         is_bare_ref: #is_bare_ref,
                         value_is_bound: #value_bound_tok,
                     }
+                    #with_body
                 });
             } else if is_port {
                 let mut fkv = KvArgs::default();
@@ -912,7 +1002,7 @@ pub fn expand_part_with(
                 if port_redefs.is_empty() && fkv.has_flag("redefines") {
                     port_redefs.push(fname_sysml.clone());
                 }
-                if !specializes_paths.is_empty() {
+                if !specializes_paths.is_empty() && !inherits_from_usage {
                     for r in &port_redefs {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
@@ -929,10 +1019,11 @@ pub fn expand_part_with(
                     }
                 }
                 let port_redefs_tok = quote_vec_str(&port_redefs);
+                let port_subsets_tok = quote_vec_str(&fkv.get_all_str("subsets"));
                 let port_tbd_tok = crate::tbd::tbd_vec_tokens(&field.attrs)?;
-                let fty = &field.ty;
                 let is_untyped = fkv.has_flag("untyped");
                 if !is_untyped {
+                    let fty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
                     field_type_checks
                         .push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#fty>(); });
                 }
@@ -947,7 +1038,7 @@ pub fn expand_part_with(
                         doc: #fdoc_tok,
                         tbd: #port_tbd_tok,
                         attributes: ::std::vec![],
-                        subsets: ::std::vec![],
+                        subsets: #port_subsets_tok,
                     }
                 });
             } else if is_item {
@@ -1041,7 +1132,7 @@ pub fn expand_part_with(
                     if redefs.is_empty() && akv.has_flag("redefines") {
                         redefs.push(fname_sysml_default.clone());
                     }
-                    for r in &redefs {
+                    for r in redefs.iter().filter(|_| !inherits_from_usage && !akv.has_flag("sysml_only")) {
                         if !r.contains("::") && !r.contains('.') {
                             let r_str = r.as_str();
                             let ancestor_checks = specializes_paths
@@ -1236,6 +1327,9 @@ pub fn expand_part_with(
                     attributes: ::std::vec![],
                 }
             });
+            if is_text(&c.from_expr) || is_text(&c.to_expr) {
+                continue;
+            }
             let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
             let to_spanned = quote::quote_spanned!(c.to_expr.span()=> &#to_access);
             let call = quote::quote_spanned!(c.to_expr.span()=>
@@ -1248,9 +1342,13 @@ pub fn expand_part_with(
             });
         } else {
             let ctype_tok = quote_opt_str(&c.connection_type);
+            let kind = match c.untyped_interface {
+                true => quote!(Interface),
+                false => quote!(Connection),
+            };
             conn_tokens.push(quote! {
                 ::sysml_dsl::ir::ConnectionUsage {
-                    kind: ::sysml_dsl::ir::ConnectionKind::Connection,
+                    kind: ::sysml_dsl::ir::ConnectionKind::#kind,
                     is_abstract: false,
                     name: #cname_tok,
                     type_name: #ctype_tok,
@@ -1263,6 +1361,9 @@ pub fn expand_part_with(
                     attributes: ::std::vec![],
                 }
             });
+            if is_text(&c.from_expr) || is_text(&c.to_expr) {
+                continue;
+            }
             let from_spanned = quote::quote_spanned!(c.from_expr.span()=> &#from_access);
             let to_spanned = quote::quote_spanned!(c.to_expr.span()=> &#to_access);
             if c.tbd.is_some() || c.connection_type.is_some() {
@@ -1307,6 +1408,8 @@ pub fn expand_part_with(
                         exit_action: sd.exit_action,
                         states: sd.states,
                         transitions: sd.transitions,
+                        initial_state: sd.initial_state,
+                        is_parallel: sd.is_parallel,
                         tbd: sd.tbd,
                     }
                 }
@@ -1324,6 +1427,7 @@ pub fn expand_part_with(
                     states: ::std::vec![],
                     transitions: ::std::vec![],
                     tbd: ::std::vec![],
+                    ..::std::default::Default::default()
                 }
             });
         }
@@ -1387,8 +1491,8 @@ pub fn expand_part_with(
     let mut alloc_checks = Vec::new();
     for a in &allocates {
         let aname_tok = quote_opt_str(&a.name);
-        let from_s = expr_chain_to_sysml(&a.from_expr);
-        let to_s = expr_chain_to_sysml(&a.to_expr);
+        let from_s = a.from_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.from_expr));
+        let to_s = a.to_sysml.clone().unwrap_or_else(|| expr_chain_to_sysml(&a.to_expr));
         let from_acc = prefix_with_self_param(&a.from_expr);
         let to_acc = prefix_with_self_param(&a.to_expr);
         alloc_tokens.push(quote! {
@@ -1399,13 +1503,17 @@ pub fn expand_part_with(
                 doc: ::std::option::Option::None,
             }
         });
-        alloc_checks.push(quote! {
-            const _: fn(&#ident) = |s| {
-                let _ = &#from_acc;
-                let _ = &#to_acc;
-            };
-        });
+        if !is_text(&a.from_expr) && !is_text(&a.to_expr) {
+            alloc_checks.push(quote! {
+                const _: fn(&#ident) = |s| {
+                    let _ = &#from_acc;
+                    let _ = &#to_acc;
+                };
+            });
+        }
     }
+
+    let fill_values = has_values.then(|| crate::values::fill_part(&item.ident));
 
     let own_field_checks = declared_field_names
         .iter()
@@ -1416,9 +1524,11 @@ pub fn expand_part_with(
     let has_field_expr = quote!(false #(|| #own_field_checks)* #(|| #parent_field_checks)*);
 
     let def_tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
+    let usage_attrs = item.attrs.clone();
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
+    let usage_fn = as_usage(&kv, &usage_attrs, &item.ident, &rcfg)?;
     let (pl_tok, pl_extra) = match pl {
         Some(c) => (c.mark, c.extra),
         None => (quote!(::std::option::Option::None), quote!()),
@@ -1428,6 +1538,7 @@ pub fn expand_part_with(
         #item
 
         #auto_default_impl
+        #values_impls
 
         #field_unit_fn
         #sysml_fields_impl
@@ -1447,7 +1558,8 @@ pub fn expand_part_with(
         #rcfg
         impl ::sysml_dsl::ir::SysmlPart for #ident {
             fn part_def() -> ::sysml_dsl::ir::PartDef {
-                ::sysml_dsl::ir::PartDef {
+                #[allow(unused_mut)]
+                let mut d = ::sysml_dsl::ir::PartDef {
                     name: ::std::string::String::from(#sysml_name),
                     is_abstract: #is_abstract,
                     is_individual: #is_individual,
@@ -1460,7 +1572,7 @@ pub fn expand_part_with(
                     variants: ::std::vec![],
                     ports: ::std::vec![#(#port_tokens),*],
                     items: ::std::vec![#(#item_tokens),*],
-                    performs: ::std::vec![#(#perform_tokens),*],
+                    performs: ::std::vec![#(#perform_tokens,)* #(#perform_refs),*],
                     connections: ::std::vec![#(#conn_tokens),*],
                     allocations: ::std::vec![#(#alloc_tokens),*],
                     exhibit_states: ::std::vec![#(#exhibit_tokens),*],
@@ -1473,10 +1585,13 @@ pub fn expand_part_with(
                     tbd: #def_tbd_tok,
                     attribute_defs: ::std::vec![],
                     enum_defs: ::std::vec![],
-                    flows: ::std::vec![],
-                    bindings: ::std::vec![],
+                    flows: ::std::vec![#(#flow_tokens),*],
+                    bindings: ::std::vec![#(#binding_tokens),*],
                     pl: #pl_tok,
-                }
+                };
+                #(<#nested_defs as ::sysml_dsl::ir::SysmlNested>::nest(&mut d);)*
+                #fill_values
+                d
             }
         }
 
@@ -1495,6 +1610,8 @@ pub fn expand_part_with(
         #(#conn_checks)*
         #(#alloc_checks)*
         #(#exhibit_checks)*
+        #(#link_checks)*
+        #usage_fn
         #pl_extra
     })
 }
@@ -1721,3 +1838,74 @@ fn unwrap_container_type(ty: &syn::Type) -> Option<syn::Type> {
 // Keep unused import warning away if Punctuated isn't directly referenced
 #[allow(dead_code)]
 type _UnusedPunctuated = Punctuated<Path, Token![,]>;
+
+/// `#[sysml::part(usage)]` / `#[sysml::part(inline)]`: this struct as a part usage.
+fn as_usage(
+    kv: &KvArgs,
+    attrs: &[syn::Attribute],
+    ident: &Ident,
+    rcfg: &TokenStream,
+) -> syn::Result<TokenStream> {
+    let kind = match (kv.has_flag("snapshot"), kv.has_flag("timeslice")) {
+        (true, _) => Some(quote!(Snapshot)),
+        (_, true) => Some(quote!(Timeslice)),
+        _ => None,
+    };
+    if !kv.has_flag("usage") && !kv.has_flag("inline") && kind.is_none() {
+        return Ok(quote!());
+    }
+    let mut portions = Vec::new();
+    let mut conditions = Vec::new();
+    for attr in attrs {
+        if is_sysml_attr(attr, "portions") {
+            portions.extend(attr.parse_args::<PathList>()?.paths);
+        } else if is_sysml_attr(attr, "assert_constraint") {
+            conditions.push(attr.parse_args::<LitStr>()?.value());
+        }
+    }
+    let conditions = quote_vec_str(&conditions);
+    let is_then = kv.has_flag("then");
+    let as_portion = kind.map(|kind| {
+        quote! {
+            /// This struct as a snapshot or time slice of the part that lists it.
+            #[doc(hidden)]
+            pub fn __sysml_portion() -> ::sysml_dsl::ir::PortionUsage {
+                let kind = ::sysml_dsl::ir::PortionKind::#kind;
+                ::sysml_dsl::ir::PortionUsage::of_body(kind, #is_then, #conditions, Self::__sysml_usage())
+            }
+        }
+    });
+    let subsets = quote_vec_str(&kv.get_all_str("subsets"));
+    let redefines = quote_vec_str(&kv.get_all_str("redefines"));
+    let mult = quote_opt_mult(&kv.get_str("mult").map(|m| parse_multiplicity_str(&m)));
+    let value = quote_opt_str(&kv.get_str("default"));
+    let (is_ref, is_bare_ref) = (kv.has_flag("ref"), kv.has_flag("bare_ref"));
+    let (is_ordered, bound) = (kv.has_flag("ordered"), kv.has_flag("bound"));
+    let anonymous = kv.has_flag("anonymous").then(|| quote!(u.name = ::std::option::Option::None;));
+    Ok(quote! {
+        #rcfg
+        impl #ident {
+            #[doc(hidden)]
+            pub fn __sysml_usage() -> ::sysml_dsl::ir::PartUsage {
+                let mut u = <Self as ::sysml_dsl::ir::SysmlPart>::part_def().into_usage();
+                #anonymous
+                u.subsets = #subsets;
+                u.redefines = #redefines;
+                u.multiplicity = #mult;
+                u.default_value = #value;
+                u.value_is_bound = #bound;
+                u.is_ref = #is_ref;
+                u.is_bare_ref = #is_bare_ref;
+                u.is_ordered = #is_ordered;
+                u.portions = ::std::vec![#(#portions::__sysml_portion()),*];
+                u
+            }
+            #as_portion
+        }
+    })
+}
+
+/// An end given as text is a SysML path that rustc cannot check.
+fn is_text(e: &Expr) -> bool {
+    matches!(e, Expr::Lit(_))
+}

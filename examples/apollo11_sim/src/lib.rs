@@ -2,7 +2,7 @@
 //!
 //! Strictly separated from `apollo11-model` (Tier 3 runner -> Tier 1/2 model):
 //! - Uses auto-generated `ApolloSpacecraft::default()` (thresholds/masses live ONLY in SysML attrs).
-//! - Feeds `TouchdownTelemetry` directly into `Apollo11MissionPhases::step_with(&event, &ds)`
+//! - Feeds `TouchdownTelemetry` directly into the `Apollo11MissionPhases` machine
 //!   (no duplicated abort `if` logic!).
 //! - Calls `apollo11_model::calculations_package::ascent_burn_duration(...)` and `total_stage_mass(...)`.
 //! - Calls `EvaluableRequirement::evaluate(&req)` directly on `HLR-R002`, `CLR-R050`, `CLR-R057`,
@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sysml_dsl::prelude::{Machine, SysmlItemCore};
 use sysml_ir::{Quantity, VerificationReport};
 use sysml_sim::{Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome};
 
@@ -84,7 +85,7 @@ pub struct PoweredDescentScenario {
     name: String,
     fault: FaultProfile,
     pub spacecraft: ApolloSpacecraft,
-    pub phases: Apollo11MissionPhases,
+    pub phases: Machine<Apollo11MissionPhases>,
     pub phase_history: Vec<String>,
     altitude_m: f64,
     vy_m_s: f64,
@@ -96,11 +97,14 @@ pub struct PoweredDescentScenario {
 
 impl PoweredDescentScenario {
     pub fn new(name: impl Into<String>, spacecraft: ApolloSpacecraft, fault: FaultProfile) -> Self {
+        let mut spacecraft = spacecraft;
+        let stage = &mut spacecraft.lunar_module.lunar_module_descent_stage;
+        let phases = Machine::start(0.0, stage);
         Self {
             name: name.into(),
             fault,
             spacecraft,
-            phases: Apollo11MissionPhases::initial_state(),
+            phases,
             phase_history: Vec::new(),
             altitude_m: 0.0,
             vy_m_s: 0.0,
@@ -120,6 +124,19 @@ impl PoweredDescentScenario {
 
     fn ds(&self) -> &LunarModuleDescentStage {
         &self.spacecraft.lunar_module.lunar_module_descent_stage
+    }
+
+    fn record_phase(&mut self) {
+        let phase = self.phases.state().sysml_state_name();
+        self.phase_history.push(phase.to_string());
+    }
+
+    /// A notification or telemetry moves the mission to its next phase.
+    fn next_phase<E: SysmlItemCore>(&mut self, now_s: f64, event: &E) {
+        let stage = &mut self.spacecraft.lunar_module.lunar_module_descent_stage;
+        let moved = self.phases.dispatch(now_s, event, stage).moved();
+        assert!(moved, "{:?} accepts the event", self.phases.state());
+        self.record_phase();
     }
 
     fn hlr_r002(&self) -> LunarLanderSoftLandingRequirement {
@@ -175,22 +192,15 @@ impl Scenario for PoweredDescentScenario {
 
     fn initialize(&mut self) {
         // Step through nominal pre-descent mission phases using strongly typed SysML triggers
-        let phases = &mut self.phases;
-        self.phase_history = vec![phases.sysml_state_name().to_string()];
-        phases.step("auto").expect("Initial -> Preparation");
-        self.phase_history.push(phases.sysml_state_name().to_string());
-        phases
-            .step_on::<PreparationPhaseCompletedNotification>()
-            .expect("Preparation -> Launch");
-        self.phase_history.push(phases.sysml_state_name().to_string());
-        phases
-            .step_on::<LaunchPhaseCompletedNotification>()
-            .expect("Launch -> LunarOrbitOps");
-        self.phase_history.push(phases.sysml_state_name().to_string());
-        phases
-            .step_on::<LunarOrbitOpsDescentPrepCompletedNotification>()
-            .expect("LunarOrbitOps -> PoweredDescent");
-        self.phase_history.push(phases.sysml_state_name().to_string());
+        self.phase_history.clear();
+        self.record_phase();
+        // Initial -> Preparation needs no trigger
+        let stage = &mut self.spacecraft.lunar_module.lunar_module_descent_stage;
+        self.phases.advance(0.0, stage);
+        self.record_phase();
+        self.next_phase(0.0, &PreparationPhaseCompletedNotification);
+        self.next_phase(0.0, &LaunchPhaseCompletedNotification);
+        self.next_phase(0.0, &LunarOrbitOpsDescentPrepCompletedNotification);
 
         // Terminal final-approach initial conditions (environment model lives in this runner crate)
         self.altitude_m = 150.0;
@@ -239,11 +249,10 @@ impl Scenario for PoweredDescentScenario {
         self.altitude_m <= 0.0 || self.climbed_out
     }
 
-    fn finalize(&mut self, _t: f64) {
+    fn finalize(&mut self, t: f64) {
         let touchdown_vy = self.vy_m_s.abs();
         let touchdown_vx = 0.22 + self.fault.guidance_lateral_drift_m_s;
         let lm = &self.spacecraft.lunar_module;
-        let ds = &lm.lunar_module_descent_stage;
         let as_ = &lm.lunar_module_ascent_stage;
 
         // Modeled #[sysml::calc] calculation invoked directly from `apollo11-model`!
@@ -260,15 +269,12 @@ impl Scenario for PoweredDescentScenario {
             vertical_velocity: Quantity::m_per_s(touchdown_vy),
             horizontal_velocity: Quantity::m_per_s(touchdown_vx),
         };
-        self.phases
-            .step_with(&touchdown_event, ds)
-            .expect("PoweredDescent -> LunarSurfaceOps or AbortToLunarOrbit via compiled SysML guard");
-        self.phase_history
-            .push(self.phases.sysml_state_name().to_string());
+        self.next_phase(t, &touchdown_event);
+        let ds = self.ds();
 
         self.telemetry = Some(DescentTelemetry {
             phase_history: self.phase_history.clone(),
-            final_phase: self.phases.sysml_state_name().to_string(),
+            final_phase: self.phases.state().sysml_state_name().to_string(),
             touchdown_vertical_velocity_m_s: round3(touchdown_vy),
             touchdown_horizontal_velocity_m_s: round3(touchdown_vx),
             landing_zone_deviation_m: round3(self.fault.landing_zone_offset_m),
@@ -289,7 +295,7 @@ impl Scenario for PoweredDescentScenario {
     }
 
     fn mode(&self) -> Option<&str> {
-        Some(self.phases.sysml_state_name())
+        Some(self.phases.state().sysml_state_name())
     }
 
     /// Every predicate is the model's macro-compiled `EvaluableRequirement::evaluate()`.

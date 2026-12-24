@@ -11,6 +11,7 @@
 //! computed from the header, the 24 metadata bytes and the fill pattern's word sum (which has
 //! period 251 in the payload index, so a prefix table answers any range in O(1)).
 
+use crate::rules::{is_queue, is_vlan_id, is_vlan_tag};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -574,7 +575,7 @@ impl Packet {
 
     /// Replace an existing 802.1Q VID, preserving PCP and DEI.
     pub fn set_vlan_id(&mut self, vid: u16) -> bool {
-        if vid > 4094 || self.eth_len() != 18 || self.window.len() < 18 {
+        if !is_vlan_tag(vid) || self.eth_len() != 18 || self.window.len() < 18 {
             return false;
         }
         let tci = (be16(&self.window, 14) & 0xf000) | vid;
@@ -584,8 +585,8 @@ impl Packet {
 
     /// Insert one 802.1Q tag before the EtherType of an untagged frame without copying the payload.
     pub fn insert_vlan(&mut self, vid: u16, pcp: u8) -> bool {
-        if vid > 4094
-            || pcp > 7
+        if !is_vlan_tag(vid)
+            || !is_queue(pcp)
             || self.window.len() < 14
             || matches!(self.ethertype(), 0x8100 | 0x88a8 | 0x9100)
             || self.vlan().is_some()
@@ -601,7 +602,7 @@ impl Packet {
     /// Wrap ordinary Ethernet with an outer 802.1ad tag, preserving the original wire frame and
     /// sharing any underlying payload buffer without copying it.
     pub(crate) fn with_service_tag(&self, vid: u16) -> Option<Self> {
-        if !(1..=4094).contains(&vid)
+        if !is_vlan_id(vid)
             || self.window.len() < 14
             || matches!(self.ethertype(), 0 | 0x8100 | 0x88a8 | 0x9100)
         {

@@ -18,12 +18,17 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 
 | | |
 |---|---|
-| `sysml/SysmlStdNet.sysml` | The library. Every simulator knob is an attribute with a visible `default`. |
+| `src/net/vocabulary.rs` | **The definition.** Every setting of a network, once: its Rust field, SysML name, unit, default and doc. The SysML library, the reader, the writer and the Rust generator are derived from it. |
+| `sysml/SysmlStdNet.sysml` | The SysML library, generated from the vocabulary (do not edit). Every simulator knob is an attribute with a visible `default`. |
+| `sysml/SysmlStdNetRest.sysml` | What only SysML has, merged into the library: formulas, requirement templates, metadata, settings that are not simulated. |
 | `sysml/NetSensorsRef.sysml` | Baseline8: 8 sensors (2 per class), 2 time-aware bridges, 2 ECUs, 1 actuator. |
 | `src/net/` | The Rust model: the SysmlStdNet vocabulary as typed parts (`mod.rs`), lowering to `NetSpec` (`lower.rs`), Baseline8 in Rust (`reference.rs`), laws (`dynamics.rs`), drafts (`draft.rs`). |
 | `src/sim/domains.rs` | gPTP domains: trees, a clock per node and domain, time steps. |
+| `src/net/management.rs`, `src/sim/mcu.rs` | A switch's management controller: the model, and the CPU in the run. |
 | `src/sim/live.rs` | `LiveSim`: a run that keeps its Rust model live; mid-run changes and laws. |
-| `src/elaborate.rs` | IR → `NetSpec`: specialization chains, redefinitions, `:> ports` subsetting, `--set` overrides. |
+| `src/net/from_sysml.rs`, `to_sysml.rs` | SysML → `Network` (specialization, redefinitions, `:> ports` subsetting, `--set`) and `Network` → SysML. |
+| `src/net/typed.rs`, `src/rules.rs` | `network!`: a network whose structure rustc checks; the rules on numbers it shares with the simulator. |
+| `src/elaborate.rs` | SysML text → `NetSpec`: lift, `Network::from_sysml`, `Network::to_spec`. |
 | `src/builder.rs` | `net-config`: SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
@@ -161,6 +166,7 @@ Every state is registered under its SysML path, for example:
 | `<sys>.<node>.egress[<port>].queues[q].occupancy`, `.frames`, `.drops` | B, count |
 | `<sys>.<node>.egress[<port>].txBusy`, `.linkErrors` | |
 | `<sys>.<bridge>.sharedBufferUsed` | B |
+| `<sys>.<bridge>.management.cpuBusy`, `.queue`, `.drops`, `.state` | with a management controller |
 | `<sys>.<node>.stack.reassemblyBytes`, `.reassemblyDrops` | |
 | `<sys>.<stream>.framesReleased`, `.framesDelivered`, `.framesLost`, `.deadlineMisses`, `.lastLatency` | |
 | `<sys>.<gm>.clock.syncSequence` | |
@@ -274,7 +280,9 @@ Capture timestamps (the pcapng packet times) are elapsed simulation time, not an
 |---|---|
 | `mac_clash` | one MAC address on two ports in one broadcast domain (same VLAN, connected) |
 | `ip_clash` | one IP address on two interfaces in one broadcast domain |
+| `shared_port` | two cables in one port |
 | `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
+| `management_overload` | a switch's management controller is asked for more CPU time than there is (error), or for 70% of it (warning) |
 
 Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),
 else they are derived from the structure (unique by construction). The frames the simulator
@@ -293,6 +301,8 @@ check, is ignored with a warning.
 - `rsysdsl net-import FILES [-o OUT.rs]` writes the imported network as Rust model code
   (`net::codegen::rust_source`): a function that builds the same `Network`, lowering to the same
   spec. The checked-in Baseline8 output is `tests/generated/baseline8_import.rs`.
+- `rsysdsl net-export FILES [--set PATH=VALUE] [-o OUT.sysml]` writes the network as SysML, with the
+  values as they are now; see "One network, in Rust or SysML".
 - `net-sim` prints them too and runs anyway, so a mixup can be simulated with a one-off
   `--set`; the run header lists the findings, allowed ones as the run's intentional faults.
 - `sysml_net_check::check_network!(files = ["model.sysml"], root = "…")` runs the checks while
@@ -360,13 +370,52 @@ to the same `NetSpec` the SysML path builds: `net::reference::baseline8()` equal
 elaborated `NetSensorsRef.sysml` field by field and simulates identically
 (`tests/rust_model.rs`).
 
-**One description per setting.** `NetSpec` holds the model's own `EthPort`, `PtpClock`,
-`HostStack`, `Bridge`, `Nic` and `GptpDomain`, resolved: defaults filled in, bad VLAN IDs and TCAM rules
-dropped, the queue map given. To add a setting to one of these:
+### One network, in Rust or SysML
 
-1. Add the field and its default in `src/net/mod.rs`.
-2. Give it a writer in `src/net/codegen.rs`; the code does not compile without one.
-3. Read it in `src/elaborate.rs` if SysML models should be able to set it.
+A network can be written in Rust or in SysML and changed from one to the other without loss:
+
+| From | To | With |
+|---|---|---|
+| SysML | simulator | `net-sim`, `Network::from_sysml` |
+| Rust | SysML | `Network::to_sysml` |
+| SysML + `--set`, or a saved `NetSpec` (`.json`) | SysML | `rsysdsl net-export` |
+| SysML | Rust | `rsysdsl net-import` |
+| a live run with its edits | SysML or Rust | the page's Export buttons; control commands `export_sysml`, `export_rust` |
+
+`tests/sysml_roundtrip.rs` sets every value of the vocabulary and gets the same network and the same
+`NetSpec` back; every model of `examples/network_live` is checked too. A value without a SysML form is
+an error that names it, never left out. SysML carries what a model *is*: a part whose behaviour is a
+Rust law (`Dynamics`) is written with its type name and a note, and only Rust can run the law. A
+value that a SysML model sets and the simulator does not read is a warning that names it.
+
+**To add a setting**, add the field to its type in `src/net/vocabulary.rs` with its unit, default and
+doc, then `REGENERATE=1 cargo test -p sysml-net --test library`. A field without a SysML form does
+not compile, unless it says why (`skip = "…"`). Then use it in the simulator.
+
+### Let rustc check the structure: `network!`
+
+`sysml_net::network! { … }` writes a network as nodes, links, streams and requirements. Each port,
+TCAM rule and stream becomes a Rust type, so these are compile errors, at the name:
+
+- a cable, stream, rule or controller event that names a port, rule or node that does not exist;
+- two cables in one port, or a stream at a port without a cable;
+- a VLAN ID outside 1..=4094 or a priority outside 0..=7 (in `port … vlans [..]` and `vlan .. pcp ..`);
+- a setting that does not exist or has the wrong type.
+
+```text
+error[E0425]: cannot find type `closd` in module `sw::rules`
+9 |             event close enables [closd] disables [] { at_s = 2.0; }
+  |                                  ^^^^^ help: a struct with a similar name exists: `closed`
+```
+
+Example: `examples/network_live/models/managed_switch.rs`; each error: `tests/ui/network_*.stderr`.
+What is assigned inside `{ .. }` and `with |net| { .. }` is checked as any Rust value, and by the
+configuration checks when the network is lowered. The macro is optional: the plain builder
+(`Network::new`, `connect`, `stream`) makes the same `Network`.
+
+**`NetSpec` is the resolved network.** It holds the model's own `EthPort`, `PtpClock`,
+`HostStack`, `Bridge`, `Nic` and `GptpDomain`: defaults filled in, bad VLAN IDs and TCAM rules
+dropped, the queue map given.
 
 In a resolved network a bridge's ports, queues, clock and grandmaster ability and a NIC's shaper
 are at the node (`NodeSpec`); read them there, not in `NodeSpec.bridge` or `NodeSpec.nic`.
@@ -540,10 +589,80 @@ and `time_domain`. The domain with the lowest number is the main one.
 A clock is synchronized through one port per domain: the same domain on two ports of a node, as
 for redundancy, is not simulated. (`tests/gptp_domains.rs`)
 
+## A switch's management controller
+
+Many switches have an internal port, often port 0, to a small CPU that manages them. It runs
+gPTP for **every** port and time domain, writes the table rules, and keeps settings and firmware
+in flash. It is one CPU, so ports and clocks that share nothing else can still hold each other up.
+
+It is optional. A bridge without one answers gPTP at once, as before, and its runs are unchanged.
+
+```sysml
+part def ZoneSwitch :> Bridge {
+    port p1 : EthPort; port p2 : EthPort;
+    part management : SwitchManagement {
+        :>> internalPort = "port0"; :>> linkSpeed = 100.0E6 [bit/s];
+        attribute :>> ptpReceive { :>> mean = 20.0E-6 [s]; }          // CPU time per message
+        part upgrade : ManagementEvent {
+            :>> kind = ManagementEventKind::firmwareUpdate;
+            :>> atTime = 4.0 [s]; :>> imageSize = 65536.0 [B];
+        }
+    }
+}
+```
+
+In Rust: `Bridge { management: Some(SwitchManagement { .. }), .. }`.
+
+**What a gPTP message goes through.** The front port takes its timestamp, in hardware. The
+message crosses the internal port (`linkSpeed`, `linkLatency`, one at a time) and waits for the CPU.
+Going out, the CPU builds the message, it crosses back, and once it has left, the CPU reads the
+egress timestamp for the Follow_Up. A Sync is passed on once its Follow_Up is there.
+
+| Task | CPU time |
+|---|---|
+| message in | `ptpReceive`, + `timestampRead` for Sync, Pdelay_Req and Pdelay_Resp, + `servoUpdate` for the Follow_Up from the grandmaster's side |
+| message out | `ptpTransmit` |
+| egress timestamp | `timestampRead` |
+| other work every `backgroundPeriod` | `backgroundWork` |
+| table entry | `tableWrite` |
+| flash sector | `flashSectorWrite`; with `flashBlocksCpu = false` the CPU is free meanwhile |
+
+A task that has started runs to its end. The others wait in the order they came, or gPTP first with
+`ptpFirst`. Beyond `queueLimit` waiting tasks, messages are lost.
+
+**Events** (`ManagementEvent`), one after the other:
+
+- `settingsUpdate`: switches TCAM rules off and on, each when its entry is written; writes
+  `tableWrites` further entries; saves the settings to flash unless `save = false`.
+- `firmwareUpdate`: writes the image sector by sector, then reboots.
+- `reboot`: for `bootTime` the CPU does nothing. It forgets its link delays and grandmaster; the
+  neighbours lose asCapable or go to holdover, by their profile. Forwarding goes on, unless
+  `bootResetsSwitch`. Then the saved rules are written again. `coldStart` begins the run this way.
+
+**Results.** The summary's `management` has the load and the load expected from the model, the
+longest queue, lost messages, waits per kind of task, and the longest Sync residence time and
+Pdelay turnaround, with a warning above the 10 ms of 802.1AS Annex B. `net-view` and the live page
+show the CPU's load and state. In a live run, everything but the port, `cold_start`,
+`inactive_rules` and whether there is a controller can be changed, also with a control `patch` on
+`nodes.<switch>.bridge.management`.
+
+**What to expect.** A wait alone costs little accuracy, because timestamps are the ports' own. The
+clocks suffer when the CPU is held longer than a Sync interval, or loses messages: every clock of
+every domain through that switch, together.
+
+- The default times are assumptions, not from a data sheet. Measure yours.
+- TCAM rules, and so `enable_rules`, `disable_rules` and `inactive_rules`, are set in Rust or JSON;
+  SysML has no TCAM.
+- Not simulated: data or broadcast frames sent to the CPU, the traffic that brings the firmware, and
+  a packet capture of the internal port.
+
+`examples/network_live/models/managed_switch.rs` is a model of all this.
+(`tests/switch_management.rs`)
+
 ## Model values only
 
 Every value the simulator uses comes from the model or the SysmlStdNet library's defaults.
-When neither gives one, the elaborator still supplies a value but lists it in
+When neither gives one, the reader still supplies a value but lists it in
 `NetSpec.code_defaults`, and `net-sim` prints the list as a warning. That list is empty for the
 reference model and for every network the builder generates (`tests/model_params.rs`,
 `tests/builder_matrix.rs`). Physical constants of Ethernet, IP and UDP (preamble, inter-frame

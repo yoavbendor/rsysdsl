@@ -13,17 +13,19 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{Allow, LoopProtection, NetSpec};
+use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 6] = [
+pub const CHECKS: [&str; 8] = [
+    "shared_port",
     "mac_clash",
     "ip_clash",
     "l2_loop",
     "link_overload",
     "coherent_burst_backlog",
     "buffer_overflow_risk",
+    "management_overload",
 ];
 
 /// How bad a finding is when no element allows it.
@@ -148,6 +150,7 @@ type PortAt = (usize, usize);
 /// network cannot be set up for analysis; the reason is then a note.
 pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstReport>) {
     let mut out = spec.findings.clone();
+    out.extend(management_overload(spec));
     match crate::sim::burst_bounds(spec) {
         Ok(r) => {
             out.extend(r.findings.iter().cloned());
@@ -157,10 +160,45 @@ pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstRepor
     }
 }
 
+/// Switches whose management controller cannot do the gPTP and background work it is given: from
+/// a load of 1 on its queue fills and it drops messages.
+fn management_overload(spec: &NetSpec) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (node, load) in crate::sim::management_loads(spec).unwrap_or_default() {
+        let n = &spec.nodes[node];
+        let path = format!("{}.{}", spec.system, n.name);
+        let severity = match load {
+            l if l >= 1.0 => Severity::Error,
+            l if l >= 0.7 => Severity::Warning,
+            _ => continue,
+        };
+        let effect = match severity {
+            Severity::Error => "it cannot keep up and drops gPTP messages",
+            _ => "little is left for table writes, flash writes and coinciding messages",
+        };
+        let bridge = n.bridge.as_ref();
+        out.push(Finding {
+            check: "management_overload".into(),
+            message: format!(
+                "{path}.management: gPTP of all ports and domains and the background work take \
+                 {:.0} % of its CPU: {effect}",
+                load * 100.0
+            ),
+            elements: vec![path],
+            allowed: bridge
+                .and_then(|b| b.allow.iter().find(|a| a.check == "management_overload"))
+                .map(|a| a.reason.clone()),
+            severity,
+        });
+    }
+    out
+}
+
 /// The configuration checks (addresses and loops); `NetSpec::findings` holds their result.
 pub fn check_config(spec: &NetSpec) -> Vec<Finding> {
     let g = Graph::new(spec);
-    let mut out = address_clashes(spec, &g);
+    let mut out = shared_ports(spec, &g);
+    out.extend(address_clashes(spec, &g));
     out.extend(loops(spec, &g));
     out
 }
@@ -299,6 +337,34 @@ fn addresses(spec: &NetSpec, g: &Graph) -> Vec<((usize, usize), String, String)>
 
 /// Two ports with the same MAC or IP address in one broadcast domain (one VLAN, connected).
 /// The same address in separate domains is not flagged.
+/// A port takes one cable: with a second link, the simulator would use only one of them.
+fn shared_ports(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
+    let mut cables: BTreeMap<PortAt, Vec<&LinkSpec>> = BTreeMap::new();
+    for l in &spec.links {
+        for end in [l.a, l.b] {
+            cables.entry(end).or_default().push(l);
+        }
+    }
+    cables.retain(|_, links| links.len() > 1);
+    let find = |(at, links): (PortAt, Vec<&LinkSpec>)| {
+        let names: Vec<&str> = links.iter().map(|l| l.name.as_str()).collect();
+        let allow = spec.nodes[at.0].ports[at.1].allow.iter();
+        Finding {
+            check: "shared_port".into(),
+            message: format!(
+                "{} has {} cables: {}",
+                g.port_path(at),
+                names.len(),
+                names.join(", ")
+            ),
+            elements: vec![g.port_path(at)],
+            allowed: allowed_by(allow, "shared_port"),
+            severity: Severity::Error,
+        }
+    };
+    cables.into_iter().map(find).collect()
+}
+
 fn address_clashes(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
     let addrs = addresses(spec, g);
     // (check, address, vlan, domain root) -> ports

@@ -21,6 +21,8 @@ fn gate1_compile_time_safety() {
     t.pass("tests/ui/valid_system.rs");
     // Structural & traceability safety
     t.compile_fail("tests/ui/bad_port_polarity.rs");
+    t.compile_fail("tests/ui/bad_values_field_without_form.rs");
+    t.compile_fail("tests/ui/bad_values_enum_payload.rs");
     t.compile_fail("tests/ui/bad_port_mismatch.rs");
     t.compile_fail("tests/ui/bad_specialization_kind.rs");
     t.compile_fail("tests/ui/bad_requirement_id.rs");
@@ -33,6 +35,13 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_constraint_field.rs");
     t.compile_fail("tests/ui/opaque_call_in_calc.rs");
     t.compile_fail("tests/ui/bad_guard_field.rs");
+    t.compile_fail("tests/ui/action_unmodeled_step.rs");
+    t.compile_fail("tests/ui/flow_wrong_item.rs");
+    t.compile_fail("tests/ui/flow_wrong_field.rs");
+    t.compile_fail("tests/ui/flow_wrong_path.rs");
+    t.compile_fail("tests/ui/bind_wrong_type.rs");
+    t.compile_fail("tests/ui/state_unmodeled_action.rs");
+    t.compile_fail("tests/ui/transition_triggers.rs");
     // ISO 26262 safety contracts (Track C)
     t.compile_fail("tests/ui/bad_asil_decomposition.rs");
     t.compile_fail("tests/ui/missing_asil_independence.rs");
@@ -85,4 +94,8 @@ fn gate1_compile_time_safety() {
     // Requirement subject & duplicate REQ_ID contracts
     t.compile_fail("tests/ui/bad_satisfy_subject.rs");
     t.compile_fail("tests/ui/bad_duplicate_req_id.rs");
+    // A law moves a feature that exists, of a parameter that is there
+    t.compile_fail("tests/ui/law_wrong_field.rs");
+    // A plain number after `after` is in seconds
+    t.compile_fail("tests/ui/after_wrong_unit.rs");
 }

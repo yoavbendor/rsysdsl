@@ -1194,7 +1194,7 @@ fn check_one_state_def(
     let mut trans_labels: Vec<String> = Vec::with_capacity(sd.transitions.len());
 
     for (t_idx, tr) in sd.transitions.iter().enumerate() {
-        let label = match (&tr.trigger, &tr.guard) {
+        let label = match (&tr.trigger_text(), &tr.guard) {
             (Some(trig), Some(g)) => format!("on {trig} [{g}] -> {}", tr.target),
             (Some(trig), None) => format!("on {trig} -> {}", tr.target),
             (None, Some(g)) => format!("[{g}] -> {}", tr.target),

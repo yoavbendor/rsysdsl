@@ -1036,8 +1036,8 @@ impl SnapshotBuilder {
 
     fn push_transition(&mut self, tr: &Transition) {
         let mut parts = Vec::new();
-        if let Some(trig) = &tr.trigger {
-            parts.push(trig.clone());
+        if let Some(trig) = tr.trigger_text() {
+            parts.push(trig);
         } else if let Some(name) = &tr.name {
             parts.push(name.clone());
         }
@@ -1046,6 +1046,8 @@ impl SnapshotBuilder {
         }
         if let Some(eff) = &tr.effect {
             parts.push(format!("/ {eff}"));
+        } else if let Some(eff) = &tr.effect_action {
+            parts.push(format!("/ {}", eff.name));
         }
         let label = if parts.is_empty() {
             None
@@ -1317,6 +1319,7 @@ fn is_stdlib_package(pkg: &str) -> bool {
             | "Performances"
             | "ISO26262Metadata"
             | "TbdMetadata"
+            | "LawMetadata"
             | "CustomUnitMetadata"
             | "SysmlStdBudget"
     )

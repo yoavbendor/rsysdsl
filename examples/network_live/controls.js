@@ -4,7 +4,7 @@
 //   network-port             {port, bundle, now}  from the viewer: the inspected port, on every draw
 //   network-edit             {port, peer?, bps?, delay?}, or null to drop all edits
 //   network-capture-request  {id, first, second, start, end}  -> network-capture-result {id, pcap | error}
-//   network-model-export     {model | error}, after a click on #export-model
+//   network-model-export     {model, sysml | error}, after a click on #export-model or #export-sysml
 (() => {
   "use strict";
   const WINDOW_S = 0.02;
@@ -26,6 +26,7 @@
     <div class="actions">
       <button id="capture">Capture ${WINDOW_S * 1e3} ms (pcapng)</button>
       <button id="export-model">Export model (Rust)</button>
+      <button id="export-sysml">Export model (SysML)</button>
       <button id="edit-reset" hidden>Undo all edits</button>
       <span class="sub" id="action-status" role="status"></span>
     </div>`;
@@ -99,8 +100,9 @@
   });
   window.addEventListener("network-model-export", ({ detail }) => {
     if (detail.error) { say("Export failed: " + detail.error); return; }
-    download("scenario_model.rs", detail.model, "text/plain");
-    say("Saved scenario_model.rs.");
+    const name = detail.sysml ? "scenario_model.sysml" : "scenario_model.rs";
+    download(name, detail.model, "text/plain");
+    say(`Saved ${name}.`);
   });
 
   if (models.length > 1) {

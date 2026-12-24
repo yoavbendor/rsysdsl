@@ -143,6 +143,11 @@ the same. The page shows what agents do: steps, pauses, speed, restarts and the 
 `scripts/check-network-live.py PAGE.html --serve target/release/rsysdsl` checks all of this in
 headless Chromium.
 
+## Save the edited network
+
+**Export model (Rust)** and **Export model (SysML)** save the network with your edits. Both build the
+same network again: put the Rust file back into this page, or give the SysML file to `net-sim`.
+
 ## Synthetic TCAM example
 
 Two switches classify a tagged IPv4 UDP stream and rewrite its VLAN from
@@ -157,6 +162,17 @@ python3 scripts/build-network-live.py examples/network_live/models/tcam_two_swit
 ```
 
 Open the HTML in a browser to see the same Rust model run in WebAssembly.
+
+## Switch with a management controller (`managed_switch.rs`)
+
+`models/managed_switch.rs`: one CPU behind the switch's `port0` runs gPTP for six ports and two
+time domains. It saves a new setting at 2 s, and writes firmware and reboots from 4 s on. The page shows
+the CPU's load and state next to the clocks: all of them go to holdover together, while the
+cameras' frames keep flowing.
+
+```bash
+python3 scripts/build-network-live.py examples/network_live/models/managed_switch.rs -o /tmp/managed-switch.html
+```
 
 ## ECU + Logger PC + MIPI CSI-2 reference model (`ecu_logger_mipi.rs`)
 

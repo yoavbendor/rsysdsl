@@ -1,174 +1,13 @@
 //! 1:1 Deterministic IR -> OMG SysML v2 textual notation emitter.
 
 use std::fmt::Write;
+use crate::behavior::{emit_arguments, emit_body};
 use sysml_ir::*;
 
-/// SysML v2 reserved keywords that must be single-quoted if used as an identifier.
-const SYSML_KEYWORDS: &[&str] = &[
-    "about",
-    "abstract",
-    "accept",
-    "action",
-    "actor",
-    "after",
-    "alias",
-    "all",
-    "allocate",
-    "allocation",
-    "analysis",
-    "and",
-    "as",
-    "assert",
-    "assign",
-    "assume",
-    "at",
-    "attribute",
-    "bind",
-    "binding",
-    "by",
-    "calc",
-    "case",
-    "comment",
-    "concern",
-    "connect",
-    "connection",
-    "constraint",
-    "decide",
-    "def",
-    "default",
-    "defined",
-    "dependency",
-    "derived",
-    "do",
-    "doc",
-    "else",
-    "end",
-    "entry",
-    "enum",
-    "event",
-    "exhibit",
-    "exit",
-    "expose",
-    "false",
-    "filter",
-    "first",
-    "flow",
-    "for",
-    "fork",
-    "frame",
-    "from",
-    "hastype",
-    "if",
-    "implies",
-    "import",
-    "in",
-    "include",
-    "individual",
-    "inout",
-    "interface",
-    "istype",
-    "item",
-    "join",
-    "language",
-    "library",
-    "locale",
-    "loop",
-    "merge",
-    "message",
-    "meta",
-    "metadata",
-    "nonunique",
-    "not",
-    "null",
-    "objective",
-    "occurrence",
-    "of",
-    "or",
-    "ordered",
-    "out",
-    "package",
-    "parallel",
-    "part",
-    "perform",
-    "port",
-    "private",
-    "protected",
-    "public",
-    "redefines",
-    "ref",
-    "references",
-    "render",
-    "rendering",
-    "rep",
-    "require",
-    "requirement",
-    "return",
-    "satisfy",
-    "send",
-    "snapshot",
-    "specializes",
-    "stakeholder",
-    "standard",
-    "state",
-    "subject",
-    "subsets",
-    "succession",
-    "terminate",
-    "then",
-    "timeslice",
-    "to",
-    "transition",
-    "true",
-    "until",
-    "use",
-    "variant",
-    "variation",
-    "verification",
-    "verify",
-    "via",
-    "view",
-    "viewpoint",
-    "when",
-    "while",
-    "xor",
-];
-
-/// Escape a single SysML v2 identifier using OMG KerML restricted-name rules
-/// when it is not a plain identifier or collides with a reserved keyword.
-pub fn escape_sysml_name(name: &str) -> String {
-    if name.starts_with('\'') && name.ends_with('\'') && name.len() >= 2 {
-        return name.to_string();
-    }
-    let is_basic = !name.is_empty()
-        && name
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_alphabetic() || c == '_')
-            .unwrap_or(false)
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !SYSML_KEYWORDS.contains(&name);
-    if is_basic {
-        name.to_string()
-    } else {
-        let mut out = String::with_capacity(name.len() + 2);
-        out.push('\'');
-        for c in name.chars() {
-            match c {
-                '\'' => out.push_str("\\'"),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c => out.push(c),
-            }
-        }
-        out.push('\'');
-        out
-    }
-}
+pub use sysml_ir::names::escape_sysml_name;
 
 /// Format a qualified name or dot-separated feature chain, escaping individual segments as needed.
-fn format_ref(s: &str) -> String {
+pub(crate) fn format_ref(s: &str) -> String {
     if s.contains('.') {
         s.split('.')
             .map(format_qualified)
@@ -179,7 +18,7 @@ fn format_ref(s: &str) -> String {
     }
 }
 
-fn format_qualified(s: &str) -> String {
+pub(crate) fn format_qualified(s: &str) -> String {
     let trimmed = s.trim();
     if let Some(rest) = trimmed.strip_prefix("$::") {
         format!("$::{}", format_qualified(rest))
@@ -422,6 +261,11 @@ fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
     {
         model.packages.push(tbd_metadata_package());
     }
+    if sysml_ir::has_laws(&model.packages)
+        && !model.packages.iter().any(|p| p.name == sysml_ir::LAWS_PACKAGE)
+    {
+        model.packages.push(sysml_ir::laws_package());
+    }
     model
 }
 
@@ -432,7 +276,7 @@ pub fn emit_package(pkg: &Package) -> String {
     out
 }
 
-fn indent(level: usize) -> String {
+pub(crate) fn indent(level: usize) -> String {
     "    ".repeat(level)
 }
 
@@ -851,7 +695,7 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             .map(|r| format_ref(r))
             .collect::<Vec<_>>()
             .join(", ");
-        if p.redefines.len() == 1 && p.redefines[0] == p.name {
+        if p.name.is_empty() || p.redefines == [p.name.as_str()] {
             let _ = write!(out, "{ind}port{mult} :>> {joined}");
         } else if p.type_name.is_empty() {
             let _ = write!(
@@ -1451,8 +1295,23 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
 }
 
 fn emit_action_usage(a: &ActionUsage, prefix_kw: &str, level: usize, out: &mut String) {
-    let ind = indent(level);
-    let _ = write!(out, "{ind}{prefix_kw}action {}", escape_sysml_name(&a.name));
+    let _ = write!(out, "{}{prefix_kw}", indent(level));
+    if !emit_action_head(a, level, out) {
+        out.push(';');
+    }
+    out.push('\n');
+}
+
+/// The action without the end of the line; `true` when it has a body.
+fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
+    if let Some(reference) = &a.references {
+        out.push_str(&format_ref(reference));
+    } else {
+        out.push_str("action");
+        if !a.name.is_empty() {
+            let _ = write!(out, " {}", escape_sysml_name(&a.name));
+        }
+    }
     if let Some(mult) = &a.multiplicity {
         let _ = write!(out, "{}", mult.render());
     }
@@ -1468,32 +1327,39 @@ fn emit_action_usage(a: &ActionUsage, prefix_kw: &str, level: usize, out: &mut S
             .join(", ");
         let _ = write!(out, " :>> {joined}");
     }
-    let has_body = a.doc.is_some() || a.has_initial_start || !a.steps.is_empty() || a.has_done;
-    if !has_body {
+    if a.doc.is_none()
+        && !a.has_initial_start
+        && a.steps.is_empty()
+        && !a.has_done
+        && a.body.is_empty()
+        && a.arguments.is_empty()
+    {
+        return false;
+    }
+    let _ = writeln!(out, " {{");
+    emit_doc(&a.doc, level + 1, out);
+    emit_arguments(&a.arguments, level + 1, out);
+    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
+    emit_body(&a.body, level + 1, out);
+    let _ = write!(out, "{}}}", indent(level));
+    true
+}
+
+fn emit_steps(start: bool, steps: &[ActionStep], done: bool, level: usize, out: &mut String) {
+    let ind = indent(level);
+    if start {
+        let _ = writeln!(out, "{ind}first start;");
+    }
+    for step in steps {
+        let then_kw = if step.is_then { "then " } else { "" };
+        let _ = write!(out, "{ind}{then_kw}action {}", escape_sysml_name(&step.name));
+        if let Some(ty) = &step.type_name {
+            let _ = write!(out, " : {}", format_qualified(ty));
+        }
         let _ = writeln!(out, ";");
-    } else {
-        let _ = writeln!(out, " {{");
-        emit_doc(&a.doc, level + 1, out);
-        if a.has_initial_start {
-            let _ = writeln!(out, "{}first start;", indent(level + 1));
-        }
-        for step in &a.steps {
-            let then_kw = if step.is_then { "then " } else { "" };
-            let _ = write!(
-                out,
-                "{}{then_kw}action {}",
-                indent(level + 1),
-                escape_sysml_name(&step.name)
-            );
-            if let Some(ty) = &step.type_name {
-                let _ = write!(out, " : {}", format_qualified(ty));
-            }
-            let _ = writeln!(out, ";");
-        }
-        if a.has_done {
-            let _ = writeln!(out, "{}then done;", indent(level + 1));
-        }
-        let _ = writeln!(out, "{ind}}}");
+    }
+    if done {
+        let _ = writeln!(out, "{ind}then done;");
     }
 }
 
@@ -1508,6 +1374,7 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
         || a.has_initial_start
         || !a.steps.is_empty()
         || a.has_done
+        || !a.body.is_empty()
         || !a.refinements.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
@@ -1532,25 +1399,8 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
     for sub in &a.subactions {
         emit_action_usage(sub, "", level + 1, out);
     }
-    if a.has_initial_start {
-        let _ = writeln!(out, "{}first start;", indent(level + 1));
-    }
-    for step in &a.steps {
-        let then_kw = if step.is_then { "then " } else { "" };
-        let _ = write!(
-            out,
-            "{}{then_kw}action {}",
-            indent(level + 1),
-            escape_sysml_name(&step.name)
-        );
-        if let Some(ty) = &step.type_name {
-            let _ = write!(out, " : {}", format_qualified(ty));
-        }
-        let _ = writeln!(out, ";");
-    }
-    if a.has_done {
-        let _ = writeln!(out, "{}then done;", indent(level + 1));
-    }
+    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
+    emit_body(&a.body, level + 1, out);
     for r in &a.refinements {
         let _ = writeln!(
             out,
@@ -1582,11 +1432,17 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
             let _ = write!(out, " accept {}", format_qualified(trig));
         }
     }
+    if let Some(timing) = &t.timing {
+        let _ = write!(out, " accept {timing}");
+    }
     if let Some(guard) = &t.guard {
         let _ = write!(out, " if {guard}");
     }
     if let Some(effect) = &t.effect {
         let _ = write!(out, " do {effect}");
+    } else if let Some(effect) = &t.effect_action {
+        out.push_str(" do ");
+        emit_action_head(effect, level, out);
     }
     let _ = write!(out, " then {}", format_ref(&t.target));
     if t.doc.is_some() || !t.tbd.is_empty() {
@@ -1599,6 +1455,26 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
     }
 }
 
+/// `entry ...; then <initial state>;` (the state only when it is declared here).
+fn emit_entry(
+    entry: &Option<ActionUsage>,
+    initial: &Option<String>,
+    states: &[StateUsage],
+    level: usize,
+    out: &mut String,
+) {
+    let declared = |i: &&String| states.iter().any(|st| st.name == **i);
+    let initial = initial.as_ref().filter(declared);
+    if let Some(e) = entry {
+        emit_action_usage(e, "entry ", level, out);
+    } else if initial.is_some() {
+        let _ = writeln!(out, "{}entry;", indent(level));
+    }
+    if let Some(i) = initial {
+        let _ = writeln!(out, "{}then {};", indent(level), escape_sysml_name(i));
+    }
+}
+
 fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let ex = if s.is_exhibit { "exhibit " } else { "" };
@@ -1606,7 +1482,12 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     if let Some(ty) = &s.type_name {
         let _ = write!(out, " : {}", format_qualified(ty));
     }
-    let has_body = s.doc.is_some()
+    if s.is_parallel {
+        out.push_str(" parallel");
+    }
+    let has_body = s.is_parallel
+        || s.initial_state.is_some()
+        || s.doc.is_some()
         || s.entry_action.is_some()
         || s.do_action.is_some()
         || s.exit_action.is_some()
@@ -1620,9 +1501,7 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let _ = writeln!(out, " {{");
     emit_doc(&s.doc, level + 1, out);
     emit_tbd(&s.tbd, level + 1, out);
-    if let Some(e) = &s.entry_action {
-        emit_action_usage(e, "entry ", level + 1, out);
-    }
+    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }
@@ -1643,7 +1522,11 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
     let abs = if s.is_abstract { "abstract " } else { "" };
     let _ = write!(out, "{ind}{abs}state def {}", escape_sysml_name(&s.name));
     emit_specializes(&s.specializes, out);
-    let has_body = s.doc.is_some()
+    if s.is_parallel {
+        out.push_str(" parallel");
+    }
+    let has_body = s.is_parallel
+        || s.doc.is_some()
         || s.subject_type.is_some()
         || s.entry_action.is_some()
         || s.do_action.is_some()
@@ -1666,19 +1549,7 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
             format_qualified(subj_ty)
         );
     }
-    // The initial sub-state: `entry; then <state>;` (only when that state is declared here).
-    let initial = s
-        .initial_state
-        .as_ref()
-        .filter(|i| s.states.iter().any(|st| &st.name == *i));
-    if let Some(e) = &s.entry_action {
-        emit_action_usage(e, "entry ", level + 1, out);
-    } else if initial.is_some() {
-        let _ = writeln!(out, "{}entry;", indent(level + 1));
-    }
-    if let Some(i) = initial {
-        let _ = writeln!(out, "{}then {};", indent(level + 1), escape_sysml_name(i));
-    }
+    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }
@@ -1955,6 +1826,11 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     }
     let _ = writeln!(out, " {} {{", escape_sysml_name(&c.name));
     emit_doc(&c.doc, level + 1, out);
+    if let Some(feature) = &c.rate_of {
+        let (package, def) = (sysml_ir::LAWS_PACKAGE, sysml_ir::RATE_OF_DEF);
+        let inner = indent(level + 1);
+        let _ = writeln!(out, "{inner}@{package}::{def} {{ feature = \"{feature}\"; }}");
+    }
     for p in &c.params {
         let mult = p
             .multiplicity
@@ -2328,62 +2204,6 @@ pub fn custom_unit_metadata_package(units: &std::collections::BTreeSet<String>) 
         comments: Vec::new(),
         imports: vec![Import::private_star("MeasurementReferences")],
         members,
-    }
-}
-
-/// Normative SysML v2 `library package ISO26262Metadata` defining `@SafetyGoal`,
-/// `@FMEA`, and `@AsilDecomposition` metadata definitions so models using ISO 26262
-/// annotations validate with 0 errors and 0 warnings against Open-MBEE + OMG stdlib.
-pub fn iso26262_metadata_package() -> Package {
-    let attr = |name: &str, ty: &str| AttributeUsage {
-        name: Some(name.to_string()),
-        type_name: Some(ty.to_string()),
-        ..Default::default()
-    };
-    Package {
-        name: "ISO26262Metadata".to_string(),
-        is_library: true,
-        doc: Some("ISO 26262 functional safety metadata definitions (@SafetyGoal, @FMEA, @AsilDecomposition).".to_string()),
-        comments: Vec::new(),
-        imports: vec![Import::private_star("ScalarValues")],
-        members: vec![
-            PackageMember::MetadataDef(MetadataDef {
-                name: "SafetyGoal".to_string(),
-                doc: Some("ISO 26262-3 top-level safety goal metadata.".to_string()),
-                attributes: vec![
-                    attr("asil", "String"),
-                    attr("safeState", "String"),
-                    AttributeUsage {
-                        multiplicity: Some(Multiplicity::new(Some("0"), "1")),
-                        ..attr("fttiMs", "Integer")
-                    },
-                ], ..Default::default()
-            }),
-            PackageMember::MetadataDef(MetadataDef {
-                name: "FMEA".to_string(),
-                doc: Some("ISO 26262 / ARP4761 Failure Modes and Effects Analysis entry.".to_string()),
-                attributes: vec![
-                    attr("failureMode", "String"),
-                    attr("effect", "String"),
-                    attr("severity", "Integer"),
-                    attr("occurrence", "Integer"),
-                    attr("detection", "Integer"),
-                    attr("rpn", "Integer"),
-                    attr("asil", "String"),
-                ], ..Default::default()
-            }),
-            PackageMember::MetadataDef(MetadataDef {
-                name: "AsilDecomposition".to_string(),
-                doc: Some("ISO 26262-9 Clause 5 verified ASIL decomposition witness.".to_string()),
-                attributes: vec![
-                    attr("goal", "String"),
-                    attr("leftPart", "String"),
-                    attr("leftAsil", "String"),
-                    attr("rightPart", "String"),
-                    attr("rightAsil", "String"),
-                ], ..Default::default()
-            }),
-        ],
     }
 }
 

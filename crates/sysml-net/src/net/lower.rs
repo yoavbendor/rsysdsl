@@ -7,6 +7,7 @@
 //! context strings.
 
 use super::*;
+use crate::rules::is_vlan_id;
 use crate::spec::{
     ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
     ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
@@ -286,9 +287,8 @@ fn lower_station(
         type_name,
         clock,
         ports,
-        other_clocks: st
-            .other_clocks
-            .iter()
+        other_clocks: sorted_clocks(&st.other_clocks)
+            .into_iter()
             .map(|c| PortClock {
                 clock: lower_clock(&c.clock, &format!("{ctx}.{}", c.name), w),
                 ..c.clone()
@@ -305,6 +305,13 @@ fn lower_station(
         cores: None,
         gptp_relay: st.gptp_relay,
     }
+}
+
+/// Further clocks in name order, like the ports.
+fn sorted_clocks(clocks: &[PortClock]) -> Vec<&PortClock> {
+    let mut v: Vec<&PortClock> = clocks.iter().collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
 }
 
 /// Ports in name order (the elaborator's BTreeMap order); a stable sort keeps duplicates in
@@ -347,6 +354,10 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
         },
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
         tcam: tcam_rules(b, ctx, w),
+        management: b.management.clone().map(|m| SwitchManagement {
+            live: Default::default(),
+            ..m
+        }),
         ..b.clone()
     }
 }
@@ -398,7 +409,7 @@ fn lower_port(p: &EthPort, eg: &Egress, ctx: &str, w: &mut Vec<String>) -> PortS
 fn lower_vlans(p: &EthPort, c: &str, w: &mut Vec<String>) -> Vec<u16> {
     let mut out = Vec::new();
     for &v in &p.vlans {
-        if (1..=4094).contains(&v) {
+        if is_vlan_id(v) {
             out.push(v);
         } else {
             w.push(format!(

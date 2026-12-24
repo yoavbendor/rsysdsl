@@ -10,6 +10,8 @@
 //! its closed form, not a numerical scheme, so the step length changes nothing while the
 //! inputs are constant.
 
+use sysml_dsl::sysml;
+
 /// The bandwidth one port of the node served during the last law step (wire bits per second,
 /// preamble and gap included).
 #[derive(Debug, Clone, PartialEq)]
@@ -58,18 +60,6 @@ pub trait Dynamics {
     }
 }
 
-/// The surroundings of the network.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Environment {
-    pub ambient_c: f64,
-}
-
-impl Default for Environment {
-    fn default() -> Self {
-        Self { ambient_c: 25.0 }
-    }
-}
-
 /// Exact step of the first-order law `dx/dt = (target - x) / tau` over `dt`.
 pub fn first_order(x: f64, target: f64, tau_s: f64, dt_s: f64) -> f64 {
     if tau_s <= 0.0 {
@@ -78,20 +68,69 @@ pub fn first_order(x: f64, target: f64, tau_s: f64, dt_s: f64) -> f64 {
     target + (x - target) * (-dt_s / tau_s).exp()
 }
 
-/// A body that heats with the power it dissipates and cools towards ambient:
-/// `C dT/dt = P - (T - T_ambient) / R`, with `P = idle + per_gbps * served Gbit/s`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ThermalMass {
-    /// Junction-to-ambient thermal resistance (K/W).
-    pub thermal_resistance_k_per_w: f64,
-    /// Heat capacity (J/K).
-    pub heat_capacity_j_per_k: f64,
-    /// Power dissipated at zero traffic (W).
-    pub idle_power_w: f64,
-    /// Further power per Gbit/s served (W).
-    pub power_w_per_gbps: f64,
-    /// Dynamic: the temperature (°C); its value at the start of the run is the initial value.
-    pub temperature_c: f64,
+pub use thermal::{crystal_drift, heating, heating_step, Tempco, ThermalMass};
+
+/// Heat and what it does to a clock. rustc and SysML have the same formulas: a law
+/// (`rate_of = ..`) is what the simulation integrates and what the model says.
+#[sysml::package(name = "SysmlStdThermal", library)]
+#[allow(clippy::excessive_precision)]
+pub mod thermal {
+    use sysml_dsl::prelude::*;
+
+    /// A body that heats with the power it dissipates and cools towards ambient.
+    #[sysml::part]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ThermalMass {
+        /// Junction-to-ambient thermal resistance.
+        #[sysml::attr(name = "thermalResistance", unit = "K/W")]
+        pub thermal_resistance_k_per_w: f64,
+        #[sysml::attr(name = "heatCapacity", unit = "J/K")]
+        pub heat_capacity_j_per_k: f64,
+        /// Power dissipated at zero traffic.
+        #[sysml::attr(name = "idlePower", unit = "W")]
+        pub idle_power_w: f64,
+        /// Further power per Gbit/s served (W).
+        #[sysml::attr(name = "powerPerGbps", dimensionless)]
+        pub power_w_per_gbps: f64,
+        /// Changes during a run; its value at the start of the run is the initial value (°C).
+        #[sysml::attr(name = "temperature", dimensionless)]
+        pub temperature_c: f64,
+    }
+
+    /// `C dT/dt = P - (T - T_ambient) / R`, with `P = idle + per_gbps * served Gbit/s`.
+    #[sysml::calc(rate_of = ThermalMass::temperature_c)]
+    pub fn heating(mass: &ThermalMass, served_gbps: f64, ambient_c: f64) -> f64 {
+        let power = mass.idle_power_w + mass.power_w_per_gbps * served_gbps;
+        let loss = (mass.temperature_c - ambient_c) / mass.thermal_resistance_k_per_w;
+        (power - loss) / mass.heat_capacity_j_per_k
+    }
+
+    /// How an oscillator's frequency error follows its temperature.
+    #[sysml::part]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Tempco {
+        /// Drift at the reference temperature (ppm).
+        #[sysml::attr(name = "baseDrift", dimensionless)]
+        pub base_drift_ppm: f64,
+        /// Reference temperature (°C).
+        #[sysml::attr(name = "referenceTemperature", dimensionless)]
+        pub reference_c: f64,
+        /// ppm per K.
+        #[sysml::attr(name = "linear", dimensionless)]
+        pub linear_ppm_per_k: f64,
+        /// ppm per K².
+        #[sysml::attr(name = "quadratic", dimensionless)]
+        pub quadratic_ppm_per_k2: f64,
+    }
+
+    /// `drift = base + linear (T - T0) + quadratic (T - T0)^2` (ppm).
+    #[sysml::calc]
+    pub fn crystal_drift(crystal: &Tempco, temperature_c: f64) -> f64 {
+        let above = temperature_c - crystal.reference_c;
+        crystal.base_drift_ppm
+            + crystal.linear_ppm_per_k * above
+            + crystal.quadratic_ppm_per_k2 * above * above
+    }
 }
 
 impl ThermalMass {
@@ -108,30 +147,17 @@ impl ThermalMass {
 
     /// Advance the temperature exactly over `dt_s` at constant load and ambient.
     pub fn step(&mut self, served_bps: f64, ambient_c: f64, dt_s: f64) {
-        self.temperature_c = first_order(
-            self.temperature_c,
-            self.steady_c(served_bps, ambient_c),
-            self.tau_s(),
-            dt_s,
-        );
+        if self.tau_s() > 0.0 {
+            heating_step(self, served_bps * 1e-9, ambient_c, dt_s);
+        } else {
+            self.temperature_c = self.steady_c(served_bps, ambient_c);
+        }
     }
-}
-
-/// An oscillator's frequency error against temperature:
-/// `drift = base + linear (T - T0) + quadratic (T - T0)^2` (ppm).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tempco {
-    /// Drift at the reference temperature (ppm).
-    pub base_drift_ppm: f64,
-    pub reference_c: f64,
-    pub linear_ppm_per_k: f64,
-    pub quadratic_ppm_per_k2: f64,
 }
 
 impl Tempco {
     pub fn drift_ppm(&self, temperature_c: f64) -> f64 {
-        let d = temperature_c - self.reference_c;
-        self.base_drift_ppm + self.linear_ppm_per_k * d + self.quadratic_ppm_per_k2 * d * d
+        crystal_drift(self, temperature_c)
     }
 }
 
@@ -164,6 +190,20 @@ mod tests {
         m.step(0.5e9, 25.0, 10.0);
         let expect = 45.0 - 20.0 * (-1.0f64).exp();
         assert!((m.temperature_c - expect).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_model_says_what_the_simulation_does() {
+        let model = sysml_dsl::ir::Model::new(vec![thermal::sysml_package()]);
+        let text = sysml_emit::emit_model(&model);
+        for line in [
+            "@LawMetadata::RateOf { feature = \"ThermalMass::temperature\"; }",
+            "attribute loss = (mass.temperature - ambientC) / mass.thermalResistance;",
+            "= (power - loss) / mass.heatCapacity;",
+            "attribute above = temperatureC - crystal.referenceTemperature;",
+        ] {
+            assert!(text.contains(line), "missing `{line}` in:\n{text}");
+        }
     }
 
     #[test]

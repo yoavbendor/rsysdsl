@@ -1,0 +1,12 @@
+error[E0080]: evaluation panicked: sw.p1: VLAN IDs are 1..=4094
+  --> tests/ui/network_bad_vlan.rs:3:1
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+24 | | }
+   | |_^ evaluation of `model::_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `sysml_net::network` (in Nightly builds, run with -Z macro-backtrace for more info)

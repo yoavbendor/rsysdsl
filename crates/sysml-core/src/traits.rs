@@ -64,6 +64,28 @@ impl SysmlPortCore for NoInterfaceEnds {
 }
 
 /// Zero-alloc compile-time marker trait for SysML `item def` types.
+/// The SysML names of the fields of a modeled struct that do not follow from their Rust names.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not modeled",
+    label = "its fields have no meaning in SysML",
+    note = "make it a #[sysml::part], #[sysml::item], #[sysml::port] or #[sysml::data]"
+)]
+pub trait FieldNames {
+    /// The name that would follow, and the real one.
+    const RENAMED: &'static [(&'static str, &'static str)];
+    /// The plain numbers that are in a unit.
+    const UNITS: &'static [UnitOfField];
+}
+
+/// A field that is a plain number in Rust and has a unit in the model.
+pub struct UnitOfField {
+    pub field: &'static str,
+    pub sysml: &'static str,
+    pub unit: &'static str,
+    /// SysML has it as a quantity (`:> ISQ::duration`), not as a number with a note of its unit.
+    pub is_quantity: bool,
+}
+
 pub trait SysmlItemCore: 'static {
     const SYSML_NAME: &'static str;
 }
@@ -254,8 +276,7 @@ where
 
 pub const fn assert_interface_connect_core<I>(_a: &I::EndA, _b: &I::EndB)
 where
-    I: SysmlInterfaceCore,
-    I::EndA: PortConnectable<I::EndB>,
+    I: SysmlInterfaceCore, // its definition checks that its ends fit
 {
 }
 

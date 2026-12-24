@@ -502,6 +502,9 @@ pub mod microwave_model {
         pub max_safe_cavity_temp_k: Quantity<f64>,
         #[sysml::attr(dimensionless, default = 0.5)]
         pub door_open_trip_factor: f64,
+        /// Command to the high-voltage relay: on only while cooking.
+        #[sysml::attr(default = false)]
+        pub hv_enable: bool,
         #[sysml::port(redefines)]
         pub power_in: Conjugated<ElectricalPowerPort>,
         #[sysml::port(redefines)]
@@ -585,6 +588,18 @@ pub mod microwave_model {
     // 9. Cooking & Safety State Machine (#[sysml::state])
     // =========================================================================
 
+    /// The high-voltage relay feeds the magnetron.
+    #[sysml::action]
+    pub fn enable_high_voltage(mcu: &mut MicrowaveMcu) {
+        mcu.hv_enable = true;
+    }
+
+    /// The high-voltage relay opens: no RF output.
+    #[sysml::action]
+    pub fn cut_high_voltage(mcu: &mut MicrowaveMcu) {
+        mcu.hv_enable = false;
+    }
+
     /// Microwave cooking & safety interlock state machine.
     ///
     /// Guarantees that any door-open event (`event.door_open > subject.door_open_trip_factor`)
@@ -620,6 +635,8 @@ pub mod microwave_model {
             guard = event.cycle_done > 0.5,
             to = Standby
         )]
+        #[sysml::entry(enable_high_voltage(subject))]
+        #[sysml::exit(cut_high_voltage(subject))]
         Cooking,
 
         #[sysml::transition(

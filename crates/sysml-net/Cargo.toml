@@ -8,6 +8,9 @@ repository.workspace = true
 description = "Networked-sensor domain for rsysdsl: the SysmlStdNet SysML v2 library, IR elaboration, the net-config builder and a gPTP/TSN discrete-event network simulator with full state observability"
 
 [dependencies]
+sysml-dsl = { workspace = true }
+# Only the text emitter: `validate` brings the OMG tool, which does not run in a plain wasm module.
+sysml-emit = { path = "../sysml-emit", default-features = false }
 sysml-ir = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-sim = { workspace = true }
@@ -15,14 +18,16 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rnanoarrow = { workspace = true }
 
+[dev-dependencies]
+# With `validate`, for the tests that run the OMG tool.
+sysml-emit = { workspace = true }
+trybuild = { workspace = true }
+
 [features]
 # Parquet run output (`net-sim --out <dir> --format parquet`): compiles the vendored C++
 # nanoarrow2parquet writer through rnanoarrow. Needs a C++23 compiler: GCC >= 12 or clang >= 16
 # (an older default, e.g. GCC 11 on Ubuntu 22.04: `CXX=g++-13 cargo build --features parquet`).
 parquet = ["rnanoarrow/parquet"]
-
-[dev-dependencies]
-sysml-emit = { workspace = true }
 
 [[example]]
 name = "network_wasm"

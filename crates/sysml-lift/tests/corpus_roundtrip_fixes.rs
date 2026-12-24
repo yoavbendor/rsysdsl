@@ -1,7 +1,7 @@
 use sysml_emit::{audit_model, build_trace_matrix, emit_model, lint_model, validate_sysml_units};
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl, generate_rust_dsl_with_drops, lift_sysml_units,
-    CodegenOptions, RustDropped,
+    CodegenOptions,
 };
 
 #[test]
@@ -336,7 +336,7 @@ package UntypedPortPkg {
 }
 
 #[test]
-fn compare_tracks_flows_bindings_and_ignores_auto_modeling_metadata_and_codegen_hoists_nested_defs() {
+fn compare_tracks_flows_bindings_and_ignores_auto_modeling_metadata_and_codegen_writes_them() {
     let with_flow_bind = r#"
 package LiftComparePkg {
     item def Fuel;
@@ -380,47 +380,23 @@ package LiftComparePkg {
     );
 
     let lifted = lift_sysml_units(&[("orig.sysml".to_string(), with_flow_bind.to_string())]);
-    let rust = generate_rust_dsl(&lifted.model, &CodegenOptions::default());
-    assert!(
-        !rust.contains("pub struct Temp")
-            && rust.contains("[sysml-lift] unsupported in Rust DSL (Tank): attribute def Temp;"),
-        "attribute def must not be emitted as #[sysml::item]; it must be explicitly annotated:\n{rust}"
-    );
-    assert!(
-        rust.contains("pub enum Mode")
-            && rust.contains("[sysml-lift] unsupported in Rust DSL (Engine): colliding nested enum def Mode;"),
-        "first nested enum def hoists and colliding second nested enum def is explicitly annotated:\n{rust}"
-    );
-    assert!(
-        rust.contains("[sysml-lift] unsupported in Rust DSL (System): flow of Fuel")
-            && rust.contains("[sysml-lift] unsupported in Rust DSL (System): bind tank.level = engine.feed;"),
-        "unsupported flow/bind must be explicitly annotated in Rust output:\n{rust}"
-    );
-
-    // Every commented-out construct is also reported as a dropped one, with its kind and owner.
-    let (_, dropped) = generate_rust_dsl_with_drops(&lifted.model, &CodegenOptions::default());
-    assert_eq!(
-        dropped.len(),
-        4,
-        "expected 4 dropped constructs: {dropped:#?}"
-    );
-    for (kind, name, owner) in [
-        ("attribute_def", "Temp", "Tank"),
-        ("enum_def", "Mode", "Engine"),
-        ("flow", "tank.outp to engine.inp", "System"),
-        ("binding", "tank.level = engine.feed", "System"),
+    let (rust, dropped) = generate_rust_dsl_with_drops(&lifted.model, &CodegenOptions::default());
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    for line in [
+        "#[sysml::attribute_def(inline)]",
+        "#[sysml::nested(Temp, Mode)]",
+        // The second `Mode` has another Rust name and keeps its SysML name.
+        "#[sysml::name = \"Mode\"]",
+        "pub enum Mode2 {",
+        "#[sysml::flows(of = \"Fuel\", from = tank.outp",
+        "#[sysml::bind(tank.level = engine.feed",
     ] {
-        assert!(
-            dropped
-                .iter()
-                .any(|d| d.kind == kind && d.name == name && d.owner == owner),
-            "missing dropped {kind} {name} in {owner}: {dropped:#?}"
-        );
+        assert!(rust.contains(line), "missing `{line}` in:\n{rust}");
     }
 }
 
 #[test]
-fn lift_reports_top_level_attribute_def_and_satisfy_as_rust_dropped() {
+fn top_level_attribute_def_and_satisfy_are_rust() {
     let src = r#"
 package DropDemo {
     attribute def Temp;
@@ -434,27 +410,11 @@ package DropDemo {
     let lifted = lift_sysml_units(&[("drop.sysml".to_string(), src.to_string())]);
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
     let (rust, dropped) = generate_rust_dsl_with_drops(&lifted.model, &CodegenOptions::default());
-    assert_eq!(dropped.len(), 2, "{dropped:#?}");
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    assert!(rust.contains("#[sysml::attribute_def]"), "{rust}");
     assert!(
-        dropped.contains(&RustDropped {
-            kind: "attribute_def".to_string(),
-            name: "Temp".to_string(),
-            owner: "DropDemo".to_string(),
-        }),
-        "{dropped:#?}"
-    );
-    assert!(
-        dropped.contains(&RustDropped {
-            kind: "satisfy".to_string(),
-            name: "MaxTempReq".to_string(),
-            owner: "DropDemo".to_string(),
-        }),
-        "{dropped:#?}"
-    );
-    assert_eq!(
-        rust.matches("[sysml-lift] unsupported in Rust DSL").count(),
-        dropped.len(),
-        "every dropped construct must have exactly one comment:\n{rust}"
+        rust.contains("#[sysml::satisfy(requirement = \"MaxTempReq\", by = \"Sys\")]"),
+        "{rust}"
     );
 }
 

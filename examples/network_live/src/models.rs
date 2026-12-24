@@ -4,6 +4,8 @@
 pub mod ecu_logger_mipi;
 #[path = "../models/harmonic_burst_lab.rs"]
 pub mod harmonic_burst_lab;
+#[path = "../models/managed_switch.rs"]
+pub mod managed_switch;
 #[path = "../models/multi_ecu_adas_logger.rs"]
 pub mod multi_ecu_adas_logger;
 #[path = "../models/multicast_fanout.rs"]

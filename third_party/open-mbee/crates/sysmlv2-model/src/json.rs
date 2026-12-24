@@ -6741,7 +6741,11 @@ impl Builder {
                 self.set_identification(ve, &var.id);
                 self.emit_specializations(ve, var, scope, scope);
                 self.emit_expr_param(e, "seq", seq, scope);
-                self.emit_usage_param(e, "body", body, scope);
+                // Local patch (see PROVENANCE.md): the body can refer to the loop variable.
+                let body_scope = self.push_scope(Some(scope));
+                let var_scope = self.push_scope(Some(scope));
+                self.register(body_scope, &var.id.clone(), ve, var_scope);
+                self.emit_usage_param(e, "body", body, body_scope);
             }
             UsageDetail::Transition {
                 source,

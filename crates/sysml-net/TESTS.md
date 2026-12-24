@@ -32,11 +32,13 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 | `src/sim/domains.rs` | 93.8% | 93.7% | 94.1% | `gptp.rs`, `gptp_domains.rs`, `pdelay.rs`, `ptp_tree.rs`, `phase2_gptp_relay.rs`, `sync_not_measured.rs`, `feed_and_control.rs` |
 | `src/sim/l2.rs` | 93.4% | 98.1% | 88.7% | `l2_forwarding.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs`, `coverage_hardening.rs` |
 | `src/sim/live.rs` | 92.3% | 88.9% | 90.7% | `live_sim.rs`, `live_edit.rs`, `live_laws.rs`, `live_state.rs`, `live_view.rs`, `packet_buffer_and_cells.rs`, `coverage_hardening.rs`, `feed_and_control.rs` |
+| `src/sim/mcu.rs` | 98.6% | 100.0% | 98.8% | `switch_management.rs`, `mcu.rs` unit test, `examples/network_live/tests/managed_switch.rs` |
 | `src/sim/mcast.rs` | 88.4% | 89.7% | 85.8% | `multicast.rs`, `phase1_multivlan.rs`, `packet_buffer_and_cells.rs`, `mutation_log_pcap_suite.rs` |
 | `src/sim/model_map.rs` | 90.1% | 100.0% | 89.3% | `live_state.rs`, `live_laws.rs`, `live_view.rs`, `phase1_multivlan.rs` |
 | `src/sim/pipeline.rs` | 89.8% | 100.0% | 89.5% | `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `mutation_log_pcap_suite.rs` |
 | `src/sim/timing_tree.rs` | 96.8% | 100.0% | 98.0% | `ptp_tree.rs`, `gptp_domains.rs`, `phase2_gptp_relay.rs`, `coverage_hardening.rs` |
 | `src/net/mod.rs` | 90.9% | 86.9% | 89.5% | `rust_model.rs`, `shared_types.rs`, `live_state.rs`, `net_drafts.rs`, doc-tests |
+| `src/net/management.rs` | 100.0% | 100.0% | 100.0% | `switch_management.rs` |
 | `src/net/lower.rs` | 94.6% | 98.3% | 93.8% | `rust_model.rs`, `net_import.rs`, `net_drafts.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs` |
 | `src/net/import.rs` | 87.4% | 88.1% | 85.0% | `net_import.rs`, `shared_types.rs`, `phase1_multivlan.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
 | `src/net/codegen.rs` | 91.6% | 91.5% | 90.5% | `net_codegen.rs`, `packet_buffer_and_cells.rs`, `phase3_mipi_pipeline.rs`, `phase5_ecu_fps_sync.rs`, `coverage_hardening.rs` |
@@ -71,9 +73,13 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 - **L2 forwarding, VLAN tagging/untagging/Q-in-Q (`PushService`), MAC learning, ingress priority, ingress meters, mirror envelopes:** `tests/l2_forwarding.rs`, `tests/phase1_multivlan.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **Bridge TCAM classification (`normalize_untagged`, `match_envelope`, `ingress_vlan`, validation) & gPTP `0x88f7` visibility / 802.1AS bypass:** `tests/tcam.rs`, `tests/l2_forwarding.rs`, `tests/packet_buffer_and_cells.rs`, `tests/coverage_hardening.rs`
 - **gPTP 802.1AS, multi-domain, Pdelay, boundary-clock relay, holdover, settle gating:** `tests/gptp.rs`, `tests/gptp_domains.rs`, `tests/pdelay.rs`, `tests/ptp_tree.rs`, `tests/phase2_gptp_relay.rs`, `tests/sync_not_measured.rs`
+- **Switch management controller (one CPU for the gPTP of every port and domain, table and flash writes, firmware update, boot), its load check, live edits, viewer rows:** `tests/switch_management.rs`, `src/sim/mcu.rs` unit test, `examples/network_live/tests/managed_switch.rs`; the page's panel: `scripts/check-network-live.py` on a rolling page
 - **MIPI CSI-2, reactive & periodic FPS (9/10/18/20/30/36 Hz) pipelines, clock sync vs free-running drift, RX sink budget:** `tests/phase3_mipi_pipeline.rs`, `tests/phase5_ecu_fps_sync.rs`, `tests/mutation_log_pcap_suite.rs`
 - **Queues, shaping, analytic burst bounds, multicast fanout:** `tests/queues.rs`, `tests/shaping.rs`, `tests/burst_bounds.rs`, `tests/multicast.rs`
 - **Live simulation, dynamic laws (thermal/drift), live editing, multicast load scaling, live viewer & run directories:** `tests/live_sim.rs`, `tests/live_edit.rs`, `tests/live_laws.rs`, `tests/live_state.rs`, `tests/live_view.rs`, `tests/view.rs`, `tests/run_dir.rs`, `tests/coverage_hardening.rs`
+- **`Network` → SysML → `Network` with every vocabulary value, changed values, all example networks; values without a SysML form are named:** `tests/sysml_roundtrip.rs`, `examples/network_live/tests/sysml_roundtrip.rs`, `crates/sysml-cli/tests/net_export_cli.rs`
+- **The checked-in SysML library is what the Rust vocabulary gives:** `tests/library.rs`; the macros themselves: `crates/sysml-dsl/tests/values.rs`
+- **`network!` refuses wrong structures (one `tests/ui/network_*.rs` each); `shared_port`:** `tests/typed_network.rs`
 - **Rust model ↔ SysML ↔ JSON ↔ codegen round-trips, drafts, watch, config checks:** `tests/rust_model.rs`, `tests/shared_types.rs`, `tests/net_import.rs`, `tests/net_codegen.rs`, `tests/net_drafts.rs`, `tests/net_watch.rs`, `tests/config_check.rs`, `tests/builder_matrix.rs`, `tests/model_params.rs`, `tests/coverage_hardening.rs`
 - **End-to-end 30-case mutation, log & pcap verification:** `tests/mutation_log_pcap_suite.rs`
 - **Performance guard (release, `--ignored`):** `tests/sim_speed.rs`

@@ -1,0 +1,7 @@
+error[E0609]: no field `audio` on type `&Sensor`
+  --> tests/ui/flow_wrong_path.rs:46:73
+   |
+46 |     #[sysml::flows(name = "f", flow = Stream, of = Image, from = camera.audio.image, to = screen.video.image)]
+   |                                                                         ^^^^^ unknown field
+   |
+   = note: available fields are: `supply`, `ready`, `video`

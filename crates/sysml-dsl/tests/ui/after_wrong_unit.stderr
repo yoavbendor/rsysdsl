@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: `after` needs seconds, and this field has another unit: give it `unit = "s"`, or make it a `Quantity<f64>`
+  --> tests/ui/after_wrong_unit.rs:16:52
+   |
+16 |     #[sysml::transition(after = subject.patience + subject.delay, to = Ready)]
+   |                                                    ^^^^^^^ evaluation of `_::{closure#0}::_` failed inside this call
+   |
+note: inside `sysml_dsl::sysml_core::assert_in_seconds`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/machine.rs
+   |
+   |             panic!("`after` needs seconds, and this field has another unit: give it `unit = \"s\"`, or make it a `Quantity<f64>`");
+   |             ---------------------------------------------------------------------------------------------------------------------- in this macro invocation

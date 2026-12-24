@@ -5,18 +5,7 @@
 //! compiler warn at the place the draft is written. [`Network::to_spec_denying_drafts`] is the
 //! release gate that refuses a model with drafts.
 
-use super::Network;
-
-/// A value or part that is a placeholder until the modeller fills it in.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Draft {
-    /// Model path of the drafted value (`cam.eth.linkSpeed`).
-    pub path: String,
-    /// The value assumed, as text.
-    pub value: String,
-    /// Why, or what the modeller should decide.
-    pub note: String,
-}
+use super::{Draft, Network};
 
 impl Draft {
     /// The warning text: `draft: <path> = <value> assumed (<note>); fill in`.

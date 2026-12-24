@@ -7,12 +7,18 @@
 
 #![no_std]
 
+pub mod links;
+pub mod machine;
 pub mod product_line;
 pub mod quantity;
+pub mod keywords;
 pub mod safety;
 pub mod traits;
 pub mod units;
 
+pub use keywords::*;
+pub use links::*;
+pub use machine::*;
 pub use product_line::{
     assert_pl_adapt, assert_pl_core, assert_pl_feature_of, assert_pl_module, pl_all_selected,
     pl_inherited, pl_none_selected, PlCore, PlFeature, PlModule, PlProduct, PlUsage,
@@ -27,9 +33,9 @@ pub use traits::{
     assert_interface_ends_core, assert_item_core, assert_part_core, assert_port_core,
     assert_ports_connect_core, assert_requirement_core, assert_satisfies_subject,
     assert_specializes, assert_state_core, const_str_eq, field_entry, fields_of, AnySubject,
-    Conjugated, EvaluableRequirement, NoInterfaceEnds, NoStdTransitionError, Performs,
+    Conjugated, EvaluableRequirement, FieldNames, NoInterfaceEnds, NoStdTransitionError, Performs,
     PortConnectable, Satisfies, SatisfiesSubject, SetScalar, Specializes, StepOutcome,
     SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore, SysmlEnumLabelFallback, SysmlField, SysmlFields,
     SysmlInterfaceCore, SysmlItemCore, SysmlPartCore, SysmlPortCore, SysmlRequirementCore,
-    SysmlStateCore, SysmlVerificationCore, ToScalar, Verifies,
+    SysmlStateCore, SysmlVerificationCore, ToScalar, UnitOfField, Verifies,
 };

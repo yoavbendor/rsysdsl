@@ -9,8 +9,8 @@
 //!   cavity `rfCouplingEfficiency` (0.88), `PrimaryDoorInterlock.cutoffLatency` (5 ms),
 //!   `MonitorDoorInterlock.cutoffLatency` (8 ms), `HvPowerRelay.switchingCutoffLatency` (8 ms),
 //!   `CookStartCommand.requestedRfPowerW` (900 W).
-//! - **Behaviour** is the model's own `MicrowaveState::step_with(...)` state machine (subject
-//!   `MicrowaveMcu`); the door-open guard `door_open > door_open_trip_factor` is the model's.
+//! - **Behaviour** is the model's own `MicrowaveState` machine (subject `MicrowaveMcu`);
+//!   its actions command the HV relay (`hv_enable`); the door-open guard `door_open > door_open_trip_factor` is the model's.
 //! - **Verdicts** call the model's `EvaluableRequirement::evaluate()` for MW-001 and MW-004; the
 //!   safe state is `<DoorInterlockCutoffRequirement as SafetyGoal>::SAFE_STATE` and the FTTI is
 //!   `SafetyGoal::FTTI_MS` (20 ms, taken from MW-004's `max_cutoff_latency_s`).
@@ -36,7 +36,7 @@
 //! Limitation: simulation verifies the model as written, not the hardware.
 
 use serde_json::json;
-use sysml_dsl::prelude::{SafetyGoal, SysmlItemCore};
+use sysml_dsl::prelude::{Machine, SafetyGoal, SysmlItemCore};
 use sysml_ir::{
     FmeaEntry, Quantity, SysmlItem, SysmlPart, VerificationReport, VerificationStatus,
     VerificationVerdict,
@@ -164,7 +164,7 @@ pub struct ReheatScenario {
     name: String,
     cfg: ReheatConfig,
     pub oven: MicrowaveOven,
-    pub state: MicrowaveState,
+    pub control: Machine<MicrowaveState>,
     k: u64,
     door_open: bool,
     door_open_k: Option<u64>,
@@ -194,11 +194,13 @@ fn steps_to_s(steps: u64) -> f64 {
 
 impl ReheatScenario {
     pub fn new(name: impl Into<String>, cfg: ReheatConfig) -> Self {
+        let mut oven = MicrowaveOven::default();
+        let control = Machine::start(0.0, &mut oven.control_safety.mcu);
         Self {
             name: name.into(),
             cfg,
-            oven: MicrowaveOven::default(),
-            state: MicrowaveState::initial_state(),
+            oven,
+            control,
             k: 0,
             door_open: false,
             door_open_k: None,
@@ -218,8 +220,8 @@ impl ReheatScenario {
         }
     }
 
-    fn mcu(&self) -> &MicrowaveMcu {
-        &self.oven.control_safety.mcu
+    fn state(&self) -> MicrowaveState {
+        self.control.state()
     }
 
     fn primary_latency_steps(&self) -> u64 {
@@ -264,9 +266,11 @@ impl ReheatScenario {
     }
 
     fn fire<E: SysmlItemCore + 'static>(&mut self, event: &E, label: &str) {
-        let mcu = *self.mcu();
-        if let Err(e) = self.state.step_with(event, &mcu) {
-            self.rejected_events.push(format!("{label}: {e}"));
+        let now_s = steps_to_s(self.k);
+        let mcu = &mut self.oven.control_safety.mcu;
+        if !self.control.dispatch(now_s, event, mcu).moved() {
+            let state = self.state().sysml_state_name();
+            self.rejected_events.push(format!("{label} in {state}"));
         }
     }
 
@@ -308,7 +312,7 @@ impl ReheatScenario {
     }
 
     fn update_relay_and_rf(&mut self) {
-        if self.state == MicrowaveState::Cooking {
+        if self.oven.control_safety.mcu.hv_enable {
             self.relay_closed = true;
             self.relay_open_due_k = None;
         } else if self.relay_closed {
@@ -325,7 +329,7 @@ impl ReheatScenario {
         } else {
             0.0
         };
-        if self.state == MicrowaveState::Cooking && self.relay_closed {
+        if self.state() == MicrowaveState::Cooking && self.relay_closed {
             let rf = self.rf_power_w;
             self.min_rf_while_cooking_w =
                 Some(self.min_rf_while_cooking_w.map_or(rf, |m| m.min(rf)));
@@ -384,7 +388,7 @@ impl Scenario for ReheatScenario {
             self.fire(&ev, "DoorInterlockEvent");
         }
         if !self.cycle_completed
-            && self.state == MicrowaveState::Cooking
+            && self.state() == MicrowaveState::Cooking
             && self.k >= steps_for(REHEAT_DURATION_S)
         {
             self.cycle_completed = true;
@@ -398,7 +402,7 @@ impl Scenario for ReheatScenario {
         if self.door_open_k.is_some()
             && self.cutoff_k.is_none()
             && self.rf_power_w == 0.0
-            && self.state.sysml_state_name()
+            && self.state().sysml_state_name()
                 == <DoorInterlockCutoffRequirement as SafetyGoal>::SAFE_STATE
         {
             self.cutoff_k = Some(self.k);
@@ -425,7 +429,7 @@ impl Scenario for ReheatScenario {
     }
 
     fn mode(&self) -> Option<&str> {
-        Some(self.state.sysml_state_name())
+        Some(self.state().sysml_state_name())
     }
 
     fn monitors(&self) -> Vec<Monitor<Self>> {
@@ -446,7 +450,7 @@ impl Scenario for ReheatScenario {
                     "min_rf_output_while_cooking_w": r.rf_output_power_w.value(),
                     "min_rf_power_w": r.min_rf_power_w.value(),
                     "absorbed_energy_j": (s.absorbed_energy_j * 1000.0).round() / 1000.0,
-                    "final_state": s.state.sysml_state_name(),
+                    "final_state": s.state().sysml_state_name(),
                     "parameter_source": "MagnetronTube.radiativeOutputPower (model default)",
                 })
             })];
@@ -483,7 +487,7 @@ impl Scenario for ReheatScenario {
                             "max_cutoff_latency_s": r.max_cutoff_latency_s.value(),
                             "ftti_ms": <DoorInterlockCutoffRequirement as SafetyGoal>::FTTI_MS,
                             "safe_state": <DoorInterlockCutoffRequirement as SafetyGoal>::SAFE_STATE,
-                            "final_state": s.state.sysml_state_name(),
+                            "final_state": s.state().sysml_state_name(),
                             "final_rf_power_w": s.rf_power_w,
                             "primary_interlock_reported_open": s.primary_reports_open,
                             "monitor_interlock_reported_open": s.monitor_reports_open,

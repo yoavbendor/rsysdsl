@@ -23,6 +23,7 @@
 //! gPTP and Pdelay messages that cross transparent bridges are sent once per downstream
 //! gPTP node (no multicast replication inside the transparent bridge).
 
+use crate::rules::{is_vlan_id, is_vlan_tag};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -50,11 +51,15 @@ pub(crate) mod live;
 pub use live::LiveSim;
 
 mod mcast;
+mod mcu;
 mod model_map;
 mod pipeline;
 mod timing_tree;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
+pub use mcu::{
+    management_loads, ManagementSummary, ManagementTaskSummary, STATES as MANAGEMENT_STATES,
+};
 pub use pipeline::{MipiChannelSummary, PipelineSummary};
 
 /// The servo states, in the order the run counts them.
@@ -418,8 +423,13 @@ impl PtpTo {
 
 const MAX_SWITCH_HOPS: u8 = 32;
 
+/// Ingress and egress port (`None`: the node's own clock) and the on-wire domain number.
+type TimingKey = (Option<usize>, Option<usize>, u8);
+
 #[derive(Debug, Clone)]
 struct Frame {
+    /// Most recent ingress, used to report actual bridge queue admissions.
+    ingress_port: Option<usize>,
     /// Ethernet frame bytes (header, VLAN tag, payload, FCS); preamble and IFG excluded.
     bytes: u32,
     /// Bridge shared-buffer slot + 1 for replicated copies at the current bridge (`0` = unshared).
@@ -476,6 +486,12 @@ enum Ev {
     TimeStep {
         dom: u8,
         ix: u32,
+    },
+    /// Something at the management controller of switch `node`; void if `epoch` has passed.
+    Mcu {
+        node: u32,
+        epoch: u32,
+        what: mcu::McuEv,
     },
     /// `ix`: which of the node's link ends (`NodeRt::pdelay`) measures.
     PdelayTimer {
@@ -667,6 +683,8 @@ struct NodeRt {
     port_base: usize,
     bridge: Option<Bridge>,
     l2: Option<l2::L2Runtime>,
+    /// The switch's management controller, if modelled.
+    mcu: Option<Box<mcu::McuRt>>,
     shared_cap: Option<u64>,
     shared_used: u64,
     shared_cell_size_b: Option<u32>,
@@ -822,6 +840,12 @@ pub struct NetSim {
     events_handled: u64,
     pub warnings: Vec<String>,
     capture: Option<CaptureRt>,
+    /// Fill the three counters below: only for a view that reads them.
+    count_traffic: bool,
+    /// `(frames, bytes)` by ingress port, egress port and multicast.
+    forwarding: HashMap<(usize, usize, bool), (u64, u64)>,
+    timing_activity: HashMap<TimingKey, (u64, u64)>,
+    wire_activity: HashMap<(usize, Option<u8>), (u64, u64)>,
     /// Multicast groups and the bridges' forwarding tables.
     mcast: Vec<mcast::McastRt>,
     mdb: Vec<mcast::Mdb>,
@@ -1042,6 +1066,9 @@ pub struct RunSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cross_domain: Vec<CrossDomainSummary>,
     pub ports: Vec<PortSummary>,
+    /// One per switch with a management controller.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub management: Vec<ManagementSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mipi_channels: Vec<MipiChannelSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1073,6 +1100,7 @@ impl NetSim {
         let mut ports: Vec<PortRt> = Vec::new();
         for n in &spec.nodes {
             classify::validate(n)?;
+            mcu::validate(n)?;
             let path = format!("{sys}.{}", n.name);
             let mut rng = Rng::for_path(seed, &format!("{path}.clock"));
             let (osc0, drawn0) = oscillator(&n.clock, &mut rng);
@@ -1087,7 +1115,7 @@ impl NetSim {
             let port_base = ports.len();
             let l2 = l2::L2Runtime::new(n, port_base)?;
             for (pi, p) in n.ports.iter().enumerate() {
-                if p.gptp_vlan.is_some_and(|vid| !(1..=4094).contains(&vid)) {
+                if p.gptp_vlan.is_some_and(|vid| !is_vlan_id(vid)) {
                     return Err(format!("{path}.{}: invalid gPTP VLAN", p.name));
                 }
                 let ppath = format!("{path}.egress[{}]", p.name);
@@ -1233,8 +1261,14 @@ impl NetSim {
                     drops: 0,
                     id_drops: obs.num(format!("{path}.stack.storageDrops"), "1", 0.0),
                 });
+            let mcu = n.bridge.as_ref().and_then(|b| {
+                let m = b.management.as_ref()?;
+                let rt = mcu::McuRt::new(m, &b.tcam, &path, seed, &mut obs);
+                Some(Box::new(rt))
+            });
             nodes.push(NodeRt {
                 name: n.name.clone(),
+                mcu,
                 oscs,
                 drawn_drifts,
                 domains: node_domains,
@@ -1348,7 +1382,7 @@ impl NetSim {
         let mut streams = Vec::new();
         for (spec_ix, s) in spec.streams.iter().enumerate() {
             if let Some(vid) = s.traffic.vid {
-                if vid > 4094 {
+                if !is_vlan_tag(vid) {
                     return Err(format!("{sys}.{}: invalid VLAN ID {vid}", s.name));
                 }
             }
@@ -1465,6 +1499,10 @@ impl NetSim {
         let external_what = obs.what("external");
         let mut sim = NetSim {
             capture: None,
+            count_traffic: false,
+            forwarding: HashMap::new(),
+            timing_activity: HashMap::new(),
+            wire_activity: HashMap::new(),
             mcast: Vec::new(),
             mdb: Vec::new(),
             copies: None,
@@ -1644,6 +1682,7 @@ impl NetSim {
         let id = self.next_external_id;
         self.next_external_id += 1;
         let frame = Frame {
+            ingress_port: None,
             bytes,
             shared_slot: 0,
             pkt: Some(packet),
@@ -1816,6 +1855,7 @@ impl NetSim {
         let id = self.next_external_id;
         self.next_external_id += 1;
         let frame = Frame {
+            ingress_port: None,
             bytes,
             shared_slot: 0,
             pkt: Some(pkt),
@@ -2052,6 +2092,7 @@ impl NetSim {
         self.schedule_initial_mipi(&mut q);
         self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
+        self.start_mcus(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
     }
@@ -2095,6 +2136,7 @@ impl NetSim {
                 rx_start,
             } => self.on_rx(now, port as usize, frame, rx_start, q),
             Ev::Enqueue { port, frame } => self.enqueue(now, port as usize, frame, q),
+            Ev::Mcu { node, epoch, what } => self.on_mcu(now, node as usize, epoch, what, q),
             Ev::SyncTimer { dom } => self.on_sync_timer(now, dom as usize, q),
             Ev::TimeStep { dom, ix } => self.on_time_step(now, dom as usize, ix as usize),
             Ev::PdelayTimer { node, ix } => {
@@ -2266,6 +2308,7 @@ impl NetSim {
             let csum = crate::net::packet::udp_checksum(&d);
             for (fi, bytes) in frags.into_iter().enumerate() {
                 let mut frame = Frame {
+                    ingress_port: None,
                     queue_override: None,
                     switch_hops: None,
                     switch_path: None,
@@ -2496,6 +2539,25 @@ impl NetSim {
                 Note::None,
             );
         }
+        if self.count_traffic
+            && is_bridge
+            && matches!(
+                frame.payload,
+                Payload::Data { .. } | Payload::External { .. }
+            )
+        {
+            if let Some(ingress) = frame.ingress_port {
+                if self.ports[ingress].node == node {
+                    let multicast = frame.pkt.as_ref().is_some_and(|p| p.dst_mac()[0] & 1 != 0);
+                    let counts = self
+                        .forwarding
+                        .entry((ingress, port, multicast))
+                        .or_default();
+                    counts.0 += 1;
+                    counts.1 += u64::from(frame.bytes);
+                }
+            }
+        }
         let p = &mut self.ports[port];
         p.queues[qi].push_back(frame);
         p.q_bytes[qi] += q_cost;
@@ -2607,6 +2669,10 @@ impl NetSim {
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
         self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 
+        if self.count_traffic {
+            self.count_transmission(node, port, &frame);
+        }
+
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
         if let Payload::Ptp { msg, from, to } = frame.payload {
             if from as usize == node && msg.is_event() && !self.ports[port].external_ptp_channel {
@@ -2622,7 +2688,11 @@ impl NetSim {
                     peer: to.node(),
                     dom: to.dom(),
                 };
-                self.on_ptp_egress(now, end, msg, (ts, clk_ts), q);
+                if self.nodes[node].mcu.is_some() {
+                    self.mcu_timestamp(now, end, msg, (ts, clk_ts), q);
+                } else {
+                    self.on_ptp_egress(now, end, msg, (ts, clk_ts), q);
+                }
             }
         }
         if self.obs.full() {
@@ -2689,6 +2759,7 @@ impl NetSim {
         rx_start: u64,
         q: &mut EventQueue<Ev>,
     ) {
+        frame.ingress_port = Some(port);
         // At the wire, before this port's PHY.
         let wire_t = rx_start - self.ports[port].phy_rx_ns;
         self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
@@ -2721,6 +2792,10 @@ impl NetSim {
         let received_bytes = frame.bytes;
         frame.queue_override = None;
         let node = self.ports[port].node;
+        if self.nodes[node].mcu.as_ref().is_some_and(|m| !m.forwarding) {
+            self.switch_discard(now, port, &frame, Note::SwitchResetting);
+            return;
+        }
         // IEEE 802.1AS frames are link-local: skip mirror decoding, VLAN/PVID admission, and L2
         // forwarding, while still letting explicit TCAM rules inspect/count/drop EtherType 0x88f7.
         let envelope_key = if is_ptp {
@@ -2839,6 +2914,13 @@ impl NetSim {
                     self.release_ptp_val(msg);
                     return;
                 }
+                if self.count_traffic {
+                    let domain = self.ptp_wire_domain(to.dom(), msg);
+                    let key = (Some(port), None, domain);
+                    let counts = self.timing_activity.entry(key).or_default();
+                    counts.0 += 1;
+                    counts.1 += u64::from(frame.bytes);
+                }
                 let (ts, clk_ts) = if msg.is_event() {
                     let ts_t = if self.ports[port].ts_at_phy {
                         wire_t
@@ -2866,6 +2948,10 @@ impl NetSim {
                     peer: from as usize,
                     dom: to.dom(),
                 };
+                if self.nodes[node].mcu.is_some() {
+                    let message = (msg, (ts, clk_ts));
+                    return self.mcu_receive(now, end, frame.bytes, message, q);
+                }
                 self.on_ptp_rx(now, end, msg, (ts, clk_ts), q);
                 self.release_ptp_val(msg);
             }
@@ -3146,8 +3232,35 @@ impl NetSim {
 
     // ---- gPTP ----
 
-    /// A gPTP message of `dom` from `from` to its gPTP neighbour `to`, carrying its real wire
-    /// [`Packet`] (stored inline in the header window with zero extra heap allocation).
+    /// One frame starts on the wire of `port`: count it, and as timing if it is gPTP.
+    fn count_transmission(&mut self, node: usize, port: usize, frame: &Frame) {
+        let domain = match frame.payload {
+            Payload::Ptp { to, msg, .. } => Some(self.ptp_wire_domain(to.dom(), msg)),
+            _ => None,
+        };
+        let counts = self.wire_activity.entry((port, domain)).or_default();
+        counts.0 += 1;
+        counts.1 += u64::from(frame.bytes);
+        if let Some(domain) = domain {
+            let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
+            let key = (ingress, Some(port), domain);
+            let counts = self.timing_activity.entry(key).or_default();
+            counts.0 += 1;
+            counts.1 += u64::from(frame.bytes);
+        }
+    }
+
+    /// On-wire domain, shared by timing telemetry and the packet encoder.
+    fn ptp_wire_domain(&self, dom: usize, msg: Ptp) -> u8 {
+        let pdelay = !matches!(msg, Ptp::Sync { .. } | Ptp::FollowUp { .. });
+        if pdelay && !self.spec.other_domains.is_empty() {
+            0
+        } else {
+            self.spec.domain(dom).profile.domain_number
+        }
+    }
+
+    /// A gPTP message to its neighbour, carrying its real packet when classification needs it.
     fn ptp_frame(&self, from: usize, to: usize, dom: usize, route: u32, msg: Ptp) -> Frame {
         let raw_len = match msg {
             Ptp::Sync { .. } => SYNC_B,
@@ -3169,6 +3282,7 @@ impl NetSim {
             None
         };
         Frame {
+            ingress_port: None,
             queue_override: None,
             switch_hops: None,
             switch_path: None,
@@ -3190,6 +3304,10 @@ impl NetSim {
 
     fn send_ptp(&mut self, now: u64, frame: Frame, q: &mut EventQueue<Ev>) {
         let first = self.routes[frame.route as usize][0] as usize;
+        let node = self.ports[first].node;
+        if self.nodes[node].mcu.is_some() {
+            return self.mcu_send(now, node, frame, q);
+        }
         self.enqueue(now, first, frame, q);
     }
 
@@ -3224,6 +3342,10 @@ impl NetSim {
                     self.send_ptp(now, frame, q);
                 } else {
                     down.pending = Some((seq, ts));
+                    let arrived = gp.sync_in.filter(|s| s.0 == seq);
+                    if let Some((_, t_in, _)) = arrived {
+                        self.note_residence(node, t_in, ts);
+                    }
                     self.try_relay_follow_up(now, node, dom, q);
                 }
             }
@@ -3282,6 +3404,29 @@ impl NetSim {
         }
     }
 
+    /// Time-aware relay: a Sync to every downstream peer (after the fabric).
+    fn relay_sync(&mut self, now: u64, node: usize, dom: usize, seq: u32, q: &mut EventQueue<Ev>) {
+        let down = self.nodes[node].domains[dom].downstream.clone();
+        if down.is_empty() {
+            return;
+        }
+        let n = &mut self.nodes[node];
+        let fabric = n.bridge.as_ref().map(|b| b.fabric_latency);
+        let lat = fabric.map_or(0, |d| s_to_ns(n.rng.sample(&d)));
+        for d in down {
+            if !self.nodes[node].pdelay[d.pd].capable(dom) {
+                continue;
+            }
+            let frame = self.ptp_frame(node, d.peer, dom, d.route, Ptp::Sync { seq });
+            if self.nodes[node].mcu.is_some() {
+                self.send_ptp(now, frame, q);
+                continue;
+            }
+            let port = self.routes[d.route as usize][0];
+            q.schedule(SimTimeNs(now + lat), Ev::Enqueue { port, frame });
+        }
+    }
+
     /// A message from `at.peer` arrived at `at.node`; `stamps`: its ingress timestamps on the
     /// oscillator and on the domain's clock.
     fn on_ptp_rx(
@@ -3299,24 +3444,9 @@ impl NetSim {
                     return;
                 }
                 self.nodes[node].domains[dom].sync_in = Some((seq, ts, clk_ts));
-                // Time-aware relay: forward to every downstream peer (after the fabric).
-                let down = self.nodes[node].domains[dom].downstream.clone();
-                if !down.is_empty() {
-                    let lat = {
-                        let n = &mut self.nodes[node];
-                        n.bridge
-                            .as_ref()
-                            .map(|b| s_to_ns(n.rng.sample(&b.fabric_latency)))
-                            .unwrap_or(0)
-                    };
-                    for d in down {
-                        if !self.nodes[node].pdelay[d.pd].capable(dom) {
-                            continue;
-                        }
-                        let frame = self.ptp_frame(node, d.peer, dom, d.route, Ptp::Sync { seq });
-                        let port = self.routes[d.route as usize][0];
-                        q.schedule(SimTimeNs(now + lat), Ev::Enqueue { port, frame });
-                    }
+                // The software of a managed switch passes it on once the Follow_Up is there.
+                if self.nodes[node].mcu.is_none() {
+                    self.relay_sync(now, node, dom, seq, q);
                 }
             }
             Ptp::FollowUp { seq, v } => {
@@ -3328,6 +3458,9 @@ impl NetSim {
                 if let Some((sseq, _, clk_in)) = self.nodes[node].domains[dom].sync_in {
                     if (sseq as u16) == (seq as u16) {
                         self.servo_update(now, node, dom, clk_in, (origin, corr, rr));
+                        if self.nodes[node].mcu.is_some() {
+                            self.relay_sync(now, node, dom, sseq, q);
+                        }
                     }
                 }
                 self.try_relay_follow_up(now, node, dom, q);
@@ -3449,7 +3582,7 @@ impl NetSim {
     fn on_pdelay_timer(&mut self, now: u64, node: usize, ix: usize, q: &mut EventQueue<Ev>) {
         let pd = &self.nodes[node].pdelay[ix];
         let (port, interval_ns) = (pd.port, pd.interval_ns);
-        if self.ports[port].external_ptp_channel {
+        if self.ports[port].external_ptp_channel || self.mcu_down(node) {
             let c = &self.nodes[node].oscs[self.ports[port].clock];
             let next = c.true_at(c.read(now) + interval_ns as f64).max(now + 1);
             let (node, ix) = (node as u32, ix as u32);
@@ -3676,6 +3809,7 @@ impl NetSim {
             });
         }
         let clocks = self.clock_summaries();
+        let management = self.management_summaries();
         let ports = self
             .ports
             .iter()
@@ -3830,7 +3964,8 @@ impl NetSim {
             external_delivered: self.external_delivered,
             external_dropped: self.external_dropped,
             requirements: reqs,
-            warnings: self.warnings.clone(),
+            warnings: [self.warnings.clone(), mcu::warnings(&management)].concat(),
+            management,
         }
     }
 }
@@ -4108,7 +4243,6 @@ impl NetSim {
         };
         let g = self.spec.domain(dom);
         let p = &g.profile;
-        let pdelay = !matches!(msg, Ptp::Sync { .. } | Ptp::FollowUp { .. });
         let interval = match msg {
             Ptp::PdelayReq { .. } => p.log_pdelay_req_interval,
             _ => p.log_sync_interval,
@@ -4116,11 +4250,7 @@ impl NetSim {
         let h = wire::PtpHeader {
             // With several domains the link delay is common to all: 802.1AS-2020 sends Pdelay
             // with domainNumber 0.
-            domain: if pdelay && !self.spec.other_domains.is_empty() {
-                0
-            } else {
-                p.domain_number
-            },
+            domain: self.ptp_wire_domain(dom, msg),
             source,
             sequence_id: msg.seq() as u16,
             log_interval: interval as i8,

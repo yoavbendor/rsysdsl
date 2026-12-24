@@ -10,6 +10,7 @@
 
 use super::lower::covered_streams;
 use super::*;
+use crate::rules::is_vlan_id;
 use crate::spec::{
     GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec, StreamSpec,
     TrafficSpec,
@@ -257,7 +258,7 @@ fn import_nic(n: &NodeSpec) -> Result<Nic, String> {
 
 /// A port. Its PCP map is its own (the node's egress stays empty, so lowering uses this map).
 fn import_port(p: &PortSpec) -> Result<EthPort, String> {
-    if p.vlans.is_empty() || p.vlans.iter().any(|v| !(1..=4094).contains(v)) {
+    if p.vlans.is_empty() || p.vlans.iter().any(|&v| !is_vlan_id(v)) {
         return Err(format!(
             "port `{}`: its VLANs must be one or more IDs in 1..4094",
             p.name

@@ -1,0 +1,40 @@
+error[E0277]: no cable is connected to port `ecu::eth`
+  --> tests/ui/network_stream_without_cable.rs:3:1
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+23 | | }
+   | |_^ a stream starts or ends at this port, but `links` has no cable for it
+   |
+help: the trait `OneCable` is not implemented for `ecu::eth`
+  --> tests/ui/network_stream_without_cable.rs:3:1
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+23 | | }
+   | |_^
+help: the following other types implement trait `OneCable`
+  --> tests/ui/network_stream_without_cable.rs:3:1
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+23 | | }
+   | | ^
+   | | |
+   | |_`model::cam::eth`
+   |   `p1`
+note: required by a bound in `sysml_net::net::typed::cabled`
+  --> src/net/typed.rs
+   |
+   | pub const fn cabled<P: OneCable>() {}
+   |                        ^^^^^^^^ required by this bound in `cabled`
+   = note: this error originates in the macro `sysml_net::network` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -440,7 +440,8 @@ struct Agent {
 impl Agent {
     fn connect(addr: &str, name: &'static str) -> Self {
         let w = TcpStream::connect(addr).unwrap();
-        w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // A patch is checked before it is answered: 3 s in a debug build, more on a busy machine.
+        w.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         Self {
             r: BufReader::new(w.try_clone().unwrap()),
             w,

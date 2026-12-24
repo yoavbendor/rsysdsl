@@ -1,0 +1,8 @@
+error: this field has no SysML form, so a model would lose its value
+       help: add `#[sysml::attr(..)]`, `#[sysml::part]` or `#[sysml::port]`, or `#[sysml::skip = "why"]` if it is not part of the model
+ --> tests/ui/bad_values_enum_payload.rs:4:1
+  |
+4 | #[sysml::data]
+  | ^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `sysml::data` (in Nightly builds, run with -Z macro-backtrace for more info)

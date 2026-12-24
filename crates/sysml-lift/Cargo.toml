@@ -17,5 +17,11 @@ serde = { workspace = true }
 sysml-emit = { workspace = true }
 apollo11-model = { workspace = true }
 apollo11-sim = { workspace = true }
+microwave = { workspace = true }
+power-tools-family = { workspace = true }
+ptp-switch = { workspace = true }
+dishwasher = { workspace = true }
+earth-water-cycle = { workspace = true }
+px4-fmuv6x = { path = "../../examples/px4_fmuv6x" }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

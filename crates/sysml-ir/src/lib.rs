@@ -7,15 +7,25 @@
 //! - `sysml-lift` (lifts parsed `.sysml` ASTs into IR and Rust DSL code)
 //! - `sysml-cli` (agent-native CLI tooling)
 
+pub mod behavior;
+pub mod index;
 pub mod ir;
+pub mod laws;
+mod safety_metadata;
+pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
 pub mod swhw;
 pub mod traits;
+pub mod usage;
+pub mod values;
 pub mod verify;
 
+pub use behavior::*;
 pub use ir::*;
+pub use laws::*;
+pub use safety_metadata::iso26262_metadata_package;
 pub use product_line::{
     product_line_metadata_package, PlMark, PlRole, PL_ELEMENT_DEF, PRODUCT_LINE_PACKAGE,
 };
@@ -26,6 +36,7 @@ pub use swhw::{
     SwPort, SwPortDirection, SwRequirement, SwTask,
 };
 pub use traits::*;
+pub use usage::*;
 pub use verify::*;
 
 /// The SysML value of an enum attribute: `Type::<label>` when the variant has a `#[sysml::name]` label
@@ -37,5 +48,21 @@ pub fn __enum_value(ty: &str, label: Option<&str>, fallback: &str) -> String {
             && l.chars().all(|c| c.is_alphanumeric() || c == '_') => format!("{ty}::{l}"),
         Some(l) => format!("{ty}::'{}'", l.trim_matches('\'')),
         None => fallback.to_string(),
+    }
+}
+
+/// What one Rust item adds to its package: one member, or several (`#[sysml::data]` on an enum).
+#[doc(hidden)]
+pub trait PackageMembers {
+    fn add_to(self, members: &mut Vec<PackageMember>);
+}
+impl PackageMembers for PackageMember {
+    fn add_to(self, members: &mut Vec<PackageMember>) {
+        members.push(self);
+    }
+}
+impl PackageMembers for Vec<PackageMember> {
+    fn add_to(self, members: &mut Vec<PackageMember>) {
+        members.extend(self);
     }
 }

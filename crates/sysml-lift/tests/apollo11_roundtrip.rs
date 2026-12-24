@@ -8,9 +8,10 @@
 //! 3. Full 28-file Airbus Apollo 11 corpus audit verifying 0 parse errors and explicit
 //!    logging of every unsupported construct.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sysml_emit::{emit_model, validate_sysml_source, validate_sysml_units};
 use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
@@ -155,48 +156,7 @@ fn gate3_apollo11_vertical_slice_full_compiled_roundtrip() {
     );
 
     // Step 2: Compile & execute the generated Rust DSL crate with `cargo run`!
-    let root = workspace_root();
-    let tmp = tempfile::tempdir().expect("create tempdir");
-    let src_dir = tmp.path().join("src");
-    fs::create_dir_all(&src_dir).unwrap();
-
-    let cargo_toml = format!(
-        r#"[package]
-name = "apollo11-lifted-roundtrip"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-sysml-dsl = {{ path = "{}/crates/sysml-dsl" }}
-sysml-ir = {{ path = "{}/crates/sysml-ir" }}
-sysml-emit = {{ path = "{}/crates/sysml-emit", default-features = false }}
-"#,
-        root.display(),
-        root.display(),
-        root.display()
-    );
-    fs::write(tmp.path().join("Cargo.toml"), cargo_toml).unwrap();
-    fs::write(src_dir.join("main.rs"), &generated_rs).unwrap();
-
-    // Reuse workspace target dir to make compiling the generated crate fast and offline-friendly
-    let target_dir = root.join("target/roundtrip-check");
-    let output = Command::new("cargo")
-        .arg("run")
-        .arg("--quiet")
-        .arg("--manifest-path")
-        .arg(tmp.path().join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
-        .expect("invoke cargo run on lifted Rust DSL");
-
-    assert!(
-        output.status.success(),
-        "Generated Rust DSL failed to compile/run!\nstderr:\n{}\n\nGenerated Rust (first 120 lines):\n{}",
-        String::from_utf8_lossy(&output.stderr),
-        generated_rs.lines().take(120).collect::<Vec<_>>().join("\n")
-    );
-
-    let reemitted_sysml = String::from_utf8(output.stdout).expect("valid utf-8 re-emitted sysml");
+    let reemitted_sysml = common::run_generated("apollo11-lifted-roundtrip", &generated_rs);
     assert!(!reemitted_sysml.trim().is_empty());
 
     // Step 3 (Gate 2): Validate re-emitted .sysml with Open-MBEE sysml-toolkit -> 0 errors!

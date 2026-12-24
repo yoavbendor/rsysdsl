@@ -1197,6 +1197,45 @@ fn req(id: &str, cmd: ControlCommand) -> ControlRequest {
     }
 }
 
+/// The first packet of a feeder that an agent sets up in a run under way is due at once.
+#[test]
+fn feeder_of_a_running_simulation_starts_now() {
+    let live = LiveSim::new(mini_sensor_net(10.0)).unwrap();
+    let mut session = ControlSession::new(live);
+    let step = |dt_s| ControlCommand::Step {
+        dt_s: Some(dt_s),
+        until_s: None,
+    };
+    assert!(session.handle(req("a", step(3.0))).ok);
+    let config = FeedConfig {
+        ports: vec![PortFeedConfig {
+            if_name: "*".into(),
+            node: "cam1".into(),
+            port: "eth".into(),
+            mode: FeedMode::Replace,
+            ptp: ExternalPtpMode::Channel,
+            rewrite: None,
+            default_pcp: 0,
+        }],
+        ..FeedConfig::default()
+    };
+    let configured = session.handle(req("f", ControlCommand::FeedConfigure { config }));
+    assert!(configured.ok, "{configured:?}");
+
+    let t0 = 1_767_225_637_000_000_000;
+    let mut stream = shb(true, u64::MAX);
+    stream.extend(idb(true, 1, 0, Some("x"), Some(9), None));
+    let frame = eth_data([1, 0, 0x5e, 0, 0, 1], [2; 6], None, 64);
+    for n in 0..100 {
+        stream.extend(epb(true, 0, t0 + n * 1_000_000, &frame));
+    }
+    session.push_feed_bytes(&stream).unwrap();
+    assert!(session.handle(req("b", step(0.05))).ok);
+    let injected = session.feeder().unwrap().stats().packets_injected;
+    assert!((49..=51).contains(&injected), "{injected}");
+    assert!((session.live().now_s() - 3.05).abs() < 1e-6);
+}
+
 #[test]
 fn control_session_inspect_live_patches_dry_run_and_laws() {
     let mut net = baseline8();
@@ -1418,6 +1457,11 @@ fn control_session_inspect_live_patches_dry_run_and_laws() {
         .result
         .unwrap();
     assert!(exp["source"].as_str().unwrap().contains("fn b8_copy"));
+    let exp = bsession
+        .handle(req("exs", ControlCommand::ExportSysml))
+        .result
+        .unwrap();
+    assert!(exp["source"].as_str().unwrap().contains("part baseline8 {"));
 
     // Configure feed and ring capture, then verify watermark clamps Step.
     assert!(

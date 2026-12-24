@@ -202,6 +202,9 @@ pub const UNITS: &[UnitDef] = &[
     u("lx", LUX, "lux"),
     // Frequency / rotation rate
     u("Hz", FREQ, "hertz"),
+    // Information: dimension one (ISO 80000-13), like `rad`.
+    u("bit", ONE, "bit"),
+    u("B", ONE, "byte"),
     x("kHz", FREQ, "kilohertz", "Hz"),
     x("MHz", FREQ, "megahertz", "Hz"),
     x("GHz", FREQ, "gigahertz", "Hz"),

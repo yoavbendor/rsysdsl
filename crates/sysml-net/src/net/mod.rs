@@ -25,41 +25,32 @@
 //! assert_eq!(net.node("cam").unwrap().type_name(), "Camera");
 //! ```
 
-use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
-
 pub use crate::spec::{
-    Allow, BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IngressMeter,
-    IngressPriority, IpVersion, L2Forwarding, LoopProtection, MacLearning, MeterTraffic,
-    MipiChannelSpec, MirrorEnvelope, PipelineInput, PipelineSpec, PipelineTrigger, PortVectorMode,
-    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel,
-    TxPattern, VlanDomain, VlanEdit, VlanTagMode,
+    Allow, IngressMeter, IngressPriority, L2Forwarding, MirrorEnvelope, VlanDomain,
 };
 
 pub mod codegen;
 pub mod draft;
 pub mod dynamics;
+mod from_sysml;
 pub mod import;
 pub mod lower;
+pub mod management;
 pub mod packet;
 pub mod reference;
+mod to_sysml;
+pub mod typed;
+pub mod vocabulary;
 
-pub use draft::Draft;
-pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
+pub use dynamics::{DynamicValue, Dynamics, LawInputs, PortLoad};
+pub use from_sysml::FromSysml;
+pub use management::ManagementLive;
 pub use packet::{BufferPool, BufferPoolStats, PayloadBuf, PayloadSlice, HEADROOM};
+pub use vocabulary::{net_vocabulary, net_vocabulary::*, PortClock};
 
 // ---------------------------------------------------------------------------------------------
 // Enumerations not already in `spec`
 // ---------------------------------------------------------------------------------------------
-
-/// Saved as "is it cut-through".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(from = "bool", into = "bool")]
-pub enum ForwardingMode {
-    #[default]
-    StoreAndForward,
-    CutThrough,
-}
 
 impl From<bool> for ForwardingMode {
     fn from(cut_through: bool) -> Self {
@@ -75,49 +66,6 @@ impl From<ForwardingMode> for bool {
     fn from(m: ForwardingMode) -> bool {
         m == ForwardingMode::CutThrough
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ShaperKind {
-    #[default]
-    StrictPriority,
-    CreditBased,
-    TimeAware,
-    Asynchronous,
-}
-
-impl ShaperKind {
-    /// The kind with this `SysmlStdNet` literal.
-    pub fn parse(literal: &str) -> Option<Self> {
-        [
-            Self::StrictPriority,
-            Self::CreditBased,
-            Self::TimeAware,
-            Self::Asynchronous,
-        ]
-        .into_iter()
-        .find(|k| k.as_str() == literal)
-    }
-
-    /// The `SysmlStdNet` literal.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::StrictPriority => "strictPriority",
-            Self::CreditBased => "creditBased",
-            Self::TimeAware => "timeAware",
-            Self::Asynchronous => "asynchronous",
-        }
-    }
-}
-
-/// Saved as "is it flooded".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(from = "bool", into = "bool")]
-pub enum UnknownMulticast {
-    #[default]
-    Flood,
-    Drop,
 }
 
 impl From<bool> for UnknownMulticast {
@@ -136,175 +84,9 @@ impl From<UnknownMulticast> for bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Criticality {
-    Sync,
-    Safety,
-    Control,
-    Sensing,
-    Management,
-    #[default]
-    BestEffort,
-}
-
-impl Criticality {
-    /// The `SysmlStdNet` literal (what [`crate::spec::StreamSpec::criticality`] holds).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Safety => "safety",
-            Self::Control => "control",
-            Self::Sensing => "sensing",
-            Self::Management => "management",
-            Self::BestEffort => "bestEffort",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ExecutionModel {
-    #[default]
-    EventTriggered,
-    TimeTriggered,
-    LogicalExecutionTime,
-}
-
 // ---------------------------------------------------------------------------------------------
 // Clocks and gPTP
 // ---------------------------------------------------------------------------------------------
-
-/// `ClockServo`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClockServo {
-    pub kp: f64,
-    pub ki: f64,
-    pub freq_clamp_ppm: f64,
-    pub max_freq_step_ppm: f64,
-    pub step_threshold_s: f64,
-    pub lock_threshold_s: f64,
-    pub lock_count: u32,
-}
-
-/// A further clock of an end station: a subcomponent with its own oscillator and servo, tied to
-/// one of the station's Ethernet ports (a NIC's hardware clock). It timestamps that port's gPTP
-/// messages and is synchronized through it. Ports without one use the station's main clock.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct PortClock {
-    pub name: String,
-    /// The name of the port it is tied to.
-    pub port: String,
-    #[serde(flatten)]
-    pub clock: PtpClock,
-}
-
-impl Default for ClockServo {
-    fn default() -> Self {
-        Self {
-            kp: 0.7,
-            ki: 0.4,
-            freq_clamp_ppm: 500.0,
-            max_freq_step_ppm: 50.0,
-            step_threshold_s: 1e-3,
-            lock_threshold_s: 1e-6,
-            lock_count: 3,
-        }
-    }
-}
-
-/// `PtpClock`. A saved network keeps its older names for three of the values (`rename`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PtpClock {
-    /// |drift| bound; each clock draws its drift in +-bound from (seed, path).
-    #[serde(rename = "drift_bound_ppm")]
-    pub nominal_drift_ppm: f64,
-    pub drift_wander_ppm_per_s: f64,
-    /// |offset| bound at t = 0 (`initialOffset`).
-    #[serde(rename = "initial_offset_bound_s")]
-    pub initial_offset_s: f64,
-    /// Exact drift; replaces the draw.
-    #[serde(default)]
-    pub drift_ppm: Option<f64>,
-    /// Exact offset at t = 0; replaces the draw.
-    #[serde(rename = "initial_offset_s", default)]
-    pub start_offset_s: Option<f64>,
-    pub timestamp_resolution_s: f64,
-    pub timestamp_point: TimestampPoint,
-    pub timestamp_jitter: Dist,
-    pub servo: ClockServo,
-    /// The gPTP domains this clock follows, by name. Empty: every domain that reaches its port.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub domains: Vec<String>,
-    /// What the run has made of this clock so far (written by [`crate::sim::LiveSim`]).
-    #[serde(skip)]
-    pub live: Live<ClockLive>,
-}
-
-impl Default for PtpClock {
-    fn default() -> Self {
-        Self {
-            nominal_drift_ppm: 25.0,
-            drift_wander_ppm_per_s: 0.0,
-            initial_offset_s: 1e-3,
-            drift_ppm: None,
-            start_offset_s: None,
-            timestamp_resolution_s: 8e-9,
-            timestamp_point: TimestampPoint::Phy,
-            timestamp_jitter: Dist::default(),
-            servo: ClockServo::default(),
-            domains: Vec::new(),
-            live: Live::default(),
-        }
-    }
-}
-
-/// `GptpProfile`: how one gPTP domain runs. Each domain has its own, so profiles can be mixed.
-///
-/// The grandmaster and the port roles are fixed: the simulator sends no Announce messages and
-/// runs no best-clock selection (BMCA). That is the automotive profile, [`Self::automotive`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GptpProfile {
-    /// 0 to 127, different for every domain of a network.
-    #[serde(default)]
-    pub domain_number: u8,
-    pub log_sync_interval: i32,
-    pub log_pdelay_req_interval: i32,
-    /// Kept for the model; no Announce is simulated.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub log_announce_interval: i32,
-    pub sync_receipt_timeout: u32,
-    pub allowed_lost_responses: u32,
-    pub neighbor_prop_delay_thresh_s: f64,
-    /// Not simulated: a warning says so and the grandmaster stays fixed.
-    pub bmca_enabled: bool,
-    pub two_step: bool,
-    /// Ports are asCapable from start-up (automotive profile). When false, a port is asCapable
-    /// only while Pdelay works: at most `allowed_lost_responses` lost in a row and a mean link
-    /// delay within `neighbor_prop_delay_thresh_s` (802.1AS 11.2.13).
-    #[serde(default = "default_true")]
-    pub as_capable_static: bool,
-    /// Pdelay exchanges the neighborRateRatio estimate spans.
-    #[serde(rename = "nrr_window", default = "default_nrr_window")]
-    pub neighbor_rate_ratio_window: u32,
-    /// Egress priority of gPTP frames inside a node; on the wire they are untagged (802.1AS)
-    /// unless the port has a `gptp_vlan`.
-    pub ptp_pcp: u8,
-}
-
-fn is_zero(v: &i32) -> bool {
-    *v == 0
-}
-fn default_true() -> bool {
-    true
-}
-fn default_nrr_window() -> u32 {
-    8
-}
-fn default_ptp_epoch_s() -> u64 {
-    crate::spec::DEFAULT_PTP_EPOCH_S
-}
-fn default_utc_offset_s() -> i32 {
-    37
-}
 
 impl GptpProfile {
     /// Automotive gPTP: a fixed grandmaster and fixed port roles, no Announce, no best-clock
@@ -333,155 +115,12 @@ impl GptpProfile {
     }
 }
 
-impl Default for GptpProfile {
-    fn default() -> Self {
-        Self {
-            domain_number: 0,
-            log_sync_interval: -3,
-            log_pdelay_req_interval: 0,
-            log_announce_interval: 0,
-            sync_receipt_timeout: 3,
-            allowed_lost_responses: 3,
-            neighbor_prop_delay_thresh_s: 8e-7,
-            bmca_enabled: false,
-            two_step: true,
-            as_capable_static: true,
-            neighbor_rate_ratio_window: 8,
-            ptp_pcp: 7,
-        }
-    }
-}
-
-/// What keeps a grandmaster's time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TimeSource {
-    /// Its own oscillator, with the clock's drift and start offset.
-    #[default]
-    Oscillator,
-    /// An external reference such as GPS: true time.
-    External,
-}
-
-impl TimeSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Oscillator => "oscillator",
-            Self::External => "external",
-        }
-    }
-    fn is_oscillator(&self) -> bool {
-        *self == Self::Oscillator
-    }
-}
-
-/// A jump of a grandmaster's time.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct TimeStep {
-    pub at_s: f64,
-    /// Positive: forwards.
-    pub by_s: f64,
-}
-
-/// `GptpDomain`: one time base with its grandmaster, its tree and its profile. A saved network
-/// has the profile's values beside the domain's own, and the grandmaster as a node index.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GptpDomain {
-    pub name: String,
-    #[serde(flatten)]
-    pub profile: GptpProfile,
-    /// The node whose clock is the grandmaster, or one of its further clocks
-    /// (`ecu1.clockB`); `None`: the first grandmaster-capable node.
-    #[serde(skip)]
-    pub grandmaster: Option<String>,
-    /// The links that carry Sync, each with its master end: the whole tree, fixed. Empty: the
-    /// shortest paths from the grandmaster.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sync_links: Vec<GptpSyncLink>,
-    /// What keeps the grandmaster's time.
-    #[serde(default, skip_serializing_if = "TimeSource::is_oscillator")]
-    pub time_source: TimeSource,
-    /// Jumps of the grandmaster's time during the run (a GPS correction, a manual set). The
-    /// domain is monotonic without them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub time_steps: Vec<TimeStep>,
-    /// PTP (TAI) seconds the grandmaster's clock reads at simulation time 0; every gPTP
-    /// timestamp on the wire is this plus the node's local time.
-    #[serde(default = "default_ptp_epoch_s")]
-    pub ptp_epoch_s: u64,
-    /// TAI - UTC (s): hosts stamp application data with UTC (PTP time minus this).
-    #[serde(rename = "utc_offset_s", default = "default_utc_offset_s")]
-    pub current_utc_offset_s: i32,
-}
-
-impl Default for GptpDomain {
-    fn default() -> Self {
-        Self {
-            name: "gptp".into(),
-            profile: GptpProfile::default(),
-            grandmaster: None,
-            sync_links: Vec::new(),
-            time_source: TimeSource::Oscillator,
-            time_steps: Vec::new(),
-            ptp_epoch_s: crate::spec::DEFAULT_PTP_EPOCH_S,
-            current_utc_offset_s: 37,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Ports, links, egress, NICs, host stacks
 // ---------------------------------------------------------------------------------------------
 
-/// `EthPort`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EthPort {
-    pub name: String,
-    pub link_speed_bps: f64,
-    pub phy_tx_latency_s: f64,
-    pub phy_rx_latency_s: f64,
-    /// Optional 802.1Q tag used by gPTP messages on this modeled port.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gptp_vlan: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_size_limits: Option<FrameSizeLimits>,
-    /// `None`: derived from the model's structure, unique by construction.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac: Option<[u8; 6]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ip: Option<IpAddr>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix_len: Option<u8>,
-    /// VLANs the port carries; empty: `native_vlan` only.
-    #[serde(default = "default_vlans")]
-    pub vlans: Vec<u16>,
-    #[serde(default = "default_vlan", skip_serializing_if = "is_default_vlan")]
-    pub native_vlan: u16,
-    /// The port's own PCP -> queue map, used when the node's egress gives none; `None`: identity.
-    #[serde(default)]
-    pub pcp_to_queue: Option<[u8; 8]>,
-    /// Configuration checks this port may fail on purpose.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<Allow>,
-    /// What the run has done on this port so far (written by [`crate::sim::LiveSim`]).
-    #[serde(skip)]
-    pub live: Live<PortLive>,
-}
-
 /// PCP `p` -> queue `p`; queue 7 is served first.
 const IDENTITY_PCP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-
-fn default_vlan() -> u16 {
-    1
-}
-
-fn default_vlans() -> Vec<u16> {
-    vec![default_vlan()]
-}
-
-fn is_default_vlan(v: &u16) -> bool {
-    *v == default_vlan()
-}
 
 impl EthPort {
     /// The PCP -> queue map in use.
@@ -492,27 +131,6 @@ impl EthPort {
         Self {
             name: name.into(),
             ..Self::default()
-        }
-    }
-}
-
-impl Default for EthPort {
-    fn default() -> Self {
-        Self {
-            name: "eth".into(),
-            link_speed_bps: 1e9,
-            phy_tx_latency_s: 0.0,
-            phy_rx_latency_s: 0.0,
-            gptp_vlan: None,
-            frame_size_limits: None,
-            mac: None,
-            ip: None,
-            prefix_len: None,
-            vlans: Vec::new(),
-            native_vlan: default_vlan(),
-            pcp_to_queue: None,
-            allow: Vec::new(),
-            live: Live::default(),
         }
     }
 }
@@ -608,53 +226,6 @@ pub struct Evidence {
     pub limit: String,
 }
 
-/// `EthLink` between `a` and `b` (node name, port name).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Link {
-    pub name: String,
-    pub a: (String, String),
-    pub b: (String, String),
-    pub propagation_delay_s: f64,
-    pub delay_asymmetry_s: f64,
-    pub bit_error_rate: f64,
-    pub allow: Vec<Allow>,
-}
-
-impl Default for Link {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            a: Default::default(),
-            b: Default::default(),
-            propagation_delay_s: 2.5e-8,
-            delay_asymmetry_s: 0.0,
-            bit_error_rate: 0.0,
-            allow: Vec::new(),
-        }
-    }
-}
-
-/// `EgressPort` (one setting for all of a node's ports). A saved network has the queue map and the
-/// capacities at each port instead.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct Egress {
-    pub shaper: ShaperKind,
-    /// `None`: identity (PCP p -> queue p; queue 7 served first).
-    #[serde(skip)]
-    pub pcp_to_queue: Option<[u8; 8]>,
-    #[serde(rename = "preemption")]
-    pub preemption_enabled: bool,
-    /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
-    #[serde(skip)]
-    pub queue_capacity_b: Option<f64>,
-    /// Optional buffer cell/block granularity in bytes (e.g. 256 B). `None`: byte-exact.
-    #[serde(skip)]
-    pub cell_size_b: Option<u32>,
-    /// Optional per-queue frame/descriptor cap. `None`: unlimited descriptors.
-    #[serde(skip)]
-    pub max_frames: Option<u32>,
-}
-
 impl Egress {
     /// A checked [`crate::model::EgressQueuePolicy`] as this node's egress setting.
     /// Only a uniform capacity is representable here; the first queue's is used.
@@ -665,45 +236,6 @@ impl Egress {
             ..Self::default()
         }
     }
-}
-
-/// `Nic`. A saved network has the shaper at the node instead.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Nic {
-    pub tx_queues: u32,
-    pub interrupt_coalescing_s: f64,
-    pub hw_timestamping: bool,
-    /// Egress token-bucket rate for data; `None`: line rate.
-    #[serde(skip)]
-    pub shaping_rate_bps: Option<f64>,
-    #[serde(skip)]
-    pub shaping_burst_b: f64,
-}
-
-impl Default for Nic {
-    fn default() -> Self {
-        Self {
-            tx_queues: 8,
-            interrupt_coalescing_s: 0.0,
-            hw_timestamping: true,
-            shaping_rate_bps: None,
-            shaping_burst_b: 1542.0,
-        }
-    }
-}
-
-/// `HostStack`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HostStack {
-    pub tx_processing: Dist,
-    pub rx_processing: Dist,
-    pub reassembly_timeout_s: f64,
-    pub reassembly_buffer_b: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rx_sink_rate_bps: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rx_sink_buffer_b: Option<f64>,
 }
 
 impl HostStack {
@@ -720,70 +252,9 @@ impl HostStack {
     }
 }
 
-impl Default for HostStack {
-    fn default() -> Self {
-        Self {
-            tx_processing: Dist::default(),
-            rx_processing: Dist::default(),
-            reassembly_timeout_s: 30.0,
-            reassembly_buffer_b: 4_194_304.0,
-            rx_sink_rate_bps: None,
-            rx_sink_buffer_b: None,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Nodes
 // ---------------------------------------------------------------------------------------------
-
-/// `Bridge`. A saved network has the ports, the clock and the grandmaster ability at the node
-/// instead, and older names for two of the values (`rename`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Bridge {
-    pub kind: BridgeKind,
-    #[serde(rename = "cut_through")]
-    pub forwarding: ForwardingMode,
-    pub fabric_latency: Dist,
-    pub shared_buffer_b: Option<f64>,
-    /// Multicast forwarding table size (entries); `None`: unlimited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub multicast_entries: Option<u32>,
-    /// What to do with a multicast frame no table entry matches.
-    #[serde(rename = "flood_unknown_multicast", default)]
-    pub unknown_multicast: UnknownMulticast,
-    #[serde(default)]
-    pub loop_protection: LoopProtection,
-    /// Configuration checks this bridge may fail on purpose.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<Allow>,
-    #[serde(skip)]
-    pub clock: PtpClock,
-    #[serde(skip)]
-    pub grandmaster_capable: bool,
-    #[serde(skip)]
-    pub ports: Vec<EthPort>,
-    #[serde(flatten)]
-    pub egress: Egress,
-    /// How deep the classifier looks into a frame (bytes): packets keep at least this many bytes
-    /// eagerly, and a TCAM rule beyond it never matches.
-    #[serde(default = "default_parser_depth")]
-    pub parser_depth_b: u32,
-    /// Classifier rules on the frame's bytes, checked in order at ingress; the first match
-    /// acts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tcam: Vec<TcamRule>,
-    /// Require a TCAM egress decision for data crossing this bridge.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tcam_only: bool,
-    /// VLAN admission and MAC forwarding on TCAM rules without an egress.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub l2: Option<L2Forwarding>,
-}
-
-fn default_parser_depth() -> u32 {
-    128
-}
 
 impl Bridge {
     /// A default bridge with ports `p1..=pN`.
@@ -793,136 +264,6 @@ impl Bridge {
             ..Self::default()
         }
     }
-}
-
-impl Default for Bridge {
-    fn default() -> Self {
-        Self {
-            kind: BridgeKind::TimeAware,
-            forwarding: ForwardingMode::StoreAndForward,
-            fabric_latency: Dist {
-                mean: 2e-6,
-                ..Dist::default()
-            },
-            shared_buffer_b: None,
-            multicast_entries: None,
-            unknown_multicast: UnknownMulticast::Flood,
-            loop_protection: LoopProtection::None,
-            allow: Vec::new(),
-            clock: PtpClock::default(),
-            grandmaster_capable: false,
-            ports: Vec::new(),
-            egress: Egress::default(),
-            parser_depth_b: default_parser_depth(),
-            tcam: Vec::new(),
-            tcam_only: false,
-            l2: None,
-        }
-    }
-}
-
-/// `EndStation`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct EndStation {
-    pub clock: PtpClock,
-    pub grandmaster_capable: bool,
-    /// Relay gPTP `Sync`/`Follow_Up` as a boundary clock without L2 data switching.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gptp_relay: bool,
-    /// The shaper applies to each port.
-    pub nic: Nic,
-    pub stack: HostStack,
-    pub eth: EthPort,
-    pub egress: Egress,
-    /// Further Ethernet ports. The station does not forward between its ports.
-    pub other_ports: Vec<EthPort>,
-    /// Further clocks, each tied to a port.
-    pub other_clocks: Vec<PortClock>,
-    /// The gPTP domain whose time the station's applications use, by name; `None`: the first
-    /// domain that reaches it.
-    pub time_domain: Option<String>,
-}
-
-/// `ReleaseSpec`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Release {
-    /// No library default: a stream without a period is not simulated (with a warning).
-    pub period_s: Option<f64>,
-    pub phase_s: f64,
-    pub active_fraction: f64,
-    pub pattern: TxPattern,
-    pub lines_per_frame: u32,
-}
-
-impl Default for Release {
-    fn default() -> Self {
-        Self {
-            period_s: None,
-            phase_s: 0.0,
-            active_fraction: 0.9,
-            pattern: TxPattern::PerLineBurst,
-            lines_per_frame: 1,
-        }
-    }
-}
-
-/// `PacketizationSpec`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Packetization {
-    pub ip_version: IpVersion,
-    pub mtu_b: f64,
-    pub udp_payload_b: f64,
-    pub vlan_tagged: bool,
-    pub vid: Option<u16>,
-    pub pcp: u8,
-    pub dscp: u8,
-}
-
-impl Default for Packetization {
-    fn default() -> Self {
-        Self {
-            ip_version: IpVersion::Ipv4,
-            mtu_b: 1500.0,
-            udp_payload_b: 1472.0,
-            vlan_tagged: true,
-            vid: None,
-            pcp: 0,
-            dscp: 0,
-        }
-    }
-}
-
-/// `NetworkedSensor`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Sensor {
-    pub station: EndStation,
-    pub frame_rate_hz: Option<f64>,
-    pub avg_data_rate_bps: Option<f64>,
-    pub release: Release,
-    pub packetization: Packetization,
-}
-
-/// `ControlEcu`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Ecu {
-    pub station: EndStation,
-    pub cores: Option<u32>,
-}
-
-/// `Mcu`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct Mcu {
-    pub station: EndStation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cores: Option<u32>,
-}
-
-/// `Actuator`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Actuator {
-    pub station: EndStation,
-    pub command_timeout_s: Option<f64>,
-    pub response_time_s: Option<f64>,
 }
 
 /// A node's vocabulary part, borrowed.
@@ -1001,6 +342,9 @@ impl<'a> DeviceRef<'a> {
 }
 
 /// A node's vocabulary part, owned: one variant per [`DeviceRef`] kind.
+///
+/// Not boxed, so that generated models read plainly; there is one per node.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportedDevice {
     Bridge(Bridge),
@@ -1160,47 +504,6 @@ vocabulary_node!(EndStation, Station, "EndStation");
 // Traffic, control loops, requirements, simulation settings
 // ---------------------------------------------------------------------------------------------
 
-/// A `#stream` flow from `talker.eth` to `listener.eth`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Stream {
-    pub name: String,
-    /// The talker, and its port when it has several: `ecu1` or `ecu1.eth1`. The same for the
-    /// listener. Without a port the shortest path decides.
-    pub talker: String,
-    pub listener: String,
-    pub criticality: Criticality,
-    pub deadline_s: Option<f64>,
-    /// `None`: the talker's release (a sensor's), else the library default. A value given here
-    /// replaces the talker's whole release.
-    pub release: Option<Release>,
-    /// `None`: the talker's packetization (a sensor's), else the library default.
-    pub packetization: Option<Packetization>,
-    /// `None`: the talker's `avg_data_rate_bps / frame_rate_hz / 8`.
-    pub bytes_per_frame: Option<f64>,
-    pub group: Option<String>,
-    pub group_mac: Option<[u8; 6]>,
-    /// Explicit IPv4 multicast address and UDP destination port.
-    pub udp_multicast_v4: Option<([u8; 4], u16)>,
-    pub broadcast: bool,
-    /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
-    pub allocated: Vec<String>,
-    /// What the run has delivered of this stream so far (written by [`crate::sim::LiveSim`]).
-    pub live: Live<StreamLive>,
-}
-
-/// `ControlLoop`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ControlLoop {
-    pub name: String,
-    pub controller: String,
-    pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
-    pub sample_period_s: Option<f64>,
-    pub execution_model: ExecutionModel,
-    pub delay_compensation: bool,
-    pub max_input_age_s: Option<f64>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum RequirementKind {
     /// `SyncAccuracy`.
@@ -1221,28 +524,6 @@ pub struct Requirement {
     pub kind: RequirementKind,
     /// The run's verdict, filled in when a [`crate::sim::LiveSim`] run ends.
     pub evidence: Option<Evidence>,
-}
-
-/// `SimulationConfig`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SimulationConfig {
-    pub duration_s: f64,
-    pub warmup_s: f64,
-    pub seed: u64,
-    pub trace_level: TraceLevel,
-    pub trace_sample_interval_s: f64,
-}
-
-impl Default for SimulationConfig {
-    fn default() -> Self {
-        Self {
-            duration_s: 1.0,
-            warmup_s: 0.0,
-            seed: 1,
-            trace_level: TraceLevel::Events,
-            trace_sample_interval_s: 1e-3,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

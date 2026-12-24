@@ -168,6 +168,12 @@ pub extern "C" fn live_export_model() -> u32 {
     put(output, 0)
 }
 
+/// The edited model as SysML text.
+#[no_mangle]
+pub extern "C" fn live_export_sysml() -> u32 {
+    put(selected_model().and_then(|net| net.to_sysml()), 0)
+}
+
 /// Build the model and start its run: `{"bundle": <viewer skeleton>, "warnings": [...]}`.
 pub fn init(buckets: usize) -> Result<String, String> {
     initialize(buckets, false)

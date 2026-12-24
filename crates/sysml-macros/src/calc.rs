@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use syn::{Fields, FnArg, Item, ItemFn, ItemStruct, LocalInit, Meta, Pat, ReturnType, Stmt};
 
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
+use crate::field_names::{quoted, Roots};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     parse_multiplicity_str, quote_opt_mult, quote_opt_str, reflect_cfg, snake_to_camel,
@@ -111,6 +112,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
         }
     }
 
+    let rate_of = quote_opt_str(&kv.get_str("rate_of"));
     crate::tbd::reject_tbd(&st.attrs, "calc")?;
     st.attrs = strip_sysml_attrs(std::mem::take(&mut st.attrs));
     let ident = &st.ident;
@@ -137,6 +139,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: #ret_sub_tok,
                     result_expr: ::std::string::String::from(#result_expr),
+                    rate_of: #rate_of,
                 }
             }
         }
@@ -171,6 +174,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
         .unwrap_or_else(|| snake_to_camel(&fn_ident.to_string()));
     let return_name = kv.get_str("return_name").unwrap_or_else(|| "result".to_string());
 
+    let mut roots = Roots::default();
     let mut bindings: BTreeMap<String, String> = BTreeMap::new();
     let mut param_tokens = Vec::new();
     for arg in &func.sig.inputs {
@@ -187,8 +191,13 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
                 };
                 let p_rust = pname_ident.to_string();
                 let p_sysml = snake_to_camel(&p_rust);
-                let (p_ty, _, _) = analyze_rust_type(&pt.ty);
-                bindings.insert(p_rust, p_sysml.clone());
+                let by_value = match &*pt.ty {
+                    syn::Type::Reference(r) => &*r.elem,
+                    ty => ty,
+                };
+                let (p_ty, _, _) = analyze_rust_type(by_value);
+                bindings.insert(p_rust, quoted(&p_sysml));
+                roots.add_param(&quoted(&p_sysml), &pt.ty);
                 param_tokens.push(quote! {
                     ::sysml_dsl::ir::CalcParam {
                         name: ::std::string::String::from(#p_sysml),
@@ -266,12 +275,12 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
                 all_callees.extend(transpiled.calc_callees);
                 let l_rust = pat_ident.to_string();
                 let l_sysml = snake_to_camel(&l_rust);
-                let expr_str = transpiled.sysml;
-                bindings.insert(l_rust, l_sysml.clone());
+                let expr_str = roots.text(&transpiled.sysml);
+                bindings.insert(l_rust, quoted(&l_sysml));
                 local_tokens.push(quote! {
                     ::sysml_dsl::ir::CalcLocal {
                         name: ::std::string::String::from(#l_sysml),
-                        expr: ::std::string::String::from(#expr_str),
+                        expr: #expr_str,
                     }
                 });
             }
@@ -299,6 +308,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
         )
     })?;
 
+    let result_expr = roots.text(&result_expr);
     let callee_checks = all_callees.iter().map(|callee| {
         let marker = calc_marker_path(callee);
         quote! {
@@ -306,6 +316,14 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
         }
     });
 
+    let (rate_of, step) = match kv.get_path("rate_of") {
+        Some(feature) => law(&feature, &func)?,
+        None if kv.get_str("rate_of").is_some() => {
+            let help = "`rate_of` of a function is a path: `rate_of = ThermalMass::temperature_c`";
+            return Err(syn::Error::new_spanned(&func.sig.ident, help));
+        }
+        None => (quote!(::std::option::Option::None), quote!()),
+    };
     crate::tbd::reject_tbd(&func.attrs, "calc")?;
     let probe_impl = if calc_probe_supported(&func) {
         let arity = func.sig.inputs.len();
@@ -344,6 +362,9 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
 
         #probe_impl
 
+        #rcfg
+        #step
+
         impl ::sysml_dsl::core_contracts::SysmlCalcCore for #marker_ident {
             const SYSML_NAME: &'static str = #sysml_name;
         }
@@ -360,7 +381,8 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: ::std::option::Option::None,
-                    result_expr: ::std::string::String::from(#result_expr),
+                    result_expr: #result_expr,
+                    rate_of: #rate_of,
                 }
             }
         }
@@ -369,6 +391,65 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
             #(#callee_checks)*
         };
     })
+}
+
+/// `rate_of = ThermalMass::temperature_c` on `fn heating(mass: &ThermalMass, ..)`: the SysML name
+/// of the feature, and `fn heating_step(mass: &mut ThermalMass, .., dt_s: f64)`.
+fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStream)> {
+    let mut part = feature.clone();
+    let field = part.segments.pop().map(|f| f.into_value().ident);
+    part.segments.pop_punct();
+    let Some(field) = field.filter(|_| !part.segments.is_empty()) else {
+        let help = "`rate_of` is a field of a modeled type: `rate_of = ThermalMass::temperature_c`";
+        return Err(syn::Error::new_spanned(feature, help));
+    };
+    let typed: Vec<_> = (func.sig.inputs.iter())
+        .filter_map(|a| match a {
+            FnArg::Typed(p) => Some(p),
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    let is_changed = |p: &&&syn::PatType| {
+        matches!(&*p.ty, syn::Type::Reference(r) if *r.elem == syn::parse_quote!(#part))
+    };
+    let Some(changed) = typed.iter().find(is_changed) else {
+        let part = quote!(#part).to_string();
+        let help = format!("the law needs a parameter `&{part}`, whose feature changes");
+        return Err(syn::Error::new_spanned(&func.sig.inputs, help));
+    };
+    let subject = &changed.pat;
+    let params = typed.iter().map(|p| match p.pat == *subject {
+        true => quote!(#subject: &mut #part),
+        false => quote!(#p),
+    });
+    let args = typed.iter().map(|p| &p.pat);
+    let (vis, name) = (&func.vis, &func.sig.ident);
+    let step = format_ident!("{name}_step");
+    let doc = format!("Changes `{field}` by [`{name}`] over `dt_s` seconds; the rest stays as it is.");
+    let written = format!("feature.{}", quoted(&snake_to_camel(&field.to_string())));
+    let name_of = quote!(::std::option::Option::Some(::std::format!(
+        "{}::{}",
+        <#part as ::sysml_dsl::core_contracts::SysmlPartCore>::SYSML_NAME,
+        ::sysml_dsl::ir::with_field_names(#written, &[(
+            "feature",
+            <#part as ::sysml_dsl::core_contracts::FieldNames>::RENAMED,
+        )])
+        .trim_start_matches("feature.")
+    )));
+    let step = quote! {
+        #[doc = #doc]
+        #[allow(clippy::all)]
+        #vis fn #step(#(#params,)* dt_s: f64) {
+            use ::sysml_dsl::core_contracts::{SetScalar, ToScalar};
+            let start = #subject.#field.to_scalar();
+            let end = ::sysml_dsl::ir::integrate(start, dt_s, |x| {
+                #subject.#field.set_scalar(x);
+                #name(#(#args),*).to_scalar()
+            });
+            #subject.#field.set_scalar(end);
+        }
+    };
+    Ok((name_of, step))
 }
 
 /// `true` when every parameter and the return type of a `#[sysml::calc] fn` is a plain

@@ -1,0 +1,19 @@
+error: `rate_of` is a field of a modeled type: `rate_of = ThermalMass::temperature_c`
+  --> tests/ui/law_wrong_field.rs:27:29
+   |
+27 |     #[sysml::calc(rate_of = temperature)]
+   |                             ^^^^^^^^^^^
+
+error: the law needs a parameter `&Boiler`, whose feature changes
+  --> tests/ui/law_wrong_field.rs:22:20
+   |
+22 |     pub fn cooling(power: f64) -> f64 {
+   |                    ^^^^^^^^^^
+
+error[E0609]: no field `pressure` on type `&mut Boiler`
+  --> tests/ui/law_wrong_field.rs:15:37
+   |
+15 |     #[sysml::calc(rate_of = Boiler::pressure)]
+   |                                     ^^^^^^^^ unknown field
+   |
+   = note: available field is: `temperature`

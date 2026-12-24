@@ -88,6 +88,8 @@ pub enum ControlCommand {
         #[serde(default)]
         source: Option<String>,
     },
+    /// The network as it is now, as SysML.
+    ExportSysml,
     Patch {
         ops: Vec<PatchOp>,
         #[serde(default)]
@@ -492,6 +494,12 @@ impl ControlSession {
                     .map_err(|e| err("export_failed", e))?;
                 Ok(json!({ "fn_name": name, "source": code }))
             }
+            ControlCommand::ExportSysml => {
+                let text = Network::from_spec(&self.live.sim().spec)
+                    .and_then(|n| n.to_sysml())
+                    .map_err(|e| err("export_failed", e))?;
+                Ok(json!({ "source": text }))
+            }
             ControlCommand::Patch {
                 ops,
                 apply_mode,
@@ -607,6 +615,7 @@ impl ControlSession {
                 "get_state",
                 "check_network",
                 "export_rust",
+                "export_sysml",
                 "patch",
                 "set_spec",
                 "select_board",
@@ -1001,9 +1010,12 @@ impl ControlSession {
 
     fn cmd_feed_configure(
         &mut self,
-        config: FeedConfig,
+        mut config: FeedConfig,
         actor: &str,
     ) -> Result<Value, ControlError> {
+        // The run may be under way: the feed's first packet is due now, not in the past.
+        let now_ns = (self.live.now_s() * 1e9).round() as u64;
+        config.t_anchor_ns = config.t_anchor_ns.max(now_ns);
         let feeder = PcapNgFeeder::new(config).map_err(|e| err("feed_error", e))?;
         feeder
             .apply_port_modes(&mut self.live)
@@ -1090,6 +1102,16 @@ impl ControlSession {
                 { "path": "nodes.<node>.other_clocks.<clock>.drift_ppm", "unit": "ppm" },
                 { "path": "nodes.<node>.bridge.shared_buffer_b", "unit": "B" },
                 { "path": "nodes.<node>.bridge.fabric_latency", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.<time>.mean", "unit": "s", "time": [
+                    "ptp_receive", "ptp_transmit", "timestamp_read", "servo_update", "table_write",
+                    "background_work", "flash_sector_write"
+                ] },
+                { "path": "nodes.<node>.bridge.management.background_period_s", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.queue_limit", "unit": "tasks" },
+                { "path": "nodes.<node>.bridge.management.ptp_first", "unit": "bool" },
+                { "path": "nodes.<node>.bridge.management.boot_time_s", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.link_speed_bps", "unit": "bit/s" },
+                { "path": "nodes.<node>.bridge.management.events", "unit": "list; events later than now take effect" },
                 { "path": "nodes.<node>.ports.<port>.pcp_to_queue", "unit": "queue[8]" },
                 { "path": "nodes.<node>.ports.<port>.queue_capacity_b", "unit": "B[8]" },
                 { "path": "nodes.<node>.ports.<port>.max_frames", "unit": "frames" },
@@ -1342,6 +1364,9 @@ fn apply_live_spec_to_network(
                     }
                     if x.fabric_latency != y.fabric_latency {
                         br.fabric_latency = y.fabric_latency;
+                    }
+                    if x.management != y.management {
+                        br.management.clone_from(&y.management);
                     }
                 }
                 if a.clock.drift_ppm != b.clock.drift_ppm {

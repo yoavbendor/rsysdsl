@@ -1,6 +1,7 @@
 //! First-match classification and egress selection on a bridge's packet bytes.
 
 use super::*;
+use crate::rules::{is_queue, is_vlan_id, is_vlan_tag};
 use crate::spec::{PortVectorMode, TcamAction, TcamEgress, VlanEdit};
 
 pub(super) enum Ingress {
@@ -27,23 +28,23 @@ pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
         let invalid_ingress = rule.ingress_ports.iter().any(|p| !has_port(p));
         let valid_output = |output: &TcamEgress| {
             has_port(&output.port)
-                && output.queue.is_none_or(|q| q <= 7)
+                && output.queue.is_none_or(is_queue)
                 && match output.tag {
                     VlanEdit::Preserve
                     | VlanEdit::KeepWire
                     | VlanEdit::Tag
                     | VlanEdit::Remove
                     | VlanEdit::Drop => true,
-                    VlanEdit::PushService { vid } => {
-                        vid.is_none_or(|vid| (1..=4094).contains(&vid))
-                    }
-                    VlanEdit::Replace(vid) => vid <= 4094,
-                    VlanEdit::Insert { vid, pcp } => vid <= 4094 && pcp <= 7,
+                    VlanEdit::PushService { vid } => vid.is_none_or(is_vlan_id),
+                    VlanEdit::Replace(vid) => is_vlan_tag(vid),
+                    VlanEdit::Insert { vid, pcp } => is_vlan_tag(vid) && is_queue(pcp),
                 }
         };
         let invalid_action = match &rule.action {
             TcamAction::Forward { port, queue, vlan } => {
-                !has_port(port) || queue.is_some_and(|q| q > 7) || vlan.is_some_and(|v| v > 4094)
+                !has_port(port)
+                    || queue.is_some_and(|q| !is_queue(q))
+                    || vlan.is_some_and(|v| !is_vlan_tag(v))
             }
             TcamAction::ForwardVector {
                 outputs,
@@ -53,13 +54,13 @@ pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
             } => {
                 let mut seen = std::collections::BTreeSet::new();
                 bridge.l2.is_none()
-                    || queue.is_some_and(|q| q > 7)
+                    || queue.is_some_and(|q| !is_queue(q))
                     || outputs
                         .iter()
                         .any(|o| !valid_output(o) || !seen.insert(&o.port))
                     || mirror.as_ref().is_some_and(|o| !valid_output(o))
             }
-            TcamAction::SetQueue(queue) => *queue > 7,
+            TcamAction::SetQueue(queue) => !is_queue(*queue),
             _ => false,
         };
         let invalid_ingress_vlan = rule.ingress_vlan.is_some_and(|vid| {
@@ -97,10 +98,12 @@ impl NetSim {
         let pkt = frame.pkt.as_ref()?;
         let ingress = &self.ports[port].name;
         let depth = b.parser_depth_b as usize;
-        b.tcam.iter().position(|r| {
+        let mcu = self.nodes[node].mcu.as_deref();
+        b.tcam.iter().enumerate().position(|(i, r)| {
             let begin = r.offset as usize;
             let end = begin + r.value.len();
-            (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
+            mcu.is_none_or(|m| m.rule_active(i))
+                && (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
                 && end <= depth
                 && r.match_envelope == envelope_key.is_some()
                 && match envelope_key {

@@ -1,0 +1,12 @@
+error: this field has no SysML form, so a model would lose its value
+       help: add `#[sysml::attr(..)]`, `#[sysml::part]` or `#[sysml::port]`, or `#[sysml::skip = "why"]` if it is not part of the model
+ --> tests/ui/bad_values_field_without_form.rs:9:9
+  |
+9 |     pub buffer_b: f64,
+  |         ^^^^^^^^
+
+error: `skip` needs a reason: `#[sysml::skip = "why SysML does not show it"]`
+  --> tests/ui/bad_values_field_without_form.rs:10:5
+   |
+10 |     #[sysml::skip]
+   |     ^^^^^^^^^^^^^^

@@ -52,8 +52,8 @@ def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | N
 
 
 def model_name(model_rs: Path) -> str:
-    """The name of the one model function, as the model selector shows it."""
-    names = re.findall(r"^pub fn (\w+)\(\) -> Network", model_rs.read_text(encoding="utf-8"), re.M)
+    """The name of the one model function (plain, or in `network!`), as the model selector shows it."""
+    names = re.findall(r"^\s*pub fn (\w+)\(\) -> Network", model_rs.read_text(encoding="utf-8"), re.M)
     if len(names) != 1:
         raise SystemExit(f"{model_rs}: expected one `pub fn <name>() -> Network`, found {len(names)}")
     return names[0]

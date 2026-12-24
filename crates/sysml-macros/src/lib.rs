@@ -29,11 +29,16 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, Attribute, Item, ItemEnum, ItemMod, ItemStruct};
 
+mod action_fn;
 mod analysis;
 mod behavior;
 mod calc;
+mod constant;
 mod expr_transpile;
+mod field_names;
+mod links;
 mod logic;
+mod machine;
 mod package;
 mod part;
 mod port;
@@ -42,6 +47,7 @@ mod requirement;
 mod tbd;
 mod units_check;
 mod util;
+mod values;
 
 use util::{is_sysml_attr, PathList};
 
@@ -72,7 +78,9 @@ pub fn package(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn part(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    part::expand_part(args.into(), item)
+    let values = field_names::has_values(&args);
+    part::expand_part(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -118,7 +126,9 @@ pub fn product(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn port(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_port(args.into(), item)
+    let values = field_names::has_values(&args);
+    port::expand_port(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -142,7 +152,57 @@ pub fn connection(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn item(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_item(args.into(), item)
+    let values = field_names::has_values(&args);
+    port::expand_item(args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, values, x))
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// An `attribute def`: a struct of values, or an enum whose variants hold values (a `kind`
+/// enumeration and every variant's values). Its objects can be written as SysML and read back.
+#[proc_macro_attribute]
+pub fn data(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as syn::Item);
+    match item {
+        syn::Item::Struct(s) => values::expand_def("data", args.into(), s.clone())
+            .and_then(|x| field_names::with_names(&s, true, x)),
+        syn::Item::Enum(e) => values::expand_choice(args.into(), e),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "#[sysml::data] goes on a struct or an enum",
+        )),
+    }
+    .unwrap_or_else(|e| e.to_compile_error())
+    .into()
+}
+
+/// A `flow def`; its objects are the values of a flow usage.
+#[proc_macro_attribute]
+pub fn flow(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    values::expand_def("flow", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, true, x))
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// An `attribute def` whose features are declared but need no value of their own.
+#[proc_macro_attribute]
+pub fn attribute_def(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_features("attribute_def", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, false, x))
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A `flow def` whose features are declared but need no value of their own.
+#[proc_macro_attribute]
+pub fn flow_def(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_features("flow_def", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, false, x))
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -157,8 +217,15 @@ pub fn enum_def(args: TokenStream, input: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn action(args: TokenStream, input: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(input as ItemStruct);
-    behavior::expand_action(args.into(), item)
+    let expanded = match parse_macro_input!(input as Item) {
+        Item::Struct(item) => behavior::expand_action(args.into(), item),
+        Item::Fn(item) => action_fn::expand(args.into(), item),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "#[sysml::action] goes on a `fn` (an action that runs) or a `struct` (a declared one)",
+        )),
+    };
+    expanded
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

@@ -246,7 +246,8 @@ onmessage = async ({ data }) => {
       }
     }
     if (data.exportModel) {
-      postMessage({ model: call(api.live_export_model()) });
+      const sysml = data.exportModel === "sysml";
+      postMessage({ sysml, model: call(sysml ? api.live_export_sysml() : api.live_export_model()) });
     } else if (data.capture) {
       const { id, first, second, start, end } = data.capture;
       try {
@@ -381,17 +382,19 @@ onmessage = async ({ data }) => {
       history.replaceState(null, "", url);
       location.reload();
     });
-    exportButton.onclick = () => {
-      exportButton.disabled = true;
+    const exportButtons = [[exportButton, "rust"], [document.getElementById("export-sysml"), "sysml"]].filter(([b]) => b);
+    const enableExport = on => exportButtons.forEach(([button]) => { button.disabled = !on; });
+    for (const [button, language] of exportButtons) button.onclick = () => {
+      enableExport(false);
       const exporter = createWorker();
       function complete(message) {
         exporter.terminate();
-        exportButton.disabled = false;
+        enableExport(true);
         window.dispatchEvent(new CustomEvent("network-model-export", { detail: message }));
       }
       exporter.onmessage = ({ data }) => complete(data);
       exporter.onerror = e => complete({ error: e.message });
-      exporter.postMessage({ wasm: WASM, board: BOARD, edits, exportModel: true });
+      exporter.postMessage({ wasm: WASM, board: BOARD, edits, exportModel: language });
     };
   }
   function syncLoadControl() {

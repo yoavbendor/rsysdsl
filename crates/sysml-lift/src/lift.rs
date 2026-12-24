@@ -11,6 +11,10 @@ use sysmlv2_syntax::parser::parse_source;
 use sysmlv2_syntax::print::print_expr_source;
 use sysmlv2_syntax::span::LineIndex;
 
+use crate::behavior::{
+    is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedConstruct {
     pub file: String,
@@ -100,6 +104,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                 ast::MemberKind::Package(pkg)
                     if pkg.id.name.as_ref().is_some_and(|n| {
                         n.value == TBD_METADATA_PACKAGE
+                            || n.value == sysml_ir::LAWS_PACKAGE
                             || n.value == CUSTOM_UNIT_METADATA_PACKAGE
                             || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
                             || n.value == sysml_ir::UNITS_METADATA_PACKAGE
@@ -166,6 +171,22 @@ impl LifterCtx {
             detail: detail.into(),
             line,
         });
+    }
+
+    /// Log what the behavior reader could not place; `at` is where, when it does not know.
+    fn log_dropped(
+        &mut self,
+        (file, pkg_name, context): (&str, &str, &str),
+        dropped: Dropped,
+        lines: &LineIndex,
+        at: usize,
+    ) {
+        for (kind, start) in dropped {
+            let start = if start == 0 { at } else { start };
+            let line = lines.line_col(start as u32).line as usize;
+            let detail = "unsupported in an action or transition";
+            self.record_unsupported(file, pkg_name, context, kind, detail, line);
+        }
     }
 
     /// Log every body member of `u` that the IR does not carry (so nothing is dropped silently).
@@ -507,8 +528,26 @@ impl LifterCtx {
                     specializes: specs,
                     ..Default::default()
                 };
+                let is_param = |m: &ast::Member| matches!(&m.kind, ast::MemberKind::Usage(u) if u.prefix.direction.is_some());
+                let is_other = |m: &ast::Member| {
+                    is_param(m) || matches!(m.kind, ast::MemberKind::Dependency(_))
+                };
+                // Anything but a list of actions: keep the steps as they are written.
+                let steps: Vec<ast::Member> = (def.body.iter().flatten())
+                    .filter(|m| !is_other(m))
+                    .cloned()
+                    .collect();
+                let written_out = !is_plain_action_def(&steps);
+                if written_out {
+                    let mut dropped = Dropped::new();
+                    ad.body = lift_body(&steps, &mut ad.doc, &mut dropped);
+                    self.log_dropped((file, pkg_name, &name), dropped, lines, 0);
+                }
                 if let Some(body) = &def.body {
                     for m in body {
+                        if written_out && !is_other(m) {
+                            continue;
+                        }
                         let mline = lines.line_col(m.span.start).line as usize;
                         match &m.kind {
                             ast::MemberKind::Doc(d) => append_doc(&mut ad.doc, &d.body),
@@ -562,7 +601,8 @@ impl LifterCtx {
                                             is_then: true,
                                         });
                                     } else {
-                                        ad.subactions.push(lift_action_usage(u));
+                                        ad.subactions
+                                            .push(lift_action_usage(u, &mut Dropped::new()));
                                     }
                                 } else if u.kind == ast::UsageKind::Succession {
                                     if let ast::UsageDetail::Succession { target, .. } = &u.detail {
@@ -601,6 +641,7 @@ impl LifterCtx {
                 let mut sd = StateDef {
                     name: name.clone(),
                     is_abstract: def.prefix.is_abstract,
+                    is_parallel: def.is_parallel,
                     doc: None,
                     specializes: specs,
                     ..Default::default()
@@ -914,6 +955,7 @@ impl LifterCtx {
                     ast::MemberKind::Result(expr) => {
                         cd.result_expr = print_expr_source(expr, Dialect::Sysml);
                     }
+                    ast::MemberKind::Usage(u) if rate_of(u).is_some() => cd.rate_of = rate_of(u),
                     ast::MemberKind::Usage(u) => {
                         if u.prefix.direction == Some(ast::FeatureDirection::In) {
                             let pname = u
@@ -1906,7 +1948,10 @@ impl LifterCtx {
             }
             ast::MemberKind::StateSubaction { kind, action } => {
                 if let Some(act) = action {
-                    let au = lift_action_usage(act);
+                    let mut dropped = Dropped::new();
+                    let au = lift_action_usage(act, &mut dropped);
+                    let at = m.span.start as usize;
+                    self.log_dropped((file, pkg_name, state_name), dropped, lines, at);
                     match kind {
                         ast::StateSubactionKind::Entry => *entry_action = Some(au),
                         ast::StateSubactionKind::Do => *do_action = Some(au),
@@ -1918,10 +1963,16 @@ impl LifterCtx {
                 states.push(self.lift_state_usage(file, pkg_name, state_name, lines, u, false));
             }
             ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Transition => {
-                if let Some(tr) = lift_transition(u) {
-                    self.stats.transitions += 1;
-                    transitions.push(tr);
+                let mut dropped = Dropped::new();
+                match lift_transition(u, &mut dropped) {
+                    Some(tr) => {
+                        self.stats.transitions += 1;
+                        transitions.push(tr);
+                    }
+                    None => dropped.push(("transition without a source or target".into(), 0)),
                 }
+                let at = m.span.start as usize;
+                self.log_dropped((file, pkg_name, state_name), dropped, lines, at);
             }
             ast::MemberKind::Usage(u) if is_tbd_metadata(u) => {
                 tbd.extend(extract_tbd_mark(u));
@@ -1960,11 +2011,20 @@ impl LifterCtx {
             name: name.clone(),
             type_name: ty,
             is_exhibit,
+            is_parallel: u.is_parallel,
             ..Default::default()
         };
         if let Some(body) = &u.body {
             let ctx = format!("{parent}.{name}");
             for m in body {
+                if let ast::MemberKind::Usage(ast::Usage {
+                    detail: ast::UsageDetail::Succession { target, .. },
+                    ..
+                }) = &m.kind
+                {
+                    su.initial_state = Some(target_ref_to_string(&target.target));
+                    continue;
+                }
                 self.lift_state_member(
                     file,
                     pkg_name,
@@ -2062,7 +2122,7 @@ impl LifterCtx {
     }
 }
 
-fn append_doc(slot: &mut Option<String>, raw: &str) {
+pub(crate) fn append_doc(slot: &mut Option<String>, raw: &str) {
     let cleaned = raw
         .lines()
         .map(|l| l.trim())
@@ -2101,7 +2161,7 @@ fn lift_import(vis: Option<ast::Visibility>, imp: &ast::Import) -> Import {
     }
 }
 
-fn target_ref_to_string(tr: &ast::TargetRef) -> String {
+pub(crate) fn target_ref_to_string(tr: &ast::TargetRef) -> String {
     match tr {
         ast::TargetRef::Name(qn) => qn.to_display_string(),
         ast::TargetRef::Chain(parts) => parts
@@ -2112,7 +2172,7 @@ fn target_ref_to_string(tr: &ast::TargetRef) -> String {
     }
 }
 
-fn first_typed_by(decl: &ast::FeatureDeclaration) -> (Option<String>, bool) {
+pub(crate) fn first_typed_by(decl: &ast::FeatureDeclaration) -> (Option<String>, bool) {
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::TypedBy(tys) = spec {
             if let Some(first) = tys.first() {
@@ -2150,7 +2210,7 @@ fn all_subsets(decl: &ast::FeatureDeclaration) -> Vec<String> {
     out
 }
 
-fn all_redefines(decl: &ast::FeatureDeclaration) -> Vec<String> {
+pub(crate) fn all_redefines(decl: &ast::FeatureDeclaration) -> Vec<String> {
     let mut out = Vec::new();
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::Redefines(targets) = spec {
@@ -2171,7 +2231,7 @@ fn first_references(decl: &ast::FeatureDeclaration) -> Option<String> {
     None
 }
 
-fn lift_multiplicity(m: Option<&ast::Multiplicity>) -> Option<Multiplicity> {
+pub(crate) fn lift_multiplicity(m: Option<&ast::Multiplicity>) -> Option<Multiplicity> {
     m.map(|mult| Multiplicity {
         lower: mult
             .lower
@@ -2181,7 +2241,7 @@ fn lift_multiplicity(m: Option<&ast::Multiplicity>) -> Option<Multiplicity> {
     })
 }
 
-fn lift_direction(d: ast::FeatureDirection) -> Direction {
+pub(crate) fn lift_direction(d: ast::FeatureDirection) -> Direction {
     match d {
         ast::FeatureDirection::In => Direction::In,
         ast::FeatureDirection::Out => Direction::Out,
@@ -2581,123 +2641,15 @@ fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {
     None
 }
 
-fn lift_action_usage(u: &ast::Usage) -> ActionUsage {
-    let name = u
-        .declaration
-        .id
-        .name
-        .as_ref()
-        .map(|n| n.value.clone())
-        .unwrap_or_default();
-    let (ty, _) = first_typed_by(&u.declaration);
-    let mut au = ActionUsage {
-        name,
-        type_name: ty,
-        multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
-        redefines: all_redefines(&u.declaration),
-        has_initial_start: false,
-        steps: Vec::new(),
-        has_done: false,
-        doc: None,
-    };
-    if let Some(body) = &u.body {
-        for m in body {
-            match &m.kind {
-                ast::MemberKind::Doc(d) => append_doc(&mut au.doc, &d.body),
-                ast::MemberKind::InitialNode(qn) => {
-                    if qn.to_display_string() == "start" {
-                        au.has_initial_start = true;
-                    }
-                }
-                ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Action => {
-                    let sname = sub
-                        .declaration
-                        .id
-                        .name
-                        .as_ref()
-                        .map(|n| n.value.clone())
-                        .unwrap_or_default();
-                    let (sty, _) = first_typed_by(&sub.declaration);
-                    au.steps.push(ActionStep {
-                        name: sname,
-                        type_name: sty,
-                        is_then: m.leading_then,
-                    });
-                }
-                ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Succession => {
-                    if let ast::UsageDetail::Succession { target, .. } = &sub.detail {
-                        if target_ref_to_string(&target.target) == "done" {
-                            au.has_done = true;
-                        }
-                    }
-                }
-                _ => {}
-            }
+/// Does `ActionDef` hold these members as sub-actions and steps? A sub-action may have a plain
+/// body of its own; a step (`then action ...`) not.
+fn is_plain_action_def(body: &[ast::Member]) -> bool {
+    body.iter().all(|m| match &m.kind {
+        ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Action && !m.leading_then => {
+            is_plain_body(u.body.as_deref().unwrap_or(&[]))
         }
-    }
-    au
-}
-
-fn lift_transition(u: &ast::Usage) -> Option<Transition> {
-    if let ast::UsageDetail::Transition {
-        source,
-        trigger,
-        guard,
-        effect,
-        target,
-        ..
-    } = &u.detail
-    {
-        let src = source.as_ref().map(target_ref_to_string)?;
-        let dst = target.as_ref().map(|c| target_ref_to_string(&c.target))?;
-        let trig = trigger.as_deref().and_then(|d| {
-            if let ast::UsageDetail::Accept { payload, .. } = d {
-                payload
-                    .id
-                    .name
-                    .as_ref()
-                    .map(|n| n.value.clone())
-                    .or_else(|| {
-                        for spec in &payload.specializations {
-                            if let ast::FeatureSpecialization::TypedBy(tys) = spec {
-                                if let Some(t) = tys.first() {
-                                    return Some(target_ref_to_string(&t.target));
-                                }
-                            }
-                        }
-                        None
-                    })
-            } else {
-                None
-            }
-        });
-        let guard_str = guard
-            .as_deref()
-            .map(|g| print_expr_source(g, Dialect::Sysml));
-        let effect_str = effect
-            .as_deref()
-            .and_then(|e| e.declaration.id.name.as_ref().map(|n| n.value.clone()));
-        let mut doc = None;
-        if let Some(body) = &u.body {
-            for m in body {
-                if let ast::MemberKind::Doc(d) = &m.kind {
-                    append_doc(&mut doc, &d.body);
-                }
-            }
-        }
-        return Some(Transition {
-            name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
-            source: src,
-            trigger: trig,
-            trigger_payload_name: None,
-            guard: guard_str,
-            effect: effect_str,
-            target: dst,
-            doc,
-            tbd: body_tbd_marks(u),
-        });
-    }
-    None
+        _ => is_plain_body(std::slice::from_ref(m)),
+    })
 }
 
 fn lift_subject(u: &ast::Usage) -> SubjectDecl {
@@ -2797,6 +2749,14 @@ fn extract_constraint_expr(u: &ast::Usage) -> Option<String> {
     None
 }
 
+/// The feature of `@LawMetadata::RateOf { feature = "Part::feature"; }`.
+fn rate_of(u: &ast::Usage) -> Option<String> {
+    let (ty, _) = first_typed_by(&u.declaration);
+    let is_law = u.kind == ast::UsageKind::Metadata
+        && ty?.rsplit("::").next() == Some(sysml_ir::RATE_OF_DEF);
+    is_law.then(|| extract_metadata_fields(u).remove("feature"))?
+}
+
 /// `true` for an `@TbdMetadata::TBD { ... }` (or `@TBD { ... }`) metadata usage.
 fn is_tbd_metadata(u: &ast::Usage) -> bool {
     if u.kind != ast::UsageKind::Metadata {
@@ -2854,7 +2814,7 @@ fn extract_pl_mark(u: &ast::Usage) -> Option<sysml_ir::PlMark> {
 }
 
 /// TBD marks among the body members of a usage (attribute, port, connection, transition, ...).
-fn body_tbd_marks(u: &ast::Usage) -> Vec<TbdMark> {
+pub(crate) fn body_tbd_marks(u: &ast::Usage) -> Vec<TbdMark> {
     let mut out = Vec::new();
     if let Some(body) = &u.body {
         for m in body {
@@ -2955,7 +2915,7 @@ fn extract_asil_decomp_meta(u: &ast::Usage) -> Option<AsilDecompositionMeta> {
     })
 }
 
-fn member_kind_label(k: &ast::MemberKind) -> String {
+pub(crate) fn member_kind_label(k: &ast::MemberKind) -> String {
     match k {
         ast::MemberKind::Package(_) => "package".to_string(),
         ast::MemberKind::Import(_) => "import".to_string(),

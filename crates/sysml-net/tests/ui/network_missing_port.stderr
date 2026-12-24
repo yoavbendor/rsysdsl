@@ -1,0 +1,19 @@
+error[E0425]: cannot find type `p4` in module `sw`
+  --> tests/ui/network_missing_port.rs:16:29
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2, p3] {
+...  |
+16 | |         ecu: ecu.eth <-> sw.p4 {}
+   | |                             ^^
+...  |
+24 | | }
+   | |_- similarly named struct `p1` defined here
+   |
+help: a struct with a similar name exists
+   |
+16 -         ecu: ecu.eth <-> sw.p4 {}
+16 +         ecu: ecu.eth <-> sw.p1 {}
+   |
