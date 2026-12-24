@@ -19,3 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sysmlv2-syntax = { workspace = true, optional = true }
 sysmlv2-model = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Only for tests that read their models from SysML text (sysml-lift itself depends on this crate).
+sysml-lift = { path = "../sysml-lift" }

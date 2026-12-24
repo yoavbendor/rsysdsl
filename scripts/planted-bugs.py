@@ -26,13 +26,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tests/planted-bugs.txt"
 
-# The trusted core: each file, and the crates whose tests have to notice.
+# The trusted core: each file, the crate whose tests have to notice, and which of its integration tests
+# beside the unit tests (each bug costs a build and a run of all of them).
 CORE = {
-    "crates/sysml-core/src/units.rs": ["sysml-core"],
-    "crates/sysml-core/src/quantity.rs": ["sysml-core"],
-    "crates/sysml-emit/src/audit.rs": ["sysml-emit", "sysml-lift"],
-    "crates/sysml-lift/src/behavior.rs": ["sysml-lift"],
-    "crates/sysml-sim/src/bfs.rs": ["sysml-sim"],
+    "crates/sysml-core/src/units.rs": ("sysml-core", []),
+    "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
+    "crates/sysml-emit/src/audit.rs": ("sysml-emit", ["satisfied_requirements"]),
+    "crates/sysml-lift/src/behavior.rs": ("sysml-lift", ["behavior_roundtrip"]),
+    "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 
 
@@ -46,16 +47,17 @@ def known() -> Counter:
     return Counter(line for line in lines if line and not line.startswith("#"))
 
 
-def plant(file: str, packages: list[str], shard: str | None, jobs: int, out: Path) -> dict[str, str]:
+def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     """The outcome (`CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`) of each planted bug."""
+    package, tests = CORE[file]
     command = ["cargo", "mutants", "--file", file, "--output", str(out), "--jobs", str(jobs)]
-    command += ["--test-package", ",".join(packages), "--timeout", "60", "--no-shuffle", "--colors=never"]
+    command += ["--test-package", package, "--timeout", "60", "--no-shuffle", "--colors=never"]
     if shard:
         command += ["--shard", shard]
+    command += ["--", "--lib"] + [arg for test in tests for arg in ("--test", test)]
     out.mkdir(parents=True, exist_ok=True)
-    # Each copy of the repository builds for itself; the random tests are kept short.
+    # Each copy of the repository builds for itself.
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
-    env |= {"AGREEMENT_COUNT": "20", "DAMAGE_SECONDS": "2"}
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
     outcomes = out / "mutants.out/outcomes.json"
     if done.returncode not in (0, 2, 3) or not outcomes.exists():
@@ -76,7 +78,7 @@ def main() -> None:
 
     results: dict[str, str] = {}
     for file in args.file or CORE:
-        found = plant(file, CORE[file], args.shard, args.jobs, args.out / Path(file).stem)
+        found = plant(file, args.shard, args.jobs, args.out / Path(file).stem)
         counts = Counter(found.values())
         print(f"{file}: {len(found)} planted, {dict(counts)}", flush=True)
         results |= found

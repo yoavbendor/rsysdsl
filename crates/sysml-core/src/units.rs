@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(dim(" ( kg * m ) / s ^ 2 "), Some(FORCE));
         assert_eq!(dim("kg m"), None);
         // The same number to the last bit where both names stand for one size.
-        assert_eq!(convert(0.1, "l", "L"), Some(0.1));
+        assert_eq!(convert(0.97, "us", "μs"), Some(0.97));
         assert_eq!(convert(0.07, "mg", "mg"), Some(0.07));
         assert!(matches!(check_unit("1^-2"), UnitCheck::BareOne));
         assert!(matches!(check_unit("m ^ -12 * s"), UnitCheck::Ok(_)));
@@ -1033,7 +1033,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown() {
-        assert_eq!(parse_unit("furlongs"), None);
+        assert!(!is_known_unit("furlongs"));
         assert_eq!(parse_unit(""), None);
         assert_eq!(parse_unit("m/"), None);
         assert_eq!(parse_unit("m^"), None);
@@ -1096,8 +1096,14 @@ mod tests {
         let mixed = |a, b| {
             unit_mismatch("<=", "a", DimVal::from_unit(a), "b", DimVal::from_unit(b)).is_some()
         };
-        assert!(mixed("g", "kg") && mixed("kg", "g") && mixed("°C", "K") && mixed("ms", "s"));
+        assert!(mixed("g", "kg") && mixed("kg", "g") && mixed("°C", "K") && mixed("ms", "s") && mixed("eV", "J"));
         assert!(!mixed("W", "J/s") && !mixed("°C", "°C") && !mixed("°", "deg"));
+    }
+
+    #[test]
+    #[should_panic(expected = "mixed units in `<=`")]
+    fn the_assertion_refuses_a_mix() {
+        assert_same_unit("<=", "a", DimVal::from_unit("g"), "b", DimVal::from_unit("kg"));
     }
 
     #[test]
@@ -1121,6 +1127,7 @@ mod tests {
         let long = "x".repeat(511);
         assert_eq!(MsgBuf::new().push(&long).push("ab").push("c").as_str().len(), 512);
         assert_eq!(MsgBuf::default().as_str(), "");
+        assert_eq!(MsgBuf::new().push_i8(0).as_str(), "0");
     }
 
     #[test]
@@ -1131,6 +1138,7 @@ mod tests {
         assert_eq!((n.mul(n), n.div(n)), (n, n));
         assert_eq!(n.div(m).unit.dim, dim("1/m").unwrap());
         let none = DimVal::from_unit("");
+        assert_eq!(n.div(n).div(m), n.div(m));
         for unknown in [none.mul(m), m.mul(none), none.div(m), m.div(none), none.add(m), m.add(none)] {
             assert_eq!(unknown.kind, DimKind::Unknown);
         }

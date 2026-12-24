@@ -1723,4 +1723,77 @@ mod tests {
         assert_eq!(r.sink_states, vec!["Stuck"]);
         assert_eq!(r.non_safe_sink_states, vec!["Stuck"]);
     }
+
+    /// Two ways lead through the machine to `Off`, the shorter one with a guard; `Off` is a safe state.
+    #[test]
+    fn a_state_machine_in_a_nested_package_is_searched_with_its_safe_states() {
+        use sysml_ir::{Package, PackageMember, RequirementDef, SafetyGoalMeta, StateUsage, Transition};
+        let step = |source: &str, trigger: Option<&str>, guard: Option<&str>, target: &str| Transition {
+            source: source.into(),
+            trigger: trigger.map(Into::into),
+            guard: guard.map(Into::into),
+            target: target.into(),
+            ..Default::default()
+        };
+        let state = |name: &str| StateUsage { name: name.into(), ..Default::default() };
+        let machine = StateDef {
+            name: "Lamp".into(),
+            initial_state: Some("On".into()),
+            states: ["Off", "On", "Dim"].map(state).into(),
+            transitions: vec![
+                step("On", None, None, "Dim"),
+                step("Dim", None, Some("dark"), "Off"),
+                step("On", Some("Press"), Some("x > 1"), "Off"),
+            ],
+            ..Default::default()
+        };
+        let goal = RequirementDef {
+            name: "Safe".into(),
+            safety_goal: Some(SafetyGoalMeta { safe_state: "off".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let not_checked = [
+            StateDef { name: "Empty".into(), ..Default::default() },
+            StateDef { is_abstract: true, ..machine.clone() },
+        ];
+        let mut members = vec![PackageMember::RequirementDef(goal), PackageMember::StateDef(machine)];
+        members.extend(not_checked.map(PackageMember::StateDef));
+        let inner = Package { name: "Inner".into(), members, ..Default::default() };
+        let outer = Package { members: vec![PackageMember::Package(inner)], ..Default::default() };
+
+        let reports = check_ir_state_machines(&Model::new(vec![outer]));
+        assert_eq!(reports.len(), 1);
+        let r = &reports[0];
+        assert_eq!((r.package.as_str(), r.reachable_states), ("Inner", 3));
+        assert_eq!((r.sink_states.as_slice(), r.non_safe_sink_states.len()), (&["Off".to_string()][..], 0));
+        // The search says the same as the count, and how one gets there.
+        assert_eq!((r.bfs.distinct_states, r.bfs.exhaustive), (3, true));
+        let trace = r.bfs.violations[0].trace.as_ref().unwrap();
+        let steps: Vec<_> = trace.iter().map(|t| (t.action.as_deref(), t.state.as_str())).collect();
+        assert_eq!(steps, [(None, "On"), (Some("on Press [x > 1] -> Off"), "Off")]);
+    }
+
+    #[test]
+    fn a_registered_check_is_found_by_name_and_alias() {
+        let run = |cfg: BfsConfig, _: Option<usize>| {
+            check_bfs(&CounterModel { limit: 3, deadlock_at: None, inv_max: 3 }, &cfg)
+        };
+        let check = |name, aliases, expect_status| RegisteredBfsCheck {
+            name,
+            aliases,
+            model: "M",
+            description: "",
+            expect_status,
+            run,
+        };
+        let mut all = BfsRegistry::new();
+        all.extend([check("fine", &["f"], BfsStatus::Ok), check("broken", &["b"], BfsStatus::Violations)]);
+        assert_eq!(all.iter().count(), 2);
+        assert!(all.find("x").is_none());
+        let met = |query| {
+            let found = all.find(query).unwrap();
+            (found.name, found.meets_expectation(&(found.run)(BfsConfig::default(), None)))
+        };
+        assert_eq!((met("fine"), met("f"), met("b")), (("fine", true), ("fine", true), ("broken", false)));
+    }
 }
