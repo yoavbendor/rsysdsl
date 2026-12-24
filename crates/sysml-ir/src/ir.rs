@@ -73,6 +73,8 @@ pub struct Package {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+// A model has few members, and nearly all of them are parts, the largest kind.
+#[allow(clippy::large_enum_variant)]
 pub enum PackageMember {
     Package(Package),
     PartDef(PartDef),

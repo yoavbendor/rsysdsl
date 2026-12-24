@@ -808,11 +808,8 @@ impl<'m> DesignSpace<'m> {
                 continue;
             };
             let t = subtree_totals(&idx, def);
-            for d in 0..4 {
-                sums[d] = match (sums[d], t.open[d].is_empty()) {
-                    (Some(s), true) => Some(s + t.totals[d]),
-                    _ => None,
-                };
+            for (sum, (total, open)) in sums.iter_mut().zip(t.totals.iter().zip(&t.open)) {
+                *sum = sum.filter(|_| open.is_empty()).map(|s| s + total);
             }
         }
         let totals = PointTotals {

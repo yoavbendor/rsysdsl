@@ -65,7 +65,7 @@ pub(crate) struct Features<'a> {
 
 /// Where a path has come to.
 enum At<'a> {
-    Part(PartDef),
+    Part(Box<PartDef>),
     Port(&'a PortDef),
     End,
 }
@@ -169,7 +169,7 @@ impl<'a> Features<'a> {
     /// `path` as fields of the Rust structs, if they have every step of it. A feature that a
     /// part only inherits is not a field.
     pub fn resolve(&self, owner: &PartDef, path: &str) -> Option<RustPath> {
-        let mut at = At::Part(owner.clone());
+        let mut at = At::Part(Box::new(owner.clone()));
         let mut out: Vec<String> = Vec::new();
         let mut ty = String::new();
         for name in path.split('.').map(|s| s.trim().trim_matches('\'')) {
@@ -279,12 +279,12 @@ impl<'a> Features<'a> {
 
     fn of_usage(&self, u: &PartUsage) -> At<'a> {
         if u.has_body() {
-            return At::Part(PartDef::of_usage(u, ""));
+            return At::Part(Box::new(PartDef::of_usage(u, "")));
         }
         let ty = u.type_names.first();
         let ty = ty.map(|t| self.variation_base(t).unwrap_or(t));
         let def = ty.and_then(|t| self.parts.get(simple(t)));
-        def.map_or(At::End, |d| At::Part((*d).clone()))
+        def.map_or(At::End, |d| At::Part(Box::new((*d).clone())))
     }
 
     /// What the choices of a variation have in common.

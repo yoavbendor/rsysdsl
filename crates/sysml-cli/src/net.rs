@@ -709,21 +709,18 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     if let Some((dir, _)) = stream {
         let extra = serde_json::to_value(&summary).unwrap_or_default();
         match obs.finish_run(&header, &extra) {
-            Ok(f) => eprintln!(
-                "wrote {} ({} states, {} changes{}){}",
-                dir.display(),
-                f.states,
-                f.changes,
-                f.events
-                    .map(|n| format!(", {n} events"))
-                    .unwrap_or_default(),
-                format!(
-                    "; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>, \
-                     view with: rsysdsl net-view {} -o run.html",
-                    dir.display(),
-                    dir.display()
+            Ok(f) => {
+                let events = f.events.map(|n| format!(", {n} events"));
+                eprintln!(
+                    "wrote {dir} ({} states, {} changes{}); \
+                     query with: rsysdsl net-query {dir} '<path or glob>' --at <seconds>, \
+                     view with: rsysdsl net-view {dir} -o run.html",
+                    f.states,
+                    f.changes,
+                    events.unwrap_or_default(),
+                    dir = dir.display(),
                 )
-            ),
+            }
             Err(e) => {
                 eprintln!("error: failed to write '{}': {e}", dir.display());
                 return ExitCode::FAILURE;

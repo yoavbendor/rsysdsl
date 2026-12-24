@@ -1022,6 +1022,7 @@ impl LifterCtx {
         cd
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lift_analysis_body(
         &mut self,
         file: &str,
@@ -1583,6 +1584,7 @@ impl LifterCtx {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lift_portion_usage(
         &mut self,
         file: &str,

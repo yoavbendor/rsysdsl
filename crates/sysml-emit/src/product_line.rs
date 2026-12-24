@@ -67,11 +67,9 @@ impl<'a> PlIndex<'a> {
                 match m {
                     PackageMember::Package(sub) => walk(sub, idx),
                     PackageMember::PartDef(d) => {
-                        if idx
-                            .defs
-                            .insert(d.name.clone(), (pkg.name.as_str(), d))
-                            .is_none()
-                        {
+                        let entry = (pkg.name.as_str(), d);
+                        let old = idx.defs.insert(d.name.clone(), entry);
+                        if old.is_none() {
                             idx.order.push(d.name.clone());
                         }
                     }

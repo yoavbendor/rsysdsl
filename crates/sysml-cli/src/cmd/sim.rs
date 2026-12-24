@@ -344,15 +344,13 @@ pub(crate) fn cmd_model_check(
         return ExitCode::SUCCESS;
     }
 
-    let mut cfg = sysml_sim::bfs::BfsConfig::default();
-    cfg.continue_past_violations = continue_past_violations;
+    let mut cfg = sysml_sim::bfs::BfsConfig {
+        continue_past_violations,
+        slots: slots.unwrap_or(1 << 16),
+        ..Default::default()
+    };
     if let Some(t) = threads {
         cfg.threads = t.max(1);
-    }
-    if let Some(s) = slots {
-        cfg.slots = s;
-    } else {
-        cfg.slots = 1 << 16;
     }
 
     let selected: Vec<&sysml_sim::bfs::RegisteredBfsCheck> = if check_name == "all" {

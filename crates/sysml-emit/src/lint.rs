@@ -952,6 +952,11 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
     findings
 }
 
+/// An attribute, as (name, unit).
+type NameAndUnit = (String, Option<String>);
+/// Who declares it: (child of the base, the part itself).
+type ChildAndPart = (String, String);
+
 /// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
 fn attribute_reuse_findings(
     parts: &[(String, bool, &PartDef)],
@@ -1082,8 +1087,8 @@ fn attribute_reuse_findings(
         }
         let mut seen_on_anc = inherited_names(anc_name);
         seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
-        // (name, unit) -> (branch child, declaring part)
-        let mut decl: BTreeMap<(String, Option<String>), Vec<(String, String)>> = BTreeMap::new();
+        // Who declares the attribute: the branch child, and the part itself.
+        let mut decl: BTreeMap<NameAndUnit, Vec<ChildAndPart>> = BTreeMap::new();
         for kid in kids {
             for member in subtree(kid) {
                 if let Some((_, false, mp)) = by_name.get(member.as_str()) {
@@ -2080,6 +2085,7 @@ fn missing_safe_state_findings(
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_pkg_meta<'a>(
         pkg: &'a Package,
         part_def_names: &mut BTreeSet<String>,

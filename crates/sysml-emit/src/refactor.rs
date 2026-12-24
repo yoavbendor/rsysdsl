@@ -132,10 +132,9 @@ pub fn elevate_model(model: &Model) -> ElevateReport {
             let mut best_std: Option<(usize, String)> = None;
             for (std_name, std_feats) in &std_bases {
                 let overlap = common.intersection(std_feats).count();
-                if overlap > 0 && overlap * 2 >= common.len() {
-                    if best_std.as_ref().is_none_or(|(b, _)| overlap > *b) {
-                        best_std = Some((overlap, std_name.clone()));
-                    }
+                let is_better = best_std.as_ref().is_none_or(|(b, _)| overlap > *b);
+                if overlap > 0 && overlap * 2 >= common.len() && is_better {
+                    best_std = Some((overlap, std_name.clone()));
                 }
             }
 

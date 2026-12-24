@@ -524,7 +524,7 @@ fn inherited_access(
     }
     let Expr::Path(ep) = cur else { return None };
     let root = ep.path.get_ident()?.to_string();
-    if members.is_empty() || own_fields.iter().any(|f| *f == root) {
+    if members.is_empty() || own_fields.contains(&root) {
         return None;
     }
     let (_, ty) = aliases.iter().find(|(n, _)| *n == root)?;

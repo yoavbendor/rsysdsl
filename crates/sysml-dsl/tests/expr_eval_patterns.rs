@@ -119,6 +119,8 @@ pub mod expr_patterns {
     }
 
     /// Boolean logic folded into a number.
+    // The `!` is what the test is about.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     #[sysml::calc]
     pub fn in_band(x: f64, lo: f64, hi: f64) -> f64 {
         if x >= lo && !(x > hi) || x == lo {

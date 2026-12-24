@@ -289,12 +289,14 @@ fn a_number_sysml_cannot_write_is_a_problem() {
 
 #[test]
 fn rust_source_gives_what_differs_from_the_default() {
-    let mut s = Switch::default();
-    s.rules = vec![Rule {
-        name: "r".into(),
-        act: Act::SetPcp(3),
-        ..Rule::default()
-    }];
+    let s = Switch {
+        rules: vec![Rule {
+            name: "r".into(),
+            act: Act::SetPcp(3),
+            ..Rule::default()
+        }],
+        ..Switch::default()
+    };
     assert_eq!(
         s.rust(),
         "Switch {\n    rules: vec![Rule {\n        name: \"r\".into(),\n        act: Act::SetPcp(3),\n        ..Rule::default()\n    }],\n    ..Switch::default()\n}"

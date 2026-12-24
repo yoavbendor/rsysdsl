@@ -93,7 +93,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         } else if is_sysml_attr(attr, "rationale") {
             let s: LitStr = attr.parse_args()?;
             rationale = Some(s.value());

@@ -542,7 +542,7 @@ mod tests {
         assert!((q_lat - 3.371348e16).abs() < 1e9);
 
         let tau_atm = reservoir_residence_time_s(1.29e16, 1.573e10);
-        assert!((tau_atm - 820_089.0019).abs() < 1.0);
+        assert!((tau_atm - 820_089.001_9).abs() < 1.0);
 
         // Local calc: net ocean balance 1.221e10 + 1.20e9 + 7.0e7 - 1.348e10 == 0
         let net_ocean = net_ocean_balance_kg_s(1.221e10, 1.20e9, 7.0e7, 1.348e10);

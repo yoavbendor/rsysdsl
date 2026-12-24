@@ -144,11 +144,14 @@ impl<E> EventQueue<E> {
     }
 }
 
+/// What a fault does to the scenario and its queue of events.
+type ApplyFault<S> = Box<dyn FnMut(&mut S, &mut EventQueue<<S as DesScenario>::Event>)>;
+
 /// A nanosecond-triggered fault for a [`DesScenario`].
 pub struct DesFault<S: DesScenario> {
     pub at_ns: SimTimeNs,
     pub name: String,
-    pub apply: Box<dyn FnMut(&mut S, &mut EventQueue<S::Event>)>,
+    pub apply: ApplyFault<S>,
 }
 
 impl<S: DesScenario> DesFault<S> {
@@ -308,7 +311,7 @@ pub fn run_des<S: DesScenario>(scenario: &mut S) -> RunResult {
     );
 
     let mut sample_k: u64 = 1;
-    let mut next_sample_ns = sample_dt.map(|dt| SimTimeNs(dt));
+    let mut next_sample_ns = sample_dt.map(SimTimeNs);
     let mut now = SimTimeNs::ZERO;
     let mut events_processed: usize = 0;
     let mut stopped_early = false;

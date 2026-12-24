@@ -122,12 +122,11 @@ jobs:
       - name: Check #![no_std] Ferrocene embedded flight controller
         run: cargo check -p embedded-flight-controller --no-default-features
 
-      # Lint gates on the network crates, which are clean today. Older crates are not held to them
-      # yet; add a crate here once it is clean (`--no-deps`: only the crates named are linted).
-      - name: Format and clippy (network crates)
+      # `--no-deps`: our crates, not the bundled third-party ones.
+      - name: Format and clippy
         run: |
           cargo fmt --check
-          cargo clippy --no-deps -p sysml-net -p sysml-net-check -p network-live --all-targets -- -D warnings
+          cargo clippy --workspace --no-deps --all-targets -- -D warnings
 
       - name: Run full workspace test suite
         run: cargo test --workspace

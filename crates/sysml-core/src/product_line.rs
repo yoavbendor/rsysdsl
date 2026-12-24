@@ -63,7 +63,7 @@ pub fn assert_pl_adapt<H, U: PlUsage + ?Sized, V: Specializes<U::Module> + PlMod
 /// A reference to an inherited element, for type-checking `core.x.y` / `feat_a.x` paths in
 /// `connect`. Only ever named inside closures that are type-checked and never called.
 pub fn pl_inherited<T: 'static>() -> &'static T {
-    loop {}
+    unreachable!()
 }
 
 const fn contains(list: &[&str], name: &str) -> bool {

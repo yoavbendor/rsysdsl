@@ -202,10 +202,9 @@ pub fn generate_rust_dsl_with_drops(
 
     // Index all known definitions across all lifted packages (including nested sub-packages):
     // sysml_name -> (full_rust_mod_path, rust_ident, category)
-    let mut pkg_map: BTreeMap<String, String> = BTreeMap::new();
     let mut global_defs: BTreeMap<String, (String, String, DefCategory)> = BTreeMap::new();
     for pkg in &model.packages {
-        index_package_defs(pkg, "", &mut pkg_map, &mut global_defs);
+        index_package_defs(pkg, "", &mut global_defs);
     }
 
     // Collect external base/reference types not defined in the lifted model so
@@ -254,7 +253,6 @@ pub fn generate_rust_dsl_with_drops(
         emit_rust_package(
             pkg,
             "",
-            &pkg_map,
             &behaviors,
             &features,
             &global_defs,
@@ -421,7 +419,6 @@ fn collect_external_refs(
             _ => {}
         }
     }
-    drop(check);
     for m in &pkg.members {
         if let PackageMember::Package(sub) = m {
             collect_external_refs(sub, global_defs, stubs);
@@ -432,7 +429,6 @@ fn collect_external_refs(
 fn index_package_defs(
     pkg: &Package,
     parent_mod_path: &str,
-    pkg_map: &mut BTreeMap<String, String>,
     global_defs: &mut BTreeMap<String, (String, String, DefCategory)>,
 ) {
     let mod_name = to_snake_ident(&pkg.name);
@@ -441,11 +437,10 @@ fn index_package_defs(
     } else {
         format!("{parent_mod_path}::{mod_name}")
     };
-    pkg_map.insert(pkg.name.clone(), mod_path.clone());
     for m in &pkg.members {
         match m {
             PackageMember::Package(sub) => {
-                index_package_defs(sub, &mod_path, pkg_map, global_defs);
+                index_package_defs(sub, &mod_path, global_defs);
             }
             _ => {
                 let entry = match m {
@@ -474,10 +469,10 @@ fn index_package_defs(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_rust_package(
     pkg: &Package,
     parent_mod_path: &str,
-    pkg_map: &BTreeMap<String, String>,
     behaviors: &Behaviors<'_>,
     features: &Features<'_>,
     global_defs: &GlobalDefs,
@@ -783,7 +778,6 @@ fn emit_rust_package(
                     emit_rust_package(
                         sub,
                         &mod_path,
-                        pkg_map,
                         behaviors,
                         features,
                         global_defs,

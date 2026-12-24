@@ -5,6 +5,8 @@ use sysml_dsl::prelude::*;
 /// sysml-std library package defining universal physical flows, ports, links, and physics calcs.
 /// Flow items and generic physical links declare units without numeric placeholder defaults so
 /// specializing models never inherit fictional numbers.
+// The formulas become SysML text, where pi is written as a number.
+#[allow(clippy::approx_constant)]
 #[sysml::package(library, name = "SysmlStdFlows")]
 #[sysml::import("ScalarValues::*")]
 pub mod sysml_std_flows {

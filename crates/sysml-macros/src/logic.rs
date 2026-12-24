@@ -614,204 +614,6 @@ pub fn trade_off_message(clauses: &[Clause], core: &[usize]) -> String {
     msg
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cl(kind: Kind, id: &str, text: &str) -> Clause {
-        parse_clause(kind, id, text, Span::call_site()).unwrap_or_else(|e| panic!("{text}: {e}"))
-    }
-
-    fn ids(cs: &[Clause]) -> Option<Vec<String>> {
-        match check(cs) {
-            Verdict::Consistent => None,
-            Verdict::Contradiction(core) => {
-                Some(core.into_iter().map(|i| cs[i].id.clone()).collect())
-            }
-            Verdict::GaveUp => panic!("gave up"),
-        }
-    }
-
-    /// Dropping any one statement of the reported set leaves the rest consistent.
-    fn assert_minimal(cs: &[Clause]) {
-        let Verdict::Contradiction(core) = check(cs) else {
-            panic!("expected a contradiction")
-        };
-        for &drop in &core {
-            let rest: Vec<Clause> = core
-                .iter()
-                .filter(|&&i| i != drop)
-                .map(|&i| cs[i].clone())
-                .collect();
-            assert!(
-                matches!(check(&rest), Verdict::Consistent),
-                "still contradictory without {}",
-                cs[drop].id
-            );
-        }
-    }
-
-    fn order_rules() -> Vec<Clause> {
-        vec![
-            cl(
-                Kind::Rule,
-                "trans",
-                "before(X, Y) && before(Y, Z) => before(X, Z)",
-            ),
-            cl(Kind::Rule, "irrefl", "before(X, X) => false"),
-        ]
-    }
-
-    #[test]
-    fn four_relations_are_consistent() {
-        let mut cs = order_rules();
-        for (i, (a, b)) in [("a", "b"), ("c", "d"), ("a", "d"), ("c", "b")]
-            .iter()
-            .enumerate()
-        {
-            cs.push(cl(
-                Kind::Requirement,
-                &format!("R{}", i + 1),
-                &format!("before({a}, {b})"),
-            ));
-        }
-        assert_eq!(ids(&cs), None);
-    }
-
-    #[test]
-    fn a_cycle_names_requirements_fact_and_rules() {
-        let mut cs = order_rules();
-        cs.push(cl(Kind::Requirement, "R1", "before(dog, window)"));
-        cs.push(cl(Kind::Requirement, "R2", "before(window, cat)"));
-        assert_eq!(ids(&cs), None);
-        cs.push(cl(Kind::Fact, "F1", "before(cat, dog)"));
-        assert_eq!(ids(&cs).unwrap(), ["R1", "R2", "F1", "irrefl", "trans"]);
-    }
-
-    #[test]
-    fn the_core_is_minimal() {
-        let mut cs = order_rules();
-        cs.push(cl(Kind::Requirement, "R1", "before(a, b)"));
-        cs.push(cl(Kind::Requirement, "R2", "before(b, a)"));
-        cs.push(cl(Kind::Requirement, "R3", "before(b, c)"));
-        cs.push(cl(Kind::Requirement, "R4", "before(c, a)"));
-        let core = ids(&cs).unwrap();
-        // two cycles exist (a-b, and a-b-c); the core holds one of them, with nothing extra
-        assert!(
-            core == ["R1", "R2", "irrefl", "trans"]
-                || core == ["R1", "R3", "R4", "irrefl", "trans"],
-            "{core:?}"
-        );
-        assert_minimal(&cs);
-    }
-
-    #[test]
-    fn named_values_exclude_each_other() {
-        let rule = cl(
-            Kind::Rule,
-            "one_value",
-            "optics(W, A) && optics(W, B) && A != B => false",
-        );
-        let opaque = cl(Kind::Requirement, "R1", "optics(window, opaque)");
-        let clear = cl(Kind::Requirement, "R2", "optics(window, transparent)");
-        assert_eq!(ids(&[rule.clone(), opaque.clone()]), None);
-        assert_eq!(
-            ids(&[rule, opaque, clear]).unwrap(),
-            ["R1", "R2", "one_value"]
-        );
-    }
-
-    #[test]
-    fn qualified_concepts_and_every_audience() {
-        let cs = vec![
-            cl(
-                Kind::Rule,
-                "exclude",
-                "boring(A, U) && interesting(A, U) => false",
-            ),
-            cl(Kind::Fact, "aud1", "audience(critics)"),
-            cl(Kind::Fact, "aud2", "audience(children)"),
-            cl(Kind::Requirement, "R1", "boring(plot, children)"),
-            cl(
-                Kind::Requirement,
-                "R2",
-                "audience(U) => interesting(ideas, U)",
-            ),
-        ];
-        assert_eq!(ids(&cs), None);
-        let mut more = cs.clone();
-        more.push(cl(
-            Kind::Requirement,
-            "R3",
-            "audience(U) => interesting(plot, U)",
-        ));
-        assert_eq!(ids(&more).unwrap(), ["R1", "R3", "aud2", "exclude"]);
-    }
-
-    #[test]
-    fn rigid_bodies_with_room() {
-        let mut cs = vec![
-            cl(
-                Kind::Rule,
-                "antisym",
-                "rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)",
-            ),
-            cl(Kind::Rule, "room", "fits_with_room(P, Q) => fits(P, Q)"),
-            cl(
-                Kind::Rule,
-                "room_not_congruent",
-                "fits_with_room(P, Q) && congruent(P, Q) => false",
-            ),
-            cl(Kind::Fact, "kind_a", "rigid_convex(a)"),
-            cl(Kind::Fact, "kind_b", "rigid_convex(b)"),
-            cl(Kind::Requirement, "R1", "fits(a, b)"),
-            cl(Kind::Requirement, "R2", "fits(b, a)"),
-        ];
-        assert_eq!(ids(&cs), None);
-        cs.push(cl(Kind::Requirement, "R3", "fits_with_room(a, b)"));
-        // `fits(a, b)` comes from R1 or, through `room`, from R3: either set is minimal
-        let core = ids(&cs).unwrap();
-        assert!(
-            core.contains(&"R2".to_string())
-                && core.contains(&"R3".to_string())
-                && core.contains(&"antisym".to_string()),
-            "{core:?}"
-        );
-        assert_minimal(&cs);
-    }
-
-    #[test]
-    fn parse_errors_are_explained() {
-        let err = |t: &str| parse_clause(Kind::Rule, "x", t, Span::call_site()).unwrap_err();
-        assert!(err("before(X, Y) => before(X, Z)").contains("variable `Z` is not bound"));
-        assert!(err("interesting(plot, U)").contains("variable `U` is not bound"));
-        assert!(err("p(X) && X != Y => false").contains("`Y` is not bound"));
-        assert!(err("p(a) && q(b)").contains("needs `=> conclusion`"));
-        assert!(err("p(a) => q(_)").contains("`_` cannot appear in a conclusion"));
-        assert!(err("p(a) => ").contains("expected"));
-        assert!(err("p(a; b)").contains("unexpected `;`"));
-    }
-
-    #[test]
-    fn misspelled_and_mismatched_relations() {
-        let cs = vec![
-            cl(Kind::Rule, "irrefl", "befor(X, X) => false"),
-            cl(Kind::Requirement, "R1", "before(a, b)"),
-            cl(Kind::Requirement, "R2", "before(a, b, c)"),
-        ];
-        let errs: Vec<String> = shape_errors(&cs).into_iter().map(|(_, e)| e).collect();
-        assert!(
-            errs.iter()
-                .any(|e| e.contains("no statement concludes `befor`")),
-            "{errs:?}"
-        );
-        assert!(
-            errs.iter().any(|e| e.contains("takes 2 argument(s)")),
-            "{errs:?}"
-        );
-    }
-}
-
 // ------------------------------------------------------------------ the package macro's side
 
 /// `#[sysml::logic_rule(id = "trans", "before(X, Y) && before(Y, Z) => before(X, Z)")]`
@@ -1033,5 +835,203 @@ fn trade_off_warning(msg: &str, span: Span) -> proc_macro2::TokenStream {
             struct LogicTradeOff;
             #use_it
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cl(kind: Kind, id: &str, text: &str) -> Clause {
+        parse_clause(kind, id, text, Span::call_site()).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    fn ids(cs: &[Clause]) -> Option<Vec<String>> {
+        match check(cs) {
+            Verdict::Consistent => None,
+            Verdict::Contradiction(core) => {
+                Some(core.into_iter().map(|i| cs[i].id.clone()).collect())
+            }
+            Verdict::GaveUp => panic!("gave up"),
+        }
+    }
+
+    /// Dropping any one statement of the reported set leaves the rest consistent.
+    fn assert_minimal(cs: &[Clause]) {
+        let Verdict::Contradiction(core) = check(cs) else {
+            panic!("expected a contradiction")
+        };
+        for &drop in &core {
+            let rest: Vec<Clause> = core
+                .iter()
+                .filter(|&&i| i != drop)
+                .map(|&i| cs[i].clone())
+                .collect();
+            assert!(
+                matches!(check(&rest), Verdict::Consistent),
+                "still contradictory without {}",
+                cs[drop].id
+            );
+        }
+    }
+
+    fn order_rules() -> Vec<Clause> {
+        vec![
+            cl(
+                Kind::Rule,
+                "trans",
+                "before(X, Y) && before(Y, Z) => before(X, Z)",
+            ),
+            cl(Kind::Rule, "irrefl", "before(X, X) => false"),
+        ]
+    }
+
+    #[test]
+    fn four_relations_are_consistent() {
+        let mut cs = order_rules();
+        for (i, (a, b)) in [("a", "b"), ("c", "d"), ("a", "d"), ("c", "b")]
+            .iter()
+            .enumerate()
+        {
+            cs.push(cl(
+                Kind::Requirement,
+                &format!("R{}", i + 1),
+                &format!("before({a}, {b})"),
+            ));
+        }
+        assert_eq!(ids(&cs), None);
+    }
+
+    #[test]
+    fn a_cycle_names_requirements_fact_and_rules() {
+        let mut cs = order_rules();
+        cs.push(cl(Kind::Requirement, "R1", "before(dog, window)"));
+        cs.push(cl(Kind::Requirement, "R2", "before(window, cat)"));
+        assert_eq!(ids(&cs), None);
+        cs.push(cl(Kind::Fact, "F1", "before(cat, dog)"));
+        assert_eq!(ids(&cs).unwrap(), ["R1", "R2", "F1", "irrefl", "trans"]);
+    }
+
+    #[test]
+    fn the_core_is_minimal() {
+        let mut cs = order_rules();
+        cs.push(cl(Kind::Requirement, "R1", "before(a, b)"));
+        cs.push(cl(Kind::Requirement, "R2", "before(b, a)"));
+        cs.push(cl(Kind::Requirement, "R3", "before(b, c)"));
+        cs.push(cl(Kind::Requirement, "R4", "before(c, a)"));
+        let core = ids(&cs).unwrap();
+        // two cycles exist (a-b, and a-b-c); the core holds one of them, with nothing extra
+        assert!(
+            core == ["R1", "R2", "irrefl", "trans"]
+                || core == ["R1", "R3", "R4", "irrefl", "trans"],
+            "{core:?}"
+        );
+        assert_minimal(&cs);
+    }
+
+    #[test]
+    fn named_values_exclude_each_other() {
+        let rule = cl(
+            Kind::Rule,
+            "one_value",
+            "optics(W, A) && optics(W, B) && A != B => false",
+        );
+        let opaque = cl(Kind::Requirement, "R1", "optics(window, opaque)");
+        let clear = cl(Kind::Requirement, "R2", "optics(window, transparent)");
+        assert_eq!(ids(&[rule.clone(), opaque.clone()]), None);
+        assert_eq!(
+            ids(&[rule, opaque, clear]).unwrap(),
+            ["R1", "R2", "one_value"]
+        );
+    }
+
+    #[test]
+    fn qualified_concepts_and_every_audience() {
+        let cs = vec![
+            cl(
+                Kind::Rule,
+                "exclude",
+                "boring(A, U) && interesting(A, U) => false",
+            ),
+            cl(Kind::Fact, "aud1", "audience(critics)"),
+            cl(Kind::Fact, "aud2", "audience(children)"),
+            cl(Kind::Requirement, "R1", "boring(plot, children)"),
+            cl(
+                Kind::Requirement,
+                "R2",
+                "audience(U) => interesting(ideas, U)",
+            ),
+        ];
+        assert_eq!(ids(&cs), None);
+        let mut more = cs.clone();
+        more.push(cl(
+            Kind::Requirement,
+            "R3",
+            "audience(U) => interesting(plot, U)",
+        ));
+        assert_eq!(ids(&more).unwrap(), ["R1", "R3", "aud2", "exclude"]);
+    }
+
+    #[test]
+    fn rigid_bodies_with_room() {
+        let mut cs = vec![
+            cl(
+                Kind::Rule,
+                "antisym",
+                "rigid_convex(P) && rigid_convex(Q) && fits(P, Q) && fits(Q, P) => congruent(P, Q)",
+            ),
+            cl(Kind::Rule, "room", "fits_with_room(P, Q) => fits(P, Q)"),
+            cl(
+                Kind::Rule,
+                "room_not_congruent",
+                "fits_with_room(P, Q) && congruent(P, Q) => false",
+            ),
+            cl(Kind::Fact, "kind_a", "rigid_convex(a)"),
+            cl(Kind::Fact, "kind_b", "rigid_convex(b)"),
+            cl(Kind::Requirement, "R1", "fits(a, b)"),
+            cl(Kind::Requirement, "R2", "fits(b, a)"),
+        ];
+        assert_eq!(ids(&cs), None);
+        cs.push(cl(Kind::Requirement, "R3", "fits_with_room(a, b)"));
+        // `fits(a, b)` comes from R1 or, through `room`, from R3: either set is minimal
+        let core = ids(&cs).unwrap();
+        assert!(
+            core.contains(&"R2".to_string())
+                && core.contains(&"R3".to_string())
+                && core.contains(&"antisym".to_string()),
+            "{core:?}"
+        );
+        assert_minimal(&cs);
+    }
+
+    #[test]
+    fn parse_errors_are_explained() {
+        let err = |t: &str| parse_clause(Kind::Rule, "x", t, Span::call_site()).unwrap_err();
+        assert!(err("before(X, Y) => before(X, Z)").contains("variable `Z` is not bound"));
+        assert!(err("interesting(plot, U)").contains("variable `U` is not bound"));
+        assert!(err("p(X) && X != Y => false").contains("`Y` is not bound"));
+        assert!(err("p(a) && q(b)").contains("needs `=> conclusion`"));
+        assert!(err("p(a) => q(_)").contains("`_` cannot appear in a conclusion"));
+        assert!(err("p(a) => ").contains("expected"));
+        assert!(err("p(a; b)").contains("unexpected `;`"));
+    }
+
+    #[test]
+    fn misspelled_and_mismatched_relations() {
+        let cs = vec![
+            cl(Kind::Rule, "irrefl", "befor(X, X) => false"),
+            cl(Kind::Requirement, "R1", "before(a, b)"),
+            cl(Kind::Requirement, "R2", "before(a, b, c)"),
+        ];
+        let errs: Vec<String> = shape_errors(&cs).into_iter().map(|(_, e)| e).collect();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("no statement concludes `befor`")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("takes 2 argument(s)")),
+            "{errs:?}"
+        );
     }
 }

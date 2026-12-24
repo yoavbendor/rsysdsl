@@ -351,8 +351,8 @@ impl SnapshotBuilder {
             PackageMember::RequirementDef(r) => Some(self.convert_requirement_def(r)),
             PackageMember::RequirementUsage(r) => Some(self.convert_requirement_usage(r, None)),
             PackageMember::VerificationDef(v) => Some(self.convert_verification_def(v)),
-            PackageMember::CalcDef(c) => Some(self.convert_calc_def(c, false)),
-            PackageMember::CalcUsage(c) => Some(self.convert_calc_def(c, true)),
+            PackageMember::CalcDef(c) => Some(self.convert_calc_def(c)),
+            PackageMember::CalcUsage(c) => Some(self.convert_calc_def(c)),
             PackageMember::AnalysisDef(a) => Some(self.convert_analysis_def(a)),
             PackageMember::AnalysisUsage(a) => Some(self.convert_analysis_usage(a)),
             PackageMember::AttributeUsage(a) => Some(self.convert_attribute_usage(a)),
@@ -1182,8 +1182,8 @@ impl SnapshotBuilder {
         el
     }
 
-    fn convert_calc_def(&self, c: &CalcDef, is_usage: bool) -> ViewerElement {
-        let mut el = make_element(&c.name, if is_usage { "function" } else { "function" });
+    fn convert_calc_def(&self, c: &CalcDef) -> ViewerElement {
+        let mut el = make_element(&c.name, "function");
         el.short_name = c.short_name.clone();
         set_doc(&mut el, c.doc.as_deref());
         if !c.result_expr.is_empty() {

@@ -67,7 +67,7 @@ impl Parse for DoActionArgs {
                     bracketed!(content in input);
                     let list: Punctuated<StepDecl, Token![,]> =
                         Punctuated::parse_terminated(&content)?;
-                    steps.extend(list.into_iter());
+                    steps.extend(list);
                 }
                 other => {
                     return Err(syn::Error::new(
@@ -239,7 +239,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         } else if is_sysml_attr(attr, "step") {
             let s: StepDecl = attr.parse_args()?;
             step_decls.push(s);
@@ -420,7 +420,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         } else if is_sysml_attr(attr, "do_action") {
             do_action_args = Some(attr.parse_args()?);
         }
@@ -538,7 +538,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         }
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();

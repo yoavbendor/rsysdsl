@@ -3,7 +3,8 @@
 
 tests/long-functions.txt lists those that are longer, with their length: they may only get shorter.
 After shortening one: `scripts/long-functions.py --update`, which refuses to add or to lengthen.
-Lines are counted from `fn` to the closing brace, as formatted, without blank and comment lines.
+Lines are counted from `fn` to the closing brace, as formatted, without blank lines, comments and
+`#[allow]`.
 Data written as code (one macro call or literal) counts as well; tests do not.
 """
 import re
@@ -43,7 +44,7 @@ def functions(path: Path):
                     break
                 if inner.rstrip() == fn[1] + ";" or (inner.endswith(";") and "{" not in "".join(body)):
                     break
-            code = [x for x in body if x.strip() and not x.strip().startswith("//")]
+            code = [x for x in body if x.strip() and not x.strip().startswith(("//", "#[allow("))]
             yield owner + fn[2], len(code)
 
 

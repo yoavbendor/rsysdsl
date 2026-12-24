@@ -34,7 +34,7 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         }
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
@@ -277,7 +277,7 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         }
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
@@ -533,7 +533,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
     for attr in &item.attrs {
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
-            specializes_paths.extend(list.paths.into_iter());
+            specializes_paths.extend(list.paths);
         }
     }
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();

@@ -191,7 +191,7 @@ impl MonitorState {
     pub fn sample<S>(&mut self, m: &Monitor<S>, s: &S, t: f64) {
         self.samples += 1;
         match (m.check)(s) {
-            None => return, // assumptions not met: skip evaluation AND skip margin!
+            None => {} // assumptions not met: skip evaluation AND skip margin!
             Some(ok) => {
                 self.active_samples += 1;
                 if !ok {

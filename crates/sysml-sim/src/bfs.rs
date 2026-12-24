@@ -76,7 +76,7 @@ impl BitPacker {
     /// Pack an unsigned integer in `0..(1 << bits)` using `bits` bits (`1..=64`).
     #[inline]
     pub fn push_bits(&mut self, value: u64, bits: u32) -> &mut Self {
-        debug_assert!(bits >= 1 && bits <= 64, "bits must be in 1..=64");
+        debug_assert!((1..=64).contains(&bits), "bits must be in 1..=64");
         debug_assert!(self.offset + bits <= 64, "BitPacker overflow (>64 bits)");
         let mask = if bits == 64 {
             u64::MAX
@@ -120,7 +120,7 @@ impl BitUnpacker {
     /// Unpack an unsigned integer of `bits` bits (`1..=64`).
     #[inline]
     pub fn next_bits(&mut self, bits: u32) -> u64 {
-        debug_assert!(bits >= 1 && bits <= 64, "bits must be in 1..=64");
+        debug_assert!((1..=64).contains(&bits), "bits must be in 1..=64");
         debug_assert!(self.offset + bits <= 64, "BitUnpacker overflow (>64 bits)");
         let mask = if bits == 64 {
             u64::MAX
@@ -806,6 +806,9 @@ fn unwind_trace<M: BfsModel>(
 // Bounded-Depth Iterative Deepening (DFID) — low-RAM alternative to BFS
 // =============================================================================
 
+/// The steps from an initial state: each state, and the action that led to it.
+type Path<St, Act> = Vec<(Option<Act>, St)>;
+
 /// Depth-first iterative deepening (`warpspec --dfid N` style): explores all behaviors
 /// up to `max_depth` transitions with zero BFS frontier in RAM, stopping at the first
 /// invariant or deadlock violation with a guaranteed shortest counterexample directly
@@ -855,7 +858,7 @@ pub fn check_dfid<M: BfsModel>(model: &M, max_depth: usize, check_deadlocks: boo
     }
 
     struct DfidOutcome<St, Act> {
-        violation: Option<(ViolationKind, Vec<(Option<Act>, St)>)>,
+        violation: Option<(ViolationKind, Path<St, Act>)>,
         found_new_at_limit: bool,
     }
 
@@ -1171,10 +1174,10 @@ pub fn check_ir_state_machines(model: &Model) -> Vec<IrStateMachineReport> {
         for m in &pkg.members {
             match m {
                 sysml_ir::PackageMember::Package(sub) => walk_pkg(sub, safe_states, reports),
-                sysml_ir::PackageMember::StateDef(sd) => {
-                    if !sd.is_abstract && !sd.states.is_empty() {
-                        reports.push(check_one_state_def(&pkg.name, sd, safe_states));
-                    }
+                sysml_ir::PackageMember::StateDef(sd)
+                    if !sd.is_abstract && !sd.states.is_empty() =>
+                {
+                    reports.push(check_one_state_def(&pkg.name, sd, safe_states));
                 }
                 _ => {}
             }
