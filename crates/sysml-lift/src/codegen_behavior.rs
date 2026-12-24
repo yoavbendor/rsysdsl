@@ -812,15 +812,30 @@ impl<'b> Code<'b> {
             .map_err(|_| format!("`{}` has no unit, and one is needed", print(e)))
     }
 
+    /// `number [unit]`.
+    fn with_unit(&self, target: &Expr, unit: &Expr) -> Res<(String, Ty)> {
+        // The parentheses of `(a * b) [s]` are those of the call.
+        let number = match &target.kind {
+            ExprKind::Sequence(items) if items.len() == 1 => &items[0],
+            _ => target,
+        };
+        let value = self.value(number, &Ty::Real)?;
+        let unit = clean_lifted_unit(&print(unit));
+        if !is_checked_si_unit(&unit) {
+            return Err(format!("`{unit}` is not a unit that the Rust form knows"));
+        }
+        Ok((format!("Quantity::new({value}, \"{unit}\")"), Ty::Quantity))
+    }
+
     fn expr(&self, e: &Expr) -> Res<(String, Ty)> {
         let no = || Err(format!("no Rust form for `{}`", print(e)));
         match &e.kind {
             ExprKind::Literal(Literal::Bool(b)) => Ok((b.to_string(), Ty::Bool)),
             ExprKind::Literal(Literal::Integer(i)) => Ok((i.clone(), Ty::Int)),
-            ExprKind::Literal(Literal::Real(r)) => match r.starts_with('.') {
-                true => Ok((format!("0{r}"), Ty::Real)),
-                false => Ok((r.clone(), Ty::Real)),
-            },
+            ExprKind::Literal(Literal::Real(r)) => {
+                let zero = if r.starts_with('.') { "0" } else { "" };
+                Ok((format!("{zero}{r}"), Ty::Real))
+            }
             ExprKind::Ref(q) => self.name(q),
             ExprKind::ChainStep { target, member } => {
                 let members = match member {
@@ -833,19 +848,7 @@ impl<'b> Code<'b> {
                 }
                 Ok(at)
             }
-            ExprKind::Bracket { target, arg } if is_unit(arg) => {
-                // The parentheses of `(a * b) [s]` are those of the call.
-                let number = match &target.kind {
-                    ExprKind::Sequence(items) if items.len() == 1 => &items[0],
-                    _ => &**target,
-                };
-                let value = self.value(number, &Ty::Real)?;
-                let unit = clean_lifted_unit(&print(arg));
-                if !is_checked_si_unit(&unit) {
-                    return Err(format!("`{unit}` is not a unit that the Rust form knows"));
-                }
-                Ok((format!("Quantity::new({value}, \"{unit}\")"), Ty::Quantity))
-            }
+            ExprKind::Bracket { target, arg } if is_unit(arg) => self.with_unit(target, arg),
             ExprKind::Sequence(items) if items.len() == 1 => {
                 let (v, ty) = self.expr(&items[0])?;
                 Ok((format!("({v})"), ty))
@@ -872,10 +875,7 @@ impl<'b> Code<'b> {
                 // `a < b == c` is not Rust.
                 let left = if binding == 3 { 4 } else { binding };
                 let (a, b) = (self.operand(lhs, left)?, self.operand(rhs, binding + 1)?);
-                match self.binary(*op, a, b) {
-                    Some(r) => r,
-                    None => no(),
-                }
+                self.binary(*op, a, b).unwrap_or_else(no)
             }
             ExprKind::Invocation { ty, args } => {
                 let TargetRef::Name(q) = &**ty else {

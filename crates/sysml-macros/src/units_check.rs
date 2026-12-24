@@ -509,23 +509,26 @@ fn walk<E: DimEval>(e: &Expr, ev: &mut E) -> syn::Result<E::V> {
                 ev.unknown()
             }
         }
-        Expr::If(eif) => {
-            walk(&eif.cond, ev)?;
-            let then_e = single_expr(&eif.then_branch);
-            let else_e = match eif.else_branch.as_ref().map(|(_, b)| &**b) {
-                Some(Expr::Block(b)) => single_expr(&b.block),
-                Some(other) => Some(other),
-                None => None,
-            };
-            match (then_e, else_e) {
-                (Some(t), Some(f)) => {
-                    let tv = walk(t, ev)?;
-                    let fv = walk(f, ev)?;
-                    ev.check("if/else", e, t, &tv, f, &fv)?;
-                    ev.add(tv, fv)
-                }
-                _ => ev.unknown(),
-            }
+        Expr::If(choice) => either(e, choice, ev)?,
+        _ => ev.unknown(),
+    })
+}
+
+/// Both branches of an `if` need the same unit.
+fn either<E: DimEval>(at: &Expr, eif: &syn::ExprIf, ev: &mut E) -> syn::Result<E::V> {
+    walk(&eif.cond, ev)?;
+    let then_e = single_expr(&eif.then_branch);
+    let else_e = match eif.else_branch.as_ref().map(|(_, b)| &**b) {
+        Some(Expr::Block(b)) => single_expr(&b.block),
+        Some(other) => Some(other),
+        None => None,
+    };
+    Ok(match (then_e, else_e) {
+        (Some(t), Some(f)) => {
+            let tv = walk(t, ev)?;
+            let fv = walk(f, ev)?;
+            ev.check("if/else", at, t, &tv, f, &fv)?;
+            ev.add(tv, fv)
         }
         _ => ev.unknown(),
     })

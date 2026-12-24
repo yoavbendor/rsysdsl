@@ -493,34 +493,7 @@ enum Commands {
     /// Create a new model crate that compiles.
     ///
     /// Scaffold a new compiling model crate (defaults to an out-of-source standalone crate in ~/my_sys/<name>).
-    New {
-        /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
-        name: String,
-
-        /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
-        #[arg(long)]
-        dir: Option<PathBuf>,
-
-        /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
-        #[arg(long)]
-        in_repo_example: bool,
-
-        /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
-        /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
-        /// file and line). Package files demand a `/// Source:` line on every valued attribute.
-        #[arg(long)]
-        split: bool,
-
-        /// A product line in four layer packages: modules, product core, product features and
-        /// products (PATTERNS Pattern 11), with placeholder modules to replace.
-        #[arg(long)]
-        product_line: bool,
-
-        /// A network instead of a system: a camera, a switch and an ECU, ready for `net-watch`
-        /// and `net-sim`.
-        #[arg(long, conflicts_with_all = ["in_repo_example", "split", "product_line"])]
-        network: bool,
-    },
+    New(cmd::NewArgs),
 
     /// Build, emit, audit and lint a model crate, with a fix per problem.
     ///
@@ -1125,7 +1098,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Lint { .. } => "lint",
         Commands::Review { .. } => "review",
         Commands::View { .. } => "view",
-        Commands::New { .. } => "new",
+        Commands::New(_) => "new",
         Commands::Check { .. } => "check",
         Commands::Reconcile { .. } => "reconcile",
         Commands::Budget { .. } => "budget",
@@ -1371,21 +1344,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             port,
             pretty,
         ),
-        Commands::New {
-            name,
-            dir,
-            in_repo_example,
-            split,
-            product_line,
-            network,
-        } => {
-            let made = if network {
-                scaffold::scaffold_network(&name, dir)
-            } else {
-                scaffold::scaffold_with(&name, dir, in_repo_example, split, product_line)
-            };
-            cmd::cmd_new(made, pretty)
-        }
+        Commands::New(a) => cmd::cmd_new(a, pretty),
         Commands::Check {
             dir,
             no_lint,

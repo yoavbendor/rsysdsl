@@ -335,17 +335,22 @@ impl NetSim {
             .bridge
             .as_ref()
             .map_or(0, |b| s_to_ns(n.rng.sample(&b.fabric_latency)));
-        let latency = latency + held;
+        self.enqueue_after(now, latency + held, port, frame, q);
+    }
+
+    pub(super) fn enqueue_after(
+        &mut self,
+        now: u64,
+        latency: u64,
+        port: usize,
+        frame: Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
         if latency == 0 {
             self.enqueue(now, port, frame, q);
         } else {
-            q.schedule(
-                SimTimeNs(now + latency),
-                Ev::Enqueue {
-                    port: port as u32,
-                    frame,
-                },
-            );
+            let port = port as u32;
+            q.schedule(SimTimeNs(now + latency), Ev::Enqueue { port, frame });
         }
     }
 

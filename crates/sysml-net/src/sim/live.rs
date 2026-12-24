@@ -329,19 +329,7 @@ impl LiveSim {
     }
 
     /// [`Self::run_until`], also publishing the run state into the model every `sample_s` of
-    /// true time on the way and handing the model and the time (s) to `f` each time. This is
-    /// how a viewer follows a run from the model's instances.
-    pub fn run_until_sampled(
-        &mut self,
-        t_s: f64,
-        sample_s: f64,
-        mut f: impl FnMut(&Network, f64),
-    ) -> Result<(), String> {
-        self.sync_if_dirty()?;
-        self.sample_until(t_s, sample_s, |live| f(&live.model, live.sim.now_s()))
-    }
-
-    /// The same for a reader that needs more than the model shows.
+    /// true time on the way and handing the simulation to `f` each time.
     pub(crate) fn sample_until(
         &mut self,
         t_s: f64,

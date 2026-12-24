@@ -515,7 +515,42 @@ pub(crate) fn cmd_roundtrip_check(
     }
 }
 
-pub(crate) fn cmd_new(made: Result<scaffold::ScaffoldReport, String>, pretty: bool) -> ExitCode {
+#[derive(clap::Args)]
+pub(crate) struct NewArgs {
+    /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
+    pub(crate) name: String,
+
+    /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
+    #[arg(long)]
+    pub(crate) dir: Option<PathBuf>,
+
+    /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
+    #[arg(long)]
+    pub(crate) in_repo_example: bool,
+
+    /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
+    /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
+    /// file and line). Package files demand a `/// Source:` line on every valued attribute.
+    #[arg(long)]
+    pub(crate) split: bool,
+
+    /// A product line in four layer packages: modules, product core, product features and
+    /// products (PATTERNS Pattern 11), with placeholder modules to replace.
+    #[arg(long)]
+    pub(crate) product_line: bool,
+
+    /// A network instead of a system: a camera, a switch and an ECU, ready for `net-watch`
+    /// and `net-sim`.
+    #[arg(long, conflicts_with_all = ["in_repo_example", "split", "product_line"])]
+    pub(crate) network: bool,
+}
+
+pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> ExitCode {
+    let made = if a.network {
+        scaffold::scaffold_network(&a.name, a.dir)
+    } else {
+        scaffold::scaffold_with(&a.name, a.dir, a.in_repo_example, a.split, a.product_line)
+    };
     match made {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);

@@ -9,7 +9,7 @@ pub(crate) use analysis::{
 };
 pub(crate) use io::{
     cmd_check, cmd_emit, cmd_lift, cmd_new, cmd_note, cmd_roundtrip_check, cmd_view,
-    cmd_view_product_line,
+    cmd_view_product_line, NewArgs,
 };
 pub(crate) use quality::{
     cmd_audit, cmd_lint, cmd_review, cmd_safety_report, cmd_tbd, cmd_tbd_baseline,
