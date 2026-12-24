@@ -98,6 +98,8 @@ pub struct VPort {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VClock {
+    /// Ports timestamped by this clock, from the typed model binding.
+    pub ports: Vec<String>,
     pub node: usize,
     /// Name of the port clock when not the node's main `clock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +498,13 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
     for (ni, n) in spec.nodes.iter().enumerate() {
         clocks.push(VClock {
             node: ni,
+            ports: n
+                .ports
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| n.clock_of_port(*i) == 0)
+                .map(|(_, p)| p.name.clone())
+                .collect(),
             clock: None,
             offset_min_s: Vec::new(),
             offset_max_s: Vec::new(),
@@ -504,6 +513,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         for oc in &n.other_clocks {
             clocks.push(VClock {
                 node: ni,
+                ports: vec![oc.port.clone()],
                 clock: Some(oc.name.clone()),
                 offset_min_s: Vec::new(),
                 offset_max_s: Vec::new(),
@@ -698,9 +708,18 @@ pub struct LiveView {
     last_cpu_s: Vec<f64>,
 }
 
+/// `(ingress or clock, egress or clock, on-wire domain number, frames, bytes)`.
+pub type TimingRow = (Option<usize>, Option<usize>, u8, u64, u64);
+
 /// One bucket's values, in the order of [`Bundle::ports`] and [`Bundle::clocks`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BucketRow {
+    /// gPTP frames sent and received; `None` is the node's own clock.
+    pub timing_activity: Vec<TimingRow>,
+    /// (egress port, timing domain or data, frames, Ethernet bytes), at transmit start.
+    pub wire_activity: Vec<(usize, Option<u8>, u64, u64)>,
+    /// (ingress port, egress port, multicast, accepted frames, Ethernet bytes).
+    pub forwarding: Vec<(usize, usize, bool, u64, u64)>,
     pub util: Vec<f32>,
     pub queue_end_b: Vec<[u64; 8]>,
     pub queue_peak_b: Vec<[u64; 8]>,
@@ -845,6 +864,7 @@ impl LiveView {
         let mut omax = vec![f64::NEG_INFINITY; nc];
         let sample = ((end - start) / Self::SAMPLES_PER_BUCKET as f64).max(1e-9);
         let clock_at = &self.clock_at;
+        live.count_traffic();
         live.run_until_sampled(end, sample, |model, _t| {
             for (ci, at) in clock_at.iter().enumerate() {
                 if let Some((ni, clk)) = *at {
@@ -859,8 +879,16 @@ impl LiveView {
         // Both lists enumerate each spec node's ports in order.
         let queue_peaks = live.take_queue_peaks();
         let task_peaks = live.take_management_peaks();
+        let forwarding = live.take_forwarding();
+        let timing_activity = live.take_timing_activity();
+        let wire_activity = live.take_wire_activity();
         let model = live.model();
-        let mut row = BucketRow::default();
+        let mut row = BucketRow {
+            forwarding,
+            timing_activity,
+            wire_activity,
+            ..BucketRow::default()
+        };
         let span = (end - start).max(1e-12);
         for (pi, at) in self.port_at.iter().enumerate() {
             let port = at
