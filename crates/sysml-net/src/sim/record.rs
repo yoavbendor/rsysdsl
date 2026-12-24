@@ -359,36 +359,6 @@ impl NetSim {
             check::clock_identity(&self.spec, from, src_port),
             src_port as u16 + 1,
         );
-        let requester = || {
-            let last = *route.last().unwrap() as usize;
-            let at = self.ports[last].peer.unwrap_or(last);
-            debug_assert_eq!(self.ports[at].node, to);
-            (
-                check::clock_identity(&self.spec, to, self.local_port(at)),
-                self.local_port(at) as u16 + 1,
-            )
-        };
-        let m = match msg {
-            Ptp::Sync { .. } => wire::PtpMsg::Sync,
-            Ptp::FollowUp { seq, v } => {
-                let [origin, corr, rr] = self.ptp_vals[v as usize];
-                wire::PtpMsg::FollowUp {
-                    origin_ns: origin,
-                    correction_ns: corr,
-                    rate_ratio: rr,
-                    time_base: self.domains[dom].time_base(seq),
-                }
-            }
-            Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
-            Ptp::PdelayResp { v, .. } => wire::PtpMsg::PdelayResp {
-                t2_ns: self.ptp_vals[v as usize][0],
-                requester: requester(),
-            },
-            Ptp::PdelayRespFu { v, .. } => wire::PtpMsg::PdelayRespFu {
-                t3_ns: self.ptp_vals[v as usize][0],
-                requester: requester(),
-            },
-        };
         let g = self.spec.domain(dom);
         let p = &g.profile;
         let interval = match msg {
@@ -413,7 +383,41 @@ impl NetSim {
             tag,
             wire::ETH_PTP,
         );
-        b.extend(wire::ptp_message(&m, &h));
+        b.extend(wire::ptp_message(&self.ptp_body(route, dom, msg, to), &h));
         b
+    }
+
+    /// The part of a gPTP message that depends on its type.
+    fn ptp_body(&self, route: &[u32], dom: usize, msg: Ptp, to: usize) -> wire::PtpMsg {
+        let requester = || {
+            let last = *route.last().unwrap() as usize;
+            let at = self.ports[last].peer.unwrap_or(last);
+            debug_assert_eq!(self.ports[at].node, to);
+            (
+                check::clock_identity(&self.spec, to, self.local_port(at)),
+                self.local_port(at) as u16 + 1,
+            )
+        };
+        match msg {
+            Ptp::Sync { .. } => wire::PtpMsg::Sync,
+            Ptp::FollowUp { seq, v } => {
+                let [origin, corr, rr] = self.ptp_vals[v as usize];
+                wire::PtpMsg::FollowUp {
+                    origin_ns: origin,
+                    correction_ns: corr,
+                    rate_ratio: rr,
+                    time_base: self.domains[dom].time_base(seq),
+                }
+            }
+            Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
+            Ptp::PdelayResp { v, .. } => wire::PtpMsg::PdelayResp {
+                t2_ns: self.ptp_vals[v as usize][0],
+                requester: requester(),
+            },
+            Ptp::PdelayRespFu { v, .. } => wire::PtpMsg::PdelayRespFu {
+                t3_ns: self.ptp_vals[v as usize][0],
+                requester: requester(),
+            },
+        }
     }
 }

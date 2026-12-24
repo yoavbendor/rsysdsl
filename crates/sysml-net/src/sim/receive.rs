@@ -15,7 +15,58 @@ impl NetSim {
         // At the wire, before this port's PHY.
         let wire_t = rx_start - self.ports[port].phy_rx_ns;
         self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
-        if self.ports[port].frame_size_limits.is_some_and(|limits| {
+        if self.too_large(port, &frame) {
+            return self.drop_too_large(now, port, &frame);
+        }
+        frame.queue_override = None;
+        let node = self.ports[port].node;
+        if self.nodes[node].mcu.as_ref().is_some_and(|m| !m.forwarding) {
+            self.switch_discard(now, port, &frame, Note::SwitchResetting);
+            return;
+        }
+        // IEEE 802.1AS frames are link-local: they skip mirror decoding, VLAN/PVID admission and
+        // L2 forwarding, but explicit TCAM rules still inspect, count and drop EtherType 0x88f7.
+        let is_ptp = matches!(frame.payload, Payload::Ptp { .. });
+        let (l2, hit) = if is_ptp {
+            (None, self.classifier_hit(port, &frame, None))
+        } else {
+            match self.admit(port, &mut frame) {
+                Ok(admitted) => admitted,
+                Err(why) => {
+                    self.switch_discard(now, port, &frame, why);
+                    return;
+                }
+            }
+        };
+        if !is_ptp && frame.mirrored && self.nodes[node].bridge.is_none() {
+            let at = self.ports[port].loc;
+            return self.log(
+                now,
+                EventKind::MirrorReceive,
+                at,
+                &frame,
+                0,
+                0.0,
+                Note::None,
+            );
+        }
+        let decision = self.classify(now, port, &mut frame, hit);
+        match (l2, decision) {
+            (_, classify::Ingress::Drop) => {}
+            (Some(l2), decision) => self.l2_forward(now, port, l2, decision, frame, q),
+            (None, classify::Ingress::Forward { port, .. }) => {
+                frame.switch_hops = Some(frame.switch_hops.unwrap_or(MAX_SWITCH_HOPS) - 1);
+                self.bridge_egress(now, port, frame, q);
+            }
+            (None, classify::Ingress::Continue) => {
+                self.follow_route(now, port, frame, (rx_start, wire_t), q)
+            }
+            (None, classify::Ingress::Vector { .. }) => unreachable!("validated L2 vector"),
+        }
+    }
+
+    fn too_large(&self, port: usize, frame: &Frame) -> bool {
+        self.ports[port].frame_size_limits.is_some_and(|limits| {
             let tagged = frame.pkt.as_ref().is_some_and(|pkt| pkt.vlan().is_some());
             let limit = if tagged {
                 limits.rx_tagged
@@ -23,122 +74,70 @@ impl NetSim {
                 limits.rx_untagged
             };
             frame.bytes > limit
-        }) {
-            self.log(
-                now,
-                EventKind::Drop,
-                self.ports[port].loc,
-                &frame,
-                0,
-                0.0,
-                Note::IngressFrameTooLarge,
-            );
-            if let Some(peer) = self.ports[port].peer {
-                self.mark_lost(now, &frame, peer);
-            } else {
-                self.mark_lost(now, &frame, port);
-            }
-            return;
-        }
-        let is_ptp = matches!(frame.payload, Payload::Ptp { .. });
+        })
+    }
+
+    fn drop_too_large(&mut self, now: u64, port: usize, frame: &Frame) {
+        let at = self.ports[port].loc;
+        let why = Note::IngressFrameTooLarge;
+        self.log(now, EventKind::Drop, at, frame, 0, 0.0, why);
+        self.mark_lost(now, frame, self.ports[port].peer.unwrap_or(port));
+    }
+
+    /// A data frame at a port: the switch's decoding, queue, VLAN rewrite and admission, and the
+    /// TCAM rule it hits. `Err`: why it is dropped.
+    fn admit(
+        &self,
+        port: usize,
+        frame: &mut Frame,
+    ) -> Result<(Option<l2::L2Ingress>, Option<usize>), Note> {
         let received_bytes = frame.bytes;
-        frame.queue_override = None;
         let node = self.ports[port].node;
-        if self.nodes[node].mcu.as_ref().is_some_and(|m| !m.forwarding) {
-            self.switch_discard(now, port, &frame, Note::SwitchResetting);
-            return;
-        }
-        // IEEE 802.1AS frames are link-local: skip mirror decoding, VLAN/PVID admission, and L2
-        // forwarding, while still letting explicit TCAM rules inspect/count/drop EtherType 0x88f7.
-        let envelope_key = if is_ptp {
-            None
-        } else {
-            match self.nodes[node].l2.as_ref() {
-                Some(l2) => match l2.decode_mirror(port, &mut frame) {
-                    Ok(key) => key,
-                    Err(()) => {
-                        self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
-                        return;
-                    }
-                },
-                None => None,
-            }
+        let l2 = self.nodes[node].l2.as_ref();
+        let envelope_key = match l2 {
+            Some(l2) => l2
+                .decode_mirror(port, frame)
+                .map_err(|()| Note::L2ForwardingDrop)?,
+            None => None,
         };
-        if !is_ptp && envelope_key.is_none() {
-            if let (Some(l2), Some(packet)) = (&self.nodes[node].l2, frame.pkt.as_deref()) {
+        if envelope_key.is_none() {
+            if let (Some(l2), Some(packet)) = (l2, frame.pkt.as_deref()) {
                 frame.queue_override = l2.ingress_queue(port, packet);
             }
         }
-        let hit = self.classifier_hit(port, &frame, envelope_key.as_deref());
-        let original = if is_ptp {
-            None
-        } else {
-            let Ok(original) = self.rewrite_ingress_vlan(node, &mut frame, hit) else {
-                self.switch_discard(now, port, &frame, Note::TcamForwardingDrop);
-                return;
-            };
-            original
+        let hit = self.classifier_hit(port, frame, envelope_key.as_deref());
+        let Ok(original) = self.rewrite_ingress_vlan(node, frame, hit) else {
+            return Err(Note::TcamForwardingDrop);
         };
-        let admission = if is_ptp {
-            None
-        } else {
-            match (&self.nodes[node].l2, frame.pkt.as_deref()) {
-                (Some(l2), Some(packet)) => match l2.admit(port, packet) {
-                    Some(vlan) => Some(vlan),
-                    None => {
-                        self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
-                        return;
-                    }
-                },
-                _ => None,
-            }
+        let (Some(l2), Some(packet)) = (l2, frame.pkt.as_deref()) else {
+            return Ok((None, hit));
         };
-        if !is_ptp && frame.mirrored && self.nodes[node].bridge.is_none() {
-            self.log(
-                now,
-                EventKind::MirrorReceive,
-                self.ports[port].loc,
-                &frame,
-                0,
-                0.0,
-                Note::None,
-            );
-            return;
-        }
-        let decision = self.classify(now, port, &mut frame, hit);
-        let egress = match (admission, decision) {
-            (_, classify::Ingress::Drop) => return,
-            (Some(vlan), decision) => {
-                self.l2_forward(
-                    now,
-                    port,
-                    l2::L2Ingress {
-                        vlan,
-                        received_bytes,
-                        original,
-                    },
-                    decision,
-                    frame,
-                    q,
-                );
-                return;
-            }
-            (None, classify::Ingress::Forward { port, .. }) => Some(port),
-            (None, classify::Ingress::Continue) => None,
-            (None, classify::Ingress::Vector { .. }) => unreachable!("validated L2 vector"),
+        let vlan = l2.admit(port, packet).ok_or(Note::VlanAdmissionDrop)?;
+        let ingress = l2::L2Ingress {
+            vlan,
+            received_bytes,
+            original,
         };
-        if let Some(egress) = egress {
-            frame.switch_hops = Some(frame.switch_hops.unwrap_or(MAX_SWITCH_HOPS) - 1);
-            self.bridge_egress(now, egress, frame, q);
-            return;
-        }
+        Ok((Some(ingress), hit))
+    }
+
+    /// Without a forwarding decision: on along the route or to the group, or it has arrived.
+    /// `times`: the first bit at the MAC and at the wire.
+    fn follow_route(
+        &mut self,
+        now: u64,
+        port: usize,
+        mut frame: Frame,
+        times: (u64, u64),
+        q: &mut EventQueue<Ev>,
+    ) {
         if frame.mcast != 0 {
             return self.on_mcast_rx(now, port, frame, q);
         }
+        let node = self.ports[port].node;
         if matches!(frame.payload, Payload::External { .. }) {
             if self.nodes[node].bridge.is_some() {
-                self.forward_external_without_l2(now, node, port, frame, q);
-                return;
+                return self.forward_external_without_l2(now, node, port, frame, q);
             }
         } else {
             let route = &self.routes[frame.route as usize];
@@ -146,53 +145,11 @@ impl NetSim {
                 // Forward (bridges only).
                 let next = route[frame.hop as usize + 1];
                 frame.hop += 1;
-                self.bridge_egress(now, next as usize, frame, q);
-                return;
+                return self.bridge_egress(now, next as usize, frame, q);
             }
         }
         match frame.payload {
             Payload::Ptp { msg, from, to } => {
-                if self.ports[port].external_ptp_channel {
-                    let bytes = self.frame_bytes(&frame);
-                    if let Some(cb) = self.external_ptp_tx.as_mut() {
-                        cb(ExternalPtpFrame {
-                            time_ns: wire_t,
-                            node: self.spec.nodes[node].name.clone(),
-                            port: self.ports[port].name.clone(),
-                            domain: to.dom(),
-                            bytes,
-                        });
-                    }
-                    self.release_ptp_val(msg);
-                    return;
-                }
-                if self.count_traffic {
-                    let domain = self.ptp_wire_domain(to.dom(), msg);
-                    let key = (Some(port), None, domain);
-                    let counts = self.timing_activity.entry(key).or_default();
-                    counts.0 += 1;
-                    counts.1 += u64::from(frame.bytes);
-                }
-                let (ts, clk_ts) = if msg.is_event() {
-                    let ts_t = if self.ports[port].ts_at_phy {
-                        wire_t
-                    } else {
-                        rx_start
-                    };
-                    let n = &mut self.nodes[node];
-                    capture(
-                        &n.oscs[self.ports[port].clock],
-                        &n.domains[to.dom()].clock,
-                        ts_t,
-                        &mut n.rng,
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-                if self.obs.full() {
-                    let at = self.nodes[node].loc;
-                    self.log(now, EventKind::PtpRx, at, &frame, 0, ts, Note::None);
-                }
                 debug_assert_eq!(to.node(), node);
                 let end = PtpEnd {
                     node,
@@ -200,70 +157,135 @@ impl NetSim {
                     peer: from as usize,
                     dom: to.dom(),
                 };
-                if self.nodes[node].mcu.is_some() {
-                    let message = (msg, (ts, clk_ts));
-                    return self.mcu_receive(now, end, frame.bytes, message, q);
-                }
-                self.on_ptp_rx(now, end, msg, (ts, clk_ts), q);
-                self.release_ptp_val(msg);
+                self.receive_ptp(now, end, msg, &frame, times, q);
             }
-            Payload::Data {
-                stream,
-                frame: k,
-                dgram,
-                nfrags,
-                ..
-            } => {
-                let si = stream as usize;
-                let local = self.local_port(port);
-                let expected_port = self.spec.streams[self.streams[si].spec_ix].listener_port;
-                if self.streams[si].listener != node
-                    || expected_port.is_some_and(|expected| expected != local)
-                {
-                    self.record_unwanted(now, node);
-                    self.switch_discard(now, port, &frame, Note::UnexpectedListener);
-                } else if !self.end_station_vlan_admits(node, port, &frame) {
-                    self.record_unwanted(now, node);
-                    self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
-                } else if self.settle_copy(now, &frame, Some(si)) {
-                    self.on_data_rx(now, node, stream, k, dgram, nfrags, &frame, q);
-                }
+            Payload::Data { .. } => self.receive_data(now, port, &frame, q),
+            Payload::External { id } => self.receive_external(now, port, id, frame),
+        }
+    }
+
+    fn receive_ptp(
+        &mut self,
+        now: u64,
+        end: PtpEnd,
+        msg: Ptp,
+        frame: &Frame,
+        (rx_start, wire_t): (u64, u64),
+        q: &mut EventQueue<Ev>,
+    ) {
+        let PtpEnd {
+            node, port, dom, ..
+        } = end;
+        if self.ports[port].external_ptp_channel {
+            let bytes = self.frame_bytes(frame);
+            if let Some(cb) = self.external_ptp_tx.as_mut() {
+                cb(ExternalPtpFrame {
+                    time_ns: wire_t,
+                    node: self.spec.nodes[node].name.clone(),
+                    port: self.ports[port].name.clone(),
+                    domain: dom,
+                    bytes,
+                });
             }
-            Payload::External { id } => {
-                if !self.end_station_vlan_admits(node, port, &frame) {
-                    self.record_unwanted(now, node);
-                    self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
-                    return;
-                }
-                if !self.accept_rx_sink(now, node, frame.bytes as f64) {
-                    self.external_dropped += 1;
-                    let at = self.nodes[node].loc_stack;
-                    self.log(
-                        now,
-                        EventKind::Drop,
-                        at,
-                        &frame,
-                        0,
-                        0.0,
-                        Note::StorageBufferFull,
-                    );
-                    return;
-                }
-                self.external_delivered += 1;
-                if self.obs.full() {
-                    let at = self.nodes[node].loc_stack;
-                    self.log(now, EventKind::Deliver, at, &frame, 0, 0.0, Note::None);
-                }
-                if let (Some(cb), Some(packet)) = (self.external_rx.as_mut(), frame.pkt) {
-                    cb(ExternalDelivery {
-                        time_ns: now,
-                        node: self.spec.nodes[node].name.clone(),
-                        port: self.ports[port].name.clone(),
-                        id,
-                        packet,
-                    });
-                }
-            }
+            self.release_ptp_val(msg);
+            return;
+        }
+        if self.count_traffic {
+            let domain = self.ptp_wire_domain(dom, msg);
+            let key = (Some(port), None, domain);
+            let counts = self.timing_activity.entry(key).or_default();
+            counts.0 += 1;
+            counts.1 += u64::from(frame.bytes);
+        }
+        let stamps = if msg.is_event() {
+            let ts_t = if self.ports[port].ts_at_phy {
+                wire_t
+            } else {
+                rx_start
+            };
+            let n = &mut self.nodes[node];
+            capture(
+                &n.oscs[self.ports[port].clock],
+                &n.domains[dom].clock,
+                ts_t,
+                &mut n.rng,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        if self.obs.full() {
+            let at = self.nodes[node].loc;
+            self.log(now, EventKind::PtpRx, at, frame, 0, stamps.0, Note::None);
+        }
+        if self.nodes[node].mcu.is_some() {
+            return self.mcu_receive(now, end, frame.bytes, (msg, stamps), q);
+        }
+        self.on_ptp_rx(now, end, msg, stamps, q);
+        self.release_ptp_val(msg);
+    }
+
+    fn receive_data(&mut self, now: u64, port: usize, frame: &Frame, q: &mut EventQueue<Ev>) {
+        let Payload::Data {
+            stream,
+            frame: k,
+            dgram,
+            nfrags,
+            ..
+        } = frame.payload
+        else {
+            return;
+        };
+        let node = self.ports[port].node;
+        let si = stream as usize;
+        let local = self.local_port(port);
+        let expected_port = self.spec.streams[self.streams[si].spec_ix].listener_port;
+        if self.streams[si].listener != node
+            || expected_port.is_some_and(|expected| expected != local)
+        {
+            self.record_unwanted(now, node);
+            self.switch_discard(now, port, frame, Note::UnexpectedListener);
+        } else if !self.end_station_vlan_admits(node, port, frame) {
+            self.record_unwanted(now, node);
+            self.switch_discard(now, port, frame, Note::VlanAdmissionDrop);
+        } else if self.settle_copy(now, frame, Some(si)) {
+            self.on_data_rx(now, node, stream, k, dgram, nfrags, frame, q);
+        }
+    }
+
+    fn receive_external(&mut self, now: u64, port: usize, id: u64, frame: Frame) {
+        let node = self.ports[port].node;
+        if !self.end_station_vlan_admits(node, port, &frame) {
+            self.record_unwanted(now, node);
+            self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
+            return;
+        }
+        if !self.accept_rx_sink(now, node, frame.bytes as f64) {
+            self.external_dropped += 1;
+            let at = self.nodes[node].loc_stack;
+            self.log(
+                now,
+                EventKind::Drop,
+                at,
+                &frame,
+                0,
+                0.0,
+                Note::StorageBufferFull,
+            );
+            return;
+        }
+        self.external_delivered += 1;
+        if self.obs.full() {
+            let at = self.nodes[node].loc_stack;
+            self.log(now, EventKind::Deliver, at, &frame, 0, 0.0, Note::None);
+        }
+        if let (Some(cb), Some(packet)) = (self.external_rx.as_mut(), frame.pkt) {
+            cb(ExternalDelivery {
+                time_ns: now,
+                node: self.spec.nodes[node].name.clone(),
+                port: self.ports[port].name.clone(),
+                id,
+                packet,
+            });
         }
     }
 

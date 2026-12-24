@@ -177,81 +177,94 @@ impl NetSim {
     }
 
     pub(super) fn summary(&mut self) -> RunSummary {
-        let end = self.duration_ns;
-        let mut streams = Vec::new();
-        for s in &self.streams {
-            let mut l = s.latencies_ns.clone();
-            l.sort_unstable();
-            let pct = |p: f64| -> Option<f64> {
-                if l.is_empty() {
-                    None
-                } else {
-                    let i = ((l.len() as f64 - 1.0) * p).round() as usize;
-                    Some(l[i] as f64 * 1e-9)
-                }
-            };
-            let in_flight = s
-                .frames
-                .values()
-                .filter(|f| f.release_t >= self.obs.stats_from_ns)
-                .count() as u64;
-            let mut misses = s.deadline_misses;
-            if let Some(dl) = s.deadline_ns {
-                // Undelivered frames already older than their deadline count as misses.
-                misses += s
-                    .frames
-                    .values()
-                    .filter(|f| {
-                        let last = f
-                            .group_release
-                            .iter()
-                            .copied()
-                            .filter(|t| *t != u64::MAX)
-                            .max()
-                            .unwrap_or(f.release_t);
-                        f.release_t >= self.obs.stats_from_ns && end - last > dl
-                    })
-                    .count() as u64;
-            }
-            let e2e_mean_s = (!s.e2e_latencies_ns.is_empty()).then(|| {
-                s.e2e_latencies_ns.iter().map(|x| *x as f64).sum::<f64>()
-                    / s.e2e_latencies_ns.len() as f64
-                    * 1e-9
-            });
-            let e2e_max_s = s
-                .e2e_latencies_ns
-                .iter()
-                .copied()
-                .max()
-                .map(|x| x as f64 * 1e-9);
-            let sp = &self.spec.streams.iter().find(|x| x.name == s.name).unwrap();
-            streams.push(StreamSummary {
-                multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
-                e2e_mean_s,
-                e2e_max_s,
-                name: s.name.clone(),
-                talker: self.nodes[s.talker].name.clone(),
-                listener: self.nodes[s.listener].name.clone(),
-                criticality: sp.criticality.clone(),
-                path: self.route_paths(s.route),
-                frames_released: s.released_counted,
-                frame_span_max_s: (s.max_span_ns > 0).then_some(s.max_span_ns as f64 * 1e-9),
-                frames_delivered: s.delivered,
-                frames_lost: s.lost,
-                deadline_s: sp.deadline_s,
-                deadline_misses: misses,
-                in_flight_at_end: in_flight,
-                latency_min_s: pct(0.0),
-                latency_mean_s: (!l.is_empty())
-                    .then(|| l.iter().map(|x| *x as f64).sum::<f64>() / l.len() as f64 * 1e-9),
-                latency_p99_s: pct(0.99),
-                latency_max_s: pct(1.0),
-            });
-        }
+        let streams: Vec<_> = self
+            .streams
+            .iter()
+            .map(|s| self.stream_summary(s))
+            .collect();
         let clocks = self.clock_summaries();
         let management = self.management_summaries();
-        let ports = self
-            .ports
+        let requirements: Vec<_> = (self.spec.requirements.iter())
+            .map(|r| self.verdict(r, &streams, &clocks))
+            .collect();
+        RunSummary {
+            system: self.spec.system.clone(),
+            duration_s: self.spec.sim.duration_s,
+            warmup_s: self.spec.sim.warmup_s,
+            seed: self.spec.sim.seed,
+            trace_level: self.spec.sim.trace_level,
+            events: self.events_handled,
+            states: self.obs.paths().len(),
+            pass: requirements.iter().all(|r| r.pass),
+            streams,
+            clocks,
+            cross_domain: self.cross_summaries(),
+            ports: self.port_summaries(),
+            mipi_channels: self.mipi_summaries(),
+            pipelines: self.pipeline_summaries(),
+            storage_drops: self.total_storage_drops(),
+            external_delivered: self.external_delivered,
+            external_dropped: self.external_dropped,
+            requirements,
+            warnings: [self.warnings.clone(), mcu::warnings(&management)].concat(),
+            management,
+        }
+    }
+
+    fn stream_summary(&self, s: &StreamRt) -> StreamSummary {
+        let mut sorted = s.latencies_ns.clone();
+        sorted.sort_unstable();
+        let pct = |p: f64| -> Option<f64> {
+            let i = (sorted.len().checked_sub(1)? as f64 * p).round() as usize;
+            Some(sorted[i] as f64 * 1e-9)
+        };
+        let sp = &self.spec.streams[s.spec_ix];
+        StreamSummary {
+            multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
+            e2e_mean_s: mean_s(&s.e2e_latencies_ns),
+            e2e_max_s: s.e2e_latencies_ns.iter().max().map(|x| *x as f64 * 1e-9),
+            name: s.name.clone(),
+            talker: self.nodes[s.talker].name.clone(),
+            listener: self.nodes[s.listener].name.clone(),
+            criticality: sp.criticality.clone(),
+            path: self.route_paths(s.route),
+            frames_released: s.released_counted,
+            frame_span_max_s: (s.max_span_ns > 0).then_some(s.max_span_ns as f64 * 1e-9),
+            frames_delivered: s.delivered,
+            frames_lost: s.lost,
+            deadline_s: sp.deadline_s,
+            deadline_misses: s.deadline_misses + self.overdue(s),
+            in_flight_at_end: self.counted_in_flight(s).count() as u64,
+            latency_min_s: pct(0.0),
+            latency_mean_s: mean_s(&sorted),
+            latency_p99_s: pct(0.99),
+            latency_max_s: pct(1.0),
+        }
+    }
+
+    /// Frames released after the warm-up that have not arrived.
+    fn counted_in_flight<'a>(&self, s: &'a StreamRt) -> impl Iterator<Item = &'a FrameTrack> {
+        let from = self.obs.stats_from_ns;
+        s.frames.values().filter(move |f| f.release_t >= from)
+    }
+
+    /// Undelivered frames already older than their deadline: they count as misses.
+    fn overdue(&self, s: &StreamRt) -> u64 {
+        let Some(deadline) = s.deadline_ns else {
+            return 0;
+        };
+        let last = |f: &FrameTrack| {
+            let released = f.group_release.iter().copied().filter(|t| *t != u64::MAX);
+            released.max().unwrap_or(f.release_t)
+        };
+        self.counted_in_flight(s)
+            .filter(|f| self.duration_ns - last(f) > deadline)
+            .count() as u64
+    }
+
+    fn port_summaries(&self) -> Vec<PortSummary> {
+        let end = self.duration_ns;
+        self.ports
             .iter()
             .enumerate()
             .map(|(pi, p)| PortSummary {
@@ -285,127 +298,131 @@ impl NetSim {
                     })
                     .collect(),
             })
-            .collect::<Vec<_>>();
-        let mut reqs = Vec::new();
-        for r in &self.spec.requirements {
-            match r {
-                RequirementSpec::SyncAccuracy {
-                    id,
-                    max_offset_s,
-                    settle_time_s,
-                    domain,
-                } => {
-                    let several = !self.spec.other_domains.is_empty();
-                    let name = several.then(|| self.spec.domain(*domain).name.clone());
-                    let clocks: Vec<_> = clocks.iter().filter(|c| c.domain == name).collect();
-                    let worst = clocks
-                        .iter()
-                        .filter(|c| !c.is_grandmaster && c.gptp_member)
-                        .max_by(|a, b| {
-                            a.max_abs_offset_after_settle_s
-                                .total_cmp(&b.max_abs_offset_after_settle_s)
-                        });
-                    let (m, who) = worst
-                        .map(|c| (c.max_abs_offset_after_settle_s, c.node.clone()))
-                        .unwrap_or((0.0, String::new()));
-                    // A slave that never synchronized cannot meet the requirement, whatever
-                    // its sampled offset happens to be.
-                    let never: Vec<&str> = clocks
-                        .iter()
-                        .filter(|c| !c.is_grandmaster && c.gptp_member && c.last_sync_s.is_none())
-                        .map(|c| c.node.as_str())
-                        .collect();
-                    // No offset sampled after the settle time (the run ends before it, or no
-                    // clock synchronizes to a grandmaster): nothing shows the requirement met.
-                    let samples: u64 = self
-                        .nodes
-                        .iter()
-                        .map(|n| &n.domains[*domain])
-                        .filter(|n| !n.is_gm && n.member)
-                        .map(|n| n.offset_samples_after_settle)
-                        .sum();
-                    let mut measured = if samples == 0 {
-                        format!(
-                            "not measured: no clock offset sampled after the {settle_time_s} s \
-                             settle time (run length {} s)",
-                            self.spec.sim.duration_s
-                        )
-                    } else {
-                        format!(
-                            "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who}, \
-                             {samples} samples)",
-                            m * 1e9
-                        )
-                    };
-                    if !never.is_empty() {
-                        measured += &format!("; never synchronized: {}", never.join(", "));
-                    }
-                    reqs.push(RequirementVerdict {
-                        id: id.clone(),
-                        pass: self.domains[*domain].gm.is_some()
-                            && samples > 0
-                            && m <= *max_offset_s
-                            && never.is_empty(),
-                        measured,
-                        limit: format!("{:.1} ns", max_offset_s * 1e9),
-                    });
-                }
-                RequirementSpec::StreamDeadline {
-                    id,
-                    max_loss_ratio,
-                    streams: covered,
-                    ..
-                } => {
-                    let mut released = 0u64;
-                    let mut bad = 0u64;
-                    let mut names = Vec::new();
-                    for &i in covered {
-                        let name = &self.spec.streams[i].name;
-                        if let Some(s) = streams.iter().find(|s| &s.name == name) {
-                            released += s.frames_released;
-                            bad += s.frames_lost + s.deadline_misses;
-                            names.push(name.clone());
-                        }
-                    }
-                    let ratio = if released > 0 {
-                        bad as f64 / released as f64
-                    } else {
-                        0.0
-                    };
-                    reqs.push(RequirementVerdict {
-                        id: id.clone(),
-                        pass: released > 0 && ratio <= *max_loss_ratio,
-                        measured: format!(
-                            "{bad} of {released} frames late or lost ({}) on {}",
-                            ratio,
-                            names.join(", ")
-                        ),
-                        limit: format!("{max_loss_ratio}"),
-                    });
-                }
-            }
-        }
-        RunSummary {
-            system: self.spec.system.clone(),
-            duration_s: self.spec.sim.duration_s,
-            warmup_s: self.spec.sim.warmup_s,
-            seed: self.spec.sim.seed,
-            trace_level: self.spec.sim.trace_level,
-            events: self.events_handled,
-            states: self.obs.paths().len(),
-            pass: reqs.iter().all(|r| r.pass),
-            streams,
-            clocks,
-            cross_domain: self.cross_summaries(),
-            ports,
-            mipi_channels: self.mipi_summaries(),
-            pipelines: self.pipeline_summaries(),
-            storage_drops: self.total_storage_drops(),
-            external_delivered: self.external_delivered,
-            external_dropped: self.external_dropped,
-            requirements: reqs,
-            warnings: [self.warnings.clone(), mcu::warnings(&management)].concat(),
-            management,
+            .collect()
+    }
+
+    fn verdict(
+        &self,
+        requirement: &RequirementSpec,
+        streams: &[StreamSummary],
+        clocks: &[ClockSummary],
+    ) -> RequirementVerdict {
+        match requirement {
+            RequirementSpec::SyncAccuracy {
+                id,
+                max_offset_s,
+                settle_time_s,
+                domain,
+            } => self.sync_verdict(id, *max_offset_s, *settle_time_s, *domain, clocks),
+            RequirementSpec::StreamDeadline {
+                id,
+                max_loss_ratio,
+                streams: covered,
+                ..
+            } => self.deadline_verdict(id, *max_loss_ratio, covered, streams),
         }
     }
+
+    fn sync_verdict(
+        &self,
+        id: &str,
+        max_offset_s: f64,
+        settle_time_s: f64,
+        domain: usize,
+        clocks: &[ClockSummary],
+    ) -> RequirementVerdict {
+        let several = !self.spec.other_domains.is_empty();
+        let name = several.then(|| self.spec.domain(domain).name.clone());
+        let clocks: Vec<_> = clocks.iter().filter(|c| c.domain == name).collect();
+        let worst = clocks
+            .iter()
+            .filter(|c| !c.is_grandmaster && c.gptp_member)
+            .max_by(|a, b| {
+                a.max_abs_offset_after_settle_s
+                    .total_cmp(&b.max_abs_offset_after_settle_s)
+            });
+        let (m, who) = worst
+            .map(|c| (c.max_abs_offset_after_settle_s, c.node.clone()))
+            .unwrap_or((0.0, String::new()));
+        // A slave that never synchronized cannot meet the requirement, whatever
+        // its sampled offset happens to be.
+        let never: Vec<&str> = clocks
+            .iter()
+            .filter(|c| !c.is_grandmaster && c.gptp_member && c.last_sync_s.is_none())
+            .map(|c| c.node.as_str())
+            .collect();
+        // No offset sampled after the settle time (the run ends before it, or no
+        // clock synchronizes to a grandmaster): nothing shows the requirement met.
+        let samples: u64 = self
+            .nodes
+            .iter()
+            .map(|n| &n.domains[domain])
+            .filter(|n| !n.is_gm && n.member)
+            .map(|n| n.offset_samples_after_settle)
+            .sum();
+        let mut measured = if samples == 0 {
+            format!(
+                "not measured: no clock offset sampled after the {settle_time_s} s \
+                 settle time (run length {} s)",
+                self.spec.sim.duration_s
+            )
+        } else {
+            format!(
+                "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who}, \
+                 {samples} samples)",
+                m * 1e9
+            )
+        };
+        if !never.is_empty() {
+            measured += &format!("; never synchronized: {}", never.join(", "));
+        }
+        RequirementVerdict {
+            id: id.into(),
+            pass: self.domains[domain].gm.is_some()
+                && samples > 0
+                && m <= max_offset_s
+                && never.is_empty(),
+            measured,
+            limit: format!("{:.1} ns", max_offset_s * 1e9),
+        }
+    }
+
+    fn deadline_verdict(
+        &self,
+        id: &str,
+        max_loss_ratio: f64,
+        covered: &[usize],
+        streams: &[StreamSummary],
+    ) -> RequirementVerdict {
+        let mut released = 0u64;
+        let mut bad = 0u64;
+        let mut names = Vec::new();
+        for &i in covered {
+            let name = &self.spec.streams[i].name;
+            if let Some(s) = streams.iter().find(|s| &s.name == name) {
+                released += s.frames_released;
+                bad += s.frames_lost + s.deadline_misses;
+                names.push(name.clone());
+            }
+        }
+        let ratio = if released > 0 {
+            bad as f64 / released as f64
+        } else {
+            0.0
+        };
+        RequirementVerdict {
+            id: id.into(),
+            pass: released > 0 && ratio <= max_loss_ratio,
+            measured: format!(
+                "{bad} of {released} frames late or lost ({}) on {}",
+                ratio,
+                names.join(", ")
+            ),
+            limit: format!("{max_loss_ratio}"),
+        }
+    }
+}
+
+fn mean_s(ns: &[u64]) -> Option<f64> {
+    (!ns.is_empty()).then(|| ns.iter().map(|x| *x as f64).sum::<f64>() / ns.len() as f64 * 1e-9)
 }
