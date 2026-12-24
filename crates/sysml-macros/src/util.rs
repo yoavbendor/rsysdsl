@@ -1069,3 +1069,12 @@ fn enum_literal_value(path: Option<Path>) -> Option<String> {
     let lit = snake_to_camel(&path.segments[n - 1].ident.to_string().to_lowercase());
     Some(format!("{ty}::{lit}"))
 }
+
+/// `CoastDown` as `coastDown`.
+pub fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+    }
+}

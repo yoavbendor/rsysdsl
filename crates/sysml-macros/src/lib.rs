@@ -45,6 +45,7 @@ mod part;
 mod port;
 mod product_line;
 mod requirement;
+mod state_enum;
 mod tbd;
 mod units_check;
 mod util;

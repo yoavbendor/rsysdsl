@@ -12,7 +12,7 @@ use crate::units_check::check_requirement_dims;
 use crate::util::{
     analyze_rust_type, build_attr_usage_tokens, build_auto_default_impl, ensure_default_derives,
     extract_doc, extract_refinements, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel,
+    lower_first, path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel,
     strip_sysml_attrs, KvArgs, PathList,
 };
 
@@ -643,14 +643,6 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
 
         #(#ver_impls)*
     })
-}
-
-fn lower_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
-    }
 }
 
 /// Field types the IR-agreement probe can assign through `SetScalar`.
