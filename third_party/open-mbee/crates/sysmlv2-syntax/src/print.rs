@@ -2168,7 +2168,8 @@ impl Printer {
                     UnaryOp::Tilde => "~",
                     UnaryOp::Not => "not ",
                 });
-                self.print_expr(operand, PREC_UNARY);
+                // The grammar takes no unary operand here: `-(-x)`, not `--x`.
+                self.print_expr(operand, PREC_UNARY + 1);
             }
             ExprKind::Classification { op, operand, ty } => {
                 if let Some(operand) = operand {

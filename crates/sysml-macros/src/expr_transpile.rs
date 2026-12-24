@@ -78,7 +78,12 @@ fn visit_expr(
     match expr {
         Expr::Paren(p) => {
             let (s, r) = visit_expr(&p.expr, ctx, callees)?;
-            Ok((format!("({s})"), quote!((#r))))
+            let s = match &*p.expr {
+                // `(n as f64)`: SysML does not see the cast.
+                Expr::Cast(c) if matches!(&*c.expr, Expr::Paren(_) | Expr::Path(_) | Expr::Field(_)) => s,
+                _ => format!("({s})"),
+            };
+            Ok((s, quote!((#r))))
         }
         Expr::Lit(l) => match &l.lit {
             Lit::Int(i) => {
@@ -246,6 +251,11 @@ fn visit_expr(
         }
         Expr::Unary(u) => {
             let (s, r) = visit_expr(&u.expr, ctx, callees)?;
+            // SysML has no `--a`, and it says `not (not a)`.
+            let s = match &*u.expr {
+                Expr::Unary(_) => format!("({s})"),
+                e => operand(s, e),
+            };
             match u.op {
                 UnOp::Not(_) => Ok((format!("not {s}"), quote!(!(#r)))),
                 UnOp::Neg(_) => {
@@ -264,6 +274,7 @@ fn visit_expr(
         Expr::Binary(b) => {
             let (ls, lr) = visit_expr(&b.left, ctx, callees)?;
             let (rs, rr) = visit_expr(&b.right, ctx, callees)?;
+            let (ls, rs) = (operand(ls, &b.left), operand(rs, &b.right));
             let sysml_op = match b.op {
                 BinOp::Add(_) => "+",
                 BinOp::Sub(_) => "-",
@@ -370,7 +381,12 @@ fn visit_expr(
             if matches!(ctx, ExprContext::Calc { .. } | ExprContext::Action { .. }) =>
         {
             let method = m.method.to_string();
-            let mut values = vec![visit_expr(&m.receiver, ctx, callees)?.0];
+            // `(a + b).abs()` is `abs(a + b)`.
+            let receiver = match &*m.receiver {
+                Expr::Paren(p) if method != "value" => &*p.expr,
+                e => e,
+            };
+            let mut values = vec![visit_expr(receiver, ctx, callees)?.0];
             for a in &m.args {
                 values.push(visit_expr(a, ctx, callees)?.0);
             }
@@ -390,6 +406,15 @@ fn visit_expr(
             other,
             "untranspilable Rust expression forbidden inside SysML model (semantic leakage prevented: move imperative logic to an external runner crate)",
         )),
+    }
+}
+
+/// The SysML of an operand. A Rust `if` ends at its brace, but a SysML `else` takes all that follows:
+/// `if c ? a else b + 1` is `if c ? a else (b + 1)`.
+fn operand(sysml: String, e: &Expr) -> String {
+    match e {
+        Expr::If(_) => format!("({sysml})"),
+        _ => sysml,
     }
 }
 
