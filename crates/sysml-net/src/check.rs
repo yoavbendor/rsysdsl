@@ -17,13 +17,14 @@ use crate::spec::{Allow, LoopProtection, NetSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 6] = [
+pub const CHECKS: [&str; 7] = [
     "mac_clash",
     "ip_clash",
     "l2_loop",
     "link_overload",
     "coherent_burst_backlog",
     "buffer_overflow_risk",
+    "management_overload",
 ];
 
 /// How bad a finding is when no element allows it.
@@ -148,6 +149,7 @@ type PortAt = (usize, usize);
 /// network cannot be set up for analysis; the reason is then a note.
 pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstReport>) {
     let mut out = spec.findings.clone();
+    out.extend(management_overload(spec));
     match crate::sim::burst_bounds(spec) {
         Ok(r) => {
             out.extend(r.findings.iter().cloned());
@@ -155,6 +157,40 @@ pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstRepor
         }
         Err(_) => (out, None),
     }
+}
+
+/// Switches whose management controller cannot do the gPTP and background work it is given: from
+/// a load of 1 on its queue fills and it drops messages.
+fn management_overload(spec: &NetSpec) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (node, load) in crate::sim::management_loads(spec).unwrap_or_default() {
+        let n = &spec.nodes[node];
+        let path = format!("{}.{}", spec.system, n.name);
+        let severity = match load {
+            l if l >= 1.0 => Severity::Error,
+            l if l >= 0.7 => Severity::Warning,
+            _ => continue,
+        };
+        let effect = match severity {
+            Severity::Error => "it cannot keep up and drops gPTP messages",
+            _ => "little is left for table writes, flash writes and coinciding messages",
+        };
+        let bridge = n.bridge.as_ref();
+        out.push(Finding {
+            check: "management_overload".into(),
+            message: format!(
+                "{path}.management: gPTP of all ports and domains and the background work take \
+                 {:.0} % of its CPU: {effect}",
+                load * 100.0
+            ),
+            elements: vec![path],
+            allowed: bridge
+                .and_then(|b| b.allow.iter().find(|a| a.check == "management_overload"))
+                .map(|a| a.reason.clone()),
+            severity,
+        });
+    }
+    out
 }
 
 /// The configuration checks (addresses and loops); `NetSpec::findings` holds their result.

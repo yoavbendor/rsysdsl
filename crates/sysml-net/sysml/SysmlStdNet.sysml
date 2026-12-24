@@ -55,6 +55,12 @@ library package SysmlStdNet {
         doc /* A bridge's protection against layer-2 loops (spanning tree or ring protection). */
         enum none; enum stp; enum rstp; enum mstp; enum erps;
     }
+    enum def ManagementEventKind {
+        doc /* What a switch's management controller is told to do. */
+        enum settingsUpdate;   // write switch tables, then save the settings to flash
+        enum firmwareUpdate;   // write a new image to flash, then reboot
+        enum reboot;
+    }
     enum def UnknownMulticastAction {
         doc /* What a bridge does with a multicast frame its table has no entry for. */
         enum flood;   // to every port but the ingress (IGMP/MLD snooping off)
@@ -221,8 +227,47 @@ library package SysmlStdNet {
         part queues : EgressQueue[1..8];
     }
 
+    part def ManagementEvent {
+        doc /* Something a switch's controller does during the run (one after the other). */
+        attribute kind : ManagementEventKind default ManagementEventKind::settingsUpdate;
+        attribute atTime : DurationValue default 0.0 [s];             // simulation time
+        attribute tableWrites : Natural default 0;                     // settingsUpdate: switch table entries to write
+        attribute save : Boolean default true;                         // settingsUpdate: also write the settings to flash
+        attribute imageSize : StorageCapacityValue default 262144.0 [B]; // firmwareUpdate
+    }
+    part def SwitchManagement {
+        doc /* A switch's management controller: one CPU on an internal port of the switch core. It
+             * runs the gPTP of every port and every domain, writes the switch tables, keeps the
+             * settings in flash and updates itself. Timestamps are still taken at the ports; the
+             * messages wait for this CPU, so the ports and clocks can disturb each other.
+             * The default times are plausible, not from a data sheet: set your controller's.
+             * Its events are parts: `part update : ManagementEvent { ... }`. */
+        attribute internalPort : String default "port0";
+        attribute linkSpeed : BinaryDigitRateValue default 100.0E6 [bit/s];
+        attribute linkLatency : DurationValue default 5.0E-6 [s];      // front port to CPU, each way
+        attribute portTag : StorageCapacityValue default 4.0 [B];      // names the front port of a frame
+        attribute queueLimit : Natural default 32;                     // tasks waiting for the CPU; more are dropped
+        attribute ptpFirst : Boolean default false;                    // take waiting gPTP work before the rest
+        attribute ptpReceive : DurationDistribution { :>> mean default 20.0E-6 [s]; }   // CPU time per message
+        attribute ptpTransmit : DurationDistribution { :>> mean default 20.0E-6 [s]; }  // CPU time per message
+        attribute timestampRead : DurationDistribution { :>> mean default 50.0E-6 [s]; } // one timestamp over the register bus
+        attribute servoUpdate : DurationDistribution { :>> mean default 20.0E-6 [s]; }
+        attribute tableWrite : DurationDistribution { :>> mean default 100.0E-6 [s]; }  // one switch table entry
+        attribute backgroundPeriod : DurationValue[0..1];              // other periodic work; absent: none
+        attribute backgroundWork : DurationDistribution;
+        attribute flashSector : StorageCapacityValue default 4096.0 [B];
+        attribute flashSectorWrite : DurationDistribution { :>> mean default 45.0E-3 [s]; } // erase and program
+        attribute flashBlocksCpu : Boolean default true;               // code runs from the same flash
+        attribute settingsSize : StorageCapacityValue default 4096.0 [B];
+        attribute bootTime : DurationValue default 0.2 [s];
+        attribute bootResetsSwitch : Boolean default false;            // a reboot also stops forwarding and clears the tables
+        attribute coldStart : Boolean default false;                   // the run starts with the CPU booting
+    }
+
     part def Bridge {
-        doc /* Switch. timeAware bridges correct gPTP for residence time; transparent ones do not. */
+        doc /* Switch. timeAware bridges correct gPTP for residence time; transparent ones do not.
+             * A switch whose gPTP is run by a controller on an internal port adds
+             * `part management : SwitchManagement { ... }`; without one gPTP costs no time. */
         attribute kind : BridgeKind default BridgeKind::timeAware;
         attribute forwarding : ForwardingMode default ForwardingMode::storeAndForward;
         attribute fabricLatency : DurationDistribution { :>> mean default 2.0E-6 [s]; }

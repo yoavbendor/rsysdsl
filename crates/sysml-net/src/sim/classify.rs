@@ -97,10 +97,12 @@ impl NetSim {
         let pkt = frame.pkt.as_ref()?;
         let ingress = &self.ports[port].name;
         let depth = b.parser_depth_b as usize;
-        b.tcam.iter().position(|r| {
+        let mcu = self.nodes[node].mcu.as_deref();
+        b.tcam.iter().enumerate().position(|(i, r)| {
             let begin = r.offset as usize;
             let end = begin + r.value.len();
-            (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
+            mcu.is_none_or(|m| m.rule_active(i))
+                && (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
                 && end <= depth
                 && r.match_envelope == envelope_key.is_some()
                 && match envelope_key {

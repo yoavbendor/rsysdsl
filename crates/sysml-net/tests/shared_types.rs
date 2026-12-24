@@ -165,6 +165,12 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
         }],
         tcam_only: true,
         l2: Some(l2),
+        management: Some(SwitchManagement {
+            ptp_first: true,
+            inactive_rules: vec!["deny".into()],
+            events: vec![ManagementEvent::default()],
+            ..SwitchManagement::default()
+        }),
     }
 }
 
@@ -228,6 +234,7 @@ fn a_bridge_and_a_nic_reach_the_run_and_come_back_whole() {
             "kind",
             "l2",
             "loop_protection",
+            "management",
             "multicast_entries",
             "parser_depth_b",
             "preemption",

@@ -347,6 +347,10 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
         },
         parser_depth_b: b.parser_depth_b.clamp(14, 65535),
         tcam: tcam_rules(b, ctx, w),
+        management: b.management.clone().map(|m| SwitchManagement {
+            live: Default::default(),
+            ..m
+        }),
         ..b.clone()
     }
 }

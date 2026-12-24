@@ -89,11 +89,15 @@ pub enum Note {
     EgressFrameTooLarge,
     IngressRateLimited,
     StorageBufferFull,
+    /// The management controller is resetting the switch core, which forwards nothing.
+    SwitchResetting,
+    /// The management controller had no room for the message, or was booting.
+    ManagementDrop,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 17] = [
+    pub const LITERALS: [&'static str; 19] = [
         "",
         "queue full",
         "shared buffer full",
@@ -111,6 +115,8 @@ impl Note {
         "egress frame too large",
         "ingress rate limited",
         "storage buffer full",
+        "switch resetting",
+        "management controller drop",
     ];
 }
 

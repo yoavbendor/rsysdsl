@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::net::{
-    ClockLive, DeviceRef, ImportedDevice, NetNode, Network, NodeEntry, PortLive, PortLoad,
-    StreamLive,
+    ClockLive, DeviceMut, DeviceRef, ImportedDevice, NetNode, Network, NodeEntry, PortLive,
+    PortLoad, StreamLive,
 };
 
 pub(super) struct ModelMap {
@@ -126,6 +126,11 @@ fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f6
         });
     }
     clock.live.set(clock_live(rt, 0, sim));
+    if let (DeviceMut::Bridge(b), Some(mcu)) = (entry.part.device_mut(), &rt.mcu) {
+        if let Some(m) = &mut b.management {
+            m.live.set(mcu.live(sim.now_ns));
+        }
+    }
     if let Some(st) = entry.part.device_mut().station_mut() {
         for c in &mut st.other_clocks {
             let clocks = &sim.spec.nodes[map.sim].other_clocks;
@@ -259,6 +264,11 @@ fn take_live(copy: &mut ImportedDevice, now: DeviceRef<'_>) {
     if let (Some(copy), Some(now)) = (copy.device_mut().station_mut(), now.station()) {
         for (c, n) in copy.other_clocks.iter_mut().zip(&now.other_clocks) {
             c.clock.live = n.clock.live;
+        }
+    }
+    if let (DeviceMut::Bridge(c), DeviceRef::Bridge(n)) = (copy.device_mut(), now) {
+        if let (Some(c), Some(n)) = (&mut c.management, &n.management) {
+            c.live = n.live;
         }
     }
     let (ports, clock) = copy.device_mut().ports_and_clock();

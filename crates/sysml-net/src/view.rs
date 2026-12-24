@@ -30,6 +30,9 @@ pub struct Bundle {
     pub links: Vec<VLink>,
     pub ports: Vec<VPort>,
     pub clocks: Vec<VClock>,
+    /// The switches' management controllers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub management: Vec<VManagement>,
     pub servo_states: Vec<String>,
     pub ptp_domain: u8,
     /// The run summary (verdicts and KPIs), as written in `run.json`.
@@ -106,6 +109,28 @@ pub struct VClock {
     pub servo: Vec<u8>,
 }
 
+/// A switch's management controller ([`crate::net::SwitchManagement`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct VManagement {
+    pub node: usize,
+    /// The internal port it is on.
+    pub port: String,
+    pub speed_bps: f64,
+    pub queue_limit: u32,
+    /// Fraction of the bucket its CPU worked.
+    pub cpu: Vec<f32>,
+    /// Most tasks waiting during the bucket.
+    pub queue_max: Vec<u32>,
+    /// Tasks and messages lost up to the end of the bucket.
+    pub drops: Vec<u32>,
+    /// State at the end of the bucket: index into [`VManagement::STATES`].
+    pub state: Vec<u8>,
+}
+
+impl VManagement {
+    pub const STATES: [&'static str; 3] = crate::sim::MANAGEMENT_STATES;
+}
+
 /// What to fold a state into.
 #[derive(Clone, Copy)]
 enum Role {
@@ -114,6 +139,10 @@ enum Role {
     Drops(usize),
     Offset(usize),
     Servo(usize),
+    McuBusy(usize),
+    McuQueue(usize),
+    McuDrops(usize),
+    McuState(usize),
 }
 
 /// Running fold of one state over the buckets.
@@ -153,6 +182,7 @@ struct Out {
     off_min: Vec<Vec<f64>>,
     off_max: Vec<Vec<f64>>,
     servo: Vec<Vec<u8>>,
+    mcu: Vec<VManagement>,
 }
 
 impl Track {
@@ -184,6 +214,10 @@ impl Track {
                 out.off_max[c][b] = out.off_max[c][b].max(self.max);
             }
             Role::Servo(c) => out.servo[c][b] = self.v as u8,
+            Role::McuBusy(m) => out.mcu[m].cpu[b] = (self.area / width) as f32,
+            Role::McuQueue(m) => out.mcu[m].queue_max[b] = self.max as u32,
+            Role::McuDrops(m) => out.mcu[m].drops[b] = self.v as u32,
+            Role::McuState(m) => out.mcu[m].state[b] = self.v as u8,
         }
         self.b += 1;
         self.t = end;
@@ -310,6 +344,13 @@ fn fold_bundle(
             wanted.insert(format!("{path}.queues[{q}].drops"), Role::Drops(pi));
         }
     }
+    for (mi, m) in bundle.management.iter().enumerate() {
+        let path = format!("{}.{}.management", spec.system, spec.nodes[m.node].name);
+        wanted.insert(format!("{path}.cpuBusy"), Role::McuBusy(mi));
+        wanted.insert(format!("{path}.queue"), Role::McuQueue(mi));
+        wanted.insert(format!("{path}.drops"), Role::McuDrops(mi));
+        wanted.insert(format!("{path}.state"), Role::McuState(mi));
+    }
     let reach = crate::sim::domains::reach(spec);
     let app = crate::sim::domains::time_domains(spec, &reach)
         .unwrap_or_else(|_| vec![0; spec.nodes.len()]);
@@ -372,6 +413,17 @@ fn fold_bundle(
         off_min: vec![vec![f64::INFINITY; nb]; nc],
         off_max: vec![vec![f64::NEG_INFINITY; nb]; nc],
         servo: vec![vec![0; nb]; nc],
+        mcu: bundle
+            .management
+            .drain(..)
+            .map(|m| VManagement {
+                cpu: vec![0.0; nb],
+                queue_max: vec![0; nb],
+                drops: vec![0; nb],
+                state: vec![0; nb],
+                ..m
+            })
+            .collect(),
     };
     let mut seen = vec![false; tracks.len()];
     changes(&mut |t, id, v| {
@@ -405,6 +457,7 @@ fn fold_bundle(
         c.offset_max_s = f32s(&out.off_max[ci]);
         c.servo = out.servo[ci].clone();
     }
+    bundle.management = out.mcu;
     bundle.servo_states = servo_states;
     Ok(bundle)
 }
@@ -484,6 +537,24 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         links,
         ports,
         clocks,
+        management: spec
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(node, n)| {
+                let m = n.bridge.as_ref()?.management.as_ref()?;
+                Some(VManagement {
+                    node,
+                    port: m.port.clone(),
+                    speed_bps: m.link_speed_bps,
+                    queue_limit: m.queue_limit,
+                    cpu: Vec::new(),
+                    queue_max: Vec::new(),
+                    drops: Vec::new(),
+                    state: Vec::new(),
+                })
+            })
+            .collect(),
         servo_states: Vec::new(),
         ptp_domain: spec.gptp.profile.domain_number,
         summary,
@@ -620,8 +691,11 @@ pub struct LiveView {
     port_at: Vec<Option<(usize, usize)>>,
     /// Per bundle clock: `(model node index, clock index where 0 is main and 1.. is other_clocks)`.
     clock_at: Vec<Option<(usize, usize)>>,
+    /// Per bundle controller: its model node index.
+    mcu_at: Vec<Option<usize>>,
     next: usize,
     last_busy_s: Vec<f64>,
+    last_cpu_s: Vec<f64>,
 }
 
 /// One bucket's values, in the order of [`Bundle::ports`] and [`Bundle::clocks`].
@@ -635,6 +709,18 @@ pub struct BucketRow {
     pub offset_min_s: Vec<f32>,
     pub offset_max_s: Vec<f32>,
     pub servo: Vec<u8>,
+    /// In the order of [`Bundle::management`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub management: Vec<McuRow>,
+}
+
+/// One bucket of a management controller, as in [`VManagement`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct McuRow {
+    pub cpu: f32,
+    pub queue_max: u32,
+    pub drops: u32,
+    pub state: u8,
 }
 
 fn node_clock(node: &dyn crate::net::NetNode, clk: usize) -> Option<&crate::net::PtpClock> {
@@ -691,13 +777,20 @@ impl LiveView {
                 Some((ni, clk))
             })
             .collect();
-        let np = bundle.ports.len();
+        let mcu_at: Vec<Option<usize>> = bundle
+            .management
+            .iter()
+            .map(|m| node_at(&spec.nodes[m.node].name))
+            .collect();
+        let (np, nm) = (bundle.ports.len(), mcu_at.len());
         Self {
             bundle,
             port_at,
             clock_at,
+            mcu_at,
             next: 0,
             last_busy_s: vec![0.0; np],
+            last_cpu_s: vec![0.0; nm],
         }
     }
 
@@ -765,6 +858,7 @@ impl LiveView {
         })?;
         // Both lists enumerate each spec node's ports in order.
         let queue_peaks = live.take_queue_peaks();
+        let task_peaks = live.take_management_peaks();
         let model = live.model();
         let mut row = BucketRow::default();
         let span = (end - start).max(1e-12);
@@ -792,6 +886,24 @@ impl LiveView {
             row.offset_min_s.push(finite(omin[ci]));
             row.offset_max_s.push(finite(omax[ci]));
             row.servo.push(servo as u8);
+        }
+        for (mi, at) in self.mcu_at.iter().enumerate() {
+            let m = at
+                .and_then(|ni| match model.nodes[ni].part.device() {
+                    crate::net::DeviceRef::Bridge(b) => b.management.as_ref(),
+                    _ => None,
+                })
+                .map(|m| *m.live)
+                .unwrap_or_default();
+            let cpu = ((m.busy_s - self.last_cpu_s[mi]) / span).clamp(0.0, 1.0);
+            self.last_cpu_s[mi] = m.busy_s;
+            let state = VManagement::STATES.iter().position(|s| *s == m.state);
+            row.management.push(McuRow {
+                cpu: cpu as f32,
+                queue_max: task_peaks[self.bundle.management[mi].node],
+                drops: m.dropped as u32,
+                state: state.unwrap_or(0) as u8,
+            });
         }
         self.next += 1;
         Ok(row)

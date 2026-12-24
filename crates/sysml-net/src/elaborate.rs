@@ -14,8 +14,9 @@ use sysml_ir::{
 };
 
 use crate::net::{
-    Bridge, ClockServo, Egress, EthPort, GptpDomain, GptpProfile, HostStack, Nic, PortClock,
-    PtpClock, ShaperKind, TimeSource, TimeStep, UnknownMulticast,
+    Bridge, ClockServo, Egress, EthPort, GptpDomain, GptpProfile, HostStack, ManagementEvent,
+    ManagementEventKind, Nic, PortClock, PtpClock, ShaperKind, SwitchManagement, TimeSource,
+    TimeStep, UnknownMulticast,
 };
 use crate::spec::*;
 
@@ -716,6 +717,86 @@ fn port_clocks(r: &mut Reader, ix: &Index, node: &Feat, ctx: &str) -> Vec<PortCl
         .collect()
 }
 
+/// A bridge's part of type `SwitchManagement`, if it has one.
+fn switch_management(
+    r: &mut Reader,
+    ix: &Index,
+    node: &Feat,
+    ctx: &str,
+) -> Option<SwitchManagement> {
+    let parts_of = |f: &'_ Feat, def: &str| -> Vec<String> {
+        let mut names: Vec<String> = f
+            .kids
+            .iter()
+            .filter(|(_, k)| k.is_part && k.ty.as_deref().is_some_and(|t| ix.is_a(t, def)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    };
+    let found = parts_of(node, "SwitchManagement");
+    let name = found.first()?;
+    if found.len() > 1 {
+        r.warnings.push(format!(
+            "{ctx}: more than one SwitchManagement part ({}); using `{name}`",
+            found.join(", ")
+        ));
+    }
+    let m = node.get(name)?;
+    let cx = format!("{ctx}.{name}");
+    let d = SwitchManagement::default();
+    let mut events: Vec<ManagementEvent> = Vec::new();
+    for event in parts_of(m, "ManagementEvent") {
+        let Some(e) = m.get(&event) else { continue };
+        let ex = format!("{cx}.{event}");
+        let de = ManagementEvent::default();
+        let kind = r.lit(e, "kind").map(str::to_string);
+        events.push(ManagementEvent {
+            kind: kind
+                .as_deref()
+                .and_then(ManagementEventKind::parse)
+                .unwrap_or_else(|| {
+                    r.warnings.push(format!(
+                        "{ex}.kind: {kind:?} is not a ManagementEventKind; using settingsUpdate"
+                    ));
+                    ManagementEventKind::SettingsUpdate
+                }),
+            at_s: r.f64_or(e, "atTime", &ex, de.at_s),
+            table_writes: r.f64_or(e, "tableWrites", &ex, 0.0) as u32,
+            save: r.bool_or(e, "save", &ex, de.save),
+            image_b: r.f64_or(e, "imageSize", &ex, de.image_b),
+            name: event,
+            ..de
+        });
+    }
+    Some(SwitchManagement {
+        port: unquoted(m, "internalPort").unwrap_or(d.port),
+        link_speed_bps: r.f64_or(m, "linkSpeed", &cx, d.link_speed_bps),
+        link_latency_s: r.f64_or(m, "linkLatency", &cx, d.link_latency_s),
+        port_tag_b: r.f64_or(m, "portTag", &cx, d.port_tag_b.into()) as u32,
+        queue_limit: r.f64_or(m, "queueLimit", &cx, d.queue_limit.into()) as u32,
+        ptp_first: r.bool_or(m, "ptpFirst", &cx, d.ptp_first),
+        ptp_receive: r.dist(m, "ptpReceive", &cx),
+        ptp_transmit: r.dist(m, "ptpTransmit", &cx),
+        timestamp_read: r.dist(m, "timestampRead", &cx),
+        servo_update: r.dist(m, "servoUpdate", &cx),
+        table_write: r.dist(m, "tableWrite", &cx),
+        background_period_s: r.f64(m, "backgroundPeriod", &cx),
+        background_work: r.dist(m, "backgroundWork", &cx),
+        flash_sector_b: r.f64_or(m, "flashSector", &cx, d.flash_sector_b),
+        flash_sector_write: r.dist(m, "flashSectorWrite", &cx),
+        flash_blocks_cpu: r.bool_or(m, "flashBlocksCpu", &cx, d.flash_blocks_cpu),
+        settings_b: r.f64_or(m, "settingsSize", &cx, d.settings_b),
+        boot_time_s: r.f64_or(m, "bootTime", &cx, d.boot_time_s),
+        boot_resets_switch: r.bool_or(m, "bootResetsSwitch", &cx, d.boot_resets_switch),
+        cold_start: r.bool_or(m, "coldStart", &cx, d.cold_start),
+        // The rules are not in the SysML text, so neither are their names.
+        inactive_rules: Vec::new(),
+        events,
+        live: d.live,
+    })
+}
+
 fn clock_values(r: &mut Reader, c: &Feat, cx: String) -> PtpClock {
     let empty = Feat::default();
     let s = c.get("servo").unwrap_or(&empty);
@@ -1034,6 +1115,7 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
                 },
                 allow: allows(&mut r, f, &ctx),
                 parser_depth_b: r.f64_or(f, "parserDepth", &ctx, 128.0).clamp(14.0, 65535.0) as u32,
+                management: switch_management(&mut r, &ix, f, &ctx),
                 ..Bridge::default()
             })
         } else {

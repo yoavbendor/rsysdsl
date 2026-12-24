@@ -264,6 +264,12 @@ impl LiveSim {
             .collect()
     }
 
+    /// The same for the task queues of the management controllers, by simulator node.
+    pub(crate) fn take_management_peaks(&mut self) -> Vec<u32> {
+        let mcu = |n: &mut NodeRt| n.mcu.as_mut().map_or(0, |m| m.take_queue_peak());
+        self.sim.nodes.iter_mut().map(mcu).collect()
+    }
+
     /// Apply model changes, then run to true time `t_s`, running the model's laws every law
     /// step on the way.
     pub fn run_until(&mut self, t_s: f64) -> Result<(), String> {
@@ -667,6 +673,14 @@ pub(crate) fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
         if let (Some(x), Some(y)) = (&a.bridge, &mut b.bridge) {
             y.shared_buffer_b = x.shared_buffer_b;
             y.fabric_latency = x.fabric_latency;
+            if let (Some(x), Some(y)) = (&x.management, &mut y.management) {
+                *y = crate::net::SwitchManagement {
+                    port: std::mem::take(&mut y.port),
+                    inactive_rules: std::mem::take(&mut y.inactive_rules),
+                    cold_start: y.cold_start,
+                    ..x.clone()
+                };
+            }
         }
         for (p, q) in a.ports.iter().zip(b.ports.iter_mut()) {
             q.pcp_to_queue = p.pcp_to_queue;
@@ -723,6 +737,28 @@ pub(crate) fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> Strin
     "the requirements".into()
 }
 
+/// The fields of a controller's settings that changed, with their new values.
+fn management_changes(
+    old: &crate::net::SwitchManagement,
+    new: &crate::net::SwitchManagement,
+) -> String {
+    let fields = |m| match serde_json::to_value(m) {
+        Ok(serde_json::Value::Object(fields)) => fields,
+        _ => Default::default(),
+    };
+    let (old, new) = (fields(old), fields(new));
+    let names: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    names
+        .into_iter()
+        .filter(|&name| old.get(name) != new.get(name))
+        .map(|name| match new.get(name) {
+            Some(v) => format!("{name} = {v}"),
+            None => format!("{name} = none"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl NetSim {
     /// Give node `ni`'s clock `clk` (`0` = main clock, `1..` = `other_clocks`) the exact drift
     /// `d`, or restore its initial sampled drift when `d` is `None`. Returns the change-log line.
@@ -766,6 +802,9 @@ impl NetSim {
                 new.sim.duration_s,
                 self.now_s()
             ));
+        }
+        for node in &new.nodes {
+            mcu::validate(node)?;
         }
         let now = self.now_ns;
         let sys = self.spec.system.clone();
@@ -817,6 +856,15 @@ impl NetSim {
                     out.push(format!("{path}.fabricLatency = {:?}", y.fabric_latency));
                 }
                 self.nodes[ni].bridge = Some(y.clone());
+                if let (Some(old), Some(new)) = (&x.management, &y.management) {
+                    if old != new {
+                        self.mcu_edited(ni, old);
+                        out.push(format!(
+                            "{path}.management: {}",
+                            management_changes(old, new)
+                        ));
+                    }
+                }
             }
             for (pi, (p, q)) in a.ports.iter().zip(&b.ports).enumerate() {
                 let rt = &mut self.ports[self.nodes[ni].port_base + pi];

@@ -1090,6 +1090,16 @@ impl ControlSession {
                 { "path": "nodes.<node>.other_clocks.<clock>.drift_ppm", "unit": "ppm" },
                 { "path": "nodes.<node>.bridge.shared_buffer_b", "unit": "B" },
                 { "path": "nodes.<node>.bridge.fabric_latency", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.<time>.mean", "unit": "s", "time": [
+                    "ptp_receive", "ptp_transmit", "timestamp_read", "servo_update", "table_write",
+                    "background_work", "flash_sector_write"
+                ] },
+                { "path": "nodes.<node>.bridge.management.background_period_s", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.queue_limit", "unit": "tasks" },
+                { "path": "nodes.<node>.bridge.management.ptp_first", "unit": "bool" },
+                { "path": "nodes.<node>.bridge.management.boot_time_s", "unit": "s" },
+                { "path": "nodes.<node>.bridge.management.link_speed_bps", "unit": "bit/s" },
+                { "path": "nodes.<node>.bridge.management.events", "unit": "list; events later than now take effect" },
                 { "path": "nodes.<node>.ports.<port>.pcp_to_queue", "unit": "queue[8]" },
                 { "path": "nodes.<node>.ports.<port>.queue_capacity_b", "unit": "B[8]" },
                 { "path": "nodes.<node>.ports.<port>.max_frames", "unit": "frames" },
@@ -1342,6 +1352,9 @@ fn apply_live_spec_to_network(
                     }
                     if x.fabric_latency != y.fabric_latency {
                         br.fabric_latency = y.fabric_latency;
+                    }
+                    if x.management != y.management {
+                        br.management.clone_from(&y.management);
                     }
                 }
                 if a.clock.drift_ppm != b.clock.drift_ppm {

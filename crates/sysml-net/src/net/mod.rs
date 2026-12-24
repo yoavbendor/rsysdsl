@@ -41,11 +41,13 @@ pub mod draft;
 pub mod dynamics;
 pub mod import;
 pub mod lower;
+pub mod management;
 pub mod packet;
 pub mod reference;
 
 pub use draft::Draft;
 pub use dynamics::{DynamicValue, Dynamics, Environment, LawInputs, PortLoad};
+pub use management::{ManagementEvent, ManagementEventKind, ManagementLive, SwitchManagement};
 pub use packet::{BufferPool, BufferPoolStats, PayloadBuf, PayloadSlice, HEADROOM};
 
 // ---------------------------------------------------------------------------------------------
@@ -779,6 +781,9 @@ pub struct Bridge {
     /// VLAN admission and MAC forwarding on TCAM rules without an egress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l2: Option<L2Forwarding>,
+    /// The controller on an internal port that runs the switch's gPTP and writes its tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management: Option<SwitchManagement>,
 }
 
 fn default_parser_depth() -> u32 {
@@ -817,6 +822,7 @@ impl Default for Bridge {
             tcam: Vec::new(),
             tcam_only: false,
             l2: None,
+            management: None,
         }
     }
 }
@@ -1001,6 +1007,9 @@ impl<'a> DeviceRef<'a> {
 }
 
 /// A node's vocabulary part, owned: one variant per [`DeviceRef`] kind.
+///
+/// Not boxed, so that generated models read plainly; there is one per node.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportedDevice {
     Bridge(Bridge),

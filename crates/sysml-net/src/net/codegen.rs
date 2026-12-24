@@ -139,11 +139,14 @@ fn arr<T>(xs: &[T], show: impl Fn(&T) -> String) -> String {
     format!("[{}]", seq(xs, show))
 }
 
-/// `vec![a, b]`, or one item per line when an item is multi-line.
+/// `vec![a, b]`, or one item per line when several are multi-line (as rustfmt writes them).
 fn list<T>(xs: &[T], show: impl Fn(&T) -> String) -> String {
     let items: Vec<String> = xs.iter().map(show).collect();
     if items.iter().all(|i| !i.contains('\n')) {
         return format!("vec![{}]", items.join(", "));
+    }
+    if let [one] = items.as_slice() {
+        return format!("vec![{one}]");
     }
     let mut s = String::from("vec![\n");
     for i in &items {
@@ -597,8 +600,51 @@ fn bridge(v: &Bridge) -> String {
         tcam: |t| list(t, tcam_rule),
         tcam_only: boolean,
         l2: |l2| some(l2, l2_forwarding),
+        management: |m| some(m, management),
     } not written {});
     lit("Bridge", f)
+}
+
+fn management(v: &SwitchManagement) -> String {
+    let f = fields!(v, SwitchManagement {
+        port: text,
+        link_speed_bps: float,
+        link_latency_s: float,
+        port_tag_b: int,
+        queue_limit: int,
+        ptp_first: boolean,
+        ptp_receive: dist,
+        ptp_transmit: dist,
+        timestamp_read: dist,
+        servo_update: dist,
+        table_write: dist,
+        background_period_s: |p| some(p, float),
+        background_work: dist,
+        flash_sector_b: float,
+        flash_sector_write: dist,
+        flash_blocks_cpu: boolean,
+        settings_b: float,
+        boot_time_s: float,
+        boot_resets_switch: boolean,
+        cold_start: boolean,
+        inactive_rules: |r| list(r, text),
+        events: |e| list(e, management_event),
+    } not written { live });
+    lit("SwitchManagement", f)
+}
+
+fn management_event(v: &ManagementEvent) -> String {
+    let f = fields!(v, ManagementEvent {
+        name: text,
+        kind: variant("ManagementEventKind"),
+        at_s: float,
+        disable_rules: |r| list(r, text),
+        enable_rules: |r| list(r, text),
+        table_writes: int,
+        save: boolean,
+        image_b: float,
+    } not written {});
+    lit("ManagementEvent", f)
 }
 
 fn station(v: &EndStation) -> String {

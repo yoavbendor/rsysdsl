@@ -153,6 +153,16 @@ input[type=number] { width: 8em; }
     <svg id="clocks" role="img" aria-label="Clock offsets and servo states over time"></svg>
   </section>
 
+  <section class="panel" id="mcu-panel" aria-labelledby="mcu-h" hidden>
+    <div class="panel-head">
+      <h2 id="mcu-h">Switch management controllers: CPU load per time bucket, and state</h2>
+      <div class="legend" id="mcu-legend"></div>
+    </div>
+    <svg id="mcus" role="img" aria-label="Load and state of the switches' management controllers over time"></svg>
+    <p class="sub">One CPU behind an internal port does the gPTP of all ports and clocks of its switch.</p>
+    <div id="mcus-table"></div>
+  </section>
+
   <div class="cols">
     <section class="panel" aria-labelledby="ports-h">
       <h2 id="ports-h">Egress ports at the scrubber time</h2>
@@ -215,6 +225,12 @@ const STATUS = {
   unlocked: { v: "--critical", icon: "✕", label: "unlocked" },
 };
 const GM_STATUS = { v: "--neutral", icon: "★", label: "grandmaster" };
+// The management controllers' states, in the order of `VManagement::STATES`.
+const MCU_STATUS = [
+  { v: "--good", icon: "✓", label: "running" },
+  { v: "--warning", icon: "↻", label: "writing firmware" },
+  { v: "--critical", icon: "✕", label: "booting" },
+];
 const servoName = (i) => B.servo_states[i] || String(i);
 const statusOf = (clock, b) => B.nodes[clock.node].grandmaster ? GM_STATUS
   : (STATUS[servoName(clock.servo[b])] || { v: "--neutral", icon: "?", label: servoName(clock.servo[b]) });
@@ -280,12 +296,21 @@ const utilVar = (u) => SEQ[Math.min(7, Math.max(1, Math.ceil(u * 7)))];
 const portUtil = (pi, b) => pi == null ? 0 : B.ports[pi].util[b];
 const portDropsIn = (pi, b) => pi == null ? 0 : B.ports[pi].drops[b] - (b > 0 ? B.ports[pi].drops[b - 1] : (B.ports[pi].drops_before_window || 0));
 
+// ---------- management controllers ----------
+const mcus = B.management || [];
+const nodeMcu = new Map(mcus.map((m) => [m.node, m]));
+const mcuDropsIn = (m, b) => m.drops[b] - (b > 0 ? m.drops[b - 1] : (m.drops_before_window || 0));
+const mcuTip = (m, b) => `<div><b>${esc(B.nodes[m.node].name)} controller</b> · internal port ${esc(m.port)}, ${fmtRate(m.speed_bps)} · ${bucketText(b)}</div>` +
+  `<div>${badge(MCU_STATUS[m.state[b]])} · CPU busy <b>${fmtPct(m.cpu[b])}</b></div>` +
+  `<div>tasks waiting max <b>${m.queue_max[b]}</b> of ${m.queue_limit}, lost <b>${m.drops[b]}</b></div>`;
+
 // ---------- topology ----------
 const topo = $("topo");
 const NW = 92, NH = 34, CX = 190, RY = 56, PAD = 24;
 const cols = Math.max(...B.nodes.map((n) => n.x)) + 1;
 const rows = Math.max(...B.nodes.map((n) => n.y)) + 1; // y may be fractional
-const TW = PAD * 2 + (cols - 1) * CX + NW, TH = PAD * 2 + (rows - 1) * RY + NH + 14;
+const MCU_W = 58; // a controller's box hangs off the right of its switch
+const TW = PAD * 2 + (cols - 1) * CX + NW + (mcus.length ? MCU_W : 0), TH = PAD * 2 + (rows - 1) * RY + NH + 14;
 topo.setAttribute("viewBox", `0 0 ${TW} ${TH}`);
 topo.style.maxWidth = TW * 1.25 + "px";
 const nx = (n) => PAD + n.x * CX + NW / 2, ny = (n) => PAD + n.y * RY + NH / 2;
@@ -320,11 +345,21 @@ const nodeEls = B.nodes.map((n, ni) => {
   ic.style.fill = "#ffffff";
   const name = el("text", { x: 26, y: NH / 2 + 4 }, g); name.textContent = n.name;
   const q = el("text", { x: NW / 2, y: NH + 12, "text-anchor": "middle", class: "muted halo" }, g);
+  let mcu = null;
+  if (nodeMcu.has(ni)) {
+    const at = el("g", { class: "mcu", transform: `translate(${NW - 2},${NH - 7})` }, g);
+    mcu = el("rect", { width: MCU_W - 4, height: 16, rx: 3, "stroke-width": 1.5 }, at);
+    mcu.style.stroke = "var(--node-stroke)";
+    const t = el("text", { x: (MCU_W - 4) / 2, y: 12, "text-anchor": "middle" }, at);
+    t.style.fontSize = "10px";
+    mcu = { box: mcu, text: t };
+    at.addEventListener("mousemove", (ev) => { if (filled) { ev.stopPropagation(); showTip(ev, mcuTip(nodeMcu.get(ni), cur)); } });
+  }
   g.addEventListener("mousemove", (ev) => showTip(ev, nodeTip(ni)));
   g.addEventListener("mouseleave", hideTip);
   g.addEventListener("click", () => select(ni));
   g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(ni); } });
-  return { g, ring, ic, q };
+  return { g, ring, ic, q, mcu };
 });
 function nodeQueueMax(ni, b) { return nodePorts[ni].reduce((m, pi) => Math.max(m, B.ports[pi].queue_max_b[b]), 0); }
 function nodeTip(ni) {
@@ -332,6 +367,8 @@ function nodeTip(ni) {
   let h = `<div><b>${esc(n.name)}</b> · ${esc(n.kind)} · ${bucketText(cur)}</div>`;
   if (c) h += `<div>${badge(statusOf(c, cur))} · offset ${fmtOff(c.offset_min_s[cur])} … ${fmtOff(c.offset_max_s[cur])}</div>`;
   if (nodePorts[ni].length) h += `<div>highest queue occupancy ${fmtBytes(nodeQueueMax(ni, cur))}</div>`;
+  const m = nodeMcu.get(ni);
+  if (m) h += `<div>controller on ${esc(m.port)}: ${badge(MCU_STATUS[m.state[cur]])} CPU busy ${fmtPct(m.cpu[cur])}</div>`;
   return h + `<div class="sub">click to select</div>`;
 }
 
@@ -340,7 +377,8 @@ $("topo-legend").innerHTML =
   `<span class="item">link busy (max of both directions) 0%<span class="ramp" style="background:linear-gradient(90deg,${SEQ.map((v) => `var(${v})`).join(",")})"></span>100%</span>` +
   [GM_STATUS, STATUS.locked, STATUS.locking, STATUS.holdover, STATUS.unlocked].map((s) => `<span class="item">${badge(s)}</span>`).join("") +
   `<span class="item">${badge({ v: "--critical", icon: "✕" }, "frames dropped in this bucket")}</span>` +
-  `<span class="item">under a node: its highest queue occupancy</span>`;
+  `<span class="item">under a node: its highest queue occupancy</span>` +
+  (mcus.length ? `<span class="item">box at a switch: CPU load of its management controller</span>` : "");
 
 // ---------- clocks ----------
 const clk = $("clocks");
@@ -444,6 +482,62 @@ $("clk-legend").innerHTML =
   `<span class="item"><svg width="22" height="10" style="display:inline;width:22px"><path d="M1 5H21" stroke="var(--series-1)" stroke-width="2"/></svg>worst |offset| in the bucket</span>` +
   [STATUS.locked, STATUS.locking, STATUS.holdover, STATUS.unlocked].map((s) => `<span class="item">${badge(s)}</span>`).join("");
 
+// ---------- controllers over time ----------
+const mcuSvg = $("mcus");
+const MCU_H = 14 + mcus.length * RH + 6;
+let mcuCursor = null, mcuRows = null;
+if (mcus.length) {
+  $("mcu-panel").hidden = false;
+  mcuSvg.setAttribute("viewBox", `0 0 ${LW + CW + 8} ${MCU_H}`);
+  mcuRows = el("g", {}, mcuSvg);
+  mcuCursor = el("line", { class: "cursor", y1: 4, y2: MCU_H }, mcuSvg);
+  $("mcu-legend").innerHTML = MCU_STATUS.map((s) => `<span class="item">${badge(s)}</span>`).join("") +
+    `<span class="item">each row: CPU load, 0% (bottom) to 100% (top); strip below: state</span>`;
+}
+function drawMcus() {
+  if (!mcus.length) return;
+  mcuRows.replaceChildren();
+  mcus.forEach((m, r) => {
+    const g = el("g", { transform: `translate(0,${14 + r * RH})` }, mcuRows);
+    el("text", { x: LW - 8, y: (RH - SH) / 2 + 2, "text-anchor": "end" }, g).textContent = B.nodes[m.node].name + "." + m.port;
+    const base = RH - SH - 4, y = (b) => base * (1 - m.cpu[b]);
+    el("line", { class: "grid", x1: LW, x2: LW + CW, y1: 0, y2: 0 }, g);
+    el("line", { class: "axis", x1: LW, x2: LW + CW, y1: base, y2: base }, g);
+    let top = "", area = `M${bx(0)},${base}`;
+    for (let b = 0; b < filled; b++) {
+      top += `${b ? "L" : "M"}${bx(b)},${y(b)}L${bx(b + 1)},${y(b)}`;
+      area += `L${bx(b)},${y(b)}L${bx(b + 1)},${y(b)}`;
+    }
+    el("path", { d: area + `L${bx(filled)},${base}Z` }, g).style.fill = "var(--band-1)";
+    el("path", { d: top, fill: "none", "stroke-width": 2, "stroke-linejoin": "round" }, g).style.stroke = "var(--series-1)";
+    let s0 = 0;
+    for (let b = 1; b <= filled; b++) {
+      if (b < filled && m.state[b] === m.state[s0]) continue;
+      const rc = el("rect", { x: bx(s0), y: RH - SH - 2, width: Math.max(0.5, bx(b) - bx(s0)), height: SH, rx: 1 }, g);
+      rc.style.fill = `var(${MCU_STATUS[m.state[s0]].v})`;
+      s0 = b;
+    }
+    const hit = el("rect", { class: "row-hit", x: 0, y: 0, width: LW + CW, height: RH, fill: "transparent" }, g);
+    const bucketAt = (ev) => {
+      const p = mcuSvg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+      const x = p.matrixTransform(mcuSvg.getScreenCTM().inverse()).x;
+      return Math.min(lastBucket(), Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
+    };
+    hit.addEventListener("mousemove", (ev) => { if (filled) showTip(ev, mcuTip(m, bucketAt(ev))); });
+    hit.addEventListener("mouseleave", hideTip);
+    hit.addEventListener("click", (ev) => { if (filled) setBucket(bucketAt(ev)); select(m.node); });
+  });
+}
+drawMcus();
+function mcusTable(b) {
+  const rowsHtml = mcus.map((m) => {
+    const d = mcuDropsIn(m, b);
+    return `<tr class="${m.node === selected ? "sel" : ""}"><td>${esc(B.nodes[m.node].name)}</td><td>${esc(m.port)}</td><td>${badge(MCU_STATUS[m.state[b]])}</td>` +
+      `<td>${fmtPct(m.cpu[b])}</td><td>${m.queue_max[b]} of ${m.queue_limit}</td><td>${m.drops[b]}${d > 0 ? " " + badge({ v: "--critical", icon: "✕" }, "+" + d) : ""}</td></tr>`;
+  }).join("");
+  return `<table><thead><tr><th>switch</th><th>internal port</th><th>state</th><th>CPU busy</th><th>tasks waiting (max)</th><th>lost (total)</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+}
+
 // ---------- tables ----------
 const linkOf = (i) => B.links.find((l) => l.port_ab === i || l.port_ba === i);
 // A cabled port runs at its link's speed, which may be below its own.
@@ -523,6 +617,12 @@ function render() {
     e.ring.style.fill = `var(${st.v})`;
     e.ic.textContent = st.icon;
     e.g.classList.toggle("sel", ni === selected);
+    if (e.mcu) {
+      const m = nodeMcu.get(ni), up = m.state[b] !== 2;
+      e.mcu.box.style.fill = up ? `color-mix(in srgb, var(--series-1) ${Math.round(m.cpu[b] * 70)}%, var(--surface-1))` : "var(--surface-1)";
+      e.mcu.box.style.stroke = up && !mcuDropsIn(m, b) ? "var(--node-stroke)" : "var(--critical)";
+      e.mcu.text.textContent = up ? "MCU " + fmtPct(m.cpu[b]) : "MCU boot";
+    }
     e.q.textContent = nodePorts[ni].length ? "queue " + fmtBytes(nodeQueueMax(ni, b)) : "";
   });
   const x = LW + ((b + 0.5) / B.buckets) * CW;
@@ -530,6 +630,10 @@ function render() {
   clocks.forEach((c, r) => rowSel[r].setAttribute("visibility", c.node === selected ? "visible" : "hidden"));
   $("ports-table").innerHTML = portsTable(b);
   $("clocks-table").innerHTML = clocksTable(b);
+  if (mcus.length) {
+    mcuCursor.setAttribute("x1", x); mcuCursor.setAttribute("x2", x);
+    $("mcus-table").innerHTML = mcusTable(b);
+  }
   if (port != null) {
     $("port-detail").innerHTML = portDetail(port, b);
     // `now`: the end of the drawn bucket.
@@ -574,7 +678,7 @@ render();
 function refreshDetails() {
   if (renderDetails()) {
     if (B.rolling) updateTicks();
-    scale(); scaleNote.textContent = scaleText(); drawRows();
+    scale(); scaleNote.textContent = scaleText(); drawRows(); drawMcus();
   }
   render();
 }
@@ -590,6 +694,11 @@ function append(rows) {
       [p.util, p.queue_max_b, p.drops, p.queue_end_b || [], p.queue_peak_b || []].forEach(a => a.splice(0, old));
     });
     B.clocks.forEach(c => [c.offset_min_s, c.offset_max_s, c.servo].forEach(a => a.splice(0, old)));
+    mcus.forEach((m, i) => {
+      if (skip) m.drops_before_window = rows[skip - 1].management[i].drops;
+      else if (old) m.drops_before_window = m.drops[old - 1];
+      [m.cpu, m.queue_max, m.drops, m.state].forEach(a => a.splice(0, old));
+    });
     rows = rows.slice(skip);
     B.start_s += expired * B.dt_s;
     filled -= old;
@@ -600,6 +709,7 @@ function append(rows) {
     B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]);
       (p.queue_end_b ||= []).push(r.queue_end_b[i]); (p.queue_peak_b ||= []).push(r.queue_peak_b[i]); });
     B.clocks.forEach((c, i) => { c.offset_min_s.push(r.offset_min_s[i]); c.offset_max_s.push(r.offset_max_s[i]); c.servo.push(r.servo[i]); });
+    mcus.forEach((m, i) => { const v = r.management[i]; m.cpu.push(v.cpu); m.queue_max.push(v.queue_max); m.drops.push(v.drops); m.state.push(v.state); });
     filled++;
   }
   scrub.max = lastBucket();
@@ -610,11 +720,12 @@ function append(rows) {
 // The run started again from 0, perhaps with other settings. False if it is another network:
 // the drawing is made for this one.
 function restart(bundle) {
-  const names = b => JSON.stringify([b.nodes.map(n => n.name), b.ports.map(p => [p.node, p.name]), b.clocks.length]);
+  const names = b => JSON.stringify([b.nodes.map(n => n.name), b.ports.map(p => [p.node, p.name]), b.clocks.length, (b.management || []).map(m => m.node)]);
   if (names(bundle) !== names(B)) return false;
   B.start_s = 0;
   B.ports.forEach((p, i) => { delete p.drops_before_window; Object.assign(p, bundle.ports[i], { queue_end_b: [], queue_peak_b: [] }); });
   B.clocks.forEach((c, i) => Object.assign(c, bundle.clocks[i]));
+  mcus.forEach((m, i) => { delete m.drops_before_window; Object.assign(m, bundle.management[i]); });
   filled = cur = 0;
   append([]);
   return true;

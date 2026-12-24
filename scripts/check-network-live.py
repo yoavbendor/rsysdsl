@@ -30,6 +30,7 @@ from playwright.sync_api import sync_playwright
 
 
 ROLLING_MODEL = "multicast_fanout"
+MANAGED_MODEL = "managed_switch"
 
 
 def chromium_executable() -> str | None:
@@ -110,6 +111,19 @@ def check_rolling(page) -> list[str]:
     page.wait_for_function("() => /^(complete|error)/.test(document.getElementById('live-status').textContent)", timeout=60_000)
     expect((page.locator("#live-status").text_content() or "").startswith("complete"), "the run did not stop cleanly")
     expect(page.locator("#verdicts li .badge").count() > 0, "no requirement verdicts")
+
+    # A switch with a management controller: its CPU's load and states, through a reboot.
+    expect(not page.locator("#mcu-panel").is_visible(), "a controller panel without a controller")
+    page.locator("#model-select").select_option(label=MANAGED_MODEL)
+    page.wait_for_function("() => /running · /.test(document.getElementById('live-status')?.textContent)", timeout=60_000)
+    page.locator("#live-speed").select_option("0")
+    expect(page.locator("#mcu-panel").is_visible(), "no controller panel")
+    # The strip under the load keeps the three states: running, writing firmware, booting.
+    page.wait_for_function(
+        "() => new Set([...document.querySelectorAll('#mcus rect[rx]')].map(r => r.style.fill)).size === 3",
+        timeout=60_000)
+    expect("port0" in (page.locator("#mcus-table").text_content() or ""), "the internal port is not shown")
+    expect("MCU" in (page.locator("#topo").text_content() or ""), "no controller at the switch")
     return problems
 
 
@@ -369,7 +383,7 @@ def main() -> int:
             problems = check_rolling(page)
             browser.close()
             return report(problems + [f"page error: {e}" for e in errors],
-                          "load, capture, link edits, export and stop work")
+                          "load, capture, link edits, export, stop and the switch controller work")
         # Partway: the scrubber follows the run before it is complete.
         page.wait_for_function(
             "() => window.netView && /running · [1-9]/.test(document.getElementById('live-status').textContent)",

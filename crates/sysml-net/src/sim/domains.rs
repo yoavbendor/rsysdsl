@@ -888,7 +888,11 @@ impl NetSim {
         if let Some(id) = run.id_gm_seq {
             self.obs.set(now, id, seq as f64);
         }
-        for down in self.nodes[g].domains[dom].downstream.clone() {
+        let down = match self.mcu_down(g) {
+            true => Vec::new(),
+            false => self.nodes[g].domains[dom].downstream.clone(),
+        };
+        for down in down {
             // 802.1AS: a master port sends Sync and Follow_Up only while it is asCapable.
             let out_port = self.routes[down.route as usize][0] as usize;
             if self.ports[out_port].external_ptp_channel {
