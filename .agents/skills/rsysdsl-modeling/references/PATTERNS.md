@@ -466,7 +466,7 @@ pub struct SafetyController {
 
 ## Pattern 7: Bare-Metal Ferrocene `#![no_std]` Model
 
-Add `no_std` to `#[sysml::package(no_std, name = "...")]`, set `sysml-dsl = { path = "../../crates/sysml-dsl", default-features = false }` in `Cargo.toml` with `reflect = ["sysml-dsl/reflect"]`, and gate `extern crate std;` behind `#[cfg(any(test, feature = "reflect"))]`. See [`examples/embedded_flight_controller/`](../../../examples/embedded_flight_controller/) for a complete working example.
+Add `no_std` to `#[sysml::package(no_std, name = "...")]`, set `sysml-dsl = { path = "../../crates/sysml-dsl", default-features = false }` in `Cargo.toml` with `reflect = ["sysml-dsl/reflect"]`, and gate `extern crate std;` behind `#[cfg(any(test, feature = "reflect"))]`. See [`examples/embedded_flight_controller/`](../../../../examples/embedded_flight_controller/) for a complete working example.
 
 ---
 
@@ -701,7 +701,7 @@ rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # 
 
 ## Pattern 10: SW Partitions, Tasks & Allocation (`SysmlStdSoftware`)
 
-Software/hardware execution architecture is authored with macros on the `SysmlStdSoftware` package of `sysml-std` (never with the internal `SwHwSystem` builder, which exists only to lower brownfield imports):
+Software/hardware execution architecture is authored with macros on the `SysmlStdSoftware` package of `sysml-std`:
 
 | Concept | Write |
 | --- | --- |

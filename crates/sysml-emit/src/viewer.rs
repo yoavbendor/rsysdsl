@@ -1512,16 +1512,10 @@ const STANDALONE_THEME_CSS: &str = r#"
 "#;
 
 /// Escape closing `</script>` sequences so arbitrary JS/JSON embeds safely in `<script>` tags.
+#[cfg(feature = "viewer")]
 fn escape_script_tag(s: &str) -> String {
     s.replace("</script", "<\\/script")
         .replace("</SCRIPT", "<\\/SCRIPT")
-}
-
-fn escape_html_text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// One product of a product-line model and the element names the full diagram draws that the
@@ -1673,7 +1667,7 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
     let snapshot_json =
         serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");
     let safe_snapshot_json = escape_script_tag(&snapshot_json);
-    let safe_title_html = escape_html_text(&options.title);
+    let safe_title_html = sysml_ir::escape_html(&options.title);
     let safe_title_js = escape_script_tag(
         &serde_json::to_string(&options.title).unwrap_or_else(|_| "\"sysml\"".into()),
     );

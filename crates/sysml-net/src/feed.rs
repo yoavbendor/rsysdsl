@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::capture::{CaptureRecord, CaptureSink, Direction, PcapNgWriter};
 use crate::net::packet::{BufferPool, Packet, DEFAULT_WINDOW};
 use crate::packet::{PacketBytes, PacketProvenance};
+use crate::pcapng::{self, CapturedPacket, Interface, LINKTYPE_ETHERNET};
 use crate::sim::{ExternalPtpFrame, LiveSim};
 use crate::wire::ETH_PTP;
 use sysml_sim::des::SimTimeNs;
@@ -22,16 +23,7 @@ pub const PCAPNG_CUSTOM_BLOCK: u32 = 0x0000_0BAD;
 /// IANA-style private enterprise identifier used by rsysdsl (`"RSYS"`).
 pub const RSYS_PEN: u32 = 0x5253_5953;
 /// Version byte of rsysdsl custom block payloads.
-pub const RSYS_CUSTOM_VERSION: u8 = 1;
-
-const BLOCK_SHB: u32 = 0x0A0D_0D0A;
-const BLOCK_IDB: u32 = 0x0000_0001;
-const BLOCK_SPB: u32 = 0x0000_0003;
-const BLOCK_EPB: u32 = 0x0000_0006;
-
-const MAGIC_LE: u32 = 0x1A2B_3C4D;
-const MAGIC_BE: u32 = 0x4D3C_2B1A;
-const LINKTYPE_ETHERNET: u16 = 1;
+const RSYS_CUSTOM_VERSION: u8 = 1;
 
 const CUSTOM_TAG_WATERMARK: u8 = 1;
 const CUSTOM_TAG_SYNC_CREDIT: u8 = 2;
@@ -100,15 +92,9 @@ pub fn encode_rsys_custom_block(msg: &RsysCustomBlock) -> Vec<u8> {
             body.extend_from_slice(&c.replay_speed.to_le_bytes());
         }
     }
-    while !body.len().is_multiple_of(4) {
-        body.push(0);
-    }
-    let total_len = (body.len() + 12) as u32;
-    let mut block = Vec::with_capacity(total_len as usize);
-    block.extend_from_slice(&PCAPNG_CUSTOM_BLOCK.to_le_bytes());
-    block.extend_from_slice(&total_len.to_le_bytes());
-    block.extend_from_slice(&body);
-    block.extend_from_slice(&total_len.to_le_bytes());
+    body.resize(body.len().next_multiple_of(4), 0);
+    let mut block = Vec::with_capacity(body.len() + 12);
+    pcapng::write_block(&mut block, PCAPNG_CUSTOM_BLOCK, &body).expect("a small block, to memory");
     block
 }
 
@@ -295,14 +281,6 @@ pub struct FeedStats {
     pub pool_retained: usize,
 }
 
-#[derive(Debug, Clone)]
-struct InterfaceDesc {
-    linktype: u16,
-    snaplen: u32,
-    tsresol: u8,
-    tsoffset_s: i64,
-}
-
 enum QueuedPayload {
     Data { pkt: Arc<Packet>, pcp: u8 },
     Ptp(Vec<u8>),
@@ -356,9 +334,9 @@ pub struct PcapNgFeeder {
     pool: Arc<BufferPool>,
     buf: Vec<u8>,
     cursor: usize,
-    little_endian: bool,
-    saw_shb: bool,
-    interfaces: Vec<InterfaceDesc>,
+    /// Byte order of the section; `None` before the first.
+    section: Option<bool>,
+    interfaces: Vec<Interface>,
     if_map: HashMap<u32, Option<usize>>,
     ts0_ns: Option<i128>,
     watermark_ns: u64,
@@ -380,33 +358,6 @@ pub struct PcapNgFeeder {
     outbound_ptp: Arc<Mutex<VecDeque<ExternalPtpFrame>>>,
     tx_writer: Option<PcapNgWriter<SharedTxBuf>>,
     tx_buf: SharedTxBuf,
-}
-
-fn read_u16(bytes: &[u8], le: bool) -> u16 {
-    let arr: [u8; 2] = bytes[0..2].try_into().unwrap();
-    if le {
-        u16::from_le_bytes(arr)
-    } else {
-        u16::from_be_bytes(arr)
-    }
-}
-
-fn read_u32(bytes: &[u8], le: bool) -> u32 {
-    let arr: [u8; 4] = bytes[0..4].try_into().unwrap();
-    if le {
-        u32::from_le_bytes(arr)
-    } else {
-        u32::from_be_bytes(arr)
-    }
-}
-
-fn read_i64(bytes: &[u8], le: bool) -> i64 {
-    let arr: [u8; 8] = bytes[0..8].try_into().unwrap();
-    if le {
-        i64::from_le_bytes(arr)
-    } else {
-        i64::from_be_bytes(arr)
-    }
 }
 
 /// A PCAPNG packet timestamp in ns, from its interface's `if_tsresol` and `if_tsoffset`.
@@ -510,8 +461,7 @@ impl PcapNgFeeder {
             pool,
             buf: Vec::new(),
             cursor: 0,
-            little_endian: true,
-            saw_shb: false,
+            section: None,
             interfaces: Vec::new(),
             if_map: HashMap::new(),
             ts0_ns,
@@ -782,57 +732,47 @@ impl PcapNgFeeder {
     }
 
     fn parse_one_block(&mut self) -> Result<bool, String> {
-        let avail = self.buf.len() - self.cursor;
-        if avail < 12 {
-            return Ok(false);
-        }
-        let head = &self.buf[self.cursor..];
-        let raw_type_le = u32::from_le_bytes(head[0..4].try_into().unwrap());
-        let is_shb = raw_type_le == BLOCK_SHB;
-        let le = if is_shb {
-            let bom_le = u32::from_le_bytes(head[8..12].try_into().unwrap());
-            if bom_le == MAGIC_LE {
-                true
-            } else if bom_le == MAGIC_BE {
-                false
-            } else {
-                return Err(format!(
-                    "invalid PCAPNG SHB byte-order magic 0x{bom_le:08x}"
-                ));
-            }
-        } else {
-            if !self.saw_shb {
-                return Err("PCAPNG stream must begin with a Section Header Block".into());
-            }
-            self.little_endian
-        };
-        let block_type = read_u32(&head[0..4], le);
-        let total_len = read_u32(&head[4..8], le) as usize;
-        if total_len < 12 || !total_len.is_multiple_of(4) {
-            return Err(format!(
-                "invalid PCAPNG block length {total_len} for block type 0x{block_type:08x}"
-            ));
-        }
-        if avail < total_len {
-            return Ok(false);
-        }
-        let trail_len = read_u32(&head[total_len - 4..total_len], le) as usize;
-        if trail_len != total_len {
-            return Err(format!(
-                "PCAPNG block trailing length mismatch ({trail_len} != {total_len})"
-            ));
-        }
-        let body = head[8..total_len - 4].to_vec();
-        self.cursor += total_len;
-        self.bytes_consumed += total_len as u64;
+        // Out of `self` while its blocks are borrowed, so that none has to be copied.
+        let buf = std::mem::take(&mut self.buf);
+        let parsed = self.parse_block_of(&buf[self.cursor..]);
+        self.buf = buf;
+        parsed
+    }
 
-        match block_type {
-            BLOCK_SHB => self.handle_shb(&body, le)?,
-            BLOCK_IDB => self.handle_idb(&body, le)?,
-            BLOCK_EPB => self.handle_epb(&body, le)?,
-            BLOCK_SPB => self.handle_spb(&body, le)?,
+    fn parse_block_of(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        let Some((block, len)) = pcapng::next_block(bytes, &mut self.section)? else {
+            return Ok(false);
+        };
+        self.cursor += len;
+        self.bytes_consumed += len as u64;
+        match block.kind {
+            pcapng::SECTION => {
+                self.interfaces.clear();
+                self.if_map.clear();
+            }
+            pcapng::INTERFACE => self.handle_interface(Interface::read(&block)?),
+            pcapng::PACKET => {
+                let packet = CapturedPacket::read(&block)?;
+                let from = self
+                    .interfaces
+                    .get(packet.interface as usize)
+                    .ok_or_else(|| {
+                        format!(
+                            "PCAPNG EPB references unknown interface {}",
+                            packet.interface
+                        )
+                    })?;
+                let (linktype, time) = (from.linktype, from.time_ns(packet.raw_time)?);
+                self.enqueue_packet(packet.interface, linktype, Some(time), packet.bytes)?;
+            }
+            pcapng::SIMPLE_PACKET => {
+                let first = self.interfaces.first();
+                let first = first.ok_or("PCAPNG SPB before any Interface Description Block")?;
+                let bytes = CapturedPacket::read_simple(&block, first)?;
+                self.enqueue_packet(0, first.linktype, None, bytes)?;
+            }
             PCAPNG_CUSTOM_BLOCK => {
-                let sim_ns = match parse_rsys_custom_block(&body)? {
+                let sim_ns = match parse_rsys_custom_block(block.body)? {
                     Some(RsysCustomBlock::Watermark { up_to_ns }) => Some(up_to_ns),
                     // Before the first mapped packet the capture clock has no anchor yet.
                     Some(RsysCustomBlock::CaptureWatermark { up_to_ns }) => self
@@ -849,65 +789,12 @@ impl PcapNgFeeder {
         Ok(true)
     }
 
-    fn handle_shb(&mut self, body: &[u8], le: bool) -> Result<(), String> {
-        if body.len() < 16 {
-            return Err(format!("truncated PCAPNG SHB ({} bytes)", body.len()));
-        }
-        self.little_endian = le;
-        self.saw_shb = true;
-        self.interfaces.clear();
-        self.if_map.clear();
-        Ok(())
-    }
-
-    fn handle_idb(&mut self, body: &[u8], le: bool) -> Result<(), String> {
-        if body.len() < 8 {
-            return Err(format!("truncated PCAPNG IDB ({} bytes)", body.len()));
-        }
-        let linktype = read_u16(&body[0..2], le);
-        let snaplen = read_u32(&body[4..8], le);
-        let mut name = None;
-        let mut tsresol = 6u8;
-        let mut tsoffset_s = 0i64;
-        let mut off = 8usize;
-        while off + 4 <= body.len() {
-            let code = read_u16(&body[off..off + 2], le);
-            let len = read_u16(&body[off + 2..off + 4], le) as usize;
-            off += 4;
-            let padded = (len + 3) & !3;
-            if off + padded > body.len() {
-                return Err("truncated PCAPNG IDB option".into());
-            }
-            let val = &body[off..off + len];
-            match code {
-                0 => break,
-                2 => {
-                    name = Some(String::from_utf8_lossy(val).into_owned());
-                }
-                9 if len >= 1 => {
-                    tsresol = val[0];
-                }
-                14 if len >= 8 => {
-                    tsoffset_s = read_i64(val, le);
-                }
-                _ => {}
-            }
-            off += padded;
-        }
-        let if_id = self.interfaces.len() as u32;
-        let mapped = if linktype == LINKTYPE_ETHERNET {
-            self.resolve_port_config(name.as_deref())
-        } else {
-            None
-        };
-        self.if_map.insert(if_id, mapped);
-        self.interfaces.push(InterfaceDesc {
-            linktype,
-            snaplen,
-            tsresol,
-            tsoffset_s,
-        });
-        Ok(())
+    fn handle_interface(&mut self, new: Interface) {
+        let mapped = (new.linktype == LINKTYPE_ETHERNET)
+            .then(|| self.resolve_port_config(new.name.as_deref()));
+        self.if_map
+            .insert(self.interfaces.len() as u32, mapped.flatten());
+        self.interfaces.push(new);
     }
 
     fn resolve_port_config(&self, if_name: Option<&str>) -> Option<usize> {
@@ -925,50 +812,6 @@ impl PcapNgFeeder {
             }
         }
         self.config.ports.iter().position(|p| p.if_name == "*")
-    }
-
-    fn handle_epb(&mut self, body: &[u8], le: bool) -> Result<(), String> {
-        if body.len() < 20 {
-            return Err(format!("truncated PCAPNG EPB ({} bytes)", body.len()));
-        }
-        let if_id = read_u32(&body[0..4], le);
-        let ts_hi = read_u32(&body[4..8], le) as u64;
-        let ts_lo = read_u32(&body[8..12], le) as u64;
-        let cap_len = read_u32(&body[12..16], le) as usize;
-        if 20 + cap_len > body.len() {
-            return Err(format!(
-                "PCAPNG EPB captured length {cap_len} exceeds body length {}",
-                body.len() - 20
-            ));
-        }
-        let raw_ts = (ts_hi << 32) | ts_lo;
-        let iface = self
-            .interfaces
-            .get(if_id as usize)
-            .ok_or_else(|| format!("PCAPNG EPB references unknown interface {if_id}"))?;
-        let pkt_ts_ns = convert_timestamp_ns(raw_ts, iface.tsresol, iface.tsoffset_s)?;
-        let data = &body[20..20 + cap_len];
-        self.enqueue_packet(if_id, iface.linktype, Some(pkt_ts_ns), data)
-    }
-
-    fn handle_spb(&mut self, body: &[u8], le: bool) -> Result<(), String> {
-        if body.len() < 4 {
-            return Err(format!("truncated PCAPNG SPB ({} bytes)", body.len()));
-        }
-        let orig_len = read_u32(&body[0..4], le) as usize;
-        let iface = self
-            .interfaces
-            .first()
-            .ok_or_else(|| "PCAPNG SPB before any Interface Description Block".to_string())?;
-        let limit = if iface.snaplen == 0 {
-            orig_len
-        } else {
-            orig_len.min(iface.snaplen as usize)
-        };
-        let cap_len = limit.min(body.len() - 4);
-        let data = &body[4..4 + cap_len];
-        let linktype = iface.linktype;
-        self.enqueue_packet(0, linktype, None, data)
     }
 
     /// Capture time to simulation time; `None` before the anchor `ts0`.

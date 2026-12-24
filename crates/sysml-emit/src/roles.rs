@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
-use sysml_core::units::{parse_unit, Dim};
+use sysml_core::units::parse_unit;
 use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Multiplicity, Package, PackageMember, PartDef, PartUsage,
     TbdKind,
@@ -29,13 +29,13 @@ pub enum DimClass {
 }
 
 /// Classify a unit symbol by dimension (`None` = no unit / unknown / custom unit).
-pub fn dim_class(unit: Option<&str>) -> Option<DimClass> {
+fn dim_class(unit: Option<&str>) -> Option<DimClass> {
     let u = unit?.trim();
     if u.is_empty() {
         return None;
     }
-    let d = parse_unit(u)?;
-    let is = |reference: &str| parse_unit(reference).is_some_and(|r: Dim| r.eq(d));
+    let d = parse_unit(u)?.dim;
+    let is = |reference: &str| parse_unit(reference).is_some_and(|r| r.dim.eq(d));
     Some(if is("kg") {
         DimClass::Mass
     } else if is("W") {
@@ -49,24 +49,14 @@ pub fn dim_class(unit: Option<&str>) -> Option<DimClass> {
     })
 }
 
-/// Factor converting a value in `unit` to the domain's base unit (`kg`, `W`, `s`, `J`).
-/// `None` when the scale of a dimensionally correct unit is not known here (the value is then
-/// reported, never summed with a wrong scale). A missing unit means "already in the base unit".
+/// Factor converting a value in `unit` to the base unit of its dimension (`kg`, `W`, `s`, `J`).
+/// `None` when there is none (the value is then reported, never summed with a wrong scale). A
+/// missing unit means "already in the base unit".
 pub fn base_scale(unit: Option<&str>) -> Option<f64> {
-    let Some(u) = unit.map(str::trim).filter(|u| !u.is_empty()) else {
-        return Some(1.0);
-    };
-    Some(match u {
-        "kg" | "W" | "s" | "J" | "J/s" | "N*m/s" => 1.0,
-        "g" => 1e-3,
-        "kW" => 1e3,
-        "min" => 60.0,
-        "h" => 3600.0,
-        "d" => 86400.0,
-        "kJ" => 1e3,
-        "MJ" => 1e6,
-        _ => return None,
-    })
+    match unit.map(str::trim) {
+        None | Some("") => Some(1.0),
+        Some(unit) => parse_unit(unit)?.scale,
+    }
 }
 
 /// The value state of an effective attribute.
@@ -409,7 +399,9 @@ mod tests {
         assert_eq!(dim_class(None), None);
         assert_eq!(base_scale(Some("kW")), Some(1000.0));
         assert_eq!(base_scale(Some("g")), Some(0.001));
-        assert_eq!(base_scale(Some("W/m^2*m^2")), None);
+        assert_eq!(base_scale(Some("W/m^2*m^2")), Some(1.0));
+        assert_eq!(base_scale(Some("ms")), Some(0.001));
+        assert_eq!(base_scale(Some("°C")), None);
     }
 
     #[test]

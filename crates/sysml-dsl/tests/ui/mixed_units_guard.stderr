@@ -1,0 +1,16 @@
+error[E0080]: evaluation panicked: mixed units in `>`: `event.load` is in [g], but `subject.limit` is in [kg] (the numbers are used as they are, never converted)
+              help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
+   --> tests/ui/mixed_units_guard.rs:22:47
+    |
+ 22 |     #[sysml::transition(on = Weighed, guard = event.load > subject.limit, to = Overloaded)]
+    |                                               ^^^^^ evaluation of `_` failed inside this call
+    |
+note: inside `assert_same_unit`
+ --> $RUST/core/src/panic.rs
+  |
+  = note: the failure occurred here
+  |
+ ::: $WORKSPACE/crates/sysml-core/src/units.rs
+  |
+  |         panic!("{}", m.as_str());
+  |         ------------------------ in this macro invocation

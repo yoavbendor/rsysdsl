@@ -284,11 +284,6 @@ impl Observer {
         Ok(())
     }
 
-    /// True while the run streams to a directory.
-    pub fn streaming(&self) -> bool {
-        self.out.is_some()
-    }
-
     #[inline]
     fn stream_change(&mut self, t: u64, id: StateId, v: f64) {
         if t != self.pend_t {
@@ -344,7 +339,7 @@ impl Observer {
     }
 
     /// Register a state (idempotent per path) with its initial value at t = 0.
-    pub fn register(&mut self, path: impl Into<String>, kind: StateKind, init: f64) -> StateId {
+    fn register(&mut self, path: impl Into<String>, kind: StateKind, init: f64) -> StateId {
         let path = path.into();
         if let Some(id) = self.index.get(&path) {
             return *id;
@@ -476,7 +471,7 @@ impl Observer {
     }
 
     /// The JSONL form of an event record.
-    pub fn net_event(&self, e: &EventRec) -> NetEvent {
+    fn net_event(&self, e: &EventRec) -> NetEvent {
         let note = match e.note {
             Note::FrameDone => format!(
                 "worst datagram latency {:.3} us, frame span {:.3} us",

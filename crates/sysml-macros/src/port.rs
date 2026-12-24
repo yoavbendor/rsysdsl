@@ -40,7 +40,6 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
 
     let auto_default_impl = crate::util::build_auto_default_impl(&item)?;
-    let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let mut attr_tokens = Vec::new();
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
@@ -72,7 +71,6 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         }
         impl ::sysml_dsl::core_contracts::FlowEnd<#ident> for #ident {}
 
-        #field_unit_fn
 
         #rcfg
         impl ::sysml_dsl::ir::SysmlItem for #ident {
@@ -111,7 +109,6 @@ pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> s
     }
     let bases = quote_vec_str(&bases);
     let auto_default = crate::util::build_auto_default_impl(&item)?;
-    let field_units = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let mut attributes = Vec::new();
     for field in &mut item.fields {
         let fname = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
@@ -129,7 +126,6 @@ pub fn expand_features(kind: &str, args: TokenStream, mut item: ItemStruct) -> s
     Ok(quote! {
         #item
         #auto_default
-        #field_units
         #rcfg
         impl #ident {
             #[doc(hidden)]

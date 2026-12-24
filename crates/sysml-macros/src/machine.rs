@@ -153,7 +153,7 @@ pub fn implement(
             Trigger::After(time) => {
                 let seconds = quote!(::sysml_dsl::core_contracts::Seconds::seconds(#time));
                 deadlines.push(quote! {
-                    if self == #ident::#from { #seconds } else { ::core::f64::INFINITY }
+                    if self == #ident::#from { #seconds } else { <f64>::INFINITY }
                 });
                 elapse.push(quote! {
                     if self == #ident::#from

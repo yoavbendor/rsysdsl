@@ -54,8 +54,7 @@ fn payload(p: &ast::PayloadPart) -> (Option<String>, Option<String>) {
 /// Is `m` a member that a plain list of actions (`ActionStep`) can hold?
 fn is_plain_step(m: &ast::Member) -> bool {
     match &m.kind {
-        ast::MemberKind::Doc(_) | ast::MemberKind::Comment(_) => true,
-        ast::MemberKind::InitialNode(qn) => qn.to_display_string() == "start",
+        ast::MemberKind::InitialNode(qn) => !m.leading_then && qn.to_display_string() == "start",
         ast::MemberKind::Usage(u) => match (&u.kind, &u.detail) {
             (ast::UsageKind::Action, _) => u.body.is_none() && u.value.is_none(),
             (ast::UsageKind::Succession, ast::UsageDetail::Succession { source, target }) => {
@@ -199,6 +198,9 @@ fn control(kind: ControlKind, u: &ast::Usage) -> ActionNode {
 }
 
 fn lift_perform(u: &ast::Usage, dropped: &mut Dropped) -> ActionNode {
+    if u.declaration.multiplicity.is_some() {
+        dropped.push(("multiplicity of a step".into(), 0));
+    }
     let (arguments, steps) = split_arguments(u, dropped);
     let mut no_doc = None;
     ActionNode::Perform {

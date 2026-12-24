@@ -209,6 +209,17 @@ def wait_until(what: str, ok, seconds: float = 20.0):
     raise TimeoutError(f"never saw: {what}")
 
 
+def diagnose(probes: dict) -> list[str]:
+    """What each probe says, for the log of a failed run."""
+    lines = []
+    for name, probe in probes.items():
+        try:
+            lines.append(f"  {name}: {probe()}")
+        except Exception as e:  # a dead page or server is itself the diagnosis
+            lines.append(f"  {name}: {type(e).__name__}: {e}")
+    return lines
+
+
 def check_served(page, page_path: Path, rsysdsl: Path) -> list[str]:
     """Feed, control, stall and reload the page behind `net-serve`, as in the README."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/network_live"))
@@ -293,6 +304,9 @@ def check_served(page, page_path: Path, rsysdsl: Path) -> list[str]:
         page.reload()
         sim = attach()
         expect(sim("get_state")["revision"] <= 2, "an agent still reached the page before the reload")
+        # The sensors were held up in step 2, so what they sent has a gap of that length, and a page in
+        # real time plays the silence in real time too. As fast as possible, no wait depends on it.
+        sim("set_speed", speed=0)
         wait_until("frames after the reload", lambda: feed()["packets_injected"] > 500)
         expect("error" not in (page.locator("#live-feed-status").text_content() or ""), "feed error after the reload")
         expect(feed()["packets_dropped_backpressure"] == 0, f"dropped after the reload: {feed()}")
@@ -331,6 +345,12 @@ def check_served(page, page_path: Path, rsysdsl: Path) -> list[str]:
         expect(sim("get_state")["speed"] == 0, "agents do not see the speed chosen on the page")
     except (TimeoutError, ControlError, OSError) as e:
         problems.append(f"{type(e).__name__}: {e}")
+        problems += diagnose({
+            "server": health, "feeder": feed, "run": lambda: sim("get_state"),
+            "sensors held up for": lambda: [round(s.held_up_for(), 1) for s in sensors],
+            "sensor errors": lambda: [s.error for s in sensors],
+            "page": lambda: page.locator(".controls").first.inner_text(),
+        })
     finally:
         for s in sensors:
             s.stopping.set()

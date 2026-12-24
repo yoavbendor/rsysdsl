@@ -2,6 +2,7 @@
 
 use crate::quantity::Quantity;
 use crate::traits::{const_str_eq, StepOutcome, SysmlItemCore, UnitOfField};
+use crate::units::convert;
 
 /// What `#[sysml::state]` generates for an enum. Use it through [`Machine`].
 pub trait SysmlMachine: Copy + PartialEq + 'static {
@@ -134,17 +135,8 @@ impl Seconds for u32 {
 
 impl Seconds for Quantity<f64> {
     fn seconds(self) -> f64 {
-        const UNITS: [(&str, f64); 7] = [
-            ("s", 1.0),
-            ("ms", 1e-3),
-            ("us", 1e-6),
-            ("ns", 1e-9),
-            ("min", 60.0),
-            ("h", 3600.0),
-            ("d", 86400.0),
-        ];
-        match UNITS.iter().find(|(u, _)| const_str_eq(u, self.unit)) {
-            Some((_, scale)) => self.value * scale,
+        match convert(self.value, self.unit, "s") {
+            Some(seconds) => seconds,
             None => panic!("`after` needs a time, not a value in `{}`", self.unit),
         }
     }
@@ -162,7 +154,8 @@ pub fn seconds_unit<S, T: Seconds>(_: fn(&S) -> T) -> &'static str {
 pub const fn assert_in_seconds(units: &[UnitOfField], field: &str) {
     let mut i = 0;
     while i < units.len() {
-        if const_str_eq(units[i].field, field) && !const_str_eq(units[i].unit, "s") {
+        let u = &units[i];
+        if u.is_plain && const_str_eq(u.field, field) && !const_str_eq(u.unit, "s") {
             panic!("`after` needs seconds, and this field has another unit: give it `unit = \"s\"`, or make it a `Quantity<f64>`");
         }
         i += 1;

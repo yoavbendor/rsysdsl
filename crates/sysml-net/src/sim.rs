@@ -1099,6 +1099,7 @@ impl NetSim {
         let mut nodes = Vec::new();
         let mut ports: Vec<PortRt> = Vec::new();
         for n in &spec.nodes {
+            classify::validate_queue_maps(n)?;
             classify::validate(n)?;
             mcu::validate(n)?;
             let path = format!("{sys}.{}", n.name);
@@ -3976,7 +3977,7 @@ impl NetSim {
 
 impl NetSim {
     /// Capture path of a port: `<system>.<node>.<port>`, what capture globs match.
-    pub fn port_capture_path(&self, port: usize) -> String {
+    fn port_capture_path(&self, port: usize) -> String {
         let p = &self.ports[port];
         format!("{}.{}", self.nodes[p.node].path, p.name)
     }

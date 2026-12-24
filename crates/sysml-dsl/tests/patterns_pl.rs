@@ -1,4 +1,4 @@
-//! Pattern 11 (product line): the whiteboard of docs/plans/2026-12-09-product-line-layers.
+//! Pattern 11 (product line): a product line on a whiteboard, in Rust.
 //! Modules (Base A, Base B, Mod A/B/C and named variants) build a product core and product
 //! features; each product is the core + the product features it has + the variants it picks
 //! (+ product-specific parts). Compiles here, passes the strict OMG audit, and the snippet

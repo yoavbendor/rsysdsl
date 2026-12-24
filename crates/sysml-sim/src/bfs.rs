@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, StateDef, VerificationReport, VerificationStatus, VerificationVerdict};
@@ -235,6 +235,9 @@ pub struct BfsReport {
     pub elapsed_ms: f64,
     pub states_per_sec: f64,
     pub violations: Vec<ViolationReport>,
+    /// Was every reachable state seen? Only then does "no violation" mean that there is none. `false`
+    /// after a depth limit, a full table, or a stop at the first violation.
+    pub exhaustive: bool,
 }
 
 impl BfsReport {
@@ -243,7 +246,8 @@ impl BfsReport {
     ///
     /// Each entry in `requirements` is `(req_id, req_name, satisfied_by)`. Any violation
     /// whose invariant name starts with `req_id` (e.g. `"MW-004:..."`) fails that
-    /// requirement; a `TableFull` run marks all requirements as `Fail`.
+    /// requirement; a `TableFull` run marks all requirements as `Fail`. A requirement without a violation
+    /// passes only when the search was exhaustive, and is `Skipped` otherwise.
     pub fn to_verification_report(
         &self,
         model: &str,
@@ -282,6 +286,19 @@ impl BfsReport {
                         "failing_states": v.failing_states,
                         "first_depth": v.first_depth,
                         "trace": v.trace
+                    }),
+                )
+            } else if !self.exhaustive {
+                (
+                    VerificationStatus::Skipped,
+                    format!(
+                        "{} is not decided: the search stopped after {} states (depth {})",
+                        req_id, self.distinct_states, self.depth
+                    ),
+                    serde_json::json!({
+                        "distinct_states": self.distinct_states,
+                        "generated_states": self.generated_states,
+                        "depth": self.depth
                     }),
                 )
             } else {
@@ -348,16 +365,16 @@ impl FingerprintTable {
         let probes = MAX_PROBE.min(self.slots.len());
         for _ in 0..probes {
             let slot = &self.slots[idx];
-            let cur = slot.load(Ordering::Relaxed);
-            if cur == fp {
-                return InsertResult::Present;
-            }
+            let mut cur = slot.load(Ordering::Relaxed);
             if cur == 0 {
                 match slot.compare_exchange(0, fp, Ordering::Relaxed, Ordering::Relaxed) {
                     Ok(_) => return InsertResult::Inserted,
-                    Err(seen) if seen == fp => return InsertResult::Present,
-                    Err(_) => {}
+                    // Another thread was faster, perhaps with the same state.
+                    Err(theirs) => cur = theirs,
                 }
+            }
+            if cur == fp {
+                return InsertResult::Present;
             }
             idx = (idx + 1) & self.mask;
         }
@@ -459,18 +476,6 @@ impl<St> WorkerAcc<St> {
             violations: BTreeMap::new(),
         }
     }
-
-    fn record_violation(&mut self, kind: ViolationKind, depth: usize) {
-        self.violations
-            .entry(kind)
-            .and_modify(|(count, first_d)| {
-                *count += 1;
-                if depth < *first_d {
-                    *first_d = depth;
-                }
-            })
-            .or_insert((1, depth));
-    }
 }
 
 /// Run multi-core level-synchronous explicit-state BFS on `model`.
@@ -500,7 +505,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
             InsertResult::Inserted => {
                 distinct_states += 1;
                 if let Some(inv) = model.check_invariants(&st) {
-                    record_global(&mut all_violations, ViolationKind::Invariant(inv.to_string()), 0);
+                    record(&mut all_violations, ViolationKind::Invariant(inv.to_string()), 1, 0);
                     if !config.continue_past_violations {
                         break;
                     }
@@ -552,10 +557,8 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                         InsertResult::Inserted => {
                             acc.distinct += 1;
                             if let Some(inv) = model.check_invariants(&next_st) {
-                                acc.record_violation(
-                                    ViolationKind::Invariant(inv.to_string()),
-                                    next_depth,
-                                );
+                                let kind = ViolationKind::Invariant(inv.to_string());
+                                record(&mut acc.violations, kind, 1, next_depth);
                                 if !cont {
                                     stop_flag.store(true, Ordering::Relaxed);
                                     return;
@@ -567,7 +570,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                 });
 
                 if check_deadlocks && succ_count == 0 && !acc.table_full {
-                    acc.record_violation(ViolationKind::Deadlock, depth);
+                    record(&mut acc.violations, ViolationKind::Deadlock, 1, depth);
                     if !cont {
                         stop_flag.store(true, Ordering::Relaxed);
                     }
@@ -583,15 +586,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
                 table_full = true;
             }
             for (kind, (cnt, first_d)) in w.violations {
-                all_violations
-                    .entry(kind)
-                    .and_modify(|(c, d)| {
-                        *c += cnt;
-                        if first_d < *d {
-                            *d = first_d;
-                        }
-                    })
-                    .or_insert((cnt, first_d));
+                record(&mut all_violations, kind, cnt, first_d);
             }
             for chunk in w.next.into_vecs() {
                 if !chunk.is_empty() {
@@ -626,7 +621,7 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         })
         .collect();
 
-    let elapsed_s = t0.elapsed().as_secs_f64();
+    let (elapsed_ms, states_per_sec) = speed(distinct_states, t0.elapsed());
     let status = if table_full {
         BfsStatus::TableFull
     } else if !violations.is_empty() {
@@ -641,29 +636,24 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         generated_states,
         depth,
         threads,
-        elapsed_ms: elapsed_s * 1_000.0,
-        states_per_sec: if elapsed_s > 0.0 {
-            distinct_states as f64 / elapsed_s
-        } else {
-            distinct_states as f64
-        },
+        elapsed_ms,
+        states_per_sec,
         violations,
+        exhaustive: frontier.is_empty() && !stop_flag.into_inner(),
     }
 }
 
-fn record_global(
-    map: &mut BTreeMap<ViolationKind, (u64, usize)>,
-    kind: ViolationKind,
-    depth: usize,
-) {
-    map.entry(kind)
-        .and_modify(|(c, d)| {
-            *c += 1;
-            if depth < *d {
-                *d = depth;
-            }
-        })
-        .or_insert((1, depth));
+/// Milliseconds, and states in a second.
+fn speed(states: u64, elapsed: Duration) -> (f64, f64) {
+    let seconds = elapsed.as_secs_f64();
+    let per_second = if seconds > 0.0 { states as f64 / seconds } else { states as f64 };
+    (seconds * 1_000.0, per_second)
+}
+
+/// Count `n` more states with this violation. The search goes level by level, so the first depth seen is
+/// the smallest.
+fn record(found: &mut BTreeMap<ViolationKind, (u64, usize)>, kind: ViolationKind, n: u64, depth: usize) {
+    found.entry(kind).or_insert((0, depth)).0 += n;
 }
 
 struct TraceNode<St, Act> {
@@ -808,20 +798,17 @@ pub fn check_dfid<M: BfsModel>(
         }
         best_depth.insert(fp, 0);
         if let Some(inv) = model.check_invariants(&st) {
-            let elapsed_s = t0.elapsed().as_secs_f64();
             let distinct = best_depth.len() as u64;
+            let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
             return BfsReport {
                 status: BfsStatus::Violations,
                 distinct_states: distinct,
                 generated_states,
                 depth: 0,
                 threads: 1,
-                elapsed_ms: elapsed_s * 1_000.0,
-                states_per_sec: if elapsed_s > 0.0 {
-                    distinct as f64 / elapsed_s
-                } else {
-                    distinct as f64
-                },
+                elapsed_ms,
+                states_per_sec,
+                exhaustive: false,
                 violations: vec![ViolationReport {
                     kind: ViolationKind::Invariant(inv.to_string()),
                     failing_states: 1,
@@ -921,6 +908,7 @@ pub fn check_dfid<M: BfsModel>(
 
     let mut reached_depth = 0usize;
     let mut final_violation: Option<ViolationReport> = None;
+    let mut exhaustive = false;
 
     for limit in 1..=max_depth {
         let mut out = DfidOutcome {
@@ -967,12 +955,13 @@ pub fn check_dfid<M: BfsModel>(
         if out.found_new_at_limit {
             reached_depth = limit;
         } else {
-            break; // fixed point reached — full state space explored
+            exhaustive = true; // no new state: all were seen
+            break;
         }
     }
 
-    let elapsed_s = t0.elapsed().as_secs_f64();
     let distinct = best_depth.len() as u64;
+    let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
     let (status, violations) = match final_violation {
         Some(v) => (BfsStatus::Violations, vec![v]),
         None => (BfsStatus::Ok, Vec::new()),
@@ -983,13 +972,10 @@ pub fn check_dfid<M: BfsModel>(
         generated_states,
         depth: reached_depth,
         threads: 1,
-        elapsed_ms: elapsed_s * 1_000.0,
-        states_per_sec: if elapsed_s > 0.0 {
-            distinct as f64 / elapsed_s
-        } else {
-            distinct as f64
-        },
+        elapsed_ms,
+        states_per_sec,
         violations,
+        exhaustive,
     }
 }
 
@@ -1399,6 +1385,160 @@ mod tests {
     }
 
     #[test]
+    fn a_trace_to_a_deadlock_ends_there_whatever_lies_deeper() {
+        let m = CounterModel { limit: 6, deadlock_at: Some(2), inv_max: 4 };
+        let cfg = BfsConfig { continue_past_violations: true, ..BfsConfig::default() };
+        let found = check_bfs(&m, &cfg).violations;
+        let stuck = found.iter().find(|v| v.kind == ViolationKind::Deadlock).unwrap();
+        let states: Vec<_> = stuck.trace.iter().flatten().map(|s| s.state.as_str()).collect();
+        assert_eq!(states, ["x=0", "x=2"]);
+    }
+
+    #[test]
+    fn a_state_first_seen_by_a_detour_is_searched_again_by_the_short_way() {
+        // 0, 2, 4, 6; the search goes to 2 by way of 1 first.
+        let found = check_dfid(&CounterModel { limit: 6, deadlock_at: None, inv_max: 5 }, 10, true);
+        assert_eq!(found.violations[0].first_depth, 3);
+        // The first state and the step from it.
+        let found = check_dfid(&CounterModel { limit: 1, deadlock_at: None, inv_max: 1 }, 1, true);
+        assert_eq!((found.generated_states, found.distinct_states), (2, 2));
+    }
+
+    #[test]
+    fn a_violation_in_the_first_state_ends_the_search_unless_told_to_go_on() {
+        /// 0 is wrong; from each state to the next, up to 5.
+        struct WrongStart;
+        impl BfsModel for WrongStart {
+            type State = u64;
+            type Action = ();
+            fn init(&self, out: &mut Vec<u64>) {
+                out.extend([0, 0, 1]);
+            }
+            fn fingerprint(&self, state: &u64) -> u64 {
+                mix64(*state)
+            }
+            fn successors(&self, state: &u64, emit: &mut impl FnMut((), u64)) {
+                emit((), (state + 1).min(5));
+            }
+            fn check_invariants(&self, state: &u64) -> Option<&'static str> {
+                (*state == 0).then_some("NotZero")
+            }
+            fn fmt_state(&self, state: &u64) -> String {
+                state.to_string()
+            }
+            fn fmt_action(&self, _: &()) -> String {
+                "next".into()
+            }
+        }
+        let search = |go_on| {
+            let cfg = BfsConfig { continue_past_violations: go_on, ..BfsConfig::default() };
+            let found = check_bfs(&WrongStart, &cfg);
+            assert_eq!(found.violations.len(), 1);
+            assert_eq!((found.violations[0].failing_states, found.violations[0].first_depth), (1, 0));
+            (found.generated_states, found.distinct_states)
+        };
+        assert_eq!(search(false), (1, 1));
+        // Three first states, of which two are the same, and a step from each of six.
+        assert_eq!(search(true), (9, 6));
+    }
+
+    #[test]
+    fn a_report_gives_each_requirement_its_own_verdict() {
+        let m = CounterModel { limit: 6, deadlock_at: Some(6), inv_max: 4 };
+        let cfg = BfsConfig { continue_past_violations: true, ..BfsConfig::default() };
+        let mut found = check_bfs(&m, &cfg);
+        let verdicts = |found: &BfsReport| {
+            // `Bound` only starts like the violated `BoundOk`.
+            let requirements = [("BoundOk", "a", "P"), ("Bound", "b", "P"), ("R-1", "c", "P")];
+            let report = found.to_verification_report("m", "s", &requirements);
+            report.verdicts.iter().map(|v| v.status == VerificationStatus::Pass).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(&found), [false, true, true]);
+        // An invariant can say more after the id of its requirement.
+        found.violations[0].kind = ViolationKind::Invariant("R-1: x <= 4".into());
+        found.violations.truncate(1);
+        assert_eq!(verdicts(&found), [true, true, false]);
+        found.status = BfsStatus::TableFull;
+        assert_eq!(verdicts(&found), [false, false, false]);
+    }
+
+    #[test]
+    fn a_search_that_was_cut_short_proves_nothing() {
+        let m = CounterModel { limit: 6, deadlock_at: None, inv_max: 4 };
+        let shallow = BfsConfig { max_depth: Some(2), ..BfsConfig::default() };
+        // To depth 2 (states 0 to 4) nothing is wrong. State 5 is.
+        let seen = check_bfs(&m, &shallow);
+        assert_eq!((seen.status, seen.distinct_states, seen.depth), (BfsStatus::Ok, 5, 2));
+        let undecided = [
+            seen,
+            check_dfid(&m, 2, true),
+            // Stopped at the first violation, of another requirement.
+            check_bfs(&m, &BfsConfig::default()),
+        ];
+        for found in undecided {
+            assert!(!found.exhaustive);
+            let report = found.to_verification_report("m", "s", &[("Other", "a", "P")]);
+            assert_eq!(report.verdicts[0].status, VerificationStatus::Skipped);
+            assert!(!report.all_passed);
+        }
+
+        let fine = CounterModel { inv_max: 6, ..m };
+        for found in [check_bfs(&fine, &BfsConfig::default()), check_dfid(&fine, 10, true)] {
+            assert_eq!((found.status, found.exhaustive), (BfsStatus::Ok, true));
+        }
+    }
+
+    /// The values that the authors of SplitMix64 publish for seed 0. A weaker mixer still finds every
+    /// state, but takes two states for one now and then, and says "proved" for less than it saw.
+    #[test]
+    fn the_mixer_is_splitmix64() {
+        const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+        let outputs = [0xe220_a839_7b1d_cdaf, 0x6e78_9e6a_a1b9_65f4, 0x06c4_5d18_8009_454f];
+        for (n, out) in (1u64..).zip(outputs) {
+            assert_eq!(mix64(STEP.wrapping_mul(n)), out);
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_depends_on_every_word_and_is_never_zero() {
+        assert_eq!(fingerprint_words(&[0]), 1, "0 marks an empty slot");
+        let mut seen: Vec<u64> = (0..100_000u64).map(|n| fingerprint_words(&[n >> 8, n & 255])).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 100_000);
+        assert_ne!(fingerprint_words(&[1, 2]), fingerprint_words(&[2, 1]));
+    }
+
+    #[test]
+    fn speed_is_states_in_a_second() {
+        assert_eq!(speed(500, Duration::from_millis(250)), (250.0, 2000.0));
+        assert_eq!(speed(500, Duration::ZERO), (0.0, 500.0));
+    }
+
+    #[test]
+    fn a_word_holds_one_64_bit_field() {
+        let packed = BitPacker::new().push_bits(u64::MAX - 1, 64).finish();
+        assert_eq!(BitUnpacker::new(packed).next_bits(64), u64::MAX - 1);
+    }
+
+    /// Threads that insert the same states at the same time: each state is new exactly once.
+    #[test]
+    fn each_state_is_inserted_once_whoever_comes_first() {
+        let table = FingerprintTable::new(1 << 16);
+        let start = std::sync::Barrier::new(4);
+        let insert_all = || {
+            start.wait();
+            let new = (1..=20_000).filter(|&n| table.insert(mix64(n)) == InsertResult::Inserted);
+            new.count()
+        };
+        let new: usize = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..4).map(|_| s.spawn(insert_all)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(new, 20_000);
+    }
+
+    #[test]
     fn table_full_fails_closed() {
         let m = CounterModel {
             limit: 100,
@@ -1602,5 +1742,78 @@ mod tests {
         assert_eq!(r.unreachable_states, vec!["Orphan"]);
         assert_eq!(r.sink_states, vec!["Stuck"]);
         assert_eq!(r.non_safe_sink_states, vec!["Stuck"]);
+    }
+
+    /// Two ways lead through the machine to `Off`, the shorter one with a guard; `Off` is a safe state.
+    #[test]
+    fn a_state_machine_in_a_nested_package_is_searched_with_its_safe_states() {
+        use sysml_ir::{Package, PackageMember, RequirementDef, SafetyGoalMeta, StateUsage, Transition};
+        let step = |source: &str, trigger: Option<&str>, guard: Option<&str>, target: &str| Transition {
+            source: source.into(),
+            trigger: trigger.map(Into::into),
+            guard: guard.map(Into::into),
+            target: target.into(),
+            ..Default::default()
+        };
+        let state = |name: &str| StateUsage { name: name.into(), ..Default::default() };
+        let machine = StateDef {
+            name: "Lamp".into(),
+            initial_state: Some("On".into()),
+            states: ["Off", "On", "Dim"].map(state).into(),
+            transitions: vec![
+                step("On", None, None, "Dim"),
+                step("Dim", None, Some("dark"), "Off"),
+                step("On", Some("Press"), Some("x > 1"), "Off"),
+            ],
+            ..Default::default()
+        };
+        let goal = RequirementDef {
+            name: "Safe".into(),
+            safety_goal: Some(SafetyGoalMeta { safe_state: "off".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let not_checked = [
+            StateDef { name: "Empty".into(), ..Default::default() },
+            StateDef { is_abstract: true, ..machine.clone() },
+        ];
+        let mut members = vec![PackageMember::RequirementDef(goal), PackageMember::StateDef(machine)];
+        members.extend(not_checked.map(PackageMember::StateDef));
+        let inner = Package { name: "Inner".into(), members, ..Default::default() };
+        let outer = Package { members: vec![PackageMember::Package(inner)], ..Default::default() };
+
+        let reports = check_ir_state_machines(&Model::new(vec![outer]));
+        assert_eq!(reports.len(), 1);
+        let r = &reports[0];
+        assert_eq!((r.package.as_str(), r.reachable_states), ("Inner", 3));
+        assert_eq!((r.sink_states.as_slice(), r.non_safe_sink_states.len()), (&["Off".to_string()][..], 0));
+        // The search says the same as the count, and how one gets there.
+        assert_eq!((r.bfs.distinct_states, r.bfs.exhaustive), (3, true));
+        let trace = r.bfs.violations[0].trace.as_ref().unwrap();
+        let steps: Vec<_> = trace.iter().map(|t| (t.action.as_deref(), t.state.as_str())).collect();
+        assert_eq!(steps, [(None, "On"), (Some("on Press [x > 1] -> Off"), "Off")]);
+    }
+
+    #[test]
+    fn a_registered_check_is_found_by_name_and_alias() {
+        let run = |cfg: BfsConfig, _: Option<usize>| {
+            check_bfs(&CounterModel { limit: 3, deadlock_at: None, inv_max: 3 }, &cfg)
+        };
+        let check = |name, aliases, expect_status| RegisteredBfsCheck {
+            name,
+            aliases,
+            model: "M",
+            description: "",
+            expect_status,
+            run,
+        };
+        let mut all = BfsRegistry::new();
+        all.extend([check("fine", &["f"], BfsStatus::Ok), check("broken", &["b"], BfsStatus::Violations)]);
+        assert_eq!(all.iter().count(), 2);
+        assert!(all.find("x").is_none());
+        let met = |query| {
+            let found = all.find(query).unwrap();
+            (found.name, found.meets_expectation(&(found.run)(BfsConfig::default(), None)))
+        };
+        assert_eq!((met("fine"), met("f"), met("b")), (("fine", true), ("fine", true), ("broken", false)));
     }
 }

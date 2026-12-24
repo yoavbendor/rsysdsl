@@ -2,8 +2,7 @@
 
 The networked-sensor domain of rsysdsl. It covers time-synchronized sensors (gPTP, IEEE
 802.1AS, P2P delay mechanism) on switched Ethernet with TSN queues, UDP over IPv4/IPv6 with
-fragmentation, and the ECUs and actuators that consume their data. The plan is in
-`docs/plans/2026-12-07-networked-sensors/`.
+fragmentation, and the ECUs and actuators that consume their data.
 
 A network is modelled in Rust (`src/net/`, see "Rust model and live runs" below) or in SysML
 v2 text. Both give the same resolved `NetSpec`, so every parameter is a model value you can
@@ -29,7 +28,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 | `src/net/from_sysml.rs`, `to_sysml.rs` | SysML → `Network` (specialization, redefinitions, `:> ports` subsetting, `--set`) and `Network` → SysML. |
 | `src/net/typed.rs`, `src/rules.rs` | `network!`: a network whose structure rustc checks; the rules on numbers it shares with the simulator. |
 | `src/elaborate.rs` | SysML text → `NetSpec`: lift, `Network::from_sysml`, `Network::to_spec`. |
-| `src/builder.rs` | `net-config`: SysML for any target-space point. |
+| `src/builder.rs` | `net-config`: the Rust model and its SysML for any target-space point. |
 | `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
 | `src/view.rs`, `src/view.html` | `net-view`: run directory -> bucketed bundle -> one offline HTML page. |

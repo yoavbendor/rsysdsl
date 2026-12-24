@@ -681,7 +681,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                 (_, Some(condition)) => {
                     let ctx = ExprContext::TransitionGuard { has_subject };
                     let c = transpile_expr(condition, &ctx)?;
-                    dim_checks.push(crate::units_check::guard_dim_asserts(
+                    dim_checks.push(crate::units_check::guard_unit_asserts(
                         condition,
                         None,
                         subject_ty.as_ref(),
@@ -723,7 +723,7 @@ fn expand_state_enum(args: TokenStream, mut item: ItemEnum) -> syn::Result<Token
                 Some(GuardSpec::NativeExpr(expr)) => {
                     let ctx = ExprContext::TransitionGuard { has_subject };
                     let transpiled = transpile_expr(expr, &ctx)?;
-                    dim_checks.push(crate::units_check::guard_dim_asserts(
+                    dim_checks.push(crate::units_check::guard_unit_asserts(
                         expr,
                         t.trigger.as_ref(),
                         subject_ty.as_ref(),

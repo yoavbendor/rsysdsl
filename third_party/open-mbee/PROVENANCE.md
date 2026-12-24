@@ -9,3 +9,8 @@
 
 - `sysmlv2-model/src/json.rs`, `UsageDetail::ForLoop`: the body of `for i in ...` gets a scope that
   holds `i`. Before, `i` in the body was reported as an unresolved reference.
+- `sysmlv2-syntax/src/print.rs`, `ExprKind::Unary`: a unary operand keeps its parentheses. Before, `-(-x)` was
+  written as `--x`, which the parser refuses.
+- `sysmlv2-syntax/src/parser.rs`, `parse_member`: a member that read no token is refused. Before, a line
+  that starts with `defined` and has no `by` was read for ever, until the memory was full.
+- `sysmlv2-syntax/src/parser.rs`, `(a, )`: a sequence of one is that one, as it is for `(a)`.

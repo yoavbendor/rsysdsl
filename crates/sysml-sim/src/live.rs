@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::json;
-use sysml_ir::{ConnectionUsage, Model, PackageMember, PartUsage};
+use sysml_ir::{escape_html, ConnectionUsage, Model, PackageMember, PartUsage};
 
 use crate::{RegisteredScenario, RunResult};
 
@@ -310,14 +310,14 @@ fn decimate(mut run: RunResult, max: usize) -> RunResult {
 }
 
 /// Build the page for `title` (a model or crate name) from already-run scenarios.
-pub fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
+fn live_html(title: &str, scenarios: &[LiveScenario]) -> String {
     let payload = json!({ "title": title, "scenarios": scenarios });
     // A `</script>` inside the data would end the script block early.
     let data = serde_json::to_string(&payload)
         .expect("scenarios serialize")
         .replace("</", "<\\/");
     TEMPLATE
-        .replace("__TITLE__", &html_escape(title))
+        .replace("__TITLE__", &escape_html(title))
         .replace("__DATA__", &data)
 }
 
@@ -344,8 +344,8 @@ pub fn write_index(pages: &[(String, String)], out_dir: &Path) -> io::Result<Pat
         .map(|(file, title)| {
             format!(
                 "<li><a href=\"{}\">{}</a></li>\n",
-                html_escape(file),
-                html_escape(title)
+                escape_html(file),
+                escape_html(title)
             )
         })
         .collect();
@@ -360,13 +360,6 @@ pub fn write_index(pages: &[(String, String)], out_dir: &Path) -> io::Result<Pat
     let path = out_dir.join("index.html");
     fs::write(&path, html)?;
     Ok(path)
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 const TEMPLATE: &str = r##"<!DOCTYPE html>

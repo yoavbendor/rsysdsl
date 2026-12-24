@@ -15,6 +15,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use sysml_core::units::{convert, parse_unit};
+
 pub use crate::index::{simple, Index};
 use crate::{AttributeUsage, Multiplicity, PartDef, PartUsage, PortUsage, ValueKind};
 
@@ -135,12 +137,6 @@ impl Feature {
         f.value.as_ref().map(|(v, _)| v.as_str())
     }
 
-    /// Marks this feature and everything below it as read.
-    pub fn use_all(&self) {
-        self.used.set(true);
-        self.kids.values().for_each(Feature::use_all);
-    }
-
     /// The paths, this one or below it, of library features that the model gives a value and
     /// nothing has read. A part of which nothing was read is one path.
     pub fn unused(&self, path: &str, out: &mut Vec<String>) {
@@ -161,47 +157,8 @@ impl Feature {
 // Units
 // ---------------------------------------------------------------------------------------------
 
-/// Factor of `unit` to the base unit of its kind, and the base unit. Rates and sizes use the
-/// network's customary bases: bit/s and B.
-pub fn unit_base(unit: &str) -> Option<(f64, &'static str)> {
-    let u: String = unit.chars().filter(|c| !c.is_whitespace()).collect();
-    Some(match u.as_str() {
-        "" => (1.0, ""),
-        "s" => (1.0, "s"),
-        "ms" => (1e-3, "s"),
-        "us" | "μs" | "µs" => (1e-6, "s"),
-        "ns" => (1e-9, "s"),
-        "min" => (60.0, "s"),
-        "h" => (3600.0, "s"),
-        "Hz" => (1.0, "Hz"),
-        "kHz" => (1e3, "Hz"),
-        "MHz" => (1e6, "Hz"),
-        "GHz" => (1e9, "Hz"),
-        "bit/s" => (1.0, "bit/s"),
-        "kbit/s" => (1e3, "bit/s"),
-        "Mbit/s" => (1e6, "bit/s"),
-        "Gbit/s" => (1e9, "bit/s"),
-        "B/s" => (8.0, "bit/s"),
-        "B" | "byte" => (1.0, "B"),
-        "kB" => (1e3, "B"),
-        "KiB" => (1024.0, "B"),
-        "MB" => (1e6, "B"),
-        "MiB" => (1_048_576.0, "B"),
-        "bit" => (0.125, "B"),
-        "g" => (1e-3, "kg"),
-        "kg" => (1.0, "kg"),
-        "mm" => (1e-3, "m"),
-        "m" => (1.0, "m"),
-        "km" => (1e3, "m"),
-        "mW" => (1e-3, "W"),
-        "W" => (1.0, "W"),
-        "kW" => (1e3, "W"),
-        _ => return None,
-    })
-}
-
 /// `value [unit]` in `want` (the unit a field is declared with). A value without a unit is
-/// already in it.
+/// already in it. A field without a unit takes the number of the SI unit; for a size that of bytes.
 pub fn in_unit(value: &str, unit: Option<&str>, want: Option<&str>) -> Result<f64, String> {
     let (num, unit) = match value.find('[') {
         Some(i) => (
@@ -216,22 +173,15 @@ pub fn in_unit(value: &str, unit: Option<&str>, want: Option<&str>) -> Result<f6
     let Some(unit) = unit.filter(|u| !u.is_empty()) else {
         return Ok(x);
     };
-    let squash = |u: &str| u.replace(' ', "");
-    let Some(want) = want else {
-        // A field without a unit takes the plain number of a known unit.
-        let (f, _) =
-            unit_base(unit).ok_or_else(|| format!("unknown unit `{unit}` in `{value}`"))?;
-        return Ok(x * f);
+    let known = parse_unit(unit).ok_or_else(|| format!("unknown unit `{unit}` in `{value}`"))?;
+    let want = match want {
+        Some(want) => want,
+        None if known.dim == parse_unit("B").unwrap().dim => "B",
+        None => return known.scale.map(|f| x * f).ok_or_else(|| {
+            format!("`{value}` cannot be converted: write the number in the unit that is meant")
+        }),
     };
-    if squash(unit) == squash(want) {
-        return Ok(x);
-    }
-    let (f, base) = unit_base(unit).ok_or_else(|| format!("unknown unit `{unit}` in `{value}`"))?;
-    let (g, wanted) = unit_base(want).ok_or_else(|| format!("expected [{want}], got [{unit}]"))?;
-    if base != wanted {
-        return Err(format!("expected a value in [{want}], got [{unit}]"));
-    }
-    Ok(if f == g { x } else { x * f / g })
+    convert(x, unit, want).ok_or_else(|| format!("expected a value in [{want}], got [{unit}]"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -321,7 +271,7 @@ impl Body {
     }
 
     /// The part `:>> name` of this body, created when missing.
-    pub fn redefined_part(&mut self, name: &str) -> &mut PartUsage {
+    fn redefined_part(&mut self, name: &str) -> &mut PartUsage {
         let at = self
             .parts
             .iter()
@@ -522,7 +472,7 @@ pub trait SysmlValue: Sized {
 
 /// The items of a SysML list value `(a, "b, c")`: split on commas outside quotes. Each keeps its
 /// quotes.
-pub fn list_items(raw: &str) -> Vec<String> {
+fn list_items(raw: &str) -> Vec<String> {
     let v = raw.trim();
     let v = v
         .strip_prefix('(')
@@ -561,7 +511,7 @@ pub fn list_items(raw: &str) -> Vec<String> {
 }
 
 /// A SysML string literal's text; other text as it is.
-pub fn unquote(raw: &str) -> String {
+fn unquote(raw: &str) -> String {
     let t = raw.trim();
     let Some(inner) = t
         .strip_prefix('"')

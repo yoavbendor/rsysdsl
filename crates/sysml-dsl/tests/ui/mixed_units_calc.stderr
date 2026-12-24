@@ -1,0 +1,16 @@
+error[E0080]: evaluation panicked: mixed units in `+`: `rover.body` is in [kg], but `payload` is in [g] (the numbers are used as they are, never converted)
+              help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
+   --> tests/ui/mixed_units_calc.rs:16:5
+    |
+ 16 |     rover.body + payload
+    |     ^^^^^ evaluation of `_` failed inside this call
+    |
+note: inside `assert_same_unit`
+ --> $RUST/core/src/panic.rs
+  |
+  = note: the failure occurred here
+  |
+ ::: $WORKSPACE/crates/sysml-core/src/units.rs
+  |
+  |         panic!("{}", m.as_str());
+  |         ------------------------ in this macro invocation

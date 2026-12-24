@@ -87,14 +87,6 @@ impl std::str::FromStr for Allow {
     }
 }
 
-impl PortSpec {
-    /// Lower a checked Rust model policy into the legacy simulator fields.
-    pub fn apply_queue_policy(&mut self, policy: &crate::model::EgressQueuePolicy) {
-        self.port.pcp_to_queue = Some(*policy.pcp_to_queue());
-        self.queue_capacity_b = policy.capacities().map(|c| c.map(|b| b.bytes() as f64));
-    }
-}
-
 /// VLAN-aware unicast forwarding for a bridge.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L2Forwarding {

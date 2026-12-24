@@ -294,7 +294,7 @@ fn chooses_egress_or_queue(b: &Bridge) -> bool {
 
 impl NetSim {
     /// See the module documentation.
-    pub fn burst_report(&self) -> BurstReport {
+    fn burst_report(&self) -> BurstReport {
         let mut notes = Vec::new();
         // The analysis follows each stream's route and its PCP's queue. One bridge that decides
         // otherwise changes the load of every queue behind it, so no bound would be safe.

@@ -1,12 +1,18 @@
-//! `net-config`: write NetSensorsRef-shaped SysML v2 for any point of the target space.
+//! `net-config`: a network of the reference's shape for any point of the target space.
 //!
-//! The output is ordinary, editable model text with explicit parts, links, `#stream` flows and
-//! `allocate` statements (routing by shortest path). Nothing about it is special to the
-//! simulator: the simulator reads it back through lift and [`crate::elaborate`].
+//! [`network`] builds the Rust model and [`build`] writes it as SysML. The result is ordinary,
+//! editable model text with explicit parts, links, `#stream` flows and `allocate` statements
+//! (routing by shortest path). Nothing about it is special to the simulator.
 
 use std::collections::VecDeque;
-use std::fmt::Write as _;
 
+use sysml_dsl::ir::PackageMember;
+
+use crate::net::import::ImportedPart;
+use crate::net::reference::{
+    EcuPart, SensorA2M10, SensorB8M20, SensorC32M30, SensorD128M30, SteeringActuator,
+};
+use crate::net::*;
 use crate::sim::Rng;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,19 +54,14 @@ pub struct BuilderParams {
     pub mix: [u32; 4],
     pub switches: u32,
     pub topology: Topology,
+    /// `ecu1` is the grandmaster, `ecu2` (or `ecu1` when alone) the controller; the others and
+    /// `ecu1` receive the streams that are not for control.
     pub ecus: u32,
     pub ip: IpMode,
     pub phases: Phases,
-    /// `paced`, `perLineBurst` or `singleBurst`; None keeps the library default.
-    pub pattern: Option<String>,
-    /// `timeAware` or `transparent`.
-    pub bridge_kind: String,
-    pub duration_s: f64,
-    pub warmup_s: f64,
-    pub seed: u64,
-    /// `off`, `summary`, `events` or `full`.
-    pub trace_level: String,
-    pub trace_sample_interval_s: f64,
+    pub pattern: TxPattern,
+    pub bridge_kind: BridgeKind,
+    pub sim: SimulationConfig,
 }
 
 impl Default for BuilderParams {
@@ -75,617 +76,327 @@ impl Default for BuilderParams {
             ecus: 2,
             ip: IpMode::Mixed,
             phases: Phases::Coherent,
-            pattern: None,
-            bridge_kind: "timeAware".into(),
-            duration_s: 10.0,
-            warmup_s: 2.0,
-            seed: 1,
-            trace_level: "events".into(),
-            trace_sample_interval_s: 1.0e-3,
+            pattern: TxPattern::PerLineBurst,
+            bridge_kind: BridgeKind::TimeAware,
+            sim: SimulationConfig {
+                duration_s: 10.0,
+                warmup_s: 2.0,
+                seed: 1,
+                trace_level: TraceLevel::Events,
+                trace_sample_interval_s: 1.0e-3,
+            },
         }
     }
 }
 
-struct Class {
-    letter: char,
-    def: &'static str,
-    doc: &'static str,
-    fps: f64,
-    rate: &'static str,
-    period: f64,
-    period_txt: &'static str,
-    lines: u32,
-    payload: &'static str,
-    speed: &'static str,
-    pcp: Option<u8>,
-    v6_default: bool,
+/// The index of the control class.
+const CONTROL: usize = 2;
+
+/// A sensor of class A, B, C or D, and the name of its type.
+fn sensor_class(class: usize) -> (&'static str, Sensor) {
+    match class {
+        0 => ("SensorA2M10", SensorA2M10::default().sensor),
+        1 => ("SensorB8M20", SensorB8M20::default().sensor),
+        CONTROL => ("SensorC32M30", SensorC32M30::default().sensor),
+        _ => ("SensorD128M30", SensorD128M30::default().sensor),
+    }
 }
 
-const CLASSES: [Class; 4] = [
-    Class {
-        letter: 'a',
-        def: "SensorA2M10",
-        doc: "2 Mbit/s at 10 fps, unfragmented 1472 B datagrams over 100BASE-T1.",
-        fps: 10.0,
-        rate: "2.0E6",
-        period: 0.1,
-        period_txt: "0.1",
-        lines: 16,
-        payload: "1472.0",
-        speed: "100.0E6",
-        pcp: None,
-        v6_default: false,
-    },
-    Class {
-        letter: 'b',
-        def: "SensorB8M20",
-        doc: "8 Mbit/s at 20 fps, 8 KiB datagrams (fragmented).",
-        fps: 20.0,
-        rate: "8.0E6",
-        period: 0.05,
-        period_txt: "0.05",
-        lines: 32,
-        payload: "8192.0",
-        speed: "100.0E6",
-        pcp: None,
-        v6_default: true,
-    },
-    Class {
-        letter: 'c',
-        def: "SensorC32M30",
-        doc: "32 Mbit/s at 30 fps; control input. 1472 B datagrams.",
-        fps: 30.0,
-        rate: "32.0E6",
-        period: 0.033333,
-        period_txt: "0.033333",
-        lines: 64,
-        payload: "1472.0",
-        speed: "1.0E9",
-        pcp: Some(5),
-        v6_default: false,
-    },
-    Class {
-        letter: 'd',
-        def: "SensorD128M30",
-        doc: "128 Mbit/s at 30 fps, 63 KiB datagrams (44 IPv4 fragments each).",
-        fps: 30.0,
-        rate: "128.0E6",
-        period: 0.033333,
-        period_txt: "0.033333",
-        lines: 128,
-        payload: "64000.0",
-        speed: "1.0E9",
-        pcp: None,
-        v6_default: false,
-    },
+const DOCS: [(&str, &str); 7] = [
+    (
+        "SensorA2M10",
+        "2 Mbit/s at 10 fps, unfragmented 1472 B datagrams over 100BASE-T1.",
+    ),
+    (
+        "SensorB8M20",
+        "8 Mbit/s at 20 fps, 8 KiB datagrams (fragmented).",
+    ),
+    (
+        "SensorC32M30",
+        "32 Mbit/s at 30 fps; control input. 1472 B datagrams.",
+    ),
+    (
+        "SensorD128M30",
+        "128 Mbit/s at 30 fps, 63 KiB datagrams (44 IPv4 fragments each).",
+    ),
+    (
+        "TsnBridge",
+        "1 GbE bridge, strict priority, 8 queues, shared buffer.",
+    ),
+    ("Ecu", "Sensor fusion and control computer."),
+    (
+        "SteeringActuator",
+        "Steering actuator; safe state on command timeout.",
+    ),
 ];
 
-/// SysML real literal (`2.5E-8`, `0.0125`).
-fn real(x: f64) -> String {
-    if x == 0.0 {
-        return "0.0".into();
-    }
-    if (1e-3..1e6).contains(&x.abs()) {
-        let s = format!("{x}");
-        if s.contains('.') {
-            s
-        } else {
-            format!("{s}.0")
-        }
-    } else {
-        let s = format!("{x:E}");
-        match s.split_once('E') {
-            Some((m, e)) if !m.contains('.') => format!("{m}.0E{e}"),
-            _ => s,
-        }
-    }
-}
-
-struct Graph {
-    names: Vec<String>,
-    /// (node a, port a, node b, port b, link name, propagation delay)
-    links: Vec<(usize, String, usize, String, String, f64)>,
-}
-
-impl Graph {
-    fn path(&self, src: usize, dst: usize) -> Option<Vec<usize>> {
-        let n = self.names.len();
-        let is_switch = |i: usize| self.names[i].starts_with("sw");
-        let mut prev = vec![None; n];
-        let mut seen = vec![false; n];
-        seen[src] = true;
-        let mut q = VecDeque::from([src]);
-        while let Some(u) = q.pop_front() {
-            if u == dst {
-                break;
-            }
-            if u != src && !is_switch(u) {
-                continue;
-            }
-            for (li, l) in self.links.iter().enumerate() {
-                let v = if l.0 == u {
-                    l.2
-                } else if l.2 == u {
-                    l.0
-                } else {
-                    continue;
-                };
-                if !seen[v] {
-                    seen[v] = true;
-                    prev[v] = Some((u, li));
-                    q.push_back(v);
-                }
-            }
-        }
-        if !seen[dst] {
-            return None;
-        }
-        let mut out = Vec::new();
-        let mut cur = dst;
-        while cur != src {
-            let (u, li) = prev[cur]?;
-            out.push(li);
-            cur = u;
-        }
-        out.reverse();
-        Some(out)
-    }
-}
-
-/// Write the configuration as SysML v2 text (one package that imports `SysmlStdNet`).
+/// The configuration as SysML text: one package that imports `SysmlStdNet`.
 pub fn build(p: &BuilderParams) -> Result<String, String> {
+    let mut model = network(p)?.to_sysml_model()?;
+    let package = &mut model.packages[0];
+    package.name = p.package.clone();
+    package.doc = Some(format!(
+        "Generated by `rsysdsl net-config`: {} sensors (mix A:B:C:D = {}), {} switch(es) ({:?}), \
+         {} ECU(s), IP {:?}, phases {:?}. Every value can be edited; a value that is not here is \
+         the default of SysmlStdNet.",
+        p.sensors,
+        p.mix.map(|w| w.to_string()).join(":"),
+        p.switches,
+        p.topology,
+        p.ecus,
+        p.ip,
+        p.phases
+    ));
+    for member in &mut package.members {
+        if let PackageMember::PartDef(def) = member {
+            let doc = DOCS.iter().find(|(name, _)| *name == def.name);
+            def.doc = doc.map(|(_, doc)| doc.to_string());
+        }
+    }
+    Ok(sysml_emit::emit_model(&model))
+}
+
+/// The configuration as a model.
+pub fn network(p: &BuilderParams) -> Result<Network, String> {
     if p.sensors == 0 || p.switches == 0 || p.ecus == 0 {
         return Err("sensors, switches and ecus must be >= 1".into());
     }
     if p.mix.iter().sum::<u32>() == 0 {
         return Err("--mix needs at least one non-zero weight".into());
     }
-    if !matches!(p.bridge_kind.as_str(), "timeAware" | "transparent") {
-        return Err(format!(
-            "bridge kind `{}`: timeAware or transparent",
-            p.bridge_kind
-        ));
-    }
-    if let Some(pat) = &p.pattern {
-        if !matches!(pat.as_str(), "paced" | "perLineBurst" | "singleBurst") {
-            return Err(format!(
-                "pattern `{pat}`: paced, perLineBurst or singleBurst"
-            ));
-        }
-    }
-    if !matches!(
-        p.trace_level.as_str(),
-        "off" | "summary" | "events" | "full"
-    ) {
-        return Err(format!("trace level `{}`", p.trace_level));
-    }
+    let mut net = Network::new(&p.system);
+    net.sim = p.sim.clone();
+    let sensors = sensor_names(p);
+    add_nodes(&mut net, p, &sensors);
+    add_links(&mut net, p, &sensors);
+    add_streams(&mut net, p, &sensors)?;
 
-    // ---- sensor counts per class (largest remainder) ----
-    let wsum: u32 = p.mix.iter().sum();
-    let mut counts: Vec<u32> = p.mix.iter().map(|w| p.sensors * w / wsum).collect();
-    let mut rem: Vec<(u32, usize)> = p
-        .mix
-        .iter()
-        .enumerate()
-        .map(|(i, w)| ((p.sensors * w) % wsum, i))
-        .collect();
-    rem.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut left = p.sensors - counts.iter().sum::<u32>();
-    for (_, i) in rem {
-        if left == 0 {
-            break;
-        }
-        if p.mix[i] > 0 {
-            counts[i] += 1;
-            left -= 1;
-        }
-    }
-    // Interleave classes (a1, b1, c1, d1, a2, ...) so every switch gets a mix.
-    let mut sensors: Vec<(usize, String)> = Vec::new();
-    let maxc = *counts.iter().max().unwrap();
-    for k in 1..=maxc {
-        for (ci, c) in CLASSES.iter().enumerate() {
-            if k <= counts[ci] {
-                sensors.push((ci, format!("{}{k}", c.letter)));
-            }
-        }
-    }
-
-    // ---- topology ----
-    let ns = p.switches as usize;
-    let mut names: Vec<String> = (1..=ns).map(|i| format!("sw{i}")).collect();
-    let mut next_port = vec![1usize; ns];
-    let mut take_port = |sw: usize| -> String {
-        let s = format!("p{}", next_port[sw]);
-        next_port[sw] += 1;
-        s
+    net.gptp.name = "gptp".into();
+    net.gptp.grandmaster = Some("ecu1".into());
+    let synced = RequirementKind::SyncAccuracy {
+        max_offset_s: 1.0e-6,
+        settle_time_s: p.sim.warmup_s,
     };
-    let mut links = Vec::new();
-    let mut trunk = |a: usize, b: usize, take: &mut dyn FnMut(usize) -> String| {
-        let (pa, pb) = (take(a), take(b));
-        links.push((a, pa, b, pb, format!("t{}_{}", a + 1, b + 1), 5.0e-8));
-    };
-    match p.topology {
-        Topology::Star => (1..ns).for_each(|i| trunk(0, i, &mut take_port)),
-        Topology::Line => (1..ns).for_each(|i| trunk(i - 1, i, &mut take_port)),
-        Topology::Ring => {
-            (1..ns).for_each(|i| trunk(i - 1, i, &mut take_port));
-            if ns >= 3 {
-                trunk(ns - 1, 0, &mut take_port);
-            }
-        }
-        Topology::Tree => (1..ns).for_each(|i| trunk((i - 1) / 2, i, &mut take_port)),
-    }
-    let mut attach =
-        |name: String, sw: usize, prop: f64, names: &mut Vec<String>, links: &mut Vec<_>| {
-            let idx = names.len();
-            names.push(name.clone());
-            let port = take_port(sw);
-            links.push((idx, "eth".to_string(), sw, port, format!("l{name}"), prop));
-            idx
-        };
-    // The k-th sensor of every class goes to switch (k-1) mod N (NetSensorsRef layout).
-    let mut sensor_ix = Vec::new();
-    for (_, name) in &sensors {
-        let k: usize = name[1..].parse().unwrap_or(1);
-        sensor_ix.push(attach(
-            name.clone(),
-            (k - 1) % ns,
-            2.5e-8,
-            &mut names,
-            &mut links,
-        ));
-    }
-    let mut ecu_ix = Vec::new();
-    for j in 0..p.ecus as usize {
-        ecu_ix.push(attach(
-            format!("ecu{}", j + 1),
-            j % ns,
-            1.0e-8,
-            &mut names,
-            &mut links,
-        ));
-    }
-    let act_ix = attach("act1".into(), ns - 1, 1.5e-8, &mut names, &mut links);
-    let graph = Graph { names, links };
-    let ports_needed = next_port.iter().max().copied().unwrap_or(1) - 1;
-    let bridge_ports = ports_needed.max(8);
-
-    // ---- streams ----
-    let controller = if p.ecus >= 2 { 1 } else { 0 };
-    let fusion: Vec<usize> = (0..p.ecus as usize)
-        .filter(|j| *j != controller || p.ecus == 1)
-        .collect();
-    struct St {
-        name: String,
-        from: usize,
-        to: usize,
-        control: bool,
-    }
-    let mut streams = Vec::new();
-    let mut fi = 0;
-    for (k, (ci, name)) in sensors.iter().enumerate() {
-        let control = CLASSES[*ci].letter == 'c';
-        let to = if control {
-            ecu_ix[controller]
-        } else {
-            let e = ecu_ix[fusion[fi % fusion.len()]];
-            fi += 1;
-            e
-        };
-        streams.push(St {
-            name: format!("s{name}"),
-            from: sensor_ix[k],
-            to,
-            control,
-        });
-    }
-    let has_control = sensors.iter().any(|(ci, _)| CLASSES[*ci].letter == 'c');
-
-    // ---- text ----
-    let mut o = String::new();
-    let w = &mut o;
-    let _ = writeln!(w, "/*");
-    let _ = writeln!(
-        w,
-        " * {} - generated by `rsysdsl net-config`: {} sensors (mix A:B:C:D = {}:{}:{}:{}), {} switch(es) ({:?}),",
-        p.package, p.sensors, p.mix[0], p.mix[1], p.mix[2], p.mix[3], p.switches, p.topology
-    );
-    let _ = writeln!(
-        w,
-        " * {} ECU(s), IP {:?}, phases {:?}, bridges {}. Every value is an editable model value.",
-        p.ecus, p.ip, p.phases, p.bridge_kind
-    );
-    let _ = writeln!(w, " */");
-    let _ = writeln!(w, "package {} {{", p.package);
-    for imp in ["ScalarValues", "ISQ", "SI", "SysmlStdNet"] {
-        let _ = writeln!(w, "    private import {imp}::*;");
-    }
-    let _ = writeln!(w);
-    let _ = writeln!(w, "    abstract part def SensorBase :> NetworkedSensor {{");
-    let _ = writeln!(w, "        attribute :>> release {{");
-    let _ = writeln!(w, "            :>> phase default 0.0 [s];");
-    let _ = writeln!(w, "            :>> activeFraction default 0.9;");
-    let pat = p.pattern.as_deref().unwrap_or("perLineBurst");
-    let _ = writeln!(w, "            :>> pattern default TxPattern::{pat};");
-    let _ = writeln!(w, "        }}");
-    let _ = writeln!(w, "        attribute :>> packetization {{");
-    let _ = writeln!(w, "            :>> ipVersion default IpVersion::ipv4;");
-    let _ = writeln!(w, "            :>> mtu default 1500.0 [B];");
-    let _ = writeln!(w, "            :>> vlanTagged default true;");
-    let _ = writeln!(w, "            :>> pcp default 4;");
-    let _ = writeln!(w, "        }}");
-    let _ = writeln!(w, "        part :>> clock {{");
-    let _ = writeln!(
-        w,
-        "            :>> timestampPoint default TimestampPoint::phy;"
-    );
-    let _ = writeln!(w, "            :>> timestampResolution default 8.0E-9 [s];");
-    let _ = writeln!(w, "            :>> nominalDriftPpm default 30.0;");
-    let _ = writeln!(w, "        }}");
-    let _ = writeln!(w, "    }}");
-    for (ci, c) in CLASSES.iter().enumerate() {
-        if counts[ci] == 0 {
-            continue;
-        }
-        let v6 = match p.ip {
-            IpMode::V4 => false,
-            IpMode::V6 => true,
-            IpMode::Mixed => c.v6_default,
-        };
-        let _ = writeln!(w, "    part def {} :> SensorBase {{", c.def);
-        let _ = writeln!(w, "        doc /* {} */", c.doc);
-        let _ = writeln!(w, "        :>> frameRate = {} [Hz];", real(c.fps));
-        let _ = writeln!(w, "        :>> avgDataRate = {} [bit/s];", c.rate);
-        let _ = writeln!(
-            w,
-            "        attribute :>> release {{ :>> period = {} [s]; :>> linesPerFrame = {}; }}",
-            c.period_txt, c.lines
-        );
-        let mut pk = format!(":>> udpPayloadPerDatagram = {} [B];", c.payload);
-        if v6 {
-            pk = format!(":>> ipVersion = IpVersion::ipv6; {pk}");
-        }
-        if let Some(pcp) = c.pcp {
-            pk.push_str(&format!(" :>> pcp = {pcp};"));
-        }
-        let _ = writeln!(w, "        attribute :>> packetization {{ {pk} }}");
-        let _ = writeln!(
-            w,
-            "        port :>> eth {{ :>> linkSpeed = {} [bit/s]; }}",
-            c.speed
-        );
-        let _ = writeln!(w, "    }}");
-    }
-    let _ = writeln!(w, "    part def TsnBridge :> Bridge {{");
-    let _ = writeln!(
-        w,
-        "        doc /* {bridge_ports}-port 1 GbE bridge, strict priority, 8 queues, shared buffer. */"
-    );
-    let _ = writeln!(w, "        :>> kind = BridgeKind::{};", p.bridge_kind);
-    let _ = writeln!(
-        w,
-        "        :>> forwarding = ForwardingMode::storeAndForward;"
-    );
-    let _ = writeln!(w, "        :>> sharedBuffer = 1.0E6 [B];");
-    for i in 1..=bridge_ports {
-        let _ = writeln!(w, "        port p{i} :> ports;");
-    }
-    let _ = writeln!(w, "    }}");
-    let _ = writeln!(w, "    part def Ecu :> ControlEcu {{");
-    let _ = writeln!(w, "        doc /* Sensor fusion and control computer. */");
-    let _ = writeln!(w, "        :>> cores = 4;");
-    let _ = writeln!(
-        w,
-        "        port :>> eth {{ :>> linkSpeed = 1.0E9 [bit/s]; }}"
-    );
-    let _ = writeln!(w, "    }}");
-    let _ = writeln!(w, "    part def SteeringActuator :> Actuator {{");
-    let _ = writeln!(
-        w,
-        "        doc /* Steering actuator; safe state on command timeout. */"
-    );
-    let _ = writeln!(w, "        :>> commandTimeout = 0.1 [s];");
-    let _ = writeln!(w, "        :>> responseTime = 0.005 [s];");
-    let _ = writeln!(
-        w,
-        "        port :>> eth {{ :>> linkSpeed = 100.0E6 [bit/s]; }}"
-    );
-    let _ = writeln!(w, "    }}");
-    let _ = writeln!(w);
-    let _ = writeln!(w, "    part {} {{", p.system);
-    let _ = writeln!(
-        w,
-        "        doc /* Generated configuration; the simulator and `net-check` take this part as input. */"
-    );
-    let mut rng = Rng::for_path(p.seed, "net-config.phases");
-    let n_sensors = sensors.len().max(1);
-    for (k, (ci, name)) in sensors.iter().enumerate() {
-        let c = &CLASSES[*ci];
-        let phase = match p.phases {
-            Phases::Coherent => 0.0,
-            Phases::Staggered => (k as f64 / n_sensors as f64) * c.period,
-            Phases::Random => (rng.unit() * c.period * 1e6).floor() * 1e-6,
-        };
-        if phase == 0.0 {
-            let _ = writeln!(w, "        part {name} : {};", c.def);
-        } else {
-            let _ = writeln!(
-                w,
-                "        part {name} : {} {{ attribute :>> release {{ :>> phase = {} [s]; }} }}",
-                c.def,
-                real((phase * 1e6).round() * 1e-6)
-            );
-        }
-    }
-    for i in 1..=ns {
-        let _ = writeln!(w, "        part sw{i} : TsnBridge;");
-    }
-    for j in 1..=p.ecus {
-        let role = if j == 1 {
-            "Grandmaster and sensor fusion."
-        } else if j as usize == controller + 1 {
-            "Closed-loop controller."
-        } else {
-            "Sensor fusion."
-        };
-        let _ = writeln!(
-            w,
-            "        part ecu{j} : Ecu {{ doc /* {role} */ :>> isGrandmasterCapable = {}; }}",
-            j == 1
-        );
-    }
-    let _ = writeln!(w, "        part act1 : SteeringActuator;");
-    let _ = writeln!(w);
-    let _ = writeln!(w, "        part gptp : GptpDomain {{");
-    let _ = writeln!(w, "            attribute :>> profile {{");
-    let _ = writeln!(w, "                :>> logSyncInterval = -3;");
-    let _ = writeln!(w, "                :>> logPdelayReqInterval = 0;");
-    let _ = writeln!(w, "                :>> bmcaEnabled = false;");
-    let _ = writeln!(w, "                :>> ptpPcp = 7;");
-    let _ = writeln!(w, "            }}");
-    let _ = writeln!(w, "            ref :>> grandmaster = ecu1.clock;");
-    let _ = writeln!(w, "        }}");
-    let _ = writeln!(w);
-    for (a, pa, b, pb, name, prop) in &graph.links {
-        let _ = writeln!(
-            w,
-            "        interface {name} : EthLink connect {}.{pa} to {}.{pb} {{ attribute :>> propagationDelay = {} [s]; }}",
-            graph.names[*a],
-            graph.names[*b],
-            real(*prop)
-        );
-    }
-    let _ = writeln!(w);
-    let mut allocs = Vec::new();
-    for s in &streams {
-        let (crit, dl) = if s.control {
-            ("control", "0.005")
-        } else {
-            ("sensing", "0.02")
-        };
-        let _ = writeln!(
-            w,
-            "        #stream flow {} of UdpDatagram from {}.eth to {}.eth {{ :>> criticality = Criticality::{crit}; :>> deadline = {dl} [s]; }}",
-            s.name, graph.names[s.from], graph.names[s.to]
-        );
-        let path = graph
-            .path(s.from, s.to)
-            .ok_or_else(|| format!("no path for {}", s.name))?;
-        allocs.push((s.name.clone(), path));
-    }
-    let ctl = ecu_ix[controller];
-    let _ = writeln!(
-        w,
-        "        #stream flow cmd of UdpDatagram from {}.eth to act1.eth {{",
-        graph.names[ctl]
-    );
-    let _ = writeln!(w, "            :>> criticality = Criticality::control;");
-    let _ = writeln!(w, "            :>> deadline = 0.001 [s];");
-    let _ = writeln!(w, "            :>> bytesPerFrame = 64.0 [B];");
-    let _ = writeln!(
-        w,
-        "            attribute :>> release {{ :>> period = 0.033333 [s]; :>> phase = 0.005 [s]; :>> pattern = TxPattern::singleBurst; }}"
-    );
-    let _ = writeln!(
-        w,
-        "            attribute :>> packetization {{ :>> pcp = 6; }}"
-    );
-    let _ = writeln!(w, "        }}");
-    allocs.push((
-        "cmd".into(),
-        graph.path(ctl, act_ix).ok_or("no path for cmd")?,
-    ));
-    let _ = writeln!(w);
-    for (s, path) in &allocs {
-        let line: Vec<String> = path
-            .iter()
-            .map(|li| format!("allocate {s} to {};", graph.links[*li].4))
-            .collect();
-        let _ = writeln!(w, "        {}", line.join(" "));
-    }
-    if has_control {
-        let inputs: Vec<&str> = sensors
-            .iter()
-            .filter(|(ci, _)| CLASSES[*ci].letter == 'c')
-            .map(|(_, n)| n.as_str())
-            .collect();
-        let inputs = if inputs.len() == 1 {
-            inputs[0].to_string()
-        } else {
-            format!("({})", inputs.join(", "))
-        };
-        let _ = writeln!(w);
-        let _ = writeln!(w, "        part steering : ControlLoop {{");
-        let _ = writeln!(w, "            :>> samplePeriod = 0.033333 [s];");
-        let _ = writeln!(
-            w,
-            "            :>> executionModel = ExecutionModel::timeTriggered;"
-        );
-        let _ = writeln!(w, "            :>> delayCompensation = true;");
-        let _ = writeln!(w, "            :>> maxInputAge = 0.05 [s];");
-        let _ = writeln!(w, "            ref :>> controller = {};", graph.names[ctl]);
-        let _ = writeln!(w, "            ref :>> inputs = {inputs};");
-        let _ = writeln!(w, "            ref :>> outputs = act1;");
-        let _ = writeln!(w, "        }}");
-    }
-    let _ = writeln!(w);
-    let _ = writeln!(w, "        satisfy SyncWithin1us by gptp;");
-    if has_control {
-        let _ = writeln!(w, "        satisfy ControlStreamsOnTime by steering;");
-    }
-    let _ = writeln!(w);
-    let _ = writeln!(w, "        part sim : SimulationConfig {{");
-    let _ = writeln!(w, "            :>> duration = {} [s];", real(p.duration_s));
-    let _ = writeln!(w, "            :>> warmup = {} [s];", real(p.warmup_s));
-    let _ = writeln!(w, "            :>> seed = {};", p.seed);
-    let _ = writeln!(
-        w,
-        "            :>> traceLevel = TraceLevel::{};",
-        p.trace_level
-    );
-    let _ = writeln!(
-        w,
-        "            :>> traceSampleInterval = {} [s];",
-        real(p.trace_sample_interval_s)
-    );
-    let _ = writeln!(w, "        }}");
-    let _ = writeln!(w, "    }}");
-    let _ = writeln!(w);
-    let _ = writeln!(w, "    requirement SyncWithin1us : SyncAccuracy {{");
-    let _ = writeln!(
-        w,
-        "        doc /* All slaves within 1 us of the grandmaster after the warmup. */"
-    );
-    let _ = writeln!(w, "        :>> maxOffset = 1.0E-6 [s];");
-    let _ = writeln!(w, "        :>> settleTime = {} [s];", real(p.warmup_s));
-    let _ = writeln!(w, "    }}");
-    if has_control {
-        let _ = writeln!(
-            w,
-            "    requirement ControlStreamsOnTime : StreamDeadline {{"
-        );
-        let _ = writeln!(
-            w,
-            "        doc /* Control streams meet their deadline with at most 1e-6 frame loss. */"
-        );
-        let _ = writeln!(w, "        :>> maxLossRatio = 1.0E-6;");
-        let _ = writeln!(w, "    }}");
-    }
-    let _ = writeln!(w, "}}");
-    Ok(o)
+    net.satisfy("SyncWithin1us", "gptp", synced);
+    add_control_loop(&mut net, p, &sensors);
+    Ok(net)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::real;
+/// How many sensors each class gets (largest remainder).
+fn class_counts(p: &BuilderParams) -> [u32; 4] {
+    let sum: u32 = p.mix.iter().sum();
+    let mut counts = p.mix.map(|w| p.sensors * w / sum);
+    let mut by_remainder = [0, 1, 2, 3];
+    by_remainder.sort_by_key(|&i| std::cmp::Reverse((p.sensors * p.mix[i]) % sum));
+    let left = (p.sensors - counts.iter().sum::<u32>()) as usize;
+    let more = by_remainder.into_iter().filter(|&i| p.mix[i] > 0);
+    more.take(left).for_each(|i| counts[i] += 1);
+    counts
+}
 
-    #[test]
-    fn real_literals() {
-        assert_eq!(real(2.5e-8), "2.5E-8");
-        assert_eq!(real(0.0125), "0.0125");
-        assert_eq!(real(10.0), "10.0");
-        assert_eq!(real(1e9), "1.0E9");
-        assert_eq!(real(0.0), "0.0");
+/// Class, number in the class, and name of each sensor: a1, b1, c1, d1, a2, ...
+fn sensor_names(p: &BuilderParams) -> Vec<(usize, u32, String)> {
+    let counts = class_counts(p);
+    let all = (1..=p.sensors).flat_map(|k| (0..4).map(move |class| (class, k)));
+    all.filter(|&(class, k)| k <= counts[class])
+        .map(|(class, k)| (class, k, format!("{}{k}", ["a", "b", "c", "d"][class])))
+        .collect()
+}
+
+type Sensors = [(usize, u32, String)];
+
+fn add_nodes(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
+    let mut rng = Rng::for_path(p.sim.seed, "net-config.phases");
+    for (i, (class, _, name)) in sensors.iter().enumerate() {
+        let (type_name, mut sensor) = sensor_class(*class);
+        let period = sensor.release.period_s.unwrap_or_default();
+        let phase = match p.phases {
+            Phases::Coherent => 0.0,
+            Phases::Staggered => (i as f64 / sensors.len() as f64) * period,
+            Phases::Random => (rng.unit() * period * 1e6).floor() * 1e-6,
+        };
+        sensor.release.phase_s = (phase * 1e6).round() * 1e-6;
+        sensor.release.pattern = p.pattern;
+        match p.ip {
+            IpMode::V4 => sensor.packetization.ip_version = IpVersion::Ipv4,
+            IpMode::V6 => sensor.packetization.ip_version = IpVersion::Ipv6,
+            IpMode::Mixed => {}
+        }
+        let part = ImportedPart {
+            type_name: type_name.into(),
+            device: ImportedDevice::Sensor(sensor),
+        };
+        net.add_node(name, part);
     }
+    for i in 1..=p.switches {
+        // The links add the ports.
+        let bridge = Bridge {
+            kind: p.bridge_kind,
+            shared_buffer_b: Some(1.0e6),
+            ..Bridge::with_ports(0)
+        };
+        let part = ImportedPart {
+            type_name: "TsnBridge".into(),
+            device: ImportedDevice::Bridge(bridge),
+        };
+        net.add_node(&format!("sw{i}"), part);
+    }
+    for i in 1..=p.ecus {
+        let mut part = EcuPart::default();
+        part.ecu.station.grandmaster_capable = i == 1;
+        net.add_node(&format!("ecu{i}"), part);
+    }
+    net.add_node("act1", SteeringActuator::default());
+}
+
+/// Links the switches, then one node after the other to the next free port of its switch.
+fn add_links(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
+    let n = p.switches;
+    let mut used = vec![0; n as usize + 1];
+    let mut port = |switch: u32| {
+        used[switch as usize] += 1;
+        (format!("sw{switch}"), format!("p{}", used[switch as usize]))
+    };
+    let mut link = |name: String, a: (String, String), b: (String, String), delay: f64| {
+        let link = net.connect(&name, (&a.0, &a.1), (&b.0, &b.1));
+        link.propagation_delay_s = delay;
+    };
+    let mut trunks: Vec<(u32, u32)> = (2..=n)
+        .map(|i| match p.topology {
+            Topology::Star => (1, i),
+            Topology::Line | Topology::Ring => (i - 1, i),
+            Topology::Tree => (i / 2, i),
+        })
+        .collect();
+    if p.topology == Topology::Ring && n >= 3 {
+        trunks.push((n, 1));
+    }
+    for (a, b) in trunks {
+        link(format!("t{a}_{b}"), port(a), port(b), 5.0e-8);
+    }
+    // The k-th sensor of every class goes to the k-th switch (as NetSensorsRef), and so do ECUs.
+    let nth = |k: u32| (k - 1) % n + 1;
+    let sensors = sensors
+        .iter()
+        .map(|(_, k, name)| (name.clone(), nth(*k), 2.5e-8));
+    let ecus = (1..=p.ecus).map(|k| (format!("ecu{k}"), nth(k), 1.0e-8));
+    let others = std::iter::once(("act1".to_string(), n, 1.5e-8));
+    for (node, switch, delay) in sensors.chain(ecus).chain(others) {
+        let end = (node.clone(), "eth".to_string());
+        link(format!("l{node}"), end, port(switch), delay);
+    }
+    let ports = used.into_iter().max().unwrap_or(0).max(8);
+    for node in &mut net.nodes {
+        if let DeviceMut::Bridge(bridge) = node.part.device_mut() {
+            bridge.ports = Bridge::with_ports(ports).ports;
+        }
+    }
+}
+
+fn controller(p: &BuilderParams) -> &'static str {
+    match p.ecus {
+        1 => "ecu1",
+        _ => "ecu2",
+    }
+}
+
+/// A stream of every sensor to its ECU, and the command to the actuator.
+fn add_streams(net: &mut Network, p: &BuilderParams, sensors: &Sensors) -> Result<(), String> {
+    let ecus = (1..=p.ecus).map(|i| format!("ecu{i}"));
+    let fusion: Vec<String> = ecus.filter(|e| p.ecus == 1 || e != controller(p)).collect();
+    let mut next = fusion.iter().cycle();
+    for (class, _, name) in sensors {
+        let control = *class == CONTROL;
+        let to = match control {
+            true => controller(p),
+            false => next.next().expect("there is an ECU"),
+        };
+        let stream = net.stream(&format!("s{name}"), name, to);
+        (stream.criticality, stream.deadline_s) = match control {
+            true => (Criticality::Control, Some(0.005)),
+            false => (Criticality::Sensing, Some(0.02)),
+        };
+    }
+    let cmd = net.stream("cmd", controller(p), "act1");
+    cmd.criticality = Criticality::Control;
+    cmd.deadline_s = Some(0.001);
+    cmd.bytes_per_frame = Some(64.0);
+    cmd.release = Some(Release {
+        period_s: Some(0.033333),
+        phase_s: 0.005,
+        pattern: TxPattern::SingleBurst,
+        ..Release::default()
+    });
+    cmd.packetization = Some(Packetization {
+        pcp: 6,
+        ..Packetization::default()
+    });
+    let routes: Result<Vec<_>, String> = net
+        .streams
+        .iter()
+        .map(|s| {
+            shortest_path(net, &s.talker, &s.listener).ok_or(format!("no path for {}", s.name))
+        })
+        .collect();
+    for (stream, route) in net.streams.iter_mut().zip(routes?) {
+        stream.allocated = route;
+    }
+    Ok(())
+}
+
+/// The links from one node to another; only switches pass traffic on.
+fn shortest_path(net: &Network, from: &str, to: &str) -> Option<Vec<String>> {
+    // Every node reached, with the link and the node (its place here) that it was reached from.
+    let mut reached: Vec<(&str, Option<(&Link, usize)>)> = vec![(from, None)];
+    let mut queue = VecDeque::from([0]);
+    while let Some(at) = queue.pop_front() {
+        let node = reached[at].0;
+        if node == to {
+            let mut path = Vec::new();
+            let mut step = reached[at].1;
+            while let Some((link, before)) = step {
+                path.insert(0, link.name.clone());
+                step = reached[before].1;
+            }
+            return Some(path);
+        }
+        if at != 0 && !node.starts_with("sw") {
+            continue;
+        }
+        for link in &net.links {
+            let other = match (link.a.0.as_str(), link.b.0.as_str()) {
+                (a, b) if a == node => b,
+                (a, b) if b == node => a,
+                _ => continue,
+            };
+            if !reached.iter().any(|(n, _)| *n == other) {
+                queue.push_back(reached.len());
+                reached.push((other, Some((link, at))));
+            }
+        }
+    }
+    None
+}
+
+/// The steering loop over all control sensors, if there are any.
+fn add_control_loop(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
+    let control = sensors.iter().filter(|(class, ..)| *class == CONTROL);
+    let inputs: Vec<String> = control.map(|(_, _, name)| name.clone()).collect();
+    if inputs.is_empty() {
+        return;
+    }
+    net.loops.push(ControlLoop {
+        name: "steering".into(),
+        controller: controller(p).into(),
+        inputs,
+        outputs: vec!["act1".into()],
+        sample_period_s: Some(0.033333),
+        execution_model: ExecutionModel::TimeTriggered,
+        delay_compensation: true,
+        max_input_age_s: Some(0.05),
+    });
+    let on_time = RequirementKind::StreamDeadline {
+        max_loss_ratio: 1.0e-6,
+    };
+    net.satisfy("ControlStreamsOnTime", "steering", on_time);
 }

@@ -110,10 +110,6 @@ impl PacketBytes {
         self.provenance
     }
 
-    pub fn is_truncated(&self) -> bool {
-        self.captured_len() < self.original_len as usize
-    }
-
     /// Read only available bytes. A classifier must handle an error explicitly
     /// rather than treating unrecorded packet bytes as zero.
     pub fn range(&self, range: Range<usize>) -> Result<&[u8], PacketError> {
@@ -142,7 +138,6 @@ mod tests {
         let packet = PacketBytes::new(vec![0xaa, 0xbb], 64, PacketProvenance::Supplied).unwrap();
         assert_eq!(packet.captured_len(), 2);
         assert_eq!(packet.original_len(), 64);
-        assert!(packet.is_truncated());
         assert_eq!(packet.range(0..2).unwrap(), &[0xaa, 0xbb]);
         assert_eq!(
             packet.range(1..3),
@@ -165,7 +160,6 @@ mod tests {
             })
         );
         let packet = PacketBytes::new(vec![1, 2], 2, PacketProvenance::Synthetic).unwrap();
-        assert!(!packet.is_truncated());
         assert_eq!(
             packet.range(Range { start: 2, end: 1 }),
             Err(PacketError::InvalidRange { start: 2, end: 1 })

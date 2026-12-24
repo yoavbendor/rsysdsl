@@ -412,7 +412,7 @@ impl Packet {
     }
 
     /// Zero-copy view of the immutable tail bytes for [`PayloadDesc::Shared`] packets.
-    pub fn payload_slice(&self) -> Option<&PayloadSlice> {
+    fn payload_slice(&self) -> Option<&PayloadSlice> {
         match &self.payload {
             PayloadDesc::Shared(s) => Some(s),
             _ => None,

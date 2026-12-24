@@ -189,6 +189,19 @@ impl LifterCtx {
         }
     }
 
+    fn lift_perform(
+        &mut self,
+        context: (&str, &str, &str),
+        lines: &LineIndex,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> PerformAction {
+        let mut dropped = Dropped::new();
+        let performed = lift_perform_action(u, &mut dropped);
+        self.log_dropped(context, dropped, lines, m.span.start as usize);
+        performed
+    }
+
     /// Log every body member of `u` that the IR does not carry (so nothing is dropped silently).
     fn log_unconsumed(
         &mut self,
@@ -1042,7 +1055,7 @@ impl LifterCtx {
                     let (ty, _) = first_typed_by(&u.declaration);
                     let (value, unit) = if let Some(fv) = &u.value {
                         match &fv.expr.kind {
-                            ast::ExprKind::Bracket { target, arg } => {
+                            ast::ExprKind::Bracket { target, arg } if is_unit(arg) => {
                                 let val_str = print_expr_source(target, Dialect::Sysml);
                                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                                 let unit_clean = clean_lifted_unit(&unit_raw);
@@ -1370,7 +1383,7 @@ impl LifterCtx {
                 }
                 ast::UsageKind::Perform => {
                     self.stats.perform_actions += 1;
-                    pd.performs.push(lift_perform_action(u));
+                    pd.performs.push(self.lift_perform((file, pkg_name, &pd.name), lines, m, u));
                     LastMemberKind::Other
                 }
                 ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -1635,7 +1648,7 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                po.performs.push(lift_perform_action(sub));
+                                po.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
                             }
                             ast::UsageKind::AssertConstraint => {
                                 if let Some(expr) = extract_constraint_expr(sub) {
@@ -1780,7 +1793,7 @@ impl LifterCtx {
                             }
                             ast::UsageKind::Perform => {
                                 self.stats.perform_actions += 1;
-                                pu.performs.push(lift_perform_action(sub));
+                                pu.performs.push(self.lift_perform((file, pkg_name, &label), lines, m, sub));
                                 last_kind = LastMemberKind::Other;
                             }
                             ast::UsageKind::Interface | ast::UsageKind::Connection => {
@@ -2291,7 +2304,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
             ast::ValueKind::DefaultInitial => ValueKind::DefaultInitial,
         };
         match &fv.expr.kind {
-            ast::ExprKind::Bracket { target, arg } => {
+            ast::ExprKind::Bracket { target, arg } if is_unit(arg) => {
                 let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                 let unit_clean = clean_lifted_unit(&unit_raw);
@@ -2385,13 +2398,26 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
     })
 }
 
+/// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
+fn is_unit(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Literal(l) => !matches!(l, ast::Literal::String(_)),
+        ast::ExprKind::Ref(_) => true,
+        ast::ExprKind::Binary { lhs, rhs, .. } => is_unit(lhs) && is_unit(rhs),
+        ast::ExprKind::Unary { operand, .. } => is_unit(operand),
+        _ => false,
+    }
+}
+
 fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
     match s.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+        // `'a'::'b'`, or one name with `::` in it: only the quotes tell which.
+        Some(inner) if inner.contains("::") => s.to_string(),
         // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
-        Some(inner) => inner.to_string(),
+        Some(_) => sysmlv2_syntax::lexer::unescape(s),
         // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
         None => s.chars().filter(|c| !c.is_whitespace()).collect(),
     }
@@ -2452,13 +2478,21 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
     }
 }
 
-fn lift_perform_action(u: &ast::Usage) -> PerformAction {
-    let (ty, _) = first_typed_by(&u.declaration);
+fn lift_perform_action(u: &ast::Usage, dropped: &mut Dropped) -> PerformAction {
+    let said = lift_action_usage(u, dropped);
+    let detail = ActionUsage {
+        name: String::new(),
+        references: None,
+        type_name: None,
+        redefines: Vec::new(),
+        ..said
+    };
     PerformAction {
         name: u.declaration.id.name.as_ref().map(|n| n.value.clone()),
-        action_type: ty,
+        action_type: said.type_name,
         references: first_references(&u.declaration),
-        redefines: all_redefines(&u.declaration),
+        redefines: said.redefines,
+        detail: (detail != ActionUsage::default()).then_some(detail),
     }
 }
 
@@ -2671,9 +2705,11 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
     let ref_target = first_references(&u.declaration);
     let typed_target = first_typed_by(&u.declaration).0;
     let is_typed = ref_target.is_none() && typed_target.is_some();
+    let mut name = u.declaration.id.name.as_ref().map(|n| n.value.clone());
+    // `satisfy requirement r1;` names nothing else: `r1` is the requirement.
     let req = ref_target
-        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .or(typed_target)
+        .or_else(|| name.take())
         .unwrap_or_default();
     let (asserted, by) = match &u.detail {
         ast::UsageDetail::Satisfy { asserted, by, .. } => {
@@ -2709,6 +2745,7 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
     SatisfyStmt {
         asserted,
         is_typed,
+        name,
         requirement: req,
         by,
         bindings,
@@ -2717,8 +2754,8 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
 
 fn lift_verify(u: &ast::Usage) -> VerifyStmt {
     let req = first_references(&u.declaration)
-        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .or_else(|| first_typed_by(&u.declaration).0)
+        .or_else(|| u.declaration.id.name.as_ref().map(|n| n.value.clone()))
         .unwrap_or_default();
     VerifyStmt {
         requirement: req,

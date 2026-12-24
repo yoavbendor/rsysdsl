@@ -501,7 +501,7 @@ pub fn expand_struct(item: &ItemStruct, kv: &KvArgs) -> syn::Result<Expanded> {
 
 /// The fields as the ordinary expansion of a `values` type must see them: none of them, since
 /// [`expand_struct`] declares them.
-pub fn hide_fields(item: &mut ItemStruct) {
+fn hide_fields(item: &mut ItemStruct) {
     if let Fields::Named(named) = &mut item.fields {
         for f in &mut named.named {
             f.attrs = crate::util::strip_sysml_attrs(std::mem::take(&mut f.attrs));
@@ -854,7 +854,7 @@ pub fn expand_choice(a: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStr
 
         impl #ident {
             /// The SysML literal of the variant.
-            pub fn kind_literal(&self) -> &'static str {
+            fn kind_literal(&self) -> &'static str {
                 #[allow(unused_variables)]
                 match self { #(#kinds),* }
             }

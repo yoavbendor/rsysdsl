@@ -2,8 +2,7 @@
 //!
 //! This is the network vocabulary of `SysmlStdNet` written as Rust types. A model is ordinary
 //! Rust: it compiles, the compiler checks its types, and [`Network::to_spec`] lowers it into the
-//! simulator's resolved [`crate::spec::NetSpec`] with no SysML text in between
-//! (docs/plans/2026-12-18-rust-model-live-sim/DESIGN.md, step 1).
+//! simulator's resolved [`crate::spec::NetSpec`] with no SysML text in between.
 //!
 //! - Every type's `Default` is the `SysmlStdNet` library default, so a value left alone is the
 //!   library's visible default, never a simulator invention.
@@ -135,7 +134,7 @@ impl EthPort {
     }
 }
 
-// ---- live state: what a run writes into the model's instances (DESIGN §3.3) ----
+// ---- live state: what a run writes into the model's instances ----
 //
 // These fields are never lowered: the simulator writes them, the modeller and the part's laws
 // read them. A fresh model (and every run's start) has them at their defaults.
@@ -224,18 +223,6 @@ pub struct Evidence {
     pub pass: bool,
     pub measured: String,
     pub limit: String,
-}
-
-impl Egress {
-    /// A checked [`crate::model::EgressQueuePolicy`] as this node's egress setting.
-    /// Only a uniform capacity is representable here; the first queue's is used.
-    pub fn from_policy(p: &crate::model::EgressQueuePolicy) -> Self {
-        Self {
-            pcp_to_queue: Some(*p.pcp_to_queue()),
-            queue_capacity_b: p.capacities()[0].map(|c| c.bytes() as f64),
-            ..Self::default()
-        }
-    }
 }
 
 impl HostStack {

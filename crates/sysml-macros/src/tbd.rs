@@ -91,7 +91,7 @@ pub fn attr_marks(kv: &KvArgs, span: Span) -> syn::Result<Vec<TokenStream>> {
 }
 
 /// Parse one `#[sysml::tbd(reason = "...", owner = "...", resolve_by = "...")]`.
-pub fn parse_tbd_attr(attr: &Attribute) -> syn::Result<TokenStream> {
+fn parse_tbd_attr(attr: &Attribute) -> syn::Result<TokenStream> {
     let kv: KvArgs = attr.parse_args()?;
     let span = attr.span();
     for (k, _) in &kv.strings {

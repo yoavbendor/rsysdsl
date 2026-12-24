@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::product_line::ProductMatrix;
+use sysml_ir::escape_html;
 
 const BOX_H: f64 = 34.0;
 const GAP: f64 = 18.0;
@@ -44,10 +45,6 @@ fn width_of(label: &str, notes: &[String]) -> f64 {
     let longest = notes.iter().map(|n| n.chars().count()).max().unwrap_or(0);
     let chars = label.chars().count().max(longest * 10 / 12);
     (chars as f64 * 7.6 + 24.0).max(90.0)
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// `layer -> Variant` (a matrix cell) -> `Some("Variant")`.
@@ -186,7 +183,7 @@ fn center(band: &mut [Node], band_w: f64, page_w: f64) {
 }
 
 fn tag(products: &[String]) -> String {
-    format!("|{}|", products.iter().map(|p| esc(p)).collect::<Vec<_>>().join("|"))
+    format!("|{}|", products.iter().map(|p| escape_html(p)).collect::<Vec<_>>().join("|"))
 }
 
 fn draw_node(out: &mut String, n: &Node) {
@@ -196,16 +193,16 @@ fn draw_node(out: &mut String, n: &Node) {
         "<g class=\"node {cls}\" data-p=\"{}\" data-name=\"{}\"><rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{BOX_H}\" rx=\"6\"/>\
          <text x=\"{:.1}\" y=\"{:.1}\" class=\"label\">{}</text>",
         tag(&n.products),
-        esc(&n.label),
+        escape_html(&n.label),
         n.x,
         n.y,
         n.w,
         n.x + n.w / 2.0,
         n.y + BOX_H / 2.0 + 4.0,
-        esc(&n.label)
+        escape_html(&n.label)
     );
     for (i, note) in n.notes.iter().enumerate() {
-        let _ = write!(out, "<text x=\"{:.1}\" y=\"{:.1}\" class=\"note\">{}</text>", n.x + n.w / 2.0, n.y + BOX_H + 13.0 + 12.0 * i as f64, esc(note));
+        let _ = write!(out, "<text x=\"{:.1}\" y=\"{:.1}\" class=\"note\">{}</text>", n.x + n.w / 2.0, n.y + BOX_H + 13.0 + 12.0 * i as f64, escape_html(note));
     }
     out.push_str("</g>");
 }
@@ -269,15 +266,15 @@ pub fn product_line_html(m: &ProductMatrix, title: &str, selected: Option<&str>)
     svg.push_str("</svg>");
     let mut buttons = String::from("<button data-p=\"\" onclick=\"pick('')\">all</button>");
     for p in &m.products {
-        let _ = write!(buttons, "<button data-p=\"{0}\" onclick=\"pick('{0}')\">{0}</button>", esc(p));
+        let _ = write!(buttons, "<button data-p=\"{0}\" onclick=\"pick('{0}')\">{0}</button>", escape_html(p));
     }
-    let start = selected.map(esc).unwrap_or_default();
+    let start = selected.map(escape_html).unwrap_or_default();
     format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}</style></head><body>\
          <header><h1>{t}</h1><div class=\"picker\">{buttons}</div>\
          <div class=\"legend\">Lines: product → core and selected product features; core / feature → the modules it brings; \
          dashed: a module variant replaces the module.</div></header>\
          <div class=\"wrap\">{svg}</div><script>{SCRIPT}pick('{start}');</script></body></html>",
-        t = esc(title)
+        t = escape_html(title)
     )
 }

@@ -458,6 +458,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
             ::sysml_dsl::ir::SatisfyStmt {
                 asserted: #asserted,
                 is_typed: #is_typed,
+                name: ::std::option::Option::None,
                 requirement: #req_expr,
                 by: #by_tok,
                 bindings: ::std::vec![],

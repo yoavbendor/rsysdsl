@@ -18,7 +18,7 @@
 //!   and monitor door interlocks), looked up from the generated `PartDef::fmea` metadata.
 //!
 //! Scenario stimulus (not model values): the 120 s reheat duration and the door opening at
-//! t = 45 s come from `docs/DEVELOPMENT_PLAN.md` S3; the model has no cook-time attribute.
+//! t = 45 s are choices of this scenario; the model has no cook-time attribute.
 //! The fixed step `dt = 1 ms` is a solver choice fine enough to resolve the 5/8 ms latencies.
 //!
 //! Runner assumptions (not in the model; listed in every report via the module docs):
@@ -53,9 +53,9 @@ use microwave::microwave_model::*;
 pub const MODEL_NAME: &str = "MicrowaveModel";
 /// Fixed solver step [s].
 pub const DT_S: f64 = 0.001;
-/// Reheat duration [s] — scenario stimulus from `DEVELOPMENT_PLAN.md` S3 (no model attribute).
+/// Reheat duration [s] — scenario stimulus (no model attribute).
 pub const REHEAT_DURATION_S: f64 = 120.0;
-/// Door-opening time [s] — scenario stimulus from `DEVELOPMENT_PLAN.md` S3.
+/// Door-opening time [s] — scenario stimulus.
 pub const DOOR_OPEN_AT_S: f64 = 45.0;
 /// FMEA failure mode injected on the door interlocks (from the model's `#[sysml::fmea]`).
 pub const WELDED_CLOSED: &str = "ContactsWeldedClosed";

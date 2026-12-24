@@ -1,14 +1,5 @@
-//! C4.4: the PX4 example's cycle expectations and seeded fault, migrated from the builder
-//! example's tests (`crates/sysml-emit/tests/px4_fmuv6x_brownfield_tests.rs`, removed).
-//!
-//! | Builder test (before)                              | Macro path (after)                                  |
-//! | -------------------------------------------------- | --------------------------------------------------- |
-//! | Cycle 1 `validate_ir`: W001 x2, 0 errors           | `lint_model`: W001 on FmuFlightStack + Px4IoFailsafeMixer, 0 errors |
-//! | Cycle 1 audit: 0 validation errors                 | strict audit: 0 errors / 0 warnings                 |
-//! | Cycle 4 `validate_ir`: clean, 3 nodes, 6 parts    | `lint_model`: clean; 6 allocations, 6 parts emitted |
-//! | Cycle 4 emitted allocations and `latency = 0.2 s`  | emitted `allocation ...` lines and `latency default 0.2 [s]` |
-//! | Cycle 4 strict audit: 0 errors / 0 warnings        | strict audit: 0 errors / 0 warnings, no orphan requirements |
-//! | Negative: AI bypasses commander -> ASIL D, `E004`  | `lint_model` E004 on a macro-authored unguarded path |
+//! What lint and the strict audit say about the PX4 example at each of its stages, and about a
+//! fault put into it (AI data that bypasses the commander).
 
 use px4_fmuv6x::{build_cycle1_model, build_cycle4_model, px4_requirements, px4_types};
 use sysml_dsl::prelude::*;

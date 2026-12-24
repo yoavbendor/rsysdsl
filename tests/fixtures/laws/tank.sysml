@@ -35,7 +35,9 @@ package Tank {
 
     item def KnobTurned {
         attribute 'to' : Level;
-        attribute power : Real;
+        attribute power : Real {
+            @SysmlStdUnits::Unit { symbol = "s"; }
+        }
     }
 
     action def Turn {

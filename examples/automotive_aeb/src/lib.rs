@@ -1,6 +1,5 @@
 //! Two-stage automotive AEB (Autonomous Emergency Braking) SW/HW execution model, authored with
-//! macros on `sysml-std`'s `SysmlStdSoftware` package (C4.3: migrated from the former
-//! `SwHwSystem` builder example `crates/sysml-emit/examples/automotive_progressive.rs`).
+//! macros on `sysml-std`'s `SysmlStdSoftware` package.
 //!
 //! - **Stage 1 (shallow)** — packages `AebTypes`, `AebRequirements`, `AebShallow`: perception AI,
 //!   brake safety monitor (guardrail) and brake actuator wired by typed data links, with the

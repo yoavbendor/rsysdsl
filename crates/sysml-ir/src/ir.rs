@@ -52,22 +52,6 @@ impl Import {
             wildcard: ImportWildcard::Star,
         }
     }
-
-    pub fn private_recursive(target: impl Into<String>) -> Self {
-        Self {
-            visibility: Visibility::Private,
-            target: target.into(),
-            wildcard: ImportWildcard::RecursiveStar,
-        }
-    }
-
-    pub fn private_item(target: impl Into<String>) -> Self {
-        Self {
-            visibility: Visibility::Private,
-            target: target.into(),
-            wildcard: ImportWildcard::None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -838,6 +822,9 @@ pub struct PerformAction {
     pub action_type: Option<String>,
     pub references: Option<String>,
     pub redefines: Vec<String>,
+    /// What else it says: its multiplicity, arguments and steps. The name and the type stand above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ActionUsage>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -967,6 +954,9 @@ pub struct SatisfyStmt {
     pub asserted: bool,
     #[serde(default)]
     pub is_typed: bool,
+    /// `r1` in `satisfy requirement r1 : Req;`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub requirement: String,
     pub by: Option<String>,
     /// C3 / D6: requirement attributes bound to design values of the satisfying part. Emitted as

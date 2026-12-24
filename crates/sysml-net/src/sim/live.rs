@@ -841,6 +841,7 @@ impl NetSim {
         }
         for node in &new.nodes {
             mcu::validate(node)?;
+            super::classify::validate_queue_maps(node)?;
         }
         let now = self.now_ns;
         let sys = self.spec.system.clone();

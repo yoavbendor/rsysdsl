@@ -13,7 +13,7 @@ use sysml_dsl::ir::{EnumDef, Model, Package, PackageMember, PartDef};
 pub const REST: &str = include_str!("../sysml/SysmlStdNetRest.sysml");
 
 /// The library package: the vocabulary's definitions, then what only SysML has.
-pub fn std_net_package() -> Result<Package, String> {
+fn std_net_package() -> Result<Package, String> {
     let mut library = crate::net::vocabulary::net_vocabulary::sysml_package();
     let units = [("SysmlStdNetRest.sysml".to_string(), REST.to_string())];
     let rest = sysml_lift::lift_sysml_units(&units);

@@ -73,17 +73,32 @@ impl SysmlPortCore for NoInterfaceEnds {
 pub trait FieldNames {
     /// The name that would follow, and the real one.
     const RENAMED: &'static [(&'static str, &'static str)];
-    /// The plain numbers that are in a unit.
+    /// The fields that are in a unit.
     const UNITS: &'static [UnitOfField];
 }
 
-/// A field that is a plain number in Rust and has a unit in the model.
+/// A field that has a unit in the model.
 pub struct UnitOfField {
     pub field: &'static str,
     pub sysml: &'static str,
     pub unit: &'static str,
     /// SysML has it as a quantity (`:> ISQ::duration`), not as a number with a note of its unit.
     pub is_quantity: bool,
+    /// A `f64` or another plain number in Rust, not a `Quantity`, which knows its unit.
+    pub is_plain: bool,
+}
+
+/// The unit of `field`, or `""`.
+#[doc(hidden)]
+pub const fn unit_of(units: &[UnitOfField], field: &str) -> &'static str {
+    let mut i = 0;
+    while i < units.len() {
+        if const_str_eq(units[i].field, field) {
+            return units[i].unit;
+        }
+        i += 1;
+    }
+    ""
 }
 
 pub trait SysmlItemCore: 'static {

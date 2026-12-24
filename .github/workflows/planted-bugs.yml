@@ -1,0 +1,50 @@
+name: Planted bugs
+
+# Would a test notice a bug? Every week a quarter of the bugs that can be planted in the trusted core.
+# GitHub mails the owner when it fails. Not nightly: it takes longer than the whole test suite.
+on:
+  schedule:
+    - cron: "17 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  planted-bugs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.0
+
+      # The workspace depends on the private yoavbendor/rnanoarrow (Cargo.toml); the workflow's own token
+      # reads only this repository. ALL_YOAVS_PROJECTS_READ is a token that reads the owner's repositories
+      # (Settings > Secrets and variables > Actions); git uses it for every github.com/yoavbendor/ URL.
+      - name: Let cargo read the owner's private repositories
+        env:
+          READ_TOKEN: ${{ secrets.ALL_YOAVS_PROJECTS_READ }}
+        run: |
+          if [ -z "$READ_TOKEN" ]; then
+            echo "::error::Secret ALL_YOAVS_PROJECTS_READ is not set: cargo cannot fetch the private rnanoarrow dependency."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${READ_TOKEN}@github.com/yoavbendor/".insteadOf \
+            "https://github.com/yoavbendor/"
+
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Plant bugs and run the tests
+        run: |
+          cargo install cargo-mutants --version 27.1.0 --locked
+          scripts/planted-bugs.py --shard "$(( $(date +%s) / 604800 % 4 ))/4"

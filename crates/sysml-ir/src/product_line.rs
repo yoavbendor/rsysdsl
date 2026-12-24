@@ -75,11 +75,6 @@ impl PlRole {
     pub const fn is_feature(self) -> bool {
         matches!(self, PlRole::Feature | PlRole::FeatureVariant)
     }
-
-    /// A module or a variant of one.
-    pub const fn is_module(self) -> bool {
-        matches!(self, PlRole::Module | PlRole::ModuleVariant)
-    }
 }
 
 /// `@SysmlStdProductLine::PlElement { role = "..."; variantOf = "..."; requires = "..."; excludes = "..."; }`

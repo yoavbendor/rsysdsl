@@ -30,6 +30,7 @@ pub struct VerificationReport {
     pub model: String,
     pub passed: usize,
     pub failed: usize,
+    /// None failed and none was skipped.
     pub all_passed: bool,
     pub verdicts: Vec<VerificationVerdict>,
 }
@@ -48,7 +49,7 @@ impl VerificationReport {
             model: model.into(),
             passed,
             failed,
-            all_passed: failed == 0,
+            all_passed: passed == verdicts.len(),
             verdicts,
         }
     }

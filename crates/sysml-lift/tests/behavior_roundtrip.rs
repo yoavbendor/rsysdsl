@@ -3,6 +3,7 @@
 mod common;
 
 use sysml_emit::emit_model;
+use sysml_ir::PackageMember;
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
     RoundTripDiff, RustDropped,
@@ -109,6 +110,110 @@ fn behavior_is_written_back_as_it_was_read() {
 }
 
 /// What a comparison of two models must not overlook.
+/// The names of transitions and the steps of a plain list of actions: what a comparison of two texts
+/// does not miss, when reading loses it both times.
+#[test]
+fn names_and_plain_steps_are_read() {
+    let text = "package P {
+    state def Mode { state A; state B; transition go first A then B; }
+    part def Lamp { perform action glow : On :>> old { in x = 1; } perform a.b { in y = 2; } perform action blink { first start; then action on : On; action off; then done; } }
+}";
+    let model = lift_sysml_units(&[("m.sysml".into(), text.into())]).model;
+    let again = emit_model(&model);
+    for line in ["transition go", "first start;", "then action on : On;", " action off;", "then done;", "glow : On :>> old {", "in x = 1;", "perform a.b {"] {
+        assert!(again.contains(line), "{line} is not in\n{again}");
+    }
+    assert!(!again.contains("then action off"), "{again}");
+    // A list of actions is kept as such, anything else as a body.
+    let blink = |text: &str| {
+        let model = lift_sysml_units(&[("m.sysml".into(), text.into())]).model;
+        let Some(PackageMember::PartDef(lamp)) = model.packages[0].members.last() else {
+            panic!("no Lamp");
+        };
+        lamp.performs.last().unwrap().detail.clone().unwrap()
+    };
+    let plain = blink(&text.replace("blink {", "blink { doc /* why */ /* and how */"));
+    assert_eq!((plain.steps.len(), plain.body.len()), (2, 0));
+    assert!(plain.has_initial_start && plain.has_done);
+    assert_eq!(plain.doc.as_deref(), Some("why\nand how"));
+    for other in ["assign x := 1;", "first other;", "action b { in x = 1; }", "action b = c;", "first on then off;", "first on then done;", "then off;"] {
+        let full = blink(&text.replace("blink {", &format!("blink {{ doc /* why */ /* and how */ {other}")));
+        assert_eq!((full.steps.len(), full.body.len()), (0, 5), "{other}");
+        assert_eq!(full.doc.as_deref(), Some("why\nand how"));
+    }
+    let without_end = text.replace(" then done;", "");
+    let model = lift_sysml_units(&[("m.sysml".into(), without_end)]).model;
+    assert!(!emit_model(&model).contains("done"));
+    let (_, dropped) = to_rust(text);
+    assert_eq!(dropped.iter().filter(|d| d.kind == "perform_detail").count(), 3, "{dropped:?}");
+}
+
+/// Each line is written back as it stands.
+#[test]
+fn rare_steps_are_read() {
+    let text = "\
+package P {
+    action def Go {
+        inout x : Real;
+        then merge again;
+        then if x > 2.0 {
+            assign x := 1.0;
+        } else {
+            if x > 1.0 {
+                assign x := 0.0;
+            }
+        }
+        attribute y : Real = 1.0;
+        else again;
+    }
+
+    action def Nest {
+        action outer {
+            action inner;
+        }
+    }
+
+    state def Mode {
+        entry action twice[2] : Go;
+        state a;
+        state b;
+        transition first a then b {
+            @TbdMetadata::TBD {
+                category = \"value\";
+                reason = \"when?\";
+                resolveBy = \"detailed\";
+            }
+        }
+        transition first b accept Real do action : Go then a;
+    }
+}
+";
+    let read = |text: &str| {
+        let report = lift_sysml_units(&[("m.sysml".into(), text.into())]);
+        let lost: Vec<String> = report.unsupported.iter().map(|u| u.kind.clone()).collect();
+        (emit_model(&report.model), lost)
+    };
+    let (again, lost) = read(text);
+    for line in text.lines() {
+        assert!(again.contains(line.trim()), "{line} is not in\n{again}");
+    }
+    assert_eq!(lost, [""; 0]);
+    // `else if` is an `if` in the `else`.
+    let written_out = "else {\n            if x > 1.0 {\n                assign x := 0.0;\n            }\n        }";
+    assert!(text.contains(written_out));
+    let short = text.replace(written_out, "else if x > 1.0 { assign x := 0.0; }");
+    assert_eq!(read(&short).0, again);
+    // What has no place in the model is reported.
+    for (rare, name) in [
+        ("then action twice[2] : Go;", "multiplicity of a step"),
+        ("attribute z : Real { doc /* why */ }", "usage:Attribute"),
+        ("transition first again then again;", "usage:Transition"),
+    ] {
+        let (_, lost) = read(&text.replace("then merge again;", &format!("then merge again; {rare}")));
+        assert_eq!(lost, [name], "{rare}");
+    }
+}
+
 #[test]
 fn a_changed_behavior_is_seen() {
     for (from, to) in [
@@ -265,4 +370,18 @@ fn behavior_without_a_rust_form_is_reported() {
     assert!(rust.contains("unsupported in Rust DSL"), "{rust}");
     // The rest still compiles.
     common::run_generated("behavior-declared", &rust);
+}
+
+#[test]
+fn the_name_of_a_satisfy_is_kept_and_reported_where_rust_has_no_place_for_it() {
+    let text = "package P { requirement def R; satisfy requirement a : R by x;
+        part def Q { satisfy requirement b : R; } requirement whole { satisfy requirement c : R; } }";
+    let again = emit_model(&lift_sysml_units(&[("m.sysml".into(), text.into())]).model);
+    for name in ["a", "b", "c"] {
+        assert!(again.contains(&format!("satisfy requirement {name} : R")), "{name}: {again}");
+    }
+    let (_, dropped) = to_rust(text);
+    let mut names: Vec<_> = dropped.iter().filter(|d| d.kind == "satisfy_name").map(|d| d.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a", "b", "c"]);
 }

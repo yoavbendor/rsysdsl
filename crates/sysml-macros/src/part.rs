@@ -780,7 +780,6 @@ pub fn expand_part_with(
         build_auto_default_impl(&item)?
     };
     ensure_default_derives(&mut item, false);
-    let field_unit_fn = crate::units_check::field_unit_fn(&item.ident, &item.fields)?;
     let sysml_fields_impl = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 
     // Parse fields into attributes, nested parts, ports, items, requirement usages
@@ -1175,6 +1174,7 @@ pub fn expand_part_with(
                 action_type: ::std::option::Option::Some(::std::string::String::from(#aname)),
                 references: ::std::option::Option::None,
                 redefines: ::std::vec![],
+                detail: ::std::option::Option::None,
             }
         });
         perform_impls.push(quote! {
@@ -1202,6 +1202,7 @@ pub fn expand_part_with(
             ::sysml_dsl::ir::SatisfyStmt {
                 asserted: #asserted,
                 is_typed: #is_typed,
+                name: ::std::option::Option::None,
                 requirement: #req_expr,
                 by: #by_tok,
                 bindings: ::std::vec![#(#binding_tokens),*],
@@ -1540,7 +1541,6 @@ pub fn expand_part_with(
         #auto_default_impl
         #values_impls
 
-        #field_unit_fn
         #sysml_fields_impl
 
         impl #ident {

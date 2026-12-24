@@ -1459,6 +1459,7 @@ mod tests {
                     satisfies: vec![SatisfyStmt {
                         asserted: true,
                         is_typed: true,
+                        name: None,
                         requirement: "BrakeLatencyReq".to_string(),
                         by: None,
                         bindings: vec![
@@ -1774,6 +1775,7 @@ mod tests {
                     satisfies: vec![SatisfyStmt {
                         asserted: true,
                         is_typed: true,
+                        name: None,
                         requirement: "LeafReq".to_string(),
                         by: None,
                         bindings: vec![RequirementBinding {
@@ -1872,6 +1874,7 @@ mod tests {
                     satisfies: vec![SatisfyStmt {
                         asserted: true,
                         is_typed: true,
+                        name: None,
                         requirement: "MassReq".to_string(),
                         by: None,
                         bindings: vec![RequirementBinding {

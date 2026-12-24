@@ -140,6 +140,7 @@ impl PerformAction {
             action_type: None,
             references: Some(path.to_string()),
             redefines,
+            detail: None,
         }
     }
 }

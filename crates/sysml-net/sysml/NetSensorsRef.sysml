@@ -3,7 +3,7 @@
  * Smallest point of the target space: 8 sensors (2 of each rate class), 2 time-aware switches,
  * 2 ECUs, 1 actuator, one gPTP domain (P2P, static GM on ecu1).
  * Larger points (16/24/32 sensors, 1/2/4/6 switches, 1/2/4 ECUs) are generated with the
- * same shape by the `net-config` builder (PLAN.md, phase P1); every value below is a sweepable knob.
+ * same shape by the `net-config` builder; every value below is a sweepable knob.
  * All phases are 0 on purpose: the coherent-burst worst case.
  */
 package NetSensorsRef {

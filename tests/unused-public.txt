@@ -1,0 +1,10 @@
+# Public code that only models outside this repository use. Checked by scripts/unused-public.py:
+# a new unused item fails until it is deleted, used or added here with its reason.
+
+# Library vocabulary: every emitted model carries the text of the library with these in it.
+sysml-std UartChannel           # serial bus, beside I2cChannel, which the examples use
+sysml-std SpiChannel            # serial bus
+sysml-std CanFdChannel          # vehicle bus
+sysml-std EthernetChannel       # network link without a simulation
+sysml-std SwitchedEthernetLink  # the link of the switched network parts
+sysml-std drift_offset_s        # the law of the clock parts

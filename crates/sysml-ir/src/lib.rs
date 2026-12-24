@@ -16,7 +16,6 @@ pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
-pub mod swhw;
 pub mod traits;
 pub mod usage;
 pub mod values;
@@ -31,13 +30,14 @@ pub use product_line::{
 };
 pub use probe::{CalcProbe, CompiledProbes, RequirementProbe};
 pub use quantity::Quantity;
-pub use swhw::{
-    BusChannel, BusFaultMode, ComputeNode, SwAllocation, SwConnection, SwHwSystem, SwPartition,
-    SwPort, SwPortDirection, SwRequirement, SwTask,
-};
 pub use traits::*;
 pub use usage::*;
 pub use verify::*;
+
+/// `s` as text or a quoted attribute in an HTML page.
+pub fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
 
 /// The SysML value of an enum attribute: `Type::<label>` when the variant has a `#[sysml::name]` label
 /// (quoted when it is not a plain name, `WifiStandard::'802.11b'`), else the derived `fallback`.
