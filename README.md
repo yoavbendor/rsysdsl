@@ -6,6 +6,8 @@
 >
 > **Behind corporate gates:** [`docs/CORPORATE_OFFLINE_SETUP.md`](docs/CORPORATE_OFFLINE_SETUP.md). Earlier plans, trials and hand-offs: [`docs/ARCHIVE.md`](docs/ARCHIVE.md).
 
+> **The commands by job** (author, check, analyze, simulate, network): [`docs/COMMANDS.md`](docs/COMMANDS.md).
+
 ## Why `rustc` as a Verification Oracle?
 
 Using `rustc`'s type system, trait solver, and affine ownership rules to verify **non-Rust engineering domains** before emitting domain artifacts is a proven pattern across hardware and systems engineering — and it pairs uniquely well with LLM agents because compiler errors give them a fast, deterministic, hallucination-proof feedback loop:

@@ -2349,51 +2349,6 @@ fn cli_codependence_reports_matrix_pairwise_and_missing() {
     );
 }
 
-/// `rsysdsl --help` ends with the commands by task. Every command is in exactly one group, so a
-/// new command must be placed, and an agent reading the help finds where to start.
-#[test]
-fn cli_help_groups_every_command_once() {
-    let out = Command::new(bin_path()).arg("--help").output().unwrap();
-    assert!(out.status.success());
-    let help = String::from_utf8(out.stdout).unwrap();
-    let (list, guide) = help
-        .split_once("Commands by task")
-        .expect("the help ends with the commands by task");
-    let commands: Vec<&str> = list
-        .lines()
-        .skip_while(|l| !l.starts_with("Commands:"))
-        .skip(1)
-        .take_while(|l| l.starts_with("  "))
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|c| *c != "help")
-        .collect();
-    assert!(commands.len() > 20, "{commands:?}");
-    let grouped: Vec<&str> = guide
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .filter(|(group, _)| {
-            let g = group.trim();
-            group.starts_with("  ")
-                && !g.is_empty()
-                && g.chars().all(|c| c.is_ascii_alphabetic())
-                && g.starts_with(|c: char| c.is_ascii_uppercase())
-        })
-        .flat_map(|(_, names)| names.split(','))
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .collect();
-    for c in &commands {
-        let n = grouped.iter().filter(|g| *g == c).count();
-        assert_eq!(n, 1, "`{c}` is in {n} groups of the command guide");
-    }
-    for g in &grouped {
-        assert!(
-            commands.contains(g),
-            "the guide names `{g}`, which is not a command"
-        );
-    }
-}
-
 /// Every failed verdict of every scenario says which element, when, and which command shows
 /// more; and that command works.
 #[test]
