@@ -104,6 +104,11 @@ def check_rolling(page) -> list[str]:
         page.locator("#export-model").click()
     model = Path(got.value.path()).read_text(encoding="utf-8")
     expect("scenario_link_" in model, "the exported model lacks the new cable")
+    with page.expect_download(timeout=60_000) as got:
+        page.locator("#export-sysml").click()
+    model = Path(got.value.path()).read_text(encoding="utf-8")
+    expect(": EthLink connect" in model and "to spare.eth" in model.replace("spare.eth to", "to spare.eth to"),
+           "the exported SysML lacks the new cable")
     page.locator("#edit-reset").click()
     page.wait_for_function("() => !location.hash.includes('scenario')")
     page.wait_for_function("() => /running · /.test(document.getElementById('live-status')?.textContent)", timeout=60_000)

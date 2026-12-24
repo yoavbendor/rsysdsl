@@ -25,8 +25,9 @@
 //! assert_eq!(net.node("cam").unwrap().type_name(), "Camera");
 //! ```
 
-
-pub use crate::spec::{Allow, IngressMeter, IngressPriority, L2Forwarding, MirrorEnvelope, VlanDomain};
+pub use crate::spec::{
+    Allow, IngressMeter, IngressPriority, L2Forwarding, MirrorEnvelope, VlanDomain,
+};
 
 pub mod codegen;
 pub mod draft;
@@ -37,13 +38,14 @@ pub mod lower;
 pub mod management;
 pub mod packet;
 pub mod reference;
+mod to_sysml;
 pub mod vocabulary;
 
-pub use from_sysml::FromSysml;
 pub use dynamics::{DynamicValue, Dynamics, LawInputs, PortLoad};
+pub use from_sysml::FromSysml;
 pub use management::ManagementLive;
-pub use vocabulary::{net_vocabulary::*, PortClock};
 pub use packet::{BufferPool, BufferPoolStats, PayloadBuf, PayloadSlice, HEADROOM};
+pub use vocabulary::{net_vocabulary, net_vocabulary::*, PortClock};
 
 // ---------------------------------------------------------------------------------------------
 // Enumerations not already in `spec`

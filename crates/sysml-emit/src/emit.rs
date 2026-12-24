@@ -689,7 +689,7 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             .map(|r| format_ref(r))
             .collect::<Vec<_>>()
             .join(", ");
-        if p.redefines.len() == 1 && p.redefines[0] == p.name {
+        if p.name.is_empty() || p.redefines == [p.name.as_str()] {
             let _ = write!(out, "{ind}port{mult} :>> {joined}");
         } else if p.type_name.is_empty() {
             let _ = write!(

@@ -68,14 +68,11 @@ pub fn managed_switch() -> Network {
             tcam: vec![TcamRule {
                 name: "deny".into(),
                 ingress_ports: vec!["p1".into()],
-                match_envelope: false,
-                normalize_untagged: false,
-                counter: None,
-                ingress_vlan: None,
                 offset: 12,
-                value: vec![0x81, 0x00],
-                mask: vec![0xff, 0xff],
+                value: vec![129, 0],
+                mask: vec![255, 255],
                 action: TcamAction::Drop,
+                ..TcamRule::default()
             }],
             management: Some(SwitchManagement {
                 port: "p0".into(),

@@ -66,7 +66,7 @@ Commands by task (a model author needs only the first group):
   Restructure:  elevate, layer
   Analysis:     budget, trade-study, what-if, refute
   Simulation:   sim-view, verify, model-check
-  Networks:     net-config, net-check, net-sim, net-serve, net-query, net-view, net-import, net-watch
+  Networks:     net-config, net-check, net-sim, net-serve, net-query, net-view, net-import, net-export, net-watch
   Interchange:  emit, lift, roundtrip-check, view, reconcile, note";
 
 #[derive(Subcommand)]
@@ -786,6 +786,10 @@ enum Commands {
     /// network (`sysml_net::net::Network`), so the model's source of truth is code.
     NetImport(net::NetImportArgs),
 
+    /// Write a network as SysML: one package over `SysmlStdNet` with the values as they are now
+    /// (`--set`, or a live-edited network saved as JSON). Reading it back gives the same network.
+    NetExport(net::NetExportArgs),
+
     /// Model as you simulate: on every save of a Rust model crate, run the check and the
     /// model's report binary, then print the report and what changed since the last save.
     NetWatch(net_watch::NetWatchArgs),
@@ -1084,6 +1088,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetServe(_) => "net-serve",
         Commands::NetCheck(_) => "net-check",
         Commands::NetImport(_) => "net-import",
+        Commands::NetExport(_) => "net-export",
         Commands::NetWatch(_) => "net-watch",
         Commands::NetQuery(_) => "net-query",
         Commands::NetView(_) => "net-view",
@@ -1467,6 +1472,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
         Commands::NetServe(a) => net_serve::cmd_net_serve(a),
         Commands::NetCheck(a) => net::cmd_net_check(a, pretty),
         Commands::NetImport(a) => net::cmd_net_import(a),
+        Commands::NetExport(a) => net::cmd_net_export(a),
         Commands::NetWatch(a) => net_watch::cmd_net_watch(a),
         Commands::NetQuery(a) => net::cmd_net_query(a, pretty),
         Commands::NetView(a) => net::cmd_net_view(a),

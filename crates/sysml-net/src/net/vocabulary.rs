@@ -238,7 +238,7 @@ mod main_clock {
         })
     }
     pub fn from_sysml(path: Option<String>, _: Warn) -> Option<String> {
-        path
+        path.map(|p| p.strip_suffix(".clock").map(str::to_string).unwrap_or(p))
     }
 }
 

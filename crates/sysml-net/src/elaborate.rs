@@ -4,7 +4,7 @@
 
 use sysml_ir::Model;
 
-use crate::net::Network;
+use crate::net::{FromSysml, Network};
 use crate::spec::NetSpec;
 
 /// Parse `"1.0E9"` with unit `"bit / s"`, or a CLI value like `"2 [ms]"`, into SI base units
@@ -66,21 +66,40 @@ pub fn elaborate(model: &Model, opts: &ElaborateOptions) -> Result<NetSpec, Stri
     Ok(spec)
 }
 
-/// Lift SysML units and elaborate in one step.
+/// Lift SysML units and elaborate; lift problems are added to the warnings.
 pub fn elaborate_units(
     units: &[(String, String)],
     opts: &ElaborateOptions,
 ) -> Result<NetSpec, String> {
+    let (model, unsupported) = lift(units)?;
+    let mut spec = elaborate(&model, opts)?;
+    spec.warnings.extend(unsupported);
+    Ok(spec)
+}
+
+/// Lift SysML units and read the network, before it is resolved for the simulator.
+pub fn network_from_units(
+    units: &[(String, String)],
+    opts: &ElaborateOptions,
+) -> Result<FromSysml, String> {
+    let (model, unsupported) = lift(units)?;
+    let mut read = Network::from_sysml(&model, opts)?;
+    read.warnings.extend(unsupported);
+    Ok(read)
+}
+
+/// The model, and what the lifter does not support.
+fn lift(units: &[(String, String)]) -> Result<(Model, Vec<String>), String> {
     let lifted = sysml_lift::lift_sysml_units(units);
     if !lifted.parse_errors.is_empty() {
         return Err(format!("parse errors: {:?}", lifted.parse_errors));
     }
-    let mut spec = elaborate(&lifted.model, opts)?;
-    for u in &lifted.unsupported {
-        spec.warnings.push(format!(
+    let say = |u: &sysml_lift::UnsupportedConstruct| {
+        format!(
             "lift: unsupported {} in {} ({}:{})",
             u.kind, u.context, u.file, u.line
-        ));
-    }
-    Ok(spec)
+        )
+    };
+    let unsupported = lifted.unsupported.iter().map(say).collect();
+    Ok((lifted.model, unsupported))
 }

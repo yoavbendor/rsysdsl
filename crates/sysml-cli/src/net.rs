@@ -327,9 +327,76 @@ pub fn cmd_net_import(a: NetImportArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match a.out {
+    write_out(a.out, &text)
+}
+
+#[derive(Args)]
+pub struct NetExportArgs {
+    /// Model `.sysml` files, as `net-check`, or one `.json` file with a resolved network
+    /// (`NetSpec`), such as a control session's `get_spec`.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// System part to export (default: the top-level part that holds a GptpDomain).
+    #[arg(long)]
+    root: Option<String>,
+    /// Override model values, as `net-sim --set`; the exported model has the new ones.
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    set: Vec<String>,
+    /// Output `.sysml` file (stdout when omitted).
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+}
+
+/// The network as one self-contained SysML package over `SysmlStdNet`. Fails, naming it, on a
+/// value that has no SysML form.
+pub fn cmd_net_export(a: NetExportArgs) -> ExitCode {
+    let result = network_of(&a).and_then(|net| net.to_sysml());
+    let text = match result {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    write_out(a.out, &text)
+}
+
+fn network_of(a: &NetExportArgs) -> Result<sysml_net::net::Network, String> {
+    if let [one] = a.files.as_slice() {
+        if one.extension().is_some_and(|e| e == "json") {
+            if a.root.is_some() || !a.set.is_empty() {
+                return Err("--root and --set are for SysML files".into());
+            }
+            let text = fs::read_to_string(one).map_err(|e| format!("{}: {e}", one.display()))?;
+            let spec: sysml_net::spec::NetSpec =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", one.display()))?;
+            return sysml_net::net::Network::from_spec(&spec);
+        }
+    }
+    let units = net_units(&a.files)?;
+    let overrides = a
+        .set
+        .iter()
+        .map(|s| s.parse::<Override>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let opts = ElaborateOptions {
+        root: a.root.clone(),
+        overrides,
+    };
+    let read = sysml_net::elaborate::network_from_units(&units, &opts)?;
+    for w in &read.warnings {
+        eprintln!("warning: {w}");
+    }
+    for path in &read.unread {
+        eprintln!("warning: {path} is not read by the simulator, so it is not exported");
+    }
+    Ok(read.network)
+}
+
+fn write_out(out: Option<PathBuf>, text: &str) -> ExitCode {
+    match out {
         Some(out) => {
-            if let Err(e) = fs::write(&out, &text) {
+            if let Err(e) = fs::write(&out, text) {
                 eprintln!("error: failed to write '{}': {e}", out.display());
                 return ExitCode::FAILURE;
             }

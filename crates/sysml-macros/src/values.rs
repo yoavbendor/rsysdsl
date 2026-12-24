@@ -832,6 +832,7 @@ pub fn expand_choice(a: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStr
         }
     }
     let declares = declared.iter().map(|(_, _, d)| d);
+    let names = declared.iter().map(|(n, ..)| n);
     let known = literals.join(", ");
     let rust_match = quote!(match self { #(#rusts),* });
     for v in &mut item.variants {
@@ -898,7 +899,7 @@ pub fn expand_choice(a: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStr
                 node: &::sysml_dsl::ir::values::Feature,
                 r: &mut ::sysml_dsl::ir::values::Reader,
             ) {
-                const SIBLINGS: &[&str] = &[];
+                const SIBLINGS: &[&str] = &[#(#names),*];
                 let Some(raw) = node.raw("kind") else { return };
                 match raw.rsplit("::").next().unwrap_or(raw).trim() {
                     #(#reads)*

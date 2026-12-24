@@ -1418,6 +1418,11 @@ fn control_session_inspect_live_patches_dry_run_and_laws() {
         .result
         .unwrap();
     assert!(exp["source"].as_str().unwrap().contains("fn b8_copy"));
+    let exp = bsession
+        .handle(req("exs", ControlCommand::ExportSysml))
+        .result
+        .unwrap();
+    assert!(exp["source"].as_str().unwrap().contains("part baseline8 {"));
 
     // Configure feed and ring capture, then verify watermark clamps Step.
     assert!(

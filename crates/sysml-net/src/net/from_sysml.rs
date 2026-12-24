@@ -129,7 +129,10 @@ struct Edge {
     name: String,
     from: String,
     to: String,
+    /// Those of its type, then its own.
     values: Feature,
+    /// Its own alone.
+    own: Feature,
 }
 
 impl Elements {
@@ -195,14 +198,18 @@ impl Elements {
             Some((v, unit)) => (v.trim(), Some(unit.trim_end_matches(']').trim())),
             None => (o.value.as_str(), None),
         };
-        let parts = self.parts.kids.iter_mut().map(|(k, f)| (k.as_str(), f));
-        let edges = self.links.iter_mut().chain(&mut self.streams);
-        parts
-            .chain(edges.map(|e| (e.name.as_str(), &mut e.values)))
-            .filter(|(name, _)| glob(first, name))
-            .map(|(_, f)| f.set(rest, value, unit))
-            .filter(|matched| *matched)
-            .count()
+        let mut n = 0;
+        for (name, f) in &mut self.parts.kids {
+            n += usize::from(glob(first, name) && f.set(rest, value, unit));
+        }
+        for e in self.links.iter_mut().chain(&mut self.streams) {
+            if glob(first, &e.name) && e.values.set(rest, value, unit) {
+                let own = rest.split('.').fold(&mut e.own, |f, name| f.entry(name));
+                own.value = Some((value.into(), unit.map(str::to_string)));
+                n += 1;
+            }
+        }
+        n
     }
 
     fn unread(&self, system: &str) -> Vec<String> {
@@ -227,13 +234,15 @@ impl Edge {
         ty: &str,
         attributes: &[sysml_dsl::ir::AttributeUsage],
     ) -> Option<Self> {
+        let own = ix.body_tree(attributes);
         let mut values = ix.def_tree(ty);
-        values.overlay(&ix.body_tree(attributes));
+        values.overlay(&own);
         Some(Edge {
             name: name.clone().unwrap_or_default(),
             from: unescape_path(from.as_deref()?),
             to: unescape_path(to.as_deref()?),
             values,
+            own,
         })
     }
 
@@ -345,13 +354,14 @@ fn read_streams(ix: &Index, all: &Elements, net: &mut Network, r: &mut Reader) {
             ("packetization", "PacketizationSpec"),
         ] {
             let given = talker.and_then(|t| t.get(what));
-            let own = values.kids.remove(what).filter(says_something);
+            values.kids.remove(what);
+            let own = e.own.get(what);
             // A sensor's release is the stream's unless the stream says otherwise.
             if own.is_none() && (is_sensor || given.is_none()) {
                 continue;
             }
             let mut merged = ix.def_tree(ty);
-            [given, own.as_ref()]
+            [given, own]
                 .into_iter()
                 .flatten()
                 .for_each(|f| merged.overlay(f));
@@ -368,12 +378,6 @@ fn read_streams(ix: &Index, all: &Elements, net: &mut Network, r: &mut Reader) {
         copy_used(&values, &e.values);
         net.streams.push(s);
     }
-}
-
-/// Whether the model, and not only a library, gives this feature.
-fn says_something(f: &Feature) -> bool {
-    let own = |k: &Feature| k.redefined || says_something(k);
-    f.redefined || f.kids.values().any(own)
 }
 
 /// `values` was read in place of `original`.

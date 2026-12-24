@@ -88,6 +88,8 @@ pub enum ControlCommand {
         #[serde(default)]
         source: Option<String>,
     },
+    /// The network as it is now, as SysML.
+    ExportSysml,
     Patch {
         ops: Vec<PatchOp>,
         #[serde(default)]
@@ -492,6 +494,12 @@ impl ControlSession {
                     .map_err(|e| err("export_failed", e))?;
                 Ok(json!({ "fn_name": name, "source": code }))
             }
+            ControlCommand::ExportSysml => {
+                let text = Network::from_spec(&self.live.sim().spec)
+                    .and_then(|n| n.to_sysml())
+                    .map_err(|e| err("export_failed", e))?;
+                Ok(json!({ "source": text }))
+            }
             ControlCommand::Patch {
                 ops,
                 apply_mode,
@@ -607,6 +615,7 @@ impl ControlSession {
                 "get_state",
                 "check_network",
                 "export_rust",
+                "export_sysml",
                 "patch",
                 "set_spec",
                 "select_board",
