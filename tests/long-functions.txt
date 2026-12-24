@@ -13,16 +13,15 @@ sysml-cli/src/cmd/quality.rs cmd_tbd_baseline 77
 sysml-cli/src/cmd/quality.rs cmd_trace_matrix 84
 sysml-cli/src/cmd/sim.rs cmd_model_check 104
 sysml-cli/src/cmd/sim.rs cmd_sim_view 70
-sysml-cli/src/cmd/sim.rs cmd_verify 179
 sysml-cli/src/main.rs run_command 389
 sysml-cli/src/net.rs cmd_net_config 67
-sysml-cli/src/net.rs cmd_net_sim 260
+sysml-cli/src/net.rs cmd_net_sim 230
 sysml-cli/src/net_control.rs run_interactive_net_sim 243
 sysml-cli/src/net_control.rs spawn_control_server 76
-sysml-cli/src/net_serve.rs handle_connection 97
+sysml-cli/src/net_serve.rs handle_connection 80
 sysml-cli/src/net_serve.rs handle_ingest 63
 sysml-cli/src/net_serve.rs handle_ws_sim 86
-sysml-cli/src/net_serve.rs run_server 96
+sysml-cli/src/net_serve.rs run_server 69
 sysml-cli/src/scaffold.rs add_workspace_member 61
 sysml-cli/src/scaffold.rs scaffold_with 147
 sysml-cli/src/scaffold.rs split_lib_layers 77
@@ -194,7 +193,6 @@ sysml-net/src/sim/pipeline.rs NetSim::on_pipeline_tick 72
 sysml-net/src/sim/pipeline.rs validate 185
 sysml-net/src/sim/ptp.rs NetSim::on_ptp_rx 110
 sysml-net/src/sim/ptp.rs NetSim::servo_update 71
-sysml-net/src/sim/receive.rs NetSim::on_data_rx 169
 sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
 sysml-net/src/sim/transmit.rs NetSim::enqueue 138
 sysml-net/src/sim/transmit.rs NetSim::on_group_release 92

@@ -148,37 +148,7 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
         None => None,
     };
 
-    // Startup `--feed` / `--feed-if` producers. All are open before the first one is read, so
-    // the merge waits for each of them.
-    let mut producers = Vec::new();
-    if let Some(path) = args.feed.clone() {
-        producers.push((KEEP_IF_NAMES.to_string(), path));
-    }
-    for spec in &args.feed_if {
-        let (if_name, path) = spec
-            .split_once('=')
-            .ok_or_else(|| format!("invalid --feed-if '{spec}': expected IF=PATH"))?;
-        if if_name.trim().is_empty() {
-            return Err(format!("invalid --feed-if '{spec}': empty interface name"));
-        }
-        producers.push((if_name.trim().to_string(), PathBuf::from(path.trim())));
-    }
-    for (_, path) in &producers {
-        if path.as_os_str() != "-" && !path.exists() {
-            return Err(format!("no such feed '{}'", path.display()));
-        }
-    }
-    let producers: Vec<_> = producers
-        .into_iter()
-        .map(|(name, path)| (OpenSource::new(&hub, &name), path))
-        .collect();
-    for (source, path) in producers {
-        thread::spawn(move || {
-            if let Err(e) = stream_path_into_hub(&source, &path) {
-                eprintln!("error: feed '{}': {e}", path.display());
-            }
-        });
-    }
+    start_feeds(&args, &hub)?;
 
     let state = Arc::new(ServerState {
         hub,
@@ -219,6 +189,41 @@ pub fn run_server(args: NetServeArgs, shutdown: Option<Arc<AtomicBool>>) -> Resu
             }
             Err(e) => return Err(format!("accept error: {e}")),
         }
+    }
+    Ok(())
+}
+
+/// Starts the `--feed` and `--feed-if` producers. All are open before the first one is read, so
+/// the merge waits for each of them.
+fn start_feeds(args: &NetServeArgs, hub: &Arc<PcapNgHub>) -> Result<(), String> {
+    let mut producers = Vec::new();
+    if let Some(path) = args.feed.clone() {
+        producers.push((KEEP_IF_NAMES.to_string(), path));
+    }
+    for spec in &args.feed_if {
+        let (if_name, path) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("invalid --feed-if '{spec}': expected IF=PATH"))?;
+        if if_name.trim().is_empty() {
+            return Err(format!("invalid --feed-if '{spec}': empty interface name"));
+        }
+        producers.push((if_name.trim().to_string(), PathBuf::from(path.trim())));
+    }
+    for (_, path) in &producers {
+        if path.as_os_str() != "-" && !path.exists() {
+            return Err(format!("no such feed '{}'", path.display()));
+        }
+    }
+    let producers: Vec<_> = producers
+        .into_iter()
+        .map(|(name, path)| (OpenSource::new(hub, &name), path))
+        .collect();
+    for (source, path) in producers {
+        thread::spawn(move || {
+            if let Err(e) = stream_path_into_hub(&source, &path) {
+                eprintln!("error: feed '{}': {e}", path.display());
+            }
+        });
     }
     Ok(())
 }

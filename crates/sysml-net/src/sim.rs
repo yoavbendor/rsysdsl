@@ -426,6 +426,8 @@ struct StreamRt {
     delivered: u64,
     lost: u64,
     deadline_misses: u64,
+    /// The first counted frame that was lost or late: when, and the state that counts such.
+    first_bad: Option<(u64, StateId)>,
     latencies_ns: Vec<u64>,
     e2e_latencies_ns: Vec<u64>,
     /// The largest of `latencies_ns`.
@@ -752,6 +754,7 @@ impl NetSim {
         if let Some(tr) = s.frames.remove(&k) {
             if tr.release_t >= self.obs.stats_from_ns {
                 s.lost += 1;
+                s.first_bad.get_or_insert((now, s.id_lost));
             }
             let (id, v) = (s.id_lost, s.lost as f64);
             self.obs.set(now, id, v);

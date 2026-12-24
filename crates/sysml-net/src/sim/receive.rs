@@ -248,7 +248,7 @@ impl NetSim {
             self.record_unwanted(now, node);
             self.switch_discard(now, port, frame, Note::VlanAdmissionDrop);
         } else if self.settle_copy(now, frame, Some(si)) {
-            self.on_data_rx(now, node, stream, k, dgram, nfrags, frame, q);
+            self.on_data_rx(now, node, (stream, k, dgram), nfrags, frame, q);
         }
     }
 
@@ -324,126 +324,138 @@ impl NetSim {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Fragment `(stream, frame, datagram)`, one of `nfrags`, reached its listener.
     pub(super) fn on_data_rx(
         &mut self,
         now: u64,
         node: usize,
-        si: u32,
-        k: u32,
-        d: u32,
+        key: (u32, u32, u32),
         nfrags: u16,
         frame: &Frame,
         q: &mut EventQueue<Ev>,
     ) {
         if !self.accept_rx_sink(now, node, frame.bytes as f64) {
-            if nfrags > 1 {
-                if let Some(r) = self.nodes[node].reasm.get_mut(&(si, k, d)) {
-                    r.dead = true;
-                }
+            if let Some(r) = self.nodes[node].reasm.get_mut(&key) {
+                r.dead = true;
             }
-            let at = self.nodes[node].loc_stack;
-            self.log(
-                now,
-                EventKind::Drop,
-                at,
-                frame,
-                0,
-                0.0,
-                Note::StorageBufferFull,
-            );
-            self.lose_frame(now, si as usize, k);
-            return;
+            self.refuse(now, node, key, frame, Note::StorageBufferFull);
+        } else if nfrags <= 1 || self.reassemble(now, node, key, nfrags, frame, q) {
+            self.deliver(now, node, key, frame, q);
         }
-        if nfrags > 1 {
-            if !self.streams[si as usize].frames.contains_key(&k) {
-                return;
-            }
-            let key = (si, k, d);
-            let n = &mut self.nodes[node];
-            let cap = n.host.reassembly_buffer_b as u64;
-            let timeout = s_to_ns(n.host.reassembly_timeout_s);
-            let fresh = !n.reasm.contains_key(&key);
-            if n.reasm_used + frame.bytes as u64 > cap {
-                let id = n.id_reasm_drops;
-                if let Some(r) = n.reasm.get_mut(&key) {
-                    r.dead = true;
-                }
-                self.obs.add(now, id, 1.0);
-                let at = self.nodes[node].loc_stack;
-                self.log(
-                    now,
-                    EventKind::Drop,
-                    at,
-                    frame,
-                    0,
-                    0.0,
-                    Note::ReassemblyBufferFull,
-                );
-                self.lose_frame(now, si as usize, k);
-                return;
-            }
-            let r = n.reasm.entry(key).or_insert(Reasm {
-                got: 0,
-                n: nfrags,
-                bytes: 0,
-                dead: false,
-            });
-            r.got += 1;
-            r.bytes += frame.bytes as u64;
-            n.reasm_used += frame.bytes as u64;
-            let complete = r.got == r.n;
-            let dead = r.dead;
-            if complete {
-                let b = r.bytes;
-                n.reasm.remove(&key);
-                n.reasm_used -= b;
-            }
-            let (id, v) = (n.id_reasm, n.reasm_used as f64);
-            self.obs.set(now, id, v);
-            if fresh && !complete {
-                q.schedule(
-                    SimTimeNs(now + timeout),
-                    Ev::ReasmTimeout {
-                        node: node as u32,
-                        key,
-                    },
-                );
-            }
-            if !complete || dead {
-                return;
-            }
+    }
+
+    /// No room for `frame` at its listener: the whole video frame is lost.
+    fn refuse(&mut self, now: u64, node: usize, key: (u32, u32, u32), frame: &Frame, why: Note) {
+        let at = self.nodes[node].loc_stack;
+        self.log(now, EventKind::Drop, at, frame, 0, 0.0, why);
+        self.lose_frame(now, key.0 as usize, key.1);
+    }
+
+    /// Puts a fragment with the others of its datagram. True when they are all there.
+    fn reassemble(
+        &mut self,
+        now: u64,
+        node: usize,
+        key: (u32, u32, u32),
+        nfrags: u16,
+        frame: &Frame,
+        q: &mut EventQueue<Ev>,
+    ) -> bool {
+        if !self.streams[key.0 as usize].frames.contains_key(&key.1) {
+            return false;
         }
-        // Datagram delivered: to the application after the listener's receive path
-        // (`stack.rxProcessing`), which counts in its latency.
-        let done = {
-            let n = &mut self.nodes[node];
-            now + s_to_ns(n.rng.sample(&n.host.rx_processing))
-        };
+        let n = &mut self.nodes[node];
+        let bytes = frame.bytes as u64;
+        let fresh = !n.reasm.contains_key(&key);
+        if n.reasm_used + bytes > n.host.reassembly_buffer_b as u64 {
+            if let Some(r) = n.reasm.get_mut(&key) {
+                r.dead = true;
+            }
+            self.obs.add(now, n.id_reasm_drops, 1.0);
+            self.refuse(now, node, key, frame, Note::ReassemblyBufferFull);
+            return false;
+        }
+        let r = n.reasm.entry(key).or_insert(Reasm {
+            got: 0,
+            n: nfrags,
+            bytes: 0,
+            dead: false,
+        });
+        r.got += 1;
+        r.bytes += bytes;
+        n.reasm_used += bytes;
+        let (complete, dead) = (r.got == r.n, r.dead);
+        if complete {
+            n.reasm_used -= r.bytes;
+            n.reasm.remove(&key);
+        }
+        self.obs.set(now, n.id_reasm, n.reasm_used as f64);
+        if fresh && !complete {
+            let timeout = SimTimeNs(now + s_to_ns(n.host.reassembly_timeout_s));
+            let node = node as u32;
+            q.schedule(timeout, Ev::ReasmTimeout { node, key });
+        }
+        complete && !dead
+    }
+
+    /// A whole datagram, to the application after the listener's receive path
+    /// (`stack.rxProcessing`), which counts in its latency.
+    fn deliver(
+        &mut self,
+        now: u64,
+        node: usize,
+        (si, k, d): (u32, u32, u32),
+        frame: &Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
+        let n = &mut self.nodes[node];
+        let done = now + s_to_ns(n.rng.sample(&n.host.rx_processing));
+        let at = n.loc_stack;
         let s = &mut self.streams[si as usize];
         let g = s.dgram_group.get(d as usize).copied().unwrap_or(0) as usize;
         let Some(tr) = s.frames.get_mut(&k) else {
             return;
         };
         tr.remaining = tr.remaining.saturating_sub(1);
-        if let Some(rel) = tr.group_release.get(g) {
-            if rel != u64::MAX {
-                tr.max_dgram_lat = tr.max_dgram_lat.max(done.saturating_sub(rel));
-            }
+        let is_last = tr.remaining == 0;
+        let released = tr.group_release.get(g).filter(|t| *t != u64::MAX);
+        if let Some(released) = released {
+            tr.max_dgram_lat = tr.max_dgram_lat.max(done.saturating_sub(released));
         }
         if self.obs.full() {
-            let at = self.nodes[node].loc_stack;
             self.log(now, EventKind::Deliver, at, frame, 0, 0.0, Note::Datagram);
         }
-        let s = &mut self.streams[si as usize];
-        let tr = s.frames.get(&k).unwrap();
-        if tr.remaining > 0 {
+        if !is_last {
             return;
         }
-        let tr = s.frames.remove(&k).unwrap();
+        let tr = self.streams[si as usize].frames.remove(&k).unwrap();
+        self.count_frame(now, done, si as usize, &tr);
+        if self.obs.full() {
+            let (lat, span) = (tr.max_dgram_lat, done - tr.release_t);
+            let (kind, note) = (EventKind::FrameDone, Note::FrameDone);
+            self.log_timed(now, kind, at, frame, 0, 0.0, note, lat, span);
+        }
+        let stream = si as usize;
+        if self.stream_to_pipelines[stream].is_empty() && self.stream_to_inputs[stream].is_empty() {
+            return;
+        }
+        let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);
+        if done <= now {
+            self.trigger_eth_pipelines(now, stream, origin_ns, q);
+        } else {
+            let trigger = Ev::PipelineTriggerEth {
+                stream: si,
+                origin_ns,
+            };
+            q.schedule(SimTimeNs(done), trigger);
+        }
+    }
+
+    /// The last datagram of a frame arrived: its latency, and whether it was late.
+    fn count_frame(&mut self, now: u64, done: u64, stream: usize, tr: &FrameTrack) {
+        let s = &mut self.streams[stream];
         let lat = tr.max_dgram_lat;
-        let counted = tr.release_t >= self.obs.stats_from_ns;
-        if counted {
+        if tr.release_t >= self.obs.stats_from_ns {
             s.delivered += 1;
             s.latencies_ns.push(lat);
             s.max_latency_ns = s.max_latency_ns.max(Some(lat));
@@ -453,48 +465,12 @@ impl NetSim {
             }
             if s.deadline_ns.is_some_and(|dl| lat > dl) {
                 s.deadline_misses += 1;
+                s.first_bad.get_or_insert((now, s.id_misses));
             }
         }
-        let ids = (s.id_delivered, s.id_latency, s.id_misses);
-        let vals = (
-            s.delivered as f64,
-            lat as f64 * 1e-9,
-            s.deadline_misses as f64,
-        );
-        self.obs.set(now, ids.0, vals.0);
-        self.obs.set(now, ids.1, vals.1);
-        self.obs.set(now, ids.2, vals.2);
-        if self.obs.full() {
-            let at = self.nodes[node].loc_stack;
-            let span = done - tr.release_t;
-            self.log_timed(
-                now,
-                EventKind::FrameDone,
-                at,
-                frame,
-                0,
-                0.0,
-                Note::FrameDone,
-                lat,
-                span,
-            );
-        }
-        if !self.stream_to_pipelines[si as usize].is_empty()
-            || !self.stream_to_inputs[si as usize].is_empty()
-        {
-            let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);
-            if done <= now {
-                self.trigger_eth_pipelines(now, si as usize, origin_ns, q);
-            } else {
-                q.schedule(
-                    SimTimeNs(done),
-                    Ev::PipelineTriggerEth {
-                        stream: si,
-                        origin_ns,
-                    },
-                );
-            }
-        }
+        self.obs.set(now, s.id_delivered, s.delivered as f64);
+        self.obs.set(now, s.id_latency, lat as f64 * 1e-9);
+        self.obs.set(now, s.id_misses, s.deadline_misses as f64);
     }
 
     pub(super) fn on_reasm_timeout(&mut self, now: u64, node: usize, key: (u32, u32, u32)) {

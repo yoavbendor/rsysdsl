@@ -567,6 +567,7 @@ impl Setup<'_> {
             delivered: 0,
             lost: 0,
             deadline_misses: 0,
+            first_bad: None,
             latencies_ns: Vec::new(),
             e2e_latencies_ns: Vec::new(),
             max_latency_ns: None,

@@ -52,6 +52,7 @@ rsysdsl net-sim net32.sysml --pcapng sw1.pcapng --capture '*.sw1.*'   # full fra
 
 # 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
+# A failed requirement prints the state and the time to look at: `more: rsysdsl net-query run ...`
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
 
 # 4. The run as one offline HTML page (a run directory at trace level `events` or `full`)

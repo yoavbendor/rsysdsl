@@ -2393,3 +2393,52 @@ fn cli_help_groups_every_command_once() {
         );
     }
 }
+
+/// Every failed verdict of every scenario says which element, when, and which command shows
+/// more; and that command works.
+#[test]
+fn a_failed_verdict_says_where_when_and_what_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let tool = env!("CARGO_BIN_EXE_rsysdsl");
+        let out = Command::new(tool)
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (text(out.stdout), text(out.stderr), out.status.success())
+    };
+    let mut failures = 0;
+    for s in showcase::registry().iter().filter(|s| !s.expect_pass) {
+        let (json, err, _) = run(&["verify", "--scenario", s.name]);
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for v in report["verdicts"].as_array().unwrap() {
+            if v["status"] != "fail" {
+                continue;
+            }
+            let id = v["req_id"].as_str().unwrap();
+            let start = format!("fail: {id} ");
+            let line = err
+                .lines()
+                .find(|l| l.starts_with(&start))
+                .unwrap_or_else(|| panic!("{}: {id} is not explained in\n{err}", s.name));
+            let part = v["satisfied_by"].as_str().unwrap();
+            assert!(!part.is_empty() && line.contains(part), "{line}");
+            assert!(line.contains(" at ") && line.contains(" s"), "{line}");
+            failures += 1;
+        }
+        let more = err
+            .lines()
+            .find_map(|l| l.strip_prefix("more: "))
+            .expect(s.name);
+        for command in more.split(" && ") {
+            let args: Vec<_> = command.split(' ').skip(1).collect();
+            let (_, err, ok) = run(&args);
+            assert!(ok || args[0] == "verify", "{command}: {err}");
+        }
+        let page = std::fs::read_to_string(dir.path().join("run.html")).unwrap();
+        assert!(page.contains(s.name), "{more}");
+    }
+    assert!(failures > 5);
+}

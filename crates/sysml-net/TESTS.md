@@ -66,6 +66,7 @@ python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
 - **Streaming PCAPNG feeder (`PcapNgFeeder`, `SpeedPacer`, `LiveSim::step_with_feed`/`run_with_feed` with pipe backpressure, LE/BE SHB, `if_tsresol`/`if_tsoffset`, RSYS `Watermark`/`SyncCredit`, `HeaderRewrite`), sensor/MCU TX replacement & L2-less bridge forwarding, bidirectional gPTP port channeling (`wire::parse_ptp_message`), bounded `RingCaptureSink`, AI-agent `ControlSession` v1, WASM ABI, `rsysdsl net-sim --feed`/`--control`, and `rsysdsl net-serve`:** `tests/feed_and_control.rs`, `src/wire.rs` unit tests, `crates/sysml-cli/tests/net_feed_control_cli.rs`, `crates/sysml-cli/tests/net_serve_cli.rs`, `examples/network_live/tests/feed_and_control_wasm.rs`
 - **`net-serve`: a stalled page pauses producers without loss, reload and second page, multi-sensor merge order and silent sensors, wall-clock captures, tokens:** `crates/sysml-cli/tests/net_serve_cli.rs`
+- **A failed requirement names a state and a time, and `net-query` shows it:** `crates/sysml-cli/tests/net_failures_cli.rs`
 - **Agents and a live feed at once, pacing after reset, the Python client over TCP and Unix sockets:** `crates/sysml-cli/tests/net_feed_control_cli.rs`
 - **The page's side (an agent's step drawn, restarts, buckets denser than the queue):** `examples/network_live/tests/feed_and_control_wasm.rs`
 - **All of it in headless Chromium (two sensors, agent over WebSocket, stall, reload, file loading):** `scripts/check-network-live.py PAGE --serve RSYSDSL`, run by the `pages` CI job

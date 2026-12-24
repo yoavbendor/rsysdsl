@@ -115,6 +115,18 @@ pub struct RequirementVerdict {
     pub pass: bool,
     pub measured: String,
     pub limit: String,
+    /// Where to look when it fails; see [`Failure`].
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+}
+
+/// What shows a failed requirement: `net-query RUN <state> --at <at_s>` prints it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Failure {
+    /// Path of a state: the clock that is off, or the stream's count of lost or late frames.
+    pub state: String,
+    /// The worst offset, the first lost or late frame, or the end of the run.
+    pub at_s: f64,
 }
 
 pub(super) fn is_zero_u64(v: &u64) -> bool {
@@ -337,13 +349,9 @@ impl NetSim {
         let worst = clocks
             .iter()
             .filter(|c| !c.is_grandmaster && c.gptp_member)
-            .max_by(|a, b| {
-                a.max_abs_offset_after_settle_s
-                    .total_cmp(&b.max_abs_offset_after_settle_s)
-            });
-        let (m, who) = worst
-            .map(|c| (c.max_abs_offset_after_settle_s, c.node.clone()))
-            .unwrap_or((0.0, String::new()));
+            .map(|c| (c.max_abs_offset_after_settle_s, c.node.as_str()))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let (m, who) = worst.unwrap_or_default();
         // A slave that never synchronized cannot meet the requirement, whatever
         // its sampled offset happens to be.
         let never: Vec<&str> = clocks
@@ -360,31 +368,70 @@ impl NetSim {
             .filter(|n| !n.is_gm && n.member)
             .map(|n| n.offset_samples_after_settle)
             .sum();
-        let mut measured = if samples == 0 {
-            format!(
+        let mut measured = match samples {
+            0 => format!(
                 "not measured: no clock offset sampled after the {settle_time_s} s \
                  settle time (run length {} s)",
                 self.spec.sim.duration_s
-            )
-        } else {
-            format!(
+            ),
+            _ => format!(
                 "max |offset from GM| after {settle_time_s} s = {:.1} ns ({who}, \
                  {samples} samples)",
                 m * 1e9
-            )
+            ),
         };
         if !never.is_empty() {
             measured += &format!("; never synchronized: {}", never.join(", "));
         }
+        let pass = self.domains[domain].gm.is_some()
+            && samples > 0
+            && m <= max_offset_s
+            && never.is_empty();
+        let failure = (!pass).then(|| self.sync_failure(domain)).flatten();
         RequirementVerdict {
             id: id.into(),
-            pass: self.domains[domain].gm.is_some()
-                && samples > 0
-                && m <= max_offset_s
-                && never.is_empty(),
+            pass,
+            failure,
             measured,
             limit: format!("{:.1} ns", max_offset_s * 1e9),
         }
+    }
+
+    /// A clock that never synchronized, or else the one that was furthest off.
+    fn sync_failure(&self, domain: usize) -> Option<Failure> {
+        let clocks = self.nodes.iter().map(|n| &n.domains[domain]);
+        let clocks = clocks.filter(|c| !c.is_gm && c.member);
+        let worst = clocks.max_by(|a, b| {
+            let key = |c: &domains::NodeDomain| (c.syncs == 0, c.max_abs_offset_after_settle);
+            let ((a_never, a_off), (b_never, b_off)) = (key(a), key(b));
+            a_never.cmp(&b_never).then(a_off.total_cmp(&b_off))
+        })?;
+        let was_measured = worst.syncs > 0 && worst.offset_samples_after_settle > 0;
+        let at = if was_measured {
+            worst.worst_offset_ns
+        } else {
+            self.duration_ns
+        };
+        self.failure(worst.ids.as_ref()?.true_off, at)
+    }
+
+    /// The first frame of `covered` that was lost or late. A frame still on its way counts at the
+    /// end of the run.
+    fn deadline_failure(&self, covered: &[usize]) -> Option<Failure> {
+        let streams = || self.streams.iter().filter(|s| covered.contains(&s.spec_ix));
+        let first = streams()
+            .filter_map(|s| s.first_bad)
+            .min_by_key(|(t, _)| *t);
+        let late = || streams().find(|s| self.overdue(s) > 0 || s.released_counted == 0);
+        let (at, id) = first.or_else(|| late().map(|s| (self.duration_ns, s.id_delivered)))?;
+        self.failure(id, at)
+    }
+
+    fn failure(&self, id: StateId, at_ns: u64) -> Option<Failure> {
+        Some(Failure {
+            state: self.obs.paths().get(id as usize)?.clone(),
+            at_s: at_ns as f64 * 1e-9,
+        })
     }
 
     fn deadline_verdict(
@@ -410,9 +457,11 @@ impl NetSim {
         } else {
             0.0
         };
+        let pass = released > 0 && ratio <= max_loss_ratio;
         RequirementVerdict {
             id: id.into(),
-            pass: released > 0 && ratio <= max_loss_ratio,
+            pass,
+            failure: (!pass).then(|| self.deadline_failure(covered)).flatten(),
             measured: format!(
                 "{bad} of {released} frames late or lost ({}) on {}",
                 ratio,

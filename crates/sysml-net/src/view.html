@@ -260,12 +260,21 @@ if (B.captures?.length) {
     $("capture-files").append(file, ports);
   }
 }
+/** A failed requirement's state and time; the time is a button that goes there. */
+function whereItFailed(r) {
+  if (!r.state) return "";
+  return `<span class="sub">see ${esc(r.state)} at <button data-at="${r.at_s}">${(+r.at_s).toFixed(3)} s</button></span>`;
+}
+$("verdicts").addEventListener("click", (ev) => {
+  const at = ev.target.dataset.at;
+  if (at) setBucket(Math.min(lastBucket(), Math.floor((at - B.start_s) / B.dt_s)));
+});
 function renderVerdicts() {
   if (B.live && !B.summary) { $("verdicts").innerHTML = `<li class="sub">Verdicts come when the run ends.</li>`; return; }
   const reqs = (B.summary && B.summary.requirements) || [];
   $("verdicts").innerHTML = reqs.map((r) => {
     const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
-    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span></li>`;
+    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span>${whereItFailed(r)}</li>`;
   }).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
 }
 renderVerdicts();

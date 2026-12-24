@@ -468,7 +468,7 @@ impl NetSim {
         } = frame.payload
         {
             if self.settle_copy(now, &frame, Some(m)) {
-                self.on_data_rx(now, node, m as u32, k, dgram, nfrags, &frame, q);
+                self.on_data_rx(now, node, (m as u32, k, dgram), nfrags, &frame, q);
             }
         }
     }
