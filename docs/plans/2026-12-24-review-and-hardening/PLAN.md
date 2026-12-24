@@ -170,6 +170,24 @@ the code, and a field that is a plain `f64` has nothing at run time that tells i
 `500 [g] <= 1 [kg]` is true by itself, so there the evaluator converts too. Not seen: the unit of a field
 two levels down (`rover.battery.charge`), because a macro cannot look up the type of `battery`.
 
+**What 1.5 and 1.7 found**, all fixed, each with a test:
+
+- `if c { a } else { b } + 1` was written as `if c ? a else b + 1`, where `else` takes the `+ 1`.
+- `--a` and `!!on` were written as such; SysML needs `-(-a)`. The vendored printer had the same fault when
+  it read the right text and wrote it again, which then lost the value.
+- The audit did not know `min`, `max`, `abs`, `floor`, `round`, `sqrt`: a calc that uses one had no value.
+- A line that starts with `defined` without `by` made the reader run until the memory was full. An agent
+  that forgets a `;` can write that line.
+- Text with a `"` in an ASIL or a law was written without escaping it; quoted unit names grew a backslash with
+  each reading; an element about which nothing is known was written as a lone `;`.
+
+Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `whole_number_division`,
+`lossy_cast`), not by the agreement test: a mix does not compile, so there is nothing to run.
+
+For 1.6, `scripts/planted-bugs.py` holds the list of files; a file joins when each bug nobody notices is
+tested or explained in `tests/planted-bugs.txt`. A night covers one part of fourteen. Still to join:
+`expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
+
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
 give wrong answers. The error must say exactly what to write.
 

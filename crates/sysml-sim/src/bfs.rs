@@ -348,16 +348,16 @@ impl FingerprintTable {
         let probes = MAX_PROBE.min(self.slots.len());
         for _ in 0..probes {
             let slot = &self.slots[idx];
-            let cur = slot.load(Ordering::Relaxed);
-            if cur == fp {
-                return InsertResult::Present;
-            }
+            let mut cur = slot.load(Ordering::Relaxed);
             if cur == 0 {
                 match slot.compare_exchange(0, fp, Ordering::Relaxed, Ordering::Relaxed) {
                     Ok(_) => return InsertResult::Inserted,
-                    Err(seen) if seen == fp => return InsertResult::Present,
-                    Err(_) => {}
+                    // Another thread was faster, perhaps with the same state.
+                    Err(theirs) => cur = theirs,
                 }
+            }
+            if cur == fp {
+                return InsertResult::Present;
             }
             idx = (idx + 1) & self.mask;
         }
@@ -1396,6 +1396,44 @@ mod tests {
         let dl_trace = dl.trace.as_ref().expect("trace");
         assert_eq!(dl_trace.len(), 4);
         assert_eq!(dl_trace.last().unwrap().state, "x=6");
+    }
+
+    #[test]
+    fn a_report_gives_each_requirement_its_own_verdict() {
+        let m = CounterModel { limit: 6, deadlock_at: Some(6), inv_max: 4 };
+        let cfg = BfsConfig { continue_past_violations: true, ..BfsConfig::default() };
+        let mut found = check_bfs(&m, &cfg);
+        let verdicts = |found: &BfsReport| {
+            // `Bound` only starts like the violated `BoundOk`.
+            let requirements = [("BoundOk", "a", "P"), ("Bound", "b", "P"), ("R-1", "c", "P")];
+            let report = found.to_verification_report("m", "s", &requirements);
+            report.verdicts.iter().map(|v| v.status == VerificationStatus::Pass).collect::<Vec<_>>()
+        };
+        assert_eq!(verdicts(&found), [false, true, true]);
+        // An invariant can say more after the id of its requirement.
+        found.violations[0].kind = ViolationKind::Invariant("R-1: x <= 4".into());
+        found.violations.truncate(1);
+        assert_eq!(verdicts(&found), [true, true, false]);
+        // A search that was cut short proves nothing.
+        found.status = BfsStatus::TableFull;
+        assert_eq!(verdicts(&found), [false, false, false]);
+    }
+
+    /// Threads that insert the same states at the same time: each state is new exactly once.
+    #[test]
+    fn each_state_is_inserted_once_whoever_comes_first() {
+        let table = FingerprintTable::new(1 << 16);
+        let start = std::sync::Barrier::new(4);
+        let insert_all = || {
+            start.wait();
+            let new = (1..=20_000).filter(|&n| table.insert(mix64(n)) == InsertResult::Inserted);
+            new.count()
+        };
+        let new: usize = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..4).map(|_| s.spawn(insert_all)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(new, 20_000);
     }
 
     #[test]

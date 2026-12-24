@@ -1,0 +1,1 @@
+# Bugs that no test notices, and why that is right. See scripts/planted-bugs.py; may only get shorter.
