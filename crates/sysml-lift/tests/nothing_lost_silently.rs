@@ -1,6 +1,6 @@
 //! What the lifter cannot put into the model, it lists: nothing gets lost without a word.
 
-use sysml_lift::lift_sysml_source;
+use sysml_lift::{generate_rust_dsl_with_drops, lift_sysml_source, CodegenOptions};
 
 /// Each source has a `Lost` that the model has no place for.
 const LOSSES: &[(&str, &str)] = &[
@@ -48,4 +48,17 @@ fn what_is_not_lifted_is_listed() {
         .map(|(place, _)| *place)
         .collect();
     assert!(silent.is_empty(), "lost without a word in: {silent:?}");
+}
+
+/// Rust has one type of a name in a module: the second definition is reported, not just left out.
+#[test]
+fn a_second_definition_of_a_rust_name_is_reported() {
+    let source = "package M { part def 'Oil Pump'; part def OilPump { attribute a; } }";
+    let report = lift_sysml_source("m.sysml", source);
+    let (_, dropped) = generate_rust_dsl_with_drops(&report.model, &CodegenOptions::default());
+    let names: Vec<_> = dropped
+        .iter()
+        .map(|d| (d.kind.as_str(), d.name.as_str()))
+        .collect();
+    assert_eq!(names, [("part_def", "OilPump")]);
 }

@@ -265,10 +265,12 @@ fn emit_external_stubs(stubs: &BTreeMap<String, DefCategory>, out: &mut String) 
 
 /// `sysml_model()`, which puts the packages together again.
 fn emit_model_fn(model: &Model, out: &mut String) {
-    out.push_str(
-        "/// Builds the complete `sysml_ir::Model` from all lifted packages.\n\
-         pub fn sysml_model() -> ::sysml_ir::Model {\n    ::sysml_ir::Model::new(vec![\n",
+    let _ = writeln!(
+        out,
+        "/// Builds the complete `sysml_ir::Model` from all lifted packages."
     );
+    let _ = writeln!(out, "pub fn sysml_model() -> ::sysml_ir::Model {{");
+    let _ = writeln!(out, "    ::sysml_ir::Model::new(vec![");
     for pkg in &model.packages {
         let function = match safety::is_metadata_package(pkg) {
             true => format!("::sysml_ir::{}", safety::METADATA_PACKAGE_FN),
