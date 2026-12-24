@@ -1099,6 +1099,7 @@ impl NetSim {
         let mut nodes = Vec::new();
         let mut ports: Vec<PortRt> = Vec::new();
         for n in &spec.nodes {
+            classify::validate_queue_maps(n)?;
             classify::validate(n)?;
             mcu::validate(n)?;
             let path = format!("{sys}.{}", n.name);

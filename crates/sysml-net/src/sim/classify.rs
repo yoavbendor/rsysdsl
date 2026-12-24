@@ -19,6 +19,19 @@ pub(super) enum Ingress {
     },
 }
 
+/// Each priority of a port goes to a queue that exists.
+pub(super) fn validate_queue_maps(node: &NodeSpec) -> Result<(), String> {
+    for port in &node.ports {
+        if let Some(queue) = port.queue_map().into_iter().find(|&q| !is_queue(q)) {
+            return Err(format!(
+                "{}.{}: a priority is mapped to queue {queue}, not 0 to 7",
+                node.name, port.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
     let Some(bridge) = &node.bridge else {
         return Ok(());

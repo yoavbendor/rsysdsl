@@ -234,3 +234,23 @@ fn a_set_path_that_no_part_declares_is_an_error() {
         assert!(err.contains("no feature or link matches"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn a_priority_mapped_to_a_queue_that_does_not_exist_is_refused() {
+    let good = spec_of(&["sim.duration=0.1", "sim.traceLevel=summary"]);
+    let mut bad = good.clone();
+    let port = &mut bad
+        .nodes
+        .iter_mut()
+        .find(|n| n.bridge.is_some())
+        .unwrap()
+        .ports[0];
+    port.port.pcp_to_queue = Some([0, 1, 2, 3, 4, 5, 6, 8]);
+    let said = sysml_net::sim::simulate(bad.clone())
+        .err()
+        .expect("refused");
+    assert!(said.contains("queue 8"), "{said}");
+    // Nor can a running simulation be changed to it.
+    let mut running = sysml_net::sim::NetSim::new(good).unwrap();
+    assert!(running.apply_spec(&bad).unwrap_err().contains("queue 8"));
+}
