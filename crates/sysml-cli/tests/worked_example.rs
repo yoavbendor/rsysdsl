@@ -13,7 +13,9 @@ mod start;
 #[path = "worked_example/two_cameras.rs"]
 mod two_cameras;
 
-const STEPS: [(&str, fn() -> Network); 3] = [
+type Step = (&'static str, fn() -> Network);
+
+const STEPS: [Step; 3] = [
     ("start", start::network),
     ("two_cameras", two_cameras::network),
     ("fixed", fixed::network),

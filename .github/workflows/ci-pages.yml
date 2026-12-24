@@ -116,6 +116,7 @@ jobs:
         run: |
           python3 scripts/unused-public.py
           python3 scripts/long-functions.py
+          python3 scripts/readme-counts.py
           cargo check --workspace --tests --message-format short 2>&1 | tee /tmp/check.log
           if grep -q "warning" /tmp/check.log; then exit 1; fi
 
