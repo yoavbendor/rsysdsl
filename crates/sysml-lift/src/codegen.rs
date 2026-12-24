@@ -333,6 +333,56 @@ fn category_of_end(keyword: &str) -> DefCategory {
     }
 }
 
+/// Tells `check` which definitions a member of a package names, and of what kind they are.
+fn member_refs(m: &PackageMember, check: &mut dyn FnMut(&str, DefCategory)) {
+    use DefCategory::*;
+    let mut each = |names: &[String], kind| names.iter().for_each(|n| check(n, kind));
+    match m {
+        PackageMember::PartDef(p) => part_refs(p, check),
+        PackageMember::PartUsage(u) => part_refs(&PartDef::of_usage(u, ""), check),
+        PackageMember::PortDef(p) => {
+            each(&p.specializes, Port);
+            p.items.iter().for_each(|i| check(&i.type_name, Item));
+        }
+        PackageMember::InterfaceDef(i) => i.ends.iter().for_each(|e| check(&e.type_name, Port)),
+        PackageMember::ConnectionDef(c) => {
+            each(&c.specializes, Connection);
+            for e in &c.ends {
+                check(&e.type_name, category_of_end(&e.kind_keyword));
+            }
+        }
+        PackageMember::ActionDef(a) => {
+            each(&a.specializes, Action);
+            a.params.iter().for_each(|p| check(&p.type_name, Item));
+            let steps = a.subactions.iter().filter_map(|s| s.type_name.as_ref());
+            steps.for_each(|t| check(t, Action));
+        }
+        PackageMember::StateDef(s) => {
+            each(&s.specializes, State);
+            let steps = s.do_action.iter().flat_map(|a| &a.steps);
+            let types = steps.filter_map(|step| step.type_name.as_ref());
+            types.for_each(|t| check(t, Action));
+        }
+        PackageMember::RequirementDef(r) => {
+            each(&r.specializes, Requirement);
+            r.subject.iter().for_each(|s| check(&s.type_name, Part));
+        }
+        PackageMember::RequirementUsage(r) => {
+            r.subject.iter().for_each(|s| check(&s.type_name, Part));
+            let nested = r.nested_requirements.iter();
+            let types = nested.filter_map(|n| n.type_name.as_ref());
+            types.for_each(|t| check(t, Requirement));
+        }
+        PackageMember::VerificationDef(v) => {
+            v.subject.iter().for_each(|s| check(&s.type_name, Part));
+            v.verifies
+                .iter()
+                .for_each(|v| check(&v.requirement, Requirement));
+        }
+        _ => {}
+    }
+}
+
 fn collect_external_refs(
     pkg: &Package,
     global_defs: &GlobalDefs,
@@ -353,84 +403,7 @@ fn collect_external_refs(
         }
     };
 
-    for m in &pkg.members {
-        match m {
-            PackageMember::PartDef(p) => part_refs(p, &mut check),
-            PackageMember::PartUsage(u) => part_refs(&PartDef::of_usage(u, ""), &mut check),
-            PackageMember::PortDef(p) => {
-                for s in &p.specializes {
-                    check(s, DefCategory::Port);
-                }
-                for it in &p.items {
-                    check(&it.type_name, DefCategory::Item);
-                }
-            }
-            PackageMember::InterfaceDef(i) => {
-                for e in &i.ends {
-                    check(&e.type_name, DefCategory::Port);
-                }
-            }
-            PackageMember::ConnectionDef(c) => {
-                for s in &c.specializes {
-                    check(s, DefCategory::Connection);
-                }
-                for e in &c.ends {
-                    check(&e.type_name, category_of_end(&e.kind_keyword));
-                }
-            }
-            PackageMember::ActionDef(a) => {
-                for s in &a.specializes {
-                    check(s, DefCategory::Action);
-                }
-                for p in &a.params {
-                    check(&p.type_name, DefCategory::Item);
-                }
-                for t in a.subactions.iter().filter_map(|s| s.type_name.as_ref()) {
-                    check(t, DefCategory::Action);
-                }
-            }
-            PackageMember::StateDef(s) => {
-                for sp in &s.specializes {
-                    check(sp, DefCategory::State);
-                }
-                if let Some(da) = &s.do_action {
-                    for step in &da.steps {
-                        if let Some(st) = &step.type_name {
-                            check(st, DefCategory::Action);
-                        }
-                    }
-                }
-            }
-            PackageMember::RequirementDef(r) => {
-                for sp in &r.specializes {
-                    check(sp, DefCategory::Requirement);
-                }
-                if let Some(subj) = &r.subject {
-                    check(&subj.type_name, DefCategory::Part);
-                }
-            }
-            PackageMember::RequirementUsage(ru) => {
-                if let Some(subj) = &ru.subject {
-                    check(&subj.type_name, DefCategory::Part);
-                }
-                for n in &ru.nested_requirements {
-                    if let Some(rt) = &n.type_name {
-                        check(rt, DefCategory::Requirement);
-                    }
-                }
-            }
-            PackageMember::VerificationDef(vd) => {
-                if let Some(subj) = &vd.subject {
-                    check(&subj.type_name, DefCategory::Part);
-                }
-                for v in &vd.verifies {
-                    check(&v.requirement, DefCategory::Requirement);
-                }
-            }
-            PackageMember::Package(_) => {}
-            _ => {}
-        }
-    }
+    pkg.members.iter().for_each(|m| member_refs(m, &mut check));
     for m in &pkg.members {
         if let PackageMember::Package(sub) = m {
             collect_external_refs(sub, global_defs, stubs);

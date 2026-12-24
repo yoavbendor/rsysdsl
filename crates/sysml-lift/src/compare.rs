@@ -759,55 +759,21 @@ pub fn compare_sysml_roundtrip(
     let og = extract_semantic_graph(&orig_lift.model);
     let rg = extract_semantic_graph(&reemit_lift.model);
 
-    let categories = vec![
-        diff_set("packages", &og.packages, &rg.packages),
-        diff_imports(&og.imports, &rg.imports),
-        diff_set("part_defs", &og.part_defs, &rg.part_defs),
-        diff_set("specializations", &og.specializations, &rg.specializations),
-        diff_set("attributes", &og.attributes, &rg.attributes),
-        diff_set("nested_parts", &og.nested_parts, &rg.nested_parts),
-        diff_set("port_defs", &og.port_defs, &rg.port_defs),
-        diff_set("port_usages", &og.port_usages, &rg.port_usages),
-        diff_set("interface_defs", &og.interface_defs, &rg.interface_defs),
-        diff_set("connections", &og.connections, &rg.connections),
-        diff_set("flows", &og.flows, &rg.flows),
-        diff_set("bindings", &og.bindings, &rg.bindings),
-        diff_set("item_defs", &og.item_defs, &rg.item_defs),
-        diff_set("enum_defs", &og.enum_defs, &rg.enum_defs),
-        diff_set("action_defs", &og.action_defs, &rg.action_defs),
-        diff_set("perform_actions", &og.perform_actions, &rg.perform_actions),
-        diff_set("state_defs", &og.state_defs, &rg.state_defs),
-        diff_set("transitions", &og.transitions, &rg.transitions),
-        diff_set("behaviors", &og.behaviors, &rg.behaviors),
-        diff_set(
-            "requirement_defs",
-            &og.requirement_defs,
-            &rg.requirement_defs,
-        ),
-        diff_set(
-            "requirement_usages",
-            &og.requirement_usages,
-            &rg.requirement_usages,
-        ),
-        diff_set("satisfy_links", &og.satisfy_links, &rg.satisfy_links),
-        diff_set("verify_links", &og.verify_links, &rg.verify_links),
-        diff_set("constraints", &og.constraints, &rg.constraints),
-        diff_set("refinements", &og.refinements, &rg.refinements),
-        diff_set("calc_defs", &og.calc_defs, &rg.calc_defs),
-        diff_set("analysis_defs", &og.analysis_defs, &rg.analysis_defs),
-        diff_set("analysis_usages", &og.analysis_usages, &rg.analysis_usages),
-        diff_set("portions", &og.portions, &rg.portions),
-        diff_set("views", &og.views, &rg.views),
-        diff_set("allocations", &og.allocations, &rg.allocations),
-        diff_set("metadata_defs", &og.metadata_defs, &rg.metadata_defs),
-        diff_set("flow_defs", &og.flow_defs, &rg.flow_defs),
-        diff_set("safety", &og.safety, &rg.safety),
-        diff_set(
-            "fields",
-            &fields(&orig_lift.model),
-            &fields(&reemit_lift.model),
-        ),
-    ];
+    macro_rules! diffs {
+        ($($set:ident)*) => { vec![$(diff_set(stringify!($set), &og.$set, &rg.$set)),*] };
+    }
+    let mut categories = diffs!(
+        packages part_defs specializations attributes nested_parts
+        port_defs port_usages interface_defs connections flows
+        bindings item_defs enum_defs action_defs perform_actions
+        state_defs transitions behaviors requirement_defs requirement_usages
+        satisfy_links verify_links constraints refinements calc_defs
+        analysis_defs analysis_usages portions views allocations
+        metadata_defs flow_defs safety
+    );
+    categories.insert(1, diff_imports(&og.imports, &rg.imports));
+    let (of, rf) = (fields(&orig_lift.model), fields(&reemit_lift.model));
+    categories.push(diff_set("fields", &of, &rf));
 
     let total_original_facts: usize = categories.iter().map(|c| c.original_count).sum();
     let total_reemitted_facts: usize = categories.iter().map(|c| c.reemitted_count).sum();

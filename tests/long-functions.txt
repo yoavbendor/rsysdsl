@@ -47,7 +47,6 @@ sysml-emit/src/design_space.rs DesignSpace::evaluate_model 98
 sysml-emit/src/design_space.rs DesignSpace::new 196
 sysml-emit/src/design_space.rs resolve_range 80
 sysml-emit/src/emit.rs emit_attribute_usage 146
-sysml-emit/src/emit.rs emit_calc 63
 sysml-emit/src/emit.rs emit_part_def 173
 sysml-emit/src/emit.rs emit_part_usage 115
 sysml-emit/src/emit.rs emit_portion_usage 63
@@ -114,16 +113,13 @@ sysml-emit/src/viewer.rs dim_detached_behaviour 74
 sysml-emit/src/viewer.rs render_standalone_html 121
 sysml-lift/src/behavior.rs lift_node 88
 sysml-lift/src/codegen.rs attr_args 86
-sysml-lift/src/codegen.rs collect_external_refs 95
-sysml-lift/src/codegen.rs emit_rust_action_def 80
+sysml-lift/src/codegen.rs emit_rust_action_def 72
 sysml-lift/src/codegen.rs emit_rust_calc_def 62
-sysml-lift/src/codegen.rs emit_rust_port_def 63
-sysml-lift/src/codegen.rs emit_rust_requirement_def 94
+sysml-lift/src/codegen.rs emit_rust_requirement_def 86
 sysml-lift/src/codegen.rs emit_rust_specification 74
 sysml-lift/src/codegen.rs rust_pl_attr 66
 sysml-lift/src/codegen_behavior.rs Code::expr 61
 sysml-lift/src/codegen_behavior.rs Code::step 108
-sysml-lift/src/compare.rs compare_sysml_roundtrip 74
 sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
 sysml-macros/src/action_fn.rs expand 82
