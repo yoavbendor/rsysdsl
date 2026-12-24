@@ -242,6 +242,7 @@ fn default_pool_retained() -> usize {
 pub struct FeedConfig {
     #[serde(default)]
     pub ports: Vec<PortFeedConfig>,
+    /// Simulation time of the first packet. A control session does not let it be before now.
     #[serde(default)]
     pub t_anchor_ns: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1010,9 +1010,12 @@ impl ControlSession {
 
     fn cmd_feed_configure(
         &mut self,
-        config: FeedConfig,
+        mut config: FeedConfig,
         actor: &str,
     ) -> Result<Value, ControlError> {
+        // The run may be under way: the feed's first packet is due now, not in the past.
+        let now_ns = (self.live.now_s() * 1e9).round() as u64;
+        config.t_anchor_ns = config.t_anchor_ns.max(now_ns);
         let feeder = PcapNgFeeder::new(config).map_err(|e| err("feed_error", e))?;
         feeder
             .apply_port_modes(&mut self.live)
