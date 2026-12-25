@@ -34,37 +34,6 @@ fn a_generated_network_runs_and_is_drawn() {
 }
 
 #[test]
-fn a_simulation_page_shows_the_model_and_its_verdicts() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().to_str().unwrap();
-    rsysdsl(&["sim-view", "--model", "dishwasher", "--out", out]);
-    let html = std::fs::read_to_string(dir.path().join("dishwasher.html")).unwrap();
-    for part in ["<html", "sprayArm", "DW-001"] {
-        assert!(html.contains(part), "no `{part}` in the page");
-    }
-}
-
-/// A correct model holds in every state; a wrong one gives the shortest way to the failure.
-#[test]
-fn the_model_check_tells_a_good_model_from_a_bad_one() {
-    let list = rsysdsl(&["model-check", "--list"]);
-    assert!(list.contains("ptp-bmca-nominal"), "{list}");
-    let good = rsysdsl(&["model-check", "--check", "ptp-bmca-nominal"]);
-    let good: serde_json::Value = serde_json::from_str(&good).unwrap();
-    assert_eq!(
-        (&good["status"], &good["exhaustive"]),
-        (&"pass".into(), &true.into())
-    );
-
-    let mut bad = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
-    let bad = bad.args(["model-check", "--check", "ptp-bmca-split-brain"]);
-    let bad = bad.output().unwrap();
-    assert_eq!(bad.status.code(), Some(1));
-    let bad: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
-    assert_eq!(bad["violations"][0]["trace"][1]["action"], "FailoverToGm2");
-}
-
-#[test]
 fn lift_writes_rust_source() {
     let file = "tests/fixtures/apollo-11-sysml-v2/CoSMA/CoSMAPackage.sysml";
     let dir = tempfile::tempdir().unwrap();

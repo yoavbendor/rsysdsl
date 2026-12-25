@@ -119,7 +119,7 @@ fn runs_are_deterministic_json() {
 
 #[test]
 fn verification_report_merges_expected_pass_scenarios() {
-    let r = verification_report();
+    let r = sysml_sim::evidence(&scenarios());
     assert!(r.all_passed);
     let ids: Vec<_> = r.verdicts.iter().map(|v| v.req_id.as_str()).collect();
     assert_eq!(ids, vec!["MW-001", "MW-004"]);

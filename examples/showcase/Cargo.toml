@@ -5,9 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Showcase registry: every example model with its live simulation, read by `rsysdsl verify` and `rsysdsl sim-view`"
+description = "The examples of rsysdsl with their simulations, built into one program: rsysdsl-examples"
+
+[[bin]]
+name = "rsysdsl-examples"
+path = "src/main.rs"
 
 [dependencies]
+sysml-cli = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-sim = { workspace = true }
 apollo11-model = { workspace = true }
@@ -21,6 +26,17 @@ power-tools-family-sim = { workspace = true }
 ptp-switch = { workspace = true }
 ptp-switch-sim = { workspace = true }
 networked-sensors = { workspace = true }
+embedded-flight-controller = { workspace = true }
+power-tools-line = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
+sysml-analyze = { workspace = true }
+sysml-emit = { workspace = true }
+sysml-lift = { workspace = true }
+sysml-std = { workspace = true }
 tempfile = { workspace = true }
+bicycle = { workspace = true }
+earth-water-cycle = { workspace = true }
+solar-system = { workspace = true }
+starter-model = { workspace = true }

@@ -7,8 +7,8 @@ Use this guide when asked to **review or evaluate** a SysML v2 (`.sysml`) or `rs
 ### Step 1: Run `rsysdsl review` (Single-Command Dossier)
 ```bash
 rsysdsl review --files <model.sysml> --stdlib --format markdown
-# Or for a built-in / emitted model:
-rsysdsl review --model <name> --stdlib --format markdown
+# Or for one of the examples:
+rsysdsl-examples review --model <name> --stdlib --format markdown
 # JSON output (machine-readable):
 rsysdsl review --files <model.sysml> --stdlib --format json
 ```

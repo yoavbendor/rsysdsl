@@ -21,6 +21,7 @@ use sysml_view::{
 use super::{report_unclassified, CliAspect, CliViewerTheme, CliViewerView};
 use crate::output::{exit, print_json, show, write_file, Format, Outcome};
 use crate::source::{read_units, Source};
+use crate::tool::Tool;
 use crate::{check, scaffold, trace_log};
 
 /// The viewer draws the packages of the files it was given, not the library packages that
@@ -95,7 +96,7 @@ pub(crate) struct ViewArgs {
     product: Option<String>,
 }
 
-pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_view(a: ViewArgs, tool: &Tool) -> Outcome {
     #[derive(Serialize)]
     struct ViewOutput {
         ok: bool,
@@ -108,10 +109,10 @@ pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
         relationships: usize,
     }
     if a.product_line || a.product.is_some() {
-        return view_product_line(a);
+        return view_product_line(a, tool);
     }
     let files = a.source.files();
-    let mut loaded = a.source.load()?;
+    let mut loaded = a.source.load(tool)?;
     if let Some(units) = &loaded.units {
         drop_added_library_packages(&mut loaded.model, units);
     }
@@ -124,7 +125,7 @@ pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
     let (view, theme) = (ViewerView::from(a.view), ViewerTheme::from(a.theme));
     let snapshot = build_viewer_snapshot(&model, view);
     if a.json_snapshot {
-        print_json(&snapshot, pretty);
+        print_json(&snapshot, tool.pretty);
         return Ok(ExitCode::SUCCESS);
     }
     let read = |p: &PathBuf| {
@@ -156,7 +157,7 @@ pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
         packages: snapshot.elements.len(),
         relationships: snapshot.relationships.len(),
     };
-    print_json(&output, pretty);
+    print_json(&output, tool.pretty);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -206,8 +207,8 @@ fn answer(mut stream: TcpStream, html: &str) {
 }
 
 /// `view --product-line [--product P]`: the products and what each of them uses.
-fn view_product_line(a: ViewArgs) -> Outcome {
-    let loaded = a.source.load()?;
+fn view_product_line(a: ViewArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let matrix = product_line::product_matrix(&loaded.model);
     if matrix.products.is_empty() {
         return Err(
@@ -256,7 +257,7 @@ pub(crate) struct EmitArgs {
     split: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_emit(a: EmitArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_emit(a: EmitArgs, tool: &Tool) -> Outcome {
     #[derive(Serialize)]
     struct EmitOutput {
         model: String,
@@ -267,7 +268,7 @@ pub(crate) fn cmd_emit(a: EmitArgs, pretty: bool) -> Outcome {
         validation_errors: usize,
         sysml: String,
     }
-    let loaded = a.source.load()?;
+    let loaded = a.source.load(tool)?;
     let (product, label) = (a.product.as_deref(), loaded.label);
     let model = sysml_emit::emit_cli::product_line_view(&loaded.model, product, a.as_variation)?;
     if let Some(dir) = &a.split {
@@ -291,7 +292,7 @@ pub(crate) fn cmd_emit(a: EmitArgs, pretty: bool) -> Outcome {
             validation_errors: validation.error_count,
             sysml,
         };
-        print_json(&output, pretty);
+        print_json(&output, tool.pretty);
     }
     if !validation.valid {
         let errors = validation.error_count;
@@ -328,7 +329,7 @@ pub(crate) struct LiftArgs {
     emit_main: bool,
 }
 
-pub(crate) fn cmd_lift(a: LiftArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_lift(a: LiftArgs, tool: &Tool) -> Outcome {
     #[derive(Serialize)]
     struct LiftOutput {
         ok: bool,
@@ -375,7 +376,7 @@ pub(crate) fn cmd_lift(a: LiftArgs, pretty: bool) -> Outcome {
         rust_bytes: rust_src.len(),
         rust_source: rust_src,
     };
-    print_json(&output, pretty);
+    print_json(&output, tool.pretty);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -390,7 +391,7 @@ pub(crate) struct RoundtripCheckArgs {
     reemitted_out: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, tool: &Tool) -> Outcome {
     #[derive(Serialize)]
     struct RoundtripOutput {
         ok: bool,
@@ -419,7 +420,7 @@ pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, pretty: bool) -> Outcom
         roundtrip: diff,
         unsupported_logged: lifted.unsupported.len(),
     };
-    print_json(&output, pretty);
+    print_json(&output, tool.pretty);
     if !ok {
         eprintln!("error: roundtrip-check detected validation or semantic fidelity mismatch");
     }
@@ -456,7 +457,7 @@ pub(crate) struct NewArgs {
     network: bool,
 }
 
-pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_new(a: NewArgs, tool: &Tool) -> Outcome {
     let report = match a.network {
         true => scaffold::scaffold_network(&a.name, a.dir)?,
         false => {
@@ -464,7 +465,7 @@ pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> Outcome {
         }
     };
     eprintln!("created {} at {}", report.package, report.dir);
-    print_json(&report, pretty);
+    print_json(&report, tool.pretty);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -483,7 +484,7 @@ pub(crate) struct CheckArgs {
     format: Format,
 }
 
-pub(crate) fn cmd_check(a: CheckArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
     let done = check::run_check(&a.dir, a.no_lint);
     log_check(&a.dir, &done);
     let report = done?;
@@ -492,7 +493,7 @@ pub(crate) fn cmd_check(a: CheckArgs, pretty: bool) -> Outcome {
         a.format,
         check::render_check_markdown,
         None,
-        pretty,
+        tool.pretty,
     )?;
     Ok(exit(report.ok))
 }
@@ -536,7 +537,7 @@ pub(crate) struct NoteArgs {
     model: Option<String>,
 }
 
-pub(crate) fn cmd_note(a: NoteArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_note(a: NoteArgs, tool: &Tool) -> Outcome {
     #[derive(Serialize)]
     struct NoteOut<'a> {
         ok: bool,
@@ -556,6 +557,6 @@ pub(crate) fn cmd_note(a: NoteArgs, pretty: bool) -> Outcome {
         model,
         log_path: path.display().to_string(),
     };
-    print_json(&output, pretty);
+    print_json(&output, tool.pretty);
     Ok(ExitCode::SUCCESS)
 }

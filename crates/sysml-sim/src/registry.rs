@@ -1,7 +1,7 @@
 //! Named scenario registry used by `rsysdsl verify`.
 
 use serde::Serialize;
-use sysml_ir::VerificationReport;
+use sysml_ir::{Verdict, VerificationReport, VerificationVerdict};
 
 use crate::RunResult;
 
@@ -81,4 +81,36 @@ impl Registry {
     pub fn iter(&self) -> impl Iterator<Item = &RegisteredScenario> {
         self.entries.iter()
     }
+}
+
+/// What the scenarios that are expected to pass say about the requirements, one verdict per
+/// requirement. (A scenario with a fault on purpose tests its monitor, not the model.) A
+/// requirement passes if it passed wherever it was checked: `scenario` lists where, and `evidence`
+/// has what each of them measured.
+pub fn evidence(scenarios: &[RegisteredScenario]) -> VerificationReport {
+    let model = scenarios.first().map_or("", |s| s.model);
+    let mut merged: Vec<VerificationVerdict> = Vec::new();
+    for s in scenarios.iter().filter(|s| s.expect_pass) {
+        for v in (s.run)().report.verdicts {
+            let measured = serde_json::json!({ v.scenario.as_str(): v.evidence });
+            match merged.iter_mut().find(|m| m.req_id == v.req_id) {
+                None => merged.push(VerificationVerdict {
+                    evidence: measured,
+                    ..v
+                }),
+                Some(m) => {
+                    if v.status == Verdict::Fail {
+                        (m.status, m.message) = (v.status, v.message);
+                    }
+                    m.scenario += &format!(", {}", v.scenario);
+                    if let (Some(all), Some(new)) =
+                        (m.evidence.as_object_mut(), measured.as_object())
+                    {
+                        all.extend(new.clone());
+                    }
+                }
+            }
+        }
+    }
+    VerificationReport::from_verdicts(model, merged)
 }

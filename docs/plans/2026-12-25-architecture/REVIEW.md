@@ -108,7 +108,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | done |
 | 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | open |
-| 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | open |
+| 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | done |
 
 Steps 5 to 7 change no result. The guide for the human review comes after step 1 at the earliest, better after 5:
 the trusted core gets a clear border there.

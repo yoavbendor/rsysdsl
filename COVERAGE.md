@@ -97,7 +97,7 @@ Apollo 11 .sysml (13 files, 0 unsupported)
    - Ferrocene-ready `#![no_std]` [`examples/embedded_flight_controller`](examples/embedded_flight_controller) (`cargo check -p embedded-flight-controller --no-default-features` pulls zero `std`/`alloc`/`serde` target dependencies).
 5. **100.0% Apollo 11 Coverage, Safety/Cut-Set Analysis & LLM Authoring Kit (Sprint 5 — Completed):**
    - Reached **100.0% corpus coverage (28 / 28 Airbus Apollo 11 files, 0 unsupported constructs, 2,916 / 2,916 semantic facts matched)** by lifting 4D `timeslice`/`snapshot` execution timelines, custom ISQ quantity/unit definitions (`nonunique`, `<short>`, nested attributes, `calc` usages), and `view` usages.
-   - Added ISO 26262 Safety, FMEA RPN ranking & minimal fault cut-set analysis (`rsysdsl safety-report --model embedded-flight-controller` and `--files <model.sysml>`, JSON/Markdown) plus `@SafetyGoal`/`@FMEA`/`@AsilDecomposition` metadata lifting.
+   - Added ISO 26262 Safety, FMEA RPN ranking & minimal fault cut-set analysis (`rsysdsl-examples safety-report --model embedded-flight-controller` and `--files <model.sysml>`, JSON/Markdown) plus `@SafetyGoal`/`@FMEA`/`@AsilDecomposition` metadata lifting.
    - Added lean [`AGENTS.md`](AGENTS.md), progressive-disclosure [`.agents/skills/rsysdsl-modeling/`](.agents/skills/rsysdsl-modeling/SKILL.md), [`examples/starter_model/`](examples/starter_model/), `rsysdsl audit --files`, and air-gapped [`scripts/vendor-offline.sh`](scripts/vendor-offline.sh).
 
 ## Next Milestones (Future)

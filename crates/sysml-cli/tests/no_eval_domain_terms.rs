@@ -7,8 +7,7 @@
 //!
 //! Scanned: the modeling skill, the modeling loop (`tools/modeling_loop`, its `test_*` files excepted),
 //! the small-model tools and the library crates.
-//! Not scanned: `docs/`, `examples/`, `tests/fixtures/` (demos, eval material and ground truth)
-//! and the table of the CLI's built-in examples, `crates/sysml-cli/src/examples.rs`.
+//! Not scanned: `docs/`, `examples/`, `tests/fixtures/` (demos, eval material and ground truth).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,8 +47,6 @@ const ROOTS: &[&str] = &[
     "crates/sysml-cli/src",
 ];
 
-const SKIP: &[&str] = &["crates/sysml-cli/src/examples.rs"];
-
 fn files(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {
         for e in fs::read_dir(path).unwrap() {
@@ -81,9 +78,6 @@ fn pipeline_has_no_eval_domain_terms() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if SKIP.contains(&rel.as_str()) {
-            continue;
-        }
         let text = fs::read_to_string(f).unwrap_or_default();
         for (n, line) in text.lines().enumerate() {
             let low = line.to_lowercase();

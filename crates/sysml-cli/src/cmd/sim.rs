@@ -10,11 +10,7 @@ use sysml_sim::bfs::{BfsConfig, BfsReport, RegisteredBfsCheck};
 
 use crate::output::{exit, print_json, Outcome};
 use crate::source::{lifted_model, read_units_with_std};
-
-/// Every scenario `rsysdsl verify` can run: the showcase registry.
-fn verify_registry() -> sysml_sim::Registry {
-    showcase::registry()
-}
+use crate::tool::{BuiltInModel, Tool};
 
 /// `--scenario all` output: `{"ok": .., "<key>": report, ...}` in registration order.
 struct AllVerifyOutput {
@@ -36,11 +32,11 @@ impl Serialize for AllVerifyOutput {
 
 #[derive(clap::Args)]
 pub(crate) struct SimViewArgs {
-    /// The example to show. Required unless `--all`; an unknown name lists what there is.
+    /// The built-in model to show. Required unless `--all`; an unknown name lists what there is.
     #[arg(long, required_unless_present = "all", conflicts_with = "all")]
     model: Option<String>,
 
-    /// Render every showcase model and an `index.html` listing them.
+    /// Render every built-in model with a simulation, and an `index.html` listing them.
     #[arg(long)]
     all: bool,
 
@@ -49,25 +45,25 @@ pub(crate) struct SimViewArgs {
     out: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_sim_view(a: SimViewArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_sim_view(a: SimViewArgs, tool: &Tool) -> Outcome {
     let dir = (a.out).unwrap_or_else(|| PathBuf::from("target/sim-live"));
-    let showcase = showcase::models();
-    let selected: Vec<_> = match &a.model {
-        None => showcase.iter().collect(),
-        Some(name) => showcase.iter().filter(|m| m.name == name).collect(),
-    };
+    let simulated = |m: &&BuiltInModel| !m.scenarios.is_empty();
+    let shown = |m: &&BuiltInModel| simulated(m) && a.model.as_ref().is_none_or(|n| n == m.name);
+    let selected: Vec<_> = tool.models.iter().filter(shown).collect();
     if selected.is_empty() {
-        let names: Vec<_> = showcase.iter().map(|m| m.name).collect();
-        let (name, names) = (a.model.unwrap_or_default(), names.join(", "));
-        return Err(format!(
-            "no showcase simulation for model `{name}` (available: {names})"
-        ));
+        return Err(match (&a.model, tool.names(simulated)) {
+            (Some(name), names) if !names.is_empty() => {
+                format!("no simulation for model `{name}` (available: {names})")
+            }
+            _ => tool.nothing_built_in("simulations"),
+        });
     }
     let mut output = Vec::new();
     let mut rows = Vec::new();
     for m in selected {
-        let page = sysml_sim::live::write_page(m.name, m.title, (m.scenarios)(), &(m.ir)(), &dir)
-            .map_err(|e| format!("sim-view: {}: {e}", m.name))?;
+        let page =
+            sysml_sim::live::write_page(m.name, m.title, m.scenarios.clone(), &(m.model)(), &dir)
+                .map_err(|e| format!("sim-view: {}: {e}", m.name))?;
         let file = page.file_name().unwrap_or_default().to_string_lossy();
         rows.push((file.into_owned(), m.title.to_string()));
         output.push(page.display().to_string());
@@ -77,12 +73,16 @@ pub(crate) fn cmd_sim_view(a: SimViewArgs, pretty: bool) -> Outcome {
         let index = index.map_err(|e| format!("sim-view: index: {e}"))?;
         output.push(index.display().to_string());
     }
-    print_json(&serde_json::json!({ "ok": true, "output": output }), pretty);
+    print_json(
+        &serde_json::json!({ "ok": true, "output": output }),
+        tool.pretty,
+    );
     Ok(ExitCode::SUCCESS)
 }
 
 /// One line per failed requirement: which, where and when; then the command that shows more.
 fn explain_failures(
+    tool: &Tool,
     scenario: &sysml_sim::RegisteredScenario,
     outcome: &sysml_sim::ScenarioOutcome,
 ) {
@@ -97,12 +97,13 @@ fn explain_failures(
         let (id, what, part, message) = (&v.req_id, &v.req_name, &v.satisfied_by, &v.message);
         eprintln!("fail: {id} {what} in {name} {at}, {part}: {message}");
     }
-    let shows = |m: &showcase::ShowcaseModel| (m.scenarios)().iter().any(|s| s.name == name);
-    let model = showcase::models().into_iter().find(shows).map(|m| m.name);
+    let shows = |m: &&BuiltInModel| m.scenarios.iter().any(|s| s.name == name);
+    let model = tool.models.iter().find(shows).map(|m| m.name);
     if let (false, Some(model)) = (outcome.report.all_passed, model) {
+        let tool = tool.name;
         eprintln!(
-            "more: rsysdsl verify --scenario {name} --trace run.json && \
-             rsysdsl view --model {model} --trace run.json -o run.html"
+            "more: {tool} verify --scenario {name} --trace run.json && \
+             {tool} view --model {model} --trace run.json -o run.html"
         );
     }
 }
@@ -118,7 +119,7 @@ fn select_scenarios<'a>(
     registry.find(name).map(|s| vec![s]).ok_or_else(|| {
         let names: Vec<_> = registry.iter().map(|s| s.name).collect();
         let names = names.join(", ");
-        format!("unknown scenario '{name}' (available: all, {names}; see `rsysdsl verify --list`)")
+        format!("unknown scenario '{name}' (available: all, {names}; see `verify --list`)")
     })
 }
 
@@ -151,18 +152,21 @@ pub(crate) struct VerifyArgs {
     trace: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_verify(a: VerifyArgs, pretty: bool) -> Outcome {
-    let registry = verify_registry();
+pub(crate) fn cmd_verify(a: VerifyArgs, tool: &Tool) -> Outcome {
+    let registry = tool.scenarios();
     if a.list {
-        print_json(&registry.iter().collect::<Vec<_>>(), pretty);
+        print_json(&registry.iter().collect::<Vec<_>>(), tool.pretty);
         return Ok(ExitCode::SUCCESS);
+    }
+    if tool.models.iter().all(|m| m.scenarios.is_empty()) {
+        return Err(tool.nothing_built_in("simulations"));
     }
     let default = if a.reqs.is_empty() { "nominal" } else { "all" };
     let name = a.scenario.as_deref();
     let selected = select_scenarios(&registry, name.unwrap_or(default))?;
     let passed = match a.reqs.is_empty() {
-        true => verify_scenarios(&selected, name == Some("all"), a.trace, pretty)?,
-        false => verify_requirements(&selected, &a.reqs, a.trace, pretty)?,
+        true => verify_scenarios(tool, &selected, name == Some("all"), a.trace)?,
+        false => verify_requirements(tool, &selected, &a.reqs, a.trace)?,
     };
     Ok(exit(passed))
 }
@@ -187,10 +191,10 @@ struct ReqVerifyOutput {
 
 /// `--req`: the verdicts of these requirements, from every selected scenario that has one.
 fn verify_requirements(
+    tool: &Tool,
     selected: &[&sysml_sim::RegisteredScenario],
     reqs: &[String],
     trace: Option<PathBuf>,
-    pretty: bool,
 ) -> Result<bool, String> {
     let is = |v: &sysml_ir::VerificationVerdict, q: &String| {
         v.req_id.eq_ignore_ascii_case(q) || v.req_name.eq_ignore_ascii_case(q)
@@ -208,7 +212,7 @@ fn verify_requirements(
             continue;
         }
         runs.push(&outcome.run);
-        explain_failures(s, outcome);
+        explain_failures(tool, s, outcome);
         verdicts.extend(found.into_iter().map(|v| ReqScenarioVerdict {
             scenario: s.name,
             model: s.model,
@@ -233,7 +237,7 @@ fn verify_requirements(
         missing_requirements: missing,
         verdicts,
     };
-    print_json(&out, pretty);
+    print_json(&out, tool.pretty);
     if !ok {
         eprintln!("error: requirement verification failed or missing requirement(s)");
     }
@@ -242,14 +246,14 @@ fn verify_requirements(
 
 /// `all`: whether every scenario ends as expected. One scenario: whether it passes.
 fn verify_scenarios(
+    tool: &Tool,
     selected: &[&sysml_sim::RegisteredScenario],
     all: bool,
     trace: Option<PathBuf>,
-    pretty: bool,
 ) -> Result<bool, String> {
     let outcomes: Vec<_> = selected.iter().map(|s| (s, (s.run)())).collect();
     for (scenario, outcome) in &outcomes {
-        explain_failures(scenario, outcome);
+        explain_failures(tool, scenario, outcome);
     }
     if let Some(path) = trace {
         let runs: Vec<_> = outcomes.iter().map(|(_, o)| &o.run).collect();
@@ -259,7 +263,7 @@ fn verify_scenarios(
         let ok = outcomes.iter().all(|(s, o)| s.meets_expectation(o));
         let reports = outcomes.into_iter().map(|(s, o)| (s.key, o.report));
         let reports = reports.collect();
-        print_json(&AllVerifyOutput { ok, reports }, pretty);
+        print_json(&AllVerifyOutput { ok, reports }, tool.pretty);
         if !ok {
             eprintln!("error: verification suite expectation mismatch");
         }
@@ -267,7 +271,7 @@ fn verify_scenarios(
     }
     let (entry, outcome) = &outcomes[0];
     let report = &outcome.report;
-    print_json(report, pretty);
+    print_json(report, tool.pretty);
     let failed = report.failed;
     match (report.all_passed, entry.expect_pass) {
         (true, _) => {}
@@ -277,14 +281,6 @@ fn verify_scenarios(
         ),
     }
     Ok(report.all_passed)
-}
-
-/// Every discrete BFS/DFID check `rsysdsl model-check` can run. Runner crates register here.
-fn bfs_registry() -> sysml_sim::bfs::BfsRegistry {
-    let mut reg = sysml_sim::bfs::BfsRegistry::new();
-    reg.extend(microwave_sim::bfs_checks());
-    reg.extend(ptp_switch_sim::bfs_checks());
-    reg
 }
 
 #[derive(clap::Args)]
@@ -318,25 +314,30 @@ pub(crate) struct ModelCheckArgs {
     slots: Option<usize>,
 }
 
-pub(crate) fn cmd_model_check(a: ModelCheckArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_model_check(a: ModelCheckArgs, tool: &Tool) -> Outcome {
     if !a.files.is_empty() {
-        return check_state_machines(&a.files, pretty);
+        return check_state_machines(&a.files, tool.pretty);
     }
-    let registry = bfs_registry();
+    let searches = tool.searches();
     if a.list {
-        print_json(&registry.iter().collect::<Vec<_>>(), pretty);
+        print_json(&searches, tool.pretty);
         return Ok(ExitCode::SUCCESS);
+    }
+    if tool.models.iter().all(|m| m.searches.is_empty()) {
+        return Err(tool.nothing_built_in("state searches") + "; `--files` checks state machines");
     }
     let all = a.check == "all";
     let selected: Vec<_> = match all {
-        true => registry.iter().collect(),
-        false => registry.find(&a.check).into_iter().collect(),
+        true => searches,
+        false => (searches.into_iter())
+            .filter(|c| c.matches(&a.check))
+            .collect(),
     };
     if selected.is_empty() {
-        let names: Vec<_> = registry.iter().map(|c| c.name).collect();
+        let names: Vec<_> = tool.searches().iter().map(|c| c.name).collect();
         let (name, names) = (&a.check, names.join(", "));
         return Err(format!(
-            "unknown model-check '{name}' (available: all, {names}; see `rsysdsl model-check --list`)"
+            "unknown model-check '{name}' (available: all, {names}; see `model-check --list`)"
         ));
     }
     let defaults = BfsConfig::default();
@@ -350,8 +351,8 @@ pub(crate) fn cmd_model_check(a: ModelCheckArgs, pretty: bool) -> Outcome {
         .map(|c| (c, (c.run)(config.clone(), a.dfid)))
         .collect();
     match &outcomes[..] {
-        [(check, report)] if !all => Ok(show_model_check(check, report, pretty)),
-        several => Ok(show_model_checks(several, pretty)),
+        [(check, report)] if !all => Ok(show_model_check(check, report, tool.pretty)),
+        several => Ok(show_model_checks(several, tool.pretty)),
     }
 }
 

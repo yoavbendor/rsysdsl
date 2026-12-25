@@ -20,7 +20,7 @@ mod registry;
 
 pub use integrate::{rk4_step, Crossing, ZeroCrossing};
 pub use monitor::{Monitor, RequirementResult, Sampling};
-pub use registry::{RegisteredScenario, Registry, ScenarioOutcome};
+pub use registry::{evidence, RegisteredScenario, Registry, ScenarioOutcome};
 
 use monitor::MonitorState;
 use serde::{Deserialize, Serialize};

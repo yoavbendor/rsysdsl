@@ -1,4 +1,4 @@
-//! Where a command's model comes from: SysML files, or a built-in example by its name.
+//! Where a command's model comes from: SysML files, or a model built into the program.
 
 use std::fs;
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use sysml_ir::{Model, VerificationReport};
 use sysml_lift::lift_sysml_units;
 
-use crate::examples;
+use crate::tool::Tool;
 
 /// Files by name, with their text.
 pub(crate) type Units = Vec<(String, String)>;
@@ -22,8 +22,8 @@ pub(crate) struct Source {
     #[arg(long, num_args = 1.., value_name = "FILE")]
     files: Vec<PathBuf>,
 
-    /// A built-in example instead of files.
-    #[arg(long, value_name = "EXAMPLE", conflicts_with_all = ["paths", "files"])]
+    /// A model built into this program, instead of files.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["paths", "files"])]
     model: Option<String>,
 }
 
@@ -39,10 +39,10 @@ pub(crate) struct ProductSource {
 }
 
 pub(crate) struct Loaded {
-    /// The file, `3 files`, or the name of the example.
+    /// The file, `3 files`, or the name of the built-in model.
     pub(crate) label: String,
     pub(crate) model: Model,
-    /// The files that the model was read from; none for an example.
+    /// The files that the model was read from; none for a built-in model.
     pub(crate) units: Option<Units>,
 }
 
@@ -51,7 +51,7 @@ impl Source {
         [&self.paths[..], &self.files[..]].concat()
     }
 
-    /// The text of the files, with the library packages that they use; `None` for an example.
+    /// The text of the files, with the library packages that they use; `None` for a built-in model.
     pub(crate) fn units(&self) -> Result<Option<Units>, String> {
         match &self.model {
             Some(_) => Ok(None),
@@ -59,11 +59,11 @@ impl Source {
         }
     }
 
-    pub(crate) fn load(&self) -> Result<Loaded, String> {
+    pub(crate) fn load(&self, tool: &Tool) -> Result<Loaded, String> {
         let units = self.units()?;
         let model = match (&units, &self.model) {
             (Some(units), _) => lifted_model(units)?,
-            (None, name) => examples::model(name.as_deref().unwrap_or_default())?,
+            (None, name) => (tool.model(name.as_deref().unwrap_or_default())?.model)(),
         };
         let label = match (&self.model, &self.files()[..]) {
             (Some(name), _) => name.clone(),
@@ -77,20 +77,20 @@ impl Source {
         })
     }
 
-    /// The results of the example's own simulation (`--verify`).
-    pub(crate) fn verification(&self) -> Result<VerificationReport, String> {
+    /// The results of the built-in model's simulations (`--verify`).
+    pub(crate) fn verification(&self, tool: &Tool) -> Result<VerificationReport, String> {
         let Some(name) = &self.model else {
             return Err(
                 "`--verify` is only supported for executable built-in models, not `--files`".into(),
             );
         };
-        examples::verification(name)
+        tool.model(name)?.verify()
     }
 }
 
 impl ProductSource {
-    pub(crate) fn load(&self) -> Result<Model, String> {
-        let model = self.source.load()?.model;
+    pub(crate) fn load(&self, tool: &Tool) -> Result<Model, String> {
+        let model = self.source.load(tool)?.model;
         match &self.product {
             Some(product) => sysml_ir::products::product_slice(&model, product),
             None => Ok(model),

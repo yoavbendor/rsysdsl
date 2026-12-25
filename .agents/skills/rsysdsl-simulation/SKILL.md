@@ -37,18 +37,18 @@ when building a `*_sim` crate. Model authoring is in `.agents/skills/rsysdsl-mod
 
 1. Add the sim crate and the model crate to `examples/showcase/Cargo.toml`, and to the workspace dependencies
    in the root `Cargo.toml` if they are not there yet.
-2. Add one `ShowcaseModel { name, title, ir, scenarios }` entry to `models()` in `examples/showcase/src/lib.rs`.
+2. Add one `BuiltInModel::new(name, title, model).scenarios(..)` entry to `models()` in `examples/showcase/src/lib.rs`.
    Rust has no runtime discovery, so this line is required.
-3. In the sim crate's README, add one line: `cargo run -q -p sysml-cli -- sim-view --model <name>`, and say it
+3. In the sim crate's README, add one line: `cargo run -q -p showcase -- sim-view --model <name>`, and say it
    writes `target/sim-live/<name>.html`.
 
 ## Check it
 
 ```bash
 cargo test -p showcase                                   # every scenario runs, diagrams come from the model
-cargo run -q -p sysml-cli -- verify --scenario all       # pass/fail matches each scenario's expect_pass
-cargo run -q -p sysml-cli -- sim-view --model <name>     # one page
-cargo run -q -p sysml-cli -- sim-view --all              # every page plus target/sim-live/index.html
+cargo run -q -p showcase -- verify --scenario all       # pass/fail matches each scenario's expect_pass
+cargo run -q -p showcase -- sim-view --model <name>     # one page
+cargo run -q -p showcase -- sim-view --all              # every page plus target/sim-live/index.html
 python3 scripts/check-sim-pages.py target/sim-live       # headless: blocks, signal rows, verdicts, no errors
 ```
 
@@ -56,7 +56,15 @@ CI runs `check-sim-pages.py` on the published `_site/sims` after the Pages build
 fails the build. Pages are self-contained HTML and need no network. For a gated network, use
 `scripts/build-sim-pages.sh OUT_DIR`.
 
-## Limits
+## A model outside this workspace
 
-- `sim-view` shows only showcase models. A model outside this workspace (for example from `rsysdsl new`)
-  is not visible to it yet.
+`rsysdsl` itself has no simulation built in. A project's simulation crate gets the same commands with a
+`src/main.rs` of its own, and `sysml-cli` as a dependency:
+
+```rust
+fn main() -> std::process::ExitCode {
+    let pump = sysml_cli::BuiltInModel::new("pump", "Water pump", pump_model::build_model)
+        .scenarios(pump_sim::scenarios());
+    sysml_cli::run("pump-tool", vec![pump]) // cargo run -- verify --scenario all
+}
+```
