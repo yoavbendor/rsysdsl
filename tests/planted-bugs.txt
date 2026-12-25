@@ -31,4 +31,3 @@ crates/sysml-core/src/units.rs: replace * with / in Dim::powi  # only ever calle
 crates/sysml-core/src/units.rs: replace < with <= in Unit::powi  # differs only for power 0, where the loop never runs
 crates/sysml-core/src/units.rs: replace && with || in check_unit  # a `^` at the end does not parse, checked before
 crates/sysml-core/src/units.rs: replace < with <= in check_unit  # a `^` at the end does not parse, checked before
-crates/sysml-core/src/units.rs: replace || with && in DimVal<'a>::same_scale  # one side in °C, the other computed; no test yet
