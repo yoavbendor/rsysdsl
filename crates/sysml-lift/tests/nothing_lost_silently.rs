@@ -243,6 +243,79 @@ fn a_negative_number_keeps_its_unit() {
     }
 }
 
+/// Definitions with everything that the model has a place for in them, as they are written again.
+const COMPLETE: &[&str] = &[
+    "abstract port def D :> A { doc /* Text. */ TBD in item i : I; attribute x : Real; }",
+    "abstract interface def D :> A { doc /* Text. */ TBD attribute x : Real; end a[2] : P; end b : ~P; }",
+    "abstract connection def D :> A { doc /* Text. */ end part a : P[2]; end part b : Q; attribute x : Real; }",
+    "abstract item def D :> A { doc /* Text. */ TBD attribute x : Real; }",
+    "enum def D { doc /* Text. */ enum a; enum b; }",
+    "abstract attribute def D :> A { doc /* Text. */ attribute x : Real; }",
+    "abstract state def D :> A { doc /* Text. */ TBD ref part target : P; entry; then a; state a; }",
+    "state def D { state target : P; }",
+    "requirement def <'R-1'> D { doc /* Text. */ #refinement dependency D to E; }",
+];
+
+/// `member` as it is written after it was read; nothing in it may be reported.
+fn read_and_written(member: &str) -> String {
+    let text = format!("package P {{ {member} }}");
+    let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+    assert!(
+        report.parse_errors.is_empty(),
+        "{member}: {:?}",
+        report.parse_errors
+    );
+    assert!(
+        report.unsupported.is_empty(),
+        "{member}: {:?}",
+        report.unsupported
+    );
+    let written = sysml_emit::emit_model(&report.model);
+    written.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_complete_definition_comes_back() {
+    let mark =
+        "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; resolveBy = \"detailed\"; }";
+    let mut wrong = Vec::new();
+    for definition in COMPLETE {
+        let definition = definition.replace("TBD", mark);
+        let written = read_and_written(&definition);
+        if !written.contains(&definition) {
+            let end = written.find("library package").unwrap_or(written.len());
+            wrong.push(format!("{definition}\n{}", &written[..end]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Some tools write a comment where a description belongs.
+#[test]
+fn a_comment_in_a_definition_is_its_description() {
+    for kind in ["enum", "attribute", "requirement"] {
+        let written = read_and_written(&format!("{kind} def D {{ /* Text. */ }}"));
+        assert!(written.contains("{ doc /* Text. */ }"), "{written}");
+    }
+}
+
+/// A port is symmetric when each item goes both ways.
+#[test]
+fn a_symmetric_port_is_seen() {
+    let is_symmetric = |items: &str| {
+        let text = format!("package P {{ port def D {{ {items} }} }}");
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+        match &report.model.packages[0].members[0] {
+            sysml_ir::PackageMember::PortDef(p) => p.is_symmetric,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(is_symmetric("inout item a : I; inout item b : I;"));
+    assert!(!is_symmetric("inout item a : I; in item b : I;"));
+    assert!(!is_symmetric("in item a : I;"));
+    assert!(!is_symmetric(""));
+}
+
 /// What the model has a place for is not reported.
 #[test]
 fn what_is_read_is_not_reported() {
