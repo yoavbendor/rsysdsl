@@ -43,7 +43,7 @@ const USAGES: &[(&str, &[&str])] = &[
     ("package P { analysis def H { @ } }", &["in attribute", "subject", "attribute", "return", "in"]),
     ("package P { verification def H { @ } }", &["subject", "attribute", "action"]),
     ("package P { verification def Q { objective H { @ } } }", &["verify requirement"]),
-    ("package P { part def V { part a; part b; } part def Q { part a; part b; connection H connect a to b { @ } } }", &["attribute", "end"]),
+    ("package P { part def V { part a; part b; } part def Q { part a; part b; connection H connect a to b { @ } } }", &["attribute", "end", ""]),
     ("package P { part def Q { attribute H { @ } } }", &["attribute"]),
     ("package P { part def Q { port H { @ } } }", &["attribute", "port", "in item"]),
 ];

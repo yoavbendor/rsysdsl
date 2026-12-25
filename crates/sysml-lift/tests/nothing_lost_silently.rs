@@ -129,6 +129,7 @@ const WORDS: &[(&str, &str)] = &[
         "part def P { part a; part b; connection connect [3] a to b; }",
     ),
     ("about", "comment about D /* text */ part def D;"),
+    ("name", "state def S { comment note /* text */ }"),
     ("terminate", "action def A { terminate; }"),
     ("parallel", "state def S parallel { state a; state b; }"),
     (
