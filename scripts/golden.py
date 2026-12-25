@@ -8,7 +8,7 @@ A cleanup must change none of it, byte for byte. A change that is meant to alter
   golden/scenarios.json    the verdicts of every registered simulation scenario
   golden/network/*         check, element graph and run summary of the reference network
   golden/hashes.txt        SHA-256 of outputs too long to keep (lifted Rust, viewer pages, run logs)
-  golden/instructions.json instructions executed by three typical runs (`--instructions`; needs
+  golden/instructions.json instructions of our own code in three typical runs (`--instructions`; needs
                            valgrind and the pinned compiler's release build), within 3 %
 
 Usage: scripts/golden.py [--write] [--instructions]     (builds the release binaries it runs)
@@ -132,17 +132,41 @@ def compare(new: dict) -> list:
 
 
 def instructions(tool: Path) -> dict:
-    """Instructions each run executes: the same on a busy and on an idle machine, unlike time."""
-    counts = {}
-    large = Path(tempfile.gettempdir()) / "rsysdsl-large.sysml"
-    run([tool, *LARGE, "-o", large])
-    for name, args in INSTRUCTION_RUNS.items():
-        args = [a.replace("{large}", str(large)) for a in args]
-        done = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", tool, *args],
-                              cwd=ROOT, capture_output=True, text=True)
-        counts[name] = int(re.search(r"Collected : (\d+)", done.stderr).group(1))
-    large.unlink()
-    return counts
+    """Instructions of our own code in each run: the same on a busy and on an idle machine, unlike
+    time. Without the C library, which picks other code for other processors."""
+    with tempfile.TemporaryDirectory() as tmp:
+        large = Path(tmp) / "large.sysml"
+        run([tool, *LARGE, "-o", large])
+
+        def count(name: str) -> int:
+            args = [a.replace("{large}", str(large)) for a in INSTRUCTION_RUNS[name]]
+            profile = Path(tmp) / f"{name}.callgrind"
+            run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={profile}", tool, *args])
+            return own_instructions(profile.read_text(), str(tool))
+
+        with ThreadPoolExecutor() as pool:
+            return dict(zip(INSTRUCTION_RUNS, pool.map(count, INSTRUCTION_RUNS)))
+
+
+def own_instructions(profile: str, binary: str) -> int:
+    """The sum of a callgrind profile's own costs in `binary`. The cost line after `calls=` belongs
+    to the function called, which has lines of its own."""
+    names, current, total, called = {}, None, 0, False
+    for line in profile.splitlines():
+        if found := re.match(r"(c?)ob=(\(\d+\))(?: (.+))?$", line):
+            callee, key, name = found.groups()
+            if name:
+                names[key] = name
+            if not callee:
+                current = names[key]
+        elif line.startswith("calls="):
+            called = True
+        elif re.match(r"[+*\-\d]", line):
+            if current == binary and not called:
+                total += int(line.split()[1])
+            called = False
+    assert total, f"no instructions of {binary} in the profile"
+    return total
 
 
 def compare_instructions(new: dict) -> list:
