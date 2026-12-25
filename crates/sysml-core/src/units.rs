@@ -547,7 +547,7 @@ pub const fn rescale(value: f64, from: f64, to: f64) -> f64 {
 /// `x` if it is a whole number, but for the rounding of a division.
 const fn whole(x: f64) -> Option<f64> {
     let nearest = (x + 0.5) as u64 as f64;
-    if nearest > 0.0 && (x - nearest).abs() <= 1e-12 * x {
+    if (x - nearest).abs() <= 1e-12 * x {
         Some(nearest)
     } else {
         None
@@ -1170,7 +1170,13 @@ mod tests {
         assert_eq!(rescale(300.0, 1e-3, 1.0), 0.3);
         assert_eq!(rescale(0.3, 1.0, 1e-3), 300.0);
         assert_eq!(rescale(0.1, 7.0, 7.0), 0.1);
-        assert_eq!(convert(1.1, "us", "ns"), Some(1100.0));
+        // `9 * 0.001`, `0.7 * 1 / 0.001` and `0.3 * 1e-6 / 1e-9` are not.
+        assert_eq!(rescale(9.0, 1e-3, 1.0), 0.009);
+        assert_eq!(rescale(0.7, 1.0, 1e-3), 700.0);
+        for tenths in 1..100 {
+            let us = tenths as f64 / 10.0;
+            assert_eq!(convert(us, "us", "ns"), Some(us * 1000.0));
+        }
         assert_eq!(convert(3.6, "km/h", "m/s"), Some(1.0));
         assert_eq!(rescale(3.0, 2.0, 3.0), 2.0);
     }
@@ -1241,6 +1247,13 @@ mod tests {
         );
         assert!(!km.same_scale(area));
         assert!(!DimVal::known(km.unit).same_scale(area));
+        assert_eq!((km.add(area), area.add(km)), (km, area));
+        assert!(!parse_unit("ns")
+            .unwrap()
+            .same_scale(parse_unit("us").unwrap()));
+        // `load / limit <= 0.5` for grams and kilograms: the literal is a number, not in g/kg.
+        let ratio = DimVal::known(area.unit.div(km.unit));
+        assert!(!DimVal::WILDCARD.same_scale(ratio) && DimVal::WILDCARD.same_scale(km));
         assert!(unit_mismatch("+", "a", km, "b * c", area).is_none());
         let said = unit_mismatch(
             "+",
