@@ -242,3 +242,21 @@ fn a_negative_number_keeps_its_unit() {
         assert_eq!(found, expected, "{value}");
     }
 }
+
+/// What is not read at all is reported once, not again for each of its words.
+#[test]
+fn an_element_that_is_not_read_is_reported_once() {
+    for place in [
+        "action def Q { action H { @ } }",
+        "action def Q { if true { @ } }",
+        "action def Q { while true { @ } }",
+        "state def Q { state H { @ } }",
+    ] {
+        for member in ["x default = 1;", "x := 1;", "x ::> y;", ":>> x[2] := 1;"] {
+            let text = format!("package P {{ {} }}", place.replace('@', member));
+            let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text.clone())]);
+            let kinds: Vec<_> = report.unsupported.iter().map(|u| &u.kind).collect();
+            assert_eq!(kinds, ["usage:Default"], "{text}");
+        }
+    }
+}
