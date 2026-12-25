@@ -151,7 +151,7 @@ fn field_tables_carry_sysml_names_and_units() {
 #[test]
 fn bound_constraints_evaluate_on_design_values_and_report_unbound_evidence() {
     use sysml_emit::design_space::{DesignSpace, SpaceOptions};
-    use sysml_emit::expr_eval::Verdict;
+    use sysml_ir::Verdict;
     let model = Model::new(vec![binding_demo::sysml_package()]);
     let space = DesignSpace::new(&model, &SpaceOptions::default()).unwrap();
     assert!(!space.has_space());

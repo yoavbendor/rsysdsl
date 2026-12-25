@@ -4,10 +4,10 @@ use std::process::ExitCode;
 
 use sysml_emit::{
     analyze_budgets, compute_blast_radius, compute_codependence, elevate_model, emit_model,
-    overall_not_applicable, render_blast_radius_markdown, render_budget_markdown,
-    render_codependence_markdown, render_elevate_markdown, render_reconcile_markdown,
-    render_refute_markdown, render_trade_study_markdown, render_what_if_markdown, BudgetLimits,
-    KgExport, ModelAspect, RefuteLimits, Severity,
+    render_blast_radius_markdown, render_budget_markdown, render_codependence_markdown,
+    render_elevate_markdown, render_reconcile_markdown, render_refute_markdown,
+    render_trade_study_markdown, render_what_if_markdown, BudgetLimits, KgExport, ModelAspect,
+    RefuteLimits, Severity,
 };
 
 use crate::{
@@ -118,7 +118,7 @@ pub(crate) fn cmd_refute(
         LintFormat::Markdown => print!("{}", render_refute_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
     }
-    if strict && report.status == sysml_emit::RefuteStatus::Refuted {
+    if strict && report.status == sysml_emit::Verdict::Fail {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -304,9 +304,8 @@ pub(crate) fn cmd_budget(
         LintFormat::Markdown => print!("{}", render_budget_markdown(&report)),
         LintFormat::Json => print_json(&report, pretty),
     }
-    // Nothing to check at all (every domain `not_applicable`) keeps the exit code it had before:
-    // `ok` is false there, so it does not read as a pass, but `--strict` does not start to fail.
-    if strict && !report.ok && !overall_not_applicable(&report) {
+    // Without a limit nothing is checked: that is no pass, but no error of the model either.
+    if strict && report.status.is_problem() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

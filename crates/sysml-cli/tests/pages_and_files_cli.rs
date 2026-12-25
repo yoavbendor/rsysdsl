@@ -53,7 +53,7 @@ fn the_model_check_tells_a_good_model_from_a_bad_one() {
     let good: serde_json::Value = serde_json::from_str(&good).unwrap();
     assert_eq!(
         (&good["status"], &good["exhaustive"]),
-        (&"ok".into(), &true.into())
+        (&"pass".into(), &true.into())
     );
 
     let mut bad = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));

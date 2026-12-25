@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, StateDef, VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_ir::{Model, StateDef, Verdict, VerificationReport, VerificationVerdict};
 
 /// Maximum linear-probe distance before declaring the fingerprint table full (fail-closed).
 const MAX_PROBE: usize = 1024;
@@ -199,15 +199,6 @@ impl Default for BfsConfig {
     }
 }
 
-/// Overall outcome of a BFS or DFID check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BfsStatus {
-    Ok,
-    Violations,
-    TableFull,
-}
-
 /// Classification of a discrete safety/liveness failure.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", content = "name", rename_all = "snake_case")]
@@ -239,7 +230,7 @@ pub struct ViolationReport {
 /// Complete JSON-serializable report returned by [`check_bfs`] and [`check_dfid`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BfsReport {
-    pub status: BfsStatus,
+    pub status: Verdict,
     pub distinct_states: u64,
     pub generated_states: u64,
     pub depth: usize,
@@ -258,8 +249,8 @@ impl BfsReport {
     ///
     /// Each entry in `requirements` is `(req_id, req_name, satisfied_by)`. Any violation
     /// whose invariant name starts with `req_id` (e.g. `"MW-004:..."`) fails that
-    /// requirement; a `TableFull` run marks all requirements as `Fail`. A requirement without a violation
-    /// passes only when the search was exhaustive, and is `Skipped` otherwise.
+    /// requirement. One without a violation passes only when the search was exhaustive, and is
+    /// `Unknown` otherwise.
     pub fn to_verification_report(
         &self,
         model: &str,
@@ -274,23 +265,9 @@ impl BfsReport {
                 }
                 ViolationKind::Deadlock => false,
             });
-            let (status, message, evidence) = if self.status == BfsStatus::TableFull {
+            let (status, message, evidence) = if let Some(v) = hit {
                 (
-                    VerificationStatus::Fail,
-                    format!(
-                        "BFS fingerprint table full after {} distinct states",
-                        self.distinct_states
-                    ),
-                    serde_json::json!({
-                        "distinct_states": self.distinct_states,
-                        "generated_states": self.generated_states,
-                        "depth": self.depth,
-                        "status": "table_full"
-                    }),
-                )
-            } else if let Some(v) = hit {
-                (
-                    VerificationStatus::Fail,
+                    Verdict::Fail,
                     format!(
                         "{} violated in {} state(s) (shortest counterexample depth {})",
                         req_id, v.failing_states, v.first_depth
@@ -305,7 +282,7 @@ impl BfsReport {
                 )
             } else if !self.exhaustive {
                 (
-                    VerificationStatus::Skipped,
+                    Verdict::Unknown,
                     format!(
                         "{} is not decided: the search stopped after {} states (depth {})",
                         req_id, self.distinct_states, self.depth
@@ -318,7 +295,7 @@ impl BfsReport {
                 )
             } else {
                 (
-                    VerificationStatus::Pass,
+                    Verdict::Pass,
                     format!(
                         "{} holds across all {} reachable states (depth {})",
                         req_id, self.distinct_states, self.depth
@@ -647,16 +624,10 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         .collect();
 
     let (elapsed_ms, states_per_sec) = speed(distinct_states, t0.elapsed());
-    let status = if table_full {
-        BfsStatus::TableFull
-    } else if !violations.is_empty() {
-        BfsStatus::Violations
-    } else {
-        BfsStatus::Ok
-    };
+    let exhaustive = frontier.is_empty() && !table_full && !stop_flag.into_inner();
 
     BfsReport {
-        status,
+        status: found(&violations, exhaustive),
         distinct_states,
         generated_states,
         depth,
@@ -664,7 +635,16 @@ pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
         elapsed_ms,
         states_per_sec,
         violations,
-        exhaustive: frontier.is_empty() && !stop_flag.into_inner(),
+        exhaustive,
+    }
+}
+
+/// "No violation" is a pass only when every reachable state was seen.
+fn found(violations: &[ViolationReport], exhaustive: bool) -> Verdict {
+    match (violations, exhaustive) {
+        ([], true) => Verdict::Pass,
+        ([], false) => Verdict::Unknown,
+        _ => Verdict::Fail,
     }
 }
 
@@ -834,7 +814,7 @@ pub fn check_dfid<M: BfsModel>(model: &M, max_depth: usize, check_deadlocks: boo
             let distinct = best_depth.len() as u64;
             let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
             return BfsReport {
-                status: BfsStatus::Violations,
+                status: Verdict::Fail,
                 distinct_states: distinct,
                 generated_states,
                 depth: 0,
@@ -995,12 +975,9 @@ pub fn check_dfid<M: BfsModel>(model: &M, max_depth: usize, check_deadlocks: boo
 
     let distinct = best_depth.len() as u64;
     let (elapsed_ms, states_per_sec) = speed(distinct, t0.elapsed());
-    let (status, violations) = match final_violation {
-        Some(v) => (BfsStatus::Violations, vec![v]),
-        None => (BfsStatus::Ok, Vec::new()),
-    };
+    let violations = Vec::from_iter(final_violation);
     BfsReport {
-        status,
+        status: found(&violations, exhaustive),
         distinct_states: distinct,
         generated_states,
         depth: reached_depth,
@@ -1027,9 +1004,9 @@ pub struct RegisteredBfsCheck {
     pub model: &'static str,
     /// Human-readable description.
     pub description: &'static str,
-    /// Expected outcome (`BfsStatus::Ok` for safe configs, `BfsStatus::Violations` for
+    /// Expected outcome (`Verdict::Pass` for safe configs, `Verdict::Fail` for
     /// fault-injection cut-set demonstrations).
-    pub expect_status: BfsStatus,
+    pub expect_status: Verdict,
     /// Runner callback receiving `(BfsConfig, Option<usize /* dfid_depth */>)`.
     #[serde(skip)]
     pub run: fn(BfsConfig, Option<usize>) -> BfsReport,
@@ -1375,7 +1352,7 @@ mod tests {
             inv_max: 10,
         };
         let rep = check_bfs(&m, &BfsConfig::default());
-        assert_eq!(rep.status, BfsStatus::Ok);
+        assert_eq!(rep.status, Verdict::Pass);
         assert_eq!(rep.distinct_states, 11);
         assert!(rep.violations.is_empty());
     }
@@ -1393,7 +1370,7 @@ mod tests {
             ..BfsConfig::default()
         };
         let rep = check_bfs(&m, &cfg);
-        assert_eq!(rep.status, BfsStatus::Violations);
+        assert_eq!(rep.status, Verdict::Fail);
         assert_eq!(rep.distinct_states, 7);
         assert_eq!(rep.violations.len(), 2);
 
@@ -1545,7 +1522,7 @@ mod tests {
             report
                 .verdicts
                 .iter()
-                .map(|v| v.status == VerificationStatus::Pass)
+                .map(|v| v.status == Verdict::Pass)
                 .collect::<Vec<_>>()
         };
         assert_eq!(verdicts(&found), [false, true, true]);
@@ -1553,7 +1530,7 @@ mod tests {
         found.violations[0].kind = ViolationKind::Invariant("R-1: x <= 4".into());
         found.violations.truncate(1);
         assert_eq!(verdicts(&found), [true, true, false]);
-        found.status = BfsStatus::TableFull;
+        found.exhaustive = false;
         assert_eq!(verdicts(&found), [false, false, false]);
     }
 
@@ -1572,7 +1549,7 @@ mod tests {
         let seen = check_bfs(&m, &shallow);
         assert_eq!(
             (seen.status, seen.distinct_states, seen.depth),
-            (BfsStatus::Ok, 5, 2)
+            (Verdict::Unknown, 5, 2)
         );
         let undecided = [
             seen,
@@ -1583,7 +1560,7 @@ mod tests {
         for found in undecided {
             assert!(!found.exhaustive);
             let report = found.to_verification_report("m", "s", &[("Other", "a", "P")]);
-            assert_eq!(report.verdicts[0].status, VerificationStatus::Skipped);
+            assert_eq!(report.verdicts[0].status, Verdict::Unknown);
             assert!(!report.all_passed);
         }
 
@@ -1592,7 +1569,7 @@ mod tests {
             check_bfs(&fine, &BfsConfig::default()),
             check_dfid(&fine, 10, true),
         ] {
-            assert_eq!((found.status, found.exhaustive), (BfsStatus::Ok, true));
+            assert_eq!((found.status, found.exhaustive), (Verdict::Pass, true));
         }
     }
 
@@ -1653,7 +1630,7 @@ mod tests {
     }
 
     #[test]
-    fn table_full_fails_closed() {
+    fn a_full_table_does_not_pass() {
         let m = CounterModel {
             limit: 100,
             deadlock_at: None,
@@ -1665,7 +1642,7 @@ mod tests {
             ..BfsConfig::default()
         };
         let rep = check_bfs(&m, &cfg);
-        assert_eq!(rep.status, BfsStatus::TableFull);
+        assert_eq!(rep.status, Verdict::Unknown);
     }
 
     /// Multi-core throughput test on a 4D discrete grid (32^4 = 1,048,576 states? Let's use
@@ -1735,8 +1712,8 @@ mod tests {
                 ..BfsConfig::default()
             },
         );
-        assert_eq!(r1.status, BfsStatus::Ok);
-        assert_eq!(r4.status, BfsStatus::Ok);
+        assert_eq!(r1.status, Verdict::Pass);
+        assert_eq!(r4.status, Verdict::Pass);
         assert_eq!(r1.distinct_states, 65_536);
         assert_eq!(r4.distinct_states, 65_536);
         assert_eq!(r1.generated_states, r4.generated_states);
@@ -1766,7 +1743,7 @@ mod tests {
                     ..BfsConfig::default()
                 },
             );
-            assert_eq!(rep.status, BfsStatus::Ok);
+            assert_eq!(rep.status, Verdict::Pass);
             assert_eq!(rep.distinct_states, 1_048_576);
             println!(
                 "BENCH_1M: threads={t:2} distinct={} generated={} elapsed_ms={:7.2} states_per_sec={:10.0}",
@@ -1800,14 +1777,14 @@ mod tests {
             deadlock_at: Some(6),
             inv_max: 4,
         };
-        // Within depth 2, max reachable is x=4 (0 -> 2 -> 4), so no violation yet.
+        // Within depth 2, max reachable is x=4 (0 -> 2 -> 4): no violation yet, and no proof.
         let r2 = check_dfid(&m, 2, true);
-        assert_eq!(r2.status, BfsStatus::Ok);
+        assert_eq!(r2.status, Verdict::Unknown);
         assert_eq!(r2.distinct_states, 5); // {0,1,2,3,4}
 
         // Within depth 5, finds x=5 at exact shortest depth 3.
         let r5 = check_dfid(&m, 5, true);
-        assert_eq!(r5.status, BfsStatus::Violations);
+        assert_eq!(r5.status, Verdict::Fail);
         assert_eq!(r5.violations.len(), 1);
         assert_eq!(
             r5.violations[0].kind,
@@ -1979,8 +1956,8 @@ mod tests {
         };
         let mut all = BfsRegistry::new();
         all.extend([
-            check("fine", &["f"], BfsStatus::Ok),
-            check("broken", &["b"], BfsStatus::Violations),
+            check("fine", &["f"], Verdict::Pass),
+            check("broken", &["b"], Verdict::Fail),
         ]);
         assert_eq!(all.iter().count(), 2);
         assert!(all.find("x").is_none());

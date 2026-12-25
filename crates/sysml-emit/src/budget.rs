@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage};
+use sysml_ir::{
+    AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, Verdict,
+};
 
 use crate::emit_cli::is_sysml_std_package;
 
@@ -37,34 +39,6 @@ pub struct HotSpot {
     pub pct_of_total: f64,
 }
 
-/// Verdict of one budget domain (D2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BudgetStatus {
-    /// Within the limit, every candidate attribute has a role, at least one contributor.
-    /// A domain without a limit that has contributors also reports pass: nothing to check.
-    Pass,
-    /// The tracked total already exceeds the limit.
-    Fail,
-    /// A limit is set but the total cannot be trusted: untracked candidates, role-tagged
-    /// values that cannot be summed (`unresolved`), or zero contributors.
-    Incomplete,
-    /// No limit and zero contributors: the model has nothing in this domain to check. This is
-    /// not a pass; when every domain is not applicable the overall `ok` is false.
-    NotApplicable,
-}
-
-impl BudgetStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BudgetStatus::Pass => "pass",
-            BudgetStatus::Fail => "fail",
-            BudgetStatus::Incomplete => "incomplete",
-            BudgetStatus::NotApplicable => "not_applicable",
-        }
-    }
-}
-
 /// An attribute the rollup could not use (see [`DomainRollup::untracked`] / `unresolved`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UntrackedAttr {
@@ -82,9 +56,7 @@ pub struct DomainRollup {
     pub total: f64,
     pub limit: Option<f64>,
     pub margin: Option<f64>,
-    /// `status == "pass"` (kept for compatibility).
-    pub pass: bool,
-    pub status: BudgetStatus,
+    pub status: Verdict,
     /// Number of attribute values summed into `total`.
     pub contributors: usize,
     pub hot_spots: Vec<HotSpot>,
@@ -120,14 +92,12 @@ pub struct TimingBudget {
     pub critical_path_nodes: Vec<String>,
     pub latency_limit_ms: Option<f64>,
     pub latency_margin_ms: Option<f64>,
-    pub latency_pass: bool,
     pub pipeline_fps: Option<f64>,
     pub fps_bottleneck_stage: Option<String>,
     pub min_fps_limit: Option<f64>,
-    pub fps_pass: bool,
     pub stage_hot_spots: Vec<HotSpot>,
     /// Verdict over `--max-latency-ms` / `--min-fps` (same rules as [`DomainRollup::status`]).
-    pub status: BudgetStatus,
+    pub status: Verdict,
     /// Time-dimension attributes (`s`) of parts without a role.
     pub untracked: Vec<UntrackedAttr>,
     /// Latency-role attributes whose value cannot be used.
@@ -137,8 +107,10 @@ pub struct TimingBudget {
 /// Complete cross-domain budget report produced by [`analyze_budgets`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetReport {
-    /// `false` unless every domain with a limit is `pass`.
+    /// `status == "pass"`: there is a limit, and every one is kept.
     pub ok: bool,
+    /// The worst of the domains; `not_applicable` without any limit.
+    pub status: Verdict,
     /// `usage_tree` (normal) or `per_definition` (fallback without a top-level context part).
     pub rollup: RollupMode,
     /// The top-level context parts the usage tree starts from (definition names, or names of
@@ -944,27 +916,20 @@ fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
         crit_ms,
     );
 
-    let (latency_margin_ms, latency_pass) = match limits.max_latency_ms {
-        Some(lim) => (Some(round2(lim - crit_ms)), crit_ms <= lim + 1e-9),
-        None => (None, true),
+    // Without a usable value for every stage, a figure within its limit proves nothing.
+    let complete = time.untracked.is_empty() && time.unresolved.is_empty() && !node_lat.is_empty();
+    let within = |ok: Option<bool>| match ok {
+        Some(false) => Verdict::Fail,
+        Some(true) if complete => Verdict::Pass,
+        _ => Verdict::Unknown,
     };
-    let fps_pass = match (limits.min_fps, pipeline_fps) {
-        (Some(min_f), Some(actual_f)) => actual_f + 1e-9 >= min_f,
-        (Some(_), None) => false,
-        (None, _) => true,
-    };
-    let timing_limited = limits.max_latency_ms.is_some() || limits.min_fps.is_some();
-    let timing_status = if !timing_limited {
-        BudgetStatus::Pass
-    } else if (limits.max_latency_ms.is_some() && !latency_pass)
-        || (limits.min_fps.is_some() && pipeline_fps.is_some() && !fps_pass)
-    {
-        BudgetStatus::Fail
-    } else if !time.untracked.is_empty() || !time.unresolved.is_empty() || node_lat.is_empty() {
-        BudgetStatus::Incomplete
-    } else {
-        BudgetStatus::Pass
-    };
+    let latency = limits
+        .max_latency_ms
+        .map(|max| within(Some(crit_ms <= max + 1e-9)));
+    let fps = limits
+        .min_fps
+        .map(|min| within(pipeline_fps.map(|fps| fps + 1e-9 >= min)));
+    let timing_status = Verdict::all(latency.into_iter().chain(fps));
 
     let [mass, power, heat, cost] = accs;
     let mass = build_rollup("mass", "kg", mass, limits.max_mass_kg);
@@ -972,20 +937,12 @@ fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
     let waste_heat = build_rollup("waste_heat", "W", heat, None);
     let cost = build_rollup("cost", "USD", cost, limits.max_cost_usd);
 
-    // Nothing was checked at all: no domain has a limit or a contributor, and no timing limit is
-    // set. Such a report is never `ok`, so it cannot read as a pass.
-    let all_not_applicable = [&mass, &power, &waste_heat, &cost]
-        .iter()
-        .all(|d| d.status == BudgetStatus::NotApplicable)
-        && !timing_limited;
-    let ok = !all_not_applicable
-        && [&mass, &power, &waste_heat, &cost]
-            .iter()
-            .all(|d| d.limit.is_none() || d.status == BudgetStatus::Pass)
-        && (!timing_limited || timing_status == BudgetStatus::Pass);
+    let domains = [&mass, &power, &waste_heat, &cost].map(|d| d.status);
+    let status = Verdict::all(domains.into_iter().chain([timing_status]));
 
     BudgetReport {
-        ok,
+        ok: status.is_pass(),
+        status,
         rollup,
         roots,
         mass,
@@ -996,12 +953,10 @@ fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
             critical_path_ms: round2(crit_ms),
             critical_path_nodes: crit_path,
             latency_limit_ms: limits.max_latency_ms,
-            latency_margin_ms,
-            latency_pass,
+            latency_margin_ms: limits.max_latency_ms.map(|max| round2(max - crit_ms)),
             pipeline_fps,
             fps_bottleneck_stage: bottleneck_stage,
             min_fps_limit: limits.min_fps,
-            fps_pass,
             stage_hot_spots,
             status: timing_status,
             untracked: time.untracked,
@@ -1030,29 +985,11 @@ fn render_attr_list(label: &str, list: &[UntrackedAttr], out: &mut String) {
     out.push_str(&format!("  - {label}: {items}\n"));
 }
 
-/// True when every domain is [`BudgetStatus::NotApplicable`] and no timing limit is set.
-pub fn overall_not_applicable(r: &BudgetReport) -> bool {
-    [&r.mass, &r.power, &r.waste_heat, &r.cost]
-        .iter()
-        .all(|d| d.status == BudgetStatus::NotApplicable)
-        && r.timing.latency_limit_ms.is_none()
-        && r.timing.min_fps_limit.is_none()
-}
-
 /// Render a [`BudgetReport`] as clean Markdown.
 pub fn render_budget_markdown(r: &BudgetReport) -> String {
     let mut out = String::new();
     out.push_str("# Cross-Domain System Budget & Critical-Path Report\n\n");
-    out.push_str(&format!(
-        "- **Overall Status:** {}\n",
-        if overall_not_applicable(r) {
-            "NOT APPLICABLE"
-        } else if r.ok {
-            "PASS"
-        } else {
-            "NOT OK"
-        }
-    ));
+    out.push_str(&format!("- **Overall Status:** {}\n", r.status.label()));
     out.push_str(&format!(
         "- **Rollup:** {} from {}\n",
         match r.rollup {
@@ -1081,7 +1018,7 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
             .latency_margin_ms
             .map(|m| format!(" | margin: {m:+.2} ms"))
             .unwrap_or_default(),
-        r.timing.status.as_str().to_uppercase()
+        r.timing.status.label()
     ));
     if let Some(fps) = r.timing.pipeline_fps {
         out.push_str(&format!(
@@ -1120,7 +1057,7 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
             d.total,
             d.unit,
             lim,
-            d.status.as_str().to_uppercase(),
+            d.status.label(),
             d.contributors,
             if top.is_empty() {
                 String::new()
@@ -1139,9 +1076,9 @@ pub fn render_budget_markdown(r: &BudgetReport) -> String {
             &d.uninstantiated,
             &mut out,
         );
-        if d.limit.is_some() && d.status == BudgetStatus::Incomplete {
+        if d.limit.is_some() && d.status == Verdict::Unknown {
             for reason in &d.reasons {
-                out.push_str(&format!("  - incomplete: {reason}\n"));
+                out.push_str(&format!("  - unknown: {reason}\n"));
             }
         }
     }
@@ -1185,19 +1122,18 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
         reasons.push("no contributors".to_string());
     }
     let status = match limit {
-        None if merged.is_empty() => BudgetStatus::NotApplicable,
-        None => BudgetStatus::Pass,
+        None => Verdict::NotApplicable,
         // An overlap double-counts, so an excess proves nothing: incomplete, not fail (D7).
         Some(_)
             if reasons
                 .iter()
                 .any(|r| r.starts_with("overlapping aggregate")) =>
         {
-            BudgetStatus::Incomplete
+            Verdict::Unknown
         }
-        Some(l) if total > l + 1e-9 => BudgetStatus::Fail,
-        Some(_) if !reasons.is_empty() => BudgetStatus::Incomplete,
-        Some(_) => BudgetStatus::Pass,
+        Some(l) if total > l + 1e-9 => Verdict::Fail,
+        Some(_) if !reasons.is_empty() => Verdict::Unknown,
+        Some(_) => Verdict::Pass,
     };
     let items: Vec<(String, f64)> = merged.into_iter().map(|(e, v, _)| (e, v)).collect();
     DomainRollup {
@@ -1206,7 +1142,6 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
         total: round2(total),
         limit,
         margin: limit.map(|l| round2(l - total)),
-        pass: status == BudgetStatus::Pass,
         status,
         contributors,
         hot_spots: build_hot_spots(&items, total),
@@ -1362,12 +1297,7 @@ mod tests {
         // Overlap: 2 x (2.0 + 0.5) = 5.0 > 4.5, but the excess is a double count -> incomplete.
         let r = analyze_budgets(&build(false), &limits);
         assert_eq!(r.mass.total, 5.0);
-        assert_eq!(
-            r.mass.status,
-            BudgetStatus::Incomplete,
-            "{:?}",
-            r.mass.reasons
-        );
+        assert_eq!(r.mass.status, Verdict::Unknown, "{:?}", r.mass.reasons);
         assert!(r
             .mass
             .reasons
@@ -1377,7 +1307,7 @@ mod tests {
         // Aggregate: the tool mass replaces the motor's -> 2 x 2.0 = 4.0, pass.
         let r = analyze_budgets(&build(true), &limits);
         assert_eq!(r.mass.total, 4.0);
-        assert_eq!(r.mass.status, BudgetStatus::Pass, "{:?}", r.mass.reasons);
+        assert_eq!(r.mass.status, Verdict::Pass, "{:?}", r.mass.reasons);
         assert!(r.ok);
     }
 
@@ -1475,15 +1405,13 @@ mod tests {
             report.timing.critical_path_nodes,
             vec!["cam", "llm", "ctrl"]
         );
-        assert!(!report.timing.latency_pass);
-        assert_eq!(report.timing.status, BudgetStatus::Fail);
+        assert_eq!(report.timing.status, Verdict::Fail);
         assert_eq!(report.timing.fps_bottleneck_stage.as_deref(), Some("llm"));
-        assert!(!report.timing.fps_pass);
         assert_eq!(report.timing.stage_hot_spots[0].element, "llm");
-        assert_eq!(report.power.status, BudgetStatus::Pass);
-        assert!(report.power.pass && (report.power.total - 40.0).abs() < 1e-6);
-        assert!(report.mass.pass && (report.mass.total - 0.25).abs() < 1e-6);
-        assert!(report.cost.pass && (report.cost.total - 229.0).abs() < 1e-6);
+        assert_eq!(report.power.status, Verdict::Pass);
+        assert!(report.power.status.is_pass() && (report.power.total - 40.0).abs() < 1e-6);
+        assert!(report.mass.status.is_pass() && (report.mass.total - 0.25).abs() < 1e-6);
+        assert!(report.cost.status.is_pass() && (report.cost.total - 229.0).abs() < 1e-6);
         assert!((report.waste_heat.total - 6.25).abs() < 1e-6);
     }
 
@@ -1497,37 +1425,36 @@ mod tests {
             ..Default::default()
         }]);
         let r = analyze_budgets(&model, &BudgetLimits::default());
-        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.mass.status, Verdict::NotApplicable);
         assert_eq!(r.mass.status.as_str(), "not_applicable");
-        assert_eq!(r.power.status, BudgetStatus::NotApplicable);
-        assert_eq!(r.cost.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.power.status, Verdict::NotApplicable);
+        assert_eq!(r.cost.status, Verdict::NotApplicable);
         assert!(!r.ok, "every domain not applicable must not be ok");
-        assert!(overall_not_applicable(&r));
+        assert_eq!(r.status, Verdict::NotApplicable);
         assert!(render_budget_markdown(&r).contains("**Overall Status:** NOT APPLICABLE"));
     }
 
-    /// A3: one applicable domain keeps the overall status meaningful. Mass has no roles
-    /// (not applicable) while power has a tracked contributor and no limit (pass).
+    /// Power has a figure but no limit: nothing was checked, so nothing passes. With a limit on it,
+    /// the domains without one do not count.
     #[test]
-    fn one_applicable_domain_keeps_overall_pass() {
+    fn a_figure_without_a_limit_is_no_pass() {
+        let watts = attr("ratedPowerW", "2000.0", Some("W"), Some(BudgetRole::Power));
         let model = Model::new(vec![Package {
             name: "Heater".into(),
-            members: vec![part(
-                "Element",
-                vec![attr(
-                    "ratedPowerW",
-                    "2000.0",
-                    Some("W"),
-                    Some(BudgetRole::Power),
-                )],
-            )],
+            members: vec![part("Element", vec![watts])],
             ..Default::default()
         }]);
         let r = analyze_budgets(&model, &BudgetLimits::default());
-        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
-        assert_eq!(r.power.status, BudgetStatus::Pass);
-        assert!(r.ok);
-        assert!(!overall_not_applicable(&r));
+        assert_eq!((r.power.total, r.ok), (2000.0, false));
+        assert_eq!(r.power.status, Verdict::NotApplicable);
+        assert_eq!(r.status, Verdict::NotApplicable);
+
+        let r = analyze_budgets(&model, &power_limit(2500.0));
+        assert_eq!(
+            (r.power.status, r.status, r.ok),
+            (Verdict::Pass, Verdict::Pass, true)
+        );
+        assert_eq!(r.mass.status, Verdict::NotApplicable);
         assert!(render_budget_markdown(&r).contains("**Overall Status:** PASS"));
     }
 
@@ -1546,9 +1473,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(r.mass.status, BudgetStatus::Incomplete);
+        assert_eq!(r.mass.status, Verdict::Unknown);
         assert!(!r.ok);
-        assert!(!overall_not_applicable(&r));
+        assert_ne!(r.status, Verdict::NotApplicable);
     }
 
     /// P2 regression: a 2000 W element named `ratedPowerW` without a role used to be
@@ -1576,13 +1503,13 @@ mod tests {
             },
         );
         assert!(!r.ok);
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
         assert_eq!(r.power.contributors, 0);
         assert_eq!(r.power.untracked.len(), 1);
         assert_eq!(r.power.untracked[0].attribute, "ratedPowerW");
         assert_eq!(r.power.untracked[0].value, Some(2000.0));
         // No limit and no mass roles: nothing to check, which is not a pass.
-        assert_eq!(r.mass.status, BudgetStatus::NotApplicable);
+        assert_eq!(r.mass.status, Verdict::NotApplicable);
 
         // Tagging it makes the budget decidable: 2000 W > 100 W -> fail.
         let mut tagged = model.clone();
@@ -1596,7 +1523,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(r.power.status, BudgetStatus::Fail);
+        assert_eq!(r.power.status, Verdict::Fail);
         assert!((r.power.total - 2000.0).abs() < 1e-9);
         assert!(r.power.untracked.is_empty());
     }
@@ -1662,7 +1589,7 @@ mod tests {
         assert!(r.power.untracked.is_empty(), "{:?}", r.power.untracked);
         assert_eq!(r.power.unresolved.len(), 1);
         assert_eq!(r.power.unresolved[0].element, "Pump");
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
         assert!(!r.ok);
     }
 
@@ -1718,7 +1645,7 @@ mod tests {
         assert_eq!(r.roots, vec!["VentUnit"]);
         assert!((r.power.total - 340.0).abs() < 1e-9, "{:?}", r.power);
         assert_eq!(r.power.contributors, 2);
-        assert_eq!(r.power.status, BudgetStatus::Fail);
+        assert_eq!(r.power.status, Verdict::Fail);
         let els: Vec<&str> = r
             .power
             .hot_spots
@@ -1750,7 +1677,7 @@ mod tests {
         let r = analyze_budgets(&model, &power_limit(1000.0));
         assert!((r.power.total - 5.0 * 170.0).abs() < 1e-9, "{:?}", r.power);
         assert_eq!(r.power.contributors, 5);
-        assert_eq!(r.power.status, BudgetStatus::Pass);
+        assert_eq!(r.power.status, Verdict::Pass);
         assert!(r.ok);
     }
 
@@ -1761,12 +1688,12 @@ mod tests {
         let model = fan_model(vec![fans], vec![]);
         let r = analyze_budgets(&model, &power_limit(1000.0));
         assert!((r.power.total - 170.0).abs() < 1e-9);
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
         assert_eq!(r.power.unresolved[0].element, "VentUnit.fans");
         assert!(r.power.unresolved[0].attribute.contains("[1..*]"));
         // The lower bound alone already exceeds a small limit: `fail` is sound.
         let r = analyze_budgets(&model, &power_limit(100.0));
-        assert_eq!(r.power.status, BudgetStatus::Fail);
+        assert_eq!(r.power.status, Verdict::Fail);
     }
 
     #[test]
@@ -1798,12 +1725,12 @@ mod tests {
         );
         assert_eq!(r.power.uninstantiated[0].element, "Heater");
         assert_eq!(r.power.uninstantiated[0].value, Some(2000.0));
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
         assert!(r.power.reasons.iter().any(|x| x.contains("uninstantiated")));
         assert!(!r.ok);
         // No limit on power: nothing to check.
         let r = analyze_budgets(&model, &BudgetLimits::default());
-        assert_eq!(r.power.status, BudgetStatus::Pass);
+        assert_eq!(r.power.status, Verdict::NotApplicable);
     }
 
     #[test]
@@ -1836,7 +1763,7 @@ mod tests {
         assert!((r.power.total - 200.0).abs() < 1e-9, "{:?}", r.power);
         assert_eq!(r.power.unresolved.len(), 1);
         assert!(r.power.unresolved[0].attribute.contains("FanChoice"));
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
     }
 
     #[test]
@@ -1874,7 +1801,7 @@ mod tests {
         assert_eq!(r.rollup, RollupMode::PerDefinition);
         assert!(r.roots.is_empty());
         assert!((r.power.total - 15.0).abs() < 1e-9);
-        assert_eq!(r.power.status, BudgetStatus::Incomplete);
+        assert_eq!(r.power.status, Verdict::Unknown);
         assert!(r
             .power
             .reasons

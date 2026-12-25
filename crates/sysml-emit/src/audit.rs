@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use sysml_ir::{
     Import, ImportWildcard, Model, Package, PackageMember, PartUsage, RequirementDef,
-    RequirementUsage, Severity, TbdPhase, VerificationReport, VerificationStatus,
+    RequirementUsage, Severity, TbdPhase, Verdict, VerificationReport,
 };
 
 use crate::tbd::{collect_tbd_ledger, overdue_at, TbdEntry};
@@ -133,7 +133,7 @@ pub struct RequirementVerdictCounts {
 pub struct RequirementEvaluation {
     /// `"<id> (<name>)"`, as in the other requirement lists.
     pub requirement: String,
-    pub verdict: crate::expr_eval::Verdict,
+    pub verdict: Verdict,
     pub constraints: Vec<crate::expr_eval::ConstraintOutcome>,
 }
 
@@ -427,7 +427,7 @@ fn audit_report(
     if let Some(vrep) = verification {
         let mut passed_ids: BTreeSet<&str> = BTreeSet::new();
         for v in &vrep.verdicts {
-            if v.status == VerificationStatus::Pass {
+            if v.status == Verdict::Pass {
                 passed_ids.insert(v.req_id.as_str());
                 passed_ids.insert(v.req_name.as_str());
             }
@@ -480,11 +480,7 @@ fn audit_report(
     let requirement_evaluations = evaluate_requirements(model);
     let mut evaluation_errors = 0usize;
     for e in &requirement_evaluations {
-        for c in e
-            .constraints
-            .iter()
-            .filter(|c| c.verdict == crate::expr_eval::Verdict::Error)
-        {
+        for c in e.constraints.iter().filter(|c| c.verdict == Verdict::Error) {
             evaluation_errors += 1;
             findings.push(AuditFinding {
                 rule: "requirement-evaluation-error".to_string(),
@@ -537,10 +533,10 @@ fn audit_report(
     let mut requirements = RequirementVerdictCounts::default();
     for e in &requirement_evaluations {
         match e.verdict {
-            crate::expr_eval::Verdict::Pass => requirements.pass += 1,
-            crate::expr_eval::Verdict::Fail => requirements.fail += 1,
-            crate::expr_eval::Verdict::Unknown => requirements.unknown += 1,
-            crate::expr_eval::Verdict::Error => requirements.error += 1,
+            Verdict::Pass => requirements.pass += 1,
+            Verdict::Fail => requirements.fail += 1,
+            Verdict::Unknown | Verdict::NotApplicable => requirements.unknown += 1,
+            Verdict::Error => requirements.error += 1,
         }
     }
     let verification_summary = VerificationSummary {
@@ -1024,7 +1020,6 @@ fn satisfied_defs(idx: &ReqIndex<'_>) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr_eval::Verdict;
     use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt, TbdKind, TbdMark};
 
     /// A4: the audit reports what it could not verify, so a clean exit is not read as verified:
@@ -1461,7 +1456,7 @@ mod tests {
             vec![VerificationVerdict {
                 req_id: "SG-1".into(),
                 req_name: "TempSafetyReq".into(),
-                status: VerificationStatus::Pass,
+                status: Verdict::Pass,
                 scenario: "thermal_bench".into(),
                 satisfied_by: "Controller".into(),
                 evidence: serde_json::json!({ "measured_temp": 310.0 }),

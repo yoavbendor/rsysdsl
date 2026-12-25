@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::names::last_bare;
 use sysml_ir::{
-    Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, VerificationReport,
-    VerificationStatus,
+    Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, Verdict,
+    VerificationReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,22 +211,13 @@ fn trace_matrix(
 
         let (verification_status, verification_scenario, evidence) = match verdict {
             Some(v) => {
-                let st = match v.status {
-                    VerificationStatus::Pass => {
-                        verified_pass += 1;
-                        "pass"
-                    }
-                    VerificationStatus::Fail => {
-                        verified_fail += 1;
-                        "fail"
-                    }
-                    VerificationStatus::Skipped => {
-                        unverified += 1;
-                        "skipped"
-                    }
-                };
+                match v.status {
+                    Verdict::Pass => verified_pass += 1,
+                    Verdict::Fail | Verdict::Error => verified_fail += 1,
+                    Verdict::Unknown | Verdict::NotApplicable => unverified += 1,
+                }
                 (
-                    st.to_string(),
+                    v.status.as_str().to_string(),
                     Some(v.scenario.clone()),
                     Some(v.evidence.clone()),
                 )

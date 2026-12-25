@@ -99,8 +99,8 @@ fn budget_does_not_pass_unrecognised_watts_water_heater() {
     );
     assert_eq!(
         power["status"],
-        "incomplete",
-        "power.status must be \"incomplete\"\n{}",
+        "unknown",
+        "power.status must be \"unknown\"\n{}",
         pretty(&val)
     );
     assert!(
@@ -156,8 +156,8 @@ fn budget_does_not_pass_unrecognised_watts_ventilation() {
     );
     assert_eq!(
         power["status"],
-        "incomplete",
-        "power.status must be \"incomplete\"\n{}",
+        "unknown",
+        "power.status must be \"unknown\"\n{}",
         pretty(&val)
     );
     assert!(
@@ -232,12 +232,6 @@ fn refute_empty_problem_is_not_applicable() {
         val["status"],
         "not_applicable",
         "refute status must be \"not_applicable\" for an empty problem\n{}",
-        pretty(&val)
-    );
-    assert!(
-        val["feasible"].is_null(),
-        "refute.feasible must be JSON null when not_applicable (got {})\n{}",
-        val["feasible"],
         pretty(&val)
     );
 }

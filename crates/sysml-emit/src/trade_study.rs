@@ -15,10 +15,10 @@ use crate::design_space::{
     UnboundAttr, VariationAxis,
 };
 use crate::emit_cli::is_sysml_std_package;
-use crate::expr_eval::Verdict;
 use crate::refute::{evaluate_space, ActiveConstraint as AC};
 pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use sysml_ir::Verdict;
 
 /// Margin of one constraint at a point (`>= 0` passes), in the constraint's unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,18 +51,11 @@ pub struct TradePoint {
     pub unknown_checks: Vec<String>,
 }
 
-/// `ok` when there is a design space, `not_applicable` without variation usages and ranges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TradeStudyStatus {
-    Ok,
-    NotApplicable,
-}
-
 /// Complete trade-study report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TradeStudyReport {
-    pub status: TradeStudyStatus,
+    /// `pass`: some design point keeps every constraint. `not_applicable`: no variants, no ranges.
+    pub status: Verdict,
     pub variation_count: usize,
     pub total_combinations: usize,
     pub feasible_count: usize,
@@ -116,7 +109,7 @@ pub fn run_trade_study(model: &Model, limits: &BudgetLimits) -> TradeStudyReport
         },
     )
     .unwrap_or_else(|e| TradeStudyReport {
-        status: TradeStudyStatus::NotApplicable,
+        status: Verdict::NotApplicable,
         variation_count: 0,
         total_combinations: 0,
         feasible_count: 0,
@@ -230,10 +223,9 @@ fn trade_study(model: &Model, opts: &TradeOptions) -> Result<TradeStudyReport, S
         .map(|&i| AC::of(&space.constraints[i]))
         .collect();
     Ok(TradeStudyReport {
-        status: if space.has_space() {
-            TradeStudyStatus::Ok
-        } else {
-            TradeStudyStatus::NotApplicable
+        status: match space.has_space() {
+            true => some_point_fits(&points),
+            false => Verdict::NotApplicable,
         },
         variation_count: space.variations.len(),
         total_combinations: points.len(),
@@ -494,11 +486,21 @@ fn literal_parameters(model: &Model) -> Vec<(String, String, Option<String>, f64
     out
 }
 
+/// Does any design point keep every constraint?
+fn some_point_fits(points: &[TradePoint]) -> Verdict {
+    let undecided = |p: &TradePoint| p.failed_checks.is_empty() && !p.unknown_checks.is_empty();
+    match points.iter().any(|p| p.feasible) {
+        true => Verdict::Pass,
+        false if points.iter().any(undecided) => Verdict::Unknown,
+        false => Verdict::Fail,
+    }
+}
+
 /// Render [`TradeStudyReport`] as Markdown.
 pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
     let mut out = String::new();
     out.push_str("# Product-Line Trade Study & Pareto Frontier\n\n");
-    if r.status == TradeStudyStatus::NotApplicable {
+    if r.status == Verdict::NotApplicable {
         out.push_str("- **Status:** NOT APPLICABLE (no variation usage and no `--range`)\n");
     }
     out.push_str(&format!(
@@ -760,7 +762,7 @@ mod tests {
     #[test]
     fn trade_study_evaluates_bound_constraints_and_pareto_over_totals_and_margins() {
         let rep = run_trade_study(&kit(), &BudgetLimits::default());
-        assert_eq!(rep.status, TradeStudyStatus::Ok);
+        assert_eq!(rep.status, Verdict::Pass);
         assert_eq!(rep.variation_count, 2);
         assert_eq!(rep.total_combinations, 4);
         // 324000/550 = 589 s, 324000/650 = 498 s pass; the 2 Ah pack fails both tools.
@@ -861,7 +863,7 @@ mod tests {
             ..Default::default()
         }]);
         let r = run_trade_study(&model, &BudgetLimits::default());
-        assert_eq!(r.status, TradeStudyStatus::NotApplicable);
+        assert_eq!(r.status, Verdict::NotApplicable);
         assert!(r.points.is_empty());
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["status"], "not_applicable");

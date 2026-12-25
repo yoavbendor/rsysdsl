@@ -139,7 +139,7 @@ fn cli_verify_scenario_registry_list_all_and_trace() {
         .iter()
         .find(|v| v["requirement_id"] == "CLR-R057")
         .unwrap();
-    assert_eq!(dps["pass"], false);
+    assert_eq!(dps["status"], "fail");
     assert_eq!(dps["first_violation_s"], 0.0);
 }
 
@@ -1424,8 +1424,7 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let ref_unsat: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(ref_unsat["feasible"], false);
-    assert_eq!(ref_unsat["status"], "refuted");
+    assert_eq!(ref_unsat["status"], "fail");
     assert_eq!(ref_unsat["minimal_unsat_core"].as_array().unwrap().len(), 2);
     assert!(!ref_unsat["relaxations"].as_array().unwrap().is_empty());
 
@@ -1445,7 +1444,7 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
         .unwrap();
     assert!(out.status.success());
     let ref_sat: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(ref_sat["feasible"], true);
+    assert_eq!(ref_sat["status"], "pass");
 
     // 2. rsysdsl trade-study: 2 variations -> 6 combinations, 2 feasible, 2 Pareto
     let out = Command::new(bin_path())
@@ -1460,7 +1459,7 @@ fn cli_refute_trade_study_what_if_and_budget_end_to_end() {
         .unwrap();
     assert!(out.status.success());
     let ts: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(ts["status"], "ok");
+    assert_eq!(ts["status"], "pass");
     assert_eq!(ts["total_combinations"], 6);
     assert_eq!(ts["feasible_count"], 2);
     assert_eq!(ts["pareto_count"], 2);
@@ -1626,7 +1625,7 @@ fn cli_refute_range_locates_feasibility_boundaries() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["status"], "feasible");
+    assert_eq!(v["status"], "pass");
     assert_eq!(v["total_variants_searched"], 30);
     let b = v["boundaries"].as_array().unwrap();
     let at = |tool: &str| {

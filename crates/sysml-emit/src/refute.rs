@@ -23,7 +23,7 @@ use crate::design_space::{
     DesignPoint, DesignSpace, PointEval, RangeAxis, RangeSpec, SpaceConstraint, SpaceOptions,
     TotalLimits, UnboundAttr, VariationAxis,
 };
-use crate::expr_eval::Verdict;
+use sysml_ir::Verdict;
 
 /// Bisection stops when the bracket is narrower than this fraction of the range width.
 const BOUNDARY_REL_TOL: f64 = 1e-6;
@@ -118,27 +118,12 @@ pub struct FeasibilityBoundary {
     pub tolerance: f64,
 }
 
-/// Three-valued refutation verdict (D3, plus `unknown`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RefuteStatus {
-    /// Some design point passes every constraint.
-    Feasible,
-    /// Every design point has a constraint that definitely fails: see the core.
-    Refuted,
-    /// No point passes everything, but some point fails nothing: unknown operands (unbound
-    /// evidence, TBDs, unsummable totals) decide; unknown never counts as satisfied.
-    Unknown,
-    /// Nothing to decide: no design space (no variation usage, no `--range`) or no bound
-    /// constraint / CLI limit.
-    NotApplicable,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefuteReport {
-    pub status: RefuteStatus,
-    /// `true` (feasible) / `false` (refuted); `null` when `unknown` or `not_applicable`.
-    pub feasible: Option<bool>,
+    /// `pass`: some design point keeps every constraint. `fail`: refuted, every point breaks one;
+    /// see the core. `unknown`: no point keeps all, but some point breaks none: values that are
+    /// missing decide. `not_applicable`: no variants and no `--range`, or no bound constraint.
+    pub status: Verdict,
     /// Design points evaluated (grid points; bisection steps not included).
     pub total_variants_searched: usize,
     pub variations: Vec<VariationAxis>,
@@ -183,8 +168,7 @@ pub fn refute_requirements(model: &Model, limits: &RefuteLimits) -> RefuteReport
 
 fn empty_report(unevaluated: Vec<UnevaluatedConstraint>) -> RefuteReport {
     RefuteReport {
-        status: RefuteStatus::NotApplicable,
-        feasible: None,
+        status: Verdict::NotApplicable,
         total_variants_searched: 0,
         variations: Vec::new(),
         ranges: Vec::new(),
@@ -283,8 +267,7 @@ fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
         .map(|&i| ActiveConstraint::of(&space.constraints[i]))
         .collect();
     let mut report = RefuteReport {
-        status: RefuteStatus::NotApplicable,
-        feasible: None,
+        status: Verdict::NotApplicable,
         total_variants_searched: ev.points.len(),
         variations: space.variations.clone(),
         ranges: space.ranges.clone(),
@@ -320,13 +303,12 @@ fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
     report.boundaries = boundaries(space, &ev.points, &ev.evals, active);
 
     if !report.witness_variants.is_empty() {
-        report.status = RefuteStatus::Feasible;
-        report.feasible = Some(true);
+        report.status = Verdict::Pass;
         return Ok(report);
     }
     let all_refuted = ev.evals.iter().all(|e| e.refuted_by(active));
     if !all_refuted {
-        report.status = RefuteStatus::Unknown;
+        report.status = Verdict::Unknown;
         report.undecided = ev
             .points
             .iter()
@@ -362,8 +344,7 @@ fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
             k += 1;
         }
     }
-    report.status = RefuteStatus::Refuted;
-    report.feasible = Some(false);
+    report.status = Verdict::Fail;
     report.minimal_unsat_core = core
         .iter()
         .map(|&i| ActiveConstraint::of(&space.constraints[i]))
@@ -497,10 +478,10 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
     out.push_str(&format!(
         "- **Status:** {} ({} design points searched)\n",
         match r.status {
-            RefuteStatus::Feasible => "FEASIBLE (SAT)",
-            RefuteStatus::Refuted => "REFUTED (UNSAT — No Feasible Design)",
-            RefuteStatus::Unknown => "UNKNOWN (no point passes every constraint, some fail none: unknown operands decide)",
-            RefuteStatus::NotApplicable =>
+            Verdict::Pass => "FEASIBLE (SAT)",
+            Verdict::Fail => "REFUTED (UNSAT — No Feasible Design)",
+            Verdict::Unknown | Verdict::Error => "UNKNOWN (no point passes every constraint, some fail none: unknown operands decide)",
+            Verdict::NotApplicable =>
                 "NOT APPLICABLE (no design space or no bound constraint)",
         },
         r.total_variants_searched
@@ -552,17 +533,17 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
         out.push_str(&format!("- **No binding (not in the problem):** {u}\n"));
     }
     match r.status {
-        RefuteStatus::Feasible => out.push_str(&format!(
+        Verdict::Pass => out.push_str(&format!(
             "- **Feasible witnesses:** {}\n",
             r.witness_variants.join(", ")
         )),
-        RefuteStatus::Unknown => {
+        Verdict::Unknown | Verdict::Error => {
             for u in &r.undecided {
                 out.push_str(&format!("- **Undecided:** {u}\n"));
             }
         }
-        RefuteStatus::NotApplicable => {}
-        RefuteStatus::Refuted => {
+        Verdict::NotApplicable => {}
+        Verdict::Fail => {
             out.push_str("\n## Minimal Unsatisfiable Core (Conflicting Requirements)\n\n");
             for c in &r.minimal_unsat_core {
                 out.push_str(&format!("- **`{}`**: `{}`\n", c.id, c.constraint));
@@ -746,8 +727,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(rep.status, RefuteStatus::Refuted, "{rep:#?}");
-        assert_eq!(rep.feasible, Some(false));
+        assert_eq!(rep.status, Verdict::Fail, "{rep:#?}");
         assert_eq!(rep.total_variants_searched, 2);
         let core: Vec<&str> = rep
             .minimal_unsat_core
@@ -782,7 +762,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(ok.status, RefuteStatus::Feasible);
+        assert_eq!(ok.status, Verdict::Pass);
         assert_eq!(ok.witness_variants, ["Pro5Ah + Drill"]);
     }
 
@@ -798,7 +778,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(rep.status, RefuteStatus::Feasible);
+        assert_eq!(rep.status, Verdict::Pass);
         assert_eq!(rep.total_variants_searched, 8);
         // 300 s x 550 W = 165000 J: feasible above.
         let b = rep
@@ -824,8 +804,7 @@ mod tests {
     fn unbound_evidence_is_unknown_never_satisfied() {
         let rep = refute_requirements(&tool_line(true), &RefuteLimits::default());
         // Pro5Ah passes the runtime atom but the temperature atom has no value anywhere.
-        assert_eq!(rep.status, RefuteStatus::Unknown, "{rep:#?}");
-        assert_eq!(rep.feasible, None);
+        assert_eq!(rep.status, Verdict::Unknown, "{rep:#?}");
         assert!(rep.witness_variants.is_empty());
         assert_eq!(rep.undecided.len(), 1, "{:?}", rep.undecided);
         assert!(rep.unbound.iter().any(|u| u.attribute == "measuredTempK"));
@@ -851,11 +830,9 @@ mod tests {
             },
         ] {
             let rep = refute_requirements(&model, &limits);
-            assert_eq!(rep.status, RefuteStatus::NotApplicable);
-            assert_eq!(rep.feasible, None);
+            assert_eq!(rep.status, Verdict::NotApplicable);
             let json = serde_json::to_value(&rep).unwrap();
             assert_eq!(json["status"], "not_applicable");
-            assert!(json["feasible"].is_null());
         }
     }
 }

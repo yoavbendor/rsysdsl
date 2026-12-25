@@ -60,7 +60,7 @@ fn static_timing_links_select_participants_and_independent_delay_intervals() {
     live.capture_ports(&[], Box::new(capture.clone()));
     let summary = live.finish().unwrap();
     live.finish_capture().unwrap();
-    assert!(summary.pass);
+    assert!(summary.status.is_pass());
     let active = summary
         .clocks
         .iter()

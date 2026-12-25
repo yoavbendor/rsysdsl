@@ -153,7 +153,7 @@ It compiles: every name is right. But:
 ```text
 == round 1 at 0.0 s ==
 parking: 0 warning(s), 0 draft(s), 2 finding(s) (1 error(s))
-run 1 s: failing: front_on_time, rear_on_time; worst clock offset 269.5 ns
+run 1 s: not passed: front_on_time, rear_on_time; worst clock offset 269.5 ns
 info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
 error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
 changed since the last save:
@@ -164,9 +164,9 @@ changed since the last save:
   + streams[rear_video]
   + finding: info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
   + finding: error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
-  ~ run: now fails
-  ~ requirement front_on_time: pass -> FAIL (24 lost and 0 late of 24 frames (100 %) on front_video)
-  + requirement rear_on_time: FAIL (24 lost and 0 late of 24 frames (100 %) on rear_video)
+  ~ run: pass -> fail
+  ~ requirement front_on_time: pass -> fail (24 lost and 0 late of 24 frames (100 %) on front_video)
+  + requirement rear_on_time: fail (24 lost and 0 late of 24 frames (100 %) on rear_video)
   ~ requirement clocks_agree: max |offset from GM| after 0.5 s = 269.5 ns (sw, 1010 samples) -> max |offset from GM| after 0.5 s = 269.5 ns (sw, 1515 samples)
   ~ stream front_video: delivered 24 -> 0, lost 0 -> 24
   ~ stream front_video: max latency 852.27 us -> -
@@ -244,9 +244,9 @@ changed since the last save:
   + finding: warning [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; with the bursts aligned the worst way (start-up, lost sync) the ports' bounds add up to 105.6 kB
   - finding: info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
   - finding: error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
-  ~ run: now passes
-  ~ requirement front_on_time: FAIL -> pass (0 lost and 0 late of 24 frames (0 %) on front_video)
-  ~ requirement rear_on_time: FAIL -> pass (0 lost and 0 late of 24 frames (0 %) on rear_video)
+  ~ run: fail -> pass
+  ~ requirement front_on_time: fail -> pass (0 lost and 0 late of 24 frames (0 %) on front_video)
+  ~ requirement rear_on_time: fail -> pass (0 lost and 0 late of 24 frames (0 %) on rear_video)
   ~ stream front_video: delivered 0 -> 24, lost 24 -> 0
   ~ stream front_video: max latency - -> 852.27 us
   ~ stream rear_video: delivered 0 -> 24, lost 24 -> 0

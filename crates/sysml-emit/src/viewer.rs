@@ -1937,15 +1937,15 @@ const SIM_TRACE_PLAYBACK_JS: &str = r##"
     const drawer = document.createElement('div');
     drawer.id = 'rsysdsl-trace-drawer';
     const verdictsHtml = (run.verdicts || []).map(v => {
-      const cls = v.pass ? 'rst-pass' : 'rst-fail';
+      const cls = v.status === 'pass' ? 'rst-pass' : 'rst-fail';
       const title = (v.message || '') + (v.min_margin != null ? ' | min_margin=' + Number(v.min_margin).toFixed(3) : '');
-      return '<span class="rst-badge ' + cls + '" title="' + title.replace(/"/g, '&quot;') + '">' + v.requirement_id + (v.pass ? ' PASS' : ' FAIL') + '</span>';
+      return '<span class="rst-badge ' + cls + '" title="' + title.replace(/"/g, '&quot;') + '">' + v.requirement_id + ' ' + v.status.toUpperCase() + '</span>';
     }).join('');
 
     drawer.innerHTML =
       '<div id="rsysdsl-trace-header">' +
       '  <strong>Sim Trace: ' + (run.scenario || 'scenario') + '</strong>' +
-      '  <span class="rst-badge ' + (run.pass ? 'rst-pass' : 'rst-fail') + '">' + (run.pass ? 'PASS' : 'FAIL') + '</span>' +
+      '  <span class="rst-badge ' + (run.status === 'pass' ? 'rst-pass' : 'rst-fail') + '">' + run.status.replace('_', ' ').toUpperCase() + '</span>' +
       '  <span id="rst-mode-pill" class="rst-badge rst-mode">mode</span>' +
       '  <div class="rst-verdicts">' + verdictsHtml + '</div>' +
       '  <span id="rst-toggle-lbl" style="opacity:0.75;margin-left:8px;">[hide]</span>' +

@@ -2,9 +2,7 @@
 //! has to stop it at the right phase, for its own reason and no other.
 
 use sysml_emit::audit::{apply_maturity, audit_model_with_lib, AuditReport};
-use sysml_ir::{
-    Model, Severity, TbdPhase, VerificationReport, VerificationStatus, VerificationVerdict,
-};
+use sysml_ir::{Model, Severity, TbdPhase, Verdict, VerificationReport, VerificationVerdict};
 
 const LAMP: &str = "\
 package Lamp {
@@ -49,8 +47,8 @@ fn read(text: &str) -> Model {
     lifted.model
 }
 
-fn verdicts(of: &[(&str, &str, VerificationStatus)]) -> VerificationReport {
-    let one = |&(id, name, status): &(&str, &str, VerificationStatus)| VerificationVerdict {
+fn verdicts(of: &[(&str, &str, Verdict)]) -> VerificationReport {
+    let one = |&(id, name, status): &(&str, &str, Verdict)| VerificationVerdict {
         req_id: id.into(),
         req_name: name.into(),
         status,
@@ -63,10 +61,7 @@ fn verdicts(of: &[(&str, &str, VerificationStatus)]) -> VerificationReport {
 }
 
 fn all_pass() -> VerificationReport {
-    verdicts(&[
-        ("R-1", "", VerificationStatus::Pass),
-        ("", "Dark", VerificationStatus::Pass),
-    ])
+    verdicts(&[("R-1", "", Verdict::Pass), ("", "Dark", Verdict::Pass)])
 }
 
 fn audit(text: &str, verified: Option<&VerificationReport>, strict: bool) -> AuditReport {
@@ -184,14 +179,14 @@ fn each_fault_stops_the_model_at_its_phase() {
 
 #[test]
 fn a_release_needs_a_verdict_for_each_constrained_requirement() {
-    use VerificationStatus::{Fail, Pass, Skipped};
+    use Verdict::{Fail, Pass, Unknown};
     let first = ("R-1", "MaxMass", Pass);
     for (second, open) in [
         (("R-2", "Dark", Pass), 0),
         (("R-2", "", Pass), 0),
         (("", "Dark", Pass), 0),
         (("R-2", "Dark", Fail), 1),
-        (("R-2", "Dark", Skipped), 1),
+        (("R-2", "Dark", Unknown), 1),
         (("R-3", "Other", Pass), 1),
     ] {
         let report = audit(LAMP, Some(&verdicts(&[first, second])), false);

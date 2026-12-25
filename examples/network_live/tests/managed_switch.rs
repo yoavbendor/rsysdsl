@@ -13,7 +13,7 @@ fn an_update_of_the_switch_reaches_every_clock_but_no_camera_frame() {
         .iter()
         .any(|f| f.check == "management_overload" || f.is_error()));
     let (s, obs) = simulate(spec).unwrap();
-    assert!(s.pass, "{:?}", s.requirements);
+    assert!(s.status.is_pass(), "{:?}", s.requirements);
     let m = &s.management[0];
     assert_eq!((m.reboots, m.path.as_str()), (1, "zone.sw.management"));
     assert!((m.down_s - 1.0).abs() < 1e-9);

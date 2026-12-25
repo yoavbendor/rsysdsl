@@ -220,7 +220,7 @@ pub struct StreamLive {
 /// A requirement's verdict from a run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evidence {
-    pub pass: bool,
+    pub status: sysml_ir::Verdict,
     pub measured: String,
     pub limit: String,
 }

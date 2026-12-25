@@ -3,7 +3,7 @@
 //! evaluator over the usage tree (budget totals from the C1.6 rollup).
 
 use sysml_emit::design_space::{DesignSpace, RangeSpec, SpaceOptions, TotalLimits};
-use sysml_emit::expr_eval::Verdict;
+use sysml_ir::Verdict;
 
 fn space_opts() -> SpaceOptions {
     SpaceOptions::default()

@@ -462,13 +462,15 @@ function renderTabs(active) {
   $('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) show(+b.dataset.i); };
 }
 
+const cls = status => ({ pass: 'pass', unknown: 'warn', not_applicable: 'warn' }[status] || 'fail');
+
 function renderChecks() {
   const r = sc.run;
-  const chips = r.verdicts.map(v => `<span class="chip ${v.pass ? 'pass' : 'fail'}">${v.pass ? '✓' : '✗'} ${esc(v.requirement_id)} ${v.pass ? 'pass' : 'fail'}</span>`).join('');
-  const expect = (r.pass === sc.expect_pass)
+  const chips = r.verdicts.map(v => `<span class="chip ${cls(v.status)}">${v.status === 'pass' ? '✓' : '✗'} ${esc(v.requirement_id)} ${v.status}</span>`).join('');
+  const expect = ((r.status === 'pass') === sc.expect_pass)
     ? '<span class="chip pass">as expected</span>'
     : `<span class="chip warn">unexpected: expected ${sc.expect_pass ? 'pass' : 'fail'}</span>`;
-  $('#checks').innerHTML = `<span class="chip ${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'FAIL'}</span>${expect}${chips}`;
+  $('#checks').innerHTML = `<span class="chip ${cls(r.status)}">${r.status.replace('_', ' ').toUpperCase()}</span>${expect}${chips}`;
   $('#stats').textContent = `${esc(sc.key)} · duration ${fmt(r.end_time_s)} s · ${r.steps} steps · step ${fmt(r.dt_s)} s` +
     (r.stopped_early ? ' · stopped early' : '');
 }
@@ -509,7 +511,7 @@ function show(i) {
       <tr><th>Requirement</th><th>Result</th><th class="num">Min margin</th><th class="num">First violation</th></tr>
       ${r.verdicts.map(v => `<tr>
           <td><b>${esc(v.requirement_id)}</b> <span class="mut">${esc(v.requirement_name || '')}</span><br><span class="mut">${esc(v.message || '')}</span></td>
-          <td class="${v.pass ? 'pass' : 'fail'}">${v.pass ? 'pass' : 'fail'}</td>
+          <td class="${cls(v.status)}">${v.status}</td>
           <td class="num">${fmt(v.min_margin)}</td>
           <td class="num">${v.first_violation_s == null ? '–' : fmt(v.first_violation_s) + ' s'}</td></tr>`).join('')}
     </table>` : '<div class="empty">No requirement verdicts in this run.</div>';

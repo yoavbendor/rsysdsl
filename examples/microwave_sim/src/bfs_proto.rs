@@ -8,10 +8,10 @@
 
 use microwave::microwave_model::*;
 use sysml_dsl::prelude::{EvaluableRequirement, SafetyGoal, StepOutcome};
-use sysml_ir::Quantity;
+use sysml_ir::{Quantity, Verdict};
 use sysml_sim::bfs::{
-    check_bfs, check_dfid, mix64, BfsConfig, BfsModel, BfsReport, BfsStatus, BitPacker,
-    BitUnpacker, RegisteredBfsCheck,
+    check_bfs, check_dfid, mix64, BfsConfig, BfsModel, BfsReport, BitPacker, BitUnpacker,
+    RegisteredBfsCheck,
 };
 
 use crate::{model_fmea, MODEL_NAME, WELDED_CLOSED};
@@ -419,7 +419,7 @@ pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
             aliases: &["mw-1f", "mw-single"],
             model: MODEL_NAME,
             description: "Exhaustive BFS proving MW-004 holds across all event/interlock interleavings with <= 1 welded interlock",
-            expect_status: BfsStatus::Ok,
+            expect_status: Verdict::Pass,
             run: |cfg, dfid| {
                 let m = MicrowaveBfsModel::from_model(1);
                 match dfid {
@@ -433,7 +433,7 @@ pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
             aliases: &["mw-2f", "mw-dual"],
             model: MODEL_NAME,
             description: "Exhaustive BFS finding shortest MW-004 RF-exposure counterexample when both door interlocks weld closed",
-            expect_status: BfsStatus::Violations,
+            expect_status: Verdict::Fail,
             run: |cfg, dfid| {
                 let m = MicrowaveBfsModel::from_model(2);
                 match dfid {
@@ -448,14 +448,14 @@ pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_sim::bfs::{BfsStatus, ViolationKind};
+    use sysml_sim::bfs::ViolationKind;
 
     #[test]
     fn bfs_proves_microwave_single_fault_safe_exhaustively() {
         let rep = check_microwave_safety(1, true);
         assert_eq!(
             rep.status,
-            BfsStatus::Ok,
+            Verdict::Pass,
             "single-fault microwave model must satisfy MW-004 across all reachable states: {rep:#?}"
         );
         assert!(rep.violations.is_empty());
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn bfs_discovers_shortest_dual_fault_counterexample_for_mw004() {
         let rep = check_microwave_safety(2, true);
-        assert_eq!(rep.status, BfsStatus::Violations);
+        assert_eq!(rep.status, Verdict::Fail);
         let mw004 = rep
             .violations
             .iter()

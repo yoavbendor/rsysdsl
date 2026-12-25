@@ -134,7 +134,7 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
 
     // Pro pack: 324000 J / 550 W = 589 s and 1.95 + 0.68 = 2.63 kg <= 2.7 kg; Compact: 236 s.
     let rep = sysml_emit::refute_with(&model, &sysml_emit::RefuteOptions::default()).unwrap();
-    assert_eq!(rep.status, sysml_emit::RefuteStatus::Feasible, "{rep:#?}");
+    assert_eq!(rep.status, sysml_emit::Verdict::Pass, "{rep:#?}");
     assert_eq!(rep.witness_variants, ["pro"]);
 
     // Vary the tool's rating: the pro kit stays feasible up to 324000 J / 300 s = 1080 W.
@@ -166,7 +166,7 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
         },
     )
     .unwrap();
-    assert_eq!(rep.status, sysml_emit::RefuteStatus::Refuted);
+    assert_eq!(rep.status, sysml_emit::Verdict::Fail);
     let core: Vec<&str> = rep
         .minimal_unsat_core
         .iter()

@@ -10,9 +10,10 @@ use ptp_switch::ptp_switch_model::{
     LinkFaultEvent, PtpPortRole,
 };
 use sysml_dsl::prelude::{EvaluableRequirement, SafetyGoal, StepOutcome};
+use sysml_ir::Verdict;
 use sysml_sim::bfs::{
-    check_bfs, check_dfid, mix64, BfsConfig, BfsModel, BfsReport, BfsStatus, BitPacker,
-    BitUnpacker, RegisteredBfsCheck,
+    check_bfs, check_dfid, mix64, BfsConfig, BfsModel, BfsReport, BitPacker, BitUnpacker,
+    RegisteredBfsCheck,
 };
 
 use crate::MODEL_NAME;
@@ -399,7 +400,7 @@ pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
             aliases: &["ptp-bmca", "bmca-nominal"],
             model: MODEL_NAME,
             description: "Exhaustive BFS proving PTP-004 (no dual-master split-brain, holdover on GM loss) across all fault/recovery interleavings",
-            expect_status: BfsStatus::Ok,
+            expect_status: Verdict::Pass,
             run: |cfg, dfid| {
                 let m = BmcaBfsModel::nominal();
                 match dfid {
@@ -413,7 +414,7 @@ pub fn bfs_checks() -> Vec<RegisteredBfsCheck> {
             aliases: &["bmca-broken"],
             model: MODEL_NAME,
             description: "Deliberately broken BMCA without priority tie-break; proves BFS catches PTP-004 dual-master split-brain",
-            expect_status: BfsStatus::Violations,
+            expect_status: Verdict::Fail,
             run: |cfg, dfid| {
                 let m = BmcaBfsModel::broken_tiebreak();
                 match dfid {
@@ -435,7 +436,7 @@ mod tests {
         let rep = check_bmca_safety(true, true);
         assert_eq!(
             rep.status,
-            BfsStatus::Ok,
+            Verdict::Pass,
             "nominal BMCA model must satisfy PTP-004 across all reachable states: {rep:#?}"
         );
         assert!(rep.violations.is_empty());
@@ -445,7 +446,7 @@ mod tests {
     #[test]
     fn bfs_catches_bmca_dual_master_split_brain() {
         let rep = check_bmca_safety(false, true);
-        assert_eq!(rep.status, BfsStatus::Violations);
+        assert_eq!(rep.status, Verdict::Fail);
         let v = rep
             .violations
             .iter()

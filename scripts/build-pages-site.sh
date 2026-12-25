@@ -417,10 +417,10 @@ cards = [
         "tag": "07 · Networked Sensors",
         "title": "Baseline8 gPTP / TSN Run",
         "desc": "The SysmlStdNet reference network simulated for 10 s: link load, queues and servo states at a scrubbed time, and every clock's offset from the grandmaster over the run.",
-        "ok": net_sum["pass"],
-        "status": "REQUIREMENTS PASS" if net_sum["pass"] else "REQUIREMENT FAILS",
+        "ok": net_sum["status"] == "pass",
+        "status": "REQUIREMENTS PASS" if net_sum["status"] == "pass" else "REQUIREMENT FAILS",
         "metrics": [
-            ("Requirements", f"{sum(r['pass'] for r in net_sum['requirements'])}/{len(net_sum['requirements'])} pass"),
+            ("Requirements", f"{sum(r['status'] == 'pass' for r in net_sum['requirements'])}/{len(net_sum['requirements'])} pass"),
             ("Nodes / Ports", f"{len(net_sum['clocks'])} / {len(net_sum['ports'])}"),
             ("Simulated", f"{net_sum['duration_s']:g} s"),
             ("Events", f"{net_sum['events']:,}"),

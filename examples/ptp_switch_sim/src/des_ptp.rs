@@ -17,7 +17,7 @@ use ptp_switch::ptp_switch_model::{
     PtpHighPrioritySwitch, SinkStation, SteadyStateSyncRequirement, ZeroPtpFrameDropsRequirement,
 };
 use serde_json::json;
-use sysml_ir::{Quantity, VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_ir::{Quantity, Verdict, VerificationReport, VerificationVerdict};
 use sysml_sim::des::{run_des, DesScenario, EventQueue, SimTimeNs};
 use sysml_sim::{Monitor, RegisteredScenario, ScenarioOutcome};
 use sysml_std::prelude::serialization_delay_s;
@@ -725,10 +725,10 @@ pub fn verification_report() -> VerificationReport {
     verdicts.push(VerificationVerdict {
         req_id: "PTP-004".to_string(),
         req_name: "BmcaFailoverSafetyRequirement".to_string(),
-        status: if bmca.status == sysml_sim::bfs::BfsStatus::Ok {
-            VerificationStatus::Pass
+        status: if bmca.status == sysml_ir::Verdict::Pass {
+            Verdict::Pass
         } else {
-            VerificationStatus::Fail
+            Verdict::Fail
         },
         scenario: "ptp-bmca-nominal".to_string(),
         satisfied_by: "PtpSwitchLan.swCore".to_string(),
@@ -752,7 +752,11 @@ mod tests {
     fn gptp_spike_converges_and_matches_syncsim_drift_proportionality() {
         let mut sc = PtpNetworkScenario::new(GPTP_SPIKE_SCENARIO, PtpDesConfig::gptp_spike());
         let run = run_des(&mut sc);
-        assert!(run.pass, "PTP-001 should pass: {:#?}", run.verdicts);
+        assert!(
+            run.status.is_pass(),
+            "PTP-001 should pass: {:#?}",
+            run.verdicts
+        );
 
         // Cross-check against syncsim/baselines/gptp-spike.json:
         // - all nodes converge to ~0 us
@@ -774,14 +778,14 @@ mod tests {
     fn qos_protected_vs_unprotected_matches_syncsim_isolation_behavior() {
         let ok = run_ptp_scenario(QOS_PROTECTED_SCENARIO, PtpDesConfig::qos_protected());
         assert!(
-            ok.run.pass,
+            ok.run.status.is_pass(),
             "untagged_class=0 must pass PTP-002 & PTP-003: {:#?}",
             ok.run.verdicts
         );
 
         let fail = run_ptp_scenario(QOS_UNPROTECTED_SCENARIO, PtpDesConfig::qos_unprotected());
         assert!(
-            !fail.run.pass,
+            !fail.run.status.is_pass(),
             "untagged_class=1 under ~142 into 100 Mbps contention must fail PTP-002 or PTP-003: {:#?}",
             fail.run.verdicts
         );

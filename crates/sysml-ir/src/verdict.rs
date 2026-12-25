@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// How a check ended. Only `Pass` is good news: "nothing to check" and "cannot tell" never pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Pass,
     Fail,
+    #[default]
     /// It cannot be decided: a value is missing or cannot be used, or a search had to stop early.
     Unknown,
     /// There is nothing to check: no limit, no requirement, no variants.
@@ -38,6 +39,20 @@ impl Verdict {
         };
         let all = verdicts.into_iter().max_by_key(worst);
         all.unwrap_or(Self::NotApplicable)
+    }
+
+    /// The word in a report for people: `NOT APPLICABLE`.
+    pub fn label(self) -> String {
+        self.as_str().replace('_', " ").to_uppercase()
+    }
+
+    /// Does `--strict` end with an error? Nothing to check is no pass, but no error either.
+    pub fn is_problem(self) -> bool {
+        !matches!(self, Self::Pass | Self::NotApplicable)
+    }
+
+    pub fn is_pass(self) -> bool {
+        self == Self::Pass
     }
 
     pub fn as_str(self) -> &'static str {

@@ -24,7 +24,7 @@ fn verdict<'a>(s: &'a RunSummary, id: &str) -> &'a sysml_net::sim::RequirementVe
 #[test]
 fn baseline8_time_aware_bridges_sync_within_100ns_and_meet_control_deadlines() {
     let (s, _) = run(&["sim.duration=2.5", "sim.traceLevel=summary"]);
-    assert!(s.pass, "{:#?}", s.requirements);
+    assert!(s.status.is_pass(), "{:#?}", s.requirements);
     for c in s.clocks.iter().filter(|c| !c.is_grandmaster) {
         assert_eq!(c.servo_state, "locked", "{c:?}");
         assert!(c.max_abs_offset_after_settle_s < 100e-9, "{c:?}");
@@ -82,7 +82,7 @@ fn transparent_bridges_break_the_1us_sync_requirement() {
         "sw*.kind=transparent",
     ]);
     let v = verdict(&s, "SyncWithin1us");
-    assert!(!v.pass, "{v:?}");
+    assert!(!v.status.is_pass(), "{v:?}");
     let worst = s
         .clocks
         .iter()

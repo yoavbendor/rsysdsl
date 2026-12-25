@@ -1,6 +1,7 @@
 //! What a run comes to: the numbers for each stream, clock, queue and port.
 
 use super::*;
+use sysml_ir::Verdict;
 
 /// Per-stream results.
 #[derive(Debug, Clone, Serialize)]
@@ -112,7 +113,7 @@ pub struct PortPdelaySummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct RequirementVerdict {
     pub id: String,
-    pub pass: bool,
+    pub status: Verdict,
     pub measured: String,
     pub limit: String,
     /// Where to look when it fails; see [`Failure`].
@@ -162,7 +163,7 @@ pub struct RunSummary {
     #[serde(skip_serializing_if = "is_zero_u64")]
     pub external_dropped: u64,
     pub requirements: Vec<RequirementVerdict>,
-    pub pass: bool,
+    pub status: Verdict,
     pub warnings: Vec<String>,
 }
 
@@ -207,7 +208,7 @@ impl NetSim {
             trace_level: self.spec.sim.trace_level,
             events: self.events_handled,
             states: self.obs.paths().len(),
-            pass: requirements.iter().all(|r| r.pass),
+            status: Verdict::all(requirements.iter().map(|r| r.status)),
             streams,
             clocks,
             cross_domain: self.cross_summaries(),
@@ -383,14 +384,18 @@ impl NetSim {
         if !never.is_empty() {
             measured += &format!("; never synchronized: {}", never.join(", "));
         }
-        let pass = self.domains[domain].gm.is_some()
-            && samples > 0
-            && m <= max_offset_s
-            && never.is_empty();
-        let failure = (!pass).then(|| self.sync_failure(domain)).flatten();
+        let synchronized = self.domains[domain].gm.is_some() && never.is_empty();
+        let status = match samples {
+            0 if synchronized => Verdict::Unknown,
+            _ => Verdict::of(synchronized && m <= max_offset_s),
+        };
+        let failure = match status {
+            Verdict::Pass => None,
+            _ => self.sync_failure(domain),
+        };
         RequirementVerdict {
             id: id.into(),
-            pass,
+            status,
             failure,
             measured,
             limit: format!("{:.1} ns", max_offset_s * 1e9),
@@ -458,11 +463,17 @@ impl NetSim {
         } else {
             0.0
         };
-        let pass = released > 0 && ratio <= max_loss_ratio;
+        let status = match released {
+            0 => Verdict::Unknown,
+            _ => Verdict::of(ratio <= max_loss_ratio),
+        };
         RequirementVerdict {
             id: id.into(),
-            pass,
-            failure: (!pass).then(|| self.deadline_failure(covered)).flatten(),
+            status,
+            failure: match status {
+                Verdict::Pass => None,
+                _ => self.deadline_failure(covered),
+            },
             measured: format!(
                 "{lost} lost and {late} late of {released} frames ({} %) on {}",
                 percent(ratio),

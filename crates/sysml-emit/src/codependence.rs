@@ -11,11 +11,11 @@ use std::fmt::Write;
 use sysml_ir::names::last_bare;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, Package, PackageMember, RequirementDef};
+use sysml_ir::{Model, Package, PackageMember, RequirementDef, Verdict};
 
 use crate::blast_radius::{compute_blast_radius, BlastRadiusReport};
 use crate::budget::BudgetLimits;
-use crate::refute::{refute_requirements, RefuteLimits, RefuteStatus};
+use crate::refute::{refute_requirements, RefuteLimits};
 use crate::trade_study::run_what_if;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -425,7 +425,7 @@ fn codependence(
     // 3. UNSAT-core conflict via `refute`
     let refute = refute_requirements(model, &RefuteLimits::default());
     let mut unsat_set = BTreeSet::new();
-    if refute.status == RefuteStatus::Refuted {
+    if refute.status == Verdict::Fail {
         for c in &refute.minimal_unsat_core {
             for req_idx in match_constraint_id_to_reqs(&c.id, &reqs) {
                 unsat_set.insert(req_idx);

@@ -29,8 +29,8 @@ pub mod prelude {
     #[cfg(feature = "reflect")]
     pub use sysml_ir::{
         Model, Package, SysmlAction, SysmlCalc, SysmlEnum, SysmlInterface, SysmlItem, SysmlPart,
-        SysmlPort, SysmlRequirement, SysmlState, TransitionError, VerificationReport,
-        VerificationStatus, VerificationVerdict,
+        SysmlPort, SysmlRequirement, SysmlState, TransitionError, Verdict, VerificationReport,
+        VerificationVerdict,
     };
     pub use sysml_macros as sysml;
 }

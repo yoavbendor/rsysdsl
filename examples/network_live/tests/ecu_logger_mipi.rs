@@ -51,7 +51,7 @@ fn nominal_simulation_passes_checks_sync_pipelines_and_e2e_latency() {
         summary.warnings
     );
     assert!(
-        summary.pass,
+        summary.status.is_pass(),
         "expected all requirements to pass: {:?}",
         summary.requirements
     );
@@ -217,7 +217,11 @@ fn live_sim_steps_cleanly_and_sink_saturation_causes_storage_drops() {
         assert_eq!(logger.other_clocks[0].clock.live.servo_state, "locked");
     }
     let live_summary = live.finish().unwrap();
-    assert!(live_summary.pass, "{:?}", live_summary.requirements);
+    assert!(
+        live_summary.status.is_pass(),
+        "{:?}",
+        live_summary.requirements
+    );
     assert_eq!(live_summary.storage_drops, 0);
 
     // 2. Stress test: throttle logger_pc's RX sink rate to trigger storage_drops > 0.

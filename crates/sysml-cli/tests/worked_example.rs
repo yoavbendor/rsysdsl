@@ -138,7 +138,7 @@ fn the_second_camera_fails_until_it_is_shifted() {
     let passes = STEPS.map(|(_, network)| {
         let spec = network().to_spec().unwrap();
         let (summary, _) = sysml_net::sim::simulate(spec).unwrap();
-        summary.pass
+        summary.status.is_pass()
     });
     assert_eq!(passes, [true, false, true]);
 }

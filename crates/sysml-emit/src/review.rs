@@ -27,7 +27,7 @@ use crate::tbd::collect_tbd_ledger;
 use crate::trace::build_trace_matrix;
 use crate::validate::discover_omg_stdlib;
 
-/// Overall review verdict.
+/// The grade of a model for a reviewer. Not a [`sysml_ir::Verdict`]: it counts the warnings too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReviewVerdict {

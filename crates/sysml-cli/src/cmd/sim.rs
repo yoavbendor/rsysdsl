@@ -107,8 +107,7 @@ fn explain_failures(
     outcome: &sysml_sim::ScenarioOutcome,
 ) {
     let name = scenario.name;
-    let failed =
-        |v: &&sysml_ir::VerificationVerdict| v.status == sysml_ir::VerificationStatus::Fail;
+    let failed = |v: &&sysml_ir::VerificationVerdict| v.status == sysml_ir::Verdict::Fail;
     for v in outcome.report.verdicts.iter().filter(failed) {
         let since = outcome.run.verdict(&v.req_id);
         let at = match since.and_then(|v| v.first_violation_s) {
@@ -230,7 +229,7 @@ fn verify_requirements(
             model: s.model,
             expect_pass: s.expect_pass,
             meets_expectation: match s.expect_pass {
-                true => v.status == sysml_ir::VerificationStatus::Pass,
+                true => v.status == sysml_ir::Verdict::Pass,
                 false => s.meets_expectation(outcome),
             },
             verdict: v.clone(),
@@ -396,10 +395,10 @@ pub(crate) fn cmd_model_check(
 
     let (entry, report) = &outcomes[0];
     print_json(report, pretty);
-    if report.status == sysml_sim::bfs::BfsStatus::Ok {
+    if report.status == sysml_ir::Verdict::Pass {
         ExitCode::SUCCESS
-    } else if entry.expect_status == sysml_sim::bfs::BfsStatus::Violations
-        && report.status == sysml_sim::bfs::BfsStatus::Violations
+    } else if entry.expect_status == sysml_ir::Verdict::Fail
+        && report.status == sysml_ir::Verdict::Fail
     {
         eprintln!(
             "info: fault-injection model-check found {} expected violation class(es)",
@@ -408,8 +407,14 @@ pub(crate) fn cmd_model_check(
         ExitCode::from(1)
     } else {
         eprintln!(
-            "error: model-check '{}' finished with status {:?}",
-            entry.name, report.status
+            "error: model-check '{}': {}{}",
+            entry.name,
+            report.status.as_str(),
+            if report.exhaustive {
+                ""
+            } else {
+                " (not every state was seen)"
+            }
         );
         ExitCode::from(1)
     }

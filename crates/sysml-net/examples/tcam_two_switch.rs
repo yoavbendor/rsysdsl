@@ -19,7 +19,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if captured > 0 {
         println!("Captured {captured} packets at the switch ports.");
     }
-    if report.requirements.iter().any(|verdict| !verdict.pass) {
+    if report
+        .requirements
+        .iter()
+        .any(|verdict| !verdict.status.is_pass())
+    {
         return Err("delivery requirement failed".into());
     }
     Ok(())

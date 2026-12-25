@@ -717,11 +717,10 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     explain_failures(&summary, a.out.as_deref());
-    let pass = summary.pass;
     if !control_uses_stdio && !feed_out_uses_stdout {
         crate::print_json(&summary, pretty);
     }
-    if a.strict && !pass {
+    if a.strict && summary.status.is_problem() {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -765,15 +764,15 @@ fn write_run(
     Ok(())
 }
 
-/// One line per failed requirement: which, where and when; then the command that shows more.
+/// One line per requirement that did not pass: which, where and when; then the command that shows more.
 fn explain_failures(summary: &sysml_net::sim::RunSummary, out: Option<&Path>) {
     let (run, first) = match out {
         Some(run) => (run.display().to_string(), ""),
         None => ("run".to_string(), "add `--out run`, then "),
     };
-    for v in summary.requirements.iter().filter(|v| !v.pass) {
+    for v in summary.requirements.iter().filter(|v| !v.status.is_pass()) {
         let (id, measured, limit) = (&v.id, &v.measured, &v.limit);
-        eprintln!("fail: {id}: {measured}; limit {limit}");
+        eprintln!("{}: {id}: {measured}; limit {limit}", v.status.as_str());
         if let Some(f) = &v.failure {
             let (state, at) = (&f.state, f.at_s);
             eprintln!("more: {first}rsysdsl net-query {run} '{state}' --at {at}");
