@@ -781,7 +781,7 @@ pub mod net_vocabulary {
         /// The node whose clock is the grandmaster, or one of its further clocks
         /// (`ecu1.clockB`); `None`: the first grandmaster-capable node.
         #[serde(skip)]
-        #[sysml::reference(ty = "PtpClock", with = main_clock)]
+        #[sysml::reference(ty = PtpClock, with = main_clock)]
         pub grandmaster: Option<String>,
         /// The links that carry Sync, each with its master end: the whole tree, fixed. Empty: the
         /// shortest paths from the grandmaster.
@@ -1074,10 +1074,10 @@ pub mod net_vocabulary {
         /// `SettingsUpdate`: the bridge's TCAM rules (by name) to turn off, then those to turn on.
         /// Each takes effect when the CPU has written it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        #[sysml::reference(ty = "TcamRule")]
+        #[sysml::reference(ty = TcamRule)]
         pub disable_rules: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        #[sysml::reference(ty = "TcamRule")]
+        #[sysml::reference(ty = TcamRule)]
         pub enable_rules: Vec<String>,
         /// `SettingsUpdate`: further table entries to write (VLANs, addresses). They cost time only.
         #[sysml::attr(dimensionless)]
@@ -1164,7 +1164,7 @@ pub mod net_vocabulary {
         /// The bridge's TCAM rules (by name) that the saved settings do not have: off until an event
         /// enables them.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        #[sysml::reference(ty = "TcamRule")]
+        #[sysml::reference(ty = TcamRule)]
         pub inactive_rules: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         #[sysml::part]
@@ -1617,11 +1617,11 @@ pub mod net_vocabulary {
     pub struct ControlLoop {
         #[sysml::usage_name]
         pub name: String,
-        #[sysml::reference(ty = "ControlEcu")]
+        #[sysml::reference(ty = Ecu)]
         pub controller: String,
-        #[sysml::reference(ty = "NetworkedSensor")]
+        #[sysml::reference(ty = Sensor)]
         pub inputs: Vec<String>,
-        #[sysml::reference(ty = "Actuator")]
+        #[sysml::reference(ty = Actuator)]
         pub outputs: Vec<String>,
         #[sysml::attr(name = "samplePeriod")]
         pub sample_period_s: Option<Seconds>,
@@ -1662,7 +1662,7 @@ pub mod net_vocabulary {
         pub name: String,
         #[sysml::attr]
         pub camera: String,
-        #[sysml::reference(ty = "EndStation")]
+        #[sysml::reference(ty = EndStation)]
         pub ecu: String,
         #[sysml::attr(name = "inputPort")]
         pub port: String,
@@ -1746,7 +1746,7 @@ pub mod net_vocabulary {
     pub struct PipelineSpec {
         #[sysml::usage_name]
         pub name: String,
-        #[sysml::reference(ty = "EndStation")]
+        #[sysml::reference(ty = EndStation)]
         pub ecu: String,
         #[sysml::attr]
         pub trigger: PipelineTrigger,

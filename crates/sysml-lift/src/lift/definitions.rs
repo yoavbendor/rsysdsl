@@ -12,8 +12,34 @@ fn bases(def: &ast::Definition) -> Vec<String> {
 }
 
 impl LifterCtx {
-    /// `at` is the package; `m` is the member of it that holds `def`.
+    /// `at` is the package; `m` is the member of it that holds `def`. The definitions inside a part
+    /// come in a package with its name, for [`sysml_ir::scope::move_inner_definitions`].
     pub(super) fn lift_definition(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        def: &ast::Definition,
+    ) -> Vec<PackageMember> {
+        let outer = std::mem::take(&mut self.inner);
+        let mut found = self.definition(at, m, def);
+        let mut members = std::mem::replace(&mut self.inner, outer);
+        if members.is_empty() {
+            return found.into_iter().collect();
+        }
+        self.has_inner = true;
+        let mut inner = Package::default();
+        if let Some(PackageMember::PartDef(part)) = &mut found {
+            inner.name.clone_from(&part.name);
+            let attributes = part.attribute_defs.drain(..);
+            members.extend(attributes.map(PackageMember::AttributeDef));
+            members.extend(part.enum_defs.drain(..).map(PackageMember::EnumDef));
+        }
+        inner.members = members;
+        let inner = PackageMember::Package(inner);
+        found.into_iter().chain([inner]).collect()
+    }
+
+    fn definition(
         &mut self,
         at: Place,
         m: &ast::Member,

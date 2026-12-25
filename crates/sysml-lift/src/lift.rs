@@ -78,13 +78,20 @@ pub fn lift_sysml_source(file_name: &str, src: &str) -> LiftReport {
     lift_sysml_units(&[(file_name.to_string(), src.to_string())])
 }
 
+/// The packages that `sysml-emit` adds. What refers to them (`@TBD`, custom units, budget and
+/// product line roles) has fields of its own in the model.
+const EMITTED: [&str; 6] = [
+    TBD_METADATA_PACKAGE,
+    sysml_ir::LAWS_PACKAGE,
+    CUSTOM_UNIT_METADATA_PACKAGE,
+    sysml_ir::BUDGET_METADATA_PACKAGE,
+    sysml_ir::UNITS_METADATA_PACKAGE,
+    sysml_ir::PRODUCT_LINE_PACKAGE,
+];
+
 /// Lift multiple `.sysml` source units together into one `LiftReport`.
 pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
-    let mut ctx = LifterCtx {
-        parse_errors: Vec::new(),
-        unsupported: Vec::new(),
-        stats: LiftStats::default(),
-    };
+    let mut ctx = LifterCtx::default();
     let mut packages = Vec::new();
 
     for (file_name, src) in units {
@@ -100,19 +107,8 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
 
         for member in &parsed.unit.members {
             match &member.kind {
-                // Auto-generated emitter metadata/custom-unit libraries (TBD, custom units, budget
-                // roles, product-line roles) are regenerated on emit;
-                // `@TBD` usages are lifted into `tbd` fields and `CustomUnitMetadata::` prefixes
-                // are stripped back to the raw custom unit symbol.
                 ast::MemberKind::Package(pkg)
-                    if pkg.id.name.as_ref().is_some_and(|n| {
-                        n.value == TBD_METADATA_PACKAGE
-                            || n.value == sysml_ir::LAWS_PACKAGE
-                            || n.value == CUSTOM_UNIT_METADATA_PACKAGE
-                            || n.value == sysml_ir::BUDGET_METADATA_PACKAGE
-                            || n.value == sysml_ir::UNITS_METADATA_PACKAGE
-                            || n.value == sysml_ir::PRODUCT_LINE_PACKAGE
-                    }) => {}
+                    if name_of(&pkg.id).is_some_and(|n| EMITTED.contains(&n.as_str())) => {}
                 ast::MemberKind::Package(pkg) => {
                     packages.push(ctx.lift_package(file_name, &lines, pkg));
                 }
@@ -132,7 +128,10 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
     }
 
     ctx.stats.unsupported_count = ctx.unsupported.len();
-    let model = Model { packages };
+    let mut model = Model { packages };
+    if ctx.has_inner {
+        sysml_ir::scope::move_inner_definitions(&mut model);
+    }
     let ambiguous = sysml_ir::scope::unique_names(&model).ambiguous;
     ctx.parse_errors.extend(ambiguous);
     LiftReport {
@@ -143,10 +142,15 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
     }
 }
 
+#[derive(Default)]
 struct LifterCtx {
     parse_errors: Vec<String>,
     unsupported: Vec<UnsupportedConstruct>,
     stats: LiftStats,
+    /// The definitions inside the part definition being read.
+    inner: Vec<PackageMember>,
+    /// Was there a part definition with definitions inside?
+    has_inner: bool,
 }
 
 /// Where the lifter is, for the list of what it could not lift.

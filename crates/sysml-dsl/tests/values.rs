@@ -123,9 +123,9 @@ pub mod demo {
         #[sysml::attr(dimensionless)]
         pub weights: [u8; 3],
         /// The rule that decides first.
-        #[sysml::reference(ty = "Rule")]
+        #[sysml::reference(ty = Rule)]
         pub main_rule: Option<String>,
-        #[sysml::reference(ty = "Rule")]
+        #[sysml::reference(ty = Rule)]
         pub off: Vec<String>,
     }
 }

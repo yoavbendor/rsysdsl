@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sysml_ir::safety_goals::Goal;
 use sysml_ir::{Model, StateDef, Verdict, VerificationReport, VerificationVerdict};
 
 /// Maximum linear-probe distance before declaring the fingerprint table full (fail-closed).
@@ -1037,34 +1038,9 @@ pub struct IrStateMachineReport {
     pub unreachable_states: Vec<String>,
     /// States with 0 outgoing transitions (deadlocks / sinks).
     pub sink_states: Vec<String>,
-    /// Sink states that do NOT match any `@SafetyGoal { safeState = ... }` in the model.
+    /// Sink states that no safety goal about this machine calls safe.
     pub non_safe_sink_states: Vec<String>,
     pub bfs: BfsReport,
-}
-
-/// Collect all `@SafetyGoal` `safeState` names declared anywhere in `model` (lowercased
-/// for case-insensitive matching against `StateUsage.name`, e.g. `doorOpenCutoff` vs `DoorOpenCutoff`).
-fn collect_declared_safe_states(model: &Model) -> HashSet<String> {
-    fn walk_pkg(pkg: &sysml_ir::Package, safe: &mut HashSet<String>) {
-        for m in &pkg.members {
-            match m {
-                sysml_ir::PackageMember::Package(sub) => walk_pkg(sub, safe),
-                sysml_ir::PackageMember::RequirementDef(req) => {
-                    if let Some(sg) = &req.safety_goal {
-                        if !sg.safe_state.is_empty() {
-                            safe.insert(sg.safe_state.to_ascii_lowercase());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut safe = HashSet::new();
-    for pkg in &model.packages {
-        walk_pkg(pkg, &mut safe);
-    }
-    safe
 }
 
 struct IrFsmModel<'a> {
@@ -1116,39 +1092,33 @@ impl<'a> BfsModel for IrFsmModel<'a> {
     }
 }
 
-/// Check every concrete `StateDef` in `model` using [`check_bfs`], returning reachability
-/// and sink/deadlock reports (aware of `@SafetyGoal { safeState = ... }` declarations).
+/// Searches every concrete state machine of the model: which states can be reached, and in which
+/// ones it stays for good. Such a state is fine when a safety goal about that machine calls it safe.
 pub fn check_ir_state_machines(model: &Model) -> Vec<IrStateMachineReport> {
-    fn walk_pkg(
-        pkg: &sysml_ir::Package,
-        safe_states: &HashSet<String>,
-        reports: &mut Vec<IrStateMachineReport>,
-    ) {
+    fn walk(pkg: &sysml_ir::Package, goals: &[Goal], reports: &mut Vec<IrStateMachineReport>) {
         for m in &pkg.members {
             match m {
-                sysml_ir::PackageMember::Package(sub) => walk_pkg(sub, safe_states, reports),
+                sysml_ir::PackageMember::Package(sub) => walk(sub, goals, reports),
                 sysml_ir::PackageMember::StateDef(sd)
                     if !sd.is_abstract && !sd.states.is_empty() =>
                 {
-                    reports.push(check_one_state_def(&pkg.name, sd, safe_states));
+                    reports.push(check_one_state_def(&pkg.name, sd, goals));
                 }
                 _ => {}
             }
         }
     }
-    let safe_states = collect_declared_safe_states(model);
-    let mut reports = Vec::new();
-    for pkg in &model.packages {
-        walk_pkg(pkg, &safe_states, &mut reports);
-    }
-    reports
+    sysml_ir::scope::analyze(model, |model| {
+        let goals = sysml_ir::safety_goals::goals(model);
+        let mut reports = Vec::new();
+        for pkg in &model.packages {
+            walk(pkg, &goals, &mut reports);
+        }
+        reports
+    })
 }
 
-fn check_one_state_def(
-    pkg_name: &str,
-    sd: &StateDef,
-    safe_states: &HashSet<String>,
-) -> IrStateMachineReport {
+fn check_one_state_def(pkg_name: &str, sd: &StateDef, goals: &[Goal]) -> IrStateMachineReport {
     let state_names: Vec<&str> = sd.states.iter().map(|s| s.name.as_str()).collect();
     let name_to_idx: HashMap<&str, usize> = state_names
         .iter()
@@ -1226,7 +1196,7 @@ fn check_one_state_def(
     for (i, &name) in state_names.iter().enumerate() {
         if visited[i] && adj[i].is_empty() {
             sink_states.push(name.to_string());
-            if !safe_states.contains(&name.to_ascii_lowercase()) {
+            if !goals.iter().any(|g| g.is_safe(&sd.name, name)) {
                 non_safe_sink_states.push(name.to_string());
             }
         }
@@ -1825,6 +1795,62 @@ mod tests {
         assert_eq!(r.unreachable_states, vec!["Orphan"]);
         assert_eq!(r.sink_states, vec!["Stuck"]);
         assert_eq!(r.non_safe_sink_states, vec!["Stuck"]);
+    }
+
+    /// `Off` is safe for the lamp only: the goal is satisfied by the part that the lamp is in.
+    #[test]
+    fn a_safe_state_of_one_machine_is_not_safe_in_another() {
+        use sysml_ir::{
+            Package, PackageMember, PartDef, RequirementDef, SafetyGoalMeta, SatisfyStmt,
+            StateUsage,
+        };
+        let machine = |name: &str, part: &str| {
+            PackageMember::StateDef(StateDef {
+                name: name.into(),
+                subject_type: Some(part.into()),
+                states: vec![StateUsage {
+                    name: "Off".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let part = |name: &str, goal: Option<&str>| {
+            let satisfy = |goal: &str| SatisfyStmt {
+                requirement: goal.into(),
+                ..Default::default()
+            };
+            PackageMember::PartDef(PartDef {
+                name: name.into(),
+                satisfies: goal.map(satisfy).into_iter().collect(),
+                ..Default::default()
+            })
+        };
+        let goal = PackageMember::RequirementDef(RequirementDef {
+            name: "Dark".into(),
+            safety_goal: Some(SafetyGoalMeta {
+                safe_state: "off".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let model = Model::new(vec![Package {
+            name: "House".into(),
+            members: vec![
+                goal,
+                part("Lamp", Some("Dark")),
+                part("Brake", None),
+                machine("LampState", "Lamp"),
+                machine("BrakeState", "Brake"),
+            ],
+            ..Default::default()
+        }]);
+        let reports = check_ir_state_machines(&model);
+        let not_safe: Vec<_> = reports
+            .iter()
+            .map(|r| (r.state_machine.as_str(), r.non_safe_sink_states.len()))
+            .collect();
+        assert_eq!(not_safe, [("LampState", 0), ("BrakeState", 1)]);
     }
 
     /// Two ways lead through the machine to `Off`, the shorter one with a guard; `Off` is a safe state.

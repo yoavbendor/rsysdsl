@@ -225,3 +225,17 @@ fn definitions_in_nested_packages_keep_their_meaning_in_rust() {
     let source = include_str!("models/same_names_nested.sysml");
     survives_rust("same_names_nested", source);
 }
+
+#[test]
+fn definitions_inside_a_part_keep_their_meaning_in_rust() {
+    let source = include_str!("models/inner_definitions.sysml");
+    survives_rust("inner_definitions", source);
+}
+
+/// `Shop` does not import `House`: the SysML must have the full names, in Rust it is a `use`.
+#[test]
+fn a_type_of_a_package_that_is_not_imported_keeps_its_path() {
+    let source = "package House { part def Lamp; }
+        package Shop { part shown : House::Lamp; part def Red :> House::Lamp; }";
+    survives_rust("not_imported", source);
+}

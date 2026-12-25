@@ -169,11 +169,18 @@ the trusted core gets a clear border there.
 - The golden record had only two networks run. First it got six more, from the old code. No run changed. The Rust
   that `net-import` writes did, on purpose: `mbps(100.0)` in place of `100000000.0`.
 
+### The open points, as done
+
+- **Safe states by machine.** `model-check` took the safe states of all goals together, so a brake could stay in
+  `Off` because a goal about a lamp calls `Off` safe. `lint` already knew which machines a goal is about. That rule
+  is now `sysml_ir::safety_goals`, used by both.
+- **Definitions inside a part** become Rust: `part def Lamp { part def Bulb; }` gives `LampBulb` beside `Lamp`, and
+  the references follow. Before, they were reported, and a field could get the type of another `Bulb`.
+- **A package that does not import another** names its definitions with the path, also when no other definition has
+  the name. The SysML named something that SysML could not find.
+- **Types in quotes.** rustc refuses `ty = "Lamp"` on a field of the type `Motor`. A reference
+  (`Vec<String>` of names) says `ty = TcamRule`, a Rust type.
+
 ### Still open
 
-- `model-check` puts the safe states that the safety goals name into one list, so a state of any machine with such
-  a name counts as safe. To fix it, a goal must say which machine it means, and `@SafetyGoal` has no field for that.
-- A definition inside a part (not a package) does not become Rust. The lifter reports it as unsupported; when it
-  shares its name with another definition, the Rust field has that other type, so do not use the Rust without
-  reading the report.
-- A name in quotes (`ty = "Motor"`, `expr = "..."`) is text: it follows the SysML rules, and rustc does not check it.
+- A formula in quotes (`expr = "a + b"`) is text for rustc. `rsysdsl check` finds its unknown names.
