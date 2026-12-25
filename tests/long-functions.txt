@@ -1,6 +1,6 @@
 # Functions over 60 lines. The list may only shrink: scripts/long-functions.py --update
 sysml-analyze/src/audit.rs apply_maturity 95
-sysml-analyze/src/audit.rs audit_report 352
+sysml-analyze/src/audit.rs audit_report 343
 sysml-analyze/src/blast_radius.rs blast_radius 640
 sysml-analyze/src/blast_radius.rs render_blast_radius_markdown 112
 sysml-analyze/src/blast_radius.rs walk_part_usage 83
@@ -14,7 +14,7 @@ sysml-analyze/src/codependence.rs codependence 232
 sysml-analyze/src/codependence.rs render_codependence_markdown 87
 sysml-analyze/src/design_space.rs DesignSpace::eval_at 156
 sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 98
-sysml-analyze/src/design_space.rs DesignSpace::new 196
+sysml-analyze/src/design_space.rs DesignSpace::new 195
 sysml-analyze/src/design_space.rs resolve_range 80
 sysml-analyze/src/expr_eval.rs Evaluator::binary 97
 sysml-analyze/src/expr_eval.rs Evaluator::eval 90
@@ -43,7 +43,6 @@ sysml-analyze/src/refactor.rs slice 91
 sysml-analyze/src/refute.rs boundaries 74
 sysml-analyze/src/refute.rs refute 129
 sysml-analyze/src/refute.rs render_refute_markdown 106
-sysml-analyze/src/review.rs audit_finding_category_and_fix 67
 sysml-analyze/src/review.rs build_model_atlas 75
 sysml-analyze/src/review.rs cross_view_and_hygiene_findings 251
 sysml-analyze/src/review.rs render_review_markdown 112
@@ -60,7 +59,7 @@ sysml-analyze/src/trade_study.rs render_trade_study_markdown 94
 sysml-analyze/src/trade_study.rs trade_study 97
 sysml-analyze/src/trade_study.rs what_if 76
 sysml-analyze/src/validate.rs validate_sysml_units_with_lib 85
-sysml-cli/src/check.rs run_check 261
+sysml-cli/src/check.rs run_check 246
 sysml-cli/src/cmd/io.rs cmd_view 64
 sysml-cli/src/net.rs cmd_net_config 67
 sysml-cli/src/net.rs cmd_net_sim 229
@@ -80,7 +79,6 @@ sysml-emit/src/emit.rs emit_part_def 173
 sysml-emit/src/emit.rs emit_part_usage 115
 sysml-emit/src/emit.rs emit_portion_usage 63
 sysml-emit/src/emit.rs emit_requirement_def 79
-sysml-emit/src/emit.rs emit_satisfy 64
 sysml-emit/src/emit_cli.rs run 74
 sysml-ir/src/expr.rs lex 129
 sysml-ir/src/products.rs drop_dependents 72

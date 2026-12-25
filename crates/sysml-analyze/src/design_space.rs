@@ -178,6 +178,9 @@ pub enum ConstraintSource {
     Requirement {
         /// Requirement definition name.
         requirement: String,
+        /// `<id> (<name>)`, as the audit names it.
+        #[serde(skip)]
+        label: String,
         /// Definition owning the `satisfy` (instances are its specializations too).
         satisfied_by: String,
         /// Index into `require_constraints`.
@@ -210,6 +213,44 @@ pub struct SpaceConstraint {
     pub limit_sign: f64,
     #[serde(skip)]
     atom: Option<Expr>,
+}
+
+impl SpaceConstraint {
+    /// The requirement as the audit names it; empty for a CLI limit.
+    pub(crate) fn requirement_label(&self) -> &str {
+        match &self.source {
+            ConstraintSource::Requirement { label, .. } => label,
+            ConstraintSource::Total { .. } => "",
+        }
+    }
+}
+
+/// A constraint that no design point meets.
+pub(crate) struct NeverMet<'s> {
+    pub constraint: &'s SpaceConstraint,
+    /// The part that satisfies the requirement.
+    pub satisfied_by: &'s str,
+    /// The margin (negative) of the point that comes closest.
+    pub margin: Option<f64>,
+    /// Why it cannot be evaluated at some point.
+    pub not_evaluated: Option<String>,
+    /// There is more than one point.
+    pub choices: bool,
+}
+
+impl NeverMet<'_> {
+    /// Takes in one more point; false if that one meets the constraint or leaves it open.
+    fn is_missed_again(&mut self, outcome: &Outcome) -> bool {
+        match outcome.verdict {
+            Verdict::Fail => {
+                let closest = self.margin.iter().copied().chain(outcome.margin);
+                self.margin = closest.reduce(f64::max);
+            }
+            Verdict::Error => self.not_evaluated = Some(outcome.reasons.join("; ")),
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// A requirement attribute that a bound constraint reads but nothing supplies.
@@ -481,10 +522,8 @@ impl<'m> DesignSpace<'m> {
         variations.sort_by_key(|a| var_defs.iter().position(|v| v.name == a.variation));
 
         // Continuous axes.
-        let mut ranges = Vec::new();
-        for r in &opts.ranges {
-            ranges.push(resolve_range(&idx, r)?);
-        }
+        let ranges = opts.ranges.iter().map(|r| resolve_range(&idx, r));
+        let ranges = ranges.collect::<Result<Vec<_>, _>>()?;
 
         // Roots and contexts.
         let roots = root_defs(model);
@@ -574,6 +613,7 @@ impl<'m> DesignSpace<'m> {
                         constraint: text,
                         source: ConstraintSource::Requirement {
                             requirement: req.name.clone(),
+                            label: format!("{rid} ({})", req.name),
                             satisfied_by: d.name.clone(),
                             index: i,
                         },
@@ -719,6 +759,36 @@ impl<'m> DesignSpace<'m> {
             }
         }
         out
+    }
+
+    /// The requirements that some part supplies with values.
+    pub(crate) fn requirements(&self) -> impl Iterator<Item = &str> {
+        self.constraints.iter().map(|c| c.requirement_label())
+    }
+
+    /// The requirements' constraints that no point meets.
+    pub(crate) fn never_met(&self) -> Vec<NeverMet<'_>> {
+        let mut open = Vec::new();
+        for (i, constraint) in self.constraints.iter().enumerate() {
+            if let ConstraintSource::Requirement { satisfied_by, .. } = &constraint.source {
+                let failure = NeverMet {
+                    constraint,
+                    satisfied_by,
+                    margin: None,
+                    not_evaluated: None,
+                    choices: self.point_count() > 1,
+                };
+                open.push((i, failure));
+            }
+        }
+        for point in self.grid_points() {
+            if open.is_empty() {
+                break;
+            }
+            let outcomes = self.evaluate(&point).outcomes;
+            open.retain_mut(|(i, failure)| failure.is_missed_again(&outcomes[*i]));
+        }
+        open.into_iter().map(|(_, failure)| failure).collect()
     }
 
     /// The base point: the first variant of every variation, the model's own range values.
@@ -1166,7 +1236,7 @@ fn round6(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     let r = (v * 1e6).round() / 1e6;
     format!("{r}")
 }

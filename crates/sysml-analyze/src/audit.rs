@@ -22,13 +22,10 @@ use sysml_ir::tbd::{collect_tbd_ledger, TbdEntry};
 use crate::validate::{discover_omg_stdlib, validate_sysml_units_with_lib};
 use sysml_emit::emit_model;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditFinding {
-    pub rule: String,
-    pub severity: Severity,
-    pub element: String,
-    pub message: String,
-}
+use crate::finding::gate_severity;
+pub use crate::finding::AuditFinding;
+use crate::requirement_checks;
+pub use crate::requirement_checks::RequirementEvaluation;
 
 /// Maturity-gated implementation readiness summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +95,7 @@ pub struct AuditReport {
     /// evidence or has no value, `error` for a dimension mismatch, unresolved reference or
     /// parse failure. Owner decision (C3.0b): an `error` verdict is a `requirement-evaluation-error`
     /// finding that fails the audit under `--strict` (a warning otherwise); `fail` and `unknown`
-    /// are report-only.
+    /// never fail the audit; a `fail` is a `requirement-fails` warning.
     #[serde(default)]
     pub requirement_evaluations: Vec<RequirementEvaluation>,
     /// What the audit could not verify: open TBDs and the requirement evaluation counts. A
@@ -127,15 +124,6 @@ pub struct RequirementVerdictCounts {
     pub fail: usize,
     pub unknown: usize,
     pub error: usize,
-}
-
-/// IR evaluation of one requirement's constraints (see [`AuditReport::requirement_evaluations`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequirementEvaluation {
-    /// `"<id> (<name>)"`, as in the other requirement lists.
-    pub requirement: String,
-    pub verdict: Verdict,
-    pub constraints: Vec<crate::expr_eval::ConstraintOutcome>,
 }
 
 /// Evaluate every requirement definition's `require constraint`s on its own values.
@@ -289,14 +277,6 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
 
     if strict && gate_failed {
         report.ok = false;
-    }
-}
-
-/// A readiness gap fails a strict audit only.
-fn gate_severity(strict: bool) -> Severity {
-    match strict {
-        true => Severity::Error,
-        false => Severity::Warning,
     }
 }
 
@@ -474,28 +454,12 @@ fn audit_report(
         });
     }
 
-    // Owner decision (C3.0b): an `error` verdict (unresolved name, dimension mismatch, bad calc
-    // call, parse failure) is a modelling bug: an error finding that fails `--strict`, a warning
-    // otherwise. `fail` / `unknown` stay report-only: evaluating a requirement on its own
-    // defaults is a self-consistency check, not verification evidence.
-    let requirement_evaluations = evaluate_requirements(model);
-    let mut evaluation_errors = 0usize;
-    for e in &requirement_evaluations {
-        for c in e.constraints.iter().filter(|c| c.verdict == Verdict::Error) {
-            evaluation_errors += 1;
-            findings.push(AuditFinding {
-                rule: "requirement-evaluation-error".to_string(),
-                severity: gate_severity(strict),
-                element: e.requirement.clone(),
-                message: format!(
-                    "constraint `{}` cannot be evaluated: {}",
-                    c.constraint,
-                    c.reasons.join("; ")
-                ),
-            });
-        }
-    }
-
+    let (requirement_evaluations, of_requirements) = sysml_ir::scope::analyze(model, |model| {
+        let evaluations = evaluate_all(model);
+        let findings = requirement_checks::findings(model, &evaluations, strict);
+        (evaluations, findings)
+    });
+    findings.extend(of_requirements);
     let mut seen_ids: BTreeMap<String, String> = BTreeMap::new();
     let mut duplicate_req_ids = false;
     for e in &index.defs {
@@ -523,7 +487,9 @@ fn audit_report(
 
     let total_requirements = index.defs.len();
     let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
-    let strict_ok = !strict || (val.warning_count == 0 && evaluation_errors == 0);
+    let not_evaluated = |e: &RequirementEvaluation| e.verdict == Verdict::Error;
+    let strict_ok =
+        !strict || (val.warning_count == 0 && !requirement_evaluations.iter().any(not_evaluated));
     let ok = val.valid
         && strict_ok
         && orphan_requirements.is_empty()
@@ -1220,12 +1186,20 @@ mod tests {
 
         let report = audit_model("reqs", &model, None);
         assert_eq!(report.requirement_evaluations, evals);
-        // Gating unchanged: the failing requirement is reported, not (yet) an audit error.
-        // (The only findings on it are the orphan check's: none of these has a `satisfy`.)
-        assert!(!report
-            .findings
-            .iter()
-            .any(|f| f.element.contains("Exceeds") && f.rule != "orphan-requirement"));
+        // The failing requirement is a warning, not an error: the only error on it is the orphan
+        // check's, because none of these has a `satisfy`.
+        let on_it = report.findings.iter();
+        let on_it: Vec<_> = on_it
+            .filter(|f| f.element.contains("Exceeds"))
+            .map(|f| (f.rule.as_str(), f.severity))
+            .collect();
+        assert_eq!(
+            on_it,
+            [
+                ("orphan-requirement", Severity::Error),
+                ("requirement-fails", Severity::Warning)
+            ]
+        );
     }
 
     #[test]

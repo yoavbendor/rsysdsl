@@ -322,3 +322,90 @@ fn a_library_defines_neither_requirements_nor_parts_of_the_model() {
         assert_eq!(report.readiness.zero_requirements, missing, "{package}");
     }
 }
+
+/// The failure is a warning: an audit says it and passes (owner decision C3.0b).
+fn failures(text: &str) -> Vec<(String, String)> {
+    let report = audit(text, None, true);
+    assert!(report.ok, "{:?}", report.findings);
+    let found = report.findings.into_iter();
+    let rules = ["requirement-fails", "requirement-not-judged"];
+    let found = found.filter(|f| rules.contains(&f.rule.as_str()));
+    found
+        .inspect(|f| assert_eq!(f.severity, Severity::Warning))
+        .map(|f| (f.element, f.message))
+        .collect()
+}
+
+#[test]
+fn a_design_that_breaks_its_requirement_is_reported() {
+    assert_eq!(failures(LAMP), []);
+    let heavy = change("attribute weight = 1.5;", "attribute weight = 5.0;");
+    let [(element, message)] = failures(&heavy).try_into().unwrap();
+    assert_eq!(element, "R-1 (MaxMass)");
+    assert_eq!(message, "`Lamp` does not meet `mass <= limit`: misses by 3");
+}
+
+#[test]
+fn a_part_can_supply_a_value_of_the_same_name() {
+    let same = |part: &str| {
+        LAMP.replace("weight = 1.5", "mass = 5.0")
+            .replace("mass = weight", &format!("mass = {part}::mass"))
+    };
+    let [(_, message)] = failures(&same("Lamp")).try_into().unwrap();
+    assert_eq!(message, "`Lamp` does not meet `mass <= limit`: misses by 3");
+    let base = same("Device").replace("part def Lamp {", "part def Lamp :> Device {");
+    let base = base.replace("        attribute mass = 5.0;\n", "");
+    let base = base.replace(
+        "    part def Lamp",
+        "    part def Device { attribute mass = 5.0; }\n    part def Lamp",
+    );
+    let [(_, message)] = failures(&base).try_into().unwrap();
+    assert_eq!(message, "`Lamp` does not meet `mass <= limit`: misses by 3");
+}
+
+#[test]
+fn a_supplied_value_that_cannot_be_evaluated_is_reported() {
+    let other = change("weight = 1.5", "weight = true");
+    let [(element, message)] = failures(&other).try_into().unwrap();
+    assert_eq!(element, "R-1 (MaxMass)");
+    let start = "`mass <= limit` cannot be evaluated for `Lamp`: ";
+    assert!(message.starts_with(start), "{message}");
+}
+
+#[test]
+fn a_requirement_that_no_design_supplies_is_judged_by_its_own_values() {
+    let own = change("attribute mass;", "attribute mass default 9.0;");
+    // `Lamp` binds `mass`, so the 9 is never used.
+    assert_eq!(failures(&own), []);
+    let alone = own.replace("{ attribute :>> mass = weight; }", ";");
+    let [(element, message)] = failures(&alone).try_into().unwrap();
+    assert_eq!(element, "R-1 (MaxMass)");
+    assert_eq!(
+        message,
+        "the requirement's own values do not meet `mass <= limit`"
+    );
+}
+
+#[test]
+fn a_choice_that_meets_the_requirement_is_enough() {
+    let choice = |light: &str| {
+        change(
+            "part def Lamp {\n        attribute weight = 1.5;",
+            &format!(
+                "part def Bulb {{ attribute w default 9.0; }}
+    part def Led :> Bulb {{ attribute :>> w = {light}; }}
+    part def Halogen :> Bulb {{ attribute :>> w = 7.0; }}
+    variation part def BulbChoice :> Bulb {{ variant part led : Led; variant part halogen : Halogen; }}
+    part def Lamp {{
+        part bulb : BulbChoice;
+        attribute weight = bulb.w;"
+            ),
+        )
+    };
+    assert_eq!(failures(&choice("1.0")), []);
+    let [(_, message)] = failures(&choice("4.0")).try_into().unwrap();
+    assert_eq!(
+        message,
+        "no variant of `Lamp` meets `mass <= limit`: misses by 2 at best"
+    );
+}

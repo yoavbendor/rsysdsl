@@ -413,6 +413,10 @@ fn strict_audit_reports_fail_and_unknown_verdicts_without_failing() {
         .map(|e| e["verdict"].as_str().unwrap())
         .collect();
     assert_eq!(verdicts, ["fail", "unknown"]);
+    let finding = &val["findings"][0];
+    assert_eq!(finding["rule"], "requirement-fails", "{}", pretty(&val));
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["element"], "GATE-101 (HeaterPowerLimit)");
 }
 
 #[test]
