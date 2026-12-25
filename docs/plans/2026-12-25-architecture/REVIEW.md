@@ -144,4 +144,7 @@ the trusted core gets a clear border there.
 
 - `model-check` puts the safe states that the safety goals name into one list, so a state of any machine with such
   a name counts as safe. To fix it, a goal must say which machine it means, and `@SafetyGoal` has no field for that.
+- A definition inside a part (not a package) does not become Rust. The lifter reports it as unsupported; when it
+  shares its name with another definition, the Rust field has that other type, so do not use the Rust without
+  reading the report.
 - A name in quotes (`ty = "Motor"`, `expr = "..."`) is text: it follows the SysML rules, and rustc does not check it.
