@@ -516,6 +516,12 @@ impl KvArgs {
             .map(|(_, v)| v.clone())
     }
 
+    /// The type given as `name = Path` or as `name = "Text"`.
+    pub fn get_type(&self, name: &str) -> Option<RefName> {
+        let path = self.get_path(name).map(|p| RefName::of(&p));
+        path.or_else(|| self.get_str(name).map(RefName::from))
+    }
+
     /// Reject any unrecognized flag, string key, or path key with a clear compile error.
     pub fn reject_unknown_keys(
         &self,
@@ -641,7 +647,6 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "import",
         "exhibit",
         "step",
-        "subaction",
         "requirement_ref",
         "comment",
         "assert_constraint",

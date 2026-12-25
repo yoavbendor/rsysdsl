@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, owner_and_name};
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, UnaryOp};
 use sysmlv2_syntax::parser::parse_source;
@@ -289,7 +289,7 @@ impl<'a> Behaviors<'a> {
 
     /// `(rate_of = Tank::level)` for `Tank::level`.
     fn law(&self, feature: &str) -> Res<String> {
-        let known = feature.rsplit_once("::").filter(|(part, name)| {
+        let known = owner_and_name(feature).filter(|(part, name)| {
             let of = self
                 .attributes
                 .get(self.types.key(part))

@@ -174,11 +174,8 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
         }
         // The type's own name, which may differ from the Rust one.
-        let ty = match &ty {
-            Some(p) => {
-                let name = element_name(p, "SysmlActionCore");
-                quote!(::std::option::Option::Some(#name))
-            }
+        let ty = match ty.map(|p| element_name(&p, "SysmlActionCore")) {
+            Some(name) => quote!(::std::option::Option::Some(#name)),
             None => quote!(::std::option::Option::None),
         };
         let mult = crate::util::quote_opt_mult(

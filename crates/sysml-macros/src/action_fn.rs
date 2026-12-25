@@ -309,9 +309,8 @@ impl Body {
                     .map(|a| self.text(a))
                     .collect::<syn::Result<Vec<_>>>()?;
                 let marker = action_marker_path(&action.path);
-                let name = self.usage_name(&action.path);
-                let owner = &self.owner;
                 let type_name = element_name(&marker, "SysmlActionCore");
+                let (name, owner) = (self.usage_name(&action.path), &self.owner);
                 self.actions.push(marker.clone());
                 Ok(quote! {
                     ::sysml_dsl::ir::perform_node::<#marker>(#type_name, #owner, #name, &[#(#values),*])

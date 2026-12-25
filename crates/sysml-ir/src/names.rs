@@ -84,6 +84,11 @@ pub fn segments(name: &str) -> Vec<&str> {
     out
 }
 
+/// `Tank` and `level` of `Tank::level`: the owner and the name in it.
+pub fn owner_and_name(path: &str) -> Option<(&str, &str)> {
+    path.rsplit_once("::")
+}
+
 /// The last name of a qualified name, a port type without its `~`: `motor` of `Car::motor`. Two
 /// definitions can share it, so a lookup by it is right only in a model that went through
 /// [`crate::scope::unique_names`].

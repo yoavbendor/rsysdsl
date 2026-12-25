@@ -1360,10 +1360,9 @@ fn emit_rust_specification(ru: &RequirementUsage, global_defs: &GlobalDefs, out:
         escape_rust_str(&ru.name)
     );
     if let Some(subj) = &ru.subject {
-        let is_part = global_defs
-            .get(&subj.type_name)
-            .or_else(|| global_defs.get(last(&subj.type_name)))
-            .is_none_or(|d| d.2 == DefCategory::Part);
+        let of = |name: &str| global_defs.get(name);
+        let def = of(&subj.type_name).or_else(|| of(last(&subj.type_name)));
+        let is_part = def.is_none_or(|d| d.2 == DefCategory::Part);
         let st = match is_part {
             true => rust_type_for_sysml(&subj.type_name, global_defs),
             false => format!("\"{}\"", escape_rust_str(&subj.type_name)),

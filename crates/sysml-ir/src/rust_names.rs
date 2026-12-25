@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use crate::names::last;
+use crate::names::{last, owner_and_name};
 use crate::{Package, PackageMember};
 
 /// A definition of a model.
@@ -89,7 +89,7 @@ pub fn build(
 }
 
 fn reference(path: &str) -> String {
-    let (package, name) = path.rsplit_once("::").unwrap_or(("", path));
+    let (package, name) = owner_and_name(path).unwrap_or(("", path));
     BUILDING.with_borrow_mut(|b| {
         let Some(here) = b.last_mut().filter(|b| b.path != package) else {
             return name.to_string();

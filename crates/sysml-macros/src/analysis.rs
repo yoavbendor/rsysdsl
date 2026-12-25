@@ -34,11 +34,7 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
         } else if is_sysml_attr(attr, "subject") {
             let skv: KvArgs = attr.parse_args()?;
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
-            let sty = skv
-                .get_str("ty")
-                .map(RefName::from)
-                .or_else(|| skv.get_path("ty").map(|p| RefName::of(&p)))
-                .unwrap_or_else(|| "".into());
+            let sty = skv.get_type("ty").unwrap_or_else(|| "".into());
             subject_tok = quote!(::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
                 name: ::std::string::String::from(#sname),
                 type_name: ::std::string::String::from(#sty),

@@ -87,8 +87,7 @@ pub fn expand_features(
     let name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
-    let given = kv.get_all_str("specializes");
-    let mut bases: Vec<RefName> = given.into_iter().map(RefName::from).collect();
+    let mut bases = Vec::from_iter(kv.get_all_str("specializes").into_iter().map(RefName::from));
     let mut base_checks = Vec::new();
     for attr in item
         .attrs

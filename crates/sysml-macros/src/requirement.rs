@@ -169,14 +169,11 @@ impl Subject {
         let args: KvArgs = attr.parse_args()?;
         let name = args.get_str("name");
         let path = args.get_path("ty");
-        let type_name = path.as_ref().map(RefName::of);
-        Ok(type_name
-            .or_else(|| args.get_str("ty").map(RefName::from))
-            .map(|type_name| Self {
-                name: name.unwrap_or_else(|| "subject".to_string()),
-                type_name,
-                path,
-            }))
+        Ok(args.get_type("ty").map(|type_name| Self {
+            name: name.unwrap_or_else(|| "subject".to_string()),
+            type_name,
+            path,
+        }))
     }
 
     fn model(&self) -> TokenStream {
@@ -417,6 +414,14 @@ fn requirement_def(
     })
 }
 
+impl ReqLinkArgs {
+    fn verify_stmt(&self) -> TokenStream {
+        let name = element_name(&self.req_path, "SysmlRequirementCore");
+        let by = quote_opt_str(&self.by);
+        quote!(::sysml_dsl::ir::VerifyStmt { requirement: #name, by: #by })
+    }
+}
+
 /// Expands `#[sysml::specification]` (a SysML v2 `requirement <name> { subject ...; requirement ...; satisfy ... by ...; }` usage).
 pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
@@ -437,11 +442,10 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
             let skv: KvArgs = attr.parse_args()?;
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
             if let Some(sp) = skv.get_path("ty") {
-                let stype = RefName::of(&sp);
                 subject_check = quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#sp>(); }; };
-                subject = Some((sname, stype));
-            } else if let Some(st) = skv.get_str("ty") {
-                subject = Some((sname, st.into()));
+            }
+            if let Some(ty) = skv.get_type("ty") {
+                subject = Some((sname, ty));
             }
         } else if is_sysml_attr(attr, "satisfy") {
             let s: ReqLinkArgs = attr.parse_args()?;
@@ -542,14 +546,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
     let mut ver_checks = Vec::new();
     for v in &verifies {
         let rpath = &v.req_path;
-        let name = element_name(rpath, "SysmlRequirementCore");
-        let by_tok = quote_opt_str(&v.by);
-        ver_tokens.push(quote! {
-            ::sysml_dsl::ir::VerifyStmt {
-                requirement: #name,
-                by: #by_tok,
-            }
-        });
+        ver_tokens.push(v.verify_stmt());
         ver_checks.push(quote! {
             const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#rpath>(); };
         });
@@ -624,11 +621,7 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
         } else if is_sysml_attr(attr, "subject") {
             let skv: KvArgs = attr.parse_args()?;
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
-            let stype = skv
-                .get_path("ty")
-                .map(|p| RefName::of(&p))
-                .or_else(|| skv.get_str("ty").map(RefName::from))
-                .unwrap_or_else(|| "".into());
+            let stype = skv.get_type("ty").unwrap_or_else(|| "".into());
             subject = Some((sname, stype));
         }
     }
@@ -638,14 +631,7 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
     let mut ver_impls = Vec::new();
     for v in &verifies {
         let rpath = &v.req_path;
-        let name = element_name(rpath, "SysmlRequirementCore");
-        let by_tok = quote_opt_str(&v.by);
-        ver_tokens.push(quote! {
-            ::sysml_dsl::ir::VerifyStmt {
-                requirement: #name,
-                by: #by_tok,
-            }
-        });
+        ver_tokens.push(v.verify_stmt());
         let id_check = if let Some(exp_id) = &v.expected_id {
             quote! {
                 const _: () = {

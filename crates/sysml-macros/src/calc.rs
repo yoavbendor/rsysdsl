@@ -90,12 +90,9 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
                 .get_str("ty")
                 .or_else(|| fkv.get_str("type"))
                 .map(RefName::from)
-                .unwrap_or_else(|| {
-                    if subsets.is_some() {
-                        "".into()
-                    } else {
-                        rust_ty
-                    }
+                .unwrap_or_else(|| match subsets {
+                    Some(_) => "".into(),
+                    None => rust_ty,
                 });
             let mult = fkv
                 .get_str("mult")
