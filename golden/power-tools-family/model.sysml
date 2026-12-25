@@ -1492,7 +1492,7 @@ package PowerToolsFamilyModel {
         interface motorToTempSensor : ThermalLink connect motor.heatOut to tempSensor.thermalSense;
         satisfy requirement : MotorThermalSafetyRequirement;
         satisfy requirement : AcousticEmissionLimitRequirement {
-            attribute :>> measuredNoiseDb = maxNoiseDb;
+            attribute :>> measuredNoiseDb = CordlessToolBase::maxNoiseDb;
         }
     }
 
@@ -1579,7 +1579,7 @@ package PowerToolsFamilyModel {
         part battery : BatteryPackVariant;
         interface packToTool : ElectricalLink connect battery.powerOut to tool.inverter.powerIn;
         satisfy requirement : BatteryRuntimeRequirement {
-            attribute :>> actualRuntimeS = runtime;
+            attribute :>> actualRuntimeS = ToolConfiguration::runtime;
         }
     }
 

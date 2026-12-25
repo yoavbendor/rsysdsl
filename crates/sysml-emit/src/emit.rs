@@ -367,7 +367,7 @@ fn emit_member(
         PackageMember::AnalysisUsage(a) => emit_analysis_usage(a, level, out),
         PackageMember::ViewUsage(v) => emit_view_usage(v, level, out),
         PackageMember::MetadataDef(m) => emit_metadata_def(m, level, out),
-        PackageMember::Satisfy(s) => emit_satisfy(s, level, out),
+        PackageMember::Satisfy(s) => emit_satisfy(s, None, level, out),
         PackageMember::FlowDef(f) => emit_flow_def(f, level, out),
         PackageMember::FlowUsage(f) => emit_flow_usage(f, level, out),
         PackageMember::Allocation(a) => emit_allocation(a, level, out),
@@ -943,7 +943,7 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
             emit_allocation(alloc, level + 1, out);
         }
         for sat in &p.satisfies {
-            emit_satisfy(sat, level + 1, out);
+            emit_satisfy(sat, p.name.as_deref(), level + 1, out);
         }
         let _ = writeln!(out, "{ind}}}");
     }
@@ -1266,7 +1266,7 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
         emit_requirement_usage(req, level + 1, out);
     }
     for sat in &p.satisfies {
-        emit_satisfy(sat, level + 1, out);
+        emit_satisfy(sat, Some(&p.name), level + 1, out);
     }
     for ver in &p.verifies {
         emit_verify(ver, level + 1, out);
@@ -1679,7 +1679,7 @@ fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) 
         emit_requirement_usage(n, level + 1, out);
     }
     for sat in &r.satisfies {
-        emit_satisfy(sat, level + 1, out);
+        emit_satisfy(sat, None, level + 1, out);
     }
     for ver in &r.verifies {
         emit_verify(ver, level + 1, out);
@@ -1687,7 +1687,9 @@ fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) 
     let _ = writeln!(out, "{ind}}}");
 }
 
-fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
+/// `owner` is the part that satisfies, whose features the bindings name. The body has the
+/// requirement's features, so `mass` alone would mean the requirement's.
+fn emit_satisfy(s: &SatisfyStmt, owner: Option<&str>, level: usize, out: &mut String) {
     let ind = indent(level);
     let assert_kw = if s.asserted { "assert " } else { "" };
     if s.is_typed {
@@ -1732,15 +1734,7 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
                 );
             }
             (Some(v), None) => {
-                // A plain feature path is name-escaped; a lifted expression is kept verbatim.
-                let is_path = v
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-                let v = if is_path {
-                    format_ref(v)
-                } else {
-                    v.trim().to_string()
-                };
+                let v = bound_value(v, owner);
                 let _ = writeln!(
                     out,
                     "{inner}attribute :>> {} = {v};",
@@ -1753,6 +1747,19 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
         }
     }
     let _ = writeln!(out, "{ind}}}");
+}
+
+/// A plain feature path is name-escaped; a lifted expression is kept verbatim.
+fn bound_value(value: &Formula, owner: Option<&str>) -> Formula {
+    let is_path = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut value = match value.chars().all(is_path) {
+        true => Formula::from(format_ref(value)),
+        false => Formula::from(value.trim()),
+    };
+    if let Some(owner) = owner {
+        value.name_owner(&escape_sysml_name(owner));
+    }
+    value
 }
 
 fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
