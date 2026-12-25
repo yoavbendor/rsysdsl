@@ -16,9 +16,17 @@
 
 use super::*;
 
+/// Multicast groups and the tables by which the nodes forward them.
+#[derive(Default)]
+pub(super) struct Multicast {
+    pub(super) groups: Vec<McastRt>,
+    /// One per node.
+    tables: Vec<Mdb>,
+}
+
 /// A bridge's multicast forwarding table.
 #[derive(Default, Clone)]
-pub(super) struct Mdb {
+struct Mdb {
     /// Group MAC -> egress ports (global indices).
     table: HashMap<[u8; 6], Vec<u32>>,
     misses: u64,
@@ -64,7 +72,7 @@ impl NetSim {
     /// Streams released with `si`: its multicast group when `si` releases it, else itself.
     pub(super) fn members(&self, si: usize) -> Vec<usize> {
         match self.streams[si].mcast {
-            Some((g, true)) => self.mcast[g as usize].members.clone(),
+            Some((g, true)) => self.multicast.groups[g as usize].members.clone(),
             _ => vec![si],
         }
     }
@@ -105,7 +113,7 @@ impl NetSim {
 
     /// Group the streams, build each group's tree and fill the bridges' tables.
     pub(super) fn build_multicast(&mut self) {
-        self.mdb = vec![Mdb::default(); self.nodes.len()];
+        self.multicast.tables = vec![Mdb::default(); self.nodes.len()];
         let mut keys: Vec<(usize, String)> = Vec::new();
         let mut by_key: HashMap<(usize, String), Vec<usize>> = HashMap::new();
         let mut broadcast = Vec::new();
@@ -169,7 +177,7 @@ impl NetSim {
             if t.members.is_empty() {
                 continue;
             }
-            let gi = self.mcast.len();
+            let gi = self.multicast.groups.len();
             let ipv6 = matches!(self.streams[t.members[0]].ip, IpVersion::Ipv6);
             let ip4 = lead
                 .udp_multicast_v4
@@ -182,7 +190,7 @@ impl NetSim {
                 }
             });
             for (node, ports) in t.egress {
-                let outputs = self.mdb[node].table.entry(mac).or_default();
+                let outputs = self.multicast.tables[node].table.entry(mac).or_default();
                 for port in ports {
                     if !outputs.contains(&port) {
                         outputs.push(port);
@@ -192,7 +200,7 @@ impl NetSim {
             for (i, &m) in t.members.iter().enumerate() {
                 self.streams[m].mcast = Some((gi as u16, i == 0));
             }
-            self.mcast.push(McastRt {
+            self.multicast.groups.push(McastRt {
                 name: key.1,
                 mac,
                 ip4,
@@ -206,14 +214,14 @@ impl NetSim {
         for si in broadcast {
             let mut t = Tree::default();
             self.add_to_tree(&mut t, si);
-            let gi = self.mcast.len();
+            let gi = self.multicast.groups.len();
             self.streams[si].mcast = Some((gi as u16, true));
             let mut ip6 = [0u8; 16]; // ff02::1, all nodes (IPv6 has no broadcast)
             ip6[0] = 0xff;
             ip6[1] = 0x02;
             ip6[15] = 1;
             let v6 = matches!(self.streams[si].ip, IpVersion::Ipv6);
-            self.mcast.push(McastRt {
+            self.multicast.groups.push(McastRt {
                 name: "broadcast".into(),
                 mac: if v6 {
                     [0x33, 0x33, 0, 0, 0, 1]
@@ -231,14 +239,14 @@ impl NetSim {
         for n in 0..self.nodes.len() {
             if self.nodes[n].bridge.is_none() {
                 let path = self.nodes[n].path.clone();
-                self.mdb[n].id_unwanted = Some(self.obs.num(
+                self.multicast.tables[n].id_unwanted = Some(self.obs.num(
                     format!("{path}.stack.unwantedFrames"),
                     "1",
                     0.0,
                 ));
             }
         }
-        if !self.mcast.is_empty() {
+        if !self.multicast.groups.is_empty() {
             self.limit_tables();
             self.warn_if_flooding_can_loop();
         }
@@ -246,7 +254,7 @@ impl NetSim {
 
     /// Flooding without a spanning tree circulates in a loop: warn when the links form one.
     fn warn_if_flooding_can_loop(&mut self) {
-        let can_flood = self.mcast.iter().any(|g| g.flood)
+        let can_flood = self.multicast.groups.iter().any(|g| g.flood)
             || self.nodes.iter().any(|n| {
                 n.bridge
                     .as_ref()
@@ -287,13 +295,13 @@ impl NetSim {
             let path = self.nodes[n].path.clone();
             let mut kept = 0;
             let mut seen = std::collections::HashSet::new();
-            for g in 0..self.mcast.len() {
-                let mac = self.mcast[g].mac;
-                if !seen.insert(mac) || !self.mdb[n].table.contains_key(&mac) {
+            for g in 0..self.multicast.groups.len() {
+                let mac = self.multicast.groups[g].mac;
+                if !seen.insert(mac) || !self.multicast.tables[n].table.contains_key(&mac) {
                     continue;
                 }
                 if cap.is_some_and(|c| kept >= c) {
-                    self.mdb[n].table.remove(&mac);
+                    self.multicast.tables[n].table.remove(&mac);
                     let fate = if b.unknown_multicast == UnknownMulticast::Flood {
                         "flooded to every other port"
                     } else {
@@ -302,7 +310,7 @@ impl NetSim {
                     self.warnings.push(format!(
                         "{path}: multicast table holds {} entries; group `{}` has none there, so its frames are {fate} there",
                         cap.unwrap(),
-                        self.mcast[g].name
+                        self.multicast.groups[g].name
                     ));
                 } else {
                     kept += 1;
@@ -310,7 +318,7 @@ impl NetSim {
             }
             self.obs
                 .num(format!("{path}.multicastTable.entries"), "1", kept as f64);
-            self.mdb[n].id_misses = Some(self.obs.num(
+            self.multicast.tables[n].id_misses = Some(self.obs.num(
                 format!("{path}.multicastTable.misses"),
                 "1",
                 0.0,
@@ -319,7 +327,7 @@ impl NetSim {
     }
 
     pub(super) fn record_unwanted(&mut self, now: u64, node: usize) {
-        let t = &mut self.mdb[node];
+        let t = &mut self.multicast.tables[node];
         t.unwanted += 1;
         if let Some(id) = t.id_unwanted {
             self.obs.set(now, id, t.unwanted as f64);
@@ -337,23 +345,23 @@ impl NetSim {
         let node = self.ports[port].node;
         let g = frame.mcast as usize - 1;
         if self.nodes[node].bridge.is_some() {
-            let mac = self.mcast[g].mac;
-            let entry = if self.mcast[g].flood {
+            let mac = self.multicast.groups[g].mac;
+            let entry = if self.multicast.groups[g].flood {
                 None
             } else {
-                self.mdb[node].table.get(&mac).cloned()
+                self.multicast.tables[node].table.get(&mac).cloned()
             };
             let outs = match entry {
                 Some(outs) => outs,
                 None => {
-                    if !self.mcast[g].flood {
-                        let t = &mut self.mdb[node];
+                    if !self.multicast.groups[g].flood {
+                        let t = &mut self.multicast.tables[node];
                         t.misses += 1;
                         if let Some(id) = t.id_misses {
                             self.obs.set(now, id, t.misses as f64);
                         }
                     }
-                    let flood = self.mcast[g].flood
+                    let flood = self.multicast.groups[g].flood
                         || self.nodes[node]
                             .bridge
                             .as_ref()
@@ -426,7 +434,7 @@ impl NetSim {
             return;
         }
         let local_port = self.local_port(port);
-        let member = self.mcast[g].members.iter().copied().find(|&m| {
+        let member = self.multicast.groups[g].members.iter().copied().find(|&m| {
             let sp = &self.spec.streams[self.streams[m].spec_ix];
             self.streams[m].listener == node
                 && sp

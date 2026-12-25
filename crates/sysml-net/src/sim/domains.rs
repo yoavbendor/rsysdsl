@@ -802,7 +802,7 @@ fn link_end(
 
 impl NetSim {
     pub(super) fn initial_gptp_events(&self, q: &mut EventQueue<Ev>) {
-        for (d, run) in self.domains.iter().enumerate() {
+        for (d, run) in self.gptp.domains.iter().enumerate() {
             if run.gm.is_some() {
                 q.schedule(SimTimeNs(0), Ev::SyncTimer { dom: d as u8 });
             }
@@ -820,7 +820,7 @@ impl NetSim {
             for (d, nd) in n.domains.iter().enumerate() {
                 if nd.upstream.is_some() {
                     let (node, dom) = (i as u32, d as u8);
-                    let at = SimTimeNs(self.domains[d].sync_interval_ns);
+                    let at = SimTimeNs(self.gptp.domains[d].sync_interval_ns);
                     q.schedule(at, Ev::SyncWatch { node, dom });
                 }
             }
@@ -835,7 +835,7 @@ impl NetSim {
 
     /// A domain's time: what its grandmaster's clock reads.
     pub(super) fn gm_time(&self, dom: usize, t: u64) -> f64 {
-        match self.domains[dom].gm {
+        match self.gptp.domains[dom].gm {
             Some(g) => self.nodes[g].domains[dom].clock.read(t),
             None => t as f64,
         }
@@ -848,16 +848,16 @@ impl NetSim {
         let d = self.spec.domain_index(domain)?;
         let nd = &self.nodes[n].domains[d];
         nd.ids?;
-        let local = nd.clock.read(self.now_ns);
+        let local = nd.clock.read(self.time.now_ns);
         Some(self.spec.domain(d).ptp_epoch_s as i128 * 1_000_000_000 + local.floor() as i128)
     }
 
     /// Grandmaster TAI time (ns since PTP epoch, clamped to `i64`) and frequency rate ratio for
     /// domain `dom` at the current simulation time.
     pub fn domain_gm_sync_info(&self, dom: usize) -> Option<(i64, f64)> {
-        let run = self.domains.get(dom)?;
+        let run = self.gptp.domains.get(dom)?;
         let g = self.spec.domains().nth(dom)?;
-        let local = self.gm_time(dom, self.now_ns);
+        let local = self.gm_time(dom, self.time.now_ns);
         let tai = g.ptp_epoch_s as i128 * 1_000_000_000 + local.floor() as i128;
         let tai_i64 = tai.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         let rate = run
@@ -869,7 +869,7 @@ impl NetSim {
     /// The grandmaster's time jumps (a GPS correction, a manual set).
     pub(super) fn on_time_step(&mut self, now: u64, dom: usize, ix: usize) {
         let by_ns = self.spec.domain(dom).time_steps[ix].by_s * 1e9;
-        let run = &mut self.domains[dom];
+        let run = &mut self.gptp.domains[dom];
         let Some(gm) = run.gm else { return };
         self.nodes[gm].domains[dom].clock.step(now, by_ns);
         let indicator = run.steps.last().map_or(0, |s| s.1.indicator);
@@ -884,7 +884,7 @@ impl NetSim {
     }
 
     pub(super) fn on_sync_timer(&mut self, now: u64, dom: usize, q: &mut EventQueue<Ev>) {
-        let run = &mut self.domains[dom];
+        let run = &mut self.gptp.domains[dom];
         let g = run.gm.unwrap();
         run.sync_seq = run.sync_seq.wrapping_add(1);
         let (seq, interval) = (run.sync_seq, run.sync_interval_ns);
@@ -921,7 +921,7 @@ impl NetSim {
         dom: usize,
         q: &mut EventQueue<Ev>,
     ) {
-        let interval = self.domains[dom].sync_interval_ns;
+        let interval = self.gptp.domains[dom].sync_interval_ns;
         let timeout = self.spec.domain(dom).profile.sync_receipt_timeout;
         let limit = timeout.max(1) as u64 * interval;
         let external_up = self.nodes[node].domains[dom]
@@ -953,7 +953,7 @@ impl NetSim {
     /// Record a clock's true offset from its domain's grandmaster.
     pub(super) fn note_true_offset(&mut self, now: u64, node: usize, dom: usize, off_s: f64) {
         let nd = &mut self.nodes[node].domains[dom];
-        if now >= self.domains[dom].settle_ns && !nd.is_gm && nd.member {
+        if now >= self.gptp.domains[dom].settle_ns && !nd.is_gm && nd.member {
             if off_s.abs() > nd.max_abs_offset_after_settle {
                 nd.max_abs_offset_after_settle = off_s.abs();
                 nd.worst_offset_ns = now;
@@ -968,14 +968,16 @@ impl NetSim {
     /// Sample every logger's pair of clocks: what it records, and how far converting between the
     /// two domains by that record is off the grandmasters' own difference.
     pub(super) fn sample_cross_clocks(&mut self, now: u64) {
-        for i in 0..self.cross.len() {
-            let (node, dom) = (self.cross[i].node, self.cross[i].dom);
+        for i in 0..self.gptp.cross.len() {
+            let (node, dom) = (self.gptp.cross[i].node, self.gptp.cross[i].dom);
             let own = self.nodes[node].app_domain;
             let read = |d: usize| self.nodes[node].domains[d].clock.read(now);
             let recorded = read(dom) - read(own);
             let truth = self.gm_time(dom, now) - self.gm_time(own, now);
-            let settled = self.domains[dom].settle_ns.max(self.domains[own].settle_ns);
-            let c = &mut self.cross[i];
+            let settled = self.gptp.domains[dom]
+                .settle_ns
+                .max(self.gptp.domains[own].settle_ns);
+            let c = &mut self.gptp.cross[i];
             c.last_err = (recorded - truth) * 1e-9;
             if now >= settled {
                 c.max_err = c.max_err.max(c.last_err.abs());
@@ -988,7 +990,8 @@ impl NetSim {
 
     pub(super) fn cross_summaries(&self) -> Vec<CrossDomainSummary> {
         let name = |d: usize| self.spec.domain(d).name.clone();
-        self.cross
+        self.gptp
+            .cross
             .iter()
             .map(|c| CrossDomainSummary {
                 node: self.nodes[c.node].name.clone(),

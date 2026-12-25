@@ -169,11 +169,9 @@ pub struct RunSummary {
 
 impl NetSim {
     pub(super) fn on_sample(&mut self, now: u64, q: &mut EventQueue<Ev>) {
-        if self.any_wander {
-            self.wander(now);
-        }
-        for d in 0..self.domains.len() {
-            if self.domains[d].gm.is_none() {
+        self.wander(now);
+        for d in 0..self.gptp.domains.len() {
+            if self.gptp.domains[d].gm.is_none() {
                 continue;
             }
             let gm_t = self.gm_time(d, now);
@@ -186,7 +184,7 @@ impl NetSim {
             }
         }
         self.sample_cross_clocks(now);
-        q.schedule(SimTimeNs(now + self.sample_ns), Ev::Sample);
+        q.schedule(SimTimeNs(now + self.time.sample_ns), Ev::Sample);
     }
 
     pub(super) fn summary(&mut self) -> RunSummary {
@@ -206,18 +204,18 @@ impl NetSim {
             warmup_s: self.spec.sim.warmup_s,
             seed: self.spec.sim.seed,
             trace_level: self.spec.sim.trace_level,
-            events: self.events_handled,
+            events: self.time.events_handled,
             states: self.obs.paths().len(),
             status: Verdict::all(requirements.iter().map(|r| r.status)),
             streams,
             clocks,
             cross_domain: self.cross_summaries(),
             ports: self.port_summaries(),
-            mipi_channels: self.mipi_summaries(),
-            pipelines: self.pipeline_summaries(),
+            mipi_channels: self.pipelines.channel_summaries(),
+            pipelines: self.pipelines.summaries(),
             storage_drops: self.total_storage_drops(),
-            external_delivered: self.external_delivered,
-            external_dropped: self.external_dropped,
+            external_delivered: self.external.delivered,
+            external_dropped: self.external.dropped,
             requirements,
             warnings: [self.warnings.clone(), mcu::warnings(&management)].concat(),
             management,
@@ -233,7 +231,9 @@ impl NetSim {
         };
         let sp = &self.spec.streams[s.spec_ix];
         StreamSummary {
-            multicast_group: s.mcast.map(|(g, _)| self.mcast[g as usize].name.clone()),
+            multicast_group: s
+                .mcast
+                .map(|(g, _)| self.multicast.groups[g as usize].name.clone()),
             e2e_mean_s: mean_s(&s.e2e_latencies_ns),
             e2e_max_s: s.e2e_latencies_ns.iter().max().map(|x| *x as f64 * 1e-9),
             name: s.name.clone(),
@@ -271,12 +271,12 @@ impl NetSim {
             released.max().unwrap_or(f.release_t)
         };
         self.counted_in_flight(s)
-            .filter(|f| self.duration_ns - last(f) > deadline)
+            .filter(|f| self.time.end_ns - last(f) > deadline)
             .count() as u64
     }
 
     fn port_summaries(&self) -> Vec<PortSummary> {
-        let end = self.duration_ns;
+        let end = self.time.end_ns;
         self.ports
             .iter()
             .enumerate()
@@ -387,7 +387,7 @@ impl NetSim {
         if !never.is_empty() {
             measured += &format!("; never synchronized: {}", never.join(", "));
         }
-        let synchronized = self.domains[domain].gm.is_some() && never.is_empty();
+        let synchronized = self.gptp.domains[domain].gm.is_some() && never.is_empty();
         let status = match samples {
             0 if synchronized => Verdict::Unknown,
             _ => Verdict::of(synchronized && m <= max_offset_s),
@@ -418,7 +418,7 @@ impl NetSim {
         let at = if was_measured {
             worst.worst_offset_ns
         } else {
-            self.duration_ns
+            self.time.end_ns
         };
         self.failure(worst.ids.as_ref()?.true_off, at)
     }
@@ -431,7 +431,7 @@ impl NetSim {
             .filter_map(|s| s.first_bad)
             .min_by_key(|(t, _)| *t);
         let late = || streams().find(|s| self.overdue(s) > 0 || s.released_counted == 0);
-        let (at, id) = first.or_else(|| late().map(|s| (self.duration_ns, s.id_delivered)))?;
+        let (at, id) = first.or_else(|| late().map(|s| (self.time.end_ns, s.id_delivered)))?;
         self.failure(id, at)
     }
 

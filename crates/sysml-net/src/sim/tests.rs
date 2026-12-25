@@ -169,7 +169,7 @@ fn lost_frames_drain_from_stream_tracking() {
 }
 
 #[test]
-fn ptp_vals_are_recycled_over_long_run() {
+fn the_places_of_gptp_values_are_used_again() {
     use crate::net::{reference::EcuPart, Bridge, Network};
     let mut net = Network::new("ptp_recycle");
     let mut gm = EcuPart::default();
@@ -193,14 +193,11 @@ fn ptp_vals_are_recycled_over_long_run() {
         slave_clk.servo_state, "locked",
         "expected gPTP lock: {slave_clk:?}"
     );
+    let (places, free) = sim.gptp.in_flight.places();
+    assert!(places <= 64, "grew without a bound: {places}");
     assert!(
-        sim.ptp_vals.len() <= 64,
-        "ptp_vals grew unbounded: {}",
-        sim.ptp_vals.len()
-    );
-    assert!(
-        !sim.free_ptp_vals.is_empty(),
-        "expected free_ptp_vals to recycle completed gPTP entries"
+        !free.is_empty(),
+        "the values of an arrived message are given back"
     );
 }
 

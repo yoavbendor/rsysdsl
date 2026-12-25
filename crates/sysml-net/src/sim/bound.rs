@@ -425,6 +425,7 @@ impl NetSim {
     /// gPTP frames' long-term rate on a port (bytes/ns).
     fn ptp_rate(&self) -> f64 {
         let per_sync: f64 = self
+            .gptp
             .domains
             .iter()
             .map(|d| PTP_SYNC_FRAMES * PTP_FRAME_WIRE_B / d.sync_interval_ns.max(1) as f64)
@@ -522,7 +523,7 @@ impl NetSim {
                     .collect(),
             );
         };
-        let m = &self.mcast[g as usize];
+        let m = &self.multicast.groups[g as usize];
         let mut out: Vec<(usize, Option<usize>)> =
             m.first_ports.iter().map(|&p| (p as usize, None)).collect();
         let mut seen: Vec<usize> = vec![s.talker];
@@ -715,7 +716,7 @@ impl NetSim {
         } else {
             0.0
         };
-        let ptp_frames = PTP_SYNC_FRAMES * self.domains.len() as f64 + PTP_PDELAY_FRAMES;
+        let ptp_frames = PTP_SYNC_FRAMES * self.gptp.domains.len() as f64 + PTP_PDELAY_FRAMES;
         let extra = blocking + shaped + ptp_frames * PTP_FRAME_WIRE_B;
         // Busy period bound: every flow at most one period's bytes plus its rate over τ + jitter.
         let sigma: f64 = ins

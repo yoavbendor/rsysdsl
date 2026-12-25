@@ -178,7 +178,7 @@ impl NetSim {
         } = end;
         if self.ports[port].external_ptp_channel {
             let bytes = self.frame_bytes(frame);
-            if let Some(cb) = self.external_ptp_tx.as_mut() {
+            if let Some(cb) = self.external.on_ptp.as_mut() {
                 cb(ExternalPtpFrame {
                     time_ns: wire_t,
                     node: self.spec.nodes[node].name.clone(),
@@ -187,15 +187,14 @@ impl NetSim {
                     bytes,
                 });
             }
-            self.release_ptp_val(msg);
+            self.gptp.in_flight.release(msg);
             return;
         }
-        if self.count_traffic {
+        if self.traffic.is_some() {
             let domain = self.ptp_wire_domain(dom, msg);
-            let key = (Some(port), None, domain);
-            let counts = self.timing_activity.entry(key).or_default();
-            counts.0 += 1;
-            counts.1 += u64::from(frame.bytes);
+            if let Some(t) = &mut self.traffic {
+                t.count_timing(Some(port), None, domain, frame.bytes);
+            }
         }
         let stamps = if msg.is_event() {
             let ts_t = if self.ports[port].ts_at_phy {
@@ -221,7 +220,7 @@ impl NetSim {
             return self.mcu_receive(now, end, frame.bytes, (msg, stamps), q);
         }
         self.on_ptp_rx(now, end, msg, stamps, q);
-        self.release_ptp_val(msg);
+        self.gptp.in_flight.release(msg);
     }
 
     fn receive_data(&mut self, now: u64, port: usize, frame: &Frame, q: &mut EventQueue<Ev>) {
@@ -260,7 +259,7 @@ impl NetSim {
             return;
         }
         if !self.accept_rx_sink(now, node, frame.bytes as f64) {
-            self.external_dropped += 1;
+            self.external.dropped += 1;
             let at = self.nodes[node].loc_stack;
             self.log(
                 now,
@@ -273,12 +272,12 @@ impl NetSim {
             );
             return;
         }
-        self.external_delivered += 1;
+        self.external.delivered += 1;
         if self.obs.full() {
             let at = self.nodes[node].loc_stack;
             self.log(now, EventKind::Deliver, at, &frame, 0, 0.0, Note::None);
         }
-        if let (Some(cb), Some(packet)) = (self.external_rx.as_mut(), frame.pkt) {
+        if let (Some(cb), Some(packet)) = (self.external.on_delivery.as_mut(), frame.pkt) {
             cb(ExternalDelivery {
                 time_ns: now,
                 node: self.spec.nodes[node].name.clone(),
@@ -466,7 +465,7 @@ impl NetSim {
             self.log_timed(now, kind, at, frame, 0, 0.0, note, lat, span);
         }
         let stream = si as usize;
-        if self.stream_to_pipelines[stream].is_empty() && self.stream_to_inputs[stream].is_empty() {
+        if !self.pipelines.read_stream(stream) {
             return;
         }
         let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);

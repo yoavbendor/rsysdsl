@@ -428,10 +428,10 @@ impl NetSim {
 
     /// Settings of a running controller changed from `old`.
     pub(super) fn mcu_edited(&mut self, node: usize, old: &SwitchManagement) {
-        let Some(mut q) = self.queue.take() else {
+        let Some(mut q) = self.time.suspend() else {
             return;
         };
-        let (now, new) = (self.now_ns, self.management(node));
+        let (now, new) = (self.time.now_ns, self.management(node));
         let period = old.background_period_s != new.background_period_s;
         let events = old.events != new.events;
         if period {
@@ -442,7 +442,7 @@ impl NetSim {
             self.mcu(node).events_epoch += 1;
             self.schedule_events(now, node, &old.events, &mut q);
         }
-        self.queue = Some(q);
+        self.time.resume(q);
     }
 
     pub(super) fn on_mcu(
@@ -526,7 +526,7 @@ impl NetSim {
         q: &mut EventQueue<Ev>,
     ) {
         if let Ptp::PdelayResp { v, .. } = msg {
-            let turnaround = stamps.0 - self.ptp_vals[v as usize][0];
+            let turnaround = stamps.0 - self.gptp.in_flight.get(v)[0];
             let m = self.mcu(at.node);
             m.turnaround_max_ns = m.turnaround_max_ns.max(turnaround);
         }
@@ -574,12 +574,12 @@ impl NetSim {
         let (id, n, loc) = (m.ids.drops, m.dropped() as f64, m.loc);
         self.obs.set(now, id, n);
         match task {
-            Task::Receive(m) => self.release_ptp_val(m.msg),
+            Task::Receive(m) => self.gptp.in_flight.release(m.msg),
             Task::Transmit(frame) => {
                 let note = Note::ManagementDrop;
                 self.log(now, EventKind::Drop, loc, &frame, 0, 0.0, note);
                 if let Payload::Ptp { msg, .. } = frame.payload {
-                    self.release_ptp_val(msg);
+                    self.gptp.in_flight.release(msg);
                 }
             }
             _ => {}
@@ -645,7 +645,7 @@ impl NetSim {
         match task {
             Task::Receive(m) => {
                 self.on_ptp_rx(now, m.at, m.msg, m.stamps, q);
-                self.release_ptp_val(m.msg);
+                self.gptp.in_flight.release(m.msg);
             }
             Task::Transmit(frame) => {
                 let (wire, latency) = self.mcu_port_ns(node, frame.bytes);
@@ -879,7 +879,7 @@ impl NetSim {
                 }
             }
         }
-        for (d, run) in self.domains.iter().enumerate() {
+        for (d, run) in self.gptp.domains.iter().enumerate() {
             let nd = &self.nodes[node].domains[d];
             let rate = 1e9 / run.sync_interval_ns as f64;
             if nd.upstream.is_some() {
@@ -902,7 +902,7 @@ impl NetSim {
     }
 
     pub(super) fn management_summaries(&self) -> Vec<ManagementSummary> {
-        let end = self.duration_ns.max(1);
+        let end = self.time.end_ns.max(1);
         let share = |ns: u64| ns as f64 / end as f64;
         self.management_loads()
             .into_iter()
@@ -1026,10 +1026,9 @@ mod tests {
         let s = sim.run();
         assert_eq!(s.management[0].reboots, 699);
         assert!(s.management[0].dropped > 1000);
-        assert!(sim.ptp_vals.len() < 40, "{}", sim.ptp_vals.len());
-        let mut free = sim.free_ptp_vals.clone();
-        free.sort_unstable();
-        free.dedup();
-        assert_eq!(free.len(), sim.free_ptp_vals.len(), "given back twice");
+        let (places, free) = sim.gptp.in_flight.places();
+        assert!(places < 40, "{places}");
+        let distinct: BTreeSet<_> = free.iter().collect();
+        assert_eq!(distinct.len(), free.len(), "given back twice");
     }
 }

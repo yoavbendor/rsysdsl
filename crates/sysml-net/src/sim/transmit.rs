@@ -83,7 +83,7 @@ impl NetSim {
     fn stream_muted(&self, si: usize) -> bool {
         let s = &self.streams[si];
         match s.mcast {
-            Some((gi, _)) => self.mcast[gi as usize]
+            Some((gi, _)) => self.multicast.groups[gi as usize]
                 .first_ports
                 .iter()
                 .all(|&p| self.ports[p as usize].external_replace_tx),
@@ -203,7 +203,10 @@ impl NetSim {
     ) {
         let s = &self.streams[si as usize];
         let (mcast, mut first_ports) = match s.mcast {
-            Some((gi, _)) => (gi + 1, self.mcast[gi as usize].first_ports.clone()),
+            Some((gi, _)) => (
+                gi + 1,
+                self.multicast.groups[gi as usize].first_ports.clone(),
+            ),
             None => (0, vec![self.routes[s.route as usize][0]]),
         };
         first_ports.retain(|&p| !self.ports[p as usize].external_replace_tx);
@@ -239,27 +242,6 @@ impl NetSim {
             // One UDP checksum per datagram, from the fill's cached sums.
             let csum = crate::net::packet::udp_checksum(&d);
             for (fi, bytes) in frags.into_iter().enumerate() {
-                let mut frame = Frame {
-                    ingress_port: None,
-                    queue_override: None,
-                    switch_hops: None,
-                    switch_path: None,
-                    mirrored: false,
-                    bytes,
-                    shared_slot: 0,
-                    pkt: None,
-                    pcp,
-                    route,
-                    hop: 0,
-                    mcast,
-                    payload: Payload::Data {
-                        stream: si,
-                        frame: k,
-                        dgram: dg_base + j as u32,
-                        frag: fi as u16,
-                        nfrags: nf,
-                    },
-                };
                 let wire_len = (bytes as usize).saturating_sub(4);
                 let pkt = Packet::data_with_checksum(
                     eth.clone(),
@@ -270,7 +252,18 @@ impl NetSim {
                     self.window_depth,
                     csum,
                 );
-                frame.pkt = Some(Arc::new(pkt));
+                let payload = Payload::Data {
+                    stream: si,
+                    frame: k,
+                    dgram,
+                    frag: fi as u16,
+                    nfrags: nf,
+                };
+                let frame = Frame {
+                    route,
+                    mcast,
+                    ..Frame::new(bytes, pcp, Some(Arc::new(pkt)), payload)
+                };
                 if let Some(copies) = &mut self.copies {
                     copies.start(&frame, first_ports.len());
                 }
@@ -365,23 +358,12 @@ impl NetSim {
                 Note::None,
             );
         }
-        if self.count_traffic
-            && is_bridge
-            && matches!(
-                frame.payload,
-                Payload::Data { .. } | Payload::External { .. }
-            )
-        {
-            if let Some(ingress) = frame.ingress_port {
-                if self.ports[ingress].node == node {
-                    let multicast = frame.pkt.as_ref().is_some_and(|p| p.dst_mac()[0] & 1 != 0);
-                    let counts = self
-                        .forwarding
-                        .entry((ingress, port, multicast))
-                        .or_default();
-                    counts.0 += 1;
-                    counts.1 += u64::from(frame.bytes);
-                }
+        if let Some(t) = self.traffic.as_mut().filter(|_| is_bridge) {
+            let gptp = matches!(frame.payload, Payload::Ptp { .. });
+            let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
+            if let Some(ingress) = ingress.filter(|_| !gptp) {
+                let multicast = frame.pkt.as_ref().is_some_and(|p| p.dst_mac()[0] & 1 != 0);
+                t.count_forwarded(ingress, port, multicast, frame.bytes);
             }
         }
         let p = &mut self.ports[port];
@@ -495,7 +477,7 @@ impl NetSim {
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
         self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 
-        if self.count_traffic {
+        if self.traffic.is_some() {
             self.count_transmission(node, port, &frame);
         }
 
@@ -541,8 +523,8 @@ impl NetSim {
                         self.settle_copy(now, &frame, None);
                     }
                 }
-                Payload::Ptp { msg, .. } => self.release_ptp_val(msg),
-                Payload::External { .. } => self.external_dropped += 1,
+                Payload::Ptp { msg, .. } => self.gptp.in_flight.release(msg),
+                Payload::External { .. } => self.external.dropped += 1,
             }
             return; // unconnected port: the frame leaves the model
         };
@@ -593,15 +575,13 @@ impl NetSim {
             Payload::Ptp { to, msg, .. } => Some(self.ptp_wire_domain(to.dom(), msg)),
             _ => None,
         };
-        let counts = self.wire_activity.entry((port, domain)).or_default();
-        counts.0 += 1;
-        counts.1 += u64::from(frame.bytes);
+        let Some(traffic) = &mut self.traffic else {
+            return;
+        };
+        traffic.count_sent(port, domain, frame.bytes);
         if let Some(domain) = domain {
             let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
-            let key = (ingress, Some(port), domain);
-            let counts = self.timing_activity.entry(key).or_default();
-            counts.0 += 1;
-            counts.1 += u64::from(frame.bytes);
+            traffic.count_timing(ingress, Some(port), domain, frame.bytes);
         }
     }
 }
