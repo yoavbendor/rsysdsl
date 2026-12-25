@@ -10,11 +10,12 @@
 //!
 //! Numbers carry an SI dimension ([`DimVal`]): an attribute with a unit has a known dimension
 //! (from the closed `sysml_core::units` table), a bare literal is a wildcard (compatible with
-//! anything, as in the compile-time check), an attribute without a unit is unknown-dimension
-//! (checks skipped). `+`, `-`, comparisons, `==` and `if` branches on two known, different
+//! anything, as in the compile-time check), an attribute without a unit is a plain number: a factor
+//! in products, and beside a quantity one in the unit of that (checks skipped). `+`, `-`, comparisons, `==` and `if` branches on two known, different
 //! dimensions are an [`EvalError::Dimension`]. Two units of one dimension (`g` and `kg`) are
-//! converted, as SysML does with quantities; compiled Rust code uses the numbers as they are, and
-//! there the macros refuse the mix. An error where no factor leads from one to the other (`°C`, `K`).
+//! converted into that of the left one, as SysML does with quantities and the macros in compiled Rust
+//! code; the branches of an `if` into that of the first one. An error where no factor leads from one
+//! to the other (`°C`, `K`).
 //!
 //! Evaluation is three-valued: an operand without a value (a `tbd_value` attribute, an
 //! `evidence` attribute nobody has measured, a declaration without a default) yields an
@@ -26,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::expr::{render, BinOp, Expr, ParseError};
 use sysml_ir::names::{last, owner_and_name};
 
-use sysml_core::units::{DimKind, DimVal, MsgBuf};
+use sysml_core::units::{rescale, unit_mismatch, DimKind, DimVal, MsgBuf};
 use sysml_ir::{
     AttributeUsage, CalcDef, Formula, Model, Package, PackageMember, PartDef, RequirementDef,
     TbdKind, Verdict,
@@ -38,9 +39,13 @@ use crate::roles::{attr_key, RoleIndex};
 // Values
 // ---------------------------------------------------------------------------------------------
 
+/// A number that is no quantity: an attribute without a unit, a count.
+const PLAIN: DimVal<'static> = DimVal::from_unit("1");
+
 /// The unit of a number (without its symbol, which is in [`Num::unit`]).
 fn unit_val(unit: Option<&str>) -> DimVal<'static> {
     match DimVal::from_unit(unit.unwrap_or("").trim()) {
+        _ if unit.is_none_or(|u| u.trim().is_empty()) => PLAIN,
         v if v.kind == DimKind::Known => DimVal::known(v.unit),
         _ => DimVal::UNKNOWN,
     }
@@ -63,6 +68,74 @@ pub struct Num {
     /// Unit as written on a directly referenced attribute (`None` for compound expressions).
     pub unit: Option<String>,
     pub why: Vec<String>,
+}
+
+impl Num {
+    /// Its unit, with the symbol.
+    fn in_unit(&self) -> DimVal<'_> {
+        DimVal {
+            label: self.unit.as_deref().unwrap_or(self.dim.label).trim(),
+            ..self.dim
+        }
+    }
+
+    fn computed(value: Option<f64>, in_unit: DimVal<'_>, why: Vec<String>) -> Self {
+        let DimVal { kind, unit, label } = in_unit;
+        let is_plain = label == PLAIN.label;
+        let nameless = DimVal {
+            kind,
+            unit,
+            label: "",
+        };
+        Num {
+            value,
+            dim: if is_plain { PLAIN } else { nameless },
+            unit: (!is_plain && !label.is_empty()).then(|| label.to_string()),
+            why: match value {
+                Some(_) => Vec::new(),
+                None => why,
+            },
+        }
+    }
+}
+
+/// The units of two values side by side. A plain number beside a quantity (`mass <= limit`, where
+/// `limit` has no unit) is taken as one in the unit of the quantity.
+fn side_by_side<'a>(a: &'a Num, b: &'a Num) -> (DimVal<'a>, DimVal<'a>) {
+    let (a, b) = (a.in_unit(), b.in_unit());
+    let open = |x: DimVal<'a>, beside: DimVal<'a>| {
+        let is_quantity = !beside.unit.dim.eq(PLAIN.unit.dim) || beside.unit.scale.is_none();
+        match x.label == PLAIN.label && beside.kind == DimKind::Known && is_quantity {
+            true => DimVal::UNKNOWN,
+            false => x,
+        }
+    };
+    (open(a, b), open(b, a))
+}
+
+/// The unit of a sum, and of what may be either value.
+fn sum_unit<'a>(a: &'a Num, b: &'a Num) -> DimVal<'a> {
+    let (a, b) = side_by_side(a, b);
+    a.add(b)
+}
+
+/// The value of the second branch of an `if`, in the unit of the first one.
+fn in_unit_of_first(first: &Value, second: Value) -> Result<Value, EvalError> {
+    let (Value::Num(a), Value::Num(b)) = (first, &second) else {
+        return Ok(second);
+    };
+    let (to, from) = side_by_side(a, b);
+    if let Some(why) = unit_mismatch("if", "the first branch", to, "the second", from) {
+        return Err(EvalError::Dimension(why.as_str().to_string()));
+    }
+    Ok(match from.unit.scale.zip(to.unit.scale) {
+        Some((f, t)) if !to.same_scale(from) => Value::Num(Num::computed(
+            b.value.map(|x| rescale(x, f, t)),
+            to,
+            b.why.clone(),
+        )),
+        _ => second,
+    })
 }
 
 /// Result of evaluating an expression.
@@ -261,7 +334,6 @@ impl<'m> Evaluator<'m> {
                 let n = self.num(v, "unary -")?;
                 Ok(Value::Num(Num {
                     value: n.value.map(|x| -x),
-                    unit: None,
                     ..n
                 }))
             }
@@ -275,29 +347,16 @@ impl<'m> Evaluator<'m> {
                 let (cb, cwhy) = self.truth(cv, "if")?;
                 let tv = self.eval(t, scope)?;
                 let fv = self.eval(f, scope)?;
-                if let (Value::Num(a), Value::Num(b)) = (&tv, &fv) {
-                    if !a.dim.compatible(b.dim) {
-                        return Err(EvalError::Dimension(format!(
-                            "`if` branches have different dimensions ({} vs {})",
-                            render_dim(a.dim),
-                            render_dim(b.dim)
-                        )));
-                    }
-                }
+                let fv = in_unit_of_first(&tv, fv)?;
                 match cb {
                     Some(true) => Ok(tv),
                     Some(false) => Ok(fv),
                     None => Ok(match (tv, fv) {
-                        (Value::Num(a), Value::Num(b)) => Value::Num(Num {
-                            value: (a.value.is_some()
-                                && a.value == b.value
-                                && a.dim.same_scale(b.dim))
-                            .then_some(a.value)
-                            .flatten(),
-                            dim: a.dim.add(b.dim),
-                            unit: None,
-                            why: merge(&cwhy, &merge(&a.why, &b.why)),
-                        }),
+                        (Value::Num(a), Value::Num(b)) => Value::Num(Num::computed(
+                            a.value.filter(|_| a.value == b.value),
+                            sum_unit(&a, &b),
+                            merge(&cwhy, &merge(&a.why, &b.why)),
+                        )),
                         (Value::Bool(a, aw), Value::Bool(b, bw)) => {
                             let v = if a.is_some() && a == b { a } else { None };
                             Value::Bool(v, merge(&cwhy, &merge(&aw, &bw)))
@@ -352,12 +411,8 @@ impl<'m> Evaluator<'m> {
             (f @ ("min" | "max"), [a, b]) => {
                 let pick = if f == "min" { f64::min } else { f64::max };
                 let both = self.in_one_unit(BinOp::Lt, a, b, &args[0], &args[1])?;
-                Num {
-                    value: both.map(|(x, y)| pick(x, y)),
-                    dim: a.dim.add(b.dim),
-                    unit: a.unit.clone(),
-                    why: merge(&a.why, &b.why),
-                }
+                let value = both.map(|(x, y)| pick(x, y));
+                Num::computed(value, sum_unit(a, b), merge(&a.why, &b.why))
             }
             _ => {
                 return Err(EvalError::Call(format!(
@@ -443,7 +498,8 @@ impl<'m> Evaluator<'m> {
         l: &Expr,
         r: &Expr,
     ) -> Result<Option<(f64, f64)>, EvalError> {
-        if !a.dim.compatible(b.dim) {
+        let (ua, ub) = side_by_side(a, b);
+        if !ua.compatible(ub) {
             return Err(EvalError::Dimension(format!(
                 "`{}` {} `{}`: {} vs {}",
                 render(l),
@@ -453,31 +509,19 @@ impl<'m> Evaluator<'m> {
                 render_dim(b.dim)
             )));
         }
-        let (la, lb) = (
-            a.unit.as_deref().unwrap_or(""),
-            b.unit.as_deref().unwrap_or(""),
-        );
-        let (ua, ub) = (
-            DimVal {
-                label: la.trim(),
-                ..a.dim
-            },
-            DimVal {
-                label: lb.trim(),
-                ..b.dim
-            },
-        );
         let both = a.value.zip(b.value);
         if ua.same_scale(ub) {
             return Ok(both);
         }
         match (ua.unit.scale, ub.unit.scale) {
-            (Some(to), Some(from)) => Ok(both.map(|(x, y)| (x, y * from / to))),
+            (Some(to), Some(from)) => Ok(both.map(|(x, y)| (x, rescale(y, from, to)))),
             _ => Err(EvalError::Dimension(format!(
-                "`{}` {} `{}`: no factor converts `{lb}` to `{la}`",
+                "`{}` {} `{}`: no factor converts `{}` to `{}`",
                 render(l),
                 op.symbol(),
-                render(r)
+                render(r),
+                ub.label,
+                ua.label
             ))),
         }
     }
@@ -554,26 +598,17 @@ impl<'m> Evaluator<'m> {
                     BinOp::Add | BinOp::Sub => {
                         let both = self.in_one_unit(op, &a, &b, l, r)?;
                         let v = both.map(|(x, y)| if op == BinOp::Add { x + y } else { x - y });
-                        Ok(Value::Num(Num {
-                            value: v,
-                            dim: a.dim.add(b.dim),
-                            unit: None,
-                            why: if v.is_some() { Vec::new() } else { why },
-                        }))
+                        let unit = sum_unit(&a, &b);
+                        Ok(Value::Num(Num::computed(v, unit, why)))
                     }
                     _ => {
                         let both = a.value.zip(b.value);
                         let v = both.map(|(x, y)| if op == BinOp::Mul { x * y } else { x / y });
-                        Ok(Value::Num(Num {
-                            value: v,
-                            dim: if op == BinOp::Mul {
-                                a.dim.mul(b.dim)
-                            } else {
-                                a.dim.div(b.dim)
-                            },
-                            unit: None,
-                            why: if v.is_some() { Vec::new() } else { why },
-                        }))
+                        let unit = match op {
+                            BinOp::Mul => a.in_unit().mul(b.in_unit()),
+                            _ => a.in_unit().div(b.in_unit()),
+                        };
+                        Ok(Value::Num(Num::computed(v, unit, why)))
                     }
                 }
             }
@@ -730,10 +765,17 @@ impl<'m> RequirementScope<'m> {
     }
 
     /// Replace an attribute's value with an already evaluated value (C3 bindings: a design value,
-    /// possibly unknown with its reasons).
+    /// possibly unknown with its reasons), in the unit of the attribute: `mass <= 500.0` is about
+    /// the grams of `mass`, also if the design has kilograms.
     pub fn set_value(&mut self, name: &str, v: Value) {
-        let v = match (self.table.attrs.get(name).map(|a| a.kind), v) {
-            (Some(AttrKind::Bool), Value::Num(n)) => Value::Bool(n.value.map(|x| x != 0.0), n.why),
+        let v = match (self.table.attrs.get(name), v) {
+            (Some(a), Value::Num(n)) if a.kind == AttrKind::Bool => {
+                Value::Bool(n.value.map(|x| x != 0.0), n.why)
+            }
+            (Some(a), v) if a.unit.is_some() => {
+                let declared = Value::number(0.0, a.unit.as_deref());
+                in_unit_of_first(&declared, v.clone()).unwrap_or(v)
+            }
             (_, v) => v,
         };
         self.overrides.insert(name.to_string(), v);
@@ -809,7 +851,10 @@ fn resolve_attr(
         ))));
     }
     let r = tree(raw).and_then(|e| {
-        let is_literal = matches!(e, Expr::Num { .. } | Expr::Neg(_) | Expr::WithUnit(..));
+        let is_literal = match e {
+            Expr::Neg(of) => matches!(**of, Expr::Num { .. }),
+            _ => matches!(e, Expr::Num { .. } | Expr::WithUnit(..)),
+        };
         let v = ev.eval(e, scope)?;
         Ok(match v {
             // A literal (or a wildcard result) takes the attribute's declared unit.
@@ -823,7 +868,8 @@ fn resolve_attr(
             }
             // A derived value keeps the computed unit, and has the declared symbol if that is the same.
             Value::Num(n) => Value::Num(Num {
-                unit: unit.clone().filter(|u| unit_val(Some(u)).same_scale(n.dim)),
+                unit: (unit.clone().or(n.unit.clone()))
+                    .filter(|u| unit_val(Some(u)).same_scale(n.dim)),
                 ..n
             }),
             other => other,
@@ -1332,6 +1378,54 @@ mod tests {
                 .truth(),
             Some(true)
         );
+    }
+
+    /// The left side is in kg, W, s and so on; what is on the right goes there, also in products.
+    #[test]
+    fn two_units_of_one_dimension_are_converted() {
+        let ev = Evaluator::empty();
+        let s = scope(&[
+            ("load", n(1.0, "kg")),
+            ("limit", n(500.0, "g")),
+            ("way", n(36.0, "km")),
+            ("time", n(1.0, "h")),
+            ("step", n(20.0, "m")),
+            ("tick", n(1.0, "s")),
+            ("share", n(40.0, "%")),
+            ("cold", n(20.0, "°C")),
+            ("part", n(0.5, "")),
+        ]);
+        for (text, value) in [
+            ("load + limit", 1.5),
+            ("load + limit + 1.0", 2.5),
+            ("(if load > limit ? load else limit)", 1.0),
+            ("(if load < limit ? load else limit)", 0.5),
+            ("min(load, limit)", 0.5),
+            ("load / load + load / limit", 3.0),
+            ("load * part + limit", 1.0),
+            ("load + part", 1.5),
+            ("part + share", 0.9),
+            ("way / time - step / tick", -36.0),
+        ] {
+            let found = ev.value_of(&text.into(), &s).unwrap().as_f64();
+            assert_eq!(found, Some(value), "{text}");
+        }
+        for (text, truth) in [
+            ("load / limit <= 1.9", false),
+            ("2.1 >= load / limit", true),
+            ("way / time < step / tick", true),
+            ("load * share < 0.5 * limit", false),
+            ("share <= 50", true),
+            ("-share <= -50", false),
+            ("cold - 5 < 20 [°C]", true),
+        ] {
+            let found = ev.value_of(&text.into(), &s).unwrap().truth();
+            assert_eq!(found, Some(truth), "{text}");
+        }
+        for text in ["cold + 1 < 300 [K]", "if load > limit ? load else time"] {
+            let found = ev.value_of(&text.into(), &s);
+            assert!(matches!(found, Err(EvalError::Dimension(_))), "{text}");
+        }
     }
 
     #[test]

@@ -8,8 +8,8 @@ use syn::{Attribute, Expr, ExprLit, Fields, Ident, ItemStruct, Lit, LitStr, Meta
 
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::expr_transpile::{transpile_expr, ExprContext};
+use crate::one_unit;
 use crate::part::ReqLinkArgs;
-use crate::units_check::check_requirement_dims;
 use crate::util::{
     analyze_rust_type, build_auto_default_impl, element_name, ensure_default_derives, extract_doc,
     extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, quote_formulas,
@@ -85,8 +85,7 @@ impl Constraints {
         let context = ExprContext::Requirement {
             fields: &fields.names,
         };
-        let read = transpile_expr(&expr, &context)?;
-        check_requirement_dims(&expr, &fields.units)?;
+        let read = transpile_expr(&one_unit::constraint(&expr, &fields.units)?, &context)?;
         self.compiled.push(read.sysml.clone());
         self.sysml.push(read.sysml);
         self.rust.push(read.rust);

@@ -76,7 +76,7 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
         });
     }
     let steps = body.block(&func.block)?;
-    let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
+    crate::one_unit::body(&func.sig, &mut func.block)?;
     *func.block = crate::numbers::checked(*func.block);
     let (calcs, actions) = (body.calcs, body.actions);
     crate::tbd::reject_tbd(&func.attrs, "action")?;
@@ -86,7 +86,6 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         #func
-        #unit_checks
 
         #[doc(hidden)]
         #[allow(non_camel_case_types)]

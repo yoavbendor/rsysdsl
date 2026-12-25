@@ -32,7 +32,7 @@ impl ActionCall {
         let mut args = Vec::new();
         let mut values = Vec::new();
         for (i, arg) in call.args.iter().enumerate() {
-            let (sysml, rust, borrows) = argument(arg, has_subject)?;
+            let (sysml, rust, borrows) = argument(arg, has_subject, roots)?;
             values.push(roots.text(&sysml));
             if borrows {
                 args.push(rust);
@@ -58,7 +58,11 @@ impl ActionCall {
 }
 
 /// The SysML text and the Rust code of an argument, and whether it is a reference.
-fn argument(arg: &Expr, has_subject: bool) -> syn::Result<(String, TokenStream, bool)> {
+fn argument(
+    arg: &Expr,
+    has_subject: bool,
+    roots: &Roots,
+) -> syn::Result<(String, TokenStream, bool)> {
     let (inner, reference) = match arg {
         Expr::Reference(r) => (&*r.expr, Some(r.mutability)),
         e => (e, None),
@@ -75,7 +79,7 @@ fn argument(arg: &Expr, has_subject: bool) -> syn::Result<(String, TokenStream, 
         }
     }
     let ctx = ExprContext::TransitionGuard { has_subject };
-    let t = transpile_expr(inner, &ctx)?;
+    let t = transpile_expr(&crate::one_unit::formula(inner, roots)?, &ctx)?;
     let rust = t.rust;
     Ok(match reference {
         Some(mutability) => (t.sysml, quote!(& #mutability #rust), true),

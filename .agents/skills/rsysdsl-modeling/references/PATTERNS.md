@@ -596,7 +596,7 @@ The design-space operators evaluate **your own** `require_constraint`s, so tell 
 
 | Need | Write |
 | --- | --- |
-| Requirement attribute = a design value | `#[sysml::satisfy(req = R, id = "...", bind(actual_x = self.part.attr))]` on the satisfying part. `rustc` checks both fields exist and have the same dimension **and** unit symbol (`g` vs `kg` is an error: values are never converted). Emitted as `satisfy requirement : R { attribute :>> actualX = part.attr; }`. |
+| Requirement attribute = a design value | `#[sysml::satisfy(req = R, id = "...", bind(actual_x = self.part.attr))]` on the satisfying part. `rustc` checks both fields exist and have the same dimension; a value in `g` for an attribute in `kg` is converted. Emitted as `satisfy requirement : R { attribute :>> actualX = part.attr; }`. |
 | Requirement attribute = a budget total of the satisfying part | `bind(total_mass_kg = budget(mass))` (`mass`, `power`, `waste_heat`, `cost`), emitted with `@SysmlStdBudget::BudgetTotal`. |
 | A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `unknown`). |
 | A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
@@ -711,7 +711,7 @@ rsysdsl trade-study --files target/kit.sysml --format markdown                # 
 rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # swing of totals and margins
 ```
 
-`refute` says `pass` (some point keeps every constraint), `fail` (refuted), `unknown` or `not_applicable`; `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a written `[unit]` must match it), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
+`refute` says `pass` (some point keeps every constraint), `fail` (refuted), `unknown` or `not_applicable`; `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a bound with another `[unit]` of that dimension is converted), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
 
 ---
 
@@ -1097,9 +1097,14 @@ pub mod pump_line_products {
 | a step that sets a value with a unit | `tank.level = tank.level + Quantity::new(0.5, "m");` | `assign tank.level := tank.level + 0.5 [m];` |
 | on entering / while in / on leaving a state | `#[sysml::entry(stop(subject))]`, `#[sysml::during(..)]`, `#[sysml::exit(..)]` on the variant | `entry` / `do` / `exit action` |
 | on a transition | `effect = heat(subject, event.wanted)` | `do action` of the transition |
-| after a time | `after = subject.longest_heating` or `after = 60` (seconds) | `accept after` |
+| after a time | `after = subject.longest_heating` (in the unit of the attribute) or `after = 60` (seconds) | `accept after` |
 | when something becomes true | `when = subject.temperature >= subject.target` | `accept when` |
 | a law of physics | `#[sysml::calc(rate_of = Kettle::temperature)] pub fn warming(kettle: &Kettle, ..) -> f64` | `calc def` with `@LawMetadata::RateOf` |
+
+**Units are converted.** `oven.remaining_s + oven.program_min` is a number of seconds in Rust, as in SysML: the right side of
+`+`, `-`, a comparison, `=`, `+=`, `min` / `max`, the `else` of an `if`, and what an `after` or a law gives go into the unit of the
+left side, and the SysML text stays as you wrote it. The unit comes from the attribute. A parameter that is a plain `f64`
+has none (it is taken to be in the unit it is used with), so pass the part (`oven: &Oven`), not its number.
 
 **A wait is a state.** An action runs to its end without time passing, so `async` and "wait for" inside an action are compile errors: split the sequence at the wait, and give the waiting its own state with `on =`, `after =` or `when =`.
 

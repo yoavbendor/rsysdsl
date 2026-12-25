@@ -191,7 +191,7 @@ jobs:
       - name: Python unit tests (modeling loop and tools)
         run: |
           python3 -m pip install --quiet pytest
-          python3 -m pytest tools/modeling_loop tools/test_trace_watch.py tools/small_model_eval -v \
+          python3 -m pytest tools/modeling_loop tools/test_trace_watch.py -v \
             --ignore=tools/modeling_loop/test_replay_round.py
 
   pages:

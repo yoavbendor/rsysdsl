@@ -92,8 +92,8 @@ pub mod thermal {
         /// Further power per Gbit/s served (W).
         #[sysml::attr(name = "powerPerGbps", dimensionless)]
         pub power_w_per_gbps: f64,
-        /// Changes during a run; its value at the start of the run is the initial value (°C).
-        #[sysml::attr(name = "temperature", dimensionless)]
+        /// Changes during a run; its value at the start of the run is the initial value.
+        #[sysml::attr(name = "temperature", unit = "°C")]
         pub temperature_c: f64,
     }
 
@@ -112,14 +112,14 @@ pub mod thermal {
         /// Drift at the reference temperature (ppm).
         #[sysml::attr(name = "baseDrift", dimensionless)]
         pub base_drift_ppm: f64,
-        /// Reference temperature (°C).
-        #[sysml::attr(name = "referenceTemperature", dimensionless)]
+        /// Reference temperature.
+        #[sysml::attr(name = "referenceTemperature", unit = "°C")]
         pub reference_c: f64,
         /// ppm per K.
-        #[sysml::attr(name = "linear", dimensionless)]
+        #[sysml::attr(name = "linear", unit = "1/K")]
         pub linear_ppm_per_k: f64,
         /// ppm per K².
-        #[sysml::attr(name = "quadratic", dimensionless)]
+        #[sysml::attr(name = "quadratic", unit = "1/K^2")]
         pub quadratic_ppm_per_k2: f64,
     }
 

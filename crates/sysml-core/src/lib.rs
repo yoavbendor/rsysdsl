@@ -12,6 +12,7 @@ pub mod links;
 pub mod machine;
 pub mod measures;
 pub mod numbers;
+pub mod one_unit;
 pub mod product_line;
 pub mod quantity;
 pub mod safety;

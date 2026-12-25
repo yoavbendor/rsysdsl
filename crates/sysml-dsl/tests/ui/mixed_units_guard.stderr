@@ -1,16 +1,39 @@
-error[E0080]: evaluation panicked: mixed units in `>`: `event.load` is in [g], but `subject.limit` is in [kg] (the numbers are used as they are, never converted)
-              help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
-   --> tests/ui/mixed_units_guard.rs:22:47
-    |
- 22 |     #[sysml::transition(on = Weighed, guard = event.load > subject.limit, to = Overloaded)]
-    |                                               ^^^^^ evaluation of `_` failed inside this call
-    |
-note: inside `assert_same_unit`
+error[E0080]: evaluation panicked: mixed units in `>`: `event.inside` is in [°C], but `subject.limit` is in [K], and no factor converts one to the other
+              help: declare both in one unit
+  --> tests/ui/mixed_units_guard.rs:22:48
+   |
+22 |     #[sysml::transition(on = Measured, guard = event.inside > subject.limit, to = TooHot)]
+   |                                                ^^^^^ evaluation of `BoilerMode::step_with::CONVERSION` failed inside this call
+   |
+note: inside `Conversion::between`
  --> $RUST/core/src/panic.rs
   |
   = note: the failure occurred here
   |
- ::: $WORKSPACE/crates/sysml-core/src/units.rs
+ ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
   |
-  |         panic!("{}", m.as_str());
-  |         ------------------------ in this macro invocation
+  |             panic!("{}", message.as_str());
+  |             ------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_guard.rs:22:48
+   |
+22 |     #[sysml::transition(on = Measured, guard = event.inside > subject.limit, to = TooHot)]
+   |                                                ^^^^^
+
+error[E0080]: evaluation panicked: mixed units in `>`: `event.inside` is in [°C], but `subject.limit` is in [K], and no factor converts one to the other
+              help: declare both in one unit
+  --> tests/ui/mixed_units_guard.rs:22:48
+   |
+22 |     #[sysml::transition(on = Measured, guard = event.inside > subject.limit, to = TooHot)]
+   |                                                ^^^^^ evaluation of `<BoilerMode as sysml_dsl::prelude::SysmlMachine>::react::CONVERSION` failed inside this call
+   |
+note: inside `Conversion::between`
+ --> $RUST/core/src/panic.rs
+  |
+  = note: the failure occurred here
+  |
+ ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+  |
+  |             panic!("{}", message.as_str());
+  |             ------------------------------ in this macro invocation

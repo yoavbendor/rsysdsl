@@ -1,49 +1,69 @@
-error[E0080]: evaluation panicked: mixed units in `=`: `oven.remaining` is in [s], but `oven.program` is in [min] (the numbers are used as they are, never converted)
-              help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
-   --> tests/ui/mixed_units_action.rs:19:5
-    |
- 19 |     oven.remaining = oven.program;
-    |     ^^^^ evaluation of `_` failed inside this call
-    |
-note: inside `assert_same_unit`
- --> $RUST/core/src/panic.rs
-  |
-  = note: the failure occurred here
-  |
- ::: $WORKSPACE/crates/sysml-core/src/units.rs
-  |
-  |         panic!("{}", m.as_str());
-  |         ------------------------ in this macro invocation
-
 error[E0080]: evaluation panicked: dimension mismatch in `+=`: `oven.remaining` [s] has dimension s, but `oven.power` [W] has dimension kg*m^2*s^-3 (both sides of comparisons, `+` and `-` must have the same dimension)
-  --> tests/ui/mixed_units_action.rs:25:5
+  --> tests/ui/mixed_units_action.rs:23:5
    |
-25 |     oven.remaining += oven.power;
-   |     ^^^^ evaluation of `_` failed inside this call
+23 |     oven.remaining += oven.power;
+   |     ^^^^ evaluation of `extend::CONVERSION` failed inside this call
    |
-note: inside `assert_same_unit`
+note: inside `Conversion::between`
   --> $RUST/core/src/panic.rs
    |
    = note: the failure occurred here
    |
-  ::: $WORKSPACE/crates/sysml-core/src/units.rs
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
    |
-   |         panic!("{}", m.as_str());
-   |         ------------------------ in this macro invocation
+   |             panic!("{}", message.as_str());
+   |             ------------------------------ in this macro invocation
 
-error[E0080]: evaluation panicked: mixed units in `=`: `oven.pause` is in [s], but `Quantity :: new(3.0, "min")` is in [min] (the numbers are used as they are, never converted)
-              help: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`
-   --> tests/ui/mixed_units_action.rs:31:5
-    |
- 31 |     oven.pause = Quantity::new(3.0, "min");
-    |     ^^^^ evaluation of `_` failed inside this call
-    |
-note: inside `assert_same_unit`
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_action.rs:23:5
+   |
+23 |     oven.remaining += oven.power;
+   |     ^^^^
+
+error[E0080]: evaluation panicked: mixed units in `=`: `oven.temperature` is in [K], but `oven.target` is in [°C], and no factor converts one to the other
+              help: declare both in one unit
+  --> tests/ui/mixed_units_action.rs:29:5
+   |
+29 |     oven.temperature = oven.target;
+   |     ^^^^ evaluation of `heat::CONVERSION` failed inside this call
+   |
+note: inside `Conversion::between`
  --> $RUST/core/src/panic.rs
   |
   = note: the failure occurred here
   |
- ::: $WORKSPACE/crates/sysml-core/src/units.rs
+ ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
   |
-  |         panic!("{}", m.as_str());
-  |         ------------------------ in this macro invocation
+  |             panic!("{}", message.as_str());
+  |             ------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_action.rs:29:5
+   |
+29 |     oven.temperature = oven.target;
+   |     ^^^^
+
+error[E0277]: a value of type `u32` is not converted to another unit
+  --> tests/ui/mixed_units_action.rs:35:18
+   |
+33 | #[sysml::action]
+   | ---------------- required by a bound introduced by this call
+34 | pub fn count(oven: &mut Oven) {
+35 |     oven.steps = oven.step;
+   |                  ^^^^^^^^^ the other side has another unit
+   |
+   = help: the trait `Rescales` is not implemented for `u32`
+   = note: make it an `f64`, which a factor leaves exact enough, or declare both in one unit
+help: the following other types implement trait `Rescales`
+  --> $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   | impl Rescales for f64 {
+   | ^^^^^^^^^^^^^^^^^^^^^ `f64`
+...
+   | impl Rescales for f32 {
+   | ^^^^^^^^^^^^^^^^^^^^^ `f32`
+note: required by a bound in `InUnit::<true>::of`
+  --> $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |     pub fn of<T: Rescales>(value: T, by: Conversion) -> T {
+   |                  ^^^^^^^^ required by this bound in `InUnit::<true>::of`

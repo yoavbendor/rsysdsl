@@ -1,6 +1,6 @@
-# Documents that were taken out
+# Documents and tools that were taken out
 
-`docs/` holds what is true today. Finished plans, trial reports and hand-offs are in the history of
+`docs/` holds what is true today. Finished plans, trial reports, hand-offs and tools no longer used are in the history of
 `main`, all of them in commit `85905eb`. To read one:
 
 ```sh
@@ -24,4 +24,5 @@ To see them all at once: `git worktree add ../rsysdsl-archive 85905eb`.
 | `docs/plans/DES_PTP_SIM_PLAN.md` | The first clock synchronization simulation |
 | `docs/plans/2026-12-09-product-line-layers/` | The product line layers |
 | `docs/plans/2026-12-08-awesome-sysml-triage/`, `docs/AWESOME_SYSML_BACKLOG.md` | Ideas from other SysML tools; parked |
+| `tools/small_model_eval/` | A small model fills in JSON templates, a compiler writes the Rust. `tools/modeling_loop` took its place |
 | `docs/RUST_TRICKS_BACKLOG.md`, `docs/SIMULATION_VISION.md` | Ideas, not planned |

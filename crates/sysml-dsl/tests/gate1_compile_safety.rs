@@ -99,12 +99,12 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_duplicate_req_id.rs");
     // A law moves a feature that exists, of a parameter that is there
     t.compile_fail("tests/ui/law_wrong_field.rs");
-    // A plain number after `after` is in seconds
+    // What stands after `after` is a time
     t.compile_fail("tests/ui/after_wrong_unit.rs");
 }
 
-/// Two units of one dimension: the compiled code compares and adds the numbers as they are, so
-/// 500 g would be more than 1 kg.
+/// Two units are converted where a factor leads from one to the other (`tests/one_unit.rs`). What is
+/// refused: two dimensions, °C with K, and a whole number, which a factor would cut.
 #[test]
 fn mixed_units_do_not_compile() {
     let t = trybuild::TestCases::new();

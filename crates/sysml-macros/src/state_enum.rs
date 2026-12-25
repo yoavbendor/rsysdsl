@@ -14,6 +14,7 @@ use syn::{Attribute, Expr, ExprLit, Ident, ItemEnum, Lit, Path, Variant};
 use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::field_names::Roots;
 use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
+use crate::one_unit;
 use crate::util::{
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first,
     quote_opt_str, quote_vec_str, reflect_cfg, specialized, strip_sysml_attrs, KvArgs, RefName,
@@ -37,8 +38,6 @@ struct Out {
     states: Vec<TokenStream>,
     transitions: Vec<TokenStream>,
     checks: Vec<TokenStream>,
-    /// Checks of the units in guards and conditions.
-    unit_checks: Vec<TokenStream>,
     actions: Actions,
     runs: Vec<RunTransition>,
     arms: steps::Arms,
@@ -83,7 +82,7 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
     let stated_start = initial.filter(|_| !kv.has_flag("unstated_start"));
     let stated_start = quote_opt_str(&stated_start.map(|init| machine.name_of(&init)));
     let state_def = machine.state_def(&out, item_doc, &bases, stated_start, tbd);
-    let (checks, unit_checks) = (&out.checks, &out.unit_checks);
+    let checks = &out.checks;
     Ok(quote! {
         #item
 
@@ -110,8 +109,6 @@ pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream>
         const _: fn() = || {
             #(#checks)*
         };
-
-        #(#unit_checks)*
 
         #(
             impl ::sysml_dsl::core_contracts::Specializes<#bases> for #ident {}
@@ -301,7 +298,7 @@ impl Machine {
         let mut roots = self.roots.clone();
         roots.add("payload", t.trigger.as_ref());
         let effect = self.effect(t, &roots, out)?;
-        let (timing, timed) = self.timing(t, &roots, out)?;
+        let (timing, timed) = self.timing(t, &roots)?;
         let (ident, to) = (&self.ident, &t.to);
         out.checks.push(quote! {
             let _target_check: #ident = #ident::#to;
@@ -310,7 +307,7 @@ impl Machine {
             out.checks
                 .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#trigger>(); });
         }
-        let (guard, guard_rust) = self.guard(t, &roots, out)?;
+        let (guard, guard_rust) = self.guard(t, &roots)?;
         // `payload` is what guards and effects call the event.
         let reads_event = guard_rust.is_some() || effect.rust.is_some();
         let payload_name = (reads_event && t.trigger.is_some()).then(|| "payload".to_string());
@@ -416,7 +413,6 @@ impl Machine {
         &self,
         t: &TransitionArgs,
         roots: &Roots,
-        out: &mut Out,
     ) -> syn::Result<(TokenStream, Option<Trigger>)> {
         let trigger = |kind: TokenStream, text: TokenStream| {
             quote! {
@@ -427,8 +423,10 @@ impl Machine {
             }
         };
         if let Some(time) = &t.after {
-            let read = transpile_expr(time, &self.context())?;
-            let (sysml, rust) = (read.sysml, read.rust);
+            let (marked, unit) = one_unit::time(time, roots)?;
+            let (inner, how) = one_unit::marked(&marked);
+            let read = transpile_expr(inner, &self.context())?;
+            let (sysml, rust) = (read.sysml, one_unit::in_unit(read.rust, how));
             // `1.5 [s]`, `target.bootTime`, `(target.a + target.b) [s]`
             let sysml = match time {
                 Expr::Lit(ExprLit {
@@ -437,19 +435,16 @@ impl Machine {
                 Expr::Binary(_) => format!("({sysml})"),
                 _ => sysml,
             };
-            roots.check_seconds(time, &mut out.checks);
             let subject = self.subject.as_ref().map_or(quote!(()), |s| quote!(#s));
-            let unit = quote!(::sysml_dsl::core_contracts::seconds_unit(
-                |__sysml_subject: &#subject| #rust
+            let unit = quote!(::sysml_dsl::core_contracts::time_unit(
+                |__sysml_subject: &#subject| #rust,
+                #unit,
             ));
             let text = roots.after_text(&sysml, &unit);
             return Ok((trigger(quote!(After), text), Some(Trigger::After(rust))));
         }
         if let Some(condition) = &t.when {
-            let read = transpile_expr(condition, &self.context())?;
-            let subject = self.subject.as_ref();
-            let units = crate::units_check::guard_unit_asserts(condition, None, subject)?;
-            out.unit_checks.push(units);
+            let read = transpile_expr(&one_unit::formula(condition, roots)?, &self.context())?;
             let text = roots.text(&read.sysml);
             return Ok((trigger(quote!(When), text), Some(Trigger::When(read.rust))));
         }
@@ -461,16 +456,12 @@ impl Machine {
         &self,
         t: &TransitionArgs,
         roots: &Roots,
-        out: &mut Out,
     ) -> syn::Result<(TokenStream, Option<TokenStream>)> {
         let (sysml, rust) = match &t.guard {
             None => return Ok((quote!(::std::option::Option::None), None)),
             Some(GuardSpec::RawString(s)) => (s.clone(), None),
             Some(GuardSpec::NativeExpr(expr)) => {
-                let read = transpile_expr(expr, &self.context())?;
-                let (event, subject) = (t.trigger.as_ref(), self.subject.as_ref());
-                let units = crate::units_check::guard_unit_asserts(expr, event, subject)?;
-                out.unit_checks.push(units);
+                let read = transpile_expr(&one_unit::formula(expr, roots)?, &self.context())?;
                 (read.sysml, Some(read.rust))
             }
         };

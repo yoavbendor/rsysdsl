@@ -323,17 +323,26 @@ fn a_library_defines_neither_requirements_nor_parts_of_the_model() {
     }
 }
 
-/// The failure is a warning: an audit says it and passes (owner decision C3.0b).
+/// What an audit says of requirements that are not met: of a design they fail a strict audit, and
+/// only that one.
 fn failures(text: &str) -> Vec<(String, String)> {
-    let report = audit(text, None, true);
-    assert!(report.ok, "{:?}", report.findings);
-    let found = report.findings.into_iter();
-    let rules = ["requirement-fails", "requirement-not-judged"];
-    let found = found.filter(|f| rules.contains(&f.rule.as_str()));
-    found
-        .inspect(|f| assert_eq!(f.severity, Severity::Warning))
-        .map(|f| (f.element, f.message))
-        .collect()
+    let found = |strict| {
+        let report = audit(text, None, strict);
+        let rules = ["requirement-fails", "requirement-not-judged"];
+        let found = report.findings.into_iter();
+        let found: Vec<_> = found.filter(|f| rules.contains(&f.rule.as_str())).collect();
+        let errors = found.iter().filter(|f| f.severity == Severity::Error);
+        assert_eq!(report.ok, errors.count() == 0, "{found:?}");
+        found
+    };
+    let (strict, loose) = (found(true), found(false));
+    for f in &strict {
+        let by_design = !f.message.starts_with("the requirement's own values");
+        assert_eq!(f.severity == Severity::Error, by_design, "{f:?}");
+    }
+    assert!(loose.iter().all(|f| f.severity == Severity::Warning));
+    assert_eq!(strict.len(), loose.len());
+    strict.into_iter().map(|f| (f.element, f.message)).collect()
 }
 
 #[test]

@@ -95,7 +95,8 @@ pub struct AuditReport {
     /// evidence or has no value, `error` for a dimension mismatch, unresolved reference or
     /// parse failure. Owner decision (C3.0b): an `error` verdict is a `requirement-evaluation-error`
     /// finding that fails the audit under `--strict` (a warning otherwise); `fail` and `unknown`
-    /// never fail the audit; a `fail` is a `requirement-fails` warning.
+    /// never fail the audit; a `fail` is a `requirement-fails` warning. What a design supplies is
+    /// judged apart from this, and a design that does not meet its requirement fails `--strict`.
     #[serde(default)]
     pub requirement_evaluations: Vec<RequirementEvaluation>,
     /// What the audit could not verify: open TBDs and the requirement evaluation counts. A
@@ -459,6 +460,7 @@ fn audit_report(
         let findings = requirement_checks::findings(model, &evaluations, strict);
         (evaluations, findings)
     });
+    let requirements_ok = !of_requirements.iter().any(AuditFinding::is_error);
     findings.extend(of_requirements);
     let mut seen_ids: BTreeMap<String, String> = BTreeMap::new();
     let mut duplicate_req_ids = false;
@@ -487,11 +489,9 @@ fn audit_report(
 
     let total_requirements = index.defs.len();
     let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
-    let not_evaluated = |e: &RequirementEvaluation| e.verdict == Verdict::Error;
-    let strict_ok =
-        !strict || (val.warning_count == 0 && !requirement_evaluations.iter().any(not_evaluated));
     let ok = val.valid
-        && strict_ok
+        && (!strict || val.warning_count == 0)
+        && requirements_ok
         && orphan_requirements.is_empty()
         && unverified_constrained_requirements.is_empty()
         && !duplicate_req_ids;

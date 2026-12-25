@@ -5,15 +5,17 @@ use sysml_dsl::prelude::*;
 pub struct Rover {
     #[sysml::attr(default = 20.0, unit = "kg")]
     pub body: f64,
+    #[sysml::attr(default = 3.0, unit = "m")]
+    pub arm: f64,
     #[sysml::attr(default = 300.0, unit = "g")]
     pub payload: f64,
 }
 
-// BUG: 20 kg and 300 g are not 320 of anything.
+// BUG: the length of the arm is no mass.
 #[sysml::calc]
 pub fn total(rover: &Rover) -> f64 {
-    let payload = rover.payload;
-    rover.body + payload
+    let lever = rover.payload * rover.arm;
+    rover.body + lever
 }
 
 fn main() {}

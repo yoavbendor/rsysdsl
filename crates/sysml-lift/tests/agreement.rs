@@ -10,8 +10,8 @@ use std::fmt::Write;
 
 use sysml_analyze::expr_eval::{Evaluator, Value};
 
-/// What an expression is. The macros refuse sums and comparisons of two units, so the generator has
-/// to know them.
+/// What an expression is. The macros refuse sums and comparisons of two dimensions, so the generator
+/// has to know them. Masses are in kg and g, times in s and min.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Mass,
@@ -24,9 +24,18 @@ const KINDS: [Kind; 3] = [Mass, Time, Ratio];
 /// Where an expression stands: other names, and in a calc more things are allowed.
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
+    /// A calc of plain numbers.
     Calc,
+    /// A calc of the event and the subject, whose fields have units.
+    Form,
     Constraint,
     Guard,
+}
+
+impl Place {
+    fn is_calc(self) -> bool {
+        matches!(self, Place::Calc | Place::Form)
+    }
 }
 
 /// How strongly the outermost operator of a text binds, as in Rust.
@@ -78,6 +87,12 @@ impl Gen {
         let text = match self.place {
             Place::Guard if event.contains(&name) => format!("event.{name}"),
             Place::Guard => format!("subject.{name}"),
+            Place::Form if event.contains(&name) => match name {
+                "load" => "event.load.value()".to_string(),
+                _ => format!("event.{name}"),
+            },
+            Place::Form if name == "delay" => "subject.delay.value()".to_string(),
+            Place::Form => format!("subject.{name}"),
             _ => name.to_string(),
         };
         (text, ATOM)
@@ -97,17 +112,13 @@ impl Gen {
         if kind == Ratio && self.below(4) == 0 {
             let literal = self.pick(&["0.5", "2.0", "3.0", "1e-3", "7.25", "1000.0", "0.0"]);
             // `(0.5).round()` needs to know the type.
-            let ty = if self.place == Place::Calc {
-                "_f64"
-            } else {
-                ""
-            };
+            let ty = if self.place.is_calc() { "_f64" } else { "" };
             return (format!("{literal}{ty}"), ATOM);
         }
         match kind {
             Mass => self.field(&["load"], &["limit"]),
             Time => self.field(&["wait"], &["delay"]),
-            Ratio if self.place != Place::Calc && self.below(4) == 0 => {
+            Ratio if !self.place.is_calc() && self.below(4) == 0 => {
                 (self.pick(&["2", "10"]).into(), ATOM)
             }
             Ratio if self.place == Place::Calc && self.below(3) == 0 => (
@@ -161,7 +172,7 @@ impl Gen {
                 };
                 (format!("if {} {{ {} }} else {otherwise}", c.0, a.0), ANY)
             }
-            9 | 10 if self.place == Place::Calc => self.function(kind, d),
+            9 | 10 if self.place.is_calc() => self.function(kind, d),
             _ => self.leaf(kind),
         }
     }
@@ -169,7 +180,7 @@ impl Gen {
     /// In guards and constraints a field can be a `Quantity`, which rustc does not let stand beside a
     /// `f64` in the branches of an `if` and around `==`. A product is always a `f64`.
     fn plain(&mut self, e: Text) -> Text {
-        match self.place != Place::Calc && e.1 == ATOM {
+        match !self.place.is_calc() && e.1 == ATOM {
             true => (format!("1.0 * {}", e.0), PRODUCT),
             false => e,
         }
@@ -197,7 +208,7 @@ impl Gen {
             2 if kind == Ratio => format!("{of}.floor()"),
             3 if kind == Ratio => format!("{of}.abs().sqrt()"),
             4 if kind == Ratio => format!("{of}.round()"),
-            5 if self.calcs > 0 => {
+            5 if self.calcs > 0 && self.place == Place::Calc => {
                 let i = self.below(self.calcs.min(40));
                 format!(
                     "calc_{i}({}, delay, limit, wait, gain, share, steps, count, on)",
@@ -261,6 +272,14 @@ impl Gen {
         let kind = KINDS[self.below(3)];
         let result = self.number(kind, 4).0;
         self.locals.clear();
+        if self.place == Place::Form {
+            return format!(
+                "    #[sysml::calc]
+    pub fn form_{i}(event: &Event, subject: &Subject) -> f64 {{
+{body}        {result}
+    }}\n"
+            );
+        }
         self.calcs = i + 1;
         format!(
             "    #[sysml::calc]
@@ -287,6 +306,9 @@ fn program(seed: u64, count: usize) -> String {
         let _ = writeln!(checks, "    t.calc(\"calc{i}\", |p| m::calc_{i}(p.load, p.delay, p.limit, p.wait, p.gain, p.share, p.steps, p.count, p.on));");
     }
     for i in 0..count / 2 {
+        g.place = Place::Form;
+        model += &g.calc(i);
+        let _ = writeln!(checks, "    t.form(\"form{i}\", m::form_{i});");
         g.place = Place::Constraint;
         let e = g.truth(4).0;
         let _ = writeln!(
@@ -296,15 +318,15 @@ fn program(seed: u64, count: usize) -> String {
     #[derive(Debug, Clone, Copy)]
     pub struct Req{i} {{
         #[sysml::attr(unit = \"kg\")] pub load: Quantity<f64>,
-        #[sysml::attr(unit = \"kg\")] pub limit: f64,
+        #[sysml::attr(unit = \"g\")] pub limit: f64,
         #[sysml::attr(unit = \"s\")] pub wait: f64,
-        #[sysml::attr(unit = \"s\")] pub delay: Quantity<f64>,
+        #[sysml::attr(unit = \"min\")] pub delay: Quantity<f64>,
         #[sysml::attr(dimensionless)] pub share: f64,
         #[sysml::attr(dimensionless)] pub gain: f64,
         #[sysml::attr] pub on: bool,
     }}"
         );
-        let _ = writeln!(checks, "    t.truth(&m::Req{i}::requirement_def().require_constraints[0], |p| m::Req{i} {{ load: Quantity::new(p.load, \"kg\"), limit: p.limit, wait: p.wait, delay: Quantity::new(p.delay, \"s\"), share: p.share, gain: p.gain, on: p.on }}.evaluate());");
+        let _ = writeln!(checks, "    t.truth(&m::Req{i}::requirement_def().require_constraints[0], |p| m::Req{i} {{ load: Quantity::new(p.load, \"kg\"), limit: p.limit, wait: p.wait, delay: Quantity::new(p.delay, \"min\"), share: p.share, gain: p.gain, on: p.on }}.evaluate());");
         g.place = Place::Guard;
         let e = g.truth(4).0;
         let _ = writeln!(
