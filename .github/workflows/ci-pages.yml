@@ -252,7 +252,7 @@ jobs:
         run: |
           python3 scripts/build-network-live.py crates/sysml-net/sysml/NetSensorsRef.sysml -o _site/network-live.html
           python3 scripts/check-network-live.py _site/network-live.html
-          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 5000 -o _site/network-live-rolling.html
+          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 4700 -o _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html --serve target/release/rsysdsl
 
