@@ -175,8 +175,10 @@ two levels down (`rover.battery.charge`), because a macro cannot look up the typ
 refuses only what has none (`°C` with `K`, whole numbers); the SysML text keeps the formula as written. The
 agreement test now mixes `kg` with `g` and `s` with `min`. It found that the evaluator took an attribute without a
 unit for one with an unknown unit, so that `mass * share + 300 [g]` was added without a factor. The library's
-`ThermalMass` had its temperature as a plain number; it is in `°C` now. Still open: a parameter that is a plain
-`f64` has no unit in Rust, while the evaluator knows the one of the argument.
+`ThermalMass` had its temperature as a plain number; it is in `°C` now. A parameter that is a plain `f64`
+followed: each call checks the formulas inside with the units of its arguments. Nothing is converted there
+(the function does not know from what), so another unit than the formula needs does not compile, and the
+result has its unit where it is used.
 
 **What 1.5 and 1.7 found**, all fixed, each with a test:
 
@@ -203,16 +205,19 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
 - Most gates of the audit (what blocks `preliminary`, `detailed`, `release`; what a strict audit refuses) had
   no test. All were right. `audit_gates.rs` now adds one fault at a time to a model that clears them all.
 - Comparisons in the state search that could never matter, and one formula written three times: removed.
-- For phase 2: a plain list of steps can be stored in two ways in the model (`steps` or `body`) with the same
-  text; one would do.
+- A plain list of steps could be stored in two ways in the model (`steps` or `body`) with the same text.
+  **Fixed on 2026-12-25**: there is only `body`. Old JSON files are still read.
 
-Of 825 bugs planted in the five files, 33 go unnoticed: 31 change only speed or nothing at all, 2 still need
-a test. The reason stands beside each.
+Of 825 bugs planted in the five files, 31 go unnoticed, because they change only speed or nothing at all. The
+reason stands beside each. One more needed a test; writing it showed a real loss:
+`do action stop ::> halt { in x = 1; }` in a transition came back as `do halt`. Fixed on 2026-12-25.
 
-`scripts/planted-bugs.py` holds the list of files. CI runs a quarter of it every
-week, not every night as planned: a night would cost more minutes than the rest of the CI together.
-`tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Still to join:
-`expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
+`scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
+week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
+`tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Since
+2026-12-25 the list also has the formulas (`expr_eval.rs`, `expr_transpile.rs`), the software rules, the lifter
+and the writer of SysML. Not the other macros: a bug there needs a build of every
+model to show.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
 give wrong answers. The error must say exactly what to write.
@@ -239,8 +244,8 @@ Status on 2026-12-24: all six steps are done.
   `scripts/unused-public.py` runs in CI; `tests/unused-public.txt` has the 6 exceptions.
 - 2.6: no tag. The documents are in a commit of `main`, and [ARCHIVE.md](../../ARCHIVE.md) says what is where.
   `docs/eval/` stays: evaluation sets and scripts that can be run again.
-- Still there: two ways to store a plain list of steps. It changes the model's file format, so it needs its own
-  decision.
+- The two ways to store a plain list of steps are one since 2026-12-25 (see phase 1). The viewer gained from
+  it: it draws the steps of every action, also assignments, `if`, loops, `send` and `accept`.
 
 ### Phase 3: make it readable
 
@@ -257,6 +262,9 @@ Status on 2026-12-24: all six steps are done.
 - 3.3 and 3.4: from 279 functions over 60 lines to 214 (23,700 lines). The macros, the lifter, the Rust writer
   and the simulator's setup and reception are split. Still long: reports in `sysml-emit` (blast radius, safe
   states, audit, lint) and the CLI. The list may only shrink.
+- On 2026-12-25 the eleven longest followed: change impact, audit, lint, budgets, comparison with the documents,
+  coupled requirements, review and software rules in `sysml-analyze`; `check` and `net-sim` in the CLI. 156
+  functions over 60 lines (14,700 lines) remain, none over 200. The recorded outputs did not change.
 - Splitting showed five silent losses, each now fixed with a test: nested members the lifter passed over, a
   second definition with the same Rust name, what a typed parameter subsets, a calc without a result (its text
   could not be read back), and `end`, the base and attributes of a connection definition.
@@ -289,6 +297,8 @@ Status on 2026-12-24: all six steps are done.
   out of it: what the ends of a connection are connected to when they stand in its `{ .. }`, the third end, the direction,
   number and documentation of items, requirements inside parts, the values in a package-level `satisfy`. They are
   closed as well. Words that the model has no place for, such as `derived`, are now reported.
+  Since then two tests try every kind of element with every detail and every word that can stand on it (5,436
+  short texts, and 3,020 for the words): each comes back, or is reported.
 
 ### Phase 5: performance, once meaning is settled
 

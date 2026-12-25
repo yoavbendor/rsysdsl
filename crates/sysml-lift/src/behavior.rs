@@ -55,79 +55,6 @@ fn payload(p: &ast::PayloadPart) -> (Option<String>, Option<String>) {
     }
 }
 
-fn is_text(m: &ast::Member) -> bool {
-    matches!(
-        m.kind,
-        ast::MemberKind::Doc(_) | ast::MemberKind::Comment(_)
-    )
-}
-
-/// `action name : Type;`, which an `ActionStep` can hold.
-fn is_plain_step(m: &ast::Member) -> bool {
-    let ast::MemberKind::Usage(u) = &m.kind else {
-        return false;
-    };
-    let says_more = |s: &ast::FeatureSpecialization| !matches!(s, ast::FeatureSpecialization::TypedBy(types) if types.len() == 1);
-    u.kind == ast::UsageKind::Action
-        && matches!(u.detail, ast::UsageDetail::None)
-        && u.body.is_none()
-        && u.value.is_none()
-        && u.declaration.multiplicity.is_none()
-        && !u.declaration.specializations.iter().any(says_more)
-}
-
-fn is_start(m: &ast::Member) -> bool {
-    matches!(&m.kind, ast::MemberKind::InitialNode(name) if name.to_display_string() == "start")
-        && !m.leading_then
-}
-
-/// `then done;`
-fn is_done(m: &ast::Member) -> bool {
-    let ast::MemberKind::Usage(u) = &m.kind else {
-        return false;
-    };
-    matches!(&u.detail, ast::UsageDetail::Succession { source, target }
-        if source.as_ref().is_none_or(|s| s.target.is_unspelled())
-            && target_ref_to_string(&target.target) == "done")
-}
-
-/// `first start; then action a; action b; then done;`: a list of steps, with or without the start
-/// and the end.
-fn is_plain_body(body: &[ast::Member]) -> bool {
-    let mut steps: Vec<_> = body.iter().filter(|m| !is_text(m)).collect();
-    if steps.first().is_some_and(|m| is_start(m)) {
-        steps.remove(0);
-    }
-    if steps.last().is_some_and(|m| is_done(m)) {
-        steps.pop();
-    }
-    steps.into_iter().all(is_plain_step)
-}
-
-/// The parts of an action, which are actions in no order, and its steps: a list of steps can only
-/// have parts before its `first start;`. A single action with arguments is a step: a call.
-pub(crate) fn split_parts(body: &[ast::Member]) -> (&[ast::Member], &[ast::Member]) {
-    let start = body.iter().position(is_start).unwrap_or(body.len());
-    let (parts, steps) = body.split_at(start);
-    let is_part = |m: &ast::Member| match &m.kind {
-        ast::MemberKind::Usage(u) => {
-            let is_action = u.kind == ast::UsageKind::Action;
-            is_action && !m.leading_then && matches!(u.detail, ast::UsageDetail::None)
-        }
-        _ => is_text(m),
-    };
-    let is_call = |m: &ast::Member| match &m.kind {
-        ast::MemberKind::Usage(u) => !split_arguments(u, &mut Dropped::new()).0.is_empty(),
-        _ => false,
-    };
-    let actions: Vec<_> = body.iter().filter(|m| !is_text(m)).collect();
-    let one_call = matches!(actions[..], [one] if is_call(one));
-    match !one_call && parts.iter().all(is_part) && is_plain_body(steps) {
-        true => (parts, steps),
-        false => (&[], body),
-    }
-}
-
 /// The members of an action body in order. `doc` takes its documentation.
 pub(crate) fn lift_body(
     body: &[ast::Member],
@@ -305,29 +232,8 @@ pub(crate) fn lift_action_usage(u: &ast::Usage, dropped: &mut Dropped) -> Action
     }
     let (arguments, body) = split_arguments(u, dropped);
     au.arguments = arguments;
-    lift_steps(&body, &mut au, dropped);
+    au.body = lift_body(&body, &mut au.doc, dropped);
     au
-}
-
-/// Reads the members of an action's body: a list of steps where that is all it is.
-pub(crate) fn lift_steps(body: &[ast::Member], au: &mut ActionUsage, dropped: &mut Dropped) {
-    if !is_plain_body(body) {
-        au.body = lift_body(body, &mut au.doc, dropped);
-        return;
-    }
-    for m in body {
-        match &m.kind {
-            ast::MemberKind::Doc(d) => append_doc(&mut au.doc, &d.body),
-            ast::MemberKind::Comment(c) => append_doc(&mut au.doc, &c.body),
-            ast::MemberKind::Usage(u) if !is_done(m) => au.steps.push(ActionStep {
-                name: name_of(&u.declaration).unwrap_or_default(),
-                type_name: first_typed_by(&u.declaration).0,
-                is_then: m.leading_then,
-            }),
-            ast::MemberKind::Usage(_) => au.has_done = true,
-            _ => au.has_initial_start = true,
-        }
-    }
 }
 
 pub(crate) fn lift_transition(u: &ast::Usage, dropped: &mut Dropped) -> Option<Transition> {
@@ -366,11 +272,12 @@ pub(crate) fn lift_transition(u: &ast::Usage, dropped: &mut Dropped) -> Option<T
         }
     }
     if let Some(e) = effect.as_deref() {
-        let au = lift_action_usage(e, dropped);
-        if au.references.is_some() && au.type_name.is_none() && au.body.is_empty() {
-            t.effect = au.references;
-        } else if au != ActionUsage::default() {
-            t.effect_action = Some(au);
+        let mut au = lift_action_usage(e, dropped);
+        let references = au.references.take();
+        if au == ActionUsage::default() {
+            t.effect = references;
+        } else {
+            t.effect_action = Some(ActionUsage { references, ..au });
         }
     }
     for m in u.body.iter().flatten() {

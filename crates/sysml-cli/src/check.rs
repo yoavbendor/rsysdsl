@@ -122,262 +122,221 @@ pub fn parse_cargo_emit_info(cargo_toml: &str) -> (String, Option<String>) {
 
 /// Run the full `cargo check -> emit -> audit -> lint` pipeline on a model crate directory.
 pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, String> {
-    let dir = fs::canonicalize(crate_dir)
-        .map_err(|e| format!("cannot access '{}': {e}", crate_dir.display()))?;
-    let manifest = dir.join("Cargo.toml");
-    if !manifest.is_file() {
-        return Err(format!(
-            "no Cargo.toml found in '{}' (pass the model crate directory, e.g. `rsysdsl check ~/my_sys/my_model`)",
-            dir.display()
-        ));
-    }
-    let cargo_toml = fs::read_to_string(&manifest)
-        .map_err(|e| format!("failed to read '{}': {e}", manifest.display()))?;
-    let (pkg_name, declared_bin) = parse_cargo_emit_info(&cargo_toml);
-    let bin_name = declared_bin.or_else(|| {
-        if dir.join("src/bin/emit.rs").is_file() {
-            Some("emit".to_string())
-        } else {
-            None
-        }
-    });
-
-    // Stage 1: cargo check --message-format=json
-    let cargo_bin = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let check_out = Command::new(&cargo_bin)
-        .args(["check", "--manifest-path"])
-        .arg(&manifest)
-        .args(["--message-format=json", "--color=never"])
-        .output()
-        .map_err(|e| format!("failed to invoke cargo check: {e}"))?;
-
-    if !check_out.status.success() {
-        let mut diagnostics = Vec::new();
-        for line in String::from_utf8_lossy(&check_out.stdout).lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if v.get("reason").and_then(|r| r.as_str()) != Some("compiler-message") {
-                continue;
-            }
-            let Some(msg_obj) = v.get("message") else {
-                continue;
-            };
-            if msg_obj.get("level").and_then(|l| l.as_str()) != Some("error") {
-                continue;
-            }
-            let msg = msg_obj
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("compiler error");
-            if msg.starts_with("aborting due to") || msg.starts_with("could not compile") {
-                continue;
-            }
-            let rendered = msg_obj
-                .get("rendered")
-                .and_then(|r| r.as_str())
-                .unwrap_or("");
-            let primary = msg_obj
-                .get("spans")
-                .and_then(|s| s.as_array())
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|sp| sp.get("is_primary").and_then(|b| b.as_bool()) == Some(true))
-                        .or_else(|| arr.first())
-                });
-            let file = primary
-                .and_then(|sp| sp.get("file_name"))
-                .and_then(|f| f.as_str())
-                .map(str::to_string);
-            let line_num = primary
-                .and_then(|sp| sp.get("line_start"))
-                .and_then(|n| n.as_u64())
-                .map(|n| n as u32);
-            diagnostics.push(CheckDiagnostic {
-                stage: "rustc".into(),
-                severity: Severity::Error,
-                file,
-                line: line_num,
-                message: msg.to_string(),
-                fix: suggest_rustc_fix(msg, rendered),
-            });
-        }
-        if diagnostics.is_empty() {
-            let stderr = String::from_utf8_lossy(&check_out.stderr)
-                .trim()
-                .to_string();
-            diagnostics.push(CheckDiagnostic {
-                stage: "rustc".into(),
-                severity: Severity::Error,
-                file: None,
-                line: None,
-                message: if stderr.is_empty() {
-                    "cargo check failed".into()
-                } else {
-                    stderr
-                },
-                fix: "fix: run `cargo check` inside the crate directory to inspect build setup."
-                    .into(),
-            });
-        }
-        return Ok(CheckReport {
-            ok: false,
-            crate_dir: dir.display().to_string(),
-            stage_reached: "rustc".into(),
-            emitted_sysml: None,
-            readiness: None,
-            diagnostics,
-        });
-    }
-
-    // Stage 2: emit .sysml
-    let Some(bin_name) = bin_name else {
-        return Ok(CheckReport {
-            ok: true,
-            crate_dir: dir.display().to_string(),
-            stage_reached: "rustc".into(),
-            emitted_sysml: None,
-            readiness: None,
-            diagnostics: vec![],
-        });
+    let model = ModelCrate::open(crate_dir)?;
+    let mut report = CheckReport {
+        ok: false,
+        crate_dir: model.dir.display().to_string(),
+        stage_reached: "rustc".into(),
+        emitted_sysml: None,
+        readiness: None,
+        diagnostics: model.compile()?,
     };
-    let snake = pkg_name.replace('-', "_");
-    let sysml_path: PathBuf = dir.join("target").join(format!("{snake}.sysml"));
-    if let Some(parent) = sysml_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let Some(emitter) = &model.emitter else {
+        report.ok = report.diagnostics.is_empty();
+        return Ok(report);
+    };
+    if !report.diagnostics.is_empty() {
+        return Ok(report);
     }
-    let emit_out = Command::new(&cargo_bin)
-        .args(["run", "-q", "--manifest-path"])
-        .arg(&manifest)
-        .args(["--bin", &bin_name, "--", "-o"])
-        .arg(&sysml_path)
-        .arg("--omit-std")
-        .output()
-        .map_err(|e| format!("failed to invoke emit binary `{bin_name}`: {e}"))?;
-
-    if !emit_out.status.success() {
-        return Ok(CheckReport {
-            ok: false,
-            crate_dir: dir.display().to_string(),
-            stage_reached: "emit".into(),
-            emitted_sysml: None,
-            readiness: None,
-            diagnostics: vec![CheckDiagnostic {
-                stage: "emit".into(),
-                severity: Severity::Error,
-                file: Some("src/bin/emit.rs".into()),
-                line: None,
-                message: String::from_utf8_lossy(&emit_out.stderr).trim().to_string(),
-                fix: format!(
-                    "fix: verify `{bin_name}` builds and writes valid SysML via build_model()."
-                ),
-            }],
-        });
+    let text = model.text_file();
+    if let Some(problem) = model.emit(emitter, &text)? {
+        report.stage_reached = "emit".into();
+        report.diagnostics.push(problem);
+        return Ok(report);
     }
+    report.emitted_sysml = Some(text.display().to_string());
 
-    // Stage 3: strict OMG stdlib audit
-    let stdlib_dir = discover_omg_stdlib();
-    let all_units = crate::source::read_units_with_std(std::slice::from_ref(&sysml_path))?;
-    let lifted = lift_sysml_units(&all_units);
-    let audit = audit_units_with_lib(&all_units, &lifted.model, None, stdlib_dir.as_deref(), true);
-    let readiness = Some(audit.readiness.clone());
-    let mut diagnostics = Vec::new();
-    for f in &audit.findings {
-        diagnostics.push(CheckDiagnostic {
-            stage: "audit".into(),
-            severity: f.severity,
+    let units = crate::source::read_units_with_std(std::slice::from_ref(&text))?;
+    let lifted = lift_sysml_units(&units).model;
+    let library = discover_omg_stdlib();
+    let audit = audit_units_with_lib(&units, &lifted, None, library.as_deref(), true);
+    report.stage_reached = "audit".into();
+    report.readiness = Some(audit.readiness.clone());
+    report.diagnostics = audit.findings.iter().map(of_audit).collect();
+    if !audit.ok {
+        return Ok(report);
+    }
+    if !skip_lint {
+        let lint = lint_model(model.name.replace('-', "_"), &lifted);
+        report.stage_reached = "lint".into();
+        let shown = lint
+            .findings
+            .iter()
+            .filter(|f| f.severity != Severity::Info);
+        report.diagnostics.extend(shown.map(of_lint));
+        if !lint.clean {
+            return Ok(report);
+        }
+    }
+    let machines = sysml_sim::bfs::check_ir_state_machines(&lifted);
+    if !machines.is_empty() {
+        report.stage_reached = "model-check".into();
+    }
+    let unreachable: Vec<_> = machines.iter().flat_map(unreachable_states).collect();
+    report.ok = unreachable.is_empty();
+    report.diagnostics.extend(unreachable);
+    Ok(report)
+}
+
+impl CheckDiagnostic {
+    fn new(stage: &str, severity: Severity, message: String, fix: String) -> Self {
+        Self {
+            stage: stage.into(),
+            severity,
             file: None,
             line: None,
-            message: format!("[{}] {}: {}", f.rule, f.element, f.message),
-            fix: format!("fix: {}", audit_fix(f)),
-        });
-    }
-    if !audit.ok {
-        return Ok(CheckReport {
-            ok: false,
-            crate_dir: dir.display().to_string(),
-            stage_reached: "audit".into(),
-            emitted_sysml: Some(sysml_path.display().to_string()),
-            readiness,
-            diagnostics,
-        });
-    }
-
-    // Stage 4: lint
-    if !skip_lint {
-        let lint = lint_model(&snake, &lifted.model);
-        for f in &lint.findings {
-            if f.severity == Severity::Info {
-                continue;
-            }
-            diagnostics.push(CheckDiagnostic {
-                stage: "lint".into(),
-                severity: f.severity,
-                file: None,
-                line: None,
-                message: format!("[{}] {}: {}", f.code, f.element, f.message),
-                fix: format!("fix: {}", f.suggestion),
-            });
-        }
-        if !lint.clean {
-            return Ok(CheckReport {
-                ok: false,
-                crate_dir: dir.display().to_string(),
-                stage_reached: "lint".into(),
-                emitted_sysml: Some(sysml_path.display().to_string()),
-                readiness,
-                diagnostics,
-            });
+            message,
+            fix,
         }
     }
+}
 
-    // Stage 5: discrete BFS state-machine reachability check (zero extra tokens for small models)
-    let fsm_reports = sysml_sim::bfs::check_ir_state_machines(&lifted.model);
-    let mut fsm_failed = false;
-    for fsm in &fsm_reports {
-        let init_label = fsm.initial_state.as_deref().unwrap_or("<initial>");
-        for u in &fsm.unreachable_states {
-            fsm_failed = true;
-            diagnostics.push(CheckDiagnostic {
-                stage: "model-check".into(),
-                severity: Severity::Error,
-                file: None,
-                line: None,
-                message: format!(
-                    "[FSM-UNREACHABLE] {}::{}: state `{}` is unreachable from `{}`",
-                    fsm.package, fsm.state_machine, u, init_label
-                ),
-                fix: format!(
-                    "fix: add a `#[sysml::transition(..., to = {})]` reaching `{}` from `{}` in `{}`, or remove the unused state variant.",
-                    u, u, init_label, fsm.state_machine
-                ),
-            });
+/// The crate of a model.
+struct ModelCrate {
+    dir: PathBuf,
+    name: String,
+    /// The program in it that writes the SysML.
+    emitter: Option<String>,
+}
+
+impl ModelCrate {
+    fn open(dir: &Path) -> Result<Self, String> {
+        let path = fs::canonicalize(dir);
+        let dir = path.map_err(|e| format!("cannot access '{}': {e}", dir.display()))?;
+        let manifest = dir.join("Cargo.toml");
+        if !manifest.is_file() {
+            return Err(format!(
+                "no Cargo.toml found in '{}' (pass the model crate directory, e.g. `rsysdsl check ~/my_sys/my_model`)",
+                dir.display()
+            ));
         }
-    }
-    if fsm_failed {
-        return Ok(CheckReport {
-            ok: false,
-            crate_dir: dir.display().to_string(),
-            stage_reached: "model-check".into(),
-            emitted_sysml: Some(sysml_path.display().to_string()),
-            readiness,
-            diagnostics,
-        });
+        let text = fs::read_to_string(&manifest);
+        let text = text.map_err(|e| format!("failed to read '{}': {e}", manifest.display()))?;
+        let (name, declared) = parse_cargo_emit_info(&text);
+        let has_usual = dir.join("src/bin/emit.rs").is_file();
+        let emitter = declared.or_else(|| has_usual.then(|| "emit".to_string()));
+        Ok(Self { dir, name, emitter })
     }
 
-    Ok(CheckReport {
-        ok: true,
-        crate_dir: dir.display().to_string(),
-        stage_reached: if !fsm_reports.is_empty() {
-            "model-check".into()
-        } else if skip_lint {
-            "audit".into()
-        } else {
-            "lint".into()
-        },
-        emitted_sysml: Some(sysml_path.display().to_string()),
-        readiness,
-        diagnostics,
+    fn cargo(&self, command: &[&str]) -> Command {
+        let mut cargo = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+        cargo.args(command).arg("--manifest-path");
+        cargo.arg(self.dir.join("Cargo.toml"));
+        cargo
+    }
+
+    /// Compiles the model. Returns what is wrong with it.
+    fn compile(&self) -> Result<Vec<CheckDiagnostic>, String> {
+        let mut cargo = self.cargo(&["check"]);
+        cargo.args(["--message-format=json", "--color=never"]);
+        let run = cargo.output();
+        let run = run.map_err(|e| format!("failed to invoke cargo check: {e}"))?;
+        if run.status.success() {
+            return Ok(Vec::new());
+        }
+        let messages = String::from_utf8_lossy(&run.stdout);
+        let mut out: Vec<_> = messages.lines().filter_map(compiler_error).collect();
+        if out.is_empty() {
+            let text = String::from_utf8_lossy(&run.stderr);
+            let message = match text.trim() {
+                "" => "cargo check failed",
+                text => text,
+            };
+            let fix = "fix: run `cargo check` inside the crate directory to inspect build setup.";
+            let severity = Severity::Error;
+            out.push(CheckDiagnostic::new(
+                "rustc",
+                severity,
+                message.into(),
+                fix.into(),
+            ));
+        }
+        Ok(out)
+    }
+
+    fn text_file(&self) -> PathBuf {
+        let name = self.name.replace('-', "_");
+        self.dir.join("target").join(format!("{name}.sysml"))
+    }
+
+    /// Lets the model write itself to `file`. Returns what went wrong, if anything did.
+    fn emit(&self, emitter: &str, file: &Path) -> Result<Option<CheckDiagnostic>, String> {
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut cargo = self.cargo(&["run", "-q"]);
+        cargo.args(["--bin", emitter, "--", "-o"]);
+        let run = cargo.arg(file).arg("--omit-std").output();
+        let run = run.map_err(|e| format!("failed to invoke emit binary `{emitter}`: {e}"))?;
+        if run.status.success() {
+            return Ok(None);
+        }
+        let message = String::from_utf8_lossy(&run.stderr).trim().to_string();
+        let fix =
+            format!("fix: verify `{emitter}` builds and writes valid SysML via build_model().");
+        Ok(Some(CheckDiagnostic {
+            file: Some("src/bin/emit.rs".into()),
+            ..CheckDiagnostic::new("emit", Severity::Error, message, fix)
+        }))
+    }
+}
+
+/// The error in a line of the JSON that cargo writes.
+fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
+    let line: serde_json::Value = serde_json::from_str(line).ok()?;
+    let error = &line["message"];
+    if line["reason"] != "compiler-message" || error["level"] != "error" {
+        return None;
+    }
+    let message = error["message"].as_str().unwrap_or("compiler error");
+    if message.starts_with("aborting due to") || message.starts_with("could not compile") {
+        return None;
+    }
+    let spans = error["spans"].as_array().map_or(&[][..], Vec::as_slice);
+    let primary = spans.iter().find(|s| s["is_primary"] == true);
+    let at = primary.or(spans.first());
+    let fix = suggest_rustc_fix(message, error["rendered"].as_str().unwrap_or(""));
+    Some(CheckDiagnostic {
+        file: at.and_then(|s| Some(s["file_name"].as_str()?.to_string())),
+        line: at.and_then(|s| Some(s["line_start"].as_u64()? as u32)),
+        ..CheckDiagnostic::new("rustc", Severity::Error, message.into(), fix)
+    })
+}
+
+fn of_audit(f: &AuditFinding) -> CheckDiagnostic {
+    let message = format!("[{}] {}: {}", f.rule, f.element, f.message);
+    CheckDiagnostic::new(
+        "audit",
+        f.severity,
+        message,
+        format!("fix: {}", audit_fix(f)),
+    )
+}
+
+fn of_lint(f: &sysml_analyze::LintFinding) -> CheckDiagnostic {
+    let message = format!("[{}] {}: {}", f.code, f.element, f.message);
+    CheckDiagnostic::new(
+        "lint",
+        f.severity,
+        message,
+        format!("fix: {}", f.suggestion),
+    )
+}
+
+/// The states of a machine that no sequence of events leads to.
+fn unreachable_states(
+    machine: &sysml_sim::bfs::IrStateMachineReport,
+) -> impl Iterator<Item = CheckDiagnostic> + use<'_> {
+    let (package, name) = (&machine.package, &machine.state_machine);
+    let start = machine.initial_state.as_deref().unwrap_or("<initial>");
+    machine.unreachable_states.iter().map(move |state| {
+        let message = format!(
+            "[FSM-UNREACHABLE] {package}::{name}: state `{state}` is unreachable from `{start}`"
+        );
+        let fix = format!(
+            "fix: add a `#[sysml::transition(..., to = {state})]` reaching `{state}` from `{start}` in `{name}`, or remove the unused state variant."
+        );
+        CheckDiagnostic::new("model-check", Severity::Error, message, fix)
     })
 }
 

@@ -190,6 +190,8 @@ the trusted core gets a clear border there. Done: [HUMAN_REVIEW.md](../../HUMAN_
   `requirement-not-judged`.
 - **`attribute :>> power = power`** in the SysML we wrote means the requirement's own `power`. Now it says `Oven::power`.
 
-### Still open
+### Settled: formulas in quotes
 
-- A formula in quotes (`expr = "a + b"`) is text for rustc. `rsysdsl check` finds its unknown names.
+- In a part with values (`#[sysml::part(values)]`) a formula is Rust: rustc checks its names and units.
+- In a part without values, `expr = "a + b"` stays text for rustc, which has nothing there to compare it with.
+  `rsysdsl check` refuses unknown names and mixed units in it.

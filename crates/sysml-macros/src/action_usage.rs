@@ -117,9 +117,6 @@ impl UsageArgs {
                 subsets: #subsets,
                 doc: #doc.or(steps.doc),
                 arguments: ::std::vec![#(#arguments),*],
-                has_initial_start: steps.has_initial_start,
-                steps: steps.steps,
-                has_done: steps.has_done,
                 body: steps.body,
             }
         })

@@ -112,6 +112,8 @@ impl PortionUsage {
             name: u.name.unwrap_or_default(),
             type_names: u.type_names,
             subsets: u.subsets,
+            redefines: u.redefines,
+            multiplicity: u.multiplicity,
             doc: u.doc,
             assert_constraints: conditions.into_iter().map(Into::into).collect(),
             attributes: u.attributes,
@@ -125,9 +127,11 @@ impl PortionUsage {
     pub fn as_usage(&self) -> PartUsage {
         let p = self.clone();
         PartUsage {
-            name: Some(p.name),
+            name: Some(p.name).filter(|name| !name.is_empty()),
             type_names: p.type_names,
             subsets: p.subsets,
+            redefines: p.redefines,
+            multiplicity: p.multiplicity,
             doc: p.doc,
             attributes: p.attributes,
             nested_parts: p.parts,

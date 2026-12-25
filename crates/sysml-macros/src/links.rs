@@ -49,6 +49,7 @@ pub struct FlowArgs {
     to_sysml: Option<String>,
     is_abstract: bool,
     is_nonunique: bool,
+    subsets: Vec<String>,
     mult: Option<String>,
     /// `metadata = "stream"`: the word of a metadata definition, as in `#stream flow ..`.
     metadata: Vec<String>,
@@ -92,12 +93,13 @@ impl FlowArgs {
             "from_sysml" => self.from_sysml = text()?,
             "to_sysml" => self.to_sysml = text()?,
             "mult" => self.mult = text()?,
+            "subsets" => self.subsets.extend(text()?),
             "metadata" => self.metadata.extend(text()?),
             "doc" => self.doc = text()?,
             _ => {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "unknown key\nhelp: a flow has `name`, `flow` (its flow definition), `of` (what flows), `from`, `to`, `mult`, `metadata`, `doc`, `abstract`, `nonunique`, `set(field = value)` and `attrs(field(ty = \"..\"))`",
+                    "unknown key\nhelp: a flow has `name`, `flow` (its flow definition), `of` (what flows), `from`, `to`, `mult`, `subsets`, `metadata`, `doc`, `abstract`, `nonunique`, `set(field = value)` and `attrs(field(ty = \"..\"))`",
                 ))
             }
         }
@@ -115,7 +117,7 @@ impl FlowArgs {
         let mult = self.mult.as_deref().map(parse_multiplicity_str);
         let mult = quote_opt_mult(&mult);
         let (metadata, doc) = (quote_vec_str(&self.metadata), quote_opt_str(&self.doc));
-        let attributes = self.body.attributes()?;
+        let (attributes, subsets) = (self.body.attributes()?, quote_vec_str(&self.subsets));
         let usage = quote!(::sysml_dsl::ir::FlowUsage {
             name: #name,
             item_type: #of,
@@ -124,6 +126,7 @@ impl FlowArgs {
             type_name: #flow,
             is_abstract: #is_abstract,
             is_nonunique: #is_nonunique,
+            subsets: #subsets,
             multiplicity: #mult,
             metadata: #metadata,
             attributes: #attributes,

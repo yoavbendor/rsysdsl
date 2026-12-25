@@ -4,7 +4,7 @@
 //! The compiler finds the factor. Where the units are the same nothing is left of it in the program;
 //! where no factor leads from one to the other, the model does not compile.
 
-use crate::units::{rescale, unit_mismatch, DimVal};
+use crate::units::{rescale, unit_mismatch, DimVal, MsgBuf};
 use crate::Quantity;
 
 /// How a number gets from one unit into another.
@@ -43,6 +43,31 @@ impl Conversion {
     pub const fn is_needed(self) -> bool {
         self.from != self.to
     }
+}
+
+/// The check of a sum, a comparison or an assignment with a number that was passed to a calc or an
+/// action. The function does not know in which unit, but the call does: there has to be one unit, for
+/// nothing is converted inside.
+pub const fn assert_one_unit(
+    op: &str,
+    left: &str,
+    to: DimVal<'static>,
+    right: &str,
+    from: DimVal<'static>,
+) {
+    let mismatch = match unit_mismatch(op, left, to, right, from) {
+        None if to.same_scale(from) => return,
+        None => MsgBuf::new()
+            .push("mixed units in `")
+            .push(op)
+            .push("`: ")
+            .push_unit(left, to)
+            .push(", but ")
+            .push_unit(right, from)
+            .push("; a number that is passed is not converted\nhelp: pass it in that unit, or pass the object it belongs to"),
+        Some(message) => message,
+    };
+    panic!("{}", mismatch.as_str());
 }
 
 /// A number that a factor can be applied to.

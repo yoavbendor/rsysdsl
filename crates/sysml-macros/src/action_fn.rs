@@ -29,12 +29,11 @@ pub fn action_marker_path(action: &Path) -> Path {
     marker
 }
 
-pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
-    let kv: KvArgs = syn::parse2(args)?;
-    let sig = &func.sig;
-    let refuse = |span: proc_macro2::Span, what: &str| {
-        syn::Error::new(span, format!("{what} in #[sysml::action]\nhelp: {ALLOWED}"))
-    };
+fn refuse(span: proc_macro2::Span, what: &str) -> syn::Error {
+    syn::Error::new(span, format!("{what} in #[sysml::action]\nhelp: {ALLOWED}"))
+}
+
+fn check_signature(sig: &syn::Signature) -> syn::Result<()> {
     if let Some(t) = &sig.asyncness {
         let what = "`async` is not possible (a wait is a state with an `after` transition)";
         return Err(refuse(t.span, what));
@@ -46,6 +45,13 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
         let what = "a return value is not possible (use `&mut` parameters, or #[sysml::calc])";
         return Err(refuse(ty.span(), what));
     }
+    Ok(())
+}
+
+pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
+    let kv: KvArgs = syn::parse2(args)?;
+    let sig = &func.sig;
+    check_signature(sig)?;
     let rcfg = reflect_cfg(has_no_std_mode(&kv, &func.attrs));
     let ident = sig.ident.clone();
     let name = extract_sysml_name_override(&func.attrs)?
@@ -76,13 +82,13 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
         });
     }
     let steps = body.block(&func.block)?;
-    crate::one_unit::body(&func.sig, &mut func.block)?;
-    *func.block = crate::numbers::checked(*func.block);
     let (calcs, actions) = (body.calcs, body.actions);
     crate::tbd::reject_tbd(&func.attrs, "action")?;
     let doc = quote_opt_str(&extract_doc(&func.attrs));
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
     let marker = format_ident!("__sysml_action_marker_{}", ident);
+    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker)?;
+    *func.block = crate::numbers::checked(*func.block);
 
     Ok(quote! {
         #func
@@ -90,6 +96,8 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
         #[doc(hidden)]
         #[allow(non_camel_case_types)]
         pub struct #marker;
+
+        #in_units
 
         impl ::sysml_dsl::core_contracts::SysmlActionCore for #marker {
             const SYSML_NAME: &'static str = #name;

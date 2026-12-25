@@ -28,13 +28,28 @@ KNOWN = ROOT / "tests/planted-bugs.txt"
 
 # The trusted core: each file, the crate whose tests have to notice, and which of its integration tests
 # beside the unit tests (each bug costs a build and a run of all of them).
+LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavior_roundtrip"]
+LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),
     "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
+    "crates/sysml-analyze/src/audit/readiness.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
-    "crates/sysml-lift/src/behavior.rs": ("sysml-lift", ["behavior_roundtrip"]),
+    "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates"]),
+    "crates/sysml-ir/src/expr.rs": ("sysml-analyze", []),
+    "crates/sysml-analyze/src/sw_rules.rs": ("sysml-lift", ["software_rules"]),
+    "crates/sysml-macros/src/expr_transpile.rs": ("sysml-dsl", ["values", "behavior", "laws", "expr_eval_patterns"]),
+    # What SysML says is read, and written again.
+    "crates/sysml-lift/src/lift.rs": LIFT,
+    "crates/sysml-lift/src/lift/definitions.rs": LIFT,
+    "crates/sysml-lift/src/lift/parts.rs": LIFT,
+    "crates/sysml-lift/src/lift/usages.rs": LIFT,
+    "crates/sysml-lift/src/lift/words.rs": LIFT,
+    "crates/sysml-lift/src/behavior.rs": LIFT,
+    "crates/sysml-emit/src/emit.rs": LIFT,
+    "crates/sysml-emit/src/behavior.rs": LIFT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 
@@ -80,7 +95,7 @@ def main() -> None:
 
     results: dict[str, str] = {}
     for file in args.file or CORE:
-        found = plant(file, args.shard, args.jobs, args.out / Path(file).stem)
+        found = plant(file, args.shard, args.jobs, args.out / file.replace("/", "_"))
         counts = Counter(found.values())
         print(f"{file}: {len(found)} planted, {dict(counts)}", flush=True)
         results |= found

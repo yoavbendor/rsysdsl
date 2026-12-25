@@ -113,3 +113,50 @@ fn a_name_means_what_its_scope_makes_of_it() {
     let found = orphans(body);
     assert_eq!(found, ["Mass", "Noise", "Other::Power", "Reqs::Power"]);
 }
+
+/// Two packages each use a requirement by the name `limit`: which one is meant is up to the imports.
+#[test]
+fn requirements_in_use_that_share_a_name() {
+    let orphans_of = |import: &str, name: &str| {
+        let text = format!(
+            "package A {{ requirement def Mass; requirement limit : Mass; requirement def Extra; requirement other : Extra; }}
+             package B {{ requirement def Power; requirement limit : Power; package In {{ requirement def Noise; requirement hush : Noise; }} }}
+             package C {{ package In {{ requirement def Cost; requirement hush : Cost; }} }}
+             package Design {{ {import} part def P {{ satisfy {name}; }} }}"
+        );
+        let lifted = sysml_lift::lift_sysml_source("m.sysml", &text);
+        let report = sysml_analyze::audit_model("m", &lifted.model, None);
+        (report.orphan_requirements.join(" "), lifted.parse_errors)
+    };
+    for (import, name, satisfied) in [
+        ("private import A::*;", "limit", "Mass"),
+        ("private import B::*;", "limit", "Power"),
+        ("private import A::limit;", "limit", "Mass"),
+        ("private import B::limit;", "limit", "Power"),
+        ("private import B::**;", "limit", "Power"),
+        ("private import B::**;", "hush", "Noise"),
+        ("private import C::**;", "hush", "Cost"),
+        // An import that has nothing by that name does not count.
+        (
+            "private import A::other; private import B::*;",
+            "limit",
+            "Power",
+        ),
+        (
+            "private import C::*; private import B::limit;",
+            "limit",
+            "Power",
+        ),
+        // Two could be meant: an error, and none is.
+        ("", "limit", ""),
+        ("private import A::other;", "limit", ""),
+        ("private import B::*;", "hush", ""),
+    ] {
+        let all = ["Mass", "Extra", "Power", "Noise", "Cost"];
+        let (orphans, errors) = orphans_of(import, name);
+        let missing = all.iter().filter(|r| !orphans.contains(*r)).copied();
+        let missing = missing.collect::<Vec<_>>().join(" ");
+        assert_eq!(missing, satisfied, "{name} after `{import}`");
+        assert_eq!(errors.is_empty(), !satisfied.is_empty(), "{errors:?}");
+    }
+}

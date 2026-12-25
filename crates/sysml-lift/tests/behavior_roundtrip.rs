@@ -3,98 +3,14 @@
 mod common;
 
 use sysml_emit::emit_model;
-use sysml_ir::PackageMember;
+use sysml_ir::{ActionList, PackageMember};
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
     RoundTripDiff, RustDropped,
 };
 
 /// Written as the emitter writes, so that the whole text can be compared.
-const BEHAVIOR: &str = "\
-package Oven {
-    private import ScalarValues::*;
-    private import SI::*;
-    private import ISQ::*;
-
-    item def DoorOpened {
-        attribute angle : Real;
-    }
-
-    part def Oven {
-        attribute temperature : Real default 20.0;
-        attribute power : Real default 0.0;
-    }
-
-    action def Heat {
-        inout oven : Oven;
-        attribute step : Real = 0.5;
-        then assign oven.power := 1.0 - step;
-        then if oven.temperature > 200.0 {
-            assign oven.power := 0.0;
-            then send DoorOpened() to oven;
-        } else {
-            action more : Heat {
-                inout oven = oven;
-            }
-        }
-        then while oven.power > 0.0 {
-            assign oven.power := oven.power - 0.1;
-        } until oven.temperature > 250.0;
-        then for i in 1 .. 3 {
-            accept after 1.0 [s];
-        }
-        then accept d : DoorOpened;
-    }
-
-    action def Prepare {
-        first start;
-        then fork both;
-        then heat;
-        then light;
-        action heat : Heat;
-        action light;
-        first heat then sync;
-        join sync;
-        then decide warm;
-        if oven.temperature > 100.0 then done;
-        else heat;
-    }
-
-    action def Beep;
-
-    state def Baking {
-        entry action {
-            assign oven.power := 0.0;
-        }
-        then idle;
-        state idle;
-        state heating {
-            entry Beep;
-            do action heat : Heat;
-            exit action {
-                assign oven.power := 0.0;
-                then action beep : Beep;
-            }
-        }
-        state lit parallel {
-            state lamp {
-                entry;
-                then off;
-                state off;
-                state on;
-            }
-            state fan;
-        }
-        transition first idle accept after 1.5 [s] then heating;
-        transition first heating accept when oven.temperature > 220.0 if oven.power > 0.0 do Beep then idle;
-        transition first heating accept at tEnd then idle;
-        transition first heating accept d : DoorOpened if d.angle > 0.1 do action beep : Beep then idle;
-        transition first lit accept DoorOpened do action {
-            assign oven.power := 0.0;
-        } then idle;
-    }
-}
-";
+const BEHAVIOR: &str = include_str!("canonical/oven.sysml");
 
 fn compare(a: &str, b: &str) -> RoundTripDiff {
     let unit = |text: &str| [("oven.sysml".to_string(), text.to_string())];
@@ -130,6 +46,35 @@ fn the_order_of_actions_is_kept() {
             .collect();
         let again = again.join(" ");
         assert!(again.contains(body), "{body} is not in\n{again}");
+    }
+}
+
+/// What a transition does can be a name alone. With a name of its own, a type or an argument it is an action.
+#[test]
+fn an_effect_keeps_everything_beside_its_reference() {
+    for (effect, written) in [
+        ("halt", "halt"),
+        ("action ::> halt", "halt"),
+        ("action stop", "action stop"),
+        ("action stop : Stop", "action stop : Stop"),
+        ("action stop ::> halt", "action stop ::> halt"),
+        ("action stop : Stop ::> halt", "action stop : Stop ::> halt"),
+        (
+            "action stop ::> halt { in x = 1; }",
+            "action stop ::> halt { in x = 1; }",
+        ),
+        ("action ::> halt { in x = 1; }", "halt { in x = 1; }"),
+        ("action ::> halt[2]", "halt[2]"),
+    ] {
+        let text = format!(
+            "package P {{ action def Stop {{ in x : Real; }} part def Q {{ perform action halt : Stop; }}
+             state def S {{ state a; state b; transition t first a do {effect} then b; }} }}"
+        );
+        let model = lift_sysml_units(&[("m.sysml".into(), text)]).model;
+        let again = emit_model(&model);
+        let again = again.split_whitespace().collect::<Vec<_>>().join(" ");
+        let whole = format!("transition t first a do {written} then b;");
+        assert!(again.contains(&whole), "{whole} is not in\n{again}");
     }
 }
 
@@ -169,7 +114,7 @@ fn names_and_plain_steps_are_read() {
         assert!(again.contains(line), "{line} is not in\n{again}");
     }
     assert!(!again.contains("then action off"), "{again}");
-    // A list of actions is kept as such, anything else as a body.
+    // A list of actions is known as such, whatever else there is makes it a body.
     let blink = |text: &str| {
         let model = lift_sysml_units(&[("m.sysml".into(), text.into())]).model;
         let Some(PackageMember::PartDef(lamp)) = model.packages[0].members.last() else {
@@ -178,8 +123,8 @@ fn names_and_plain_steps_are_read() {
         lamp.performs.last().unwrap().detail.clone().unwrap()
     };
     let plain = blink(&text.replace("blink {", "blink { doc /* why */ /* and how */"));
-    assert_eq!((plain.steps.len(), plain.body.len()), (2, 0));
-    assert!(plain.has_initial_start && plain.has_done);
+    let list = ActionList::steps(&plain.body).unwrap();
+    assert!(list.has_start && list.steps.len() == 2 && list.has_done);
     assert_eq!(plain.doc.as_deref(), Some("why\nand how"));
     for other in [
         "assign x := 1;",
@@ -194,7 +139,8 @@ fn names_and_plain_steps_are_read() {
             "blink {",
             &format!("blink {{ doc /* why */ /* and how */ {other}"),
         ));
-        assert_eq!((full.steps.len(), full.body.len()), (0, 5), "{other}");
+        assert_eq!(full.body.len(), 5, "{other}");
+        assert_eq!(ActionList::steps(&full.body), None, "{other}");
         assert_eq!(full.doc.as_deref(), Some("why\nand how"));
     }
     let without_end = text.replace(" then done;", "");
@@ -462,4 +408,25 @@ fn the_name_of_a_satisfy_is_kept() {
     }
     let (_, dropped) = to_rust(text);
     assert!(dropped.is_empty(), "{dropped:?}");
+}
+
+/// `Ring` is called by a state machine and its two parts have no order: no function, but a type that
+/// has both.
+#[test]
+fn an_action_that_is_called_keeps_its_parts() {
+    let text = "package P {
+    action def Hum;
+    action def Ring { action low : Hum; action high : Hum; }
+    state def Bell {
+        entry; then off;
+        state off;
+        state on { do action ring : Ring; }
+        transition first off accept after 1.0 [s] then on;
+    }
+}";
+    let (rust, _) = to_rust(text);
+    for part in ["low", "high"] {
+        let line = format!("#[sysml::subaction(name = \"{part}\", action = Hum)]");
+        assert!(rust.contains(&line), "{line} is not in\n{rust}");
+    }
 }

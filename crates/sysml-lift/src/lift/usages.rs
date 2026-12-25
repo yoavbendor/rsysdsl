@@ -45,15 +45,19 @@ macro_rules! part_members {
 }
 
 impl PartMembers<'_> {
-    /// `:> name;` after a member says one more thing about it. Is `u` that?
-    fn add_subsets(&mut self, u: &ast::Usage, last: LastMember) -> bool {
-        let decl = &u.declaration;
-        let subsets = all_subsets(decl);
-        let says_more = decl.id.name.is_none()
-            && u.value.is_none()
-            && first_typed_by(decl).0.is_none()
-            && all_redefines(decl).is_empty()
-            && !subsets.is_empty();
+    /// A bare `:> name;` after a member says one more thing about it. Is `u` that?
+    fn add_subsets(&mut self, m: &ast::Member, u: &ast::Usage, last: LastMember) -> bool {
+        let bare = ast::FeatureDeclaration {
+            specializations: u.declaration.specializations.clone(),
+            ..Default::default()
+        };
+        let is_subset = |s| matches!(s, &ast::FeatureSpecialization::Subsets(_));
+        let subsets = all_subsets(&u.declaration);
+        let says_more = u.declaration == bare
+            && bare.specializations.iter().all(is_subset)
+            && !subsets.is_empty()
+            && u.prefix == ast::UsagePrefix::default()
+            && (m.visibility.is_none() && u.value.is_none() && u.body.is_none());
         let of_last = match last {
             LastMember::Part => self.parts.last_mut().map(|p| &mut p.subsets),
             LastMember::Requirement => self.requirements.last_mut().map(|r| &mut r.subsets),
@@ -140,7 +144,9 @@ impl LifterCtx {
                 to.attributes.push(self.attribute(at, m, u));
             }
             ast::UsageKind::Default => {
-                if !to.add_subsets(u, before) {
+                if to.add_subsets(m, u, before) {
+                    *last = before;
+                } else {
                     to.attributes.push(self.attribute(at, m, u));
                 }
             }
@@ -337,6 +343,8 @@ impl LifterCtx {
             name,
             type_names: all_typed_by(&u.declaration),
             subsets: all_subsets(&u.declaration),
+            redefines: all_redefines(&u.declaration),
+            multiplicity: multiplicity_of(u),
             ..Default::default()
         };
         for m in u.body.iter().flatten() {
@@ -436,6 +444,7 @@ impl LifterCtx {
         let name = name_of(&u.declaration.id).unwrap_or_else(|| "requirement".to_string());
         let at = at.inside(&name);
         let mut out = RequirementUsage {
+            is_ref: u.prefix.is_ref,
             short_name: short_name_of(&u.declaration.id),
             name: name.clone(),
             type_name: type_of(u),

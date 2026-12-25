@@ -104,6 +104,27 @@ impl Parse for DoActionArgs {
     }
 }
 
+/// `first start; then action burn : Burn; then done;`
+fn body_tokens(
+    steps: &[StepDecl],
+    has_start: bool,
+    has_done: bool,
+    checks: &mut Vec<TokenStream>,
+) -> Vec<TokenStream> {
+    let step = quote!(::sysml_dsl::ir::BodyStep);
+    let mut out = Vec::from_iter(has_start.then(|| quote!(#step::start())));
+    for s in steps {
+        let (name, is_then) = (s.name.to_string(), !s.is_unordered);
+        let ty = quote_opt_str(&s.action_type.as_ref().map(RefName::of));
+        if let Some(p) = &s.action_type {
+            checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
+        }
+        out.push(quote!(#step::action(::std::string::String::from(#name), #ty, #is_then)));
+    }
+    out.extend(has_done.then(|| quote!(#step::done())));
+    out
+}
+
 pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
@@ -165,36 +186,27 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         }
     }
 
-    let mut step_tokens = Vec::new();
     let mut step_checks = Vec::new();
-    for s in &step_decls {
-        let sname = s.name.to_string();
-        let stype = s.action_type.as_ref().map(RefName::of);
-        let stype_tok = quote_opt_str(&stype);
-        let is_unordered = s.is_unordered;
-        if let Some(p) = &s.action_type {
-            step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
-        }
-        step_tokens.push(quote! {
-            ::sysml_dsl::ir::ActionStep {
-                name: ::std::string::String::from(#sname),
-                type_name: #stype_tok,
-                is_then: !#is_unordered,
-            }
-        });
-    }
-
-    let mut subaction_tokens = Vec::new();
+    // `no_start`, `no_done`: the steps say nothing of the start or the end.
+    let has = |no: &str| !step_decls.is_empty() && !kv.has_flag(no);
+    let steps = body_tokens(
+        &step_decls,
+        has("no_start"),
+        has("no_done"),
+        &mut step_checks,
+    );
+    let mut parts = Vec::new();
     for sub in &subactions {
         if let Some(p) = &sub.action {
             step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
         }
-        subaction_tokens.push(sub.model());
+        let usage = sub.model();
+        parts.push(quote!(::sysml_dsl::ir::BodyStep {
+            is_then: false,
+            node: ::sysml_dsl::ir::ActionNode::Perform(::std::boxed::Box::new(#usage)),
+        }));
     }
 
-    // `no_start`, `no_done`: the steps say nothing of the start or the end.
-    let has_start = !step_decls.is_empty() && !kv.has_flag("no_start");
-    let has_done = !step_decls.is_empty() && !kv.has_flag("no_done");
     let ident = &item.ident;
     let spec_impls = specializes_paths.iter().map(|base| {
         quote! {
@@ -224,11 +236,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
                     doc: #doc_tok,
                     specializes: #spec_tok,
                     params: ::std::vec![#(#param_tokens),*],
-                    subactions: ::std::vec![#(#subaction_tokens),*],
-                    has_initial_start: #has_start,
-                    steps: ::std::vec![#(#step_tokens),*],
-                    has_done: #has_done,
-                    body: ::std::vec![],
+                    body: ::std::vec![#(#parts,)* #(#steps),*],
                     refinements: ::std::vec![#(#ref_tokens),*],
                 }
             }
@@ -279,38 +287,12 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     let mut action_checks = Vec::new();
     let do_action_tok = if let Some(da) = &do_action_args {
         let daname = &da.name;
-        let step_toks: Vec<TokenStream> = da
-            .steps
-            .iter()
-            .map(|s| {
-                let sname = s.name.to_string();
-                let stype = s.action_type.as_ref().map(RefName::of);
-                let stype_tok = quote_opt_str(&stype);
-                let is_unordered = s.is_unordered;
-                if let Some(p) = &s.action_type {
-                    let check = quote!(::sysml_dsl::core_contracts::assert_action_core::<#p>(););
-                    action_checks.push(check);
-                }
-                quote! {
-                    ::sysml_dsl::ir::ActionStep {
-                        name: ::std::string::String::from(#sname),
-                        type_name: #stype_tok,
-                        is_then: !#is_unordered,
-                    }
-                }
-            })
-            .collect();
         let has_steps = !da.steps.is_empty();
+        let steps = body_tokens(&da.steps, has_steps, has_steps, &mut action_checks);
         quote! {
             ::std::option::Option::Some(::sysml_dsl::ir::ActionUsage {
                 name: ::std::string::String::from(#daname),
-                type_name: ::std::option::Option::None,
-                multiplicity: ::std::option::Option::None,
-                redefines: ::std::vec![],
-                has_initial_start: #has_steps,
-                steps: ::std::vec![#(#step_toks),*],
-                has_done: #has_steps,
-                doc: ::std::option::Option::None,
+                body: ::std::vec![#(#steps),*],
                 ..::std::default::Default::default()
             })
         }

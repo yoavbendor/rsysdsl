@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, PackageMember, Severity, Verdict};
+use sysml_ir::{Model, Package, PackageMember, Severity, Verdict};
 
 use sysml_ir::is_sysml_std_package;
 
@@ -119,252 +119,37 @@ fn reconcile(
     corpus_dir: Option<&Path>,
     min_entity_coverage_pct: f64,
 ) -> ReconcileReport {
+    let docs = document_names(kg);
+    let mut content = Content::default();
     let mut findings = Vec::new();
-
-    // Collect non-library model elements (PartDefs, InterfaceDefs, RequirementDefs)
-    let mut model_names: BTreeSet<String> = BTreeSet::new();
-    let mut model_names_lower: BTreeMap<String, String> = BTreeMap::new();
-    let mut all_docs_text = String::new();
-    let mut total_elements = 0usize;
-    let mut cited_elements = 0usize;
-
-    // Collect known doc basenames from KG for citation matching
-    let mut kg_doc_stems: BTreeSet<String> = BTreeSet::new();
-    for ent in kg.entities.values() {
-        for d in &ent.docs_covered {
-            if let Some(fname) = Path::new(d).file_name().and_then(|s| s.to_str()) {
-                kg_doc_stems.insert(fname.to_lowercase());
-                if let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str()) {
-                    kg_doc_stems.insert(stem.to_lowercase());
-                }
-            }
-        }
+    for pkg in model.packages.iter().filter(|p| !is_sysml_std_package(p)) {
+        content.add(pkg, &docs, &mut findings);
     }
-
-    for pkg in &model.packages {
-        if is_sysml_std_package(pkg) {
-            continue;
-        }
-        for member in &pkg.members {
-            match member {
-                PackageMember::PartDef(p) => {
-                    model_names.insert(p.name.clone());
-                    model_names_lower.insert(p.name.to_lowercase(), p.name.clone());
-                    total_elements += 1;
-                    let doc_str = p.doc.as_deref().unwrap_or("");
-                    all_docs_text.push_str(doc_str);
-                    all_docs_text.push('\n');
-                    for t in &p.tbd {
-                        all_docs_text.push_str(&t.reason);
-                        all_docs_text.push('\n');
-                    }
-                    if has_citation(doc_str, &kg_doc_stems) || !p.tbd.is_empty() {
-                        cited_elements += 1;
-                    } else {
-                        findings.push(ReconcileFinding {
-                            code: "R003".into(),
-                            severity: Severity::Info,
-                            element: format!("{}::{}", pkg.name, p.name),
-                            message: format!("part `{}` has no document provenance citation", p.name),
-                            suggested_fix: format!(
-                                "add `.provenance(\"<doc> §<section>\")` or `/// Provenance: ...` on `{}`",
-                                p.name
-                            ),
-                        });
-                    }
-                }
-                PackageMember::RequirementDef(r) => {
-                    model_names.insert(r.name.clone());
-                    model_names_lower.insert(r.name.to_lowercase(), r.name.clone());
-                    if let Some(sn) = &r.short_name {
-                        model_names.insert(sn.clone());
-                    }
-                    total_elements += 1;
-                    let combined = format!(
-                        "{} {}",
-                        r.doc.as_deref().unwrap_or(""),
-                        r.rationale.as_deref().unwrap_or("")
-                    );
-                    all_docs_text.push_str(&combined);
-                    all_docs_text.push('\n');
-                    if has_citation(&combined, &kg_doc_stems) || !r.tbd.is_empty() {
-                        cited_elements += 1;
-                    } else {
-                        findings.push(ReconcileFinding {
-                            code: "R003".into(),
-                            severity: Severity::Info,
-                            element: format!("{}::{}", pkg.name, r.name),
-                            message: format!(
-                                "requirement `{}` has no document provenance citation",
-                                r.name
-                            ),
-                            suggested_fix: format!(
-                                "cite source document in doc/rationale for `{}`",
-                                r.name
-                            ),
-                        });
-                    }
-                }
-                PackageMember::InterfaceDef(i) => {
-                    model_names.insert(i.name.clone());
-                    model_names_lower.insert(i.name.to_lowercase(), i.name.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // 1 & 2. Entity coverage + alias drift
-    let mut matched_entities = 0usize;
-    let mut missing_entities = 0usize;
-    let mut alias_drift_count = 0usize;
-
-    for (canonical, ent) in &kg.entities {
-        if model_names.contains(canonical)
-            || model_names_lower.contains_key(&canonical.to_lowercase())
-        {
-            matched_entities += 1;
-        } else {
-            // Check if the model accidentally used one of the non-canonical aliases
-            let mut drifted: Option<(String, String)> = None;
-            for alias in ent.aliases_observed.keys() {
-                let norm = normalize_ident(alias);
-                if let Some(actual) = model_names_lower.get(&norm) {
-                    drifted = Some((actual.clone(), alias.clone()));
-                    break;
-                }
-            }
-            if let Some((actual_name, alias_used)) = drifted {
-                alias_drift_count += 1;
-                findings.push(ReconcileFinding {
-                    code: "R002".into(),
-                    severity: Severity::Warning,
-                    element: actual_name.clone(),
-                    message: format!(
-                        "model element `{actual_name}` uses alias `{alias_used}` instead of KG canonical name `{canonical}`"
-                    ),
-                    suggested_fix: format!("rename `{actual_name}` to `{canonical}` for corpus consistency"),
-                });
-            } else {
-                missing_entities += 1;
-                findings.push(ReconcileFinding {
-                    code: "R001".into(),
-                    severity: Severity::Warning,
-                    element: canonical.clone(),
-                    message: format!(
-                        "KG canonical entity `{canonical}` (cited in {} doc(s)) is not modeled",
-                        ent.doc_count
-                    ),
-                    suggested_fix: format!(
-                        "add `{canonical}` to the model or explicitly mark it out-of-scope"
-                    ),
-                });
-            }
-        }
-    }
-
-    // 4. Unresolved KG conflicts -> ready-to-paste #[sysml::tbd(...)]
-    let all_docs_lower = all_docs_text.to_lowercase();
-    let mut unresolved_conflicts = 0usize;
-    for c in &kg.conflicts_and_gaps {
-        let addressed = all_docs_lower.contains(&c.id.to_lowercase());
-        if !addressed {
-            unresolved_conflicts += 1;
-            let sev = if c.kind.contains("conflict") || c.kind.contains("incompatib") {
-                Severity::Warning
-            } else {
-                Severity::Info
-            };
-            findings.push(ReconcileFinding {
-                code: "R004".into(),
-                severity: sev,
-                element: c.id.clone(),
-                message: format!(
-                    "KG {} `{}` not yet recorded in model: {}",
-                    c.kind, c.id, c.summary
-                ),
-                suggested_fix: format!(
-                    "#[sysml::tbd(reason = \"{}: {} ({})\")]",
-                    c.id,
-                    c.summary.replace('"', "'"),
-                    c.source
-                ),
-            });
-        }
-    }
-
-    // 5. Optional stale-doc detection against corpus_dir/manifest.json
-    let mut stale_docs = 0usize;
-    if let Some(dir) = corpus_dir {
-        let manifest_path = dir.join("manifest.json");
-        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
-                    for f in files {
-                        let Some(rel) = f.get("path").and_then(|v| v.as_str()) else {
-                            continue;
-                        };
-                        let Some(expected_len) = f.get("bytes").and_then(|v| v.as_u64()) else {
-                            continue;
-                        };
-                        let full = dir.join(rel);
-                        match std::fs::metadata(&full) {
-                            Ok(meta) if meta.len() != expected_len => {
-                                stale_docs += 1;
-                                findings.push(ReconcileFinding {
-                                    code: "R005".into(),
-                                    severity: Severity::Error,
-                                    element: rel.to_string(),
-                                    message: format!(
-                                        "corpus document `{rel}` changed on disk (expected {expected_len} bytes, found {} bytes)",
-                                        meta.len()
-                                    ),
-                                    suggested_fix: "re-run KG extraction (`tools/corpus_kg/`) and re-reconcile affected elements".into(),
-                                });
-                            }
-                            Err(_) => {
-                                stale_docs += 1;
-                                findings.push(ReconcileFinding {
-                                    code: "R005".into(),
-                                    severity: Severity::Error,
-                                    element: rel.to_string(),
-                                    message: format!("corpus document `{rel}` is missing on disk"),
-                                    suggested_fix: "re-fetch corpus or remove stale citations"
-                                        .into(),
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let provenance_coverage_pct = if total_elements == 0 {
-        100.0
-    } else {
-        ((cited_elements as f64 / total_elements as f64) * 1000.0).round() / 10.0
-    };
-
-    let has_errors = findings.iter().any(|f| f.severity == Severity::Error);
+    let of_entities = entity_findings(&content, kg);
+    let count = |code: &str| of_entities.iter().filter(|f| f.code == code).count();
+    let (missing_entities, alias_drift_count) = (count("R001"), count("R002"));
+    let of_conflicts = conflict_findings(&content, kg);
+    let of_files = corpus_dir.map(stale_files).unwrap_or_default();
+    let (unresolved_conflicts, stale_docs) = (of_conflicts.len(), of_files.len());
+    findings.extend(of_entities.into_iter().chain(of_conflicts).chain(of_files));
 
     let kg_entities = kg.entities.len();
-    let raw_entity_coverage = if kg_entities == 0 {
-        100.0
-    } else {
-        matched_entities as f64 * 100.0 / kg_entities as f64
+    let matched_entities = kg_entities - missing_entities - alias_drift_count;
+    let coverage = match kg_entities {
+        0 => 100.0,
+        _ => matched_entities as f64 * 100.0 / kg_entities as f64,
     };
-    let entity_coverage_pct = (raw_entity_coverage * 10.0).round() / 10.0;
-
-    let status = if has_errors {
+    let provenance_coverage_pct = match content.elements {
+        0 => 100.0,
+        all => ((content.cited as f64 / all as f64) * 1000.0).round() / 10.0,
+    };
+    let status = if findings.iter().any(|f| f.severity == Severity::Error) {
         Verdict::Fail
-    } else if raw_entity_coverage + 1e-9 < min_entity_coverage_pct {
+    } else if coverage + 1e-9 < min_entity_coverage_pct {
         Verdict::Unknown
     } else {
         Verdict::Pass
     };
-
     ReconcileReport {
         ok: status == Verdict::Pass,
         status,
@@ -373,16 +158,187 @@ fn reconcile(
             matched_entities,
             missing_entities,
             alias_drift_count,
-            total_model_elements: total_elements,
-            cited_model_elements: cited_elements,
+            total_model_elements: content.elements,
+            cited_model_elements: content.cited,
             provenance_coverage_pct,
             kg_conflicts: kg.conflicts_and_gaps.len(),
             unresolved_conflicts,
             stale_docs,
-            entity_coverage_pct,
+            entity_coverage_pct: (coverage * 10.0).round() / 10.0,
         },
         findings,
     }
+}
+
+/// The file names of the documents, with and without their ending, in small letters.
+fn document_names(kg: &KgExport) -> BTreeSet<String> {
+    let docs = kg.entities.values().flat_map(|e| &e.docs_covered);
+    docs.flat_map(|d| [Path::new(d).file_name(), Path::new(d).file_stem()])
+        .filter_map(|name| Some(name?.to_str()?.to_lowercase()))
+        .collect()
+}
+
+/// What a model says, for the comparison with the documents.
+#[derive(Default)]
+struct Content {
+    names: BTreeSet<String>,
+    /// By the name in small letters.
+    by_lower: BTreeMap<String, String>,
+    text: String,
+    elements: usize,
+    cited: usize,
+}
+
+impl Content {
+    fn add(&mut self, pkg: &Package, docs: &BTreeSet<String>, out: &mut Vec<ReconcileFinding>) {
+        for m in &pkg.members {
+            let (kind, name, text, is_open) = match m {
+                PackageMember::PartDef(p) => {
+                    let text = p.doc.clone().unwrap_or_default();
+                    ("part", &p.name, text, &p.tbd)
+                }
+                PackageMember::RequirementDef(r) => {
+                    self.names.extend(r.short_name.clone());
+                    let [doc, why] = [&r.doc, &r.rationale].map(|t| t.as_deref().unwrap_or(""));
+                    ("requirement", &r.name, format!("{doc} {why}"), &r.tbd)
+                }
+                PackageMember::InterfaceDef(i) => {
+                    self.name(&i.name);
+                    continue;
+                }
+                _ => continue,
+            };
+            self.name(name);
+            self.elements += 1;
+            self.text.push_str(&text);
+            self.text.push('\n');
+            if kind == "part" {
+                for t in is_open {
+                    self.text.push_str(&t.reason);
+                    self.text.push('\n');
+                }
+            }
+            if has_citation(&text, docs) || !is_open.is_empty() {
+                self.cited += 1;
+                continue;
+            }
+            out.push(ReconcileFinding {
+                code: "R003".into(),
+                severity: Severity::Info,
+                element: format!("{}::{name}", pkg.name),
+                message: format!("{kind} `{name}` has no document provenance citation"),
+                suggested_fix: match kind {
+                    "part" => format!(
+                        "add `.provenance(\"<doc> §<section>\")` or `/// Provenance: ...` on `{name}`"
+                    ),
+                    _ => format!("cite source document in doc/rationale for `{name}`"),
+                },
+            });
+        }
+    }
+
+    fn name(&mut self, name: &str) {
+        self.names.insert(name.to_string());
+        self.by_lower.insert(name.to_lowercase(), name.to_string());
+    }
+}
+
+/// The things in the documents that the model lacks, or calls by another name.
+fn entity_findings(content: &Content, kg: &KgExport) -> Vec<ReconcileFinding> {
+    let mut out = Vec::new();
+    for (name, entity) in &kg.entities {
+        if content.names.contains(name) || content.by_lower.contains_key(&name.to_lowercase()) {
+            continue;
+        }
+        let mut aliases = entity.aliases_observed.keys();
+        let other = aliases.find_map(|alias| {
+            let actual = content.by_lower.get(&normalize_ident(alias))?;
+            Some((actual, alias))
+        });
+        out.push(match other {
+            Some((actual, alias)) => ReconcileFinding {
+                code: "R002".into(),
+                severity: Severity::Warning,
+                element: actual.clone(),
+                message: format!(
+                    "model element `{actual}` uses alias `{alias}` instead of KG canonical name `{name}`"
+                ),
+                suggested_fix: format!("rename `{actual}` to `{name}` for corpus consistency"),
+            },
+            None => ReconcileFinding {
+                code: "R001".into(),
+                severity: Severity::Warning,
+                element: name.clone(),
+                message: format!(
+                    "KG canonical entity `{name}` (cited in {} doc(s)) is not modeled",
+                    entity.doc_count
+                ),
+                suggested_fix: format!(
+                    "add `{name}` to the model or explicitly mark it out-of-scope"
+                ),
+            },
+        });
+    }
+    out
+}
+
+/// The conflicts between documents that the model does not mention.
+fn conflict_findings(content: &Content, kg: &KgExport) -> Vec<ReconcileFinding> {
+    let text = content.text.to_lowercase();
+    let conflicts = kg.conflicts_and_gaps.iter();
+    let open = conflicts.filter(|c| !text.contains(&c.id.to_lowercase()));
+    open.map(|c| ReconcileFinding {
+        code: "R004".into(),
+        severity: match c.kind.contains("conflict") || c.kind.contains("incompatib") {
+            true => Severity::Warning,
+            false => Severity::Info,
+        },
+        element: c.id.clone(),
+        message: format!(
+            "KG {} `{}` not yet recorded in model: {}",
+            c.kind, c.id, c.summary
+        ),
+        // Ready to paste.
+        suggested_fix: format!(
+            "#[sysml::tbd(reason = \"{}: {} ({})\")]",
+            c.id,
+            c.summary.replace('"', "'"),
+            c.source
+        ),
+    })
+    .collect()
+}
+
+/// The documents that are not what `manifest.json` in `dir` says.
+fn stale_files(dir: &Path) -> Vec<ReconcileFinding> {
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).unwrap_or_default();
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap_or_default();
+    let files = manifest["files"].as_array().into_iter().flatten();
+    let mut out = Vec::new();
+    for file in files {
+        let (Some(path), Some(expected)) = (file["path"].as_str(), file["bytes"].as_u64()) else {
+            continue;
+        };
+        let (message, fix) = match std::fs::metadata(dir.join(path)).map(|m| m.len()) {
+            Ok(size) if size == expected => continue,
+            Ok(size) => (
+                format!("corpus document `{path}` changed on disk (expected {expected} bytes, found {size} bytes)"),
+                "re-run KG extraction (`tools/corpus_kg/`) and re-reconcile affected elements",
+            ),
+            Err(_) => (
+                format!("corpus document `{path}` is missing on disk"),
+                "re-fetch corpus or remove stale citations",
+            ),
+        };
+        out.push(ReconcileFinding {
+            code: "R005".into(),
+            severity: Severity::Error,
+            element: path.to_string(),
+            message,
+            suggested_fix: fix.into(),
+        });
+    }
+    out
 }
 
 /// Render a [`ReconcileReport`] as clean Markdown.

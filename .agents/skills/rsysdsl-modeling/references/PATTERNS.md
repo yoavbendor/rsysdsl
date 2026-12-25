@@ -600,7 +600,7 @@ The design-space operators evaluate **your own** `require_constraint`s, so tell 
 | Requirement attribute = a budget total of the satisfying part | `bind(total_mass_kg = budget(mass))` (`mass`, `power`, `waste_heat`, `cost`), emitted with `@SysmlStdBudget::BudgetTotal`. |
 | A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `unknown`). |
 | A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
-| A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]` |
+| A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]`. The text is checked by `rsysdsl check`; in a `#[sysml::part(values)]` part write the formula in Rust, and `rustc` checks it. |
 | A measured operand | `#[sysml::attr(unit = "...", evidence)]`, no default: bound -> evaluated from the design; unbound -> `unknown` and listed as `unbound` (never counts as satisfied). |
 
 *Example values: never copy into a model; use `tbd_value` unless your source gives the value.*

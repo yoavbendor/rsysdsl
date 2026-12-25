@@ -24,6 +24,7 @@ pub mod safety_goals;
 mod safety_metadata;
 pub mod scope;
 mod scope_visit;
+pub(crate) mod stored_body;
 pub mod tbd;
 pub mod traits;
 pub mod usage;

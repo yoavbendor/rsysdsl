@@ -322,264 +322,283 @@ pub fn run_interactive_net_sim(
     capture: Option<CaptureRequest>,
     opts: InteractiveOptions,
 ) -> Result<(RunSummary, Observer, Option<CaptureResult>), String> {
-    let net = Network::from_spec(&spec)?;
-    let mut live = LiveSim::new(net)?;
+    let mut live = LiveSim::new(Network::from_spec(&spec)?)?;
     if let Some((dir, fmt)) = stream {
         live.stream_to(dir, fmt)?;
     }
-    let captured_ports = capture.map(|c| live.capture_ports(&c.ports, c.sink));
-    if matches!(&captured_ports, Some(p) if p.is_empty()) {
-        let all = live.sim().capture_paths();
-        let shown: Vec<&str> = all.iter().take(4).map(String::as_str).collect();
-        return Err(format!(
-            "no port matches the capture globs (ports are named like {}{})",
-            shown.join(", "),
-            if all.len() > 4 { ", ..." } else { "" }
-        ));
-    }
-
+    let captured_ports = capture.map(|c| capture_ports(&mut live, c)).transpose()?;
     let mut session = ControlSession::new(live);
     session.set_speed(opts.speed)?;
     session.set_paused(opts.start_paused);
-
-    let feed_rx = match (opts.feed_in, opts.feed_config) {
-        (Some(path), Some(cfg)) => {
-            let resp = session.handle(ControlRequest {
-                v: CONTROL_PROTOCOL_VERSION,
-                id: "cli-feed-init".into(),
-                actor: Some("cli".into()),
-                cmd: ControlCommand::FeedConfigure { config: cfg },
-            });
-            if !resp.ok {
-                return Err(resp
-                    .error
-                    .map_or_else(|| "failed to configure feed".into(), |e| e.message));
-            }
-            Some(spawn_feed_reader(path)?)
-        }
-        _ => None,
-    };
-    let mut feed_writer = match &opts.feed_out {
-        Some(p) => Some(open_feed_writer(p)?),
-        None => None,
-    };
-
-    let is_stdio_control = matches!(opts.control, Some(ControlEndpoint::Stdio));
+    let feed = opts.feed_in.zip(opts.feed_config);
+    let feed = feed.map(|(path, config)| start_feed(&mut session, path, config));
+    let feed = feed.transpose()?;
+    let feed_out = opts.feed_out.as_deref().map(open_feed_writer);
+    let feed_out = feed_out.transpose()?;
     let undelivered = Undelivered::default();
-    let (ctrl_rx, _cleanup) = match &opts.control {
-        Some(ep) => {
-            let (rx, cleanup) = spawn_control_server(ep, Arc::downgrade(&undelivered))?;
-            (Some(rx), Some(cleanup))
-        }
-        None => (None, None),
+    let control = opts.control.as_ref();
+    let control = control.map(|at| spawn_control_server(at, Arc::downgrade(&undelivered)));
+    let (control, _cleanup) = control.transpose()?.unzip();
+
+    let mut runner = Runner {
+        pace: Pace::new(&session)?,
+        session,
+        control,
+        stdin_closed: false,
+        feed_done: feed.is_none(),
+        feed,
+        feed_out,
     };
-
-    let wall_start = Instant::now();
-    let mut pacer = SpeedPacer::new(session.speed(), 0, session.live().sim().now_ns())?;
-    let mut last_paused = session.paused();
-    let mut last_speed = session.speed();
-    let mut last_sim = session.live().sim().now_ns();
-    let mut stdio_eof = false;
-    let mut feed_done = feed_rx.is_none();
-    let step_ns = 1_000_000u64;
-    let poll_dur = Duration::from_millis(2);
-
-    loop {
-        // 1. Drain control requests immediately (even when paused or waiting on feed watermark).
-        if let Some(rx) = &ctrl_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    CtrlMsg::Request { line, reply } => {
-                        let resp_json = session.handle_json(&line);
-                        let mut out_lines = vec![resp_json];
-                        for ev in session.drain_events() {
-                            if let Ok(s) = serde_json::to_string(&ev) {
-                                out_lines.push(s);
-                            }
-                        }
-                        let _ = reply.send(out_lines);
-                    }
-                    CtrlMsg::StdioEof => {
-                        stdio_eof = true;
-                    }
-                }
-            }
-        }
-
-        // Sync pacer on pause/resume, speed changes, or a restart (simulation time went back).
-        let now_wall = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        let now_sim = session.live().sim().now_ns();
-        if (last_paused && !session.paused())
-            || (session.speed() != last_speed)
-            || now_sim < last_sim
-        {
-            pacer.set_speed(session.speed(), now_wall, now_sim)?;
-        }
-        last_paused = session.paused();
-        last_speed = session.speed();
-        last_sim = now_sim;
-
-        // 2. Drain available PCAPNG feed bytes while the feeder has headroom.
-        //    When paused or paced slower than the producer, stopping here lets the bounded
-        //    sync_channel fill and back-pressure the OS pipe without dropping frames.
-        if let Some(rx) = &feed_rx {
-            while session
-                .feeder()
-                .is_none_or(|f| f.can_accept(64 * 1024, 1024))
-            {
-                match rx.try_recv() {
-                    Ok(FeedMsg::Bytes(b)) => {
-                        session.push_feed_bytes(&b)?;
-                    }
-                    Ok(FeedMsg::Eof) => {
-                        session.mark_feed_eof();
-                        feed_done = true;
-                        break;
-                    }
-                    Ok(FeedMsg::Err(e)) => return Err(format!("PCAPNG feed read error: {e}")),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        session.mark_feed_eof();
-                        feed_done = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 3. Advance simulation if running (not paused, not finished).
-        let duration_ns = (session.live().sim().duration_s() * 1e9).round() as u64;
-        let horizon_ns = session.feeder().map_or(u64::MAX, |f| f.sim_horizon_ns());
-        let mut did_work = false;
-        if !session.paused() && !session.finished() {
-            let wall_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-            let cur_ns = session.live().sim().now_ns();
-            let target_ns = pacer.target_sim_ns(wall_ns, horizon_ns, duration_ns);
-            if target_ns > cur_ns {
-                let slice_ns = cur_ns.saturating_add(step_ns).min(target_ns);
-                if let Some(feeder) = session.feeder_mut() {
-                    let _ = feeder.sim_horizon_ns();
-                }
-                // Drain feeder and advance via ControlSession's live sim.
-                let step_s = slice_ns as f64 * 1e-9;
-                let resp = session.handle(ControlRequest {
-                    v: CONTROL_PROTOCOL_VERSION,
-                    id: String::new(),
-                    actor: Some("runner".into()),
-                    cmd: ControlCommand::Step {
-                        dt_s: None,
-                        until_s: Some(step_s),
-                    },
-                });
-                if !resp.ok {
-                    return Err(resp
-                        .error
-                        .map_or_else(|| "simulation step failed".into(), |e| e.message));
-                }
-                did_work = true;
-            }
-        }
-
-        // 4. Flush outbound gPTP / SyncCredit PCAPNG bytes.
-        if let Some(w) = feed_writer.as_deref_mut() {
-            let out = session.poll_feed_tx(false);
-            if !out.is_empty() {
-                w.write_all(&out).map_err(|e| e.to_string())?;
-                w.flush().map_err(|e| e.to_string())?;
-            }
-        }
-
-        // 5. Exit checks.
-        if session.finished() || (is_stdio_control && stdio_eof) {
-            break;
-        }
-        if !session.paused() && session.live().sim().now_ns() >= duration_ns {
-            break;
-        }
-
-        // 6. Sleep briefly when idle (paused, waiting on feed watermark, or wall-clock paced).
-        if !did_work {
-            let wait = if !session.paused()
-                && session.speed() > 0.0
-                && horizon_ns > session.live().sim().now_ns()
-            {
-                let next_sim = session
-                    .live()
-                    .sim()
-                    .now_ns()
-                    .saturating_add(step_ns)
-                    .min(horizon_ns);
-                let w_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                Duration::from_nanos(pacer.sleep_ns_until(w_ns, next_sim)).min(poll_dur)
-            } else {
-                poll_dur
-            };
-            if let Some(rx) = &ctrl_rx {
-                if let Ok(msg) = rx.recv_timeout(wait) {
-                    match msg {
-                        CtrlMsg::Request { line, reply } => {
-                            let resp_json = session.handle_json(&line);
-                            let mut out_lines = vec![resp_json];
-                            for ev in session.drain_events() {
-                                if let Ok(s) = serde_json::to_string(&ev) {
-                                    out_lines.push(s);
-                                }
-                            }
-                            let _ = reply.send(out_lines);
-                        }
-                        CtrlMsg::StdioEof => stdio_eof = true,
-                    }
-                }
-            } else if !feed_done {
-                if let Some(rx) = &feed_rx {
-                    match rx.recv_timeout(wait) {
-                        Ok(FeedMsg::Bytes(b)) => {
-                            session.push_feed_bytes(&b)?;
-                        }
-                        Ok(FeedMsg::Eof) => {
-                            session.mark_feed_eof();
-                            feed_done = true;
-                        }
-                        Ok(FeedMsg::Err(e)) => return Err(format!("PCAPNG feed read error: {e}")),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            session.mark_feed_eof();
-                            feed_done = true;
-                        }
-                    }
-                }
-            } else if !wait.is_zero() {
-                thread::sleep(wait);
-            }
-        }
-    }
-
+    runner.run()?;
     wait_delivered(&undelivered);
+    runner.write_feed(true)?;
 
-    if let Some(w) = feed_writer.as_deref_mut() {
-        let out = session.poll_feed_tx(true);
-        if !out.is_empty() {
-            w.write_all(&out).map_err(|e| e.to_string())?;
-            w.flush().map_err(|e| e.to_string())?;
+    let Runner {
+        session,
+        stdin_closed,
+        ..
+    } = runner;
+    let is_cut_short = stdin_closed && session.paused() && !session.finished();
+    let mut live = session.into_live();
+    let summary = match is_cut_short {
+        true => live.stop()?,
+        false => live.finish()?,
+    };
+    let captured = captured_ports.map(|ports| {
+        let records = live.finish_capture();
+        let records = records.map_err(|e| format!("packet capture failed: {e}"))?;
+        Ok::<_, String>(CaptureResult { ports, records })
+    });
+    let captured = captured.transpose()?;
+    let (_, sim, _) = live.into_parts();
+    Ok((summary, sim.obs, captured))
+}
+
+/// Starts the capture. Returns the ports that it is at.
+fn capture_ports(live: &mut LiveSim, capture: CaptureRequest) -> Result<Vec<String>, String> {
+    let ports = live.capture_ports(&capture.ports, capture.sink);
+    if !ports.is_empty() {
+        return Ok(ports);
+    }
+    let all = live.sim().capture_paths();
+    let shown: Vec<&str> = all.iter().take(4).map(String::as_str).collect();
+    Err(format!(
+        "no port matches the capture globs (ports are named like {}{})",
+        shown.join(", "),
+        if all.len() > 4 { ", ..." } else { "" }
+    ))
+}
+
+/// Sends a command of the tool itself.
+fn command(session: &mut ControlSession, actor: &str, cmd: ControlCommand) -> Result<(), String> {
+    let response = session.handle(ControlRequest {
+        v: CONTROL_PROTOCOL_VERSION,
+        id: String::new(),
+        actor: Some(actor.into()),
+        cmd,
+    });
+    match response.error {
+        _ if response.ok => Ok(()),
+        Some(e) => Err(e.message),
+        None => Err("the simulator refused a command".into()),
+    }
+}
+
+fn start_feed(
+    session: &mut ControlSession,
+    path: PathBuf,
+    config: FeedConfig,
+) -> Result<mpsc::Receiver<FeedMsg>, String> {
+    command(session, "cli", ControlCommand::FeedConfigure { config })?;
+    spawn_feed_reader(path)
+}
+
+/// How far the simulation may go at one time, so that a command does not wait long.
+const STEP_NS: u64 = 1_000_000;
+/// How long to wait for something to happen.
+const POLL: Duration = Duration::from_millis(2);
+
+/// Simulation time against the time on the wall.
+struct Pace {
+    start: Instant,
+    pacer: SpeedPacer,
+    was_paused: bool,
+    speed: f64,
+    sim_ns: u64,
+}
+
+impl Pace {
+    fn new(session: &ControlSession) -> Result<Self, String> {
+        let sim_ns = session.live().sim().now_ns();
+        Ok(Self {
+            start: Instant::now(),
+            pacer: SpeedPacer::new(session.speed(), 0, sim_ns)?,
+            was_paused: session.paused(),
+            speed: session.speed(),
+            sim_ns,
+        })
+    }
+
+    fn wall_ns(&self) -> u64 {
+        self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64
+    }
+
+    /// Starts to count again after a pause, a new speed or a restart (time went back).
+    fn follow(&mut self, session: &ControlSession) -> Result<(), String> {
+        let sim_ns = session.live().sim().now_ns();
+        let goes_on = self.was_paused && !session.paused();
+        if goes_on || session.speed() != self.speed || sim_ns < self.sim_ns {
+            let wall_ns = self.wall_ns();
+            self.pacer.set_speed(session.speed(), wall_ns, sim_ns)?;
+        }
+        (self.was_paused, self.speed) = (session.paused(), session.speed());
+        self.sim_ns = sim_ns;
+        Ok(())
+    }
+}
+
+/// A simulation that is fed, paced and controlled while it runs.
+struct Runner {
+    session: ControlSession,
+    pace: Pace,
+    control: Option<mpsc::Receiver<CtrlMsg>>,
+    /// Nobody can send a command any more.
+    stdin_closed: bool,
+    feed: Option<mpsc::Receiver<FeedMsg>>,
+    feed_done: bool,
+    feed_out: Option<Box<dyn Write>>,
+}
+
+impl Runner {
+    fn run(&mut self) -> Result<(), String> {
+        loop {
+            // First, so that a paused simulation answers too.
+            while let Some(Ok(message)) = self.control.as_ref().map(|rx| rx.try_recv()) {
+                self.answer(message);
+            }
+            self.pace.follow(&self.session)?;
+            self.read_feed()?;
+            let end_ns = (self.session.live().sim().duration_s() * 1e9).round() as u64;
+            let feeder = self.session.feeder();
+            let horizon_ns = feeder.map_or(u64::MAX, |f| f.sim_horizon_ns());
+            let has_moved = self.advance(horizon_ns, end_ns)?;
+            self.write_feed(false)?;
+            let is_at_end = !self.session.paused() && self.now_ns() >= end_ns;
+            if self.session.finished() || self.stdin_closed || is_at_end {
+                return Ok(());
+            }
+            if !has_moved {
+                self.wait(horizon_ns)?;
+            }
         }
     }
 
-    let was_paused_eof = is_stdio_control && stdio_eof && session.paused() && !session.finished();
-    let mut live = session.into_live();
-    let summary = if was_paused_eof {
-        live.stop()?
-    } else {
-        live.finish()?
-    };
-    let result = match captured_ports {
-        None => None,
-        Some(ports) => {
-            let records = live
-                .finish_capture()
-                .map_err(|e| format!("packet capture failed: {e}"))?;
-            Some(CaptureResult { ports, records })
+    fn now_ns(&self) -> u64 {
+        self.session.live().sim().now_ns()
+    }
+
+    fn answer(&mut self, message: CtrlMsg) {
+        let (line, reply) = match message {
+            CtrlMsg::Request { line, reply } => (line, reply),
+            CtrlMsg::StdioEof => {
+                self.stdin_closed = true;
+                return;
+            }
+        };
+        let mut lines = vec![self.session.handle_json(&line)];
+        let events = self.session.drain_events();
+        lines.extend(events.iter().filter_map(|e| serde_json::to_string(e).ok()));
+        let _ = reply.send(lines);
+    }
+
+    /// Takes what has arrived, while the feeder has room. When it has none, the channel fills
+    /// up and the sender waits: no frame is dropped.
+    fn read_feed(&mut self) -> Result<(), String> {
+        loop {
+            let feeder = self.session.feeder();
+            let has_room = feeder.is_none_or(|f| f.can_accept(64 * 1024, 1024));
+            let Some(rx) = self.feed.as_ref().filter(|_| has_room) else {
+                return Ok(());
+            };
+            match rx.try_recv() {
+                Ok(FeedMsg::Bytes(bytes)) => {
+                    self.session.push_feed_bytes(&bytes)?;
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Ok(end) => return self.end_feed(Some(end)),
+                Err(mpsc::TryRecvError::Disconnected) => return self.end_feed(None),
+            }
         }
-    };
-    let (_, sim, _) = live.into_parts();
-    Ok((summary, sim.obs, result))
+    }
+
+    fn end_feed(&mut self, message: Option<FeedMsg>) -> Result<(), String> {
+        if let Some(FeedMsg::Err(e)) = message {
+            return Err(format!("PCAPNG feed read error: {e}"));
+        }
+        self.session.mark_feed_eof();
+        self.feed_done = true;
+        Ok(())
+    }
+
+    /// Simulates the next piece of time. Returns whether there was one.
+    fn advance(&mut self, horizon_ns: u64, end_ns: u64) -> Result<bool, String> {
+        if self.session.paused() || self.session.finished() {
+            return Ok(false);
+        }
+        let (now, wall) = (self.now_ns(), self.pace.wall_ns());
+        let target = self.pace.pacer.target_sim_ns(wall, horizon_ns, end_ns);
+        if target <= now {
+            return Ok(false);
+        }
+        let until_ns = now.saturating_add(STEP_NS).min(target);
+        let step = ControlCommand::Step {
+            dt_s: None,
+            until_s: Some(until_ns as f64 * 1e-9),
+        };
+        command(&mut self.session, "runner", step)?;
+        Ok(true)
+    }
+
+    /// Writes the frames that go out of the simulation (gPTP, credits).
+    fn write_feed(&mut self, is_last: bool) -> Result<(), String> {
+        let Some(out) = &mut self.feed_out else {
+            return Ok(());
+        };
+        let bytes = self.session.poll_feed_tx(is_last);
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let written = out.write_all(&bytes).and_then(|()| out.flush());
+        written.map_err(|e| e.to_string())
+    }
+
+    /// Waits for a command, for more of the feed, or until it is time for the next step.
+    fn wait(&mut self, horizon_ns: u64) -> Result<(), String> {
+        let now = self.now_ns();
+        let is_paced = !self.session.paused() && self.session.speed() > 0.0;
+        let time = match is_paced && horizon_ns > now {
+            true => {
+                let next = now.saturating_add(STEP_NS).min(horizon_ns);
+                let pacer = &self.pace.pacer;
+                Duration::from_nanos(pacer.sleep_ns_until(self.pace.wall_ns(), next)).min(POLL)
+            }
+            false => POLL,
+        };
+        if let Some(rx) = &self.control {
+            if let Ok(message) = rx.recv_timeout(time) {
+                self.answer(message);
+            }
+            return Ok(());
+        }
+        let Some(rx) = self.feed.as_ref().filter(|_| !self.feed_done) else {
+            thread::sleep(time);
+            return Ok(());
+        };
+        match rx.recv_timeout(time) {
+            Ok(FeedMsg::Bytes(bytes)) => self.session.push_feed_bytes(&bytes).map(|_| ()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+            Ok(end) => self.end_feed(Some(end)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => self.end_feed(None),
+        }
+    }
 }

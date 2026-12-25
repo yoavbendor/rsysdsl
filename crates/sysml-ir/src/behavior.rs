@@ -69,6 +69,112 @@ impl BodyStep {
         };
         nodes.into_iter().enumerate().map(step).collect()
     }
+
+    /// `first start;`
+    pub fn start() -> BodyStep {
+        BodyStep {
+            is_then: false,
+            node: ActionNode::First("start".into()),
+        }
+    }
+
+    /// `then done;`
+    pub fn done() -> BodyStep {
+        let target = "done".into();
+        BodyStep {
+            // The succession itself says `then`.
+            is_then: false,
+            node: ActionNode::Succession {
+                source: None,
+                target,
+            },
+        }
+    }
+
+    /// `then action name : Type;`
+    pub fn action(name: String, type_name: Option<String>, is_then: bool) -> BodyStep {
+        let usage = ActionUsage {
+            name,
+            type_name,
+            ..ActionUsage::default()
+        };
+        BodyStep {
+            is_then,
+            node: ActionNode::Perform(Box::new(usage)),
+        }
+    }
+
+    /// The action, if the step is one that is performed.
+    pub fn performed(&self) -> Option<&ActionUsage> {
+        match &self.node {
+            ActionNode::Perform(usage) => Some(usage),
+            _ => None,
+        }
+    }
+}
+
+/// `action a; first start; then action b : B; then done;`: a body that says no more than which
+/// actions there are, as `#[sysml::action]` on a struct does.
+#[derive(Debug, Default, PartialEq)]
+pub struct ActionList<'a> {
+    /// The parts of the action, in no order.
+    pub parts: Vec<&'a ActionUsage>,
+    pub has_start: bool,
+    /// Each with a name and a type at most.
+    pub steps: Vec<&'a BodyStep>,
+    pub has_done: bool,
+}
+
+impl<'a> ActionList<'a> {
+    /// A list of steps, with or without the start and the end.
+    pub fn steps(body: &'a [BodyStep]) -> Option<Self> {
+        let is_plain = |s: &BodyStep| {
+            s.performed().is_some_and(|u| {
+                let ActionUsage {
+                    name, type_name, ..
+                } = u.clone();
+                *s == BodyStep::action(name, type_name, s.is_then)
+            })
+        };
+        let has_start = body.first() == Some(&BodyStep::start());
+        let steps = &body[usize::from(has_start)..];
+        let has_done = steps.last() == Some(&BodyStep::done());
+        let steps = &steps[..steps.len() - usize::from(has_done)];
+        steps.iter().all(is_plain).then(|| Self {
+            parts: Vec::new(),
+            has_start,
+            steps: steps.iter().collect(),
+            has_done,
+        })
+    }
+
+    /// Parts, which can only stand before the start of the steps, and steps. A single action with
+    /// arguments is no part but a step: a call.
+    pub fn parts_and_steps(body: &'a [BodyStep]) -> Option<Self> {
+        let is_call = |s: &BodyStep| s.performed().is_some_and(|u| !u.arguments.is_empty());
+        if matches!(body, [one] if is_call(one)) {
+            return None;
+        }
+        let start = body.iter().position(|s| *s == BodyStep::start());
+        let (parts, steps) = body.split_at(start.unwrap_or(body.len()));
+        match (Self::unordered(parts), Self::steps(steps)) {
+            (Some(parts), Some(steps)) => Some(Self {
+                parts: parts.parts,
+                ..steps
+            }),
+            _ => Self::steps(body),
+        }
+    }
+
+    /// Actions in no order, whatever they say.
+    pub fn unordered(body: &'a [BodyStep]) -> Option<Self> {
+        let part = |s: &'a BodyStep| s.performed().filter(|_| !s.is_then);
+        let parts = body.iter().map(part).collect::<Option<_>>()?;
+        Some(Self {
+            parts,
+            ..Self::default()
+        })
+    }
 }
 
 /// Expressions are SysML text.
@@ -160,26 +266,25 @@ impl ControlKind {
     }
 }
 
-/// Every action type performed in `body`, nested steps included.
-pub fn performed_types(body: &[BodyStep]) -> Vec<&str> {
+/// Every action performed in `body`, those inside other steps included.
+pub fn performed(body: &[BodyStep]) -> Vec<&ActionUsage> {
     let mut out = Vec::new();
     for step in body {
         match &step.node {
             ActionNode::Perform(usage) => {
-                out.extend(usage.type_name.as_deref());
-                out.extend(usage.steps.iter().filter_map(|s| s.type_name.as_deref()));
-                out.extend(performed_types(&usage.body));
+                out.push(&**usage);
+                out.extend(performed(&usage.body));
             }
             ActionNode::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                out.extend(performed_types(then_body));
-                out.extend(else_body.iter().flat_map(|b| performed_types(b)));
+                out.extend(performed(then_body));
+                out.extend(else_body.iter().flat_map(|b| performed(b)));
             }
             ActionNode::While { body, .. } | ActionNode::For { body, .. } => {
-                out.extend(performed_types(body))
+                out.extend(performed(body))
             }
             _ => {}
         }

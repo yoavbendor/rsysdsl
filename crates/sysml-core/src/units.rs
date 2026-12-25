@@ -794,6 +794,16 @@ impl MsgBuf {
     }
 
     /// Append a dimension in base-SI form, e.g. `kg*m^2*s^-3`, `K`, or `1`.
+    /// `x` is in [kg]
+    pub const fn push_unit(self, src: &str, v: DimVal) -> Self {
+        let m = self.push("`").push(src).push("` is in ");
+        if v.label.is_empty() {
+            m.push("another multiple of ").push_dim(v.unit.dim)
+        } else {
+            m.push("[").push(v.label).push("]")
+        }
+    }
+
     pub const fn push_dim(self, dim: Dim) -> Self {
         // Conventional order: kg first (indices into the exponents of `Dim`)
         const ORDER: [usize; BASES] = [1, 0, 2, 3, 4, 5, 6, 7];
@@ -862,18 +872,8 @@ pub const fn unit_mismatch(
         return None;
     }
     let m = MsgBuf::new().push("mixed units in `").push(op).push("`: ");
-    let m = push_unit(m, lsrc, l).push(", but ");
-    let m = push_unit(m, rsrc, r);
+    let m = m.push_unit(lsrc, l).push(", but ").push_unit(rsrc, r);
     Some(m.push(", and no factor converts one to the other\nhelp: declare both in one unit"))
-}
-
-const fn push_unit(m: MsgBuf, src: &str, v: DimVal) -> MsgBuf {
-    let m = m.push("`").push(src).push("` is in ");
-    if v.label.is_empty() {
-        m.push("another multiple of ").push_dim(v.unit.dim)
-    } else {
-        m.push("[").push(v.label).push("]")
-    }
 }
 
 const fn dimension_message(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) -> MsgBuf {

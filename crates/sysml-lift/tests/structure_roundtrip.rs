@@ -243,6 +243,11 @@ fn requirement_usages() {
     );
 }
 
+#[test]
+fn rare_details() {
+    check_file("rare", "sysml-lift/tests/models/rare.sysml");
+}
+
 /// The ends of a connection definition, what is not an end, and what it specializes.
 #[test]
 fn connection_definitions() {
@@ -290,4 +295,28 @@ fn connected_ports_stay_checked() {
         assert!(rust.contains(ends), "`{ends}` is not in\n{rust}");
     }
     check_units("connected-ports", &units, &[]);
+}
+
+/// A model has no files, so a comment outside the packages goes into one of them.
+#[test]
+fn comments_outside_the_packages() {
+    let text = "/* First. */ package A { /* In. */ } /* Between. */ package B; /* Last. */";
+    let units = [("m.sysml".to_string(), text.to_string())];
+    let packages = lift_sysml_units(&units).model.packages;
+    let comments = |i: usize| -> Vec<&str> {
+        packages[i]
+            .comments
+            .iter()
+            .map(|c| c.body.as_str())
+            .collect()
+    };
+    assert_eq!(comments(0), ["First.", "In."]);
+    assert_eq!(comments(1), ["Between.", "Last."]);
+    check_units("comments-outside", &units, &[]);
+
+    // The package of another file is not about this comment.
+    let other = ("n.sysml".to_string(), "/* Alone. */".to_string());
+    let report = lift_sysml_units(&[units[0].clone(), other]);
+    let lost: Vec<_> = report.unsupported.iter().map(|u| u.kind.as_str()).collect();
+    assert_eq!(lost, ["comment"]);
 }

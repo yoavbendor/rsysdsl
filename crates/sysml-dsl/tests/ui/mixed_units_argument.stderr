@@ -1,0 +1,95 @@
+error[E0080]: evaluation panicked: mixed units in `+`: `rover.body` is in [kg], but `load` is in [g]; a number that is passed is not converted
+              help: pass it in that unit, or pass the object it belongs to
+  --> tests/ui/mixed_units_argument.rs:30:1
+   |
+30 | #[sysml::calc]
+   | ^^^^^^^^^^^^^^ evaluation of `__sysml_calc_marker_wrong_unit::RESULT` failed inside this call
+   |
+note: inside `__sysml_calc_marker_wrong_unit::in_units`
+  --> tests/ui/mixed_units_argument.rs:32:5
+   |
+32 |     with_body(rover, rover.payload)
+   |     ^^^^^^^^^
+note: inside `__sysml_calc_marker_with_body::in_units`
+  --> tests/ui/mixed_units_argument.rs:21:5
+   |
+21 |     rover.body + load
+   |     ^^^^^
+note: inside `assert_one_unit`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |     panic!("{}", mismatch.as_str());
+   |     ------------------------------- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_argument.rs:30:1
+   |
+30 | #[sysml::calc]
+   | ^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `sysml::calc` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: dimension mismatch in `+`: `a` [kg] has dimension kg, but `b` [m] has dimension m (both sides of comparisons, `+` and `-` must have the same dimension)
+  --> tests/ui/mixed_units_argument.rs:41:1
+   |
+41 | #[sysml::calc]
+   | ^^^^^^^^^^^^^^ evaluation of `__sysml_calc_marker_wrong_dimension::RESULT` failed inside this call
+   |
+note: inside `__sysml_calc_marker_wrong_dimension::in_units`
+  --> tests/ui/mixed_units_argument.rs:43:5
+   |
+43 |     passed_on(rover, rover.arm)
+   |     ^^^^^^^^^
+note: inside `__sysml_calc_marker_passed_on::in_units`
+  --> tests/ui/mixed_units_argument.rs:38:5
+   |
+38 |     sum(rover.body, extra)
+   |     ^^^
+note: inside `__sysml_calc_marker_sum::in_units`
+  --> tests/ui/mixed_units_argument.rs:16:5
+   |
+16 |     a + b
+   |     ^
+note: inside `assert_one_unit`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |     panic!("{}", mismatch.as_str());
+   |     ------------------------------- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_argument.rs:41:1
+   |
+41 | #[sysml::calc]
+   | ^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `sysml::calc` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: dimension mismatch in `+`: `rover.arm` [m] has dimension m, but `sum(rover.body, rover.body)` [kg] has dimension kg (both sides of comparisons, `+` and `-` must have the same dimension)
+  --> tests/ui/mixed_units_argument.rs:49:5
+   |
+49 |     rover.arm + sum(rover.body, rover.body)
+   |     ^^^^^ evaluation of `wrong_result::CONVERSION` failed inside this call
+   |
+note: inside `Conversion::between`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |             panic!("{}", message.as_str());
+   |             ------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_argument.rs:49:5
+   |
+49 |     rover.arm + sum(rover.body, rover.body)
+   |     ^^^^^

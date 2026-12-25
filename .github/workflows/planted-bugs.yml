@@ -1,7 +1,7 @@
 name: Planted bugs
 
-# Would a test notice a bug? Every week a quarter of the bugs that can be planted in the trusted core.
-# GitHub mails the owner when it fails. Not nightly: it takes longer than the whole test suite.
+# Would a test notice a bug? Every week an eighth of the bugs that can be planted in the trusted core,
+# in two halves side by side. GitHub mails the owner when it fails. Not nightly: it takes longer than the whole test suite.
 on:
   schedule:
     - cron: "17 4 * * 0"
@@ -17,6 +17,10 @@ jobs:
   planted-bugs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [0, 1]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
@@ -47,4 +51,4 @@ jobs:
       - name: Plant bugs and run the tests
         run: |
           cargo install cargo-mutants --version 27.1.0 --locked
-          scripts/planted-bugs.py --shard "$(( $(date +%s) / 604800 % 4 ))/4"
+          scripts/planted-bugs.py --shard "$(( $(date +%s) / 604800 % 8 * 2 + ${{ matrix.half }} ))/16"

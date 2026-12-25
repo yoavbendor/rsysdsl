@@ -281,12 +281,6 @@ fn record_action_def(qpkg: &str, a: &ActionDef, g: &mut SemanticGraph) {
         if a.is_abstract { "abstract:" } else { "" }
     ));
     specializations(&qa, &a.specializes, g);
-    for step in &a.steps {
-        g.behaviors.insert(format!("{qa} {step:?}"));
-    }
-    for sub in &a.subactions {
-        g.behaviors.insert(format!("{qa} {sub:?}"));
-    }
     for (i, step) in a.body.iter().enumerate() {
         let step = format!("{qa} step {i}: {step:?}");
         g.behaviors.insert(norm_numbers(&step));
@@ -325,20 +319,18 @@ fn record_requirement_def(qpkg: &str, r: &RequirementDef, g: &mut SemanticGraph)
 
 fn record_requirement_usage(qpkg: &str, ru: &RequirementUsage, g: &mut SemanticGraph) {
     let qr = format!("{qpkg}::{}", ru.name);
+    let ty = ru.type_name.as_deref().map(norm_simple_ref);
+    let mult = ru.multiplicity.as_ref().map(|m| m.render());
     g.requirement_usages.insert(format!(
-        "{qr} : {}",
-        ru.type_name
-            .as_deref()
-            .map(norm_simple_ref)
-            .unwrap_or_default()
+        "{}{qr}{} : {} :> {}",
+        if ru.is_ref { "ref " } else { "" },
+        mult.unwrap_or_default(),
+        ty.unwrap_or_default(),
+        ru.subsets.join(", ")
     ));
     attributes(&qr, &ru.attributes, g);
     for n in &ru.nested_requirements {
-        g.requirement_usages.insert(format!(
-            "{qr}.{} : {}",
-            norm_simple_ref(&n.name),
-            n.type_name.as_deref().unwrap_or("")
-        ));
+        record_requirement_usage(&qr, n, g);
     }
     satisfies(&qr, &ru.satisfies, g);
 }
@@ -593,7 +585,11 @@ fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
         PortionKind::Timeslice => "timeslice",
         PortionKind::Snapshot => "snapshot",
     };
-    let qp = format!("{owner}.{}", norm_simple_ref(&p.name));
+    let name = match p.redefines.first() {
+        Some(redefined) if p.name.is_empty() => redefined,
+        _ => &p.name,
+    };
+    let qp = format!("{owner}.{}", norm_simple_ref(name));
     g.portions.insert(format!("{kind}:{qp}"));
     constraints(&qp, &p.assert_constraints, g);
     attributes(&qp, &p.attributes, g);

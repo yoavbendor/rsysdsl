@@ -258,253 +258,203 @@ fn codependence(
     req_queries: &[String],
     delta_pct: f64,
 ) -> CodependenceReport {
-    let model_name = model_name.into();
-    let mut raw_reqs = Vec::new();
+    let mut raw = Vec::new();
     for pkg in &model.packages {
-        collect_reqs(pkg, "", &mut raw_reqs);
+        collect_reqs(pkg, "", &mut raw);
     }
-
-    let reqs: Vec<ReqEntry<'_>> = raw_reqs
-        .into_iter()
-        .map(|(pkg_name, qpkg, rdef)| {
-            let label = match &rdef.short_name {
-                Some(id) => format!("{id} ({})", rdef.name),
-                None => rdef.name.clone(),
-            };
-            let qname = format!("{qpkg}::{}", rdef.name);
-            let blast = compute_blast_radius("", model, &qname);
-            let satisfied_by: BTreeSet<String> = blast.satisfied_by.iter().cloned().collect();
-            let mut bindings = BTreeSet::new();
-            for b in &blast.bound_attributes {
-                bindings.insert(format!(
-                    "{}.{}",
-                    b.part,
-                    normalize_binding_path(&b.design_path)
-                ));
-            }
-            for bb in &blast.budget_bindings {
-                bindings.insert(format!("{}.budget({})", bb.part, bb.role));
-            }
-            let budget_contributors: BTreeSet<String> =
-                blast.budget_contributors.iter().cloned().collect();
-            let states_and_safety: BTreeSet<String> = blast
-                .affected_states
-                .iter()
-                .chain(blast.affected_safety.iter())
-                .cloned()
-                .collect();
-            let logic_lines = extract_logic_lines(rdef.doc.as_deref());
-            let (logic_predicates, logic_terms) = extract_logic_symbols(&logic_lines);
-            ReqEntry {
-                pkg_name: pkg_name.to_string(),
-                qpkg,
-                label,
-                def: rdef,
-                blast,
-                satisfied_by,
-                bindings,
-                budget_contributors,
-                states_and_safety,
-                logic_predicates,
-                logic_terms,
-            }
-        })
+    let raw = raw.into_iter();
+    let reqs: Vec<ReqEntry<'_>> = raw
+        .map(|(pkg_name, qpkg, def)| ReqEntry::new(model, pkg_name, qpkg, def))
         .collect();
-
-    // 2. Sensitivity tension via `what-if`
-    let what_if = run_what_if(model, delta_pct, &BudgetLimits::default());
-    let mut param_drivers: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
-    for d in &what_if.top_drivers {
-        let Some(cid) = d.affected_metric.strip_prefix("margin ") else {
-            continue;
-        };
-        let delta = round6(d.high_total - d.low_total);
-        if delta == 0.0 {
-            continue;
-        }
-        let param = format!("{}.{}", d.element, d.attribute);
-        for req_idx in match_constraint_id_to_reqs(cid, &reqs) {
-            param_drivers
-                .entry(param.clone())
-                .or_default()
-                .push((req_idx, delta));
-        }
-    }
-
-    // 3. UNSAT-core conflict via `refute`
-    let refute = refute_requirements(model, &RefuteLimits::default());
-    let mut unsat_set = BTreeSet::new();
-    if refute.status == Verdict::Fail {
-        for c in &refute.minimal_unsat_core {
-            for req_idx in match_constraint_id_to_reqs(&c.id, &reqs) {
-                unsat_set.insert(req_idx);
-            }
-        }
-    }
-
-    // 4. Select pairs to evaluate
-    let mut missing_requirements = Vec::new();
-    let mut candidate_pairs: Vec<(usize, usize)> = Vec::new();
-    let keep_independent;
-
-    if req_queries.is_empty() {
-        keep_independent = false;
-        for i in 0..reqs.len() {
-            for j in (i + 1)..reqs.len() {
-                candidate_pairs.push((i, j));
-            }
-        }
-    } else if req_queries.len() == 1 {
-        keep_independent = false;
-        match resolve_req_query(&reqs, &req_queries[0]) {
-            Ok(target) => {
-                for other in 0..reqs.len() {
-                    if other != target {
-                        candidate_pairs.push((target, other));
-                    }
-                }
-            }
-            Err(m) => missing_requirements.push(m),
-        }
-    } else {
-        keep_independent = true;
-        let mut resolved = Vec::new();
-        for q in req_queries {
-            match resolve_req_query(&reqs, q) {
-                Ok(idx) => {
-                    if !resolved.contains(&idx) {
-                        resolved.push(idx);
-                    }
-                }
-                Err(m) => missing_requirements.push(m),
-            }
-        }
-        for a in 0..resolved.len() {
-            for b in (a + 1)..resolved.len() {
-                candidate_pairs.push((resolved[a], resolved[b]));
-            }
-        }
-    }
-
-    // Helper: pick dominant delta for a req on a parameter
-    let dominant_delta = |entries: &[(usize, f64)], req_idx: usize| -> Option<f64> {
-        entries
-            .iter()
-            .filter(|(idx, _)| *idx == req_idx)
-            .map(|(_, d)| *d)
-            .max_by(|x, y| x.abs().total_cmp(&y.abs()))
+    let drivers = drivers(model, &reqs, delta_pct);
+    let in_conflict = in_conflict(model, &reqs);
+    let (chosen, missing_requirements) = chosen_pairs(&reqs, req_queries);
+    let shows_independent = req_queries.len() > 1;
+    let mut pairs: Vec<_> = chosen
+        .into_iter()
+        .map(|(i, j)| coupling(&reqs, (i, j), &in_conflict, tensions(&drivers, i, j)))
+        .filter(|p| shows_independent || p.relationship != "independent")
+        .collect();
+    let key = |p: &RequirementPairCoupling| {
+        let rank = relationship_rank(&p.relationship);
+        (rank, p.req_a.clone(), p.req_b.clone())
     };
-
-    // 5. Evaluate pairs
-    let mut pairs = Vec::new();
-    for (i, j) in candidate_pairs {
-        let a = &reqs[i];
-        let b = &reqs[j];
-
-        let in_unsat_core = unsat_set.contains(&i) && unsat_set.contains(&j);
-        let direct_refinement = has_direct_refinement(a, b);
-        let shared_parts = set_intersection(&a.satisfied_by, &b.satisfied_by);
-        let shared_bindings = set_intersection(&a.bindings, &b.bindings);
-        let shared_budget_contributors =
-            set_intersection(&a.budget_contributors, &b.budget_contributors);
-        let shared_states_or_safety = set_intersection(&a.states_and_safety, &b.states_and_safety);
-        let shared_logic_predicates = set_intersection(&a.logic_predicates, &b.logic_predicates);
-        let shared_logic_terms = set_intersection(&a.logic_terms, &b.logic_terms);
-
-        let mut sensitivity_drivers = Vec::new();
-        for (param, entries) in &param_drivers {
-            let (Some(da), Some(db)) = (dominant_delta(entries, i), dominant_delta(entries, j))
-            else {
-                continue;
-            };
-            let prod = da * db;
-            let kind = if prod < 0.0 {
-                "competing"
-            } else if prod > 0.0 {
-                "synergistic"
-            } else {
-                continue;
-            };
-            sensitivity_drivers.push(TensionDriver {
-                parameter: param.clone(),
-                req_a_delta: da,
-                req_b_delta: db,
-                kind: kind.to_string(),
-            });
-        }
-        sensitivity_drivers.sort_by(|x, y| x.parameter.cmp(&y.parameter));
-
-        let has_any_signal = in_unsat_core
-            || direct_refinement
-            || !shared_parts.is_empty()
-            || !shared_bindings.is_empty()
-            || !shared_budget_contributors.is_empty()
-            || !shared_states_or_safety.is_empty()
-            || !shared_logic_predicates.is_empty()
-            || !shared_logic_terms.is_empty()
-            || !sensitivity_drivers.is_empty();
-
-        if !keep_independent && !has_any_signal {
-            continue;
-        }
-
-        let relationship = if in_unsat_core {
-            "conflict"
-        } else if sensitivity_drivers.iter().any(|d| d.kind == "competing") {
-            "competing"
-        } else if has_any_signal {
-            "coupled"
-        } else {
-            "independent"
-        };
-
-        pairs.push(RequirementPairCoupling {
-            req_a: a.label.clone(),
-            req_b: b.label.clone(),
-            relationship: relationship.to_string(),
-            in_unsat_core,
-            direct_refinement,
-            shared_parts,
-            shared_bindings,
-            shared_budget_contributors,
-            shared_states_or_safety,
-            shared_logic_predicates,
-            shared_logic_terms,
-            sensitivity_drivers,
-        });
-    }
-
-    // 6. Deterministic sort
-    pairs.sort_by(|a, b| {
-        relationship_rank(&a.relationship)
-            .cmp(&relationship_rank(&b.relationship))
-            .then_with(|| a.req_a.cmp(&b.req_a))
-            .then_with(|| a.req_b.cmp(&b.req_b))
-    });
-
-    let coupled_pairs = pairs
-        .iter()
-        .filter(|p| p.relationship != "independent")
-        .count();
-    let competing_pairs = pairs
-        .iter()
-        .filter(|p| p.relationship == "competing")
-        .count();
-    let conflicting_pairs = pairs
-        .iter()
-        .filter(|p| p.relationship == "conflict")
-        .count();
-
+    pairs.sort_by_key(key);
+    let count = |relationship: &str| {
+        let of_kind = pairs.iter().filter(|p| p.relationship == relationship);
+        of_kind.count()
+    };
     CodependenceReport {
-        model: model_name,
+        model: model_name.into(),
         delta_pct,
         total_requirements: reqs.len(),
-        coupled_pairs,
-        competing_pairs,
-        conflicting_pairs,
+        coupled_pairs: pairs.len() - count("independent"),
+        competing_pairs: count("competing"),
+        conflicting_pairs: count("conflict"),
         missing_requirements,
         pairs,
     }
+}
+
+impl<'a> ReqEntry<'a> {
+    fn new(model: &Model, pkg_name: &str, qpkg: String, def: &'a RequirementDef) -> Self {
+        let blast = compute_blast_radius("", model, &format!("{qpkg}::{}", def.name));
+        let values = blast.bound_attributes.iter();
+        let values =
+            values.map(|b| format!("{}.{}", b.part, normalize_binding_path(&b.design_path)));
+        let budgets = blast.budget_bindings.iter();
+        let budgets = budgets.map(|b| format!("{}.budget({})", b.part, b.role));
+        let behavior = blast.affected_states.iter().chain(&blast.affected_safety);
+        let logic_lines = extract_logic_lines(def.doc.as_deref());
+        let (logic_predicates, logic_terms) = extract_logic_symbols(&logic_lines);
+        Self {
+            pkg_name: pkg_name.to_string(),
+            label: match &def.short_name {
+                Some(id) => format!("{id} ({})", def.name),
+                None => def.name.clone(),
+            },
+            satisfied_by: blast.satisfied_by.iter().cloned().collect(),
+            bindings: values.chain(budgets).collect(),
+            budget_contributors: blast.budget_contributors.iter().cloned().collect(),
+            states_and_safety: behavior.cloned().collect(),
+            qpkg,
+            def,
+            blast,
+            logic_predicates,
+            logic_terms,
+        }
+    }
+}
+
+/// By parameter: the requirements whose margin it moves, and by how much.
+type Drivers = BTreeMap<String, Vec<(usize, f64)>>;
+
+fn drivers(model: &Model, reqs: &[ReqEntry<'_>], delta_pct: f64) -> Drivers {
+    let what_if = run_what_if(model, delta_pct, &BudgetLimits::default());
+    let mut out = Drivers::new();
+    for d in &what_if.top_drivers {
+        let delta = round6(d.high_total - d.low_total);
+        let constraint = d.affected_metric.strip_prefix("margin ");
+        let Some(constraint) = constraint.filter(|_| delta != 0.0) else {
+            continue;
+        };
+        for req in match_constraint_id_to_reqs(constraint, reqs) {
+            let parameter = format!("{}.{}", d.element, d.attribute);
+            out.entry(parameter).or_default().push((req, delta));
+        }
+    }
+    out
+}
+
+/// The requirements that cannot all hold together.
+fn in_conflict(model: &Model, reqs: &[ReqEntry<'_>]) -> BTreeSet<usize> {
+    let refute = refute_requirements(model, &RefuteLimits::default());
+    let core = refute.minimal_unsat_core.iter();
+    core.filter(|_| refute.status == Verdict::Fail)
+        .flat_map(|c| match_constraint_id_to_reqs(&c.id, reqs))
+        .collect()
+}
+
+/// The pairs to look at, and the queries that name no requirement: all pairs without a query,
+/// those with one requirement for one query, those among the named ones for more.
+fn chosen_pairs(reqs: &[ReqEntry<'_>], queries: &[String]) -> (Vec<(usize, usize)>, Vec<String>) {
+    let (mut named, mut missing) = (Vec::new(), Vec::new());
+    for query in queries {
+        match resolve_req_query(reqs, query) {
+            Ok(i) if named.contains(&i) => {}
+            Ok(i) => named.push(i),
+            Err(message) => missing.push(message),
+        }
+    }
+    if let ([_], [target]) = (queries, &named[..]) {
+        let others = (0..reqs.len()).filter(|other| other != target);
+        return (others.map(|other| (*target, other)).collect(), missing);
+    }
+    if queries.is_empty() {
+        named = (0..reqs.len()).collect();
+    }
+    let with_later = |(at, i): (usize, &usize)| {
+        let i = *i;
+        named[at + 1..].iter().map(move |j| (i, *j))
+    };
+    (
+        named.iter().enumerate().flat_map(with_later).collect(),
+        missing,
+    )
+}
+
+/// The parameters that move both requirements, and whether they do so in the same direction.
+fn tensions(drivers: &Drivers, i: usize, j: usize) -> Vec<TensionDriver> {
+    let largest = |entries: &[(usize, f64)], req: usize| {
+        let of_req = entries.iter().filter(|(r, _)| *r == req);
+        of_req
+            .map(|(_, delta)| *delta)
+            .max_by(|x, y| x.abs().total_cmp(&y.abs()))
+    };
+    let mut out = Vec::new();
+    for (parameter, entries) in drivers {
+        let (Some(a), Some(b)) = (largest(entries, i), largest(entries, j)) else {
+            continue;
+        };
+        let kind = match a * b {
+            both if both < 0.0 => "competing",
+            both if both > 0.0 => "synergistic",
+            _ => continue,
+        };
+        out.push(TensionDriver {
+            parameter: parameter.clone(),
+            req_a_delta: a,
+            req_b_delta: b,
+            kind: kind.to_string(),
+        });
+    }
+    out
+}
+
+fn coupling(
+    reqs: &[ReqEntry<'_>],
+    (i, j): (usize, usize),
+    in_conflict: &BTreeSet<usize>,
+    sensitivity_drivers: Vec<TensionDriver>,
+) -> RequirementPairCoupling {
+    let (a, b) = (&reqs[i], &reqs[j]);
+    let mut out = RequirementPairCoupling {
+        req_a: a.label.clone(),
+        req_b: b.label.clone(),
+        relationship: String::new(),
+        in_unsat_core: in_conflict.contains(&i) && in_conflict.contains(&j),
+        direct_refinement: has_direct_refinement(a, b),
+        shared_parts: set_intersection(&a.satisfied_by, &b.satisfied_by),
+        shared_bindings: set_intersection(&a.bindings, &b.bindings),
+        shared_budget_contributors: set_intersection(
+            &a.budget_contributors,
+            &b.budget_contributors,
+        ),
+        shared_states_or_safety: set_intersection(&a.states_and_safety, &b.states_and_safety),
+        shared_logic_predicates: set_intersection(&a.logic_predicates, &b.logic_predicates),
+        shared_logic_terms: set_intersection(&a.logic_terms, &b.logic_terms),
+        sensitivity_drivers,
+    };
+    let shared = [
+        &out.shared_parts,
+        &out.shared_bindings,
+        &out.shared_budget_contributors,
+        &out.shared_states_or_safety,
+        &out.shared_logic_predicates,
+        &out.shared_logic_terms,
+    ];
+    let is_coupled = out.direct_refinement
+        || !out.sensitivity_drivers.is_empty()
+        || shared.iter().any(|list| !list.is_empty());
+    let mut drivers = out.sensitivity_drivers.iter();
+    out.relationship = match out.in_unsat_core {
+        true => "conflict",
+        false if drivers.any(|d| d.kind == "competing") => "competing",
+        false if is_coupled => "coupled",
+        false => "independent",
+    }
+    .to_string();
+    out
 }
 
 /// Render a [`CodependenceReport`] as concise Markdown.

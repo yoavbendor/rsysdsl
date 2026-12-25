@@ -334,6 +334,7 @@ impl Visitor<'_> {
         self.inside(&name, |v| {
             v.formulas(d.locals.iter_mut().map(|l| &mut l.expr));
             v.formulas([&mut d.result_expr]);
+            v.formulas(d.params.iter_mut().filter_map(|p| p.value.as_mut()));
         });
         self.refs([&mut d.return_type]);
         self.refs(&mut d.rate_of);
@@ -350,8 +351,6 @@ impl Visitor<'_> {
         self.definition(&mut d.name);
         self.refs(&mut d.specializes);
         self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
-        d.subactions.iter_mut().for_each(|a| self.action(a));
-        self.refs(d.steps.iter_mut().filter_map(|s| s.type_name.as_mut()));
         self.refinements(&mut d.refinements);
         self.body(&mut d.body);
     }
@@ -360,7 +359,6 @@ impl Visitor<'_> {
         self.refs(&mut u.references);
         self.refs(&mut u.type_name);
         self.formulas(u.arguments.iter_mut().map(|a| &mut a.value));
-        self.refs(u.steps.iter_mut().filter_map(|s| s.type_name.as_mut()));
         self.body(&mut u.body);
     }
 
