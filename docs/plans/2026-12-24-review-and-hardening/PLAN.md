@@ -333,6 +333,7 @@ Until phase 1 is done, do not use its verdicts for a decision that matters witho
 3. **`tools/small_model_eval`** (about 3,600 lines) is an older route to a first model. Keep, or archive?
 4. ~~**Finished plans and trials**~~: archived, see [ARCHIVE.md](../../ARCHIVE.md).
 5. **A human reviewer** for the trusted core: is there someone who could do it?
+   The guide for them: [HUMAN_REVIEW.md](../../HUMAN_REVIEW.md).
 
 ## 7. Rerunning the probes
 

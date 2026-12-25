@@ -26,6 +26,7 @@ pub mod product_rules;
 pub mod reconcile;
 pub mod refactor;
 pub mod refute;
+mod requirement_checks;
 pub mod review;
 pub mod roles;
 pub mod safety_report;

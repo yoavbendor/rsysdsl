@@ -32,6 +32,7 @@ CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
+    "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-lift/src/behavior.rs": ("sysml-lift", ["behavior_roundtrip"]),
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }

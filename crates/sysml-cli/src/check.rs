@@ -6,7 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sysml_analyze::{audit_units_with_lib, discover_omg_stdlib, lint_model, Severity};
+use sysml_analyze::review::audit_rule_fix;
+use sysml_analyze::{
+    audit_units_with_lib, discover_omg_stdlib, lint_model, AuditFinding, Severity,
+};
 use sysml_lift::lift_sysml_units;
 
 #[derive(Debug, Clone, Serialize)]
@@ -280,28 +283,13 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     let readiness = Some(audit.readiness.clone());
     let mut diagnostics = Vec::new();
     for f in &audit.findings {
-        let is_err = f.severity == Severity::Error;
-        let fix = if f.rule == "orphan-requirement" {
-            format!(
-                "fix: add `#[sysml::satisfy(req = <ReqStruct>, id = \"{}\")]` on the realizing #[sysml::part].",
-                f.element
-            )
-        } else if let Some(camel) = snake_redefines_hint(&f.message) {
-            camel
-        } else if let Some(hint) = redefines_type_hint(&f.message) {
-            hint
-        } else if is_err {
-            "fix: check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into()
-        } else {
-            "fix: resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into()
-        };
         diagnostics.push(CheckDiagnostic {
             stage: "audit".into(),
             severity: f.severity,
             file: None,
             line: None,
             message: format!("[{}] {}: {}", f.rule, f.element, f.message),
-            fix,
+            fix: format!("fix: {}", audit_fix(f)),
         });
     }
     if !audit.ok {
@@ -510,6 +498,25 @@ path = "src/bin/emit.rs"
     }
 }
 
+/// What to do about one finding of the audit.
+fn audit_fix(f: &AuditFinding) -> String {
+    // The element is `<id> (<name>)`.
+    let requirement = f.element.trim_end_matches(')').split_once(" (");
+    if let ("orphan-requirement", Some((id, name))) = (f.rule.as_str(), requirement) {
+        return format!(
+            "add `#[sysml::satisfy(req = {name}, id = \"{id}\")]` on the realizing #[sysml::part]."
+        );
+    }
+    if let Some((_, fix)) = audit_rule_fix(&f.rule) {
+        return fix.to_string();
+    }
+    let hint = snake_redefines_hint(&f.message).or_else(|| redefines_type_hint(&f.message));
+    hint.unwrap_or_else(|| match f.severity {
+        Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
+        _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
+    })
+}
+
 /// `redefines = "hull_thickness"` passes the compile-time ancestor check (which accepts both the
 /// Rust and the SysML field name) but is emitted verbatim, so the strict audit reports an
 /// unresolved reference. Point at the emitted camelCase name instead of imports.
@@ -532,7 +539,7 @@ fn snake_redefines_hint(message: &str) -> Option<String> {
         }
     }
     Some(format!(
-        "fix: `{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
+        "`{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
     ))
 }
 
@@ -549,15 +556,27 @@ fn redefines_type_hint(message: &str) -> Option<String> {
         .and_then(|r| r.split('`').next())
         .unwrap_or("it");
     Some(format!(
-        "fix: a redefinition of `{feature}` must keep its type or narrow it: make the new type specialize `{target}` \
+        "a redefinition of `{feature}` must keep its type or narrow it: make the new type specialize `{target}` \
          (`#[sysml::specializes({target})]`, or `#[sysml::module(variant_of = {target})]` in a product line), or type \
          the original usage by an abstract base both specialize; otherwise declare a new usage instead of redefining."
     ))
 }
 
 #[cfg(test)]
-mod redefines_type_hint_tests {
-    use super::redefines_type_hint;
+mod advice_tests {
+    use super::{audit_fix, redefines_type_hint, AuditFinding, Severity};
+
+    #[test]
+    fn a_missing_satisfy_can_be_copied_from_the_advice() {
+        let fix = audit_fix(&AuditFinding {
+            rule: "orphan-requirement".into(),
+            severity: Severity::Error,
+            element: "SYS-REQ-001 (MaxMass)".into(),
+            message: String::new(),
+        });
+        let line = "`#[sysml::satisfy(req = MaxMass, id = \"SYS-REQ-001\")]`";
+        assert!(fix.contains(line), "{fix}");
+    }
 
     #[test]
     fn names_the_target_type() {

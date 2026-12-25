@@ -472,71 +472,86 @@ fn lint_code_category(code: &str) -> &'static str {
     }
 }
 
+/// Category and fix of an audit rule that has one fix.
+pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
+    Some(match rule {
+        "orphan-requirement" => (
+            "traceability",
+            "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.",
+        ),
+        "tbd-overdue" | "overdue-tbd" => (
+            "tbd",
+            "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.",
+        ),
+        "hollow-requirement" | "hollow-requirement-strict" => (
+            "traceability",
+            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.",
+        ),
+        "uncoupled-requirement" => (
+            "traceability",
+            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.",
+        ),
+        "prose-only-requirement" => (
+            "traceability",
+            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.",
+        ),
+        "no-requirements" => (
+            "traceability",
+            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.",
+        ),
+        "tautological-requirement" => (
+            "traceability",
+            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.",
+        ),
+        "missing-safe-state" => (
+            "safety",
+            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.",
+        ),
+        "unverified-release-requirement" => (
+            "traceability",
+            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).",
+        ),
+        "duplicate-requirement-id" => (
+            "traceability",
+            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.",
+        ),
+        "requirement-evaluation-error" => (
+            "validity",
+            "Align attribute names and SI unit dimensions in `#[sysml::require_constraint(...)]`.",
+        ),
+        "requirement-not-judged" => (
+            "validity",
+            "Correct the value that the part supplies (`bind(...)`): name an attribute that the part has, in a unit of the same kind.",
+        ),
+        "requirement-fails" => (
+            "traceability",
+            "Compare both values with the source document. Correct the one that was copied wrongly; if both are right, report the conflict. Never adjust a value to make the requirement pass.",
+        ),
+        _ => return None,
+    })
+}
+
 fn audit_finding_category_and_fix(
     code: &str,
     message: &str,
     symbols: &BTreeSet<String>,
 ) -> (&'static str, String) {
-    match code {
-        "orphan-requirement" => (
-            "traceability",
-            "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.".to_string(),
-        ),
-        "tbd-overdue" | "overdue-tbd" => (
-            "tbd",
-            "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.".to_string(),
-        ),
-        "hollow-requirement" | "hollow-requirement-strict" => (
-            "traceability",
-            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.".to_string(),
-        ),
-        "uncoupled-requirement" => (
-            "traceability",
-            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.".to_string(),
-        ),
-        "prose-only-requirement" => (
-            "traceability",
-            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.".to_string(),
-        ),
-        "no-requirements" => (
-            "traceability",
-            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.".to_string(),
-        ),
-        "tautological-requirement" => (
-            "traceability",
-            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.".to_string(),
-        ),
-        "missing-safe-state" => (
-            "safety",
-            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.".to_string(),
-        ),
-        "unverified-release-requirement" => (
-            "traceability",
-            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).".to_string(),
-        ),
-        "duplicate-requirement-id" => (
-            "traceability",
-            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.".to_string(),
-        ),
-        "requirement-evaluation-error" => (
+    if let Some((category, fix)) = audit_rule_fix(code) {
+        return (category, fix.to_string());
+    }
+    if let Some(hint) = fuzzy_unresolved_hint(message, symbols) {
+        ("validity", hint)
+    } else if message.to_lowercase().contains("import") {
+        (
             "validity",
-            "Align attribute names and SI unit dimensions in `#[sysml::require_constraint(...)]`.".to_string(),
-        ),
-        _ => {
-            if let Some(hint) = fuzzy_unresolved_hint(message, symbols) {
-                ("validity", hint)
-            } else if message.to_lowercase().contains("import") {
-                (
-                    "validity",
-                    "Add the missing `#[sysml::import(\"<Package>::*\")]` and Rust `use super::<module>::*;`.".to_string(),
-                )
-            } else {
-                (
-                    "validity",
-                    "Inspect the emitted SysML element and resolve the Open-MBEE semantic diagnostic.".to_string(),
-                )
-            }
-        }
+            "Add the missing `#[sysml::import(\"<Package>::*\")]` and Rust `use super::<module>::*;`.".to_string(),
+        )
+    } else {
+        (
+            "validity",
+            "Inspect the emitted SysML element and resolve the Open-MBEE semantic diagnostic."
+                .to_string(),
+        )
     }
 }
 

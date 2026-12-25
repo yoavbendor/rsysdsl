@@ -12,3 +12,19 @@ pub struct LintFinding {
     pub message: String,
     pub suggestion: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditFinding {
+    pub rule: String,
+    pub severity: Severity,
+    pub element: String,
+    pub message: String,
+}
+
+/// A readiness gap fails a strict audit only.
+pub(crate) fn gate_severity(strict: bool) -> Severity {
+    match strict {
+        true => Severity::Error,
+        false => Severity::Warning,
+    }
+}

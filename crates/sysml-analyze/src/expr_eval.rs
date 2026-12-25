@@ -24,7 +24,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::expr::{render, BinOp, Expr, ParseError};
-use sysml_ir::names::last;
+use sysml_ir::names::{last, owner_and_name};
 
 use sysml_core::units::{DimKind, DimVal, MsgBuf};
 use sysml_ir::{
@@ -869,6 +869,13 @@ impl<'i, 'a> PartScope<'i, 'a> {
 
 impl Scope for PartScope<'_, '_> {
     fn lookup(&self, path: &[String], ev: &Evaluator<'_>) -> Option<Result<Value, EvalError>> {
+        // `Oven::power` is `power` in an `Oven` and in what specializes it.
+        if let Some((owner, feature)) = path.first().and_then(|p| owner_and_name(p)) {
+            let mut lineage = self.idx.lineage(self.def).into_iter();
+            lineage.find(|d| d.name == last(owner))?;
+            let path = [&[feature.to_string()], &path[1..]].concat();
+            return self.lookup(&path, ev);
+        }
         match path {
             [] => None,
             [name] => resolve_attr(&self.table, name, self, &self.evaluating, ev),

@@ -150,7 +150,12 @@ impl LifterCtx {
             u,
             |m| matches!(&m.kind, ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute),
         );
-        lift_satisfy(u)
+        let mut satisfy = lift_satisfy(u);
+        let part = at.owner.rsplit('.').next().unwrap_or(at.owner);
+        for value in satisfy.bindings.iter_mut().filter_map(|b| b.value.as_mut()) {
+            value.omit_owner(part);
+        }
+        satisfy
     }
 
     pub(super) fn verify(&mut self, at: Place, u: &ast::Usage) -> VerifyStmt {

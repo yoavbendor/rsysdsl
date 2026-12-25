@@ -99,6 +99,24 @@ impl Formula {
         *self = Formula::from(text);
     }
 
+    /// Writes the features `power` and `motor.load` of `owner` as `Oven::power` and
+    /// `Oven::motor.load`. In a body that has a `power` of its own only these mean the owner's.
+    pub fn name_owner(&mut self, owner: &str) {
+        let is_feature =
+            |n: &NameIn| n.owner.is_none() && !n.is_called && segments(n.text).len() == 1;
+        self.rename(|n| is_feature(n).then(|| format!("{owner}::{}", n.text)));
+    }
+
+    /// The reverse of [`Self::name_owner`].
+    pub fn omit_owner(&mut self, owner: &str) {
+        self.rename(|n| match segments(n.text)[..] {
+            [of, feature] if n.owner.is_none() && of.trim_matches('\'') == owner => {
+                Some(feature.to_string())
+            }
+            _ => None,
+        });
+    }
+
     /// As [`Self::rename`], for the names of definitions only: a qualified name, or the name of a
     /// call. A lone `load` is a feature of what is around the formula.
     pub(crate) fn rename_definitions(&mut self, mut f: impl FnMut(&str) -> Option<String>) {
@@ -214,6 +232,19 @@ mod tests {
             ]
         );
         assert!(f.calls("f") && !f.calls("x"));
+    }
+
+    #[test]
+    fn the_owner_of_features_can_be_named_and_omitted() {
+        let own = "load + motor.load * scale(load) + Other::load";
+        let mut f = Formula::from(own);
+        f.name_owner("'LM-5'");
+        assert_eq!(
+            f.as_str(),
+            "'LM-5'::load + 'LM-5'::motor.load * scale('LM-5'::load) + Other::load"
+        );
+        f.omit_owner("LM-5");
+        assert_eq!(f.as_str(), own);
     }
 
     #[test]

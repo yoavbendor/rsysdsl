@@ -111,7 +111,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | done |
 
 Steps 5 to 7 change no result. The guide for the human review comes after step 1 at the earliest, better after 5:
-the trusted core gets a clear border there.
+the trusted core gets a clear border there. Done: [HUMAN_REVIEW.md](../../HUMAN_REVIEW.md).
 
 ### Step 1, as done
 
@@ -181,6 +181,16 @@ the trusted core gets a clear border there.
 - **Types in quotes.** rustc refuses `ty = "Lamp"` on a field of the type `Motor`. A reference
   (`Vec<String>` of names) says `ty = TcamRule`, a Rust type.
 
+### Found while trying the steps of the human review
+
+- **A requirement that the design breaks** was in the JSON of `audit` and nowhere else: `check` printed `ok` for a
+  9000 W oven on a 2300 W socket, and only where the part and the requirement used different names. Now it is a
+  warning, `requirement-fails`, with the size of the miss. The values of the part count, over all variants. A value
+  that cannot be evaluated is `requirement-not-judged`.
+- **`attribute :>> power = power`** in the SysML we wrote means the requirement's own `power`. Now it says `Oven::power`.
+
 ### Still open
 
+- Should `requirement-fails` fail a strict audit? By the owner's decision C3.0b it does not. That was made for the
+  requirement's own default values; the values of a design were not looked at then.
 - A formula in quotes (`expr = "a + b"`) is text for rustc. `rsysdsl check` finds its unknown names.

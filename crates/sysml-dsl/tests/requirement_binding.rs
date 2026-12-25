@@ -109,7 +109,7 @@ fn binding_emits_audits_strict_and_round_trips() {
         "{sysml}"
     );
     assert!(
-        sysml.contains("attribute :>> actualPowerW = motor.ratedPower;"),
+        sysml.contains("attribute :>> actualPowerW = Tool::motor.ratedPower;"),
         "{sysml}"
     );
     assert!(
