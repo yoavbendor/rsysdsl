@@ -325,7 +325,10 @@ fn read_domain(name: &str, f: &Feature, r: &mut Reader) -> GptpDomain {
     r.within(name, |r| {
         if let Some(by_s) = number(f, "timeStep", r) {
             let at_s = number(f, "timeStepAt", r).unwrap_or_default();
-            domain.time_steps.push(TimeStep { at_s, by_s });
+            domain.time_steps.push(TimeStep {
+                at_s: Seconds(at_s),
+                by_s: Seconds(by_s),
+            });
         }
     });
     domain
@@ -376,7 +379,7 @@ fn read_streams(ix: &Index, all: &Elements, net: &mut Network, r: &mut Reader) {
         if let (None, false, Some(t)) = (s.bytes_per_frame, is_sensor, talker) {
             let rate = number(t, "avgDataRate", r);
             let fps = number(t, "frameRate", r).filter(|f| *f > 0.0);
-            s.bytes_per_frame = rate.zip(fps).map(|(rate, fps)| rate / fps / 8.0);
+            s.bytes_per_frame = rate.zip(fps).map(|(rate, fps)| rate / fps / 8.0).map(Bytes);
         }
         copy_used(&values, &e.values);
         net.streams.push(s);
@@ -421,8 +424,8 @@ fn read_requirements(ix: &Index, satisfies: &[SatisfyStmt], net: &mut Network, r
         };
         let kind = if ix.is_a(ty, "SyncAccuracy") {
             RequirementKind::SyncAccuracy {
-                max_offset_s: get("maxOffset", 1e-6),
-                settle_time_s: get("settleTime", 0.0),
+                max_offset_s: Seconds(get("maxOffset", 1e-6)),
+                settle_time_s: Seconds(get("settleTime", 0.0)),
             }
         } else if ix.is_a(ty, "StreamDeadline") {
             RequirementKind::StreamDeadline {

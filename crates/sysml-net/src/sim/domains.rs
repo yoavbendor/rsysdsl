@@ -381,7 +381,7 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
         }
         if d.time_steps
             .iter()
-            .any(|s| !s.at_s.is_finite() || s.at_s < 0.0 || !s.by_s.is_finite())
+            .any(|s| !s.at_s.is_finite() || s.at_s < Seconds(0.0) || !s.by_s.is_finite())
         {
             return Err(format!(
                 "{path}: a time step needs a time from 0 and a finite size"
@@ -502,7 +502,7 @@ pub(super) fn build(
         .unwrap_or(s_to_ns(spec.sim.warmup_s));
     let mut run = DomainRun {
         gm: g.grandmaster,
-        sync_interval_ns: s_to_ns(2f64.powi(g.profile.log_sync_interval)).max(1),
+        sync_interval_ns: s_to_ns(Seconds(2f64.powi(g.profile.log_sync_interval))).max(1),
         sync_seq: 0,
         settle_ns,
         what,
@@ -774,7 +774,7 @@ fn link_end(
         return i;
     }
     let interval_ns = interval_ns
-        .unwrap_or_else(|| s_to_ns(2f64.powi(g.profile.log_pdelay_req_interval)))
+        .unwrap_or_else(|| s_to_ns(Seconds(2f64.powi(g.profile.log_pdelay_req_interval))))
         .max(1);
     node.pdelay.push(PdelayRt {
         domain: d,
@@ -871,11 +871,11 @@ impl NetSim {
         let by_ns = self.spec.domain(dom).time_steps[ix].by_s * 1e9;
         let run = &mut self.gptp.domains[dom];
         let Some(gm) = run.gm else { return };
-        self.nodes[gm].domains[dom].clock.step(now, by_ns);
+        self.nodes[gm].domains[dom].clock.step(now, by_ns.0);
         let indicator = run.steps.last().map_or(0, |s| s.1.indicator);
         let base = wire::TimeBase {
             indicator: indicator.wrapping_add(1),
-            last_phase_change_ns: by_ns,
+            last_phase_change_ns: by_ns.0,
         };
         run.steps.push((run.sync_seq + 1, base));
         if let Some(id) = run.id_time_base {

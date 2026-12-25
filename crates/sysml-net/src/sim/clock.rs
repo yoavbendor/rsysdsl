@@ -33,16 +33,16 @@ impl Rng {
         let (u1, u2) = (self.unit(), self.unit());
         (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
     }
-    /// Sample a duration distribution (seconds), clamped at >= 0 and at `bound` if set.
-    pub fn sample(&mut self, d: &Dist) -> f64 {
+    /// Sample a duration distribution, clamped at >= 0 and at `bound` if set.
+    pub fn sample(&mut self, d: &Dist) -> Seconds {
         let x = match d.kind {
             DistKind::Fixed => d.mean,
-            DistKind::Uniform => d.mean + self.symmetric(d.spread),
+            DistKind::Uniform => d.mean + Seconds(self.symmetric(d.spread.0)),
             DistKind::Normal => d.mean + d.spread * self.normal(),
             DistKind::Exponential => -d.mean * self.unit().ln(),
         };
-        let x = x.max(0.0);
-        if d.bound > 0.0 {
+        let x = x.max(Seconds(0.0));
+        if d.bound > Seconds(0.0) {
             x.min(d.bound)
         } else {
             x
@@ -50,8 +50,8 @@ impl Rng {
     }
 }
 
-pub(super) fn s_to_ns(s: f64) -> u64 {
-    (s * 1e9).round().max(0.0) as u64
+pub(super) fn s_to_ns(s: Seconds) -> u64 {
+    (s.0 * 1e9).round().max(0.0) as u64
 }
 
 /// Local oscillator: piecewise linear in true time, steered by the servo.
@@ -106,20 +106,20 @@ impl Clock {
 /// one capture, so it has one capture error (jitter), drawn once.
 pub(super) fn capture(osc: &Clock, clock: &Clock, t: u64, rng: &mut Rng) -> (f64, f64) {
     let jitter_ns = rng.sample(&osc.jitter) * 1e9;
-    (osc.stamp(t, jitter_ns), clock.stamp(t, jitter_ns))
+    (osc.stamp(t, jitter_ns.0), clock.stamp(t, jitter_ns.0))
 }
 
 /// The oscillator of a modelled clock at the start of the run (and its unoverridden drawn drift).
 pub(super) fn oscillator(c: &PtpClock, rng: &mut Rng) -> (Clock, f64) {
     // Both draws always happen, so setting one exact value leaves every other draw as it was.
     let drawn_drift = rng.symmetric(c.nominal_drift_ppm);
-    let drawn_off = rng.symmetric(c.initial_offset_s);
+    let drawn_off = rng.symmetric(c.initial_offset_s.0);
     let osc = Clock {
         base_t: 0,
-        base_l: c.start_offset_s.unwrap_or(drawn_off) * 1e9,
+        base_l: c.start_offset_s.unwrap_or(Seconds(drawn_off)).as_ns(),
         drift_ppm: c.drift_ppm.unwrap_or(drawn_drift),
         adj_ppm: 0.0,
-        res_ns: c.timestamp_resolution_s * 1e9,
+        res_ns: c.timestamp_resolution_s.as_ns(),
         jitter: c.timestamp_jitter,
     };
     (osc, drawn_drift)

@@ -132,8 +132,8 @@ fn an_imported_model_simulates_like_its_spec() {
     sysml.warnings.retain(|w| !w.starts_with("lift:"));
     let mut imported = Network::from_spec(&sysml).unwrap().to_spec().unwrap();
     for spec in [&mut sysml, &mut imported] {
-        spec.sim.duration_s = 2.3;
-        spec.sim.warmup_s = 2.0;
+        spec.sim.duration_s = Seconds(2.3);
+        spec.sim.warmup_s = Seconds(2.0);
         spec.sim.trace_level = TraceLevel::Summary;
     }
     let a = NetSim::new(sysml).unwrap().run();
@@ -164,13 +164,13 @@ fn imported_parts_are_editable_models() {
         .expect("d1 is an imported part");
     assert_eq!(d1.type_name, "SensorD128M30");
     match &mut d1.device {
-        ImportedDevice::Sensor(s) => s.frame_rate_hz = Some(25.0),
+        ImportedDevice::Sensor(s) => s.frame_rate_hz = Some(Hertz(25.0)),
         other => panic!("d1 is not a sensor: {other:?}"),
     }
 
     let mut changed = net.to_spec().unwrap();
     let d1_ix = changed.node_index("d1").unwrap();
-    assert_eq!(changed.nodes[d1_ix].frame_rate_hz, Some(25.0));
+    assert_eq!(changed.nodes[d1_ix].frame_rate_hz, Some(Hertz(25.0)));
     let trunk_ix = changed
         .links
         .iter()
@@ -179,7 +179,7 @@ fn imported_parts_are_editable_models() {
     assert_eq!(changed.links[trunk_ix].bit_error_rate, 1e-6);
 
     // Exactly those two values differ from the reference: put them back and the spec is equal.
-    changed.nodes[d1_ix].frame_rate_hz = Some(30.0);
+    changed.nodes[d1_ix].frame_rate_hz = Some(Hertz(30.0));
     changed.links[trunk_ix].bit_error_rate = 0.0;
     changed.warnings.clear();
     reference.warnings.clear();
@@ -211,7 +211,7 @@ fn recent_model_values_round_trip() {
     {
         let d1 = net.part_mut::<SensorD128M30>("d1").unwrap();
         d1.sensor.station.clock.drift_ppm = Some(-3.5);
-        d1.sensor.station.nic.shaping_rate_bps = Some(300e6);
+        d1.sensor.station.nic.shaping_rate_bps = Some(mbps(300.0));
     }
     net.links
         .iter_mut()
@@ -235,7 +235,7 @@ fn runs_go_through_the_model() {
     assert_eq!(spec, reference, "warnings, lift notes included, are kept");
 
     let mut odd = reference.clone();
-    odd.nodes[0].ports[0].queue_capacity_b[3] = Some(1234.0);
+    odd.nodes[0].ports[0].queue_capacity_b[3] = Some(Bytes(1234.0));
     let (spec, route) = through_model(odd.clone());
     assert!(matches!(route, Route::SpecOnly(_)), "{route:?}");
     assert_eq!(spec, odd);
@@ -268,7 +268,7 @@ fn unsimulated_model_values_travel_both_ways() {
     let mut net = baseline8();
     {
         let d1 = &mut net.part_mut::<SensorD128M30>("d1").unwrap().sensor;
-        d1.station.nic.interrupt_coalescing_s = 5e-5;
+        d1.station.nic.interrupt_coalescing_s = us(50.0);
         d1.station.nic.hw_timestamping = false;
         d1.station.nic.tx_queues = 4;
         d1.packetization.dscp = 46;

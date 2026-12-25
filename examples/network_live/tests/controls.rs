@@ -37,7 +37,7 @@ fn an_edit_changes_both_ends_of_the_cable_and_the_exported_model() {
     assert_eq!(live_export_model(), 0, "{}", output());
     let model = output();
     assert!(model.contains("pub fn scenario_model() -> Network"));
-    assert!(model.contains("123000000.0"), "{model}");
+    assert!(model.contains("mbps(123.0)"), "{model}");
     assert_eq!(live_export_sysml(), 0, "{}", output());
     let model = output();
     assert!(

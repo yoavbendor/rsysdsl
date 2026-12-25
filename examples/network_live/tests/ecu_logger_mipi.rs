@@ -8,7 +8,7 @@
 use network_live::models::ecu_logger_mipi;
 use sysml_net::check::check_all;
 use sysml_net::net::codegen::rust_source;
-use sysml_net::net::{EndStation, Network};
+use sysml_net::net::{mbps, EndStation, Network};
 use sysml_net::sim::{simulate, ClockSummary, LiveSim, StreamSummary};
 use sysml_net::spec::NetSpec;
 use sysml_net::view::LiveView;
@@ -228,7 +228,7 @@ fn live_sim_steps_cleanly_and_sink_saturation_causes_storage_drops() {
     let mut stressed = ecu_logger_mipi::model();
     {
         let logger = stressed.part_mut::<EndStation>("logger_pc").unwrap();
-        logger.stack.rx_sink_rate_bps = Some(10e6); // 10 Mbps << ~33 Mbps aggregate logging RX
+        logger.stack.rx_sink_rate_bps = Some(mbps(10.0)); // 10 Mbps << ~33 Mbps aggregate logging RX
     }
     let (stress_summary, stress_obs) = simulate(stressed.to_spec().unwrap()).unwrap();
     assert!(
@@ -276,7 +276,7 @@ fn round_trip_from_spec_to_spec_json_and_codegen() {
     assert!(code.contains("net.mipi_channel(MipiChannelSpec"), "{code}");
     assert!(code.contains("net.pipeline(PipelineSpec"), "{code}");
     assert!(
-        code.contains("rx_sink_rate_bps: Some(250000000.0)"),
+        code.contains("rx_sink_rate_bps: Some(mbps(250.0))"),
         "{code}"
     );
 }

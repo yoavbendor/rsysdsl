@@ -1,4 +1,5 @@
 use super::*;
+use crate::net::{ms, ns, Bytes};
 
 #[test]
 fn fragmentation_matches_plan_golden_numbers() {
@@ -27,9 +28,9 @@ fn fragmentation_matches_plan_golden_numbers() {
 fn one_capture_has_one_jitter_on_both_clocks() {
     let jitter = Dist {
         kind: crate::spec::DistKind::Normal,
-        mean: 0.0,
-        spread: 4e-9,
-        bound: 0.0,
+        mean: Seconds(0.0),
+        spread: ns(4.0),
+        bound: Seconds(0.0),
     };
     let mk = |off: f64, drift: f64, adj: f64| Clock {
         base_t: 0,
@@ -113,7 +114,7 @@ fn lost_frames_drain_from_stream_tracking() {
         "sw",
         Bridge {
             egress: Egress {
-                queue_capacity_b: Some(1600.0),
+                queue_capacity_b: Some(Bytes(1600.0)),
                 ..Egress::default()
             },
             ..Bridge::with_ports(3)
@@ -121,26 +122,26 @@ fn lost_frames_drain_from_stream_tracking() {
     );
     for (name, port, speed) in [("t1", "p1", 1e9), ("t2", "p2", 1e9), ("rx", "p3", 10e6)] {
         let mut ecu = EcuPart::default();
-        ecu.ecu.station.eth.link_speed_bps = speed;
+        ecu.ecu.station.eth.link_speed_bps = BitsPerSecond(speed);
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
     for (name, from) in [("s1", "t1"), ("s2", "t2")] {
         let st = net.stream(name, from, "rx");
-        st.bytes_per_frame = Some(4.0 * 1400.0);
+        st.bytes_per_frame = Some(Bytes(4.0 * 1400.0));
         st.packetization = Some(crate::net::Packetization {
-            udp_payload_b: 1400.0,
+            udp_payload_b: Bytes(1400.0),
             ..crate::net::Packetization::default()
         });
         st.release = Some(Release {
-            period_s: Some(0.005),
-            phase_s: 0.0,
+            period_s: Some(ms(5.0)),
+            phase_s: Seconds(0.0),
             pattern: crate::spec::TxPattern::SingleBurst,
             ..Release::default()
         });
     }
-    net.sim.duration_s = 0.05;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(50.0);
+    net.sim.warmup_s = Seconds(0.0);
     let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
     let summary = sim.run();
     assert!(
@@ -184,8 +185,8 @@ fn the_places_of_gptp_values_are_used_again() {
     net.add_node("slave", slave);
     net.connect("l1", ("gm", "eth"), ("sw", "p1"));
     net.connect("l2", ("sw", "p2"), ("slave", "eth"));
-    net.sim.duration_s = 10.0;
-    net.sim.warmup_s = 1.0;
+    net.sim.duration_s = Seconds(10.0);
+    net.sim.warmup_s = Seconds(1.0);
     let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
     let summary = sim.run();
     let slave_clk = summary.clocks.iter().find(|c| c.node == "slave").unwrap();
@@ -209,9 +210,9 @@ fn trim_preview_samples_caps_both_latency_vectors() {
     net.add_node("b", EcuPart::default());
     net.connect("l", ("a", "eth"), ("b", "eth"));
     let s = net.stream("s", "a", "b");
-    s.bytes_per_frame = Some(128.0);
+    s.bytes_per_frame = Some(Bytes(128.0));
     s.release = Some(crate::net::Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..crate::net::Release::default()
     });
     let mut live = LiveSim::new(net).unwrap();
@@ -284,8 +285,8 @@ fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
-    net.sim.duration_s = 0.01;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(10.0);
+    net.sim.warmup_s = Seconds(0.0);
     let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
     let pool = BufferPool::new(64);
     let raw = make_ipv4_udp_frame(

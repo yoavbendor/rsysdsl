@@ -240,7 +240,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
 fn import_nic(n: &NodeSpec) -> Result<Nic, String> {
     let mut nic = n.nic.unwrap_or_default();
     if let Some(s) = n.egress_shaper {
-        if !(s.rate_bps > 0.0 && s.burst_b > 0.0) {
+        if !(s.rate_bps > BitsPerSecond(0.0) && s.burst_b > Bytes(0.0)) {
             return Err(format!(
                 "{}: a NIC shaper must have a positive rate and burst",
                 n.name
@@ -269,8 +269,8 @@ fn import_port(p: &PortSpec) -> Result<EthPort, String> {
 
 /// The one queue capacity of a node's egress. Lowering gives every queue of every port of a node
 /// the same capacity, so the ports must agree and each must be uniform over its queues.
-fn queue_capacity(ports: &[PortSpec]) -> Result<Option<f64>, String> {
-    let mut common: Option<Option<f64>> = None;
+fn queue_capacity(ports: &[PortSpec]) -> Result<Option<Bytes>, String> {
+    let mut common: Option<Option<Bytes>> = None;
     for p in ports {
         let first = p.queue_capacity_b[0];
         if p.queue_capacity_b.iter().any(|c| *c != first) {
@@ -353,7 +353,7 @@ fn link_end(
     l: &LinkSpec,
     (n, p): (usize, usize),
     spec: &NetSpec,
-) -> Result<((String, String), f64), String> {
+) -> Result<((String, String), BitsPerSecond), String> {
     let node = spec
         .nodes
         .get(n)

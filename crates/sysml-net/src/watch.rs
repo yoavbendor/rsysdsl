@@ -14,6 +14,7 @@
 //! warnings, drafts, findings, verdicts and stream figures that changed with them.
 
 use crate::net::Network;
+use crate::net::Seconds;
 use crate::sim::{NetSim, RunSummary};
 use crate::spec::TraceLevel;
 use serde::{Deserialize, Serialize};
@@ -107,10 +108,10 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
     let (findings, _) = crate::check::check_all(&spec);
     r.findings = findings.iter().map(finding_line).collect();
 
-    spec.sim.duration_s = spec.sim.duration_s.min(short_s.max(1e-3));
+    spec.sim.duration_s = spec.sim.duration_s.min(Seconds(short_s.max(1e-3)));
     spec.sim.warmup_s = spec.sim.warmup_s.min(spec.sim.duration_s / 2.0);
     spec.sim.trace_level = TraceLevel::Summary;
-    let settle_s = spec
+    let settle = spec
         .requirements
         .iter()
         .filter_map(|q| match q {
@@ -119,9 +120,9 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
             }
             _ => None,
         })
-        .fold(0.0, f64::max);
+        .fold(Seconds(0.0), Seconds::max);
     match NetSim::new(spec) {
-        Ok(mut sim) => r.run = Some(digest(&sim.run(), settle_s)),
+        Ok(mut sim) => r.run = Some(digest(&sim.run(), settle.0)),
         Err(e) => r.error = Some(format!("the short run did not start: {e}")),
     }
     r

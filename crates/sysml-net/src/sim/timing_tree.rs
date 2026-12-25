@@ -108,7 +108,7 @@ impl TimingTree {
                         )));
                     }
                     tree.intervals_ns
-                        .insert(port, s_to_ns(2f64.powi(interval)).max(1));
+                        .insert(port, s_to_ns(Seconds(2f64.powi(interval))).max(1));
                 }
             }
         }

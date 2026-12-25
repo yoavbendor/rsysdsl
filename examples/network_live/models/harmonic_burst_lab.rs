@@ -15,11 +15,11 @@
 use std::collections::BTreeMap;
 
 use sysml_net::net::{
-    Bridge, BridgeKind, Criticality, Dist, DistKind, Ecu, EndStation, EthPort, FrameSync,
-    GptpDomain, GptpProfile, GptpSyncLink, HostStack, L2Forwarding, Mcu, MipiChannelSpec, Network,
-    Packetization, PipelineInput, PipelineSpec, PipelineTrigger, PtpClock, Release,
-    RequirementKind, StaticGroupEntry, StaticMacEntry, TimeSource, TraceLevel, TxPattern,
-    UnknownMulticast, VlanDomain,
+    gbps, kib, mbps, mib, ms, ns, us, Bridge, BridgeKind, Bytes, Criticality, Dist, DistKind, Ecu,
+    EndStation, EthPort, FrameSync, GptpDomain, GptpProfile, GptpSyncLink, Hertz, HostStack,
+    L2Forwarding, Mcu, MipiChannelSpec, Network, Packetization, PipelineInput, PipelineSpec,
+    PipelineTrigger, PtpClock, Release, RequirementKind, Seconds, StaticGroupEntry, StaticMacEntry,
+    TimeSource, TraceLevel, TxPattern, UnknownMulticast, VlanDomain,
 };
 
 const VIS_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x51, 0x00, 0x01];
@@ -40,7 +40,7 @@ fn eth_port(name: &str, mac: [u8; 6], vlans: Vec<u16>) -> EthPort {
         name: name.into(),
         mac: Some(mac),
         vlans,
-        link_speed_bps: 1e9,
+        link_speed_bps: gbps(1.0),
         ..EthPort::default()
     }
 }
@@ -55,9 +55,9 @@ fn vlan_domain(fid: u16, ports: &[&str]) -> VlanDomain {
 fn fixed_dist(mean_s: f64) -> Dist {
     Dist {
         kind: DistKind::Fixed,
-        mean: mean_s,
-        spread: 0.0,
-        bound: 0.0,
+        mean: Seconds(mean_s),
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -97,7 +97,7 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             eth: eth_port("eth", VIS_MAC, vec![100, 200, 300]),
             clock: PtpClock {
                 drift_ppm: Some(-25.0),
-                start_offset_s: Some(4e-3),
+                start_offset_s: Some(ms(4.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -113,7 +113,7 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             eth: eth_port("eth", FUS_MAC, vec![100, 200, 300]),
             clock: PtpClock {
                 drift_ppm: Some(30.0),
-                start_offset_s: Some(-7e-3),
+                start_offset_s: Some(ms(-7.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -129,7 +129,7 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             eth: eth_port("eth", PLAN_MAC, vec![100, 200, 300]),
             clock: PtpClock {
                 drift_ppm: Some(15.0),
-                start_offset_s: Some(11e-3),
+                start_offset_s: Some(ms(11.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -148,13 +148,13 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
         time_domain: Some("veh_domain".into()),
         clock: PtpClock {
             drift_ppm: Some(8.0),
-            start_offset_s: Some(-40e-6),
+            start_offset_s: Some(us(-40.0)),
             domains: vec!["veh_domain".into()],
             ..PtpClock::default()
         },
         stack: HostStack {
-            rx_sink_rate_bps: Some(250e6),
-            rx_sink_buffer_b: Some(524_288.0),
+            rx_sink_rate_bps: Some(mbps(250.0)),
+            rx_sink_buffer_b: Some(kib(512.0)),
             ..HostStack::default()
         },
         ..EndStation::default()
@@ -168,7 +168,7 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             eth: eth_port("eth", MCU_MAC, vec![200, 300]),
             clock: PtpClock {
                 drift_ppm: Some(-18.0),
-                start_offset_s: Some(60e-6),
+                start_offset_s: Some(us(60.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -187,10 +187,10 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
     sw_core.grandmaster_capable = true;
     sw_core.unknown_multicast = UnknownMulticast::Drop;
     sw_core.fabric_latency = fixed_dist(1.5e-6);
-    sw_core.egress.queue_capacity_b = Some(524_288.0);
+    sw_core.egress.queue_capacity_b = Some(kib(512.0));
     sw_core.clock = PtpClock {
         drift_ppm: Some(0.0),
-        start_offset_s: Some(0.0),
+        start_offset_s: Some(Seconds(0.0)),
         domains: vec!["veh_domain".into()],
         ..PtpClock::default()
     };
@@ -202,7 +202,7 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
         (4, vec![200, 300]),      // p5 -> mcu_ctrl.eth
     ] {
         sw_core.ports[i].vlans = vlans;
-        sw_core.ports[i].link_speed_bps = 1e9;
+        sw_core.ports[i].link_speed_bps = gbps(1.0);
     }
     sw_core.l2 = Some(L2Forwarding {
         vlans: BTreeMap::from([
@@ -248,15 +248,15 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
 
     // Physical links
     net.connect("l_vis_sw", ("ecu_vision", "eth"), ("sw_core", "p1"))
-        .propagation_delay_s = 30e-9;
+        .propagation_delay_s = ns(30.0);
     net.connect("l_fus_sw", ("ecu_fusion", "eth"), ("sw_core", "p2"))
-        .propagation_delay_s = 30e-9;
+        .propagation_delay_s = ns(30.0);
     net.connect("l_plan_sw", ("ecu_planner", "eth"), ("sw_core", "p3"))
-        .propagation_delay_s = 30e-9;
+        .propagation_delay_s = ns(30.0);
     net.connect("l_sw_log", ("sw_core", "p4"), ("logger_pc", "eth"))
-        .propagation_delay_s = 40e-9;
+        .propagation_delay_s = ns(40.0);
     net.connect("l_sw_mcu", ("sw_core", "p5"), ("mcu_ctrl", "eth"))
-        .propagation_delay_s = 35e-9;
+        .propagation_delay_s = ns(35.0);
 
     // Phase schedules (6 FPS: 30, 36, 18, 20, 9, 10)
     let phases_s = if staggered {
@@ -312,12 +312,12 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             port: csi_port.into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1.5e9,
-            frame_rate_hz: fps,
-            phase_s,
+            lane_rate_bps: gbps(1.5),
+            frame_rate_hz: Hertz(fps),
+            phase_s: Seconds(phase_s),
             active_fraction: 0.5,
-            bytes_per_frame: 2_073_600.0,
-            rx_fifo_bytes: Some(4_194_304.0),
+            bytes_per_frame: Bytes(2_073_600.0),
+            rx_fifo_bytes: Some(mib(4.0)),
             sync: frame_sync.clone(),
             drift_ppm: (!synced).then_some(free_ppm),
         });
@@ -373,11 +373,11 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
         s.criticality = Criticality::Sensing;
         s.group = Some(name.into());
         s.group_mac = Some(mac);
-        s.bytes_per_frame = Some(32_000.0);
-        s.deadline_s = Some(0.005);
+        s.bytes_per_frame = Some(Bytes(32_000.0));
+        s.deadline_s = Some(ms(5.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / fps),
-            phase_s,
+            period_s: Some(Seconds(1.0 / fps)),
+            phase_s: Seconds(phase_s),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -406,11 +406,11 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
     for (name, talker, fps, phase_s) in perc_streams {
         let s = net.stream(name, talker, "ecu_planner.eth");
         s.criticality = Criticality::Sensing;
-        s.bytes_per_frame = Some(2_048.0);
-        s.deadline_s = Some(0.003);
+        s.bytes_per_frame = Some(kib(2.0));
+        s.deadline_s = Some(ms(3.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / fps),
-            phase_s,
+            period_s: Some(Seconds(1.0 / fps)),
+            phase_s: Seconds(phase_s),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -436,11 +436,11 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
     ] {
         let s = net.stream(name, "ecu_planner.eth", "mcu_ctrl.eth");
         s.criticality = Criticality::Control;
-        s.bytes_per_frame = Some(512.0);
-        s.deadline_s = Some(0.002);
+        s.bytes_per_frame = Some(Bytes(512.0));
+        s.deadline_s = Some(ms(2.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / fps),
-            phase_s,
+            period_s: Some(Seconds(1.0 / fps)),
+            phase_s: Seconds(phase_s),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -468,11 +468,11 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
     ] {
         let h = net.stream(name, talker, "logger_pc.eth");
         h.criticality = Criticality::Management;
-        h.bytes_per_frame = Some(256.0);
-        h.deadline_s = Some(0.010);
+        h.bytes_per_frame = Some(Bytes(256.0));
+        h.deadline_s = Some(ms(10.0));
         h.release = Some(Release {
-            period_s: Some(0.05),
-            phase_s,
+            period_s: Some(ms(50.0)),
+            phase_s: Seconds(phase_s),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -527,8 +527,8 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             name: name.into(),
             ecu: ecu.into(),
             trigger: PipelineTrigger::Periodic {
-                fps,
-                phase_s,
+                fps: Hertz(fps),
+                phase_s: Seconds(phase_s),
                 sync: frame_sync.clone(),
                 inputs: vec![PipelineInput::MipiChannel {
                     channel: cam.into(),
@@ -564,8 +564,8 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             name: name.into(),
             ecu: "ecu_planner".into(),
             trigger: PipelineTrigger::Periodic {
-                fps,
-                phase_s,
+                fps: Hertz(fps),
+                phase_s: Seconds(phase_s),
                 sync: frame_sync.clone(),
                 inputs: inputs
                     .into_iter()
@@ -605,14 +605,14 @@ pub fn model_with_sync(synced: bool, staggered: bool) -> Network {
             "SyncVehDomain",
             "veh_domain",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 1e-6,
-                settle_time_s: 0.5,
+                max_offset_s: us(1.0),
+                settle_time_s: ms(500.0),
             },
         );
     }
 
-    net.sim.duration_s = 2.51;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(2.51);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Events;
     net
 }

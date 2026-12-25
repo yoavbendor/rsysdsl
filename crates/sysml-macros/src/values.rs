@@ -224,11 +224,22 @@ fn opt(v: &Option<String>) -> TokenStream {
 }
 
 impl Field {
+    /// The unit that the field's type has or the field declares.
+    fn unit(&self) -> TokenStream {
+        let (ty, declared) = (&self.ty, opt(&self.unit));
+        match (self.role, &self.with) {
+            (Role::Attribute, None) => {
+                quote!(const { ::sysml_dsl::ir::values::unit_of::<#ty>(#declared) })
+            }
+            _ => declared,
+        }
+    }
+
     fn decl(&self) -> TokenStream {
         let (name, ty, unit, doc, upper) = (
             &self.sysml,
             opt(&self.sysml_ty),
-            opt(&self.unit),
+            self.unit(),
             opt(&self.doc),
             opt(&self.upper),
         );

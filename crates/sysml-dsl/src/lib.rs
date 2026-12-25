@@ -15,6 +15,7 @@ pub use sysml_ir as ir;
 pub use sysml_ir::*;
 pub use sysml_macros as sysml;
 
+pub use sysml_core::measures;
 pub use sysml_core::units::factors as units;
 pub mod prelude {
     pub use crate::units::*;

@@ -18,7 +18,7 @@
 //! sysml_net::net_node!(Camera, sensor: Sensor);
 //!
 //! let mut cam = Camera { sensor: Sensor::default(), price_usd: 120.0 };
-//! cam.sensor.frame_rate_hz = Some(30.0);
+//! cam.sensor.frame_rate_hz = Some(Hertz(30.0));
 //! let mut net = Network::new("lab");
 //! net.add_node("cam", cam);
 //! assert_eq!(net.node("cam").unwrap().type_name(), "Camera");
@@ -27,6 +27,8 @@
 pub use crate::spec::{
     Allow, IngressMeter, IngressPriority, L2Forwarding, MirrorEnvelope, VlanDomain,
 };
+
+pub use sysml_dsl::measures::*;
 
 pub mod codegen;
 pub mod draft;
@@ -231,8 +233,8 @@ impl HostStack {
         Self {
             tx_processing: Dist::default(),
             rx_processing: Dist::default(),
-            reassembly_timeout_s: 0.0,
-            reassembly_buffer_b: 0.0,
+            reassembly_timeout_s: Seconds(0.0),
+            reassembly_buffer_b: Bytes(0.0),
             rx_sink_rate_bps: None,
             rx_sink_buffer_b: None,
         }
@@ -495,8 +497,8 @@ vocabulary_node!(EndStation, Station, "EndStation");
 pub enum RequirementKind {
     /// `SyncAccuracy`.
     SyncAccuracy {
-        max_offset_s: f64,
-        settle_time_s: f64,
+        max_offset_s: Seconds,
+        settle_time_s: Seconds,
     },
     /// `StreamDeadline`: covers the streams of the satisfying control loop, or the satisfying
     /// stream.

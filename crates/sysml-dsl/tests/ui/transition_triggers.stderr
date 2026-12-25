@@ -6,47 +6,53 @@ error: a transition has one trigger: `on = Item`, `after = seconds` or `when = c
    |
    = note: this error originates in the attribute macro `sysml::state` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: the trait bound `bool: Seconds` is not satisfied
+error[E0277]: the trait bound `bool: InSeconds` is not satisfied
   --> tests/ui/transition_triggers.rs:24:33
    |
 20 | #[sysml::state(subject = Oven)]
    | ------------------------------- required by a bound introduced by this call
 ...
 24 |     #[sysml::transition(after = true, to = Cold)]
-   |                                 ^^^^ the trait `Seconds` is not implemented for `bool`
+   |                                 ^^^^ the trait `InSeconds` is not implemented for `bool`
    |
-help: the following other types implement trait `Seconds`
+help: the following other types implement trait `InSeconds`
   --> $WORKSPACE/crates/sysml-core/src/machine.rs
    |
-   | impl Seconds for f64 {
-   | ^^^^^^^^^^^^^^^^^^^^ `f64`
+   | impl InSeconds for f64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^ `f64`
 ...
-   | impl Seconds for u32 {
-   | ^^^^^^^^^^^^^^^^^^^^ `u32`
+   | impl InSeconds for crate::measures::Seconds {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Seconds`
 ...
-   | impl Seconds for Quantity<f64> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Quantity`
+   | impl InSeconds for u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^ `u32`
+...
+   | impl InSeconds for Quantity<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Quantity`
 
-error[E0277]: the trait bound `bool: Seconds` is not satisfied
+error[E0277]: the trait bound `bool: InSeconds` is not satisfied
   --> tests/ui/transition_triggers.rs:20:1
    |
 20 | #[sysml::state(subject = Oven)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Seconds` is not implemented for `bool`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `InSeconds` is not implemented for `bool`
    |
-help: the following other types implement trait `Seconds`
+help: the following other types implement trait `InSeconds`
   --> $WORKSPACE/crates/sysml-core/src/machine.rs
    |
-   | impl Seconds for f64 {
-   | ^^^^^^^^^^^^^^^^^^^^ `f64`
+   | impl InSeconds for f64 {
+   | ^^^^^^^^^^^^^^^^^^^^^^ `f64`
 ...
-   | impl Seconds for u32 {
-   | ^^^^^^^^^^^^^^^^^^^^ `u32`
+   | impl InSeconds for crate::measures::Seconds {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Seconds`
 ...
-   | impl Seconds for Quantity<f64> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Quantity`
+   | impl InSeconds for u32 {
+   | ^^^^^^^^^^^^^^^^^^^^^^ `u32`
+...
+   | impl InSeconds for Quantity<f64> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Quantity`
 note: required by a bound in `sysml_dsl::sysml_core::seconds_unit`
   --> $WORKSPACE/crates/sysml-core/src/machine.rs
    |
-   | pub fn seconds_unit<S, T: Seconds>(_: fn(&S) -> T) -> &'static str {
-   |                           ^^^^^^^ required by this bound in `seconds_unit`
+   | pub fn seconds_unit<S, T: InSeconds>(_: fn(&S) -> T) -> &'static str {
+   |                           ^^^^^^^^^ required by this bound in `seconds_unit`
    = note: this error originates in the attribute macro `sysml::state` (in Nightly builds, run with -Z macro-backtrace for more info)

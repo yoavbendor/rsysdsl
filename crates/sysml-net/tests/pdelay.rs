@@ -52,7 +52,7 @@ fn every_gptp_link_is_measured_from_both_ends() {
             assert!(pd.requests >= 3, "{} {end}: {pd:?}", l.name);
             assert_eq!(pd.lost, 0, "{} {end}", l.name);
             assert!(pd.as_capable);
-            let err = (pd.mean_link_delay_s - l.propagation_delay_s).abs();
+            let err = (pd.mean_link_delay_s - l.propagation_delay_s.0).abs();
             assert!(
                 err < 10e-9,
                 "{} {end}: {pd:?} vs {}",

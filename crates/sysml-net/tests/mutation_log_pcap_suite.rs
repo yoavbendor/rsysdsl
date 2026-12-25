@@ -29,9 +29,9 @@ impl CaptureSink for Capture {
 fn fixed_dist(s: f64) -> Dist {
     Dist {
         kind: DistKind::Fixed,
-        mean: s,
-        spread: 0.0,
-        bound: 0.0,
+        mean: Seconds(s),
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -40,7 +40,7 @@ fn port_with_vlans(name: &str, mac: [u8; 6], vlans: Vec<u16>) -> EthPort {
         name: name.into(),
         mac: Some(mac),
         vlans,
-        link_speed_bps: 1e9,
+        link_speed_bps: gbps(1.0),
         ..EthPort::default()
     }
 }
@@ -761,7 +761,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     ecu_cam.station.grandmaster_capable = true;
     ecu_cam.station.eth = port_with_vlans("eth", ECU_CAM_MAC, vec![100, 200]);
     ecu_cam.station.clock.drift_ppm = Some(0.0);
-    ecu_cam.station.clock.start_offset_s = Some(0.0);
+    ecu_cam.station.clock.start_offset_s = Some(Seconds(0.0));
     ecu_cam.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_cam", ecu_cam);
 
@@ -771,7 +771,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     };
     ecu_fus.station.eth = port_with_vlans("eth", ECU_FUS_MAC, vec![100, 200, 300]);
     ecu_fus.station.clock.drift_ppm = Some(-15.0);
-    ecu_fus.station.clock.start_offset_s = Some(40e-6);
+    ecu_fus.station.clock.start_offset_s = Some(us(40.0));
     ecu_fus.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_fus", ecu_fus);
 
@@ -781,7 +781,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     };
     ecu_aux.station.eth = port_with_vlans("eth", ECU_AUX_MAC, vec![100, 300]);
     ecu_aux.station.clock.drift_ppm = Some(22.0);
-    ecu_aux.station.clock.start_offset_s = Some(-30e-6);
+    ecu_aux.station.clock.start_offset_s = Some(us(-30.0));
     ecu_aux.station.clock.domains = vec!["dom_a".into()];
     net.add_node("ecu_aux", ecu_aux);
 
@@ -791,7 +791,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     };
     mcu.station.eth = port_with_vlans("eth", MCU_MAC, vec![200]);
     mcu.station.clock.drift_ppm = Some(12.0);
-    mcu.station.clock.start_offset_s = Some(25e-6);
+    mcu.station.clock.start_offset_s = Some(us(25.0));
     mcu.station.clock.domains = vec!["dom_a".into()];
     net.add_node("mcu", mcu);
 
@@ -802,14 +802,14 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
         ..EndStation::default()
     };
     logger.clock.drift_ppm = Some(10.0);
-    logger.clock.start_offset_s = Some(-20e-6);
+    logger.clock.start_offset_s = Some(us(-20.0));
     logger.clock.domains = vec!["dom_a".into()];
     logger.other_clocks = vec![PortClock {
         name: "clock1".into(),
         port: "eth1".into(),
         clock: PtpClock {
             drift_ppm: Some(-30.0),
-            start_offset_s: Some(35e-6),
+            start_offset_s: Some(us(35.0)),
             domains: vec!["dom_b".into()],
             ..PtpClock::default()
         },
@@ -820,7 +820,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     gm_b.station.grandmaster_capable = true;
     gm_b.station.eth = port_with_vlans("eth", GM_B_MAC, vec![400]);
     gm_b.station.clock.drift_ppm = Some(0.0);
-    gm_b.station.clock.start_offset_s = Some(0.0);
+    gm_b.station.clock.start_offset_s = Some(Seconds(0.0));
     gm_b.station.clock.domains = vec!["dom_b".into()];
     net.add_node("gm_b", gm_b);
 
@@ -828,7 +828,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     sw_a.kind = BridgeKind::TimeAware;
     sw_a.fabric_latency = fixed_dist(1e-6);
     sw_a.clock.drift_ppm = Some(0.0);
-    sw_a.clock.start_offset_s = Some(0.0);
+    sw_a.clock.start_offset_s = Some(Seconds(0.0));
     sw_a.clock.domains = vec!["dom_a".into()];
     sw_a.ports[0].vlans = vec![100, 200]; // p1 -> ecu_cam
     sw_a.ports[1].vlans = vec![100, 200, 300]; // p2 -> ecu_fus
@@ -873,7 +873,7 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
     sw_b.kind = BridgeKind::TimeAware;
     sw_b.fabric_latency = fixed_dist(1e-6);
     sw_b.clock.drift_ppm = Some(0.0);
-    sw_b.clock.start_offset_s = Some(0.0);
+    sw_b.clock.start_offset_s = Some(Seconds(0.0));
     sw_b.clock.domains = vec!["dom_b".into()];
     sw_b.ports[0].vlans = vec![400];
     sw_b.ports[1].vlans = vec![400];
@@ -916,8 +916,8 @@ fn build_realistic_base_network(name: &str, with_l2: bool) -> Network {
         ..GptpDomain::default()
     });
 
-    net.sim.duration_s = 1.0;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = Seconds(1.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
     net
 }
@@ -1044,31 +1044,31 @@ fn mutation_fps_and_sync_matrix() {
 
     for (mi, m) in mutations.iter().enumerate() {
         let mut net = build_realistic_base_network("fpsMat", true);
-        net.sim.warmup_s = m.warmup_s;
-        net.sim.duration_s = m.duration_s;
+        net.sim.warmup_s = Seconds(m.warmup_s);
+        net.sim.duration_s = Seconds(m.duration_s);
         net.sim.seed = 100 + mi as u64;
 
         let proc_delay = match m.delay {
             DelayKind::Fixed => fixed_dist(1e-3),
             DelayKind::Uniform => Dist {
                 kind: DistKind::Uniform,
-                mean: 1.2e-3,
-                spread: 4e-4,
-                bound: 2e-3,
+                mean: ms(1.2),
+                spread: us(400.0),
+                bound: ms(2.0),
             },
             DelayKind::Normal => Dist {
                 kind: DistKind::Normal,
-                mean: 1.2e-3,
-                spread: 3e-4,
-                bound: 2.5e-3,
+                mean: ms(1.2),
+                spread: us(300.0),
+                bound: ms(2.5),
             },
         };
 
         // Add Domain B auxiliary stream so both domains also carry traffic on the wire.
         let s_b = net.stream("b_diag", "gm_b", "logger.eth1");
-        s_b.bytes_per_frame = Some(256.0);
+        s_b.bytes_per_frame = Some(Bytes(256.0));
         s_b.release = Some(Release {
-            period_s: Some(0.05),
+            period_s: Some(ms(50.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -1103,11 +1103,11 @@ fn mutation_fps_and_sync_matrix() {
                 port: format!("csi{}", i / 3),
                 virtual_channel: (i % 4) as u8,
                 lanes: 4,
-                lane_rate_bps: 1.5e9,
-                frame_rate_hz: fps,
-                phase_s,
+                lane_rate_bps: gbps(1.5),
+                frame_rate_hz: Hertz(fps),
+                phase_s: Seconds(phase_s),
                 active_fraction: 0.15,
-                bytes_per_frame: 200_000.0,
+                bytes_per_frame: Bytes(200_000.0),
                 rx_fifo_bytes: None,
                 sync: sync.clone(),
                 drift_ppm: if m.sync_mode == 2 {
@@ -1120,10 +1120,10 @@ fn mutation_fps_and_sync_matrix() {
             let stream_name = format!("fps_log_{i}");
             let s = net.stream(&stream_name, ecu, "logger.eth0");
             s.criticality = Criticality::Sensing;
-            s.bytes_per_frame = Some(4096.0);
+            s.bytes_per_frame = Some(kib(4.0));
             s.release = Some(Release {
-                period_s: Some(1.0 / fps),
-                phase_s,
+                period_s: Some(Seconds(1.0 / fps)),
+                phase_s: Seconds(phase_s),
                 pattern: TxPattern::SingleBurst,
                 ..Release::default()
             });
@@ -1151,8 +1151,8 @@ fn mutation_fps_and_sync_matrix() {
                     name: format!("pipe_{i}"),
                     ecu: ecu.into(),
                     trigger: PipelineTrigger::Periodic {
-                        fps: fps * 2.0,
-                        phase_s,
+                        fps: Hertz(fps * 2.0),
+                        phase_s: Seconds(phase_s),
                         sync,
                         inputs: vec![PipelineInput::MipiChannel { channel: cam_name }],
                         require_fresh_input: m.require_fresh,
@@ -1267,28 +1267,28 @@ fn mutation_network_vlan_mtu_ip_matrix() {
 
     for nm in net_muts {
         let mut net = build_realistic_base_network(nm.label, true);
-        net.sim.duration_s = 0.25;
+        net.sim.duration_s = ms(250.0);
         for nname in ["ecu_cam", "ecu_fus", "ecu_aux", "mcu", "logger", "sw_a"] {
             let (ports, _) = net.node_mut(nname).unwrap().device_mut().ports_and_clock();
             for p in ports {
-                p.link_speed_bps = nm.speed_bps;
+                p.link_speed_bps = BitsPerSecond(nm.speed_bps);
             }
         }
         // Unicast control stream on VLAN 200 to MCU + multicast logging stream on VLAN 100 to Logger + Aux.
         let s_ctrl = net.stream("ctrl_mcu", "ecu_cam", "mcu");
         s_ctrl.criticality = Criticality::Control;
-        s_ctrl.bytes_per_frame = Some(nm.bytes_per_frame);
+        s_ctrl.bytes_per_frame = Some(Bytes(nm.bytes_per_frame));
         s_ctrl.release = Some(Release {
-            period_s: Some(0.02),
-            phase_s: 0.002,
+            period_s: Some(ms(20.0)),
+            phase_s: ms(2.0),
             active_fraction: 0.5,
             pattern: nm.pattern,
             lines_per_frame: 4,
         });
         s_ctrl.packetization = Some(Packetization {
             ip_version: nm.ip,
-            mtu_b: nm.mtu_b,
-            udp_payload_b: nm.udp_payload_b,
+            mtu_b: Bytes(nm.mtu_b),
+            udp_payload_b: Bytes(nm.udp_payload_b),
             vlan_tagged: true,
             vid: Some(200),
             pcp: 6,
@@ -1310,18 +1310,18 @@ fn mutation_network_vlan_mtu_ip_matrix() {
             let s = net.stream(sname, "ecu_cam", dst);
             s.group = Some("sensor_mcast".into());
             s.criticality = Criticality::Sensing;
-            s.bytes_per_frame = Some(nm.bytes_per_frame);
+            s.bytes_per_frame = Some(Bytes(nm.bytes_per_frame));
             s.release = Some(Release {
-                period_s: Some(0.02),
-                phase_s: 0.005,
+                period_s: Some(ms(20.0)),
+                phase_s: ms(5.0),
                 active_fraction: 0.5,
                 pattern: nm.pattern,
                 lines_per_frame: 4,
             });
             s.packetization = Some(Packetization {
                 ip_version: nm.ip,
-                mtu_b: nm.mtu_b,
-                udp_payload_b: nm.udp_payload_b,
+                mtu_b: Bytes(nm.mtu_b),
+                udp_payload_b: Bytes(nm.udp_payload_b),
                 vlan_tagged: true,
                 vid: Some(100),
                 pcp: 3,
@@ -1348,17 +1348,17 @@ fn mutation_network_vlan_mtu_ip_matrix() {
     // 2. Tight switch queue capacity -> controlled QueueFull drops, conservation, and valid pcapng.
     {
         let mut net = build_realistic_base_network("tight_sw_queue", true);
-        net.sim.duration_s = 0.2;
+        net.sim.duration_s = ms(200.0);
         if let Some(DeviceMut::Bridge(b)) = net.node_mut("sw_a").map(|n| n.device_mut()) {
-            b.egress.queue_capacity_b = Some(2_000.0); // only ~1 frame fits in queue
-            b.ports[4].link_speed_bps = 100e6; // 1G -> 100M fan-in bottleneck on p5
+            b.egress.queue_capacity_b = Some(Bytes(2_000.0)); // only ~1 frame fits in queue
+            b.ports[4].link_speed_bps = mbps(100.0); // 1G -> 100M fan-in bottleneck on p5
         }
-        net.port_mut("logger", "eth0").unwrap().link_speed_bps = 100e6;
+        net.port_mut("logger", "eth0").unwrap().link_speed_bps = mbps(100.0);
         let s = net.stream("heavy_burst", "ecu_cam", "logger.eth0");
-        s.bytes_per_frame = Some(16_000.0); // ~11 fragments in a single burst -> exceeds 2 KB queue
+        s.bytes_per_frame = Some(Bytes(16_000.0)); // ~11 fragments in a single burst -> exceeds 2 KB queue
         s.release = Some(Release {
-            period_s: Some(0.02),
-            phase_s: 0.002,
+            period_s: Some(ms(20.0)),
+            phase_s: ms(2.0),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -1395,7 +1395,7 @@ fn mutation_network_vlan_mtu_ip_matrix() {
             "vlan_end_station_mismatch"
         };
         let mut net = build_realistic_base_network(label, true);
-        net.sim.duration_s = 0.1;
+        net.sim.duration_s = ms(100.0);
         // Give ecu_cam VLAN 999 on its port.
         net.port_mut("ecu_cam", "eth").unwrap().vlans.push(999);
         if !ingress_drop {
@@ -1413,10 +1413,10 @@ fn mutation_network_vlan_mtu_ip_matrix() {
             }
         }
         let s_bad = net.stream("bad_vlan", "ecu_cam", "logger.eth0");
-        s_bad.bytes_per_frame = Some(256.0);
+        s_bad.bytes_per_frame = Some(Bytes(256.0));
         s_bad.release = Some(Release {
-            period_s: Some(0.02),
-            phase_s: 0.002,
+            period_s: Some(ms(20.0)),
+            phase_s: ms(2.0),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -1506,7 +1506,7 @@ fn mutation_network_vlan_mtu_ip_matrix() {
             UnknownMulticast::Flood => "unknown_mcast_flood",
         };
         let mut net = build_realistic_base_network(label, false);
-        net.sim.duration_s = 0.2;
+        net.sim.duration_s = ms(200.0);
         if let Some(DeviceMut::Bridge(b)) = net.node_mut("sw_a").map(|n| n.device_mut()) {
             b.multicast_entries = Some(0);
             b.unknown_multicast = action;
@@ -1514,10 +1514,10 @@ fn mutation_network_vlan_mtu_ip_matrix() {
         for (sname, dst) in [("m_log", "logger.eth0"), ("m_aux", "ecu_aux")] {
             let s = net.stream(sname, "ecu_cam", dst);
             s.group = Some("telemetry".into());
-            s.bytes_per_frame = Some(256.0);
+            s.bytes_per_frame = Some(Bytes(256.0));
             s.release = Some(Release {
-                period_s: Some(0.02),
-                phase_s: 0.002,
+                period_s: Some(ms(20.0)),
+                phase_s: ms(2.0),
                 pattern: TxPattern::SingleBurst,
                 ..Release::default()
             });
@@ -1563,8 +1563,8 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
     // 1. High crystal drift (+-100 ppm) & large initial offsets (+-500 us) on both domains.
     {
         let mut net = build_realistic_base_network("high_drift_offset", true);
-        net.sim.duration_s = 3.0;
-        net.sim.warmup_s = 1.0;
+        net.sim.duration_s = Seconds(3.0);
+        net.sim.warmup_s = Seconds(1.0);
         for (node, drift, off) in [
             ("ecu_cam", 95.0, 0.0),
             ("sw_a", -100.0, 500e-6),
@@ -1577,26 +1577,26 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         ] {
             let clk = net.clock_mut(node).unwrap();
             clk.drift_ppm = Some(drift);
-            clk.start_offset_s = Some(off);
+            clk.start_offset_s = Some(Seconds(off));
         }
         if let Some(DeviceMut::Station(st)) = net.node_mut("logger").map(|n| n.device_mut()) {
             st.other_clocks[0].clock.drift_ppm = Some(100.0);
-            st.other_clocks[0].clock.start_offset_s = Some(-500e-6);
+            st.other_clocks[0].clock.start_offset_s = Some(us(-500.0));
         }
         net.satisfy(
             "SyncA",
             "dom_a",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 2e-6,
-                settle_time_s: 1.0,
+                max_offset_s: us(2.0),
+                settle_time_s: Seconds(1.0),
             },
         );
         net.satisfy(
             "SyncB",
             "dom_b",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 2e-6,
-                settle_time_s: 1.0,
+                max_offset_s: us(2.0),
+                settle_time_s: Seconds(1.0),
             },
         );
 
@@ -1617,15 +1617,15 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
     for step_s in [-3.5e-3, 5.0e-3] {
         let label = format!("ext_timestep_{step_s:+.1e}");
         let mut net_quiet = build_realistic_base_network(&label, true);
-        net_quiet.sim.duration_s = 4.0;
-        net_quiet.sim.warmup_s = 1.0;
+        net_quiet.sim.duration_s = Seconds(4.0);
+        net_quiet.sim.warmup_s = Seconds(1.0);
         net_quiet.gptp.time_source = TimeSource::External;
         net_quiet.other_domains[0].time_source = TimeSource::External;
 
         let mut net_step = net_quiet.clone();
         net_step.other_domains[0].time_steps = vec![TimeStep {
-            at_s: 2.0,
-            by_s: step_s,
+            at_s: Seconds(2.0),
+            by_s: Seconds(step_s),
         }];
 
         let (sum_q, obs_q, _, spec_q) =
@@ -1698,7 +1698,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         ecu1.station.eth = EthPort::named("eth0");
         ecu1.station.other_ports = vec![EthPort::named("eth1")];
         ecu1.station.clock.drift_ppm = Some(-35.0);
-        ecu1.station.clock.start_offset_s = Some(80e-6);
+        ecu1.station.clock.start_offset_s = Some(us(80.0));
         ecu1.station.clock.domains = vec!["dom_a".into()];
         net.add_node("ecu1", ecu1);
 
@@ -1707,7 +1707,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         ecu2.station.eth = EthPort::named("eth0");
         ecu2.station.other_ports = vec![EthPort::named("eth1")];
         ecu2.station.clock.drift_ppm = Some(40.0);
-        ecu2.station.clock.start_offset_s = Some(-90e-6);
+        ecu2.station.clock.start_offset_s = Some(us(-90.0));
         ecu2.station.clock.domains = vec!["dom_a".into()];
         net.add_node("ecu2", ecu2);
 
@@ -1716,7 +1716,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
             ..Mcu::default()
         };
         mcu.station.clock.drift_ppm = Some(-20.0);
-        mcu.station.clock.start_offset_s = Some(120e-6);
+        mcu.station.clock.start_offset_s = Some(us(120.0));
         mcu.station.clock.domains = vec!["dom_a".into()];
         net.add_node("mcu", mcu);
 
@@ -1746,17 +1746,17 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         net.add_node("logger", logger);
 
         net.connect("l_gm_sw", ("gm", "eth"), ("sw", "p1"))
-            .propagation_delay_s = 40e-9;
+            .propagation_delay_s = ns(40.0);
         net.connect("l_sw_ecu1", ("sw", "p2"), ("ecu1", "eth0"))
-            .propagation_delay_s = 50e-9;
+            .propagation_delay_s = ns(50.0);
         net.connect("l_ecu1_ecu2", ("ecu1", "eth1"), ("ecu2", "eth0"))
-            .propagation_delay_s = 30e-9;
+            .propagation_delay_s = ns(30.0);
         net.connect("l_ecu2_mcu", ("ecu2", "eth1"), ("mcu", "eth"))
-            .propagation_delay_s = 25e-9;
+            .propagation_delay_s = ns(25.0);
         net.connect("l_sw_log0", ("sw", "p3"), ("logger", "eth0"))
-            .propagation_delay_s = 35e-9;
+            .propagation_delay_s = ns(35.0);
         net.connect("l_gmb_log1", ("gm_b", "eth"), ("logger", "eth1"))
-            .propagation_delay_s = 30e-9;
+            .propagation_delay_s = ns(30.0);
 
         let mut prof_a = GptpProfile::automotive();
         prof_a.domain_number = 0;
@@ -1790,23 +1790,23 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
             ..GptpDomain::default()
         });
 
-        net.sim.duration_s = 4.0;
-        net.sim.warmup_s = 1.5;
+        net.sim.duration_s = Seconds(4.0);
+        net.sim.warmup_s = Seconds(1.5);
         net.sim.trace_level = TraceLevel::Full;
         net.satisfy(
             "SyncA",
             "dom_a",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 1e-6,
-                settle_time_s: 1.5,
+                max_offset_s: us(1.0),
+                settle_time_s: Seconds(1.5),
             },
         );
         net.satisfy(
             "SyncB",
             "dom_b",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 1e-6,
-                settle_time_s: 1.5,
+                max_offset_s: us(1.0),
+                settle_time_s: Seconds(1.5),
             },
         );
 
@@ -1855,7 +1855,7 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
     // 1. Tight MIPI rx_fifo_bytes -> fifo_drops > 0 + observer fifoDrops parity.
     {
         let mut net = build_realistic_base_network("mipi_fifo_bp", true);
-        net.sim.duration_s = 0.35;
+        net.sim.duration_s = ms(350.0);
         net.mipi_channel(MipiChannelSpec {
             name: "cam_vc0".into(),
             camera: "front".into(),
@@ -1863,12 +1863,12 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             port: "csi0".into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 30.0,
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(30.0),
+            phase_s: Seconds(0.0),
             active_fraction: 0.6,
-            bytes_per_frame: 80_000.0,
-            rx_fifo_bytes: Some(120_000.0),
+            bytes_per_frame: Bytes(80_000.0),
+            rx_fifo_bytes: Some(Bytes(120_000.0)),
             sync: FrameSync::FreeRunning,
             drift_ppm: None,
         });
@@ -1879,19 +1879,19 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             port: "csi0".into(),
             virtual_channel: 1,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 30.0,
-            phase_s: 0.005, // overlaps cam_vc0 in shared 120 KB FIFO -> 160 KB > 120 KB
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(30.0),
+            phase_s: ms(5.0), // overlaps cam_vc0 in shared 120 KB FIFO -> 160 KB > 120 KB
             active_fraction: 0.6,
-            bytes_per_frame: 80_000.0,
-            rx_fifo_bytes: Some(120_000.0),
+            bytes_per_frame: Bytes(80_000.0),
+            rx_fifo_bytes: Some(Bytes(120_000.0)),
             sync: FrameSync::FreeRunning,
             drift_ppm: None,
         });
         let s = net.stream("cam_log", "ecu_cam", "logger.eth0");
-        s.bytes_per_frame = Some(1024.0);
+        s.bytes_per_frame = Some(kib(1.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / 30.0),
+            period_s: Some(Seconds(1.0 / 30.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -1934,9 +1934,9 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
         fixed_dist(0.028),
         Dist {
             kind: DistKind::Normal,
-            mean: 0.028,
-            spread: 0.004,
-            bound: 0.04,
+            mean: ms(28.0),
+            spread: ms(4.0),
+            bound: ms(40.0),
         },
     ] {
         let label = match delay.kind {
@@ -1944,7 +1944,7 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             _ => "overrun_normal",
         };
         let mut net = build_realistic_base_network(label, true);
-        net.sim.duration_s = 0.4;
+        net.sim.duration_s = ms(400.0);
         net.mipi_channel(MipiChannelSpec {
             name: "fast_cam".into(),
             camera: "front".into(),
@@ -1952,19 +1952,19 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             port: "csi0".into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1.5e9,
-            frame_rate_hz: 60.0, // 16.67 ms period < 28 ms compute
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.5),
+            frame_rate_hz: Hertz(60.0), // 16.67 ms period < 28 ms compute
+            phase_s: Seconds(0.0),
             active_fraction: 0.2,
-            bytes_per_frame: 100_000.0,
+            bytes_per_frame: Bytes(100_000.0),
             rx_fifo_bytes: None,
             sync: FrameSync::FreeRunning,
             drift_ppm: None,
         });
         let s = net.stream("det_out", "ecu_cam", "mcu");
-        s.bytes_per_frame = Some(512.0);
+        s.bytes_per_frame = Some(Bytes(512.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / 60.0),
+            period_s: Some(Seconds(1.0 / 60.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -2007,22 +2007,22 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
     for mtu in [1500.0, 576.0] {
         let label = format!("logger_sink_mtu_{mtu:.0}");
         let mut net = build_realistic_base_network(&label, true);
-        net.sim.duration_s = 0.2;
+        net.sim.duration_s = ms(200.0);
         if let Some(DeviceMut::Station(st)) = net.node_mut("logger").map(|n| n.device_mut()) {
-            st.stack.rx_sink_rate_bps = Some(10e6); // 10 Mbps disk write budget
-            st.stack.rx_sink_buffer_b = Some(12_000.0); // 12 KB buffer
+            st.stack.rx_sink_rate_bps = Some(mbps(10.0)); // 10 Mbps disk write budget
+            st.stack.rx_sink_buffer_b = Some(Bytes(12_000.0)); // 12 KB buffer
         }
         let s = net.stream("heavy_log", "ecu_cam", "logger.eth0");
-        s.bytes_per_frame = Some(24_000.0);
+        s.bytes_per_frame = Some(Bytes(24_000.0));
         s.release = Some(Release {
-            period_s: Some(0.004), // 250 Hz * 24 KB = 48 Mbps >> 10 Mbps sink
-            phase_s: 0.001,
+            period_s: Some(ms(4.0)), // 250 Hz * 24 KB = 48 Mbps >> 10 Mbps sink
+            phase_s: ms(1.0),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
         s.packetization = Some(Packetization {
-            mtu_b: mtu,
-            udp_payload_b: 1400.0,
+            mtu_b: Bytes(mtu),
+            udp_payload_b: Bytes(1400.0),
             vlan_tagged: true,
             vid: Some(100),
             pcp: 2,
@@ -2055,14 +2055,14 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
     // 4. Combined triple-backpressure stress: MIPI FIFO + ECU overrun + Logger storage sink + Switch queue.
     {
         let mut net = build_realistic_base_network("triple_backpressure", true);
-        net.sim.duration_s = 0.35;
-        net.sim.warmup_s = 0.05;
+        net.sim.duration_s = ms(350.0);
+        net.sim.warmup_s = ms(50.0);
         if let Some(DeviceMut::Bridge(b)) = net.node_mut("sw_a").map(|n| n.device_mut()) {
-            b.egress.queue_capacity_b = Some(4_000.0);
+            b.egress.queue_capacity_b = Some(Bytes(4_000.0));
         }
         if let Some(DeviceMut::Station(st)) = net.node_mut("logger").map(|n| n.device_mut()) {
-            st.stack.rx_sink_rate_bps = Some(8e6);
-            st.stack.rx_sink_buffer_b = Some(8_000.0);
+            st.stack.rx_sink_rate_bps = Some(mbps(8.0));
+            st.stack.rx_sink_buffer_b = Some(Bytes(8_000.0));
         }
         net.mipi_channel(MipiChannelSpec {
             name: "cam_main".into(),
@@ -2071,12 +2071,12 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             port: "csi0".into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 50.0,
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(50.0),
+            phase_s: Seconds(0.0),
             active_fraction: 0.5,
-            bytes_per_frame: 60_000.0,
-            rx_fifo_bytes: Some(90_000.0),
+            bytes_per_frame: Bytes(60_000.0),
+            rx_fifo_bytes: Some(Bytes(90_000.0)),
             sync: FrameSync::DomainClock {
                 domain: Some("dom_a".into()),
             },
@@ -2089,25 +2089,25 @@ fn mutation_backpressure_fifo_overrun_and_logger_sink() {
             port: "csi0".into(),
             virtual_channel: 1,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 50.0,
-            phase_s: 0.002,
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(50.0),
+            phase_s: ms(2.0),
             active_fraction: 0.5,
-            bytes_per_frame: 60_000.0,
-            rx_fifo_bytes: Some(90_000.0),
+            bytes_per_frame: Bytes(60_000.0),
+            rx_fifo_bytes: Some(Bytes(90_000.0)),
             sync: FrameSync::FreeRunning,
             drift_ppm: Some(40.0),
         });
         let s_log = net.stream("triple_log", "ecu_cam", "logger.eth0");
-        s_log.bytes_per_frame = Some(10_000.0);
+        s_log.bytes_per_frame = Some(Bytes(10_000.0));
         s_log.release = Some(Release {
-            period_s: Some(0.02),
+            period_s: Some(ms(20.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
         s_log.packetization = Some(Packetization {
-            mtu_b: 576.0,
-            udp_payload_b: 1400.0,
+            mtu_b: Bytes(576.0),
+            udp_payload_b: Bytes(1400.0),
             vid: Some(100),
             ..Packetization::default()
         });

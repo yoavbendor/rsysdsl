@@ -9,7 +9,7 @@ use clap::{Args, ValueEnum};
 use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
 use sysml_net::columnar::RunFormat;
 use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
-use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
+use sysml_net::net::{BridgeKind, Seconds, SimulationConfig, TraceLevel, TxPattern};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum CliTopology {
@@ -121,11 +121,11 @@ pub fn cmd_net_config(a: NetConfigArgs) -> ExitCode {
         pattern: a.pattern,
         bridge_kind: a.bridges,
         sim: SimulationConfig {
-            duration_s: a.duration,
-            warmup_s: a.warmup,
+            duration_s: Seconds(a.duration),
+            warmup_s: Seconds(a.warmup),
             seed: a.seed,
             trace_level: a.trace,
-            trace_sample_interval_s: a.sample_interval,
+            trace_sample_interval_s: Seconds(a.sample_interval),
         },
     };
     let text = match build(&p) {

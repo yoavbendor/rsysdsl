@@ -503,7 +503,7 @@ impl NetSim {
                 let (im, iv, ir, nv) = (pd.id_mld, pd.mld_ns * 1e-9, pd.id_nrr, pd.nrr);
                 self.obs.set(now, im, iv);
                 self.obs.set(now, ir, nv);
-                self.set_as_capable(now, node, ix, |p| iv <= p.neighbor_prop_delay_thresh_s);
+                self.set_as_capable(now, node, ix, |p| iv <= p.neighbor_prop_delay_thresh_s.0);
             }
         }
     }
@@ -624,7 +624,7 @@ impl NetSim {
             .unwrap_or(0.0);
         let sp = n.servo.spec.clone();
         let mut state = n.servo.state;
-        if offset_ns.abs() * 1e-9 > sp.step_threshold_s || state == UNLOCKED {
+        if offset_ns.abs() * 1e-9 > sp.step_threshold_s.0 || state == UNLOCKED {
             // Step the clock; take the frequency from the rate ratio.
             n.clock.step(now, -offset_ns);
             let adj = ((rr_cum - 1.0) * 1e6).clamp(-sp.freq_clamp_ppm, sp.freq_clamp_ppm);
@@ -643,7 +643,7 @@ impl NetSim {
                 n.clock.set_adj(now, adj);
             }
             n.clock.step(now, -sp.kp * offset_ns);
-            if offset_ns.abs() * 1e-9 <= sp.lock_threshold_s {
+            if offset_ns.abs() * 1e-9 <= sp.lock_threshold_s.0 {
                 n.servo.consecutive_in_lock += 1;
                 if n.servo.consecutive_in_lock >= sp.lock_count {
                     state = LOCKED;

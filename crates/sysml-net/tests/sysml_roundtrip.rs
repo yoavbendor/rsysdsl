@@ -95,13 +95,16 @@ fn the_reference_network_round_trips() {
 fn a_network_from_sysml_can_be_changed_and_written_back() {
     let mut net = model(sysml_net::NET_SENSORS_REF_SYSML).network;
     round_trip(&net);
-    net.link_mut("trunk").unwrap().propagation_delay_s = 7e-7;
-    net.port_mut("sw1", "p8").unwrap().link_speed_bps = 1e8;
-    net.stream_mut("cmd").unwrap().bytes_per_frame = Some(128.0);
+    net.link_mut("trunk").unwrap().propagation_delay_s = ns(700.0);
+    net.port_mut("sw1", "p8").unwrap().link_speed_bps = mbps(100.0);
+    net.stream_mut("cmd").unwrap().bytes_per_frame = Some(Bytes(128.0));
     let text = round_trip(&net);
     let spec = read(&text);
     let trunk = spec.links.iter().find(|l| l.name == "trunk").unwrap();
-    assert_eq!((trunk.propagation_delay_s, trunk.speed_bps), (7e-7, 1e8));
+    assert_eq!(
+        (trunk.propagation_delay_s, trunk.speed_bps),
+        (ns(700.0), mbps(100.0))
+    );
 }
 
 #[test]
@@ -131,9 +134,9 @@ fn generated_networks_round_trip() {
 fn dist(kind: DistKind, mean: f64) -> Dist {
     Dist {
         kind,
-        mean,
-        spread: mean / 3.0,
-        bound: mean / 7.0,
+        mean: Seconds(mean),
+        spread: Seconds(mean / 3.0),
+        bound: Seconds(mean / 7.0),
     }
 }
 
@@ -141,10 +144,10 @@ fn clock() -> PtpClock {
     PtpClock {
         nominal_drift_ppm: 12.0,
         drift_wander_ppm_per_s: 0.01,
-        initial_offset_s: 0.002,
+        initial_offset_s: ms(2.0),
         drift_ppm: Some(-3.25),
-        start_offset_s: Some(-1e-5),
-        timestamp_resolution_s: 4e-9,
+        start_offset_s: Some(us(-10.0)),
+        timestamp_resolution_s: ns(4.0),
         timestamp_point: TimestampPoint::Mac,
         timestamp_jitter: dist(DistKind::Normal, 1e-9),
         servo: ClockServo {
@@ -152,8 +155,8 @@ fn clock() -> PtpClock {
             ki: 0.3,
             freq_clamp_ppm: 400.0,
             max_freq_step_ppm: 40.0,
-            step_threshold_s: 2e-3,
-            lock_threshold_s: 2e-6,
+            step_threshold_s: ms(2.0),
+            lock_threshold_s: us(2.0),
             lock_count: 4,
         },
         domains: vec!["gptp".into(), "utc time".into()],
@@ -164,9 +167,9 @@ fn clock() -> PtpClock {
 fn port(name: &str, n: u8) -> EthPort {
     EthPort {
         name: name.into(),
-        link_speed_bps: 1e8,
-        phy_tx_latency_s: 1.1e-7,
-        phy_rx_latency_s: 1.3e-7,
+        link_speed_bps: mbps(100.0),
+        phy_tx_latency_s: ns(110.0),
+        phy_rx_latency_s: ns(130.0),
         gptp_vlan: Some(77),
         frame_size_limits: Some(FrameSizeLimits {
             rx_untagged: 1518,
@@ -195,7 +198,7 @@ fn egress() -> Egress {
         shaper: ShaperKind::CreditBased,
         pcp_to_queue: Some([7, 6, 5, 4, 3, 2, 1, 0]),
         preemption_enabled: true,
-        queue_capacity_b: Some(65536.0),
+        queue_capacity_b: Some(kib(64.0)),
         cell_size_b: Some(128),
         max_frames: Some(64),
     }
@@ -208,18 +211,18 @@ fn station(n: u8) -> EndStation {
         gptp_relay: true,
         nic: Nic {
             tx_queues: 4,
-            interrupt_coalescing_s: 5e-5,
+            interrupt_coalescing_s: us(50.0),
             hw_timestamping: false,
-            shaping_rate_bps: Some(5e8),
-            shaping_burst_b: 3000.0,
+            shaping_rate_bps: Some(mbps(500.0)),
+            shaping_burst_b: Bytes(3000.0),
         },
         stack: HostStack {
             tx_processing: dist(DistKind::Uniform, 1e-5),
             rx_processing: dist(DistKind::Exponential, 2e-5),
-            reassembly_timeout_s: 0.5,
-            reassembly_buffer_b: 1e5,
-            rx_sink_rate_bps: Some(3e8),
-            rx_sink_buffer_b: Some(2e5),
+            reassembly_timeout_s: ms(500.0),
+            reassembly_buffer_b: Bytes(1e5),
+            rx_sink_rate_bps: Some(mbps(300.0)),
+            rx_sink_buffer_b: Some(Bytes(2e5)),
         },
         eth: port("eth0", n),
         egress: egress(),
@@ -235,8 +238,8 @@ fn station(n: u8) -> EndStation {
 
 fn release(period_s: f64) -> Release {
     Release {
-        period_s: Some(period_s),
-        phase_s: 1e-3,
+        period_s: Some(Seconds(period_s)),
+        phase_s: ms(1.0),
         active_fraction: 0.7,
         pattern: TxPattern::Paced,
         lines_per_frame: 12,
@@ -246,8 +249,8 @@ fn release(period_s: f64) -> Release {
 fn packetization() -> Packetization {
     Packetization {
         ip_version: IpVersion::Ipv6,
-        mtu_b: 1400.0,
-        udp_payload_b: 1300.0,
+        mtu_b: Bytes(1400.0),
+        udp_payload_b: Bytes(1300.0),
         vlan_tagged: false,
         vid: Some(20),
         pcp: 3,
@@ -381,8 +384,8 @@ fn management() -> SwitchManagement {
     let d = |mean| dist(DistKind::Uniform, mean);
     SwitchManagement {
         port: "p0".into(),
-        link_speed_bps: 1e8,
-        link_latency_s: 2e-6,
+        link_speed_bps: mbps(100.0),
+        link_latency_s: us(2.0),
         port_tag_b: 9,
         queue_limit: 16,
         ptp_first: true,
@@ -391,25 +394,25 @@ fn management() -> SwitchManagement {
         timestamp_read: d(1.2e-5),
         servo_update: d(1.3e-5),
         table_write: d(1.4e-5),
-        background_period_s: Some(0.01),
+        background_period_s: Some(ms(10.0)),
         background_work: d(1.5e-5),
-        flash_sector_b: 2048.0,
+        flash_sector_b: kib(2.0),
         flash_sector_write: d(2e-2),
         flash_blocks_cpu: false,
-        settings_b: 5000.0,
-        boot_time_s: 0.4,
+        settings_b: Bytes(5000.0),
+        boot_time_s: ms(400.0),
         boot_resets_switch: true,
         cold_start: true,
         inactive_rules: vec!["a-rule".into(), "b-rule".into()],
         events: vec![ManagementEvent {
             name: "first".into(), // a SysML keyword
             kind: ManagementEventKind::FirmwareUpdate,
-            at_s: 1.5,
+            at_s: Seconds(1.5),
             disable_rules: vec!["z-rule".into()],
             enable_rules: vec!["a-rule".into(), "b-rule".into()],
             table_writes: 7,
             save: false,
-            image_b: 1e4,
+            image_b: Bytes(1e4),
         }],
         ..SwitchManagement::default()
     }
@@ -424,7 +427,7 @@ fn everything() -> Network {
             kind: BridgeKind::Transparent,
             forwarding: ForwardingMode::CutThrough,
             fabric_latency: dist(DistKind::Normal, 1e-6),
-            shared_buffer_b: Some(5e5),
+            shared_buffer_b: Some(Bytes(5e5)),
             multicast_entries: Some(32),
             unknown_multicast: UnknownMulticast::Drop,
             loop_protection: LoopProtection::Rstp,
@@ -447,8 +450,8 @@ fn everything() -> Network {
         "cam",
         Sensor {
             station: station(10),
-            frame_rate_hz: Some(30.0),
-            avg_data_rate_bps: Some(1.6e7),
+            frame_rate_hz: Some(Hertz(30.0)),
+            avg_data_rate_bps: Some(mbps(16.0)),
             release: release(1.0 / 30.0),
             packetization: packetization(),
         },
@@ -471,14 +474,14 @@ fn everything() -> Network {
         "act",
         Actuator {
             station: station(40),
-            command_timeout_s: Some(0.1),
-            response_time_s: Some(0.02),
+            command_timeout_s: Some(ms(100.0)),
+            response_time_s: Some(ms(20.0)),
         },
     );
     net.add_node("pc", station(50));
     let l = net.connect("la", ("cam", "eth0"), ("sw", "p1"));
-    l.propagation_delay_s = 1e-7;
-    l.delay_asymmetry_s = 2e-9;
+    l.propagation_delay_s = ns(100.0);
+    l.delay_asymmetry_s = ns(2.0);
     l.bit_error_rate = 1e-12;
     l.allow = vec![Allow {
         check: "link_overload".into(),
@@ -488,10 +491,10 @@ fn everything() -> Network {
     net.connect("", ("act", "eth0"), ("sw", "p3"));
     let s = net.stream("video", "cam", "ecu");
     s.criticality = Criticality::Safety;
-    s.deadline_s = Some(0.01);
+    s.deadline_s = Some(ms(10.0));
     s.release = Some(release(0.02));
     s.packetization = Some(Packetization::default());
-    s.bytes_per_frame = Some(5000.0);
+    s.bytes_per_frame = Some(Bytes(5000.0));
     s.group = Some("cams".into());
     s.group_mac = Some([1, 0, 0x5e, 1, 2, 3]);
     s.udp_multicast_v4 = Some(([239, 1, 2, 3], 5004));
@@ -500,7 +503,7 @@ fn everything() -> Network {
     net.stream("plain", "cam", "ecu.eth0");
     let s = net.stream("cmd", "ecu.eth1", "act");
     s.release = Some(release(0.05));
-    s.bytes_per_frame = Some(64.0);
+    s.bytes_per_frame = Some(Bytes(64.0));
     net.gptp = GptpDomain {
         name: "gptp".into(),
         profile: GptpProfile {
@@ -510,7 +513,7 @@ fn everything() -> Network {
             log_announce_interval: 2,
             sync_receipt_timeout: 4,
             allowed_lost_responses: 5,
-            neighbor_prop_delay_thresh_s: 9e-7,
+            neighbor_prop_delay_thresh_s: ns(900.0),
             bmca_enabled: true,
             two_step: false,
             as_capable_static: false,
@@ -527,12 +530,12 @@ fn everything() -> Network {
         time_source: TimeSource::External,
         time_steps: vec![
             TimeStep {
-                at_s: 1.0,
-                by_s: -2.5,
+                at_s: Seconds(1.0),
+                by_s: Seconds(-2.5),
             },
             TimeStep {
-                at_s: 2.0,
-                by_s: 1e-3,
+                at_s: Seconds(2.0),
+                by_s: ms(1.0),
             },
         ],
         ptp_epoch_s: 1_800_000_000,
@@ -548,21 +551,21 @@ fn everything() -> Network {
         ..GptpDomain::default()
     }];
     net.sim = SimulationConfig {
-        duration_s: 0.25,
-        warmup_s: 0.05,
+        duration_s: ms(250.0),
+        warmup_s: ms(50.0),
         seed: u64::MAX,
         trace_level: TraceLevel::Full,
-        trace_sample_interval_s: 3e-3,
+        trace_sample_interval_s: ms(3.0),
     };
     net.loops = vec![ControlLoop {
         name: "steer".into(),
         controller: "ecu".into(),
         inputs: vec!["cam".into()],
         outputs: vec!["act".into(), "pc".into()],
-        sample_period_s: Some(0.01),
+        sample_period_s: Some(ms(10.0)),
         execution_model: ExecutionModel::LogicalExecutionTime,
         delay_compensation: true,
-        max_input_age_s: Some(0.03),
+        max_input_age_s: Some(ms(30.0)),
     }];
     net.satisfy(
         "InTime",
@@ -572,8 +575,8 @@ fn everything() -> Network {
         },
     );
     let sync = RequirementKind::SyncAccuracy {
-        max_offset_s: 2e-6,
-        settle_time_s: 1.5,
+        max_offset_s: us(2.0),
+        settle_time_s: Seconds(1.5),
     };
     net.satisfy("InSync", "gptp", sync.clone());
     net.satisfy("InSync", "utc time", sync);
@@ -596,12 +599,12 @@ fn mipi() -> MipiChannelSpec {
         port: "csi".into(),
         virtual_channel: 1,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 30.0,
-        phase_s: 2e-3,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: ms(2.0),
         active_fraction: 0.6,
-        bytes_per_frame: 1e6,
-        rx_fifo_bytes: Some(4096.0),
+        bytes_per_frame: Bytes(1e6),
+        rx_fifo_bytes: Some(kib(4.0)),
         sync: FrameSync::DomainClock {
             domain: Some("utc time".into()),
         },
@@ -618,8 +621,8 @@ fn pipelines() -> Vec<PipelineSpec> {
             stream: "video".into(),
         },
         PipelineTrigger::Periodic {
-            fps: 20.0,
-            phase_s: 1e-3,
+            fps: Hertz(20.0),
+            phase_s: ms(1.0),
             sync: FrameSync::DomainClock {
                 domain: Some("gptp".into()),
             },
@@ -634,8 +637,8 @@ fn pipelines() -> Vec<PipelineSpec> {
             require_fresh_input: true,
         },
         PipelineTrigger::Periodic {
-            fps: 10.0,
-            phase_s: 0.0,
+            fps: Hertz(10.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::ExternalSync { domain: None },
             inputs: Vec::new(),
             require_fresh_input: false,
@@ -681,8 +684,8 @@ fn every_value_of_the_vocabulary_round_trips() {
 #[test]
 fn a_value_without_a_sysml_form_is_an_error_that_names_it() {
     let mut net = baseline8();
-    net.link_mut("trunk").unwrap().delay_asymmetry_s = f64::NAN;
-    net.port_mut("sw1", "p3").unwrap().phy_tx_latency_s = f64::INFINITY;
+    net.link_mut("trunk").unwrap().delay_asymmetry_s = Seconds(f64::NAN);
+    net.port_mut("sw1", "p3").unwrap().phy_tx_latency_s = Seconds(f64::INFINITY);
     net.gptp.profile.domain_number = 3;
     net.other_domains.push(GptpDomain {
         name: "sw2".into(),

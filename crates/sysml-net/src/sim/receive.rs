@@ -396,7 +396,7 @@ impl NetSim {
         let n = &mut self.nodes[node];
         let bytes = frame.bytes as u64;
         let fresh = !n.reasm.contains_key(&key);
-        if n.reasm_used + bytes > n.host.reassembly_buffer_b as u64 {
+        if n.reasm_used + bytes > n.host.reassembly_buffer_b.0 as u64 {
             if let Some(r) = n.reasm.get_mut(&key) {
                 r.dead = true;
             }

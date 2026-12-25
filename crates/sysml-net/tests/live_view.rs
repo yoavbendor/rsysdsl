@@ -13,8 +13,8 @@ const BUCKETS: usize = 120;
 
 fn network() -> Network {
     let mut net = baseline8();
-    net.sim.duration_s = 1.5;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(1.5);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Events;
     net
 }

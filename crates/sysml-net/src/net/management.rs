@@ -13,6 +13,7 @@
 //! a serial register bus. They are not from a data sheet: measure yours and set them.
 
 use super::SwitchManagement;
+use crate::net::us;
 
 /// The controller's run state at the last time the run published it. Counts are since t = 0.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -40,12 +41,12 @@ impl SwitchManagement {
             true => Ok(()),
             false => Err(format!("{name} must be positive")),
         };
-        positive("linkSpeed", self.link_speed_bps)?;
-        positive("flashSector", self.flash_sector_b)?;
+        positive("linkSpeed", self.link_speed_bps.0)?;
+        positive("flashSector", self.flash_sector_b.0)?;
         if let Some(p) = self.background_period_s {
             // The run would never get past one instant.
-            positive("backgroundPeriod", p)?;
-            if p < 1e-6 {
+            positive("backgroundPeriod", p.0)?;
+            if p < us(1.0) {
                 return Err("backgroundPeriod must be at least 1 us".into());
             }
         }
@@ -64,15 +65,15 @@ impl SwitchManagement {
             }
         }
         for (name, v) in [
-            ("linkLatency", self.link_latency_s),
-            ("settingsSize", self.settings_b),
-            ("bootTime", self.boot_time_s),
+            ("linkLatency", self.link_latency_s.0),
+            ("settingsSize", self.settings_b.0),
+            ("bootTime", self.boot_time_s.0),
         ]
         .into_iter()
         .chain(
             self.events
                 .iter()
-                .flat_map(|e| [("atTime", e.at_s), ("imageSize", e.image_b)]),
+                .flat_map(|e| [("atTime", e.at_s.0), ("imageSize", e.image_b.0)]),
         ) {
             if !(v.is_finite() && v >= 0.0) {
                 return Err(format!("{name} must not be negative"));

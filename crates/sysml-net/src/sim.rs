@@ -34,6 +34,7 @@ use sysml_sim::des::{EventQueue, SimTimeNs};
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;
+use crate::net::{BitsPerSecond, Hertz, Seconds};
 use crate::net::{
     Bridge, ClockServo, ForwardingMode, GptpProfile, HostStack, PtpClock, TimeSource,
     UnknownMulticast,

@@ -113,27 +113,34 @@ pub fn earliest(times: &[f64]) -> Option<f64> {
 }
 
 /// A value of `after = ...`: a number of seconds, or a quantity with a unit of time.
-pub trait Seconds {
+pub trait InSeconds {
     fn seconds(self) -> f64;
     /// What the SysML text needs behind the value to be a duration.
     const SYSML_UNIT: &'static str;
 }
 
-impl Seconds for f64 {
+impl InSeconds for f64 {
     fn seconds(self) -> f64 {
         self
     }
     const SYSML_UNIT: &'static str = " [s]";
 }
 
-impl Seconds for u32 {
+impl InSeconds for crate::measures::Seconds {
+    fn seconds(self) -> f64 {
+        self.0
+    }
+    const SYSML_UNIT: &'static str = " [s]";
+}
+
+impl InSeconds for u32 {
     fn seconds(self) -> f64 {
         self as f64
     }
     const SYSML_UNIT: &'static str = " [s]";
 }
 
-impl Seconds for Quantity<f64> {
+impl InSeconds for Quantity<f64> {
     fn seconds(self) -> f64 {
         match convert(self.value, self.unit, "s") {
             Some(seconds) => seconds,
@@ -145,7 +152,7 @@ impl Seconds for Quantity<f64> {
 
 /// The unit the value of a closure needs in SysML text.
 #[doc(hidden)]
-pub fn seconds_unit<S, T: Seconds>(_: fn(&S) -> T) -> &'static str {
+pub fn seconds_unit<S, T: InSeconds>(_: fn(&S) -> T) -> &'static str {
     T::SYSML_UNIT
 }
 

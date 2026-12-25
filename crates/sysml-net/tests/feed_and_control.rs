@@ -18,8 +18,9 @@ use sysml_net::feed::{
 };
 use sysml_net::net::reference::{baseline8, EcuPart};
 use sysml_net::net::{
-    Bridge, DeviceMut, DeviceRef, DynamicValue, EthPort, GptpProfile, LawInputs, Mcu, NetNode,
-    Network, Packetization, Release, Sensor, TcamAction, TcamRule, TraceLevel,
+    gbps, mbps, ms, Bridge, Bytes, DeviceMut, DeviceRef, DynamicValue, EthPort, GptpProfile, Hertz,
+    LawInputs, Mcu, NetNode, Network, Packetization, Release, Seconds, Sensor, TcamAction,
+    TcamRule, TraceLevel,
 };
 use sysml_net::packet::{PacketBytes, PacketProvenance};
 use sysml_net::sim::{ExternalDelivery, LiveSim};
@@ -260,14 +261,14 @@ fn mini_sensor_net(duration_s: f64) -> Network {
     let mut net = Network::new("feed_test");
     let mut s = Sensor::default();
     s.station.eth = EthPort::named("eth");
-    s.frame_rate_hz = Some(100.0);
-    s.avg_data_rate_bps = Some(1_000_000.0);
+    s.frame_rate_hz = Some(Hertz(100.0));
+    s.avg_data_rate_bps = Some(mbps(1.0));
     s.release = Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     };
     s.packetization = Packetization {
-        udp_payload_b: 1000.0,
+        udp_payload_b: Bytes(1000.0),
         ..Packetization::default()
     };
     net.add_node("cam1", SimpleSensor(s));
@@ -289,12 +290,12 @@ fn mini_sensor_net(duration_s: f64) -> Network {
     net.stream("cam_stream", "cam1", "ecu1");
     let mcu_s = net.stream("mcu_stream", "mcu1", "ecu1");
     mcu_s.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
-    mcu_s.bytes_per_frame = Some(512.0);
+    mcu_s.bytes_per_frame = Some(Bytes(512.0));
     mcu_s.packetization = Some(Packetization {
-        udp_payload_b: 512.0,
+        udp_payload_b: Bytes(512.0),
         ..Packetization::default()
     });
 
@@ -306,8 +307,8 @@ fn mini_sensor_net(duration_s: f64) -> Network {
         as_capable_static: false,
         ..GptpProfile::default()
     };
-    net.sim.duration_s = duration_s;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = Seconds(duration_s);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
     net
 }
@@ -727,8 +728,8 @@ fn sensor_and_mcu_replace_suppress_synthetic_and_unmute_resumes() {
         name: "mcu_pipe".into(),
         ecu: "mcu1".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 100.0,
-            phase_s: 0.0,
+            fps: Hertz(100.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::FreeRunning,
             inputs: Vec::new(),
             require_fresh_input: false,
@@ -745,11 +746,11 @@ fn sensor_and_mcu_replace_suppress_synthetic_and_unmute_resumes() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 30.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.5,
-        bytes_per_frame: 1000.0,
+        bytes_per_frame: Bytes(1000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
@@ -1251,8 +1252,8 @@ fn control_session_inspect_live_patches_dry_run_and_laws() {
     );
     law_net.add_node("sw", Bridge::with_ports(2));
     law_net.connect("link1", ("ecu", "eth"), ("sw", "p1"));
-    law_net.sim.duration_s = 1.0;
-    law_net.sim.warmup_s = 0.0;
+    law_net.sim.duration_s = Seconds(1.0);
+    law_net.sim.warmup_s = Seconds(0.0);
     let mut lsession = ControlSession::new(LiveSim::new(law_net).unwrap());
 
     // Subscribe to events
@@ -1411,8 +1412,8 @@ fn control_session_inspect_live_patches_dry_run_and_laws() {
 
     // Baseline8 session: hello, get_schema, get_spec, get_state, check_network, export_rust,
     // restart preserving feed + ring capture, capture snapshot base64, stop/finish, boards.
-    net.sim.duration_s = 0.2;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(200.0);
+    net.sim.warmup_s = Seconds(0.0);
     let mut bsession = ControlSession::new(LiveSim::new(net.clone()).unwrap()).with_board_loader(
         Box::new(move |b| match b {
             0 => Ok(net.clone()),
@@ -1723,11 +1724,11 @@ fn control_session_edge_paths_and_mutations() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 30.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.5,
-        bytes_per_frame: 1000.0,
+        bytes_per_frame: Bytes(1000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,

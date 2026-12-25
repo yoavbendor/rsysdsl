@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use sysml_net::capture::{CaptureRecord, CaptureSink, Direction};
-use sysml_net::net::{reference::baseline8, Bridge, Network, TcamAction, TcamRule};
+use sysml_net::net::{ms, reference::baseline8, Bridge, Network, TcamAction, TcamRule};
 use sysml_net::sim::{simulate_with_capture, CaptureRequest, NetSim, RunSummary};
 use sysml_net::spec::{NetSpec, TraceLevel};
 use sysml_net::wire;
@@ -14,8 +14,8 @@ use sysml_net::wire;
 const UDP_DST_AT: u16 = 40;
 
 fn short(mut net: Network) -> NetSpec {
-    net.sim.duration_s = 0.4;
-    net.sim.warmup_s = 0.1;
+    net.sim.duration_s = ms(400.0);
+    net.sim.warmup_s = ms(100.0);
     net.sim.trace_level = TraceLevel::Summary;
     net.to_spec().unwrap()
 }
@@ -59,7 +59,7 @@ fn stream<'a>(s: &'a RunSummary, name: &str) -> &'a sysml_net::sim::StreamSummar
 
 fn run_with_hits(spec: NetSpec) -> (RunSummary, f64) {
     let mut sim = NetSim::new(spec).unwrap();
-    sim.advance_to((sim.spec.sim.duration_s * 1e9) as u64 - 1);
+    sim.advance_to(sim.spec.sim.duration_s.as_ns() as u64 - 1);
     let hits: f64 = sim
         .obs
         .paths()

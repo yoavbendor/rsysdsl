@@ -16,7 +16,7 @@ use crate::net::vocabulary::net_vocabulary::{
     handle_event, restore_settings, ControllerState, Restart, RestoreRules, SettingsSaved,
     StartForwarding, UpdateStarted, WorkDone, WriteFlashSector, WriteRules, WriteTable,
 };
-use crate::net::{ManagementEvent, ManagementEventKind, ManagementLive, SwitchManagement};
+use crate::net::{Bytes, ManagementEvent, ManagementEventKind, ManagementLive, SwitchManagement};
 use sysml_dsl::core_contracts::{Machine, Receives, StepOutcome, SysmlItemCore};
 
 /// What a management controller can be doing, in the order of its `state`.
@@ -507,8 +507,11 @@ impl NetSim {
 
     fn mcu_port_ns(&self, node: usize, bytes: u32) -> (u64, u64) {
         let m = self.management(node);
-        let bits = (bytes + m.port_tag_b + 20) as f64 * 8.0;
-        (s_to_ns(bits / m.link_speed_bps), s_to_ns(m.link_latency_s))
+        let on_wire = Bytes((bytes + m.port_tag_b + 20) as f64);
+        (
+            s_to_ns(on_wire / m.link_speed_bps),
+            s_to_ns(m.link_latency_s),
+        )
     }
 
     /// The switch sends a gPTP message: the CPU builds it first.
@@ -772,7 +775,7 @@ impl NetSim {
             self.obs.set(now, m.ids.state, state as usize as f64);
         }
         let due = m.machine.deadline_s(management);
-        due.map(|s| s_to_ns(s).max(now + 1))
+        due.map(|s| s_to_ns(Seconds(s)).max(now + 1))
     }
 
     /// The CPU starts from reset: everything it was doing and knew about gPTP is gone.
@@ -871,11 +874,11 @@ impl NetSim {
                 let rate = 1e9 / pd.interval_ns as f64;
                 if n == node {
                     // Req out and stamped, Resp in with its stamp, Resp_Follow_Up in.
-                    load += rate * (tx + ts + (rx + ts) + rx);
+                    load += rate * (tx + ts + (rx + ts) + rx).0;
                 }
                 if pd.peer == node {
                     // Req in with its stamp, Resp out and stamped, Resp_Follow_Up out.
-                    load += rate * ((rx + ts) + tx + ts + tx);
+                    load += rate * ((rx + ts) + tx + ts + tx).0;
                 }
             }
         }
@@ -883,11 +886,11 @@ impl NetSim {
             let nd = &self.nodes[node].domains[d];
             let rate = 1e9 / run.sync_interval_ns as f64;
             if nd.upstream.is_some() {
-                load += rate * ((rx + ts) + (rx + m.servo_update.mean));
+                load += rate * ((rx + ts) + (rx + m.servo_update.mean)).0;
             }
             if nd.upstream.is_some() || nd.is_gm {
                 // Sync out and stamped, Follow_Up out, for every port of the tree.
-                load += rate * nd.downstream.len() as f64 * (tx + ts + tx);
+                load += rate * nd.downstream.len() as f64 * (tx + ts + tx).0;
             }
         }
         load
@@ -983,7 +986,7 @@ pub fn management_loads(spec: &NetSpec) -> Result<Vec<(usize, f64)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{reference::EcuPart, Bridge, Network};
+    use crate::net::{ms, reference::EcuPart, Bridge, Network};
 
     /// Messages that a reboot or a full queue throws away give their values back.
     #[test]
@@ -992,18 +995,18 @@ mod tests {
         let event = |i: u32| ManagementEvent {
             name: format!("r{i}"),
             kind: ManagementEventKind::Reboot,
-            at_s: i as f64 * 0.013,
+            at_s: Seconds(i as f64 * 0.013),
             ..ManagementEvent::default()
         };
         let slow = Dist {
-            mean: 1e-3,
+            mean: ms(1.0),
             ..Dist::default()
         };
         let management = Some(SwitchManagement {
             ptp_receive: slow,
             ptp_transmit: slow,
             queue_limit: 4,
-            boot_time_s: 0.002,
+            boot_time_s: ms(2.0),
             events: (1..700).map(event).collect(),
             ..SwitchManagement::default()
         });
@@ -1021,7 +1024,7 @@ mod tests {
         net.gptp.grandmaster = Some("a".into());
         net.gptp.profile.log_sync_interval = -7;
         net.gptp.profile.log_pdelay_req_interval = -5;
-        net.sim.duration_s = 10.0;
+        net.sim.duration_s = Seconds(10.0);
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
         let s = sim.run();
         assert_eq!(s.management[0].reboots, 699);

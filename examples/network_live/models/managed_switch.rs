@@ -7,28 +7,28 @@
 //! or rule the network does not have is a compile error.
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::{
-    Bridge, Dist, DistKind, GptpDomain, GptpProfile, ManagementEventKind, Network, Packetization,
-    Release, RequirementKind, SwitchManagement, TcamAction,
+    ms, ns, Bridge, Bytes, Dist, DistKind, GptpDomain, GptpProfile, ManagementEventKind, Network,
+    Packetization, Release, RequirementKind, Seconds, SwitchManagement, TcamAction,
 };
 
 fn management() -> SwitchManagement {
     SwitchManagement {
         // Housekeeping: links, counters, temperature.
-        background_period_s: Some(0.02),
+        background_period_s: Some(ms(20.0)),
         background_work: Dist {
             kind: DistKind::Uniform,
-            mean: 2e-3,
-            spread: 1e-3,
+            mean: ms(2.0),
+            spread: ms(1.0),
             ..Dist::default()
         },
-        boot_time_s: 1.0,
+        boot_time_s: Seconds(1.0),
         ..SwitchManagement::default()
     }
 }
 
 fn every(period_s: f64) -> Option<Release> {
     Some(Release {
-        period_s: Some(period_s),
+        period_s: Some(Seconds(period_s)),
         ..Release::default()
     })
 }
@@ -48,13 +48,13 @@ sysml_net::network! {
             off [diagnosisClosed];
             event closeDiagnosis enables [diagnosisClosed] disables [] {
                 kind = ManagementEventKind::SettingsUpdate;
-                at_s = 2.0;
+                at_s = Seconds(2.0);
                 table_writes = 16;
             }
             event newFirmware enables [] disables [] {
                 kind = ManagementEventKind::FirmwareUpdate;
-                at_s = 4.0;
-                image_b = 64.0 * 1024.0;
+                at_s = Seconds(4.0);
+                image_b = Bytes(64.0 * 1024.0);
             }
         }
         ecu: EcuPart [eth] { set { ecu.station.clock.drift_ppm = Some(4.0); } }
@@ -65,12 +65,12 @@ sysml_net::network! {
         tester: EcuPart [eth] { set { ecu.station.clock.drift_ppm = Some(-18.0); } }
     }
     links {
-        ecu: ecu.eth <-> sw.p1 { propagation_delay_s = 50e-9; }
-        gps: gps.eth <-> sw.p2 { propagation_delay_s = 50e-9; }
-        cam1: cam1.eth <-> sw.p3 { propagation_delay_s = 50e-9; }
-        cam2: cam2.eth <-> sw.p4 { propagation_delay_s = 50e-9; }
-        logger: logger.eth <-> sw.p5 { propagation_delay_s = 50e-9; }
-        tester: tester.eth <-> sw.p6 { propagation_delay_s = 50e-9; }
+        ecu: ecu.eth <-> sw.p1 { propagation_delay_s = ns(50.0); }
+        gps: gps.eth <-> sw.p2 { propagation_delay_s = ns(50.0); }
+        cam1: cam1.eth <-> sw.p3 { propagation_delay_s = ns(50.0); }
+        cam2: cam2.eth <-> sw.p4 { propagation_delay_s = ns(50.0); }
+        logger: logger.eth <-> sw.p5 { propagation_delay_s = ns(50.0); }
+        tester: tester.eth <-> sw.p6 { propagation_delay_s = ns(50.0); }
     }
     streams {
         cam1Data: cam1.eth -> ecu.eth { release = every(0.02); }
@@ -86,8 +86,8 @@ sysml_net::network! {
 
 fn traffic_and_time(net: &mut Network) {
     for stream in &mut net.streams {
-        stream.bytes_per_frame = Some(20_000.0);
-        stream.deadline_s = Some(0.005);
+        stream.bytes_per_frame = Some(Bytes(20_000.0));
+        stream.deadline_s = Some(ms(5.0));
         stream.packetization = Some(Packetization::default());
     }
     // Sensors and ECU on a monotonic time, the logger's UTC from the GPS receiver.
@@ -103,6 +103,6 @@ fn traffic_and_time(net: &mut Network) {
         },
         ..GptpDomain::default()
     });
-    net.sim.duration_s = 10.0;
-    net.sim.warmup_s = 1.0;
+    net.sim.duration_s = Seconds(10.0);
+    net.sim.warmup_s = Seconds(1.0);
 }

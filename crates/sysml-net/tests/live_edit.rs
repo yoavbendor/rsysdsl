@@ -10,8 +10,8 @@ use sysml_net::spec::TraceLevel;
 
 fn network() -> Network {
     let mut net = baseline8();
-    net.sim.duration_s = 1.5;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(1.5);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }
@@ -26,7 +26,7 @@ fn shape_and_noise(net: &mut Network) -> Result<(), String> {
     let DeviceMut::Sensor(s) = part.device_mut() else {
         return Err("d1 is not a sensor".into());
     };
-    s.station.nic.shaping_rate_bps = Some(150e6);
+    s.station.nic.shaping_rate_bps = Some(mbps(150.0));
     Ok(())
 }
 
@@ -105,7 +105,7 @@ fn a_refused_or_failed_edit_changes_nothing() {
     let e = live
         .edit(|net| {
             net.link_mut("trunk")?.bit_error_rate = 1e-3;
-            net.stream_mut("sd1")?.bytes_per_frame = Some(100.0);
+            net.stream_mut("sd1")?.bytes_per_frame = Some(Bytes(100.0));
             Ok(())
         })
         .unwrap_err();
@@ -188,8 +188,8 @@ impl Dynamics for Tuned {
             Law::Queues => {
                 st.clock.drift_ppm = Some(drift_at(i.t_s));
                 if i.t_s > 0.595 {
-                    st.egress.queue_capacity_b = Some(3000.0);
-                    st.nic.shaping_rate_bps = Some(150e6);
+                    st.egress.queue_capacity_b = Some(Bytes(3000.0));
+                    st.nic.shaping_rate_bps = Some(mbps(150.0));
                 }
             }
             Law::Servo => {
@@ -249,8 +249,8 @@ fn a_law_that_changes_queues_reaches_the_run() {
     live.finish().unwrap();
     let spec = &live.sim().spec;
     let d1 = &spec.nodes[spec.node_index("d1").unwrap()];
-    assert_eq!(d1.ports[0].queue_capacity_b[0], Some(3000.0));
-    assert_eq!(d1.egress_shaper.unwrap().rate_bps, 150e6);
+    assert_eq!(d1.ports[0].queue_capacity_b[0], Some(Bytes(3000.0)));
+    assert_eq!(d1.egress_shaper.unwrap().rate_bps, mbps(150.0));
     assert_eq!(d1.clock.drift_ppm, Some(drift_at(1.5)));
     let logged = |what: &str| live.changes.iter().any(|(_, c)| c.contains(what));
     assert!(logged("d1.eth.queues.capacity") && logged("d1.nic shaper"));

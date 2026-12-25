@@ -1,0 +1,32 @@
+error[E0308]: mismatched types
+  --> tests/ui/network_wrong_unit.rs:11:56
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2] {}
+...  |
+11 | |         cam: cam.eth <-> sw.p1 { propagation_delay_s = gbps(1.0); }
+   | |                                                        ^^^^^^^^^ expected `Seconds`, found `BitsPerSecond`
+...  |
+17 | | }
+   | |_- expected due to the type of this binding
+
+error[E0308]: mismatched types
+  --> tests/ui/network_wrong_unit.rs:12:56
+   |
+ 3 | / sysml_net::network! {
+ 4 | |     pub fn model() -> Network = "zone";
+ 5 | |     nodes {
+ 6 | |         sw: Bridge [p1, p2] {}
+...  |
+12 | |         ecu: ecu.eth <-> sw.p2 { propagation_delay_s = 25e-9; }
+   | |                                                        ^^^^^ expected `Seconds`, found floating-point number
+...  |
+17 | | }
+   | |_- expected due to the type of this binding
+   |
+help: try wrapping the expression in `sysml_net::net::Seconds`
+   |
+12 |         ecu: ecu.eth <-> sw.p2 { propagation_delay_s = sysml_net::net::Seconds(25e-9); }
+   |                                                        ++++++++++++++++++++++++     +

@@ -429,7 +429,7 @@ fn lower_shaper(
     let rate = st.nic.shaping_rate_bps?;
     let burst = st.nic.shaping_burst_b;
     let nx = format!("{ctx}.nic");
-    if rate <= 0.0 || burst <= 0.0 {
+    if rate <= BitsPerSecond(0.0) || burst <= Bytes(0.0) {
         w.push(format!(
             "{nx}: shapingRate and shapingBurst must be positive; the NIC is not shaped"
         ));
@@ -543,8 +543,8 @@ fn allocate(
 struct Talker<'a> {
     release: Option<&'a Release>,
     packetization: Option<&'a Packetization>,
-    avg_data_rate_bps: Option<f64>,
-    frame_rate_hz: Option<f64>,
+    avg_data_rate_bps: Option<BitsPerSecond>,
+    frame_rate_hz: Option<Hertz>,
 }
 
 fn talker_of(part: &dyn NetNode) -> Talker<'_> {
@@ -589,7 +589,7 @@ fn lower_streams(
         let t = talker_of(order[ti].part.as_ref());
         let bytes = match (s.bytes_per_frame, t.avg_data_rate_bps, t.frame_rate_hz) {
             (Some(b), _, _) => b,
-            (None, Some(rate), Some(fps)) if fps > 0.0 => rate / fps / 8.0,
+            (None, Some(rate), Some(fps)) if fps > Hertz(0.0) => Bytes(rate.0 / fps.0 / 8.0),
             _ => {
                 w.push(format!(
                     "{ctx}: no bytesPerFrame and the talker has no avgDataRate/frameRate; stream not simulated"
@@ -609,12 +609,12 @@ fn lower_streams(
             .unwrap_or_default();
         let mut release = release;
         if release.period_s.is_none() {
-            if let Some(fps) = t.frame_rate_hz.filter(|f| *f > 0.0) {
-                release.period_s = Some(1.0 / fps);
+            if let Some(fps) = t.frame_rate_hz.filter(|f| *f > Hertz(0.0)) {
+                release.period_s = Some(fps.period());
                 w.push(
                     super::Draft {
                         path: format!("{ctx}.release.period"),
-                        value: format!("{} s", 1.0 / fps),
+                        value: format!("{} s", fps.period()),
                         note: "one frame per period at the talker's frame rate".into(),
                     }
                     .warning(),
@@ -645,8 +645,8 @@ fn lower_streams(
 }
 
 /// The traffic of one stream with the elaborator's clamps; `None` without a positive period.
-fn traffic(rel: &Release, pk: &Packetization, bytes: f64) -> Option<TrafficSpec> {
-    let period_s = rel.period_s.filter(|p| *p > 0.0)?;
+fn traffic(rel: &Release, pk: &Packetization, bytes: Bytes) -> Option<TrafficSpec> {
+    let period_s = rel.period_s.filter(|p| *p > Seconds(0.0))?;
     Some(TrafficSpec {
         period_s,
         phase_s: rel.phase_s,
@@ -655,7 +655,7 @@ fn traffic(rel: &Release, pk: &Packetization, bytes: f64) -> Option<TrafficSpec>
         lines_per_frame: rel.lines_per_frame.max(1),
         ip_version: pk.ip_version,
         mtu_b: pk.mtu_b,
-        udp_payload_b: pk.udp_payload_b.max(1.0),
+        udp_payload_b: pk.udp_payload_b.max(Bytes(1.0)),
         vlan_tagged: pk.vlan_tagged,
         vid: pk.vid,
         pcp: pk.pcp.min(7),

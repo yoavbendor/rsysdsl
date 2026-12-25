@@ -200,8 +200,8 @@ impl NetSim {
             .collect();
         RunSummary {
             system: self.spec.system.clone(),
-            duration_s: self.spec.sim.duration_s,
-            warmup_s: self.spec.sim.warmup_s,
+            duration_s: self.spec.sim.duration_s.0,
+            warmup_s: self.spec.sim.warmup_s.0,
             seed: self.spec.sim.seed,
             trace_level: self.spec.sim.trace_level,
             events: self.time.events_handled,
@@ -245,7 +245,7 @@ impl NetSim {
             frame_span_max_s: (s.max_span_ns > 0).then_some(s.max_span_ns as f64 * 1e-9),
             frames_delivered: s.delivered,
             frames_lost: s.lost,
-            deadline_s: sp.deadline_s,
+            deadline_s: sp.deadline_s.map(|x| x.0),
             deadline_misses: s.deadline_misses + self.overdue(s),
             in_flight_at_end: self.counted_in_flight(s).count() as u64,
             latency_min_s: pct(0.0),
@@ -348,8 +348,8 @@ impl NetSim {
     fn sync_verdict(
         &self,
         id: &str,
-        max_offset_s: f64,
-        settle_time_s: f64,
+        max_offset_s: Seconds,
+        settle_time_s: Seconds,
         domain: usize,
         clocks: &[ClockSummary],
     ) -> RequirementVerdict {
@@ -390,7 +390,7 @@ impl NetSim {
         let synchronized = self.gptp.domains[domain].gm.is_some() && never.is_empty();
         let status = match samples {
             0 if synchronized => Verdict::Unknown,
-            _ => Verdict::of(synchronized && m <= max_offset_s),
+            _ => Verdict::of(synchronized && m <= max_offset_s.0),
         };
         let failure = match status {
             Verdict::Pass => None,
@@ -401,7 +401,7 @@ impl NetSim {
             status,
             failure,
             measured,
-            limit: format!("{:.1} ns", max_offset_s * 1e9),
+            limit: format!("{:.1} ns", max_offset_s.as_ns()),
         }
     }
 

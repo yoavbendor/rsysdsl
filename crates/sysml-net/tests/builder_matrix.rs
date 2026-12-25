@@ -4,7 +4,7 @@
 
 use sysml_net::builder::{build, network, BuilderParams, IpMode, Phases, Topology};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
-use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
+use sysml_net::net::{us, BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 use sysml_net::spec::{NetSpec, NodeKind};
 
 fn units(text: &str) -> Vec<(String, String)> {
@@ -124,7 +124,7 @@ fn builder_baseline8_is_equivalent_to_net_sensors_ref() {
         system: "baseline8".into(),
         sim: SimulationConfig {
             trace_level: TraceLevel::Full,
-            trace_sample_interval_s: 1.0e-4,
+            trace_sample_interval_s: us(100.0),
             ..BuilderParams::default().sim
         },
         ..Default::default()
@@ -141,9 +141,9 @@ fn builder_baseline8_is_equivalent_to_net_sensors_ref() {
                     n.name.clone(),
                     n.kind,
                     serde_json::to_string(&n.clock).unwrap(),
-                    n.ports.iter().map(|p| p.link_speed_bps as u64).max(),
+                    n.ports.iter().map(|p| p.link_speed_bps.0 as u64).max(),
                     serde_json::to_string(&n.bridge).unwrap(),
-                    n.avg_data_rate_bps.map(|x| x as u64),
+                    n.avg_data_rate_bps.map(|x| x.0 as u64),
                 )
             })
             .collect();
@@ -161,8 +161,8 @@ fn builder_baseline8_is_equivalent_to_net_sensors_ref() {
                 (
                     a.clone(),
                     b.clone(),
-                    (l.propagation_delay_s * 1e12) as u64,
-                    l.speed_bps as u64,
+                    (l.propagation_delay_s.0 * 1e12) as u64,
+                    l.speed_bps.0 as u64,
                 )
             })
             .collect();

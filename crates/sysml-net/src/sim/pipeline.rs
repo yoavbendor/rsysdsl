@@ -1,6 +1,7 @@
 //! Phase 3 & 5: MIPI CSI-2 camera channels, reactive and periodic clock-synced ECU
 //! processing pipelines, and end-station RX/storage sink leaky-bucket admission.
 
+use crate::net::Bytes;
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -122,8 +123,8 @@ impl MipiChannelRt {
     /// How long one frame takes: what the lanes need, or the camera's readout if that is longer.
     fn transfer_ns(&self) -> u64 {
         let ch = &self.spec;
-        let wire_s = ch.bytes_per_frame * 8.0 / (ch.lanes as f64 * ch.lane_rate_bps);
-        let active_s = ch.active_fraction.clamp(0.0, 1.0) / ch.frame_rate_hz;
+        let wire_s = ch.bytes_per_frame / (ch.lanes as f64 * ch.lane_rate_bps);
+        let active_s = Seconds(ch.active_fraction.clamp(0.0, 1.0) / ch.frame_rate_hz.0);
         s_to_ns(wire_s.max(active_s))
     }
 }
@@ -238,8 +239,8 @@ impl Pipelines {
         let ch = &mut self.channels[ci];
         let counted = u64::from(now >= obs.stats_from_ns);
         ch.frames_sent += counted;
-        let filled = self.fifo_b[ch.fifo] + ch.spec.bytes_per_frame;
-        if ch.spec.rx_fifo_bytes.is_some_and(|cap| filled > cap) {
+        let filled = self.fifo_b[ch.fifo] + ch.spec.bytes_per_frame.0;
+        if ch.spec.rx_fifo_bytes.is_some_and(|cap| filled > cap.0) {
             ch.fifo_drops += counted;
             obs.add(now, ch.id_fifo_drops, 1.0);
             return None;
@@ -251,7 +252,7 @@ impl Pipelines {
     fn end_transfer(&mut self, now: u64, ci: usize, transfer_ns: u64, obs: &mut Observer) {
         let ch = &mut self.channels[ci];
         let fifo = &mut self.fifo_b[ch.fifo];
-        *fifo = (*fifo - ch.spec.bytes_per_frame).max(0.0);
+        *fifo = (*fifo - ch.spec.bytes_per_frame.0).max(0.0);
         if now - transfer_ns >= obs.stats_from_ns {
             ch.frames_received += 1;
             ch.total_transfer_ns += transfer_ns;
@@ -333,12 +334,12 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
     let sys = &spec.system;
     for n in &spec.nodes {
         if let Some(rate) = n.host.rx_sink_rate_bps {
-            if !(rate >= 0.0 && rate.is_finite()) {
+            if !(rate >= BitsPerSecond(0.0) && rate.is_finite()) {
                 return Err(format!("{sys}.{}.stack: invalid rx_sink_rate_bps", n.name));
             }
         }
         if let Some(buf) = n.host.rx_sink_buffer_b {
-            if !(buf >= 0.0 && buf.is_finite()) {
+            if !(buf >= Bytes(0.0) && buf.is_finite()) {
                 return Err(format!("{sys}.{}.stack: invalid rx_sink_buffer_b", n.name));
             }
         }
@@ -361,13 +362,13 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
         if ch.lanes == 0 {
             return Err(format!("{sys}.{}: MIPI lanes must be > 0", ch.name));
         }
-        if !(ch.lane_rate_bps > 0.0 && ch.lane_rate_bps.is_finite()) {
+        if !(ch.lane_rate_bps > BitsPerSecond(0.0) && ch.lane_rate_bps.is_finite()) {
             return Err(format!("{sys}.{}: MIPI lane_rate_bps must be > 0", ch.name));
         }
-        if !(ch.frame_rate_hz > 0.0 && ch.frame_rate_hz.is_finite()) {
+        if !(ch.frame_rate_hz > Hertz(0.0) && ch.frame_rate_hz.is_finite()) {
             return Err(format!("{sys}.{}: MIPI frame_rate_hz must be > 0", ch.name));
         }
-        if !(ch.bytes_per_frame > 0.0 && ch.bytes_per_frame.is_finite()) {
+        if !(ch.bytes_per_frame > Bytes(0.0) && ch.bytes_per_frame.is_finite()) {
             return Err(format!(
                 "{sys}.{}: MIPI bytes_per_frame must be > 0",
                 ch.name
@@ -390,7 +391,7 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
             ));
         }
         if let Some(fifo) = ch.rx_fifo_bytes {
-            if !(fifo >= 0.0 && fifo.is_finite()) {
+            if !(fifo >= Bytes(0.0) && fifo.is_finite()) {
                 return Err(format!("{sys}.{}: invalid rx_fifo_bytes", ch.name));
             }
         }
@@ -458,10 +459,10 @@ pub(super) fn validate(spec: &NetSpec) -> Result<(), String> {
                 inputs,
                 require_fresh_input: _,
             } => {
-                if !(*fps > 0.0 && fps.is_finite()) {
+                if !(*fps > Hertz(0.0) && fps.is_finite()) {
                     return Err(format!("{sys}.{}: pipeline fps must be > 0", p.name));
                 }
-                if !(*phase_s >= 0.0 && phase_s.is_finite()) {
+                if !(*phase_s >= Seconds(0.0) && phase_s.is_finite()) {
                     return Err(format!("{sys}.{}: pipeline phase_s must be >= 0", p.name));
                 }
                 validate_sync(sys, &p.name, sync, spec)?;
@@ -651,7 +652,7 @@ impl NetSim {
         match clk {
             TickClock::MipiFreeRunning { drift_ppm: None } | TickClock::TrueTime => {
                 let k0 = (-phase_s * rate_hz).ceil().max(0.0) as u64;
-                let t0 = s_to_ns(phase_s + k0 as f64 / rate_hz);
+                let t0 = s_to_ns(Seconds(phase_s + k0 as f64 / rate_hz));
                 (k0, t0)
             }
             TickClock::MipiFreeRunning {
@@ -687,7 +688,7 @@ impl NetSim {
         match clk {
             TickClock::MipiFreeRunning { drift_ppm: None } | TickClock::TrueTime => {
                 let next_k = k + 1;
-                let next_t = s_to_ns(phase_s + next_k as f64 / rate_hz).max(now + 1);
+                let next_t = s_to_ns(Seconds(phase_s + next_k as f64 / rate_hz)).max(now + 1);
                 (next_k, next_t)
             }
             TickClock::MipiFreeRunning {
@@ -726,7 +727,7 @@ impl NetSim {
     pub(super) fn schedule_initial_mipi(&self, q: &mut EventQueue<Ev>) {
         for (ci, ch) in self.pipelines.channels.iter().enumerate() {
             let clk = self.mipi_tick_clock(ch);
-            let (k, t) = self.initial_tick(clk, ch.spec.phase_s, ch.spec.frame_rate_hz);
+            let (k, t) = self.initial_tick(clk, ch.spec.phase_s.0, ch.spec.frame_rate_hz.0);
             let channel = ci as u32;
             q.schedule(SimTimeNs(t), Ev::MipiFrameStart { channel, k });
         }
@@ -741,7 +742,7 @@ impl NetSim {
                 continue;
             };
             let clk = self.pipeline_tick_clock(p.ecu, sync);
-            self.schedule_tick(pi as u32, self.initial_tick(clk, *phase_s, *fps), q);
+            self.schedule_tick(pi as u32, self.initial_tick(clk, phase_s.0, fps.0), q);
         }
     }
 
@@ -761,7 +762,7 @@ impl NetSim {
         let ci = channel as usize;
         let ch = &self.pipelines.channels[ci];
         let (phase_s, rate_hz) = (ch.spec.phase_s, ch.spec.frame_rate_hz);
-        let (k, t) = self.next_tick(self.mipi_tick_clock(ch), phase_s, rate_hz, now, k);
+        let (k, t) = self.next_tick(self.mipi_tick_clock(ch), phase_s.0, rate_hz.0, now, k);
         q.schedule(SimTimeNs(t), Ev::MipiFrameStart { channel, k });
 
         if let Some(transfer_ns) = self.pipelines.start_transfer(now, ci, &mut self.obs) {
@@ -826,7 +827,7 @@ impl NetSim {
         };
         let require_fresh = *require_fresh_input;
         let clk = self.pipeline_tick_clock(p.ecu, sync);
-        self.schedule_tick(pipeline, self.next_tick(clk, *phase_s, *fps, now, k), q);
+        self.schedule_tick(pipeline, self.next_tick(clk, phase_s.0, fps.0, now, k), q);
 
         let p = &mut self.pipelines.list[pi];
         if let Some(origin_ns) = p.on_tick(now, require_fresh, &mut self.obs) {

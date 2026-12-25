@@ -354,17 +354,36 @@ fn suggest(unit: &str) -> Vec<String> {
         .collect()
 }
 
-/// `unit = "..."` of each named field's `#[sysml::attr(...)]` (`""` when absent).
+/// The unit that a type of `sysml_core::measures` stands for, also inside an `Option`.
+fn measure_unit(ty: &Type) -> Option<&'static str> {
+    let Type::Path(path) = ty else { return None };
+    let last = path.path.segments.last()?;
+    if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+        return match (last.ident == "Option", args.args.first()) {
+            (true, Some(syn::GenericArgument::Type(inner))) => measure_unit(inner),
+            _ => None,
+        };
+    }
+    let mut known = sysml_core::measures::UNITS.iter();
+    known
+        .find(|(name, _)| last.ident == name)
+        .map(|(_, unit)| *unit)
+}
+
+/// The unit of each named field: that of its type, or `unit = "..."` of its
+/// `#[sysml::attr(...)]` (`""` when absent).
 pub fn field_units(fields: &syn::Fields) -> syn::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     if let syn::Fields::Named(named) = fields {
         for f in &named.named {
-            let mut unit = String::new();
+            let mut unit = measure_unit(&f.ty).unwrap_or_default().to_string();
             for a in &f.attrs {
                 if is_sysml_attr(a, "attr") {
                     if let syn::Meta::List(_) = &a.meta {
                         let kv: KvArgs = a.parse_args()?;
-                        unit = checked_unit(&kv);
+                        if unit.is_empty() {
+                            unit = checked_unit(&kv);
+                        }
                     }
                 }
             }

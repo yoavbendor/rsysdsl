@@ -107,7 +107,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | done |
 | 4. **Formulas as data** in the IR: a type of their own, with the tree of what they say | one parser for the formulas of a model, one scanner for the names in them | **done**, see below |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | done |
-| 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | open |
+| 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | **done**, see below |
 | 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | done |
 
 Steps 5 to 7 change no result. The guide for the human review comes after step 1 at the earliest, better after 5:
@@ -154,6 +154,20 @@ the trusted core gets a clear border there.
 - `Package::formulas()` gives every formula of a package. `unused_calc` had its own list of places, without the
   bodies of actions, and called a calculation unused that only an action uses.
 - The golden record changed in the text of the `unused_calc` message only.
+
+### Step 6, as done
+
+- **`NetSim` is split.** It had all the state of a run side by side. Now each part has its data and its methods in
+  one file: the event queue and time (`Timeline`), the clock domains (`Gptp`), `Multicast`, `Pipelines`, the
+  outside world (`External`), the capture and the `Traffic` counters.
+- **rustc checks the units of a network.** A time, data rate, size or frequency is a `Seconds`, `BitsPerSecond`,
+  `Bytes` or `Hertz` (`sysml_core::measures`). `deadline_s = Some(ms(5.0))` compiles; a bare `5.0` or a data rate
+  does not (`tests/ui/network_wrong_unit.rs`). The SysML unit comes from the type, so it is written once.
+- Integers (counts, headers) and the unusual units (ppm, °C) stay plain numbers. So does what a run measures, JSON,
+  the command line and the control protocol; the name says the unit there.
+- Parts written without `values` still declare `unit = "s"` on an `f64` and are checked by our macros, as before.
+- The golden record had only two networks run. First it got six more, from the old code. No run changed. The Rust
+  that `net-import` writes did, on purpose: `mbps(100.0)` in place of `100000000.0`.
 
 ### Still open
 

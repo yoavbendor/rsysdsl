@@ -79,11 +79,11 @@ impl Default for BuilderParams {
             pattern: TxPattern::PerLineBurst,
             bridge_kind: BridgeKind::TimeAware,
             sim: SimulationConfig {
-                duration_s: 10.0,
-                warmup_s: 2.0,
+                duration_s: Seconds(10.0),
+                warmup_s: Seconds(2.0),
                 seed: 1,
                 trace_level: TraceLevel::Events,
-                trace_sample_interval_s: 1.0e-3,
+                trace_sample_interval_s: ms(1.0),
             },
         }
     }
@@ -174,7 +174,7 @@ pub fn network(p: &BuilderParams) -> Result<Network, String> {
     net.gptp.name = "gptp".into();
     net.gptp.grandmaster = Some("ecu1".into());
     let synced = RequirementKind::SyncAccuracy {
-        max_offset_s: 1.0e-6,
+        max_offset_s: us(1.0),
         settle_time_s: p.sim.warmup_s,
     };
     net.satisfy("SyncWithin1us", "gptp", synced);
@@ -211,11 +211,11 @@ fn add_nodes(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
         let (type_name, mut sensor) = sensor_class(*class);
         let period = sensor.release.period_s.unwrap_or_default();
         let phase = match p.phases {
-            Phases::Coherent => 0.0,
+            Phases::Coherent => Seconds(0.0),
             Phases::Staggered => (i as f64 / sensors.len() as f64) * period,
-            Phases::Random => (rng.unit() * period * 1e6).floor() * 1e-6,
+            Phases::Random => Seconds((rng.unit() * period.0 * 1e6).floor() * 1e-6),
         };
-        sensor.release.phase_s = (phase * 1e6).round() * 1e-6;
+        sensor.release.phase_s = Seconds((phase.0 * 1e6).round() * 1e-6);
         sensor.release.pattern = p.pattern;
         match p.ip {
             IpMode::V4 => sensor.packetization.ip_version = IpVersion::Ipv4,
@@ -232,7 +232,7 @@ fn add_nodes(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
         // The links add the ports.
         let bridge = Bridge {
             kind: p.bridge_kind,
-            shared_buffer_b: Some(1.0e6),
+            shared_buffer_b: Some(Bytes(1.0e6)),
             ..Bridge::with_ports(0)
         };
         let part = ImportedPart {
@@ -257,7 +257,7 @@ fn add_links(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
         used[switch as usize] += 1;
         (format!("sw{switch}"), format!("p{}", used[switch as usize]))
     };
-    let mut link = |name: String, a: (String, String), b: (String, String), delay: f64| {
+    let mut link = |name: String, a: (String, String), b: (String, String), delay: Seconds| {
         let link = net.connect(&name, (&a.0, &a.1), (&b.0, &b.1));
         link.propagation_delay_s = delay;
     };
@@ -272,15 +272,15 @@ fn add_links(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
         trunks.push((n, 1));
     }
     for (a, b) in trunks {
-        link(format!("t{a}_{b}"), port(a), port(b), 5.0e-8);
+        link(format!("t{a}_{b}"), port(a), port(b), ns(50.0));
     }
     // The k-th sensor of every class goes to the k-th switch (as NetSensorsRef), and so do ECUs.
     let nth = |k: u32| (k - 1) % n + 1;
     let sensors = sensors
         .iter()
-        .map(|(_, k, name)| (name.clone(), nth(*k), 2.5e-8));
-    let ecus = (1..=p.ecus).map(|k| (format!("ecu{k}"), nth(k), 1.0e-8));
-    let others = std::iter::once(("act1".to_string(), n, 1.5e-8));
+        .map(|(_, k, name)| (name.clone(), nth(*k), ns(25.0)));
+    let ecus = (1..=p.ecus).map(|k| (format!("ecu{k}"), nth(k), ns(10.0)));
+    let others = std::iter::once(("act1".to_string(), n, ns(15.0)));
     for (node, switch, delay) in sensors.chain(ecus).chain(others) {
         let end = (node.clone(), "eth".to_string());
         link(format!("l{node}"), end, port(switch), delay);
@@ -313,17 +313,17 @@ fn add_streams(net: &mut Network, p: &BuilderParams, sensors: &Sensors) -> Resul
         };
         let stream = net.stream(&format!("s{name}"), name, to);
         (stream.criticality, stream.deadline_s) = match control {
-            true => (Criticality::Control, Some(0.005)),
-            false => (Criticality::Sensing, Some(0.02)),
+            true => (Criticality::Control, Some(ms(5.0))),
+            false => (Criticality::Sensing, Some(ms(20.0))),
         };
     }
     let cmd = net.stream("cmd", controller(p), "act1");
     cmd.criticality = Criticality::Control;
-    cmd.deadline_s = Some(0.001);
-    cmd.bytes_per_frame = Some(64.0);
+    cmd.deadline_s = Some(ms(1.0));
+    cmd.bytes_per_frame = Some(Bytes(64.0));
     cmd.release = Some(Release {
-        period_s: Some(0.033333),
-        phase_s: 0.005,
+        period_s: Some(ms(33.333)),
+        phase_s: ms(5.0),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -390,10 +390,10 @@ fn add_control_loop(net: &mut Network, p: &BuilderParams, sensors: &Sensors) {
         controller: controller(p).into(),
         inputs,
         outputs: vec!["act1".into()],
-        sample_period_s: Some(0.033333),
+        sample_period_s: Some(ms(33.333)),
         execution_model: ExecutionModel::TimeTriggered,
         delay_compensation: true,
-        max_input_age_s: Some(0.05),
+        max_input_age_s: Some(ms(50.0)),
     });
     let on_time = RequirementKind::StreamDeadline {
         max_loss_ratio: 1.0e-6,

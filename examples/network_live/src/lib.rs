@@ -5,6 +5,7 @@
 //! The calls return a status (0: ok, 1: error, 2: the run is complete) and leave their JSON
 //! output, or an error message, at `output_ptr()` / `output_len()` until the next call.
 use std::cell::{Cell, RefCell};
+use sysml_net::net::Seconds;
 
 use sysml_net::control::{
     ControlCommand, ControlRequest, ControlResponse, ControlSession, CONTROL_PROTOCOL_VERSION,
@@ -37,7 +38,7 @@ impl Run {
     fn extend_to(&mut self, until_s: f64) -> Result<(), String> {
         if self.rolling && until_s + 1.0 >= self.session.live().sim().duration_s() {
             self.session.live_mut().edit(|net| {
-                net.sim.duration_s = until_s + 60.0;
+                net.sim.duration_s = Seconds(until_s + 60.0);
                 Ok(())
             })?;
         }
@@ -55,7 +56,7 @@ impl Run {
             let end_s = if self.rolling {
                 boundary
             } else {
-                boundary.min(bundle.duration_s)
+                boundary.min(bundle.duration_s.0)
             };
             let end_ns = (end_s * 1e9).round() as u64;
             let horizon_ns = self
@@ -182,8 +183,8 @@ pub fn init(buckets: usize) -> Result<String, String> {
 fn initialize(buckets: usize, rolling: bool) -> Result<String, String> {
     let mut net = selected_model()?;
     if rolling {
-        net.sim.duration_s = 60.0;
-        net.sim.warmup_s = 0.0;
+        net.sim.duration_s = Seconds(60.0);
+        net.sim.warmup_s = Seconds(0.0);
         net.sim.trace_level = sysml_net::net::TraceLevel::Summary;
     }
     let warnings = net.to_spec()?.warnings;

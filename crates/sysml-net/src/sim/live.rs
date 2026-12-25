@@ -51,8 +51,8 @@ impl LiveSim {
             model,
             sim,
             changes: Vec::new(),
-            law_step_ns: s_to_ns(DEFAULT_LAW_STEP_S),
-            next_law_ns: s_to_ns(DEFAULT_LAW_STEP_S),
+            law_step_ns: s_to_ns(Seconds(DEFAULT_LAW_STEP_S)),
+            next_law_ns: s_to_ns(Seconds(DEFAULT_LAW_STEP_S)),
             last_busy_ns: vec![0; ports],
             last_served: vec![0.0; ports],
             map,
@@ -136,7 +136,7 @@ impl LiveSim {
 
     /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
     pub fn with_law_step(mut self, step_s: f64) -> Self {
-        self.law_step_ns = s_to_ns(step_s).max(1);
+        self.law_step_ns = s_to_ns(Seconds(step_s)).max(1);
         self.next_law_ns = self.sim.time.now_ns + self.law_step_ns;
         self
     }
@@ -205,7 +205,7 @@ impl LiveSim {
             if matches!(stream.mcast, Some((_, true))) {
                 let traffic = &self.sim.spec.streams[stream.spec_ix].traffic;
                 *rates.entry(stream.talker).or_insert(0.0) +=
-                    8.0 * traffic.bytes_per_frame / traffic.period_s;
+                    traffic.bytes_per_frame.bits() / traffic.period_s.0;
             }
         }
         rates
@@ -310,7 +310,7 @@ impl LiveSim {
     /// step on the way.
     pub fn run_until(&mut self, t_s: f64) -> Result<(), String> {
         self.sync_if_dirty()?;
-        let target = s_to_ns(t_s).min(self.sim.time.end_ns);
+        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
         while self.next_law_ns <= target {
             let t = self.next_law_ns;
             self.sim.advance_to(t);
@@ -330,8 +330,8 @@ impl LiveSim {
         sample_s: f64,
         mut f: impl FnMut(&Self),
     ) -> Result<(), String> {
-        let target = s_to_ns(t_s).min(self.sim.time.end_ns);
-        let step = s_to_ns(sample_s).max(1);
+        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
+        let step = s_to_ns(Seconds(sample_s)).max(1);
         while self.sim.time.now_ns < target {
             let t = (self.sim.time.now_ns + step).min(target);
             while self.next_law_ns <= t {
@@ -370,7 +370,7 @@ impl LiveSim {
     pub fn stop(&mut self) -> Result<RunSummary, String> {
         let now = self.now_s();
         self.edit(|model| {
-            model.sim.duration_s = now;
+            model.sim.duration_s = Seconds(now);
             Ok(())
         })?;
         self.finish()
@@ -856,16 +856,16 @@ impl NetSim {
                     p.shaper = match (p.shaper.take(), b.egress_shaper) {
                         (_, None) => None,
                         (None, Some(sh)) => Some(ShaperRt {
-                            rate_bps: sh.rate_bps,
-                            burst_bits: sh.burst_b * 8.0,
-                            tokens: sh.burst_b * 8.0,
+                            rate_bps: sh.rate_bps.0,
+                            burst_bits: sh.burst_b.bits(),
+                            tokens: sh.burst_b.bits(),
                             at: now,
                             wake: None,
                         }),
                         (Some(mut rt), Some(sh)) => {
                             rt.refill(now);
-                            rt.rate_bps = sh.rate_bps;
-                            rt.burst_bits = sh.burst_b * 8.0;
+                            rt.rate_bps = sh.rate_bps.0;
+                            rt.burst_bits = sh.burst_b.bits();
                             rt.tokens = rt.tokens.min(rt.burst_bits);
                             Some(rt)
                         }
@@ -884,7 +884,7 @@ impl NetSim {
             }
             if let (Some(x), Some(y)) = (&a.bridge, &b.bridge) {
                 if x.shared_buffer_b != y.shared_buffer_b {
-                    self.nodes[ni].shared_cap = y.shared_buffer_b.map(|v| v as u64);
+                    self.nodes[ni].shared_cap = y.shared_buffer_b.map(|v| v.0 as u64);
                     out.push(format!("{path}.sharedBuffer = {:?} B", y.shared_buffer_b));
                 }
                 if x.fabric_latency != y.fabric_latency {
@@ -913,7 +913,7 @@ impl NetSim {
                 }
                 if p.queue_capacity_b != q.queue_capacity_b {
                     for (k, c) in q.queue_capacity_b.iter().enumerate() {
-                        rt.cap_b[k] = c.map(|v| v as u64);
+                        rt.cap_b[k] = c.map(|v| v.0 as u64);
                     }
                     out.push(format!(
                         "{path}.{}.queues.capacity = {:?} B",
@@ -928,7 +928,7 @@ impl NetSim {
                     ));
                 }
                 if p.link_speed_bps != q.link_speed_bps && rt.peer.is_none() {
-                    rt.speed_bps = q.link_speed_bps;
+                    rt.speed_bps = q.link_speed_bps.0;
                     out.push(format!(
                         "{path}.{}.linkSpeed = {} bit/s",
                         q.name, q.link_speed_bps
@@ -946,7 +946,7 @@ impl NetSim {
                 let p = &mut self.ports[x];
                 p.prop_ns = s_to_ns(b.propagation_delay_s + sign * b.delay_asymmetry_s / 2.0);
                 p.ber = b.bit_error_rate;
-                p.speed_bps = b.speed_bps;
+                p.speed_bps = b.speed_bps.0;
             }
             out.push(format!(
                 "{sys}.{}: propagationDelay {} s, delayAsymmetry {} s, bitErrorRate {}, speed {} bit/s",

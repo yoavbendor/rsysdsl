@@ -59,9 +59,10 @@ pub fn port_mut<'a, N: NetNode>(node: &'a mut N, name: &str) -> &'a mut EthPort 
 /// - a TCAM rule, or an event of a switch's management controller, that names a port or rule the
 ///   switch does not have;
 /// - a VLAN ID outside 1..=4094, a priority or queue outside 0..=7;
-/// - and, as for any Rust model, a setting that does not exist or has the wrong type.
+/// - and, as for any Rust model, a setting that does not exist or has the wrong type or unit.
 ///
 /// ```
+/// use sysml_net::net::{ms, ns, us, Seconds};
 /// use sysml_net::net::{Bridge, Ecu, ManagementEventKind, RequirementKind, Sensor, TcamAction};
 ///
 /// sysml_net::network! {
@@ -80,27 +81,27 @@ pub fn port_mut<'a, N: NetNode>(node: &'a mut N, name: &str) -> &'a mut EthPort 
 ///             off [closed];
 ///             event close enables [closed] disables [] {
 ///                 kind = ManagementEventKind::SettingsUpdate;
-///                 at_s = 2.0;
+///                 at_s = Seconds(2.0);
 ///             }
 ///         }
 ///         cam: Sensor [eth] { set { station.clock.drift_ppm = Some(35.0); } }
 ///         ecu: Ecu [eth0, eth1] {}
 ///     }
 ///     links {
-///         camera: cam.eth <-> sw.p1 { propagation_delay_s = 50e-9; }
+///         camera: cam.eth <-> sw.p1 { propagation_delay_s = ns(50.0); }
 ///         trunk: ecu.eth0 <-> sw.p2 {}
 ///     }
 ///     streams {
-///         video: cam.eth -> ecu.eth0 vlan 10 pcp 5 { deadline_s = Some(0.005); }
+///         video: cam.eth -> ecu.eth0 vlan 10 pcp 5 { deadline_s = Some(ms(5.0)); }
 ///     }
 ///     satisfy {
 ///         video_arrives: video = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
 ///         clocks_agree: gptp = RequirementKind::SyncAccuracy {
-///             max_offset_s: 1e-6,
-///             settle_time_s: 0.5,
+///             max_offset_s: us(1.0),
+///             settle_time_s: ms(500.0),
 ///         };
 ///     }
-///     with |net| { net.sim.duration_s = 1.0; }
+///     with |net| { net.sim.duration_s = Seconds(1.0); }
 /// }
 /// let net = camera_network();
 /// assert_eq!(net.to_spec().unwrap().nodes.len(), 3);

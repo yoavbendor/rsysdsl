@@ -3,6 +3,7 @@
 //! It prints the rate; the README records the numbers before and after a change.
 
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
+use sysml_net::net::{gbps, ms, Seconds};
 use sysml_net::sim::NetSim;
 use sysml_net::spec::TraceLevel;
 
@@ -12,7 +13,7 @@ fn baseline8_events_per_second() {
     let mut spec =
         elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default()).unwrap();
     spec.sim.trace_level = TraceLevel::Summary;
-    spec.sim.duration_s = 10.0;
+    spec.sim.duration_s = Seconds(10.0);
     let mut best = f64::MAX;
     let mut events = 0;
     for _ in 0..3 {
@@ -109,12 +110,12 @@ fn external_multicast_1540b_zero_copy_events_per_second() {
     ] {
         let mut ecu = EcuPart::default();
         ecu.ecu.station.eth.vlans = vlans;
-        ecu.ecu.station.eth.link_speed_bps = 10e9;
+        ecu.ecu.station.eth.link_speed_bps = gbps(10.0);
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
-    net.sim.duration_s = 0.25;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(250.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Summary;
     let spec = net.to_spec().unwrap();
 

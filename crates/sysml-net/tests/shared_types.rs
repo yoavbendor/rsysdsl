@@ -11,9 +11,9 @@ fn network() -> Network {
     let mut net = baseline8();
     *net.port_mut("sw1", "p1").unwrap() = EthPort {
         name: "p1".into(),
-        link_speed_bps: 1e8,
-        phy_tx_latency_s: 1e-7,
-        phy_rx_latency_s: 2e-7,
+        link_speed_bps: mbps(100.0),
+        phy_tx_latency_s: ns(100.0),
+        phy_rx_latency_s: ns(200.0),
         gptp_vlan: Some(9),
         frame_size_limits: Some(FrameSizeLimits {
             rx_untagged: 1518,
@@ -34,9 +34,9 @@ fn network() -> Network {
     };
     let clock = net.clock_mut("sw1").unwrap();
     clock.nominal_drift_ppm = 11.0;
-    clock.initial_offset_s = 2e-3;
+    clock.initial_offset_s = ms(2.0);
     clock.drift_ppm = Some(3.0);
-    clock.start_offset_s = Some(4e-6);
+    clock.start_offset_s = Some(us(4.0));
     clock.servo.kp = 0.5;
     net
 }
@@ -125,10 +125,10 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
         kind: BridgeKind::Transparent,
         forwarding: ForwardingMode::CutThrough,
         fabric_latency: Dist {
-            mean: 5e-6,
+            mean: us(5.0),
             ..Dist::default()
         },
-        shared_buffer_b: Some(1e5),
+        shared_buffer_b: Some(Bytes(1e5)),
         multicast_entries: Some(3),
         unknown_multicast: UnknownMulticast::Drop,
         loop_protection: LoopProtection::Rstp,
@@ -146,7 +146,7 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
             shaper: ShaperKind::CreditBased,
             pcp_to_queue: None,
             preemption_enabled: true,
-            queue_capacity_b: Some(4e4),
+            queue_capacity_b: Some(Bytes(4e4)),
             cell_size_b: None,
             max_frames: None,
         },
@@ -183,10 +183,10 @@ fn a_bridge_and_a_nic_reach_the_run_and_come_back_whole() {
     let model = bridge(sw2.ports.iter().map(|p| p.port.clone()).collect());
     let nic = Nic {
         tx_queues: 4,
-        interrupt_coalescing_s: 1e-5,
+        interrupt_coalescing_s: us(10.0),
         hw_timestamping: false,
-        shaping_rate_bps: Some(4e8),
-        shaping_burst_b: 3000.0,
+        shaping_rate_bps: Some(mbps(400.0)),
+        shaping_burst_b: Bytes(3000.0),
     };
     for n in &mut net.nodes {
         if n.name == "sw2" {

@@ -67,8 +67,8 @@ fn network(duration_s: f64) -> Network {
             quadratic_ppm_per_k2: -0.034,
         },
     });
-    net.sim.duration_s = duration_s;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(duration_s);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }
@@ -154,7 +154,7 @@ fn the_law_step_hardly_matters_for_an_exact_law() {
 #[test]
 fn a_model_without_laws_runs_as_before() {
     let mut net = baseline8();
-    net.sim.duration_s = 2.3;
+    net.sim.duration_s = Seconds(2.3);
     net.sim.trace_level = TraceLevel::Summary;
     let mut live = LiveSim::new(net.clone()).unwrap();
     let a = live.finish().unwrap();

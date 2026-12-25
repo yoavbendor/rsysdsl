@@ -1,6 +1,7 @@
 //! Per-queue summary counters and the bridge egress settings (queue capacity, pcpToQueue).
 
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions, Override};
+use sysml_net::net::Bytes;
 use sysml_net::sim::{simulate, RunSummary};
 
 /// Elaborates the reference model with `--set` overrides, returns the elaboration warnings
@@ -85,7 +86,7 @@ fn rust_queue_policy_matches_elaborated_queue_capacity_behavior() {
                 rust_spec.system, node.name, port.name
             ));
             port.port.pcp_to_queue = Some([0, 1, 2, 3, 4, 5, 6, 7]);
-            port.queue_capacity_b = [Some(3000.0); 8];
+            port.queue_capacity_b = [Some(Bytes(3000.0)); 8];
         }
     }
     let sysml_spec = spec_of(&[

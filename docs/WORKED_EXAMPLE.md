@@ -21,13 +21,14 @@ This writes a crate with one camera, a switch and an ECU. The model is `src/lib.
 ```rust
 //! The network `parking`. After an edit: `rsysdsl net-watch --once`.
 
+use sysml_net::net::{ms, us, Bytes, Hertz, Seconds};
 use sysml_net::net::{Bridge, Ecu, Release, RequirementKind, Sensor, TxPattern};
 
-/// 30 images a second, each sent as one burst, `phase_s` after the start of its period.
-fn images(phase_s: f64) -> Option<Release> {
+/// 30 images a second, each sent as one burst, `phase` after the start of its period.
+fn images(phase: Seconds) -> Option<Release> {
     Some(Release {
-        period_s: Some(1.0 / 30.0),
-        phase_s,
+        period_s: Some(Hertz(30.0).period()),
+        phase_s: phase,
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     })
@@ -38,7 +39,7 @@ sysml_net::network! {
     pub fn network() -> Network = "parking";
     nodes {
         front: Sensor [eth] {}
-        sw: Bridge [p1, p2] { set { shared_buffer_b = Some(64_000.0); } }
+        sw: Bridge [p1, p2] { set { shared_buffer_b = Some(Bytes(64_000.0)); } }
         ecu: Ecu [eth] {}
     }
     links {
@@ -47,23 +48,23 @@ sysml_net::network! {
     }
     streams {
         front_video: front.eth -> ecu.eth pcp 4 {
-            bytes_per_frame = Some(100_000.0);
-            release = images(0.0);
-            deadline_s = Some(0.005);
+            bytes_per_frame = Some(Bytes(100_000.0));
+            release = images(ms(0.0));
+            deadline_s = Some(ms(5.0));
         }
     }
     satisfy {
         // Every image arrives within `deadline_s`.
         front_on_time: front_video = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
         clocks_agree: gptp = RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 0.5,
+            max_offset_s: us(1.0),
+            settle_time_s: ms(500.0),
         };
     }
     with |net| {
         net.gptp.grandmaster = Some("ecu".into());
-        net.sim.duration_s = 1.0;
-        net.sim.warmup_s = 0.2;
+        net.sim.duration_s = Seconds(1.0);
+        net.sim.warmup_s = ms(200.0);
     }
 }
 ```
@@ -128,18 +129,18 @@ A second camera, with the same images, on a new port of the switch:
 +    /// Two cameras, a switch and the ECU that uses the images.
      pub fn network() -> Network = "parking";
          front: Sensor [eth] {}
--        sw: Bridge [p1, p2] { set { shared_buffer_b = Some(64_000.0); } }
+-        sw: Bridge [p1, p2] { set { shared_buffer_b = Some(Bytes(64_000.0)); } }
 +        rear: Sensor [eth] {}
-+        sw: Bridge [p1, p2, p3] { set { shared_buffer_b = Some(64_000.0); } }
++        sw: Bridge [p1, p2, p3] { set { shared_buffer_b = Some(Bytes(64_000.0)); } }
          ecu: Ecu [eth] {}
          ecu_cable: ecu.eth <-> sw.p2 {}
 +        rear_cable: rear.eth <-> sw.p3 {}
      }
          }
 +        rear_video: rear.eth -> ecu.eth pcp 4 {
-+            bytes_per_frame = Some(100_000.0);
-+            release = images(0.0);
-+            deadline_s = Some(0.005);
++            bytes_per_frame = Some(Bytes(100_000.0));
++            release = images(ms(0.0));
++            deadline_s = Some(ms(5.0));
 +        }
      }
          front_on_time: front_video = RequirementKind::StreamDeadline { max_loss_ratio: 0.0 };
@@ -225,10 +226,10 @@ A larger buffer would do, and costs money. Sending the images at different times
 
 <!-- generated: diff two_cameras fixed -->
 ```diff
-             bytes_per_frame = Some(100_000.0);
--            release = images(0.0);
-+            release = images(0.016); // half a period after the front camera
-             deadline_s = Some(0.005);
+             bytes_per_frame = Some(Bytes(100_000.0));
+-            release = images(ms(0.0));
++            release = images(ms(16.0)); // half a period after the front camera
+             deadline_s = Some(ms(5.0));
 ```
 
 <!-- generated: watch fixed -->

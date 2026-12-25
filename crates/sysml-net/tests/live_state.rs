@@ -9,8 +9,8 @@ use sysml_net::spec::TraceLevel;
 
 fn network(duration_s: f64) -> Network {
     let mut net = baseline8();
-    net.sim.duration_s = duration_s;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(duration_s);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }

@@ -32,13 +32,13 @@ fn fixture(bridge: Bridge, vid: u16, other_mac: [u8; 6]) -> Network {
         let mut ecu = EcuPart::default();
         ecu.ecu.station.eth.mac = Some(mac);
         ecu.ecu.station.eth.native_vlan = vlan;
-        ecu.ecu.station.clock.start_offset_s = Some(0.0);
+        ecu.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
         ecu.ecu.station.clock.drift_ppm = Some(0.0);
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
-    net.sim.duration_s = 0.020;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(20.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
     net
 }
@@ -52,10 +52,10 @@ fn domain(fid: u16, ports: &[&str]) -> VlanDomain {
 
 fn stream(net: &mut Network, name: &str, from: &str, to: &str, phase_s: f64, tagged: bool) {
     let stream = net.stream(name, from, to);
-    stream.bytes_per_frame = Some(128.0);
+    stream.bytes_per_frame = Some(Bytes(128.0));
     stream.release = Some(Release {
-        period_s: Some(1.0),
-        phase_s,
+        period_s: Some(Seconds(1.0)),
+        phase_s: Seconds(phase_s),
         ..Release::default()
     });
     stream.packetization = Some(Packetization {
@@ -355,7 +355,7 @@ fn unknown_unicast_copies_survive_an_early_drop_on_the_allocated_path() {
         net.add_node("sw1", root);
         let mut branch = flood_switch(&["p1", "p2"]);
         if queue_drop {
-            branch.egress.queue_capacity_b = Some(1.0);
+            branch.egress.queue_capacity_b = Some(Bytes(1.0));
         }
         net.add_node("sw2", branch);
         net.add_node("sw3", flood_switch(&["p1", "p2"]));
@@ -376,16 +376,16 @@ fn unknown_unicast_copies_survive_an_early_drop_on_the_allocated_path() {
             .bit_error_rate = if link_a_down { 1.0 } else { 0.0 };
         net.connect("b", ("sw2", "p2"), ("sw4", "p1"));
         let alternate = net.connect("c", ("sw1", "p3"), ("sw3", "p1"));
-        alternate.propagation_delay_s = 1.0e-6;
+        alternate.propagation_delay_s = us(1.0);
         alternate.bit_error_rate = if link_c_down { 1.0 } else { 0.0 };
         net.connect("d", ("sw3", "p2"), ("sw4", "p2"));
         net.connect("dest", ("sw4", "p3"), ("dest", "eth"));
         stream(&mut net, "data", "source", "dest", 0.003, true);
         net.allocate("data", &["source", "a", "b", "dest"]);
-        net.streams[0].bytes_per_frame = Some(2048.0);
-        net.streams[0].packetization.as_mut().unwrap().udp_payload_b = 2048.0;
-        net.sim.duration_s = 0.020;
-        net.sim.warmup_s = 0.0;
+        net.streams[0].bytes_per_frame = Some(kib(2.0));
+        net.streams[0].packetization.as_mut().unwrap().udp_payload_b = kib(2.0);
+        net.sim.duration_s = ms(20.0);
+        net.sim.warmup_s = Seconds(0.0);
         let (summary, packets) = run(net);
         assert_eq!(
             summary.streams[0].frames_delivered,

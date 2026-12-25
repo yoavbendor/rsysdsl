@@ -347,8 +347,8 @@ impl Writer {
                 } => (
                     "SyncAccuracy",
                     vec![
-                        ("maxOffset", max_offset_s, Some("s")),
-                        ("settleTime", settle_time_s, Some("s")),
+                        ("maxOffset", max_offset_s.0, Some("s")),
+                        ("settleTime", settle_time_s.0, Some("s")),
                     ],
                 ),
                 RequirementKind::StreamDeadline { max_loss_ratio } => (

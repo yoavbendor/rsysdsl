@@ -10,6 +10,8 @@ pub use crate::net::vocabulary::net_vocabulary::{
     TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
+use sysml_dsl::measures::*;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +35,7 @@ pub struct PortSpec {
     #[serde(flatten)]
     pub port: EthPort,
     /// Per-queue byte capacity; `None` = bounded only by the node's shared buffer.
-    pub queue_capacity_b: [Option<f64>; 8],
+    pub queue_capacity_b: [Option<Bytes>; 8],
     /// Optional buffer cell/block granularity in bytes (e.g. 256 B). `None` = byte-exact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_size_b: Option<u32>,
@@ -168,8 +170,8 @@ pub struct NodeSpec {
     pub bridge: Option<Bridge>,
     pub host: HostStack,
     /// Sensors: average data rate (bit/s) and frame rate (Hz).
-    pub avg_data_rate_bps: Option<f64>,
-    pub frame_rate_hz: Option<f64>,
+    pub avg_data_rate_bps: Option<BitsPerSecond>,
+    pub frame_rate_hz: Option<Hertz>,
     pub grandmaster_capable: bool,
     /// End stations: the NIC's egress token-bucket shaper for data frames (`nic.shapingRate`).
     /// `None`: the NIC sends at line rate, so a burst leaves back to back.
@@ -191,8 +193,8 @@ pub struct NodeSpec {
 /// bytes back to back. Bytes are counted on the wire (frame plus 20 B preamble and gap).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ShaperSpec {
-    pub rate_bps: f64,
-    pub burst_b: f64,
+    pub rate_bps: BitsPerSecond,
+    pub burst_b: Bytes,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,11 +202,11 @@ pub struct LinkSpec {
     pub name: String,
     pub a: (usize, usize),
     pub b: (usize, usize),
-    pub propagation_delay_s: f64,
-    pub delay_asymmetry_s: f64,
+    pub propagation_delay_s: Seconds,
+    pub delay_asymmetry_s: Seconds,
     pub bit_error_rate: f64,
     /// The slower of the two port speeds.
-    pub speed_bps: f64,
+    pub speed_bps: BitsPerSecond,
     /// Configuration checks allowed on this link (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
@@ -212,14 +214,14 @@ pub struct LinkSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafficSpec {
-    pub period_s: f64,
-    pub phase_s: f64,
+    pub period_s: Seconds,
+    pub phase_s: Seconds,
     pub active_fraction: f64,
     pub pattern: TxPattern,
     pub lines_per_frame: u32,
     pub ip_version: IpVersion,
-    pub mtu_b: f64,
-    pub udp_payload_b: f64,
+    pub mtu_b: Bytes,
+    pub udp_payload_b: Bytes,
     pub vlan_tagged: bool,
     /// Optional explicit 802.1Q VLAN ID; overrides the talker port's first VLAN when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,7 +230,7 @@ pub struct TrafficSpec {
     /// DSCP written into the IPv4 TOS / IPv6 traffic class byte (upper six bits).
     #[serde(default)]
     pub dscp: u8,
-    pub bytes_per_frame: f64,
+    pub bytes_per_frame: Bytes,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,7 +245,7 @@ pub struct StreamSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listener_port: Option<usize>,
     pub criticality: String,
-    pub deadline_s: Option<f64>,
+    pub deadline_s: Option<Seconds>,
     pub traffic: TrafficSpec,
     /// Links allocated in the model (`allocate s to l;`), in model order. Empty = shortest path.
     pub allocated_links: Vec<usize>,
@@ -324,11 +326,11 @@ pub const DEFAULT_PTP_EPOCH_S: u64 = 1_767_225_637;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimSpec {
-    pub duration_s: f64,
-    pub warmup_s: f64,
+    pub duration_s: Seconds,
+    pub warmup_s: Seconds,
     pub seed: u64,
     pub trace_level: TraceLevel,
-    pub trace_sample_interval_s: f64,
+    pub trace_sample_interval_s: Seconds,
 }
 
 /// A requirement the run is checked against (from `satisfy R by x;` in the system part).
@@ -337,8 +339,8 @@ pub struct SimSpec {
 pub enum RequirementSpec {
     SyncAccuracy {
         id: String,
-        max_offset_s: f64,
-        settle_time_s: f64,
+        max_offset_s: Seconds,
+        settle_time_s: Seconds,
         /// The domain it applies to (an index for [`NetSpec::domain`]).
         #[serde(default, skip_serializing_if = "is_first")]
         domain: usize,
@@ -364,21 +366,21 @@ pub struct ControlLoopSpec {
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sample_period_s: Option<f64>,
+    pub sample_period_s: Option<Seconds>,
     /// `eventTriggered`, `timeTriggered` or `logicalExecutionTime` (the SysML literal).
     #[serde(default = "default_execution_model")]
     pub execution_model: String,
     #[serde(default)]
     pub delay_compensation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_input_age_s: Option<f64>,
+    pub max_input_age_s: Option<Seconds>,
 }
 
 /// Warnings for NIC values off the library default (none of them is simulated yet), as both
 /// the elaborator and the Rust lowering report them.
 pub fn nic_warnings(n: &Nic, nx: &str) -> Vec<String> {
     let mut w = Vec::new();
-    if n.interrupt_coalescing_s != 0.0 {
+    if n.interrupt_coalescing_s != Seconds(0.0) {
         w.push(format!(
             "{nx}.interruptCoalescing = {} s: interrupt coalescing is not simulated yet",
             n.interrupt_coalescing_s

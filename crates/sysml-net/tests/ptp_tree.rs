@@ -18,16 +18,16 @@ impl CaptureSink for Capture {
 fn model() -> Network {
     let mut net = Network::new("clockNet");
     let mut bridge = Bridge::with_ports(2);
-    bridge.clock.start_offset_s = Some(0.0);
+    bridge.clock.start_offset_s = Some(Seconds(0.0));
     bridge.clock.drift_ppm = Some(0.0);
     net.add_node("gm", bridge);
     for (name, port) in [("active", "p1"), ("spare", "p2")] {
         let mut ecu = EcuPart::default();
-        ecu.ecu.station.clock.start_offset_s = Some(64e-9);
+        ecu.ecu.station.clock.start_offset_s = Some(ns(64.0));
         ecu.ecu.station.clock.drift_ppm = Some(0.0);
         net.add_node(name, ecu);
         net.connect(name, ("gm", port), (name, "eth"))
-            .propagation_delay_s = 50e-9;
+            .propagation_delay_s = ns(50.0);
     }
     net.gptp.grandmaster = Some("gm".into());
     net.gptp.profile.domain_number = 9;
@@ -37,14 +37,14 @@ fn model() -> Network {
         master_log_pdelay: Some(-5),
         slave_log_pdelay: Some(-2),
     });
-    net.sim.duration_s = 2.0;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = Seconds(2.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.satisfy(
         "SyncWithin1us",
         "gptp",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1.0e-6,
-            settle_time_s: 0.5,
+            max_offset_s: us(1.0),
+            settle_time_s: ms(500.0),
         },
     );
     net

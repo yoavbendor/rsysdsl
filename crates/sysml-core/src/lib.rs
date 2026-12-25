@@ -10,6 +10,7 @@
 pub mod keywords;
 pub mod links;
 pub mod machine;
+pub mod measures;
 pub mod numbers;
 pub mod product_line;
 pub mod quantity;

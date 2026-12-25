@@ -24,8 +24,8 @@ const FRAME_B: f64 = 1000.0 + 14.0 + 4.0 + 20.0 + 8.0 + 4.0;
 /// `cam` sends one frame of 1000 bytes every 10 ms through one switch to each receiver.
 fn network(forwarding: ForwardingMode, out_bps: f64, receivers: &[&str]) -> Network {
     let mut net = Network::new("lab");
-    net.sim.duration_s = 0.5;
-    net.sim.warmup_s = 0.1;
+    net.sim.duration_s = ms(500.0);
+    net.sim.warmup_s = ms(100.0);
     let mut switch = Switch::default();
     let names = std::iter::once(&"cam").chain(receivers);
     switch.bridge.ports = names
@@ -40,7 +40,10 @@ fn network(forwarding: ForwardingMode, out_bps: f64, receivers: &[&str]) -> Netw
     net.add_node("sw", switch);
     for name in names {
         let mut unit = Unit::default();
-        unit.station.eth.link_speed_bps = if *name == "cam" { 100e6 } else { out_bps };
+        unit.station.eth.link_speed_bps = match *name {
+            "cam" => mbps(100.0),
+            _ => BitsPerSecond(out_bps),
+        };
         net.add_node(name, unit);
         net.connect(
             &format!("l_{name}"),
@@ -50,10 +53,10 @@ fn network(forwarding: ForwardingMode, out_bps: f64, receivers: &[&str]) -> Netw
     }
     for to in receivers {
         let s = net.stream(&format!("to_{to}"), "cam", to);
-        s.bytes_per_frame = Some(1000.0);
+        s.bytes_per_frame = Some(Bytes(1000.0));
         s.group = (receivers.len() > 1).then(|| "all".to_string());
         s.release = Some(Release {
-            period_s: Some(0.01),
+            period_s: Some(ms(10.0)),
             ..Release::default()
         });
     }

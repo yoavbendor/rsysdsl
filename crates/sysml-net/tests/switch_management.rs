@@ -19,7 +19,7 @@ mod generated;
 
 fn fixed(mean: f64) -> Dist {
     Dist {
-        mean,
+        mean: Seconds(mean),
         ..Dist::default()
     }
 }
@@ -38,7 +38,7 @@ fn star(n: usize, management: Option<SwitchManagement>) -> Network {
         net.add_node(&name, EcuPart::default());
         let port = format!("p{i}");
         net.connect(&name, (&name, "eth"), ("sw", &port))
-            .propagation_delay_s = 50e-9;
+            .propagation_delay_s = ns(50.0);
         // Clocks that part quickly when they are left alone.
         let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
         net.clock_mut(&name).unwrap().drift_ppm = Some(sign * 10.0 * i as f64);
@@ -46,8 +46,8 @@ fn star(n: usize, management: Option<SwitchManagement>) -> Network {
     net.gptp.grandmaster = Some("e1".into());
     net.gptp.profile.log_sync_interval = -3;
     net.gptp.profile.log_pdelay_req_interval = 0;
-    net.sim.duration_s = 6.0;
-    net.sim.warmup_s = 2.0;
+    net.sim.duration_s = Seconds(6.0);
+    net.sim.warmup_s = Seconds(2.0);
     net.sim.trace_level = TraceLevel::Events;
     net
 }
@@ -92,7 +92,7 @@ fn event(kind: ManagementEventKind, at_s: f64) -> ManagementEvent {
     ManagementEvent {
         name: "change".into(),
         kind,
-        at_s,
+        at_s: Seconds(at_s),
         ..ManagementEvent::default()
     }
 }
@@ -126,8 +126,8 @@ fn without_a_controller_nothing_mentions_one() {
 #[test]
 fn a_controller_that_takes_no_time_changes_no_message_count_and_no_accuracy() {
     let free = SwitchManagement {
-        link_speed_bps: 1e15,
-        link_latency_s: 0.0,
+        link_speed_bps: BitsPerSecond(1e15),
+        link_latency_s: Seconds(0.0),
         ptp_receive: fixed(0.0),
         ptp_transmit: fixed(0.0),
         timestamp_read: fixed(0.0),
@@ -186,7 +186,7 @@ fn a_quiet_exchange_takes_the_time_of_its_steps() {
     // Only Pdelay, on one cable: no two tasks coincide with the answer to a request.
     let mut net = star(1, Some(SwitchManagement::default()));
     net.gptp.profile.log_sync_interval = 2;
-    net.sim.duration_s = 3.5;
+    net.sim.duration_s = Seconds(3.5);
     let (s, _) = run(&net);
     // Req: 72 B at the port and its tag; through the internal port to the CPU.
     let internal = (72.0 + 4.0 + 20.0) * 8.0 / 100e6 + 5e-6;
@@ -224,7 +224,7 @@ fn work_for_one_thing_holds_up_the_clocks_of_every_port() {
     let quiet = star(4, Some(SwitchManagement::default()));
     let mut busy = quiet.clone();
     let m = management(&mut busy);
-    m.background_period_s = Some(0.047);
+    m.background_period_s = Some(ms(47.0));
     m.background_work = fixed(20e-3);
     let ((a, _), (b, _)) = (run(&quiet), run(&busy));
     assert!(mcu(&a).sync_residence_max_s < 1e-3);
@@ -274,7 +274,7 @@ fn a_cpu_held_longer_than_the_sync_interval_spoils_every_clock_of_every_domain()
     let quiet = two_domains(4);
     let mut held = quiet.clone();
     let m = management(&mut held);
-    m.background_period_s = Some(1.0);
+    m.background_period_s = Some(Seconds(1.0));
     m.background_work = fixed(0.6);
     let ((a, _), (b, _)) = (run(&quiet), run(&held));
     let pairs = a.clocks.iter().zip(&b.clocks);
@@ -303,10 +303,10 @@ fn a_cpu_held_longer_than_the_sync_interval_spoils_every_clock_of_every_domain()
 fn ptp_first_passes_waiting_work_of_other_kinds() {
     let mut net = star(4, Some(SwitchManagement::default()));
     let m = management(&mut net);
-    m.background_period_s = Some(0.4e-3);
+    m.background_period_s = Some(us(400.0));
     m.background_work = Dist {
         kind: DistKind::Exponential,
-        mean: 0.34e-3,
+        mean: us(340.0),
         ..Dist::default()
     };
     m.queue_limit = 1000;
@@ -331,7 +331,7 @@ fn a_cpu_that_cannot_keep_up_drops_messages_and_is_found_before_the_run() {
         ..SwitchManagement::default()
     };
     let mut net = star(8, Some(slow));
-    net.sim.duration_s = 20.0;
+    net.sim.duration_s = Seconds(20.0);
     let spec = net.to_spec().unwrap();
     let load = management_loads(&spec).unwrap()[0].1;
     assert!(load > 1.0, "{load}");
@@ -391,7 +391,7 @@ fn the_grandmaster_can_be_the_switch_itself() {
 
     // While it boots nobody hears from it, and it does not even try to send.
     let m = management(&mut net);
-    m.boot_time_s = 1.5;
+    m.boot_time_s = Seconds(1.5);
     m.events.push(event(ManagementEventKind::Reboot, 3.0));
     let (s, obs) = run(&net);
     let servo = history(&obs, "lab.e2.clock.servo.servoState");
@@ -406,7 +406,7 @@ fn the_grandmaster_can_be_the_switch_itself() {
 #[test]
 fn a_slow_internal_port_delays_like_a_slow_cable() {
     let mut net = star(4, Some(SwitchManagement::default()));
-    management(&mut net).link_speed_bps = 1e6;
+    management(&mut net).link_speed_bps = mbps(1.0);
     let (s, _) = run(&net);
     let m = mcu(&s);
     // 28 messages a second in and 60 out, 90 B or so each with tag, preamble and gap.
@@ -418,7 +418,7 @@ fn a_slow_internal_port_delays_like_a_slow_cable() {
     // preamble and gap; short frames are padded to 64.
     let mut net = star(2, Some(SwitchManagement::default()));
     net.gptp.profile.log_pdelay_req_interval = 3;
-    management(&mut net).link_speed_bps = 1e6;
+    management(&mut net).link_speed_bps = mbps(1.0);
     let (s, _) = run(&net);
     let bytes = 2.0 * (64.0 + 4.0 + 20.0) + (76.0 + 18.0 + 4.0 + 20.0);
     let want = bytes * 8.0 / 1e6;
@@ -431,12 +431,12 @@ fn a_slow_internal_port_delays_like_a_slow_cable() {
 #[test]
 fn a_firmware_update_silences_the_clocks_and_they_come_back() {
     let mut net = star(3, Some(SwitchManagement::default()));
-    net.sim.duration_s = 12.0;
+    net.sim.duration_s = Seconds(12.0);
     let m = management(&mut net);
-    m.boot_time_s = 2.0;
+    m.boot_time_s = Seconds(2.0);
     // Eight sectors of 45 ms.
     m.events.push(ManagementEvent {
-        image_b: 8.0 * 4096.0,
+        image_b: Bytes(8.0 * 4096.0),
         ..event(ManagementEventKind::FirmwareUpdate, 4.0)
     });
     let (s, obs) = run(&net);
@@ -486,9 +486,9 @@ fn neighbours_lose_as_capable_while_the_controller_boots() {
     let mut net = star(3, Some(SwitchManagement::default()));
     net.gptp.profile.as_capable_static = false;
     net.gptp.profile.allowed_lost_responses = 2;
-    net.sim.duration_s = 16.0;
+    net.sim.duration_s = Seconds(16.0);
     let m = management(&mut net);
-    m.boot_time_s = 5.0;
+    m.boot_time_s = Seconds(5.0);
     m.events.push(event(ManagementEventKind::Reboot, 5.0));
     let (s, obs) = run(&net);
     let path = |n: &str| {
@@ -519,13 +519,13 @@ fn neighbours_lose_as_capable_while_the_controller_boots() {
 
 fn with_stream(mut net: Network) -> Network {
     let s = net.stream("data", "e1", "e2");
-    s.bytes_per_frame = Some(1000.0);
+    s.bytes_per_frame = Some(Bytes(1000.0));
     s.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
     s.packetization = Some(Packetization::default());
-    net.sim.warmup_s = 0.0;
+    net.sim.warmup_s = Seconds(0.0);
     net
 }
 
@@ -533,7 +533,7 @@ fn with_stream(mut net: Network) -> Network {
 fn a_boot_leaves_the_data_alone_unless_it_resets_the_switch() {
     let mut net = with_stream(star(3, Some(SwitchManagement::default())));
     let m = management(&mut net);
-    m.boot_time_s = 1.0;
+    m.boot_time_s = Seconds(1.0);
     m.events.push(event(ManagementEventKind::Reboot, 3.0));
     let lost = |net: &Network| run(net).0.streams[0].frames_lost;
     assert_eq!(lost(&net), 0);
@@ -622,7 +622,7 @@ fn a_reboot_brings_back_what_was_saved() {
     let mut net = with_stream(star(3, Some(SwitchManagement::default())));
     with_deny(&mut net, true);
     let m = management(&mut net);
-    m.boot_time_s = 0.5;
+    m.boot_time_s = ms(500.0);
     m.events = vec![
         ManagementEvent {
             enable_rules: vec!["deny".into()],
@@ -647,8 +647,8 @@ fn a_reboot_brings_back_what_was_saved() {
 fn events_wait_for_each_other_and_for_the_boot() {
     let mut net = star(2, Some(SwitchManagement::default()));
     let m = management(&mut net);
-    m.boot_time_s = 1.0;
-    m.settings_b = 10.0 * 4096.0;
+    m.boot_time_s = Seconds(1.0);
+    m.settings_b = Bytes(10.0 * 4096.0);
     m.events = vec![
         event(ManagementEventKind::SettingsUpdate, 1.0), // 450 ms of flash
         event(ManagementEventKind::Reboot, 1.1),
@@ -674,12 +674,15 @@ fn settings_that_cannot_work_are_refused() {
     };
     refuse(|m| m.port = "p1".into(), "`p1`");
     refuse(|m| m.port = String::new(), "name of its own");
-    refuse(|m| m.link_speed_bps = 0.0, "linkSpeed");
-    refuse(|m| m.flash_sector_b = f64::NAN, "flashSector");
-    refuse(|m| m.background_period_s = Some(0.0), "backgroundPeriod");
-    refuse(|m| m.background_period_s = Some(1e-9), "at least 1 us");
+    refuse(|m| m.link_speed_bps = BitsPerSecond(0.0), "linkSpeed");
+    refuse(|m| m.flash_sector_b = Bytes(f64::NAN), "flashSector");
+    refuse(
+        |m| m.background_period_s = Some(Seconds(0.0)),
+        "backgroundPeriod",
+    );
+    refuse(|m| m.background_period_s = Some(ns(1.0)), "at least 1 us");
     refuse(|m| m.queue_limit = 0, "queueLimit");
-    refuse(|m| m.boot_time_s = -1.0, "bootTime");
+    refuse(|m| m.boot_time_s = Seconds(-1.0), "bootTime");
     refuse(|m| m.inactive_rules = vec!["x".into()], "no TCAM rule `x`");
     refuse(
         |m| {
@@ -704,10 +707,10 @@ fn settings_that_cannot_work_are_refused() {
 fn runs_repeat_and_follow_the_seed() {
     let mut net = star(4, Some(SwitchManagement::default()));
     let m = management(&mut net);
-    m.background_period_s = Some(1e-3);
+    m.background_period_s = Some(ms(1.0));
     m.background_work = Dist {
         kind: DistKind::Exponential,
-        mean: 0.5e-3,
+        mean: us(500.0),
         ..Dist::default()
     };
     let text = |net: &Network| serde_json::to_string(&run(net).0).unwrap();
@@ -725,33 +728,33 @@ fn every_setting() -> SwitchManagement {
         kind: DistKind::Uniform,
         mean,
         spread: mean / 10.0,
-        bound: 0.0,
+        bound: Seconds(0.0),
     };
     SwitchManagement {
         port: "p0".into(),
-        link_speed_bps: 1e9,
-        link_latency_s: 2e-6,
+        link_speed_bps: gbps(1.0),
+        link_latency_s: us(2.0),
         port_tag_b: 8,
         queue_limit: 16,
         ptp_first: true,
-        ptp_receive: d(1e-5),
-        ptp_transmit: d(1.1e-5),
-        timestamp_read: d(1.2e-5),
-        servo_update: d(1.3e-5),
-        table_write: d(1.4e-5),
-        background_period_s: Some(0.01),
-        background_work: d(1.5e-5),
-        flash_sector_b: 2048.0,
-        flash_sector_write: d(2e-2),
+        ptp_receive: d(us(10.0)),
+        ptp_transmit: d(us(11.0)),
+        timestamp_read: d(us(12.0)),
+        servo_update: d(us(13.0)),
+        table_write: d(us(14.0)),
+        background_period_s: Some(ms(10.0)),
+        background_work: d(us(15.0)),
+        flash_sector_b: kib(2.0),
+        flash_sector_write: d(ms(20.0)),
         flash_blocks_cpu: false,
-        settings_b: 5000.0,
-        boot_time_s: 0.4,
+        settings_b: Bytes(5000.0),
+        boot_time_s: ms(400.0),
         boot_resets_switch: true,
         cold_start: true,
         events: vec![
             ManagementEvent {
                 name: "tune".into(),
-                at_s: 1.5,
+                at_s: Seconds(1.5),
                 table_writes: 7,
                 save: false,
                 ..ManagementEvent::default()
@@ -759,8 +762,8 @@ fn every_setting() -> SwitchManagement {
             ManagementEvent {
                 name: "upgrade".into(),
                 kind: ManagementEventKind::FirmwareUpdate,
-                at_s: 2.5,
-                image_b: 1e4,
+                at_s: Seconds(2.5),
+                image_b: Bytes(1e4),
                 ..ManagementEvent::default()
             },
         ],
@@ -921,7 +924,7 @@ fn a_running_controller_can_be_edited() {
     let changed = live
         .edit(|net| {
             let m = management(net);
-            m.background_period_s = Some(0.01);
+            m.background_period_s = Some(ms(10.0));
             m.background_work = fixed(5e-3);
             Ok(())
         })
@@ -937,7 +940,7 @@ fn a_running_controller_can_be_edited() {
     live.edit(|net| {
         let m = management(net);
         m.background_period_s = None;
-        m.boot_time_s = 0.7;
+        m.boot_time_s = ms(700.0);
         m.events = vec![
             event(ManagementEventKind::Reboot, 1.0),
             event(ManagementEventKind::Reboot, 4.0),
@@ -965,12 +968,12 @@ fn a_running_controller_can_be_edited() {
     let set = |live: &mut LiveSim, at: &[f64], period: f64| {
         live.edit(|net| {
             let m = management(net);
-            m.boot_time_s = 0.1;
+            m.boot_time_s = ms(100.0);
             m.events = at
                 .iter()
                 .map(|t| event(ManagementEventKind::Reboot, *t))
                 .collect();
-            m.background_period_s = Some(period);
+            m.background_period_s = Some(Seconds(period));
             m.background_work = fixed(1e-3);
             Ok(())
         })
@@ -1015,7 +1018,7 @@ fn a_boot_time_can_change_during_the_boot() {
     let mut live = LiveSim::new(star(2, Some(SwitchManagement::default()))).unwrap();
     let boot_time = |live: &mut LiveSim, s: f64| {
         live.edit(|net| {
-            management(net).boot_time_s = s;
+            management(net).boot_time_s = Seconds(s);
             Ok(())
         })
         .unwrap();
@@ -1079,10 +1082,10 @@ fn the_control_protocol_edits_a_controller() {
 #[test]
 fn the_viewer_shows_the_controller_live_and_afterwards() {
     let mut net = star(3, Some(SwitchManagement::default()));
-    net.sim.duration_s = 6.0;
+    net.sim.duration_s = Seconds(6.0);
     let m = management(&mut net);
-    m.boot_time_s = 1.0;
-    m.background_period_s = Some(0.01);
+    m.boot_time_s = Seconds(1.0);
+    m.background_period_s = Some(ms(10.0));
     m.background_work = fixed(3e-3);
     m.events.push(event(ManagementEventKind::Reboot, 3.05));
     let spec = net.to_spec().unwrap();

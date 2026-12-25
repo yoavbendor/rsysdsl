@@ -8,8 +8,9 @@ use sysml_net::net::codegen::rust_source;
 use sysml_net::net::packet::{BufferPool, BufferPoolStats, Packet, DEFAULT_WINDOW};
 use sysml_net::net::reference::{baseline8, EcuPart};
 use sysml_net::net::{
-    Bridge, Egress, L2Forwarding, Network, PortVectorMode, Release, TcamAction, TcamEgress,
-    TcamRule, VlanDomain, VlanEdit, VlanTagMode,
+    gbps, kib, mbps, ms, BitsPerSecond, Bridge, Bytes, Egress, L2Forwarding, Network,
+    PortVectorMode, Release, Seconds, TcamAction, TcamEgress, TcamRule, VlanDomain, VlanEdit,
+    VlanTagMode,
 };
 use sysml_net::sim::{ExternalDelivery, LiveSim, NetSim};
 use sysml_net::spec::{NetSpec, TraceLevel};
@@ -257,8 +258,8 @@ fn external_full_size_multicast_injection_and_pool_recycle() {
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
-    net.sim.duration_s = 0.02;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(20.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
 
     let pool = BufferPool::new(128);
@@ -354,7 +355,7 @@ fn cell_test_network(
         "sw",
         Bridge {
             egress: Egress {
-                queue_capacity_b,
+                queue_capacity_b: queue_capacity_b.map(Bytes),
                 cell_size_b,
                 max_frames,
                 ..Egress::default()
@@ -369,28 +370,28 @@ fn cell_test_network(
         ("rx", "p4", 10e6),
     ] {
         let mut ecu = EcuPart::default();
-        ecu.ecu.station.eth.link_speed_bps = speed;
-        ecu.ecu.station.clock.start_offset_s = Some(0.0);
+        ecu.ecu.station.eth.link_speed_bps = BitsPerSecond(speed);
+        ecu.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
         ecu.ecu.station.clock.drift_ppm = Some(0.0);
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
     for (name, from) in [("s1", "t1"), ("s2", "t2"), ("s3", "t3")] {
         let st = net.stream(name, from, "rx");
-        st.bytes_per_frame = Some((frames_per_burst as usize * payload_bytes) as f64);
+        st.bytes_per_frame = Some(Bytes((frames_per_burst as usize * payload_bytes) as f64));
         st.packetization = Some(sysml_net::net::Packetization {
-            udp_payload_b: payload_bytes as f64,
+            udp_payload_b: Bytes(payload_bytes as f64),
             ..sysml_net::net::Packetization::default()
         });
         st.release = Some(Release {
-            period_s: Some(0.05),
-            phase_s: 0.0,
+            period_s: Some(ms(50.0)),
+            phase_s: Seconds(0.0),
             pattern: sysml_net::spec::TxPattern::SingleBurst,
             ..Release::default()
         });
     }
-    net.sim.duration_s = 0.04;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(40.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
     net.to_spec().unwrap()
 }
@@ -421,7 +422,7 @@ fn cell_size_256_and_descriptor_ring_cap() {
         "sw",
         Bridge {
             egress: Egress {
-                queue_capacity_b: Some(3200.0),
+                queue_capacity_b: Some(Bytes(3_200.0)),
                 cell_size_b: None,
                 ..Egress::default()
             },
@@ -429,15 +430,15 @@ fn cell_size_256_and_descriptor_ring_cap() {
         },
     );
     let mut tx = EcuPart::default();
-    tx.ecu.station.eth.link_speed_bps = 1e9;
+    tx.ecu.station.eth.link_speed_bps = gbps(1.0);
     let mut rx = EcuPart::default();
-    rx.ecu.station.eth.link_speed_bps = 10e6;
+    rx.ecu.station.eth.link_speed_bps = mbps(10.0);
     net.add_node("tx", tx);
     net.add_node("rx", rx);
     net.connect("l1", ("tx", "eth"), ("sw", "p1"));
     net.connect("l2", ("sw", "p2"), ("rx", "eth"));
-    net.sim.duration_s = 0.02;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(20.0);
+    net.sim.warmup_s = Seconds(0.0);
 
     let run_large = |cell_size_b: Option<u32>| {
         let mut n = net.clone();
@@ -512,7 +513,7 @@ fn single_copy_multicast_shared_buffer_and_tx_done_release() {
             ..L2Forwarding::default()
         };
         let sw = Bridge {
-            shared_buffer_b: Some(2048.0),
+            shared_buffer_b: Some(kib(2.0)),
             egress: Egress {
                 cell_size_b,
                 queue_capacity_b: None,
@@ -556,12 +557,12 @@ fn single_copy_multicast_shared_buffer_and_tx_done_release() {
         ] {
             let mut ecu = EcuPart::default();
             ecu.ecu.station.eth.vlans = vec![100];
-            ecu.ecu.station.eth.link_speed_bps = speed;
+            ecu.ecu.station.eth.link_speed_bps = BitsPerSecond(speed);
             net.add_node(name, ecu);
             net.connect(name, (name, "eth"), ("sw", port));
         }
-        net.sim.duration_s = 0.005;
-        net.sim.warmup_s = 0.0;
+        net.sim.duration_s = ms(5.0);
+        net.sim.warmup_s = Seconds(0.0);
         net.sim.trace_level = TraceLevel::Full;
 
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
@@ -635,7 +636,7 @@ fn no_memory_leaks_under_loss_and_rolling_and_gptp_tcam() {
 
     // 2. Rolling LiveSim trim check via public API.
     let mut net = baseline8();
-    net.sim.duration_s = 2.0;
+    net.sim.duration_s = Seconds(2.0);
     let mut live = LiveSim::new(net).unwrap();
     live.run_until(1.0).unwrap();
     live.trim_preview_samples();
@@ -652,8 +653,8 @@ fn no_memory_leaks_under_loss_and_rolling_and_gptp_tcam() {
 
     // 3. TCAM rule matching EtherType 0x88f7 counts and drops gPTP frames.
     let mut net_drop = baseline8();
-    net_drop.sim.duration_s = 0.5;
-    net_drop.sim.warmup_s = 0.0;
+    net_drop.sim.duration_s = ms(500.0);
+    net_drop.sim.warmup_s = Seconds(0.0);
     if let sysml_net::net::DeviceMut::Bridge(b) = net_drop.node_mut("sw1").unwrap().device_mut() {
         b.tcam.push(TcamRule {
             name: "drop_ptp".into(),
@@ -721,8 +722,8 @@ fn no_memory_leaks_under_loss_and_rolling_and_gptp_tcam() {
         net_pass.add_node("slave", slave);
         net_pass.connect("l1", ("gm", "eth"), ("sw", "p1"));
         net_pass.connect("l2", ("sw", "p2"), ("slave", "eth"));
-        net_pass.sim.duration_s = 2.0;
-        net_pass.sim.warmup_s = 0.5;
+        net_pass.sim.duration_s = Seconds(2.0);
+        net_pass.sim.warmup_s = ms(500.0);
         let (sum_pass, _) = sysml_net::sim::simulate(net_pass.to_spec().unwrap()).unwrap();
         let slave_clk = sum_pass.clocks.iter().find(|c| c.node == "slave").unwrap();
         assert_eq!(
