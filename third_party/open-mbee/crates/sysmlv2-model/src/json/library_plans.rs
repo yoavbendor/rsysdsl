@@ -1255,6 +1255,24 @@ mod tests {
         assert_eq!(graphs(&after), graphs(&before));
     }
 
+    /// (local) The plans of the OMG library itself can be stored, and read back as they were made.
+    #[test]
+    fn the_omg_library_s_plans_survive_the_snapshot() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../omg/sysml.library");
+        let mut base = Model::new();
+        base.load_library_dir(std::path::Path::new(dir)).unwrap();
+        crate::ambient::add_to(&mut base);
+        let fresh = base.prepare_library().unwrap();
+        fresh.make_plans();
+        let bytes = fresh.to_bytes(3).unwrap();
+        let after = Arc::new(PreparedLibrary::from_bytes(&bytes, 3).unwrap());
+        let count = plannings();
+        let carried = after.library_plans().expect("the carried plans read back");
+        assert_eq!(plannings(), count, "read back, not planned");
+        let made = fresh.library_plans().expect("the library plans");
+        assert_eq!(plans_difference(&made, &carried), None);
+    }
+
     /// The same plans are written the same way every time: the plans of one
     /// library prepared twice encode to the same bytes.
     #[test]
@@ -1293,7 +1311,7 @@ mod tests {
         let tampered: [(&str, Tamper); 5] = [
             ("one row more", |wire| wire.rows += 1),
             ("an edge the planner does not spell", |wire| {
-                wire.implied.candidates.spelled.0[0] = 4;
+                wire.implied.candidates.spelled.0[0] = 5;
             }),
             ("a candidate owner past the rows", |wire| {
                 wire.implied.candidates.owners.0[0] = wire.rows;

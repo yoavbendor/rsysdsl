@@ -134,7 +134,7 @@ impl LibraryUnits {
 // header — so that a reader decodes them side by side.
 // 21: a last part carries what hosts derive from the library and ship
 // with it (see [`PreparedLibrary::carry_host_part`]).
-const MAGIC: &[u8] = b"SYSML-PREPARED-21\n";
+const MAGIC: &[u8] = b"SYSML-PREPARED-22\n";
 
 /// The parts a snapshot's payload is written as — the string table, then
 /// the records of [`Wire`] in order, with the builder's element rows and

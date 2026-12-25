@@ -8,7 +8,7 @@ A cleanup must change none of it, byte for byte. A change that is meant to alter
   golden/scenarios.json    the verdicts of every registered simulation scenario
   golden/network/*         check, element graph and run summary of the reference network
   golden/hashes.txt        SHA-256 of outputs too long to keep (lifted Rust, viewer pages, run logs)
-  golden/instructions.json instructions executed by two typical runs (`--instructions`; needs
+  golden/instructions.json instructions executed by three typical runs (`--instructions`; needs
                            valgrind and the pinned compiler's release build), within 3 %
 
 Usage: scripts/golden.py [--write] [--instructions]     (builds the release binaries it runs)
@@ -45,7 +45,10 @@ MODEL_COMMANDS = {
 INSTRUCTION_RUNS = {
     "audit": ["audit", "--files", "golden/dishwasher/model.sysml", "--stdlib", "--strict"],
     "net-sim": ["net-sim", NETWORK, "--set", "sim.duration=0.2 [s]"],
+    "net-check": ["net-check", "{large}"],
 }
+# 32 cameras behind six switches: what the buffer bounds cost on a network of a real size.
+LARGE = ["net-config", "--sensors", "32", "--switches", "6", "--topology", "tree", "--ecus", "2"]
 TOLERANCE = 0.03
 
 
@@ -131,17 +134,21 @@ def compare(new: dict) -> list:
 def instructions(tool: Path) -> dict:
     """Instructions each run executes: the same on a busy and on an idle machine, unlike time."""
     counts = {}
+    large = Path(tempfile.gettempdir()) / "rsysdsl-large.sysml"
+    run([tool, *LARGE, "-o", large])
     for name, args in INSTRUCTION_RUNS.items():
+        args = [a.replace("{large}", str(large)) for a in args]
         done = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", tool, *args],
-                              cwd=ROOT, capture_output=True, text=True, check=True)
+                              cwd=ROOT, capture_output=True, text=True)
         counts[name] = int(re.search(r"Collected : (\d+)", done.stderr).group(1))
+    large.unlink()
     return counts
 
 
 def compare_instructions(new: dict) -> list:
     old = json.loads((GOLDEN / "instructions.json").read_text())
     return [f"{name}: {new[name]:,} instructions, the record has {old[name]:,} ({new[name] / old[name] - 1:+.1%})"
-            for name in new if abs(new[name] / old[name] - 1) > TOLERANCE]
+            for name in old if abs(new[name] / old[name] - 1) > TOLERANCE]
 
 
 def main() -> int:

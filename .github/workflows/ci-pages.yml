@@ -132,6 +132,10 @@ jobs:
       - name: Run full workspace test suite
         run: cargo test --workspace
 
+      # Our change to the bundled parser: the plans of the OMG library stay in its cache.
+      - name: Test the library cache of the bundled parser
+        run: cargo test -p sysmlv2-model --lib library_plans
+
       # A minute of damaged .sysml files. At night with another seed, and other expressions to compare
       # Rust with SysML on: what they find is printed with its seed.
       - name: Damaged files, random expressions
