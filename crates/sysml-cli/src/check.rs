@@ -274,7 +274,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
 
     // Stage 3: strict OMG stdlib audit
     let stdlib_dir = discover_omg_stdlib();
-    let all_units = crate::read_units_with_std(std::slice::from_ref(&sysml_path))?;
+    let all_units = crate::source::read_units_with_std(std::slice::from_ref(&sysml_path))?;
     let lifted = lift_sysml_units(&all_units);
     let audit = audit_units_with_lib(&all_units, &lifted.model, None, stdlib_dir.as_deref(), true);
     let readiness = Some(audit.readiness.clone());

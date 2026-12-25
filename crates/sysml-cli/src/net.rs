@@ -266,7 +266,7 @@ pub fn cmd_net_check(a: NetCheckArgs, pretty: bool) -> ExitCode {
     }
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let allowed = findings.iter().filter(|f| f.allowed.is_some()).count();
-    crate::print_json(
+    crate::output::print_json(
         &serde_json::json!({
             "system": spec.system,
             "errors": errors,
@@ -520,7 +520,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     };
     let spec = through_model(spec);
     if a.spec {
-        crate::print_json(&spec, pretty);
+        crate::output::print_json(&spec, pretty);
         return ExitCode::SUCCESS;
     }
     for w in &spec.warnings {
@@ -718,7 +718,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     }
     explain_failures(&summary, a.out.as_deref());
     if !control_uses_stdio && !feed_out_uses_stdout {
-        crate::print_json(&summary, pretty);
+        crate::output::print_json(&summary, pretty);
     }
     if a.strict && summary.status.is_problem() {
         ExitCode::from(1)
@@ -819,7 +819,7 @@ pub fn cmd_net_query(a: NetQueryArgs, pretty: bool) -> ExitCode {
             ExitCode::FAILURE
         }
         Ok(answers) => {
-            crate::print_json(&answers, pretty);
+            crate::output::print_json(&answers, pretty);
             ExitCode::SUCCESS
         }
         Err(e) => {
