@@ -1,7 +1,8 @@
 # Architecture review, 2026-12-25
 
 Question: is the project divided well, does each part have one responsibility, and are there other deep
-problems? Reviewed: `main` at `c0fc705`. Nothing is changed yet.
+problems? Reviewed: `main` at `c0fc705`. The findings describe that commit; the table at the end says what is
+done since.
 
 ## Short answer
 
@@ -12,7 +13,7 @@ Crates depend on each other in one direction only. Model crates never depend on 
 no part owns the question "which element does this name mean?". Each analysis answers it alone, most of
 them wrongly when two packages use the same name.
 
-## A1. Wrong results when two packages use the same name (critical)
+## A1. Wrong results when two packages use the same name (critical, fixed)
 
 SysML allows a `Motor` in package `Left` and another in `Right`. Most of our code drops the package and looks
 up `Motor`. The files in `probes/` are valid by the independent validator, and no command warns.
@@ -82,17 +83,46 @@ total without any limit is a "pass". "Nothing to check" must never look like "ch
 - `sysml-sim` holds a scenario runner, an event queue, a state search and a page. They are small and independent.
 - `examples/` as separate model and simulation crates is right.
 
+## The rule for names
+
+A thing is its full path. `project1::sub2::Motor` and `project2::sub1::Motor` are two things, and no table or
+comparison may treat them as one. Equal last names are normal and are never refused.
+
+- **A short name is allowed** where SysML allows it. It means the definition of the own package, else of the
+  packages around it, else of their imports.
+- **Never a guess.** If a package imports two packages with a `Motor` and writes only `Motor`, that is an error
+  with both paths. So is a `Motor` that the package cannot see, when there are several.
+- **Reports** say `Motor` when there is one, the full path when there are several.
+
+How: `sysml_ir::scope` finds what each name in a model means and gives definitions that share a name their path
+as name, before any analysis looks at the model. An analysis can therefore keep looking up by name. The library
+of the tool keeps its names, because the analyses know `PhysicalComponent` by that.
+
 ## What to do, in this order
 
-| Step | Done when |
-| --- | --- |
-| 1. **Stop wrong answers now:** every command that reads a model refuses one where a clash could mislead it, and names both places | each file in `probes/` gives an error, no number |
-| 2. **One owner for names:** a resolver in `sysml-ir` that follows SysML's rules (own package, enclosing ones, imports) and says "ambiguous" instead of choosing. All analyses, the network reader and the lifter use it; the private copies go | the table in A1 shows the correct column; a CI check refuses a new private name cutter; the Rust/SysML comparison generates clashing names; step 1 is removed |
-| 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes |
-| 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned |
-| 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged |
-| 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions |
-| 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example |
+| Step | Done when | State |
+| --- | --- | --- |
+| 1. **The full path is the identity,** in every analysis, the network reader and the lifter | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
+| 2. **The package of a Rust type.** The macros see `crate::left::Motor` but know the last name only, so a clash in a Rust model is an error that asks for `ty = "Left::Motor"` | the path in Rust is enough | open |
+| 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | open |
+| 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
+| 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | open |
+| 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | open |
+| 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | open |
 
-Steps 1 and 2 change results that are wrong today. Steps 5 to 7 change no result. The guide for the human
-review should come after step 2 at the earliest, better after 5: the trusted core gets a clear border there.
+Steps 5 to 7 change no result. The guide for the human review comes after step 1 at the earliest, better after 5:
+the trusted core gets a clear border there.
+
+### Step 1, as done
+
+- The files in `probes/` are tests (`sysml-lift/tests/same_names.rs`, `sysml-net/tests/same_names.rs`), with the
+  packages in both orders.
+- `sysml-lift/tests/decoys.rs` adds to nine example models a package with an empty definition of every name in
+  them. Budget, trace matrix and requirement results must stay as they are. With the resolver switched off,
+  all three test files fail.
+- `scripts/one-name-rule.py` runs in CI and refuses code that cuts a qualified name by itself.
+- Rust that the lifter writes has the right type for each field (`crate::right::Motor`); a test compiles it.
+- The golden record did not change.
+
+Not covered: `model-check` puts the safe states that the safety goals name into one list, so a state of any
+machine with such a name counts as safe.
