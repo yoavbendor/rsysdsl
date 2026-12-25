@@ -130,8 +130,8 @@ the same. The page shows what agents do: steps, pauses, speed, restarts and the 
 
 ### Limits
 
-- **A patch pauses the run** while the network checks run again: 0.16 s for Baseline8 in a release
-  build, 2 s in a debug build.
+- **A patch pauses the run** while the network checks run again: 0.01 s for Baseline8 in a release
+  build.
 - **The end of the feed does not end the page's run**, since more sensors can connect. Use Stop.
 - **Another network.** If an agent loads one with other nodes or ports, the page keeps drawing the
   one before it and says so.
