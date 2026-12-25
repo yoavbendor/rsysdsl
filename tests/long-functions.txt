@@ -1,16 +1,10 @@
 # Functions over 60 lines. The list may only shrink: scripts/long-functions.py --update
 sysml-analyze/src/audit.rs apply_maturity 95
-sysml-analyze/src/audit.rs audit_report 342
-sysml-analyze/src/blast_radius.rs blast_radius 640
+sysml-analyze/src/audit.rs audit_report 67
 sysml-analyze/src/blast_radius.rs render_blast_radius_markdown 112
-sysml-analyze/src/blast_radius.rs walk_part_usage 83
-sysml-analyze/src/blast_radius.rs walk_req_usage 64
 sysml-analyze/src/budget.rs UsageWalker::instance 135
-sysml-analyze/src/budget.rs budgets 264
 sysml-analyze/src/budget.rs build_rollup 64
-sysml-analyze/src/budget.rs part_items 82
 sysml-analyze/src/budget.rs render_budget_markdown 98
-sysml-analyze/src/codependence.rs codependence 232
 sysml-analyze/src/codependence.rs render_codependence_markdown 87
 sysml-analyze/src/design_space.rs DesignSpace::eval_at 156
 sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 98
@@ -21,10 +15,8 @@ sysml-analyze/src/expr_eval.rs Evaluator::eval 76
 sysml-analyze/src/expr_eval.rs check 188
 sysml-analyze/src/ir_validate.rs validate 81
 sysml-analyze/src/layer_proposal.rs layers 77
-sysml-analyze/src/lint.rs attribute_reuse_findings 171
 sysml-analyze/src/lint.rs collect_nonlib_reqs 106
 sysml-analyze/src/lint.rs count_attribute_findings 64
-sysml-analyze/src/lint.rs lint 325
 sysml-analyze/src/lint.rs orphan_part_findings 74
 sysml-analyze/src/lint.rs part_reuse_findings 143
 sysml-analyze/src/lint.rs readability_findings 125
@@ -35,7 +27,6 @@ sysml-analyze/src/lint.rs unperformed_action_findings 144
 sysml-analyze/src/logic_lines.rs extract_logic_symbols 61
 sysml-analyze/src/product_line.rs matrix 63
 sysml-analyze/src/product_line.rs product_matrix_markdown 69
-sysml-analyze/src/reconcile.rs reconcile 253
 sysml-analyze/src/refactor.rs classify 81
 sysml-analyze/src/refactor.rs elevate 91
 sysml-analyze/src/refactor.rs slice 91
@@ -43,14 +34,11 @@ sysml-analyze/src/refute.rs boundaries 74
 sysml-analyze/src/refute.rs refute 129
 sysml-analyze/src/refute.rs render_refute_markdown 106
 sysml-analyze/src/review.rs build_model_atlas 75
-sysml-analyze/src/review.rs cross_view_and_hygiene_findings 239
 sysml-analyze/src/review.rs render_review_markdown 112
 sysml-analyze/src/review.rs review_model_inner 157
-sysml-analyze/src/review.rs walk_pkg 72
 sysml-analyze/src/safety_report.rs collect_pkg 71
 sysml-analyze/src/safety_report.rs render_safety_report_markdown 103
 sysml-analyze/src/safety_report.rs safety_report 115
-sysml-analyze/src/sw_rules.rs software_rules 218
 sysml-analyze/src/trace.rs index_pkg 69
 sysml-analyze/src/trace.rs render_trace_matrix_markdown 100
 sysml-analyze/src/trace.rs trace_matrix 194
@@ -58,11 +46,8 @@ sysml-analyze/src/trade_study.rs render_trade_study_markdown 94
 sysml-analyze/src/trade_study.rs trade_study 97
 sysml-analyze/src/trade_study.rs what_if 76
 sysml-analyze/src/validate.rs validate_sysml_units_with_lib 85
-sysml-cli/src/check.rs run_check 246
 sysml-cli/src/cmd/io.rs cmd_view 64
 sysml-cli/src/net.rs cmd_net_config 67
-sysml-cli/src/net.rs cmd_net_sim 229
-sysml-cli/src/net_control.rs run_interactive_net_sim 243
 sysml-cli/src/net_control.rs spawn_control_server 76
 sysml-cli/src/net_serve.rs handle_connection 80
 sysml-cli/src/net_serve.rs handle_ingest 63

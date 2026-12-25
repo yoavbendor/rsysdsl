@@ -27,6 +27,8 @@ use crate::validate::discover_omg_stdlib;
 use sysml_ir::metadata::model_has_budget_roles;
 use sysml_ir::tbd::collect_tbd_ledger;
 
+mod unused;
+
 /// The grade of a model for a reviewer. Not a [`sysml_ir::Verdict`]: it counts the warnings too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -713,250 +715,28 @@ fn cross_view_and_hygiene_findings(
     trace: &crate::trace::TraceMatrix,
     verified_in_ir: &BTreeSet<String>,
 ) -> Vec<ReviewFinding> {
-    let mut findings = Vec::new();
-    let mut port_defs: Vec<(String, String)> = Vec::new();
-    let mut item_defs: Vec<(String, String)> = Vec::new();
-    let mut used_types: BTreeSet<String> = BTreeSet::new();
-
-    fn record_body(body: &[sysml_ir::BodyStep], used: &mut BTreeSet<String>) {
-        let types = sysml_ir::performed(body).into_iter();
-        let types = types.filter_map(|u| u.type_name.as_deref());
-        used.extend(types.map(|ty| last(ty).to_string()));
-    }
-
-    fn record_action_usage(au: &ActionUsage, used: &mut BTreeSet<String>) {
-        if let Some(ty) = &au.type_name {
-            used.insert(last(ty).to_string());
-        }
-        record_body(&au.body, used);
-    }
-
-    fn walk_state_usage(su: &StateUsage, used: &mut BTreeSet<String>) {
-        if let Some(a) = &su.entry_action {
-            record_action_usage(a, used);
-        }
-        if let Some(a) = &su.do_action {
-            record_action_usage(a, used);
-        }
-        if let Some(a) = &su.exit_action {
-            record_action_usage(a, used);
-        }
-        for tr in &su.transitions {
-            if let Some(ev) = &tr.trigger {
-                used.insert(last(ev).to_string());
-            }
-        }
-        for child in &su.states {
-            walk_state_usage(child, used);
-        }
-    }
-
-    fn walk_portion(po: &PortionUsage, used: &mut BTreeSet<String>) {
-        for pf in &po.performs {
-            if let Some(ty) = &pf.action_type {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for sub in &po.parts {
-            walk_part_usage(sub, used);
-        }
-        for child in &po.portions {
-            walk_portion(child, used);
-        }
-    }
-
-    fn walk_part_usage(u: &PartUsage, used: &mut BTreeSet<String>) {
-        for pt in &u.ports {
-            if !pt.type_name.is_empty() {
-                used.insert(last(&pt.type_name).to_string());
-            }
-        }
-        for it in &u.items {
-            if !it.type_name.is_empty() {
-                used.insert(last(&it.type_name).to_string());
-            }
-        }
-        for fl in &u.flows {
-            if let Some(ty) = &fl.item_type {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for pf in &u.performs {
-            if let Some(ty) = &pf.action_type {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for sub in &u.nested_parts {
-            walk_part_usage(sub, used);
-        }
-        for po in &u.portions {
-            walk_portion(po, used);
-        }
-    }
-
-    fn walk_part(p: &PartDef, used: &mut BTreeSet<String>) {
-        for pf in &p.performs {
-            if let Some(ty) = &pf.action_type {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for pt in &p.ports {
-            if !pt.type_name.is_empty() {
-                used.insert(last(&pt.type_name).to_string());
-            }
-        }
-        for it in &p.items {
-            if !it.type_name.is_empty() {
-                used.insert(last(&it.type_name).to_string());
-            }
-        }
-        for fl in &p.flows {
-            if let Some(ty) = &fl.item_type {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for st in &p.exhibit_states {
-            walk_state_usage(st, used);
-        }
-        for u in &p.parts {
-            walk_part_usage(u, used);
-        }
-    }
-
-    fn walk_pkg(
-        pkg: &Package,
-        port_defs: &mut Vec<(String, String)>,
-        item_defs: &mut Vec<(String, String)>,
-        used: &mut BTreeSet<String>,
-    ) {
-        if pkg.is_library {
-            return;
-        }
-        for m in &pkg.members {
-            match m {
-                PackageMember::Package(sub) => {
-                    walk_pkg(sub, port_defs, item_defs, used);
-                }
-                PackageMember::ActionDef(a) => {
-                    for s in &a.specializes {
-                        used.insert(last(s).to_string());
-                    }
-                    for p in &a.params {
-                        used.insert(last(&p.type_name).to_string());
-                    }
-                    record_body(&a.body, used);
-                }
-                PackageMember::PortDef(p) => {
-                    if !p.is_abstract {
-                        port_defs.push((pkg.name.clone(), p.name.clone()));
-                    }
-                    for s in &p.specializes {
-                        used.insert(last(s).to_string());
-                    }
-                    for it in &p.items {
-                        used.insert(last(&it.type_name).to_string());
-                    }
-                }
-                PackageMember::ItemDef(i) => {
-                    if !i.is_abstract {
-                        item_defs.push((pkg.name.clone(), i.name.clone()));
-                    }
-                    for s in &i.specializes {
-                        used.insert(last(s).to_string());
-                    }
-                }
-                PackageMember::InterfaceDef(i) => {
-                    for e in &i.ends {
-                        used.insert(last(&e.type_name).to_string());
-                    }
-                }
-                PackageMember::PartDef(p) => walk_part(p, used),
-                PackageMember::PartUsage(u) => walk_part_usage(u, used),
-                PackageMember::StateDef(s) => {
-                    if let Some(a) = &s.entry_action {
-                        record_action_usage(a, used);
-                    }
-                    if let Some(a) = &s.do_action {
-                        record_action_usage(a, used);
-                    }
-                    if let Some(a) = &s.exit_action {
-                        record_action_usage(a, used);
-                    }
-                    for tr in &s.transitions {
-                        if let Some(ev) = &tr.trigger {
-                            used.insert(last(ev).to_string());
-                        }
-                    }
-                    for child in &s.states {
-                        walk_state_usage(child, used);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    for pkg in &model.packages {
-        walk_pkg(pkg, &mut port_defs, &mut item_defs, &mut used_types);
-    }
-
-    for (pkg, pname) in port_defs {
-        if !used_types.contains(&pname) {
-            findings.push(ReviewFinding {
-                id: String::new(),
-                severity: Severity::Info,
-                code: "unused_definition".to_string(),
-                category: "hierarchy".to_string(),
-                package: pkg.clone(),
-                element: format!("{pkg}::{pname}"),
-                issue: format!(
-                    "Port definition `{pname}` is never referenced by any part or interface."
-                ),
-                fix: format!(
-                    "Use `{pname}` on a part (`#[sysml::port]`) or remove the unused definition."
-                ),
-            });
-        }
-    }
-
-    for (pkg, iname) in item_defs {
-        if !used_types.contains(&iname) {
-            findings.push(ReviewFinding {
-                id: String::new(),
-                severity: Severity::Info,
-                code: "unused_definition".to_string(),
-                category: "hierarchy".to_string(),
-                package: pkg.clone(),
-                element: format!("{pkg}::{iname}"),
-                issue: format!("Item definition `{iname}` is never referenced by any port, action, or state."),
-                fix: format!("Use `{iname}` in a port (`#[sysml::out_item]`/`#[sysml::in_item]`) or remove the unused definition."),
-            });
-        }
-    }
-
+    let mut findings = unused::unused_definitions(model);
     for row in &trace.rows {
-        if !row.satisfied_by.is_empty() && !row_is_verified(row, verified_in_ir) {
-            let pkg = row.package.clone();
-            findings.push(ReviewFinding {
-                id: String::new(),
-                severity: Severity::Info,
-                code: "unverified_requirement".to_string(),
-                category: "traceability".to_string(),
-                package: pkg.clone(),
-                element: format!("{pkg}::{}", row.req_name),
-                issue: format!(
-                    "Requirement `{}` is satisfied by {} but has no `verify` case.",
-                    row.req_name,
-                    row.satisfied_by.join(", ")
-                ),
-                fix: format!(
-                    "Add a fieldless unit struct `#[sysml::verification] #[sysml::verify(req = {r})] #[derive(Debug, Clone, Copy, Default)] pub struct {r}Verification;` in the requirements package.",
-                    r = row.req_name
-                ),
-            });
+        if row.satisfied_by.is_empty() || row_is_verified(row, verified_in_ir) {
+            continue;
         }
+        let name = &row.req_name;
+        findings.push(ReviewFinding {
+            id: String::new(),
+            severity: Severity::Info,
+            code: "unverified_requirement".to_string(),
+            category: "traceability".to_string(),
+            package: row.package.clone(),
+            element: format!("{}::{name}", row.package),
+            issue: format!(
+                "Requirement `{name}` is satisfied by {} but has no `verify` case.",
+                row.satisfied_by.join(", ")
+            ),
+            fix: format!(
+                "Add a fieldless unit struct `#[sysml::verification] #[sysml::verify(req = {name})] #[derive(Debug, Clone, Copy, Default)] pub struct {name}Verification;` in the requirements package."
+            ),
+        });
     }
-
     findings
 }
 

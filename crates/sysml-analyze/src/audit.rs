@@ -25,7 +25,10 @@ use sysml_emit::emit_model;
 use crate::finding::gate_severity;
 pub use crate::finding::AuditFinding;
 use crate::requirement_checks;
+
+mod readiness;
 pub use crate::requirement_checks::RequirementEvaluation;
+use readiness::{readiness, Gaps};
 
 /// Maturity-gated implementation readiness summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,105 +359,13 @@ fn audit_report(
     strict: bool,
 ) -> AuditReport {
     let index = index_requirements(model);
-    let total_calcs = index.total_calcs;
-
-    let mut findings = Vec::new();
-    if !val.valid {
-        for err in val
-            .syntax_errors
-            .iter()
-            .chain(val.context_errors.iter())
-            .chain(val.model_errors.iter())
-        {
-            findings.push(AuditFinding {
-                rule: format!("openmbee:{}", err.stage),
-                severity: Severity::Error,
-                element: format!("{}:{}:{}", err.unit, err.line, err.column),
-                message: err.message.clone(),
-            });
-        }
-    }
-    for warn in &val.warnings {
-        findings.push(AuditFinding {
-            rule: if strict {
-                format!("openmbee:strict-warning:{}", warn.stage)
-            } else {
-                format!("openmbee:warning:{}", warn.stage)
-            },
-            severity: gate_severity(strict),
-            element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
-            message: warn.message.clone(),
-        });
-    }
-
-    let mut orphan_requirements = Vec::new();
-    for e in &index.defs {
-        let req_id = requirement_id(e.def);
-        if !index.satisfied.contains(&e.qname) {
-            let label = format!("{req_id} ({})", e.display);
-            orphan_requirements.push(label.clone());
-            findings.push(AuditFinding {
-                rule: "orphan-requirement".to_string(),
-                severity: Severity::Error,
-                element: label,
-                message: format!(
-                    "requirement `{}` has no `satisfy` link in any part or specification",
-                    e.display
-                ),
-            });
-        }
-    }
-
-    let mut unverified_constrained_requirements = Vec::new();
-    if let Some(vrep) = verification {
-        let mut passed_ids: BTreeSet<&str> = BTreeSet::new();
-        for v in &vrep.verdicts {
-            if v.status == Verdict::Pass {
-                passed_ids.insert(v.req_id.as_str());
-                passed_ids.insert(v.req_name.as_str());
-            }
-        }
-        for e in &index.defs {
-            let rdef = e.def;
-            if !rdef.require_constraints.is_empty() {
-                let req_id = requirement_id(rdef);
-                if !passed_ids.contains(req_id) && !passed_ids.contains(rdef.name.as_str()) {
-                    let label = format!("{req_id} ({})", e.display);
-                    unverified_constrained_requirements.push(label.clone());
-                    findings.push(AuditFinding {
-                        rule: "unverified-constrained-requirement".to_string(),
-                        severity: Severity::Error,
-                        element: label,
-                        message: format!(
-                            "constrained requirement `{req_id}` has no PASS verdict in verification report"
-                        ),
-                    });
-                }
-            }
-        }
-    }
-
-    let mut hollow_requirements = Vec::new();
-    for e in &index.defs {
-        let rdef = e.def;
-        let ev = crate::evidence::analyze_requirement(rdef);
-        if ev.hollow_comparisons.is_empty() {
-            continue;
-        }
-        let req_id = requirement_id(rdef);
-        let label = format!("{req_id} ({})", e.display);
-        hollow_requirements.push(label.clone());
-        findings.push(AuditFinding {
-            rule: "hollow-requirement".to_string(),
-            severity: Severity::Warning,
-            element: label,
-            message: format!(
-                "constraint operands hold the same model value ({}): the measured value looks copied from the limit. Mark it `#[sysml::attr(..., evidence)]` without a default and let a verification case supply it",
-                ev.hollow_comparisons.join("; ")
-            ),
-        });
-    }
-
+    let mut findings = syntax_findings(&val, strict);
+    let orphans = orphans(&index, &mut findings);
+    let unverified = match verification {
+        Some(report) => unverified(&index, report, &mut findings),
+        None => Vec::new(),
+    };
+    let hollow = hollow(&index, &mut findings);
     let (requirement_evaluations, of_requirements) = sysml_ir::scope::analyze(model, |model| {
         let evaluations = evaluate_all(model);
         let findings = requirement_checks::findings(model, &evaluations, strict);
@@ -462,249 +373,196 @@ fn audit_report(
     });
     let requirements_ok = !of_requirements.iter().any(AuditFinding::is_error);
     findings.extend(of_requirements);
-    let mut seen_ids: BTreeMap<String, String> = BTreeMap::new();
-    let mut duplicate_req_ids = false;
-    for e in &index.defs {
-        let Some(raw_id) = e.def.short_name.as_deref() else {
-            continue;
-        };
-        let req_id = raw_id.trim();
-        if req_id.is_empty() {
-            continue;
-        }
-        if let Some(first) = seen_ids.get(req_id) {
-            duplicate_req_ids = true;
-            findings.push(AuditFinding {
-                rule: "duplicate-requirement-id".to_string(),
-                severity: Severity::Error,
-                element: format!("{req_id} ({})", e.display),
-                message: format!(
-                    "duplicate requirement id `{req_id}` across model (also declared on `{first}`)"
-                ),
-            });
-        } else {
-            seen_ids.insert(req_id.to_string(), e.display.clone());
-        }
-    }
-
-    let total_requirements = index.defs.len();
-    let satisfied_requirements = total_requirements.saturating_sub(orphan_requirements.len());
+    let has_twice = repeated_ids(&index, &mut findings);
     let ok = val.valid
         && (!strict || val.warning_count == 0)
         && requirements_ok
-        && orphan_requirements.is_empty()
-        && unverified_constrained_requirements.is_empty()
-        && !duplicate_req_ids;
+        && orphans.is_empty()
+        && unverified.is_empty()
+        && !has_twice;
 
     let tbd_ledger = collect_tbd_ledger(model);
-    let mut requirements = RequirementVerdictCounts::default();
-    for e in &requirement_evaluations {
-        match e.verdict {
-            Verdict::Pass => requirements.pass += 1,
-            Verdict::Fail => requirements.fail += 1,
-            Verdict::Unknown | Verdict::NotApplicable => requirements.unknown += 1,
-            Verdict::Error => requirements.error += 1,
-        }
-    }
-    let verification_summary = VerificationSummary {
-        open_tbds: tbd_ledger.len(),
-        requirements,
+    let gaps = Gaps {
+        orphans: &orphans,
+        hollow: &hollow,
+        has_twice,
+        tbd_ledger: &tbd_ledger,
     };
-
-    let mut uncoupled_requirements = Vec::new();
-    let mut prose_only_leaf_requirements = Vec::new();
-    for e in &index.defs {
-        let rdef = e.def;
-        if rdef.is_abstract || !rdef.tbd.is_empty() {
-            continue;
-        }
-        let req_id = requirement_id(rdef);
-        let label = format!("{req_id} ({})", e.display);
-        let is_satisfied = index.satisfied.contains(&e.qname);
-        let br = crate::blast_radius::compute_blast_radius("", model, &e.qname);
-        if is_satisfied && br.found && !br.design_coupled {
-            uncoupled_requirements.push(label.clone());
-        }
-        let has_logic = rdef.doc.as_deref().unwrap_or("").contains("Logic:");
-        if rdef.require_constraints.is_empty()
-            && !has_logic
-            && br.found
-            && br.refined_by_downstream.is_empty()
-        {
-            prose_only_leaf_requirements.push(label);
-        }
-    }
-
-    let lint_rep = crate::lint::lint_model("", model);
-    let format_lint_el = |f: &crate::finding::LintFinding| -> String {
-        if f.package.is_empty() {
-            f.element.clone()
-        } else {
-            format!("{}::{}", f.package, f.element)
-        }
+    let unverified_at_release = match verification {
+        Some(_) => unverified.clone(),
+        None => constrained(&index).map(label).collect(),
     };
-    let tautological_requirements: Vec<String> = lint_rep
-        .findings
-        .iter()
-        .filter(|f| f.code == "tautological_requirement")
-        .map(format_lint_el)
-        .collect();
-    let missing_safe_states: Vec<String> = lint_rep
-        .findings
-        .iter()
-        .filter(|f| f.code == "missing_safe_state")
-        .map(format_lint_el)
-        .collect();
-
-    let zero_requirements = index.defs.is_empty() && index.has_non_lib_part;
-    let unverified_at_release = if verification.is_some() {
-        unverified_constrained_requirements.clone()
-    } else {
-        index
-            .defs
-            .iter()
-            .filter(|e| !e.def.require_constraints.is_empty())
-            .map(|e| {
-                let req_id = requirement_id(e.def);
-                format!("{req_id} ({})", e.display)
-            })
-            .collect()
-    };
-
-    let prelim_overdue = overdue_at(&tbd_ledger, TbdPhase::Preliminary);
-    let detailed_overdue = overdue_at(&tbd_ledger, TbdPhase::Detailed);
-
-    let clears_preliminary = orphan_requirements.is_empty()
-        && !duplicate_req_ids
-        && prelim_overdue.is_empty()
-        && uncoupled_requirements.is_empty()
-        && prose_only_leaf_requirements.is_empty()
-        && !zero_requirements;
-    let clears_detailed = clears_preliminary
-        && detailed_overdue.is_empty()
-        && tautological_requirements.is_empty()
-        && hollow_requirements.is_empty()
-        && missing_safe_states.is_empty();
-    let clears_release =
-        clears_detailed && tbd_ledger.is_empty() && unverified_at_release.is_empty();
-
-    let (achieved_phase, blockers_for_next_phase) = if !clears_preliminary {
-        let mut blockers = Vec::new();
-        if zero_requirements {
-            blockers.push("model defines parts but zero requirements".to_string());
-        }
-        if !orphan_requirements.is_empty() {
-            blockers.push(format!(
-                "{} orphan requirement(s): {}",
-                orphan_requirements.len(),
-                orphan_requirements.join(", ")
-            ));
-        }
-        if duplicate_req_ids {
-            blockers.push("duplicate requirement ID(s) across model".to_string());
-        }
-        if !prelim_overdue.is_empty() {
-            blockers.push(format!(
-                "{} TBD(s) due by `preliminary`",
-                prelim_overdue.len()
-            ));
-        }
-        if !uncoupled_requirements.is_empty() {
-            blockers.push(format!(
-                "{} uncoupled requirement(s) (no bind/verify): {}",
-                uncoupled_requirements.len(),
-                uncoupled_requirements.join(", ")
-            ));
-        }
-        if !prose_only_leaf_requirements.is_empty() {
-            blockers.push(format!(
-                "{} prose-only leaf requirement(s): {}",
-                prose_only_leaf_requirements.len(),
-                prose_only_leaf_requirements.join(", ")
-            ));
-        }
-        (TbdPhase::Concept, blockers)
-    } else if !clears_detailed {
-        let mut blockers = Vec::new();
-        if !detailed_overdue.is_empty() {
-            blockers.push(format!(
-                "{} TBD(s) due by `detailed`",
-                detailed_overdue.len()
-            ));
-        }
-        if !tautological_requirements.is_empty() {
-            blockers.push(format!(
-                "{} tautological requirement(s): {}",
-                tautological_requirements.len(),
-                tautological_requirements.join(", ")
-            ));
-        }
-        if !hollow_requirements.is_empty() {
-            blockers.push(format!(
-                "{} hollow requirement(s): {}",
-                hollow_requirements.len(),
-                hollow_requirements.join(", ")
-            ));
-        }
-        if !missing_safe_states.is_empty() {
-            blockers.push(format!(
-                "{} missing safe state(s): {}",
-                missing_safe_states.len(),
-                missing_safe_states.join(", ")
-            ));
-        }
-        (TbdPhase::Preliminary, blockers)
-    } else if !clears_release {
-        let mut blockers = Vec::new();
-        if !tbd_ledger.is_empty() {
-            blockers.push(format!("{} open TBD(s) remain", tbd_ledger.len()));
-        }
-        if !unverified_at_release.is_empty() {
-            blockers.push(format!(
-                "{} unverified constrained requirement(s): {}",
-                unverified_at_release.len(),
-                unverified_at_release.join(", ")
-            ));
-        }
-        (TbdPhase::Detailed, blockers)
-    } else {
-        (TbdPhase::Release, Vec::new())
-    };
-
-    let readiness = ReadinessSummary {
-        achieved_phase,
-        uncoupled_requirements,
-        prose_only_leaf_requirements,
-        tautological_requirements,
-        missing_safe_states,
-        unverified_at_release,
-        zero_requirements,
-        blockers_for_next_phase,
-    };
-
+    let readiness = readiness(model, &index, &gaps, unverified_at_release);
     let mut report = AuditReport {
         ok,
         stdlib_loaded: val.stdlib_loaded,
         validation_ok: val.valid,
         validation_errors: val.error_count,
         validation_warnings: val.warning_count,
-        total_requirements,
-        satisfied_requirements,
-        orphan_requirements,
-        unverified_constrained_requirements,
-        hollow_requirements,
-        total_calcs,
+        total_requirements: index.defs.len(),
+        satisfied_requirements: index.defs.len().saturating_sub(orphans.len()),
+        orphan_requirements: orphans,
+        unverified_constrained_requirements: unverified,
+        hollow_requirements: hollow,
+        total_calcs: index.total_calcs,
         findings,
+        verification: VerificationSummary {
+            open_tbds: tbd_ledger.len(),
+            requirements: RequirementVerdictCounts::of(&requirement_evaluations),
+        },
+        requirement_evaluations,
         tbd_count: tbd_ledger.len(),
         tbd_ledger,
         maturity: TbdPhase::Concept,
         overdue_tbds: Vec::new(),
-        requirement_evaluations,
-        verification: verification_summary,
         readiness,
     };
     apply_maturity(&mut report, TbdPhase::Concept, strict);
     report
+}
+/// `REQ-1 (MaxMass)`
+fn label(e: &ReqDefEntry<'_>) -> String {
+    format!("{} ({})", requirement_id(e.def), e.display)
+}
+
+/// The requirements that have a constraint to check.
+fn constrained<'i, 'a>(
+    index: &'i ReqIndex<'a>,
+) -> impl Iterator<Item = &'i ReqDefEntry<'a>> + use<'i, 'a> {
+    let defs = index.defs.iter();
+    defs.filter(|e| !e.def.require_constraints.is_empty())
+}
+
+fn finding(rule: &str, severity: Severity, element: String, message: String) -> AuditFinding {
+    AuditFinding {
+        rule: rule.to_string(),
+        severity,
+        element,
+        message,
+    }
+}
+
+/// What the validator says about the text.
+fn syntax_findings(val: &crate::validate::ValidationReport, strict: bool) -> Vec<AuditFinding> {
+    let of_unit = |unit: &str, line, column| format!("{unit}:{line}:{column}");
+    let mut out = Vec::new();
+    let errors = val.syntax_errors.iter().chain(&val.context_errors);
+    for e in errors.chain(&val.model_errors).filter(|_| !val.valid) {
+        out.push(finding(
+            &format!("openmbee:{}", e.stage),
+            Severity::Error,
+            of_unit(&e.unit, e.line, e.column),
+            e.message.clone(),
+        ));
+    }
+    let kind = if strict { "strict-warning" } else { "warning" };
+    for w in &val.warnings {
+        out.push(finding(
+            &format!("openmbee:{kind}:{}", w.stage),
+            gate_severity(strict),
+            of_unit(&w.unit, w.line, w.column),
+            w.message.clone(),
+        ));
+    }
+    out
+}
+
+/// The requirements that nothing satisfies.
+fn orphans(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> Vec<String> {
+    let defs = index.defs.iter();
+    let orphans = defs.filter(|e| !index.satisfied.contains(&e.qname));
+    let report = |e: &ReqDefEntry<'_>| {
+        let message = format!(
+            "requirement `{}` has no `satisfy` link in any part or specification",
+            e.display
+        );
+        let rule = "orphan-requirement";
+        findings.push(finding(rule, Severity::Error, label(e), message));
+        label(e)
+    };
+    orphans.map(report).collect()
+}
+
+/// The requirements with a constraint that did not pass in `report`.
+fn unverified(
+    index: &ReqIndex<'_>,
+    report: &VerificationReport,
+    findings: &mut Vec<AuditFinding>,
+) -> Vec<String> {
+    let passed = report.verdicts.iter().filter(|v| v.status == Verdict::Pass);
+    let passed: BTreeSet<&str> = passed
+        .flat_map(|v| [v.req_id.as_str(), v.req_name.as_str()])
+        .collect();
+    let mut out = Vec::new();
+    for e in constrained(index) {
+        let id = requirement_id(e.def);
+        if passed.contains(id) || passed.contains(e.def.name.as_str()) {
+            continue;
+        }
+        let message =
+            format!("constrained requirement `{id}` has no PASS verdict in verification report");
+        let rule = "unverified-constrained-requirement";
+        findings.push(finding(rule, Severity::Error, label(e), message));
+        out.push(label(e));
+    }
+    out
+}
+
+/// The requirements that compare a value with itself.
+fn hollow(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in &index.defs {
+        let same = crate::evidence::analyze_requirement(e.def).hollow_comparisons;
+        if same.is_empty() {
+            continue;
+        }
+        let message = format!(
+            "constraint operands hold the same model value ({}): the measured value looks copied from the limit. Mark it `#[sysml::attr(..., evidence)]` without a default and let a verification case supply it",
+            same.join("; ")
+        );
+        let rule = "hollow-requirement";
+        findings.push(finding(rule, Severity::Warning, label(e), message));
+        out.push(label(e));
+    }
+    out
+}
+
+/// Reports each id that a second requirement has too. Returns whether there is one.
+fn repeated_ids(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> bool {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut has_twice = false;
+    for e in &index.defs {
+        let id = e.def.short_name.as_deref().unwrap_or_default().trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(first) = seen.get(id) else {
+            seen.insert(id, &e.display);
+            continue;
+        };
+        has_twice = true;
+        let message =
+            format!("duplicate requirement id `{id}` across model (also declared on `{first}`)");
+        let element = format!("{id} ({})", e.display);
+        let rule = "duplicate-requirement-id";
+        findings.push(finding(rule, Severity::Error, element, message));
+    }
+    has_twice
+}
+
+impl RequirementVerdictCounts {
+    fn of(evaluations: &[RequirementEvaluation]) -> Self {
+        let mut out = Self::default();
+        for e in evaluations {
+            *match e.verdict {
+                Verdict::Pass => &mut out.pass,
+                Verdict::Fail => &mut out.fail,
+                Verdict::Unknown | Verdict::NotApplicable => &mut out.unknown,
+                Verdict::Error => &mut out.error,
+            } += 1;
+        }
+        out
+    }
 }
 
 /// A requirement definition, with its package-qualified name (`PkgA::MaxTempReq`).

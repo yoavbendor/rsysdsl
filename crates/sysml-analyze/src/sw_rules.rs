@@ -447,227 +447,238 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
     if !defs.iter().any(|d| !ctx.facts(d).kinds.is_empty()) {
         return Vec::new();
     }
+    let concrete = defs.iter().copied().filter(|d| !d.is_abstract);
     let mut diags = Vec::new();
+    for task in concrete.clone().filter(|d| ctx.facts(d).is(TASK)) {
+        task_timing(&task.name, &ctx.timing(task, &[]), &mut diags);
+    }
+    let mut allocated = BTreeSet::new();
+    for owner in &defs {
+        node_loads(&ctx, owner, &mut allocated, &mut diags);
+    }
+    for owner in &defs {
+        unguarded_flows(&ctx, owner, &mut diags);
+    }
+    // A partition counts as allocated when one that specializes it is.
+    let allocated = allocated.iter().filter_map(|n| ctx.idx.get(n));
+    let allocated: BTreeSet<&str> = allocated
+        .flat_map(|d| ctx.idx.lineage(d))
+        .map(|d| d.name.as_str())
+        .collect();
+    for d in concrete.filter(|d| !allocated.contains(d.name.as_str())) {
+        not_allocated(&ctx, d, &mut diags);
+    }
+    diags
+}
 
-    // E003: per-task timing sanity (concrete task definitions, effective values in s).
-    for d in defs
-        .iter()
-        .filter(|d| !d.is_abstract && ctx.facts(d).is(TASK))
-    {
-        let t = ctx.timing(d, &[]);
-        let elem = d.name.clone();
-        if let (Some(w), Some(dl)) = (t.wcet, t.deadline) {
-            if w > dl {
-                diags.push(diag(
-                    "E003",
-                    Severity::Error,
-                    elem.clone(),
-                    format!("{elem} (wcet={w} s, deadline={dl} s)"),
-                    format!("task `{elem}` has wcet ({w} s) > deadline ({dl} s)"),
-                    format!("reduce `wcet` to <= {dl} s or relax `deadline` on `{elem}`"),
-                ));
-            }
-        }
-        if let (Some(dl), Some(p)) = (t.deadline, t.period) {
-            if dl > p {
-                diags.push(diag(
-                    "E003",
-                    Severity::Error,
-                    elem.clone(),
-                    format!("{elem} (deadline={dl} s, period={p} s)"),
-                    format!("task `{elem}` has deadline ({dl} s) > period ({p} s)"),
-                    format!("set `deadline` <= {p} s or increase `period` on `{elem}`"),
-                ));
-            }
-        }
-        if let (Some(w), Some(p)) = (t.wcet, t.period) {
-            if p <= 0.0 || w < 0.0 {
-                diags.push(diag(
-                    "E003",
-                    Severity::Error,
-                    elem.clone(),
-                    format!("{elem} (wcet={w} s, period={p} s)"),
-                    format!(
-                        "task `{elem}` has non-positive period ({p} s) or negative wcet ({w} s)"
-                    ),
-                    format!("set a positive `period` and a non-negative `wcet` on `{elem}`"),
-                ));
-            } else if t.deadline.is_none() && w > p {
-                diags.push(diag(
-                    "E003",
-                    Severity::Error,
-                    elem.clone(),
-                    format!("{elem} (wcet={w} s, period={p} s)"),
-                    format!("task `{elem}` has wcet ({w} s) > period ({p} s)"),
-                    format!("reduce `wcet` to <= {p} s or increase `period` on `{elem}`"),
-                ));
-            }
+/// E003: a task that cannot be done in its time.
+fn task_timing(task: &str, t: &Timing, diags: &mut Vec<IrDiagnostic>) {
+    let mut report = |values: String, problem: String, fix: String| {
+        diags.push(diag(
+            "E003",
+            Severity::Error,
+            task.to_string(),
+            format!("{task} ({values})"),
+            format!("task `{task}` has {problem}"),
+            fix,
+        ));
+    };
+    match (t.wcet, t.deadline) {
+        (Some(w), Some(dl)) if w > dl => report(
+            format!("wcet={w} s, deadline={dl} s"),
+            format!("wcet ({w} s) > deadline ({dl} s)"),
+            format!("reduce `wcet` to <= {dl} s or relax `deadline` on `{task}`"),
+        ),
+        _ => {}
+    }
+    match (t.deadline, t.period) {
+        (Some(dl), Some(p)) if dl > p => report(
+            format!("deadline={dl} s, period={p} s"),
+            format!("deadline ({dl} s) > period ({p} s)"),
+            format!("set `deadline` <= {p} s or increase `period` on `{task}`"),
+        ),
+        _ => {}
+    }
+    match (t.wcet, t.period) {
+        (Some(w), Some(p)) if p <= 0.0 || w < 0.0 => report(
+            format!("wcet={w} s, period={p} s"),
+            format!("non-positive period ({p} s) or negative wcet ({w} s)"),
+            format!("set a positive `period` and a non-negative `wcet` on `{task}`"),
+        ),
+        (Some(w), Some(p)) if t.deadline.is_none() && w > p => report(
+            format!("wcet={w} s, period={p} s"),
+            format!("wcet ({w} s) > period ({p} s)"),
+            format!("reduce `wcet` to <= {p} s or increase `period` on `{task}`"),
+        ),
+        _ => {}
+    }
+}
+
+/// E003: a node with more work than it can do. Adds the partitions that `owner` puts on a node
+/// to `allocated`.
+fn node_loads<'a>(
+    ctx: &Ctx<'a>,
+    owner: &'a PartDef,
+    allocated: &mut BTreeSet<String>,
+    diags: &mut Vec<IrDiagnostic>,
+) {
+    let mut loads: BTreeMap<&str, (f64, &PartDef)> = BTreeMap::new();
+    for a in &owner.allocations {
+        let path = |end: &str| ctx.resolve_path(owner, &end.split('.').collect::<Vec<_>>());
+        let node = path(&a.to).and_then(|chain| Some(chain.last()?.0));
+        let Some(node) = node.filter(|node| ctx.facts(node).is(NODE)) else {
+            continue;
+        };
+        let source = path(&a.from).unwrap_or_default();
+        let partitions = source.iter().filter(|(ty, _)| ctx.facts(ty).partition());
+        allocated.extend(partitions.map(|(ty, _)| ty.name.clone()));
+        if let Some((ty, overlays)) = source.last() {
+            loads.entry(&a.to).or_insert((0.0, node)).0 += ctx.utilization(ty, overlays, 0);
         }
     }
-
-    // Allocations: node utilization (E003) and allocated partitions (W001).
-    let mut allocated: BTreeSet<String> = BTreeSet::new();
-    for owner in &defs {
-        let mut node_util: BTreeMap<String, (f64, &PartDef)> = BTreeMap::new();
-        for a in &owner.allocations {
-            let to: Vec<&str> = a.to.split('.').collect();
-            let from: Vec<&str> = a.from.split('.').collect();
-            let Some(to_chain) = ctx.resolve_path(owner, &to) else {
-                continue;
-            };
-            let Some((node, _)) = to_chain.last() else {
-                continue;
-            };
-            if !ctx.facts(node).is(NODE) {
-                continue;
-            }
-            let Some(from_chain) = ctx.resolve_path(owner, &from) else {
-                continue;
-            };
-            for (ty, _) in &from_chain {
-                if ctx.facts(ty).partition() {
-                    allocated.insert(ty.name.clone());
-                }
-            }
-            let Some((src, overlays)) = from_chain.last() else {
-                continue;
-            };
-            let u = ctx.utilization(src, overlays, 0);
-            node_util.entry(a.to.clone()).or_insert((0.0, node)).0 += u;
+    for (path, (used, node)) in loads {
+        let t = ctx.timing(node, &[]);
+        let (Some(max), cores) = (t.max_utilization, t.cores.unwrap_or(1.0)) else {
+            continue;
+        };
+        let (name, limit) = (&node.name, max * cores);
+        if used <= limit + 1e-9 {
+            continue;
         }
-        for (path, (used, node)) in node_util {
-            let t = ctx.timing(node, &[]);
-            let Some(max_u) = t.max_utilization else {
-                continue;
-            };
-            let cores = t.cores.unwrap_or(1.0);
-            let cap = max_u * cores;
-            if used > cap + 1e-9 {
-                diags.push(diag("E003", Severity::Error, node.name.clone(),
-                    format!("{}.{path} : {} (used={used:.3}, limit={cap:.3} across {cores} core(s))", owner.name, node.name),
-                    format!(
-                        "compute node `{}` utilization {:.1}% exceeds limit {:.1}% ({cores} core(s) x {:.0}%)",
-                        node.name, used * 100.0, cap * 100.0, max_u * 100.0
-                    ),
-                    format!("offload a task from `{}`, reduce task `wcet`, or add cores", node.name)));
-            }
-        }
+        diags.push(diag(
+            "E003",
+            Severity::Error,
+            name.clone(),
+            format!(
+                "{}.{path} : {name} (used={used:.3}, limit={limit:.3} across {cores} core(s))",
+                owner.name
+            ),
+            format!(
+                "compute node `{name}` utilization {:.1}% exceeds limit {:.1}% ({cores} core(s) x {:.0}%)",
+                used * 100.0,
+                limit * 100.0,
+                max * 100.0
+            ),
+            format!("offload a task from `{name}`, reduce task `wcet`, or add cores"),
+        ));
     }
+}
 
-    // E004: untrusted (AI / QM) partition feeding an unprotected ASIL C/D partition.
-    for owner in &defs {
-        let mut nodes: BTreeMap<String, SwFacts> = BTreeMap::new();
-        let mut edges: Vec<(String, String, String)> = Vec::new();
+/// Which part of an assembly sends data to which.
+#[derive(Default)]
+struct DataFlow {
+    parts: BTreeMap<String, SwFacts>,
+    /// By sender: the receiver, and the name of the connection.
+    to: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl DataFlow {
+    fn of<'a>(ctx: &Ctx<'a>, owner: &'a PartDef) -> Self {
+        let mut out = Self::default();
         for c in &owner.connections {
             let (Some(from), Some(to)) = (c.from.as_deref(), c.to.as_deref()) else {
                 continue;
             };
-            let ends: Vec<Option<(String, SwFacts, bool)>> = [from, to]
-                .iter()
-                .map(|ep| {
-                    let segs: Vec<&str> = ep.split('.').collect();
-                    if segs.len() < 2 {
-                        return None;
-                    }
-                    let (node_path, port) = segs.split_at(segs.len() - 1);
-                    let chain = ctx.resolve_path(owner, node_path)?;
-                    let (ty, _) = chain.last()?;
-                    let conj = ctx
-                        .idx
-                        .lineage(ty)
-                        .iter()
-                        .flat_map(|d| d.ports.iter())
-                        .find(|p| {
-                            p.name == port[0] || p.redefines.iter().any(|r| last_bare(r) == port[0])
-                        })
-                        .map(|p| p.conjugated)
-                        .unwrap_or(false);
-                    Some((node_path.join("."), ctx.facts(ty).clone(), conj))
-                })
-                .collect();
-            let (Some((a, fa, ca)), Some((b, fb, cb))) = (ends[0].clone(), ends[1].clone()) else {
+            let ends = (Self::end(ctx, owner, from), Self::end(ctx, owner, to));
+            let (Some((a, a_facts, a_receives)), Some((b, b_facts, b_receives))) = ends else {
                 continue;
             };
-            let name = c.name.clone().unwrap_or_else(|| format!("{from} -> {to}"));
-            nodes.insert(a.clone(), fa);
-            nodes.insert(b.clone(), fb);
-            if ca && !cb {
-                edges.push((b, a, name));
-            } else {
-                edges.push((a, b, name));
-            }
+            let name = c.name.clone().unwrap_or(format!("{from} -> {to}"));
+            out.parts.insert(a.clone(), a_facts);
+            out.parts.insert(b.clone(), b_facts);
+            let (sender, receiver) = match a_receives && !b_receives {
+                true => (b, a),
+                false => (a, b),
+            };
+            out.to.entry(sender).or_default().push((receiver, name));
         }
-        let mut adj: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-        for (f, t, n) in &edges {
-            adj.entry(f.as_str())
-                .or_default()
-                .push((t.as_str(), n.as_str()));
-        }
-        for (src, sf) in &nodes {
-            let untrusted = sf.partition() && !sf.is(GUARDRAIL) && (sf.is(AI) || sf.asil == 0);
-            if !untrusted {
+        out
+    }
+
+    /// The part at the end `path` of a connection, and whether its port is the receiving one.
+    fn end<'a>(ctx: &Ctx<'a>, owner: &'a PartDef, path: &str) -> Option<(String, SwFacts, bool)> {
+        let (part, port) = path.rsplit_once('.')?;
+        let chain = ctx.resolve_path(owner, &part.split('.').collect::<Vec<_>>())?;
+        let (ty, _) = chain.last()?;
+        let mut ports = ctx.idx.lineage(ty).into_iter().flat_map(|d| &d.ports);
+        let port =
+            ports.find(|p| p.name == port || p.redefines.iter().any(|r| last_bare(r) == port));
+        let receives = port.is_some_and(|p| p.conjugated);
+        Some((part.to_string(), ctx.facts(ty).clone(), receives))
+    }
+
+    /// The partitions that data from `from` reaches first, through buses and nodes, each with
+    /// the connection that it leaves by.
+    fn first_partitions(&self, from: &str) -> Vec<(&str, &str)> {
+        let next = |part: &str| self.to.get(part).into_iter().flatten();
+        let mut stack: Vec<(&str, &str)> = next(from)
+            .map(|(to, name)| (to.as_str(), name.as_str()))
+            .collect();
+        let mut seen = BTreeSet::from([from]);
+        let mut out = Vec::new();
+        while let Some((part, by)) = stack.pop() {
+            if !seen.insert(part) {
                 continue;
             }
-            // Walk forward through non-partition parts (buses, nodes) until partitions.
-            let mut stack: Vec<(String, String)> = adj
-                .get(src.as_str())
-                .into_iter()
-                .flatten()
-                .map(|(t, n)| (t.to_string(), n.to_string()))
-                .collect();
-            let mut seen: BTreeSet<String> = BTreeSet::from([src.clone()]);
-            while let Some((cur, first_conn)) = stack.pop() {
-                if !seen.insert(cur.clone()) {
-                    continue;
-                }
-                let cf = &nodes[&cur];
-                if cf.partition() {
-                    if cf.asil >= 3 && !cf.is(GUARDRAIL) && !cf.fallback {
-                        diags.push(diag("E004", Severity::Error, first_conn.clone(),
-                            format!("{}: {src} -> {cur}", owner.name),
-                            format!(
-                                "high-integrity partition `{}` ({}) consumes data from `{}` ({}{}) without a safety guardrail partition in between or a fallback state",
-                                cf.name,
-                                asil_label(cf.asil),
-                                sf.name,
-                                if sf.asil == 0 { "QM" } else { asil_label(sf.asil) },
-                                if sf.is(AI) { ", AI component" } else { "" }
-                            ),
-                            format!(
-                                "route `{first_conn}` through a partition specializing `SafetyGuardrail` (`safety_guardrail(true)` on a builder model), or give `{cur}` a fallback: exhibit a state machine with the satisfied safety goal's `safe_state`"
-                            )));
-                    }
-                    continue;
-                }
-                for (t, _) in adj.get(cur.as_str()).into_iter().flatten() {
-                    stack.push((t.to_string(), first_conn.clone()));
-                }
+            match self.parts[part].partition() {
+                true => out.push((part, by)),
+                false => stack.extend(next(part).map(|(to, _)| (to.as_str(), by))),
             }
         }
+        out
     }
+}
 
-    // W001: safety-relevant partition not allocated (neither it nor a specialization).
-    let covered_names: BTreeSet<String> = allocated
-        .iter()
-        .filter_map(|n| ctx.idx.get(n))
-        .flat_map(|a| ctx.idx.lineage(a).into_iter().map(|l| l.name.clone()))
-        .collect();
-    for d in defs.iter().filter(|d| !d.is_abstract) {
-        let f = ctx.facts(d);
-        if !f.partition() || f.asil == 0 {
-            continue;
-        }
-        let covered = covered_names.contains(&d.name);
-        if !covered {
-            let label = asil_label(f.asil);
-            diags.push(diag("W001", Severity::Warning, d.name.clone(),
-                format!("{} ({label})", d.name),
-                format!("safety-critical partition `{}` ({label}) is not allocated to any ComputeNode yet", d.name),
-                format!("add `#[sysml::allocate(from = <{} usage>, to = <ComputeNode usage>)]` (builder: `SwAllocation`) when the hardware mapping is decided", d.name)));
+/// E004: data from an untrusted partition (AI, QM) reaches one of ASIL C or D without a guard.
+fn unguarded_flows<'a>(ctx: &Ctx<'a>, owner: &'a PartDef, diags: &mut Vec<IrDiagnostic>) {
+    let flow = DataFlow::of(ctx, owner);
+    let is_untrusted = |f: &SwFacts| f.partition() && !f.is(GUARDRAIL) && (f.is(AI) || f.asil == 0);
+    for (from, source) in flow.parts.iter().filter(|(_, f)| is_untrusted(f)) {
+        for (to, by) in flow.first_partitions(from) {
+            let target = &flow.parts[to];
+            if target.asil < 3 || target.is(GUARDRAIL) || target.fallback {
+                continue;
+            }
+            diags.push(diag(
+                "E004",
+                Severity::Error,
+                by.to_string(),
+                format!("{}: {from} -> {to}", owner.name),
+                format!(
+                    "high-integrity partition `{}` ({}) consumes data from `{}` ({}{}) without a safety guardrail partition in between or a fallback state",
+                    target.name,
+                    asil_label(target.asil),
+                    source.name,
+                    if source.asil == 0 { "QM" } else { asil_label(source.asil) },
+                    if source.is(AI) { ", AI component" } else { "" }
+                ),
+                format!(
+                    "route `{by}` through a partition specializing `SafetyGuardrail` (`safety_guardrail(true)` on a builder model), or give `{to}` a fallback: exhibit a state machine with the satisfied safety goal's `safe_state`"
+                ),
+            ));
         }
     }
+}
 
-    diags
+/// W001: a partition that matters for safety and is on no node.
+fn not_allocated(ctx: &Ctx<'_>, d: &PartDef, diags: &mut Vec<IrDiagnostic>) {
+    let facts = ctx.facts(d);
+    if !facts.partition() || facts.asil == 0 {
+        return;
+    }
+    let (name, label) = (&d.name, asil_label(facts.asil));
+    diags.push(diag(
+        "W001",
+        Severity::Warning,
+        name.clone(),
+        format!("{name} ({label})"),
+        format!(
+            "safety-critical partition `{name}` ({label}) is not allocated to any ComputeNode yet"
+        ),
+        format!(
+            "add `#[sysml::allocate(from = <{name} usage>, to = <ComputeNode usage>)]` (builder: `SwAllocation`) when the hardware mapping is decided"
+        ),
+    ));
 }
 
 /// [`check_software_rules`] with the package owning each diagnostic's element (for `lint`).

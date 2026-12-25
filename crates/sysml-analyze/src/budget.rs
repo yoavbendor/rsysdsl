@@ -16,6 +16,9 @@ use sysml_ir::{
 
 use sysml_ir::is_sysml_std_package;
 
+mod timing;
+use timing::build_hot_spots;
+
 use crate::roles::{
     concrete_user_parts, instance_count, merge_part_usages, part_key, AttrValue, DimClass,
     EffectiveAttr, RoleIndex,
@@ -199,86 +202,69 @@ struct PartItems {
 /// Role contributions of one definition (or usage) from its effective attributes.
 fn part_items(name: &str, attrs: &[EffectiveAttr]) -> PartItems {
     let mut out = PartItems::default();
-    let mut part_power = 0.0;
-    let mut power_aggregate = false;
-    let mut part_heat: Option<f64> = None;
-    let mut part_eff: Option<f64> = None;
-    for a in attrs {
-        if a.is_evidence {
+    let (mut power, mut heat, mut efficiency) = (0.0, None, None);
+    for a in attrs.iter().filter(|a| !a.is_evidence) {
+        let Some(role) = a.role else {
+            out.without_role(name, a);
+            continue;
+        };
+        let value = match role {
+            BudgetRole::Cost | BudgetRole::Efficiency => a.number(),
+            _ => a.base_number(),
+        };
+        if role == BudgetRole::Efficiency {
+            efficiency = value.or(efficiency);
             continue;
         }
-        match a.role {
-            Some(BudgetRole::None) => {}
-            Some(BudgetRole::Efficiency) => {
-                if let Some(v) = a.number() {
-                    part_eff = Some(v);
-                }
+        if role == BudgetRole::None || matches!(a.value, AttrValue::Absent) {
+            continue;
+        }
+        let Some(v) = value else {
+            match domain(role) {
+                Some(d) => out.unresolved.push((d, entry(name, a))),
+                None => out.time_unresolved.push(entry(name, a)),
             }
-            Some(role) => {
-                let scaled = match role {
-                    BudgetRole::Cost => a.number(),
-                    _ => a.base_number(),
-                };
-                match (&a.value, scaled) {
-                    (AttrValue::Absent, _) => {}
-                    (_, Some(v)) => match role {
-                        BudgetRole::Power => {
-                            part_power += v;
-                            power_aggregate |= a.aggregate;
-                        }
-                        BudgetRole::WasteHeat => {
-                            *part_heat.get_or_insert(0.0) += v;
-                            out.aggregate[Dom::Heat as usize] |= a.aggregate;
-                        }
-                        BudgetRole::Latency => *out.latency.get_or_insert(0.0) += v,
-                        BudgetRole::Mass => {
-                            out.aggregate[Dom::Mass as usize] |= a.aggregate;
-                            out.items.push((Dom::Mass, v))
-                        }
-                        _ => {
-                            out.aggregate[Dom::Cost as usize] |= a.aggregate;
-                            out.items.push((Dom::Cost, v))
-                        }
-                    },
-                    _ => match role {
-                        BudgetRole::Mass => out.unresolved.push((Dom::Mass, entry(name, a))),
-                        BudgetRole::Power => out.unresolved.push((Dom::Power, entry(name, a))),
-                        BudgetRole::WasteHeat => out.unresolved.push((Dom::Heat, entry(name, a))),
-                        BudgetRole::Latency => out.time_unresolved.push(entry(name, a)),
-                        _ => out.unresolved.push((Dom::Cost, entry(name, a))),
-                    },
-                }
-            }
-            None => {
-                if matches!(a.value, AttrValue::Tbd) {
-                    continue;
-                }
-                match a.dim() {
-                    Some(DimClass::Mass) => out.untracked.push((Dom::Mass, entry(name, a))),
-                    Some(DimClass::Power) => {
-                        out.untracked.push((Dom::Power, entry(name, a)));
-                        out.untracked.push((Dom::Heat, entry(name, a)));
-                    }
-                    Some(DimClass::Time) => out.time_untracked.push(entry(name, a)),
-                    _ => {}
+            continue;
+        };
+        match domain(role) {
+            None => *out.latency.get_or_insert(0.0) += v,
+            Some(d) => {
+                out.aggregate[d as usize] |= a.aggregate;
+                match d {
+                    Dom::Power => power += v,
+                    Dom::Heat => *heat.get_or_insert(0.0) += v,
+                    Dom::Mass | Dom::Cost => out.items.push((d, v)),
                 }
             }
         }
     }
-    if part_power > 0.0 {
-        out.items.push((Dom::Power, part_power));
-        out.aggregate[Dom::Power as usize] = power_aggregate;
+    let power_is_total = std::mem::take(&mut out.aggregate[Dom::Power as usize]);
+    if power > 0.0 {
+        out.items.push((Dom::Power, power));
+        out.aggregate[Dom::Power as usize] = power_is_total;
     }
-    match (part_heat, part_eff) {
-        (Some(h), _) => out.items.push((Dom::Heat, h)),
-        (None, Some(eta)) if part_power > 0.0 && (0.0..1.0).contains(&eta) => {
-            // Heat derived from an aggregate power is the subtree's heat as well.
-            out.items.push((Dom::Heat, part_power * (1.0 - eta)));
-            out.aggregate[Dom::Heat as usize] = power_aggregate;
+    match (heat, efficiency) {
+        (Some(heat), _) => out.items.push((Dom::Heat, heat)),
+        (None, Some(eta)) if power > 0.0 && (0.0..1.0).contains(&eta) => {
+            // Heat that comes from the power of all parts below is the heat of all of them.
+            out.items.push((Dom::Heat, power * (1.0 - eta)));
+            out.aggregate[Dom::Heat as usize] = power_is_total;
         }
         _ => {}
     }
     out
+}
+
+impl PartItems {
+    /// Notes an attribute that has the unit of a domain and no role.
+    fn without_role(&mut self, name: &str, a: &EffectiveAttr) {
+        for d in domains_of_unit(a) {
+            self.untracked.push((*d, entry(name, a)));
+        }
+        if a.dim() == Some(DimClass::Time) && !matches!(a.value, AttrValue::Tbd) {
+            self.time_untracked.push(entry(name, a));
+        }
+    }
 }
 
 /// Contributions of one instance subtree, before it is scaled by its multiplicity.
@@ -290,6 +276,23 @@ struct SubTree {
 }
 
 impl SubTree {
+    /// Reports that nobody knows how many of `u` there are, in each domain that `sub` is in.
+    fn unknown_count(&mut self, sub: &SubTree, element: &str, u: &PartUsage) {
+        let count = u.multiplicity.as_ref().map(|m| m.render());
+        for d in DOMS {
+            if sub.items[d as usize].is_empty() {
+                continue;
+            }
+            let e = UntrackedAttr {
+                element: element.to_string(),
+                attribute: format!("multiplicity {}", count.as_deref().unwrap_or_default()),
+                unit: dom_unit(d).to_string(),
+                value: None,
+            };
+            DomainAcc::push_unique(&mut self.unresolved[d as usize], e);
+        }
+    }
+
     fn absorb(&mut self, child: SubTree, factor: u64) {
         for d in 0..4 {
             for (path, v, k) in child.items[d].iter().cloned() {
@@ -320,6 +323,33 @@ struct UsageWalker<'i, 'a> {
 }
 
 impl<'i, 'a> UsageWalker<'i, 'a> {
+    /// The sum over the parts at the top of the model, and their names.
+    fn model(&mut self, model: &'a Model) -> (SubTree, Vec<String>) {
+        let (defs, usages) = find_roots(model);
+        let (mut total, mut roots) = (SubTree::default(), Vec::new());
+        for def in defs {
+            roots.push(def.name.clone());
+            let sub = self.usage(def, &[], &[], &def.name, &mut Vec::new());
+            total.absorb(sub, 1);
+        }
+        for u in usages {
+            let Some(def) = u.type_names.first().and_then(|t| self.idx.get(t)) else {
+                continue;
+            };
+            let name = part_key(u).unwrap_or_else(|| def.name.clone());
+            let attrs: Vec<&AttributeUsage> = u.attributes.iter().collect();
+            let nested: Vec<&PartUsage> = u.nested_parts.iter().collect();
+            let sub = self.usage(def, &attrs, &nested, &name, &mut Vec::new());
+            let count = instance_count(u.multiplicity.as_ref());
+            if count.is_err() {
+                total.unknown_count(&sub, &name, u);
+            }
+            total.absorb(sub, count.unwrap_or_else(|lower| lower));
+            roots.push(name);
+        }
+        (total, roots)
+    }
+
     fn instance(
         &mut self,
         def: &'a PartDef,
@@ -678,268 +708,51 @@ pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
 
 fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
     let idx = RoleIndex::new(model);
-    let mut accs: [DomainAcc; 4] = Default::default();
-    let mut time = DomainAcc::default();
-    let mut stage_latency_ms: BTreeMap<String, f64> = BTreeMap::new();
-
-    // Timing is a critical path over definitions (not multiplied by instances).
     let concrete = concrete_user_parts(model);
-    for p in &concrete {
-        let own = part_items(&p.name, &idx.effective_attributes(p));
-        time.untracked.extend(own.time_untracked);
-        time.unresolved.extend(own.time_unresolved);
-        if let Some(lat_s) = own.latency {
-            stage_latency_ms.insert(p.name.clone(), lat_s * 1000.0);
-        }
-    }
-
-    // Mass / power / waste heat / cost: usage-tree rollup.
-    let (root_defs, root_usages) = find_roots(model);
     let mut walker = UsageWalker {
         idx: &idx,
         reached: BTreeSet::new(),
         issues: Vec::new(),
         overlaps: Default::default(),
     };
-    let mut total = SubTree::default();
-    let mut roots: Vec<String> = Vec::new();
-    for def in &root_defs {
-        roots.push(def.name.clone());
-        let mut stack = Vec::new();
-        let sub = walker.usage(def, &[], &[], &def.name, &mut stack);
-        total.absorb(sub, 1);
-    }
-    for u in &root_usages {
-        let Some(def) = u.type_names.first().and_then(|t| idx.get(t)) else {
-            continue;
-        };
-        let name = part_key(u).unwrap_or_else(|| def.name.clone());
-        roots.push(name.clone());
-        let attrs: Vec<&AttributeUsage> = u.attributes.iter().collect();
-        let nested: Vec<&PartUsage> = u.nested_parts.iter().collect();
-        let mut stack = Vec::new();
-        let sub = walker.usage(def, &attrs, &nested, &name, &mut stack);
-        match instance_count(u.multiplicity.as_ref()) {
-            Ok(n) => total.absorb(sub, n),
-            Err(lower) => {
-                for d in DOMS {
-                    if !sub.items[d as usize].is_empty() {
-                        DomainAcc::push_unique(
-                            &mut total.unresolved[d as usize],
-                            UntrackedAttr {
-                                element: name.clone(),
-                                attribute: format!(
-                                    "multiplicity {}",
-                                    u.multiplicity
-                                        .as_ref()
-                                        .map(|m| m.render())
-                                        .unwrap_or_default()
-                                ),
-                                unit: dom_unit(d).to_string(),
-                                value: None,
-                            },
-                        );
-                    }
-                }
-                total.absorb(sub, lower);
-            }
+    let (mut total, roots) = walker.model(model);
+    let mut accs: [DomainAcc; 4] = Default::default();
+    let has_root = !roots.is_empty() || concrete.is_empty();
+    let rollup = match has_root {
+        true => {
+            never_used(&idx, &concrete, &walker.reached, &mut total, &mut accs);
+            RollupMode::UsageTree
         }
-    }
-
-    let rollup = if roots.is_empty() && !concrete.is_empty() {
-        // No identifiable root: every definition counts once, and the result is not trusted.
-        for p in &concrete {
-            let own = part_items(&p.name, &idx.effective_attributes(p));
-            for (d, v) in own.items {
-                total.items[d as usize].push((p.name.clone(), v, 1));
-            }
-            for (d, e) in own.unresolved {
-                DomainAcc::push_unique(&mut total.unresolved[d as usize], e);
-            }
-            for (d, e) in own.untracked {
-                DomainAcc::push_unique(&mut total.untracked[d as usize], e);
-            }
+        false => {
+            per_definition(&idx, &concrete, &mut total, &mut accs);
+            RollupMode::PerDefinition
         }
-        for acc in accs.iter_mut() {
-            acc.reasons.push(
-                "no top-level context part (every concrete part definition is used inside \
-                 another): counted once per definition, instance counts unknown"
-                    .to_string(),
-            );
-        }
-        RollupMode::PerDefinition
-    } else {
-        // Ancestors of instantiated definitions are covered through their specializations.
-        let covered: BTreeSet<String> = walker
-            .reached
-            .iter()
-            .filter_map(|n| idx.get(n))
-            .flat_map(|d| idx.lineage(d))
-            .map(|d| d.name.clone())
-            .collect();
-        for p in &concrete {
-            if covered.contains(&p.name) {
-                continue;
-            }
-            // Never instantiated from a root: reported, never summed nor dropped.
-            for a in idx.effective_attributes(p) {
-                if a.is_evidence || matches!(a.value, AttrValue::Absent) {
-                    continue;
-                }
-                let d = match a.role {
-                    Some(BudgetRole::Mass) => Dom::Mass,
-                    Some(BudgetRole::Power) => Dom::Power,
-                    Some(BudgetRole::WasteHeat) => Dom::Heat,
-                    Some(BudgetRole::Cost) => Dom::Cost,
-                    Some(_) => continue,
-                    None => {
-                        if !matches!(a.value, AttrValue::Tbd) {
-                            match a.dim() {
-                                Some(DimClass::Mass) => DomainAcc::push_unique(
-                                    &mut total.untracked[Dom::Mass as usize],
-                                    entry(&p.name, &a),
-                                ),
-                                Some(DimClass::Power) => {
-                                    DomainAcc::push_unique(
-                                        &mut total.untracked[Dom::Power as usize],
-                                        entry(&p.name, &a),
-                                    );
-                                    DomainAcc::push_unique(
-                                        &mut total.untracked[Dom::Heat as usize],
-                                        entry(&p.name, &a),
-                                    );
-                                }
-                                _ => {}
-                            }
-                        }
-                        continue;
-                    }
-                };
-                let mut e = entry(&p.name, &a);
-                if !matches!(a.role, Some(BudgetRole::Cost)) {
-                    e.value = a.base_number();
-                    e.unit = dom_unit(d).to_string();
-                }
-                accs[d as usize].uninstantiated.push(e);
-            }
-        }
-        RollupMode::UsageTree
     };
-    for d in DOMS {
-        for o in &walker.overlaps[d as usize] {
-            accs[d as usize].reasons.push(o.clone());
-        }
-    }
-    for issue in &walker.issues {
-        for acc in accs.iter_mut() {
+    let SubTree {
+        items,
+        unresolved,
+        untracked,
+    } = total;
+    let sums = items.into_iter().zip(unresolved).zip(untracked);
+    let sums = sums.zip(walker.overlaps);
+    for (acc, (((items, unresolved), untracked), overlaps)) in accs.iter_mut().zip(sums) {
+        acc.reasons.extend(overlaps);
+        for issue in &walker.issues {
             if !acc.reasons.contains(issue) {
                 acc.reasons.push(issue.clone());
             }
         }
+        (acc.items, acc.unresolved, acc.untracked) = (items, unresolved, untracked);
     }
-    for d in DOMS {
-        let acc = &mut accs[d as usize];
-        acc.items = std::mem::take(&mut total.items[d as usize]);
-        acc.unresolved = std::mem::take(&mut total.unresolved[d as usize]);
-        acc.untracked = std::mem::take(&mut total.untracked[d as usize]);
-    }
-
-    let part_defs: BTreeMap<String, &PartDef> = concrete_user_parts(model)
-        .into_iter()
-        .map(|p| (p.name.clone(), p))
-        .collect();
-
-    // Build directed stage graph from assembly connections (field.port -> field.port)
-    let mut nodes: BTreeSet<String> = BTreeSet::new();
-    let mut node_lat: BTreeMap<String, f64> = BTreeMap::new();
-    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for p in part_defs.values() {
-        let mut field_to_type: BTreeMap<String, String> = BTreeMap::new();
-        for child in &p.parts {
-            if let (Some(fname), Some(ty)) = (child.name.as_deref(), child.type_names.first()) {
-                field_to_type.insert(fname.to_string(), ty.clone());
-                if let Some(&lat) = stage_latency_ms.get(ty) {
-                    nodes.insert(fname.to_string());
-                    node_lat.insert(fname.to_string(), lat);
-                }
-            }
-        }
-        for conn in &p.connections {
-            let (Some(from_s), Some(to_s)) = (conn.from.as_deref(), conn.to.as_deref()) else {
-                continue;
-            };
-            let src = from_s.split('.').next().unwrap_or(from_s);
-            let dst = to_s.split('.').next().unwrap_or(to_s);
-            if src != dst && field_to_type.contains_key(src) && field_to_type.contains_key(dst) {
-                nodes.insert(src.to_string());
-                nodes.insert(dst.to_string());
-                edges
-                    .entry(src.to_string())
-                    .or_default()
-                    .push(dst.to_string());
-            }
-        }
-    }
-
-    // Fallback when no assembly connections exist: treat timed PartDefs as independent stages
-    if nodes.is_empty() {
-        for (k, &v) in &stage_latency_ms {
-            nodes.insert(k.clone());
-            node_lat.insert(k.clone(), v);
-        }
-    }
-
-    // Longest-path (critical path) via bounded DFS with cycle guard
-    let (crit_ms, crit_path) = longest_dag_path(&nodes, &edges, &node_lat);
-
-    // Pipeline FPS = min(1000 / stage_latency_ms) across stages with latency > 0
-    let mut bottleneck_stage: Option<String> = None;
-    let mut bottleneck_ms: f64 = 0.0;
-    for (n, &lat) in &node_lat {
-        if lat > bottleneck_ms {
-            bottleneck_ms = lat;
-            bottleneck_stage = Some(n.clone());
-        }
-    }
-    let pipeline_fps = if bottleneck_ms > 0.0 {
-        Some((1000.0 / bottleneck_ms * 100.0).round() / 100.0)
-    } else {
-        None
-    };
-
-    let stage_hot_spots = build_hot_spots(
-        &crit_path
-            .iter()
-            .filter_map(|n| node_lat.get(n).map(|&v| (n.clone(), v)))
-            .collect::<Vec<_>>(),
-        crit_ms,
-    );
-
-    // Without a usable value for every stage, a figure within its limit proves nothing.
-    let complete = time.untracked.is_empty() && time.unresolved.is_empty() && !node_lat.is_empty();
-    let within = |ok: Option<bool>| match ok {
-        Some(false) => Verdict::Fail,
-        Some(true) if complete => Verdict::Pass,
-        _ => Verdict::Unknown,
-    };
-    let latency = limits
-        .max_latency_ms
-        .map(|max| within(Some(crit_ms <= max + 1e-9)));
-    let fps = limits
-        .min_fps
-        .map(|min| within(pipeline_fps.map(|fps| fps + 1e-9 >= min)));
-    let timing_status = Verdict::all(latency.into_iter().chain(fps));
-
     let [mass, power, heat, cost] = accs;
     let mass = build_rollup("mass", "kg", mass, limits.max_mass_kg);
     let power = build_rollup("power", "W", power, limits.max_power_w);
     let waste_heat = build_rollup("waste_heat", "W", heat, None);
     let cost = build_rollup("cost", "USD", cost, limits.max_cost_usd);
+    let timing = timing::timing(&idx, &concrete, limits);
 
     let domains = [&mass, &power, &waste_heat, &cost].map(|d| d.status);
-    let status = Verdict::all(domains.into_iter().chain([timing_status]));
-
+    let status = Verdict::all(domains.into_iter().chain([timing.status]));
     BudgetReport {
         ok: status.is_pass(),
         status,
@@ -949,19 +762,92 @@ fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
         power,
         waste_heat,
         cost,
-        timing: TimingBudget {
-            critical_path_ms: round2(crit_ms),
-            critical_path_nodes: crit_path,
-            latency_limit_ms: limits.max_latency_ms,
-            latency_margin_ms: limits.max_latency_ms.map(|max| round2(max - crit_ms)),
-            pipeline_fps,
-            fps_bottleneck_stage: bottleneck_stage,
-            min_fps_limit: limits.min_fps,
-            stage_hot_spots,
-            status: timing_status,
-            untracked: time.untracked,
-            unresolved: time.unresolved,
-        },
+        timing,
+    }
+}
+
+/// Without a part at the top every definition counts once, and the result is not trusted.
+fn per_definition(
+    idx: &RoleIndex<'_>,
+    concrete: &[&PartDef],
+    total: &mut SubTree,
+    accs: &mut [DomainAcc; 4],
+) {
+    for p in concrete {
+        let own = part_items(&p.name, &idx.effective_attributes(p));
+        for (d, v) in own.items {
+            total.items[d as usize].push((p.name.clone(), v, 1));
+        }
+        for (d, e) in own.unresolved {
+            DomainAcc::push_unique(&mut total.unresolved[d as usize], e);
+        }
+        for (d, e) in own.untracked {
+            DomainAcc::push_unique(&mut total.untracked[d as usize], e);
+        }
+    }
+    for acc in accs {
+        acc.reasons.push(
+            "no top-level context part (every concrete part definition is used inside \
+             another): counted once per definition, instance counts unknown"
+                .to_string(),
+        );
+    }
+}
+
+/// Definitions that nothing at the top uses are reported: not summed, and not left out.
+fn never_used(
+    idx: &RoleIndex<'_>,
+    concrete: &[&PartDef],
+    reached: &BTreeSet<String>,
+    total: &mut SubTree,
+    accs: &mut [DomainAcc; 4],
+) {
+    // What a used definition specializes is counted in that one.
+    let used = reached.iter().filter_map(|n| idx.get(n));
+    let used: BTreeSet<&str> = used
+        .flat_map(|d| idx.lineage(d))
+        .map(|d| d.name.as_str())
+        .collect();
+    for p in concrete.iter().filter(|p| !used.contains(p.name.as_str())) {
+        for a in idx.effective_attributes(p) {
+            if a.is_evidence || matches!(a.value, AttrValue::Absent) {
+                continue;
+            }
+            let mut e = entry(&p.name, &a);
+            let Some(role) = a.role else {
+                for d in domains_of_unit(&a) {
+                    DomainAcc::push_unique(&mut total.untracked[*d as usize], e.clone());
+                }
+                continue;
+            };
+            let Some(d) = domain(role) else { continue };
+            if d != Dom::Cost {
+                e.value = a.base_number();
+                e.unit = dom_unit(d).to_string();
+            }
+            accs[d as usize].uninstantiated.push(e);
+        }
+    }
+}
+
+/// The domain that sums up a role.
+fn domain(role: BudgetRole) -> Option<Dom> {
+    match role {
+        BudgetRole::Mass => Some(Dom::Mass),
+        BudgetRole::Power => Some(Dom::Power),
+        BudgetRole::WasteHeat => Some(Dom::Heat),
+        BudgetRole::Cost => Some(Dom::Cost),
+        BudgetRole::Latency | BudgetRole::Efficiency | BudgetRole::None => None,
+    }
+}
+
+/// The domains that an attribute without a role could belong to, by its unit.
+fn domains_of_unit(a: &EffectiveAttr) -> &'static [Dom] {
+    match a.dim() {
+        _ if matches!(a.value, AttrValue::Tbd) => &[],
+        Some(DimClass::Mass) => &[Dom::Mass],
+        Some(DimClass::Power) => &[Dom::Power, Dom::Heat],
+        _ => &[],
     }
 }
 
@@ -1150,69 +1036,6 @@ fn build_rollup(domain: &str, unit: &str, mut acc: DomainAcc, limit: Option<f64>
         uninstantiated: acc.uninstantiated,
         reasons,
     }
-}
-
-fn build_hot_spots(items: &[(String, f64)], total: f64) -> Vec<HotSpot> {
-    if total <= 0.0 {
-        return Vec::new();
-    }
-    let mut sorted = items.to_vec();
-    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-    sorted
-        .into_iter()
-        .take(3)
-        .map(|(element, value)| HotSpot {
-            element,
-            value: round2(value),
-            pct_of_total: ((value / total) * 1000.0).round() / 10.0,
-        })
-        .collect()
-}
-
-fn longest_dag_path(
-    nodes: &BTreeSet<String>,
-    edges: &BTreeMap<String, Vec<String>>,
-    weights: &BTreeMap<String, f64>,
-) -> (f64, Vec<String>) {
-    let mut best_cost = 0.0;
-    let mut best_path = Vec::new();
-
-    for start in nodes {
-        let mut visited = BTreeSet::new();
-        let (c, p) = dfs_longest(start, edges, weights, &mut visited);
-        if c > best_cost {
-            best_cost = c;
-            best_path = p;
-        }
-    }
-    (best_cost, best_path)
-}
-
-fn dfs_longest(
-    cur: &str,
-    edges: &BTreeMap<String, Vec<String>>,
-    weights: &BTreeMap<String, f64>,
-    visited: &mut BTreeSet<String>,
-) -> (f64, Vec<String>) {
-    if !visited.insert(cur.to_string()) {
-        return (0.0, Vec::new());
-    }
-    let w = weights.get(cur).copied().unwrap_or(0.0);
-    let mut sub_best = 0.0;
-    let mut sub_path = Vec::new();
-    if let Some(nexts) = edges.get(cur) {
-        for nxt in nexts {
-            let (c, p) = dfs_longest(nxt, edges, weights, visited);
-            if c > sub_best {
-                sub_best = c;
-                sub_path = p;
-            }
-        }
-    }
-    visited.remove(cur);
-    let mut path = vec![cur.to_string()];
-    path.extend(sub_path);
-    (w + sub_best, path)
 }
 
 fn round2(v: f64) -> f64 {

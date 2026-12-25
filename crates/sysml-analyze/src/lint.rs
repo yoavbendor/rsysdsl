@@ -64,6 +64,9 @@
 //!   expression, action or other calculation.
 
 use crate::finding::LintFinding;
+
+mod reuse;
+mod shape;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -164,303 +167,73 @@ fn ambiguous_name(message: String) -> LintFinding {
     }
 }
 
-fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
-    let mut parts: Vec<(String, bool, &PartDef)> = Vec::new();
-    let mut interfaces: Vec<(String, bool, &InterfaceDef)> = Vec::new();
-    let mut ports: Vec<(String, bool, &PortDef)> = Vec::new();
-    let mut total_packages = 0usize;
+/// The definitions of a model, each with its package and whether that comes with the tool.
+#[derive(Default)]
+struct Definitions<'a> {
+    packages: usize,
+    parts: Vec<(String, bool, &'a PartDef)>,
+    interfaces: Vec<(String, bool, &'a InterfaceDef)>,
+    ports: Vec<(String, bool, &'a PortDef)>,
+}
 
-    for pkg in &model.packages {
-        collect_pkg(
-            pkg,
-            &mut total_packages,
-            &mut parts,
-            &mut interfaces,
-            &mut ports,
-        );
-    }
-
-    let mut summary = LintSummary {
-        total_packages,
-        total_parts: parts.len(),
-        total_interfaces: interfaces.len(),
-        ..Default::default()
-    };
-
-    let mut part_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut specialized_targets: BTreeSet<String> = BTreeSet::new();
-    let mut part_has_children: BTreeSet<String> = BTreeSet::new();
-
-    for (_, _, p) in &parts {
-        if p.is_abstract {
-            summary.abstract_bases += 1;
-        }
-        if p.is_variation {
-            summary.variations += 1;
-        }
-        summary.allocations += p.allocations.len();
-        if !p.parts.is_empty() {
-            part_has_children.insert(p.name.clone());
-        }
-        for sup in &p.specializes {
-            let simple = last(sup).to_string();
-            specialized_targets.insert(simple.clone());
-            part_parents.entry(p.name.clone()).or_default().push(simple);
-            summary.specializations += 1;
-        }
-        for a in &p.attributes {
-            summary.redefinitions += a.redefines.len();
-        }
-        for sub in &p.parts {
-            summary.redefinitions += sub.redefines.len();
-        }
-    }
-
-    for (_, _, iface) in &interfaces {
-        if iface.is_abstract {
-            summary.abstract_bases += 1;
-        }
-        if !iface.specializes.is_empty() {
-            summary.classified_interfaces += 1;
-        }
-        for sup in &iface.specializes {
-            specialized_targets.insert(last(sup).to_string());
-            summary.specializations += 1;
-        }
-        for a in &iface.attributes {
-            summary.redefinitions += a.redefines.len();
-        }
-    }
-
-    for (_, _, port) in &ports {
-        if port.is_abstract {
-            summary.abstract_bases += 1;
-        }
-        for sup in &port.specializes {
-            specialized_targets.insert(last(sup).to_string());
-            summary.specializations += 1;
-        }
-    }
-
-    let concrete_parts_count = parts.iter().filter(|(_, _, p)| !p.is_abstract).count();
-    let specialized_concrete_parts = parts
-        .iter()
-        .filter(|(_, _, p)| !p.is_abstract && !p.specializes.is_empty())
-        .count();
-    summary.reuse_ratio_pct = if concrete_parts_count == 0 {
-        100.0
-    } else {
-        (specialized_concrete_parts as f64 / concrete_parts_count as f64) * 100.0
-    };
-
-    let mut findings = Vec::new();
-
-    // 1. Duplicate part shape detection (copy-paste smell among concrete non-library parts)
-    let concrete_nonlib: Vec<&(String, bool, &PartDef)> = parts
-        .iter()
-        .filter(|(_, is_lib, p)| !*is_lib && !p.is_abstract && !p.is_variation)
-        .collect();
-    let mut reported_dup_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-    for i in 0..concrete_nonlib.len() {
-        for j in (i + 1)..concrete_nonlib.len() {
-            let (pkg_a, _, pa) = concrete_nonlib[i];
-            let (_, _, pb) = concrete_nonlib[j];
-            if shares_ancestor(&pa.name, &pb.name, &part_parents) {
-                continue;
-            }
-            let sig_a = part_feature_signature(pa);
-            let sig_b = part_feature_signature(pb);
-            let shared: Vec<String> = sig_a.intersection(&sig_b).cloned().collect();
-            if shared.len() >= 3 {
-                let pair = if pa.name <= pb.name {
-                    (pa.name.clone(), pb.name.clone())
-                } else {
-                    (pb.name.clone(), pa.name.clone())
-                };
-                if reported_dup_pairs.insert(pair) {
-                    findings.push(LintFinding {
-                        code: "duplicate_part_shape".to_string(),
-                        severity: Severity::Warning,
-                        package: pkg_a.clone(),
-                        element: format!("{} & {}", pa.name, pb.name),
-                        message: format!(
-                            "Concrete parts `{}` and `{}` share {} identical features ({}) with no common ancestor.",
-                            pa.name,
-                            pb.name,
-                            shared.len(),
-                            shared.join(", ")
-                        ),
-                        suggestion: format!(
-                            "Extract an `#[sysml::part(abstract)]` parent part holding ({}) and annotate both with `#[sysml::specializes(...)]`.",
-                            shared.join(", ")
-                        ),
-                    });
-                }
+impl<'a> Definitions<'a> {
+    fn add(&mut self, pkg: &'a Package) {
+        self.packages += 1;
+        let at = || (pkg.name.clone(), pkg.comes_with_the_tool());
+        for m in &pkg.members {
+            let (package, is_lib) = at();
+            match m {
+                PackageMember::Package(sub) => self.add(sub),
+                PackageMember::PartDef(p) => self.parts.push((package, is_lib, p)),
+                PackageMember::InterfaceDef(i) => self.interfaces.push((package, is_lib, i)),
+                PackageMember::PortDef(p) => self.ports.push((package, is_lib, p)),
+                _ => {}
             }
         }
     }
 
-    // 2. Unclassified interfaces (3+ concrete interfaces in non-library packages with no parent)
-    let unclassified_ifaces: Vec<&(String, bool, &InterfaceDef)> = interfaces
-        .iter()
-        .filter(|(_, is_lib, i)| !*is_lib && !i.is_abstract && i.specializes.is_empty())
-        .collect();
-    if unclassified_ifaces.len() >= 3 {
-        let names: Vec<&str> = unclassified_ifaces
+    /// The parts that the model defines itself, each with its package.
+    fn own_parts(&self) -> impl Iterator<Item = (&str, &'a PartDef)> + Clone {
+        let own = self.parts.iter().filter(|(_, is_lib, _)| !is_lib);
+        own.map(|(package, _, p)| (package.as_str(), *p))
+    }
+
+    /// The names of what each part specializes.
+    fn parents(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (_, _, p) in self
+            .parts
             .iter()
-            .map(|(_, _, i)| i.name.as_str())
-            .collect();
-        findings.push(LintFinding {
-            code: "unclassified_interfaces".to_string(),
-            severity: Severity::Warning,
-            package: unclassified_ifaces[0].0.clone(),
-            element: names.join(", "),
-            message: format!(
-                "{} concrete interfaces ({}) have no abstract parent channel.",
-                names.len(),
-                names.join(", ")
-            ),
-            suggestion: "Keep the interfaces and classify them: declare an end-less abstract base `#[sysml::interface(abstract)] pub struct EnergyChannel {}` (or reuse a sysml-std channel such as `InfoChannel` / `ThermalLink` / `ElectricalLink` when its port types match) and add `#[sysml::specializes(EnergyChannel)]` to each concrete interface. Do NOT remove interface types from `#[sysml::connect]` (that triggers `untyped_connections`).".to_string(),
-        });
-    }
-
-    // 2b. Untyped connections in a model that otherwise uses typed interfaces.
-    let model_uses_typed_ifaces = interfaces
-        .iter()
-        .any(|(_, is_lib, i)| !*is_lib && !i.is_abstract)
-        || parts
-            .iter()
-            .any(|(_, is_lib, p)| !*is_lib && p.connections.iter().any(|c| c.type_name.is_some()));
-    if model_uses_typed_ifaces {
-        for (pkg_name, is_lib, p) in &parts {
-            if *is_lib {
-                continue;
-            }
-            let untyped: Vec<String> = p
-                .connections
-                .iter()
-                .filter(|c| {
-                    // TBD channels (`#[sysml::connect(tbd = ...)]`) are counted as TBDs instead.
-                    c.type_name.is_none()
-                        && !c.tbd.iter().any(|m| m.kind == sysml_ir::TbdKind::Channel)
-                })
-                .map(|c| match (&c.name, &c.from, &c.to) {
-                    (Some(n), _, _) => n.clone(),
-                    (None, Some(f), Some(t)) => format!("{f} -> {t}"),
-                    _ => "<anonymous>".to_string(),
-                })
-                .collect();
-            if untyped.is_empty() {
-                continue;
-            }
-            findings.push(LintFinding {
-                code: "untyped_connections".to_string(),
-                severity: Severity::Warning,
-                package: pkg_name.clone(),
-                element: format!("{} ({})", p.name, untyped.join(", ")),
-                message: format!(
-                    "Part `{}` has {} connection(s) with no interface type ({}) while the model uses typed interfaces.",
-                    p.name,
-                    untyped.len(),
-                    untyped.join(", ")
-                ),
-                suggestion: "Type every arrow: add `interface = SomeLink` to each `#[sysml::connect(...)]` (declare `#[sysml::interface]` defs with two `#[sysml::end]` ports, classified under an abstract base).".to_string(),
-            });
-        }
-    }
-
-    // 3. Flat God-assembly (> 10 direct child parts where none are composite subsystems)
-    for (pkg_name, is_lib, p) in &parts {
-        if *is_lib || p.parts.len() <= 10 {
-            continue;
-        }
-        // a product core or feature lists its modules flat by design (R1: every part is a module), so
-        // grouping them into subsystems is not the fix; `wide_part` (info) still notes the long list
-        if p.pl
-            .as_ref()
-            .is_some_and(|m| matches!(m.role, sysml_ir::PlRole::Core | sysml_ir::PlRole::Feature))
+            .filter(|(_, _, p)| !p.specializes.is_empty())
         {
-            continue;
+            let bases = p.specializes.iter().map(|s| last(s).to_string());
+            out.entry(p.name.clone()).or_default().extend(bases);
         }
-        let has_nested_subsystems = p.parts.iter().any(|sub| {
-            !sub.nested_parts.is_empty()
-                || sub
-                    .type_names
-                    .iter()
-                    .any(|ty| part_has_children.contains(last(ty)))
-        });
-        if !has_nested_subsystems {
-            findings.push(LintFinding {
-                code: "flat_god_assembly".to_string(),
-                severity: Severity::Warning,
-                package: pkg_name.clone(),
-                element: p.name.clone(),
-                message: format!(
-                    "Part `{}` directly owns {} leaf parts with no intermediate subsystem layers.",
-                    p.name,
-                    p.parts.len()
-                ),
-                suggestion: "Group cohesive components into domain subsystems (e.g. PowerSubsystem, ElectronicsSubsystem, MechanicalSubsystem, HmiSubsystem).".to_string(),
-            });
-        }
+        out
     }
+}
 
-    // 4. Missing physical SI unit on numeric Real attributes (excluding dimensionless quantities)
-    for (pkg_name, is_lib, p) in &parts {
-        if *is_lib {
-            continue;
-        }
-        for attr in &p.attributes {
-            if !attr.redefines.is_empty() || attr.unit.is_some() {
-                continue;
-            }
-            let is_real = attr
-                .type_name
-                .as_deref()
-                .map(|t| last(t) == "Real")
-                .unwrap_or(false);
-            let has_numeric_val = attr
-                .value
-                .as_deref()
-                .and_then(|v| v.trim().parse::<f64>().ok())
-                .is_some();
-            if is_real && has_numeric_val {
-                let aname = attr.name.as_deref().unwrap_or("attribute");
-                if !is_dimensionless_name(aname) {
-                    findings.push(LintFinding {
-                        code: "missing_physical_unit".to_string(),
-                        severity: Severity::Info,
-                        package: pkg_name.clone(),
-                        element: format!("{}.{}", p.name, aname),
-                        message: format!(
-                            "Numeric attribute `{}.{}` has value `{}` without an SI unit.",
-                            p.name,
-                            aname,
-                            attr.value.as_deref().unwrap_or("")
-                        ),
-                        suggestion: "Add `unit = \"...\"` (e.g. \"W\", \"V\", \"A\", \"kg\", \"m\", \"s\", \"K\", \"Pa\", \"N\", \"Hz\") or rename clearly if dimensionless.".to_string(),
-                    });
-                }
-            }
-        }
-    }
-
-    // 3b. Readability: wide definitions, undocumented definitions, and the summary metrics.
-    let (readability, readability_findings) = readability_findings(&parts, &findings);
+fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
+    let mut defs = Definitions::default();
+    model.packages.iter().for_each(|pkg| defs.add(pkg));
+    let parents = defs.parents();
+    let mut summary = LintSummary::of(&defs);
+    let mut findings = Vec::new();
+    findings.extend(shape::same_parts(&defs, &parents));
+    findings.extend(shape::unclassified_interfaces(&defs));
+    findings.extend(shape::untyped_connections(&defs));
+    findings.extend(shape::flat_assemblies(&defs));
+    findings.extend(shape::missing_units(&defs));
+    let (readability, readability_findings) = readability_findings(&defs.parts, &findings);
     summary.readability = readability;
     findings.extend(readability_findings);
-
-    // 4b. Attribute/part reuse smells, orphan defs, and unconnected ports (model parts only).
-    findings.extend(attribute_reuse_findings(&parts, &part_parents));
-    findings.extend(part_reuse_findings(&parts, &part_parents));
-    findings.extend(count_attribute_findings(&parts));
-    findings.extend(orphan_part_findings(&parts, &part_parents, model));
-    findings.extend(unconnected_port_findings(&parts, model));
-
-    // 5. Numeric sysml-std defaults inherited without a redefinition.
+    findings.extend(reuse::renamed_attributes(&defs, &parents));
+    findings.extend(reuse::repeated_attributes(&defs, &parents));
+    findings.extend(part_reuse_findings(&defs.parts, &parents));
+    findings.extend(count_attribute_findings(&defs.parts));
+    findings.extend(orphan_part_findings(&defs.parts, &parents, model));
+    findings.extend(unconnected_port_findings(&defs.parts, model));
     findings.extend(inherited_std_defaults(model));
-
-    // 6. State machine smells (unreachable / dead-end states, overlapping guards).
     let mut state_defs: Vec<(String, &StateDef)> = Vec::new();
     for pkg in &model.packages {
         collect_state_defs(pkg, &mut state_defs);
@@ -468,64 +241,96 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
     for (pkg_name, sd) in &state_defs {
         findings.extend(state_machine_findings(pkg_name, sd));
     }
-
-    // 7. SW/HW execution rules (E003 / E004 / W001) on SysmlStdSoftware specializations.
-    for (package, d) in crate::sw_rules::check_software_rules_by_package(model) {
-        findings.push(LintFinding {
-            code: d.code,
-            severity: d.severity,
-            package,
-            element: d.element,
-            message: format!("{} ({})", d.message, d.source_hint),
-            suggestion: d.suggested_fix,
-        });
-    }
-
-    // 8. Product-line layering (PL001-PL008).
+    findings.extend(software_findings(model));
     findings.extend(crate::product_rules::pl_lint_findings(model));
-
-    // 9. Model-coherence checks (paper_satisfy, tautological_requirement, missing_safe_state,
-    //    unperformed_action, unused_calc).
     findings.extend(requirement_coherence_findings(model));
     findings.extend(missing_safe_state_findings(model));
     findings.extend(unperformed_action_findings(model));
     findings.extend(unused_calc_findings(model));
-
-    for f in &findings {
-        match f.severity {
-            Severity::Error => summary.error_count += 1,
-            Severity::Warning => summary.warning_count += 1,
-            Severity::Info if f.code == "inherited_std_default" => {
-                summary.inherited_std_default_count += 1
-            }
-            Severity::Info
-                if matches!(f.code.as_str(), "dead_end_state" | "overlapping_guards") =>
-            {
-                summary.state_review_count += 1
-            }
-            Severity::Info
-                if matches!(
-                    f.code.as_str(),
-                    "paper_satisfy"
-                        | "tautological_requirement"
-                        | "missing_safe_state"
-                        | "unperformed_action"
-                        | "unused_calc"
-                ) =>
-            {
-                summary.coherence_count += 1
-            }
-            Severity::Info => summary.info_count += 1,
-        }
-    }
-
+    findings.iter().for_each(|f| summary.count(f));
     summary.tbd_count = sysml_ir::tbd::collect_tbd_ledger(model).len();
-
     LintReport {
         model: model_name.into(),
         clean: summary.warning_count == 0 && summary.error_count == 0,
         summary,
         findings,
+    }
+}
+
+/// The rules for software on hardware (E003, E004, W001).
+fn software_findings(model: &Model) -> impl Iterator<Item = LintFinding> {
+    let found = crate::sw_rules::check_software_rules_by_package(model).into_iter();
+    found.map(|(package, d)| LintFinding {
+        code: d.code,
+        severity: d.severity,
+        package,
+        element: d.element,
+        message: format!("{} ({})", d.message, d.source_hint),
+        suggestion: d.suggested_fix,
+    })
+}
+
+impl LintSummary {
+    fn of(defs: &Definitions<'_>) -> Self {
+        let mut out = Self {
+            total_packages: defs.packages,
+            total_parts: defs.parts.len(),
+            total_interfaces: defs.interfaces.len(),
+            ..Default::default()
+        };
+        let (mut concrete, mut special) = (0, 0);
+        for (_, _, p) in &defs.parts {
+            out.abstract_bases += usize::from(p.is_abstract);
+            out.variations += usize::from(p.is_variation);
+            out.allocations += p.allocations.len();
+            out.specializations += p.specializes.len();
+            out.redefinitions += p
+                .attributes
+                .iter()
+                .map(|a| a.redefines.len())
+                .sum::<usize>();
+            out.redefinitions += p.parts.iter().map(|a| a.redefines.len()).sum::<usize>();
+            concrete += usize::from(!p.is_abstract);
+            special += usize::from(!p.is_abstract && !p.specializes.is_empty());
+        }
+        for (_, _, i) in &defs.interfaces {
+            out.abstract_bases += usize::from(i.is_abstract);
+            out.classified_interfaces += usize::from(!i.specializes.is_empty());
+            out.specializations += i.specializes.len();
+            out.redefinitions += i
+                .attributes
+                .iter()
+                .map(|a| a.redefines.len())
+                .sum::<usize>();
+        }
+        for (_, _, p) in &defs.ports {
+            out.abstract_bases += usize::from(p.is_abstract);
+            out.specializations += p.specializes.len();
+        }
+        out.reuse_ratio_pct = match concrete {
+            0 => 100.0,
+            _ => special as f64 / concrete as f64 * 100.0,
+        };
+        out
+    }
+
+    /// Adds a finding to the count that its rule belongs to.
+    fn count(&mut self, f: &LintFinding) {
+        *match (f.severity, f.code.as_str()) {
+            (Severity::Error, _) => &mut self.error_count,
+            (Severity::Warning, _) => &mut self.warning_count,
+            (_, "inherited_std_default") => &mut self.inherited_std_default_count,
+            (_, "dead_end_state" | "overlapping_guards") => &mut self.state_review_count,
+            (
+                _,
+                "paper_satisfy"
+                | "tautological_requirement"
+                | "missing_safe_state"
+                | "unperformed_action"
+                | "unused_calc",
+            ) => &mut self.coherence_count,
+            _ => &mut self.info_count,
+        } += 1;
     }
 }
 
@@ -603,28 +408,6 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
         }
     }
     out
-}
-
-fn collect_pkg<'a>(
-    pkg: &'a Package,
-    total_packages: &mut usize,
-    parts: &mut Vec<(String, bool, &'a PartDef)>,
-    interfaces: &mut Vec<(String, bool, &'a InterfaceDef)>,
-    ports: &mut Vec<(String, bool, &'a PortDef)>,
-) {
-    *total_packages += 1;
-    let is_lib = pkg.comes_with_the_tool();
-    for m in &pkg.members {
-        match m {
-            PackageMember::Package(sub) => {
-                collect_pkg(sub, total_packages, parts, interfaces, ports)
-            }
-            PackageMember::PartDef(p) => parts.push((pkg.name.clone(), is_lib, p)),
-            PackageMember::InterfaceDef(i) => interfaces.push((pkg.name.clone(), is_lib, i)),
-            PackageMember::PortDef(p) => ports.push((pkg.name.clone(), is_lib, p)),
-            _ => {}
-        }
-    }
 }
 
 fn collect_state_defs<'a>(pkg: &'a Package, out: &mut Vec<(String, &'a StateDef)>) {
@@ -935,192 +718,6 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
                 ),
             });
         }
-    }
-    findings
-}
-
-/// An attribute, as (name, unit).
-type NameAndUnit = (String, Option<String>);
-/// Who declares it: (child of the base, the part itself).
-type ChildAndPart = (String, String);
-
-/// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
-fn attribute_reuse_findings(
-    parts: &[(String, bool, &PartDef)],
-    part_parents: &BTreeMap<String, Vec<String>>,
-) -> Vec<LintFinding> {
-    let mut findings = Vec::new();
-    let by_name: BTreeMap<&str, (&str, bool, &PartDef)> = parts
-        .iter()
-        .map(|(pkg, is_lib, p)| (p.name.as_str(), (pkg.as_str(), *is_lib, *p)))
-        .collect();
-    let is_model = |n: &str| by_name.get(n).is_some_and(|(_, lib, _)| !*lib);
-
-    // Every attribute name a part sees from its ancestors (owned or redefined there).
-    let inherited_names = |name: &str| -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for anc in ancestors(name, part_parents) {
-            if let Some((_, _, p)) = by_name.get(anc.as_str()) {
-                for a in &p.attributes {
-                    if let Some(n) = &a.name {
-                        names.insert(n.clone());
-                    }
-                    names.extend(a.redefines.iter().map(|r| last(r).to_string()));
-                }
-            }
-        }
-        names
-    };
-
-    // renamed_inherited_attribute
-    for (pkg, is_lib, p) in parts {
-        if *is_lib || p.specializes.is_empty() {
-            continue;
-        }
-        let anc: BTreeSet<String> = ancestors(&p.name, part_parents);
-        let mut context_tokens: BTreeSet<String> = name_tokens(&p.name).into_iter().collect();
-        for a in &anc {
-            context_tokens.extend(name_tokens(a));
-        }
-        let redefined_here: BTreeSet<String> = p
-            .attributes
-            .iter()
-            .flat_map(|a| a.redefines.iter().map(|r| last(r).to_string()))
-            .collect();
-        let mut inherited: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
-        for a in anc.iter().filter(|a| is_model(a)) {
-            if let Some((_, _, ap)) = by_name.get(a.as_str()) {
-                for (n, u) in new_attributes(ap) {
-                    inherited.entry(n).or_insert((a.clone(), u));
-                }
-            }
-        }
-        for (new_name, unit) in new_attributes(p) {
-            let toks = name_tokens(&new_name);
-            for (inh_name, (owner, inh_unit)) in &inherited {
-                if *inh_name == new_name || redefined_here.contains(inh_name) || *inh_unit != unit {
-                    continue;
-                }
-                let itoks = name_tokens(inh_name);
-                if itoks.is_empty() || itoks.len() >= toks.len() {
-                    continue;
-                }
-                let hit =
-                    (0..=toks.len() - itoks.len()).find(|&i| toks[i..i + itoks.len()] == itoks[..]);
-                let Some(i) = hit else { continue };
-                let extra: Vec<&String> = toks[..i]
-                    .iter()
-                    .chain(toks[i + itoks.len()..].iter())
-                    .collect();
-                if extra.iter().all(|t| context_tokens.contains(*t)) {
-                    findings.push(LintFinding {
-                        code: "renamed_inherited_attribute".to_string(),
-                        severity: Severity::Warning,
-                        package: pkg.clone(),
-                        element: format!("{}.{}", p.name, new_name),
-                        message: format!(
-                            "`{}` declares `{new_name}` beside the inherited `{owner}::{inh_name}` (same unit{}): the part now carries two values for one property.",
-                            p.name,
-                            unit.as_deref().map(|u| format!(" [{u}]")).unwrap_or_default()
-                        ),
-                        suggestion: format!(
-                            "Redefine the inherited attribute instead of adding a renamed copy: `#[sysml::attr(redefines = \"{inh_name}\", default = ..., unit = \"{}\")] pub {}: ...` (or `tbd_value = \"reason\"` when the source gives no value for `{}`).",
-                            unit.as_deref().unwrap_or("..."),
-                            to_snake(&new_name),
-                            p.name
-                        ),
-                    });
-                    break;
-                }
-            }
-        }
-    }
-
-    // repeated_sibling_attribute
-    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (child, ps) in part_parents {
-        if !is_model(child) {
-            continue;
-        }
-        for par in ps {
-            children.entry(par.clone()).or_default().push(child.clone());
-        }
-    }
-    let subtree = |root: &str| -> Vec<String> {
-        let mut out = vec![root.to_string()];
-        let mut i = 0;
-        while i < out.len() {
-            if let Some(cs) = children.get(&out[i]) {
-                for c in cs {
-                    if !out.contains(c) {
-                        out.push(c.clone());
-                    }
-                }
-            }
-            i += 1;
-        }
-        out
-    };
-    for (anc_name, kids) in &children {
-        if !is_model(anc_name) || kids.len() < 2 {
-            continue;
-        }
-        let Some((pkg, _, anc_def)) = by_name.get(anc_name.as_str()) else {
-            continue;
-        };
-        // Products of a product line state their own values (a destination) on purpose.
-        if anc_def.pl.is_some() {
-            continue;
-        }
-        let mut seen_on_anc = inherited_names(anc_name);
-        seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
-        // Who declares the attribute: the branch child, and the part itself.
-        let mut decl: BTreeMap<NameAndUnit, Vec<ChildAndPart>> = BTreeMap::new();
-        for kid in kids {
-            for member in subtree(kid) {
-                if let Some((_, false, mp)) = by_name.get(member.as_str()) {
-                    for (n, u) in new_attributes(mp) {
-                        decl.entry((n, u))
-                            .or_default()
-                            .push((kid.clone(), member.clone()));
-                    }
-                }
-            }
-        }
-        let mut repeated: Vec<String> = Vec::new();
-        let mut where_: BTreeSet<String> = BTreeSet::new();
-        for ((n, _), sites) in &decl {
-            let branches: BTreeSet<&String> = sites.iter().map(|(b, _)| b).collect();
-            if branches.len() >= 2 && !seen_on_anc.contains(n) {
-                repeated.push(n.clone());
-                where_.extend(sites.iter().map(|(_, m)| m.clone()));
-            }
-        }
-        if repeated.is_empty() {
-            continue;
-        }
-        let shown: Vec<&String> = repeated.iter().take(8).collect();
-        let more = if repeated.len() > 8 {
-            format!(" (+{} more)", repeated.len() - 8)
-        } else {
-            String::new()
-        };
-        findings.push(LintFinding {
-            code: "repeated_sibling_attribute".to_string(),
-            severity: Severity::Warning,
-            package: pkg.to_string(),
-            element: anc_name.clone(),
-            message: format!(
-                "{} attribute(s) are declared separately in {} specializations of `{anc_name}` but not on `{anc_name}`: {}{more}.",
-                repeated.len(),
-                where_.iter().cloned().collect::<Vec<_>>().join(", "),
-                shown.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
-            ),
-            suggestion: format!(
-                "Declare each once on `{anc_name}` (`#[sysml::attr(default = ..., unit = \"...\")]`, or `tbd_value = \"varies by variant\"`) and give each specialization `#[sysml::attr(redefines = \"{}\", default = ..., unit = \"...\")]` with its own value.",
-                repeated[0]
-            ),
-        });
     }
     findings
 }

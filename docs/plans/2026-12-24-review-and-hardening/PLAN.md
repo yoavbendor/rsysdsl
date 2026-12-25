@@ -260,6 +260,9 @@ Status on 2026-12-24: all six steps are done.
 - 3.3 and 3.4: from 279 functions over 60 lines to 214 (23,700 lines). The macros, the lifter, the Rust writer
   and the simulator's setup and reception are split. Still long: reports in `sysml-emit` (blast radius, safe
   states, audit, lint) and the CLI. The list may only shrink.
+- On 2026-12-25 the eleven longest followed: change impact, audit, lint, budgets, comparison with the documents,
+  coupled requirements, review and software rules in `sysml-analyze`; `check` and `net-sim` in the CLI. 157
+  functions over 60 lines (14,900 lines) remain, none over 200. The recorded outputs did not change.
 - Splitting showed five silent losses, each now fixed with a test: nested members the lifter passed over, a
   second definition with the same Rust name, what a typed parameter subsets, a calc without a result (its text
   could not be read back), and `end`, the base and attributes of a connection definition.
@@ -292,6 +295,8 @@ Status on 2026-12-24: all six steps are done.
   out of it: what the ends of a connection are connected to when they stand in its `{ .. }`, the third end, the direction,
   number and documentation of items, requirements inside parts, the values in a package-level `satisfy`. They are
   closed as well. Words that the model has no place for, such as `derived`, are now reported.
+  Since then two tests try every kind of element with every detail and every word that can stand on it (5,436
+  short texts, and 3,020 for the words): each comes back, or is reported.
 
 ### Phase 5: performance, once meaning is settled
 

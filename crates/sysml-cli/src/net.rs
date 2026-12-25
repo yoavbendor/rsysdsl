@@ -490,38 +490,22 @@ fn bound_heap_growth() {
 }
 
 pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
-    let units = match net_units(&a.files) {
-        Ok(u) => u,
+    match net_sim(&a, pretty) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
         Err(e) => {
             eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mut overrides = Vec::new();
-    for s in &a.set {
-        match s.parse::<Override>() {
-            Ok(o) => overrides.push(o),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
+            ExitCode::FAILURE
         }
     }
-    let opts = ElaborateOptions {
-        root: a.root,
-        overrides,
-    };
-    let spec = match elaborate_units(&units, &opts) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let spec = through_model(spec);
+}
+
+/// Runs the simulation. Returns whether the result is good enough for `--strict`.
+fn net_sim(a: &NetSimArgs, pretty: bool) -> Result<bool, String> {
+    let spec = sim_spec(a)?;
     if a.spec {
         crate::output::print_json(&spec, pretty);
-        return ExitCode::SUCCESS;
+        return Ok(true);
     }
     for w in &spec.warnings {
         eprintln!("warning: {w}");
@@ -530,16 +514,7 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
     // are reported, and `net-check` is the gate.
     let (findings, bounds) = sysml_net::check::check_all(&spec);
     print_findings(&findings, false);
-    if !spec.code_defaults.is_empty() {
-        eprintln!(
-            "warning: {} value(s) are not in the model or its library; the simulator used:",
-            spec.code_defaults.len()
-        );
-        for d in &spec.code_defaults {
-            eprintln!("  {d}");
-        }
-    }
-    let spec_warnings = spec.warnings.clone();
+    print_code_defaults(&spec);
     let mut header = serde_json::json!({
         "system": spec.system,
         "files": a.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
@@ -554,177 +529,159 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         // The elaborated network, so a run directory is self-describing (`net-view`).
         "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });
-    // Where the run goes: one JSONL file, or a directory of streamed tables.
-    let dir_format = match (a.out.as_deref(), a.format.as_deref()) {
-        (None, Some(_)) => {
-            eprintln!("error: --format needs --out");
-            return ExitCode::FAILURE;
-        }
-        (None, None) | (Some(_), Some("jsonl")) => None,
-        (Some(_), Some(f)) => match f.parse::<RunFormat>() {
-            Ok(f) => Some(f),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        (Some(p), None) => {
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            (!matches!(ext, "jsonl" | "json" | "ndjson")).then(RunFormat::best)
-        }
-    };
-    let stream = match (&a.out, dir_format) {
-        (Some(dir), Some(fmt)) => Some((dir.as_path(), fmt)),
-        _ => None,
-    };
+    let stream = a.out.as_deref().zip(table_format(a)?);
     if stream.is_some() {
         bound_heap_growth();
     }
-    let capture = match &a.pcapng {
-        None => None,
-        Some(p) => {
-            let w = fs::File::create(p)
-                .map(std::io::BufWriter::new)
-                .and_then(sysml_net::capture::PcapNgWriter::new);
-            match w {
-                Ok(w) => Some(sysml_net::sim::CaptureRequest {
-                    ports: a.capture.clone(),
-                    sink: Box::new(w),
-                }),
-                Err(e) => {
-                    eprintln!("error: failed to create '{}': {e}", p.display());
-                    return ExitCode::FAILURE;
-                }
-            }
+    let capture = a.pcapng.as_deref().map(|p| capture_to(p, &a.capture));
+    let capture = capture.transpose()?;
+    let shown = spec.warnings.clone();
+    let (summary, mut obs, captured) = match interactive_options(a)? {
+        Some(options) => {
+            crate::net_control::run_interactive_net_sim(spec, stream, capture, options)?
         }
-    };
-    let control_ep = match &a.control {
-        None => None,
-        Some(raw) => match crate::net_control::ControlEndpoint::parse(raw) {
-            Ok(ep) => Some(ep),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-    };
-    if !a.speed.is_finite() || a.speed < 0.0 {
-        eprintln!("error: `--speed` must be finite and >= 0, got {}", a.speed);
-        return ExitCode::FAILURE;
-    }
-    if !a.feed_scale.is_finite() || a.feed_scale <= 0.0 {
-        eprintln!(
-            "error: `--feed-scale` must be finite and > 0, got {}",
-            a.feed_scale
-        );
-        return ExitCode::FAILURE;
-    }
-    let feed_uses_stdin = a.feed.as_deref().is_some_and(|p| p.as_os_str() == "-");
-    let feed_out_uses_stdout = a.feed_out.as_deref().is_some_and(|p| p.as_os_str() == "-");
-    let control_uses_stdio = matches!(control_ep, Some(crate::net_control::ControlEndpoint::Stdio));
-    if control_uses_stdio && (feed_uses_stdin || feed_out_uses_stdout) {
-        eprintln!("error: `--control stdio` cannot be combined with `--feed -` or `--feed-out -`");
-        return ExitCode::FAILURE;
-    }
-    if a.feed.is_some() && a.feed_map.is_empty() {
-        eprintln!("error: `--feed` requires at least one `--feed-map <IF=NODE.PORT>`");
-        return ExitCode::FAILURE;
-    }
-    let feed_mode = match a.feed_mode {
-        CliFeedMode::Replace => sysml_net::feed::FeedMode::Replace,
-        CliFeedMode::Overlay => sysml_net::feed::FeedMode::Overlay,
-    };
-    let feed_ptp = match a.feed_ptp {
-        CliFeedPtp::Channel => sysml_net::feed::ExternalPtpMode::Channel,
-        CliFeedPtp::PassAsData => sysml_net::feed::ExternalPtpMode::PassAsData,
-        CliFeedPtp::Ignore => sysml_net::feed::ExternalPtpMode::Ignore,
-    };
-    let feed_config = if !a.feed_map.is_empty() {
-        let mut ports = Vec::with_capacity(a.feed_map.len());
-        for raw in &a.feed_map {
-            match crate::net_control::parse_feed_map(raw, feed_mode, feed_ptp) {
-                Ok(p) => ports.push(p),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        Some(sysml_net::feed::FeedConfig {
-            ports,
-            feed_scale: a.feed_scale,
-            ..sysml_net::feed::FeedConfig::default()
-        })
-    } else {
-        None
-    };
-
-    let interactive =
-        a.feed.is_some() || a.feed_out.is_some() || control_ep.is_some() || a.speed > 0.0;
-    let sim_outcome = if interactive {
-        crate::net_control::run_interactive_net_sim(
-            spec,
-            stream,
-            capture,
-            crate::net_control::InteractiveOptions {
-                feed_in: a.feed.clone(),
-                feed_out: a.feed_out.clone(),
-                feed_config,
-                speed: a.speed,
-                control: control_ep,
-                start_paused: a.start_paused,
-            },
-        )
-    } else {
-        sysml_net::sim::simulate_with_capture(spec, stream, capture)
-    };
-    let (summary, mut obs, captured) = match sim_outcome {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+        None => sysml_net::sim::simulate_with_capture(spec, stream, capture)?,
     };
     // Warnings the simulator adds when it builds the network (routes, multicast tables).
-    for w in summary
-        .warnings
-        .iter()
-        .filter(|w| !spec_warnings.contains(w))
-    {
+    for w in summary.warnings.iter().filter(|w| !shown.contains(w)) {
         eprintln!("warning: {w}");
     }
     if let (Some(p), Some(c)) = (&a.pcapng, &captured) {
-        eprintln!(
-            "wrote {} ({} frames at {} ports)",
-            p.display(),
-            c.records,
-            c.ports.len()
-        );
+        let (path, ports) = (p.display(), c.ports.len());
+        eprintln!("wrote {path} ({} frames at {ports} ports)", c.records);
         header["captures"] = serde_json::json!([{
-            "path": p.display().to_string(),
+            "path": path.to_string(),
             "ports": c.ports,
             "format": "pcapng",
         }]);
     }
-    if let Err(e) = write_run(
-        &mut obs,
-        a.out.as_deref(),
-        stream.is_some(),
-        &header,
-        &summary,
-    ) {
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
-    }
-    explain_failures(&summary, a.out.as_deref());
-    if !control_uses_stdio && !feed_out_uses_stdout {
+    let out = a.out.as_deref();
+    write_run(&mut obs, out, stream.is_some(), &header, &summary)?;
+    explain_failures(&summary, out);
+    if !a.controls_by_stdio() && !is_stdio(&a.feed_out) {
         crate::output::print_json(&summary, pretty);
     }
-    if a.strict && summary.status.is_problem() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
+    Ok(!a.strict || !summary.status.is_problem())
+}
+
+/// The network to simulate, with the values of `--set`.
+fn sim_spec(a: &NetSimArgs) -> Result<sysml_net::spec::NetSpec, String> {
+    let units = net_units(&a.files)?;
+    let overrides = a.set.iter().map(|s| s.parse::<Override>());
+    let options = ElaborateOptions {
+        root: a.root.clone(),
+        overrides: overrides.collect::<Result<_, _>>()?,
+    };
+    Ok(through_model(elaborate_units(&units, &options)?))
+}
+
+fn print_code_defaults(spec: &sysml_net::spec::NetSpec) {
+    if spec.code_defaults.is_empty() {
+        return;
     }
+    eprintln!(
+        "warning: {} value(s) are not in the model or its library; the simulator used:",
+        spec.code_defaults.len()
+    );
+    for d in &spec.code_defaults {
+        eprintln!("  {d}");
+    }
+}
+
+/// The format of the tables when the run goes to a directory, and not to one JSONL file.
+fn table_format(a: &NetSimArgs) -> Result<Option<RunFormat>, String> {
+    let is_file = |out: &Path| {
+        let ending = out.extension().and_then(|e| e.to_str());
+        matches!(ending, Some("jsonl" | "json" | "ndjson"))
+    };
+    match (a.out.as_deref(), a.format.as_deref()) {
+        (None, Some(_)) => Err("--format needs --out".to_string()),
+        (None, None) | (Some(_), Some("jsonl")) => Ok(None),
+        (Some(_), Some(format)) => Ok(Some(format.parse()?)),
+        (Some(out), None) => Ok((!is_file(out)).then(RunFormat::best)),
+    }
+}
+
+fn capture_to(file: &Path, ports: &[String]) -> Result<sysml_net::sim::CaptureRequest, String> {
+    let writer = fs::File::create(file)
+        .map(std::io::BufWriter::new)
+        .and_then(sysml_net::capture::PcapNgWriter::new);
+    let writer = writer.map_err(|e| format!("failed to create '{}': {e}", file.display()))?;
+    Ok(sysml_net::sim::CaptureRequest {
+        ports: ports.to_vec(),
+        sink: Box::new(writer),
+    })
+}
+
+/// Whether a path is `-`: standard input or output.
+fn is_stdio(path: &Option<PathBuf>) -> bool {
+    path.as_deref().is_some_and(|p| p.as_os_str() == "-")
+}
+
+impl NetSimArgs {
+    fn controls_by_stdio(&self) -> bool {
+        self.control.as_deref().map(str::trim) == Some("stdio")
+    }
+}
+
+/// What a run with a feed, a control connection or a pace needs; `None` for a plain run.
+fn interactive_options(
+    a: &NetSimArgs,
+) -> Result<Option<crate::net_control::InteractiveOptions>, String> {
+    use crate::net_control::ControlEndpoint;
+    let control = a.control.as_deref().map(ControlEndpoint::parse);
+    let control = control.transpose()?;
+    if !a.speed.is_finite() || a.speed < 0.0 {
+        return Err(format!(
+            "`--speed` must be finite and >= 0, got {}",
+            a.speed
+        ));
+    }
+    if !a.feed_scale.is_finite() || a.feed_scale <= 0.0 {
+        let scale = a.feed_scale;
+        return Err(format!(
+            "`--feed-scale` must be finite and > 0, got {scale}"
+        ));
+    }
+    if a.controls_by_stdio() && (is_stdio(&a.feed) || is_stdio(&a.feed_out)) {
+        return Err(
+            "`--control stdio` cannot be combined with `--feed -` or `--feed-out -`".into(),
+        );
+    }
+    if a.feed.is_some() && a.feed_map.is_empty() {
+        return Err("`--feed` requires at least one `--feed-map <IF=NODE.PORT>`".into());
+    }
+    let feed_config = feed_config(a)?;
+    let is_plain = a.feed.is_none() && a.feed_out.is_none() && control.is_none() && a.speed == 0.0;
+    Ok((!is_plain).then(|| crate::net_control::InteractiveOptions {
+        feed_in: a.feed.clone(),
+        feed_out: a.feed_out.clone(),
+        feed_config,
+        speed: a.speed,
+        control,
+        start_paused: a.start_paused,
+    }))
+}
+
+fn feed_config(a: &NetSimArgs) -> Result<Option<sysml_net::feed::FeedConfig>, String> {
+    use sysml_net::feed::{ExternalPtpMode, FeedConfig, FeedMode};
+    let mode = match a.feed_mode {
+        CliFeedMode::Replace => FeedMode::Replace,
+        CliFeedMode::Overlay => FeedMode::Overlay,
+    };
+    let ptp = match a.feed_ptp {
+        CliFeedPtp::Channel => ExternalPtpMode::Channel,
+        CliFeedPtp::PassAsData => ExternalPtpMode::PassAsData,
+        CliFeedPtp::Ignore => ExternalPtpMode::Ignore,
+    };
+    let ports = a.feed_map.iter();
+    let ports = ports.map(|raw| crate::net_control::parse_feed_map(raw, mode, ptp));
+    let ports = ports.collect::<Result<Vec<_>, _>>()?;
+    Ok((!ports.is_empty()).then(|| FeedConfig {
+        ports,
+        feed_scale: a.feed_scale,
+        ..FeedConfig::default()
+    }))
 }
 
 /// Finishes a run directory, or writes the run to one JSONL file.
