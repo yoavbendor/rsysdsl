@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use sysml_ir::{
     Import, ImportWildcard, Model, Package, PackageMember, PartUsage, RequirementDef,
-    RequirementUsage, TbdPhase, VerificationReport, VerificationStatus,
+    RequirementUsage, Severity, TbdPhase, Verdict, VerificationReport,
 };
 
 use crate::tbd::{collect_tbd_ledger, overdue_at, TbdEntry};
@@ -24,7 +24,7 @@ use crate::validate::{discover_omg_stdlib, validate_sysml_units_with_lib};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditFinding {
     pub rule: String,
-    pub severity: String,
+    pub severity: Severity,
     pub element: String,
     pub message: String,
 }
@@ -133,7 +133,7 @@ pub struct RequirementVerdictCounts {
 pub struct RequirementEvaluation {
     /// `"<id> (<name>)"`, as in the other requirement lists.
     pub requirement: String,
-    pub verdict: crate::expr_eval::Verdict,
+    pub verdict: Verdict,
     pub constraints: Vec<crate::expr_eval::ConstraintOutcome>,
 }
 
@@ -196,13 +196,13 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
         .retain(|f| !READINESS_GATE_RULES.contains(&f.rule.as_str()));
     report.maturity = maturity;
     report.overdue_tbds = overdue_at(&report.tbd_ledger, maturity);
-    let severity = if strict { "error" } else { "warning" };
+    let severity = gate_severity(strict);
     let mut gate_failed = !report.overdue_tbds.is_empty();
 
     for e in &report.overdue_tbds {
         report.findings.push(AuditFinding {
             rule: "tbd-overdue".to_string(),
-            severity: severity.to_string(),
+            severity,
             element: e.element.clone(),
             message: format!(
                 "{} TBD due by `{}` is still open at maturity `{}`: {}",
@@ -219,7 +219,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "uncoupled-requirement".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "requirement has `satisfy` only (paper link, blast radius = 0); add `bind(...)` design bindings on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`".to_string(),
             });
@@ -228,7 +228,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "prose-only-requirement".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "leaf requirement has no `require_constraint`, no `Logic:` line, and no `#[sysml::tbd]`; add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd]`".to_string(),
             });
@@ -237,7 +237,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "no-requirements".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: "<model>".to_string(),
                 message: "model defines non-library parts but zero requirements; add `#[sysml::requirement]` definitions and `#[sysml::satisfy]` links".to_string(),
             });
@@ -249,7 +249,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "tautological-requirement".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "constrained requirement attributes are all static literal defaults (0 `evidence`, 0 `bind`); mark measured attributes `#[sysml::attr(..., evidence)]` without a default or bind via `#[sysml::satisfy(..., bind(...))]`".to_string(),
             });
@@ -258,7 +258,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "hollow-requirement-strict".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "hollow requirement comparison (measured value copied from limit) fails detailed maturity gate; mark measured attribute `#[sysml::attr(..., evidence)]` without a default".to_string(),
             });
@@ -267,7 +267,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "missing-safe-state".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "@SafetyGoal `safe_state` matches no modeled state in its scoped `StateDef`; add the matching state variant or align `safe_state`".to_string(),
             });
@@ -279,7 +279,7 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
             gate_failed = true;
             report.findings.push(AuditFinding {
                 rule: "unverified-release-requirement".to_string(),
-                severity: severity.to_string(),
+                severity,
                 element: el.clone(),
                 message: "constrained requirement lacks a passing verification verdict for release maturity; supply a `VerificationReport` with PASS verdicts covering all constrained requirements".to_string(),
             });
@@ -288,6 +288,14 @@ pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool
 
     if strict && gate_failed {
         report.ok = false;
+    }
+}
+
+/// A readiness gap fails a strict audit only.
+fn gate_severity(strict: bool) -> Severity {
+    match strict {
+        true => Severity::Error,
+        false => Severity::Warning,
     }
 }
 
@@ -378,7 +386,7 @@ fn audit_report(
         {
             findings.push(AuditFinding {
                 rule: format!("openmbee:{}", err.stage),
-                severity: "error".to_string(),
+                severity: Severity::Error,
                 element: format!("{}:{}:{}", err.unit, err.line, err.column),
                 message: err.message.clone(),
             });
@@ -391,11 +399,7 @@ fn audit_report(
             } else {
                 format!("openmbee:warning:{}", warn.stage)
             },
-            severity: if strict {
-                "error".to_string()
-            } else {
-                "warning".to_string()
-            },
+            severity: gate_severity(strict),
             element: format!("{}:{}:{}", warn.unit, warn.line, warn.column),
             message: warn.message.clone(),
         });
@@ -409,7 +413,7 @@ fn audit_report(
             orphan_requirements.push(label.clone());
             findings.push(AuditFinding {
                 rule: "orphan-requirement".to_string(),
-                severity: "error".to_string(),
+                severity: Severity::Error,
                 element: label,
                 message: format!(
                     "requirement `{}` has no `satisfy` link in any part or specification",
@@ -423,7 +427,7 @@ fn audit_report(
     if let Some(vrep) = verification {
         let mut passed_ids: BTreeSet<&str> = BTreeSet::new();
         for v in &vrep.verdicts {
-            if v.status == VerificationStatus::Pass {
+            if v.status == Verdict::Pass {
                 passed_ids.insert(v.req_id.as_str());
                 passed_ids.insert(v.req_name.as_str());
             }
@@ -437,7 +441,7 @@ fn audit_report(
                     unverified_constrained_requirements.push(label.clone());
                     findings.push(AuditFinding {
                         rule: "unverified-constrained-requirement".to_string(),
-                        severity: "error".to_string(),
+                        severity: Severity::Error,
                         element: label,
                         message: format!(
                             "constrained requirement `{req_id}` has no PASS verdict in verification report"
@@ -460,7 +464,7 @@ fn audit_report(
         hollow_requirements.push(label.clone());
         findings.push(AuditFinding {
             rule: "hollow-requirement".to_string(),
-            severity: "warning".to_string(),
+            severity: Severity::Warning,
             element: label,
             message: format!(
                 "constraint operands hold the same model value ({}): the measured value looks copied from the limit. Mark it `#[sysml::attr(..., evidence)]` without a default and let a verification case supply it",
@@ -476,15 +480,11 @@ fn audit_report(
     let requirement_evaluations = evaluate_requirements(model);
     let mut evaluation_errors = 0usize;
     for e in &requirement_evaluations {
-        for c in e
-            .constraints
-            .iter()
-            .filter(|c| c.verdict == crate::expr_eval::Verdict::Error)
-        {
+        for c in e.constraints.iter().filter(|c| c.verdict == Verdict::Error) {
             evaluation_errors += 1;
             findings.push(AuditFinding {
                 rule: "requirement-evaluation-error".to_string(),
-                severity: if strict { "error" } else { "warning" }.to_string(),
+                severity: gate_severity(strict),
                 element: e.requirement.clone(),
                 message: format!(
                     "constraint `{}` cannot be evaluated: {}",
@@ -509,7 +509,7 @@ fn audit_report(
             duplicate_req_ids = true;
             findings.push(AuditFinding {
                 rule: "duplicate-requirement-id".to_string(),
-                severity: "error".to_string(),
+                severity: Severity::Error,
                 element: format!("{req_id} ({})", e.display),
                 message: format!(
                     "duplicate requirement id `{req_id}` across model (also declared on `{first}`)"
@@ -533,10 +533,10 @@ fn audit_report(
     let mut requirements = RequirementVerdictCounts::default();
     for e in &requirement_evaluations {
         match e.verdict {
-            crate::expr_eval::Verdict::Pass => requirements.pass += 1,
-            crate::expr_eval::Verdict::Fail => requirements.fail += 1,
-            crate::expr_eval::Verdict::Unknown => requirements.unknown += 1,
-            crate::expr_eval::Verdict::Error => requirements.error += 1,
+            Verdict::Pass => requirements.pass += 1,
+            Verdict::Fail => requirements.fail += 1,
+            Verdict::Unknown | Verdict::NotApplicable => requirements.unknown += 1,
+            Verdict::Error => requirements.error += 1,
         }
     }
     let verification_summary = VerificationSummary {
@@ -1020,7 +1020,6 @@ fn satisfied_defs(idx: &ReqIndex<'_>) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr_eval::Verdict;
     use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt, TbdKind, TbdMark};
 
     /// A4: the audit reports what it could not verify, so a clean exit is not read as verified:
@@ -1263,7 +1262,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .any(|f| f.rule == "duplicate-requirement-id" && f.severity == "error"),
+                .any(|f| f.rule == "duplicate-requirement-id" && f.severity == Severity::Error),
             "{:#?}",
             report.findings
         );
@@ -1347,7 +1346,7 @@ mod tests {
             concept_rep
                 .findings
                 .iter()
-                .any(|f| f.rule == "uncoupled-requirement" && f.severity == "error"),
+                .any(|f| f.rule == "uncoupled-requirement" && f.severity == Severity::Error),
             "{:#?}",
             concept_rep.findings
         );
@@ -1355,7 +1354,7 @@ mod tests {
             concept_rep
                 .findings
                 .iter()
-                .any(|f| f.rule == "prose-only-requirement" && f.severity == "error"),
+                .any(|f| f.rule == "prose-only-requirement" && f.severity == Severity::Error),
             "{:#?}",
             concept_rep.findings
         );
@@ -1445,10 +1444,9 @@ mod tests {
         apply_maturity(&mut detailed_rep, TbdPhase::Release, true);
         assert!(!detailed_rep.ok);
         assert!(
-            detailed_rep
-                .findings
-                .iter()
-                .any(|f| f.rule == "unverified-release-requirement" && f.severity == "error"),
+            detailed_rep.findings.iter().any(
+                |f| f.rule == "unverified-release-requirement" && f.severity == Severity::Error
+            ),
             "{:#?}",
             detailed_rep.findings
         );
@@ -1458,7 +1456,7 @@ mod tests {
             vec![VerificationVerdict {
                 req_id: "SG-1".into(),
                 req_name: "TempSafetyReq".into(),
-                status: VerificationStatus::Pass,
+                status: Verdict::Pass,
                 scenario: "thermal_bench".into(),
                 satisfied_by: "Controller".into(),
                 evidence: serde_json::json!({ "measured_temp": 310.0 }),
@@ -1494,7 +1492,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .any(|f| f.rule == "no-requirements" && f.severity == "error"),
+                .any(|f| f.rule == "no-requirements" && f.severity == Severity::Error),
             "{:#?}",
             report.findings
         );

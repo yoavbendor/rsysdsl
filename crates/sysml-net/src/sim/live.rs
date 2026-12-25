@@ -364,7 +364,7 @@ impl LiveSim {
                 .iter()
                 .find(|v| v.id == r.id)
                 .map(|v| Evidence {
-                    pass: v.pass,
+                    status: v.status,
                     measured: v.measured.clone(),
                     limit: v.limit.clone(),
                 });

@@ -48,7 +48,7 @@ fn door_open_mid_cook_reaches_safe_state_within_limit() {
     let o = outcome(DOOR_OPEN_SCENARIO);
     assert!(o.report.all_passed, "{:#?}", o.report);
     let v = o.run.verdict("MW-004").unwrap();
-    assert!(v.pass);
+    assert!(v.status.is_pass());
     // Primary interlock 5 ms + HV relay 8 ms = 13 ms <= 20 ms.
     assert_eq!(v.evidence["actual_cutoff_latency_s"], 0.013);
     assert_eq!(v.evidence["door_opened_s"], 45.0);
@@ -82,9 +82,9 @@ fn broken_interlock_variant_fails_mw_004_only() {
     let o = outcome(BROKEN_INTERLOCK_SCENARIO);
     assert!(!o.report.all_passed);
     assert_eq!(o.report.failed, 1);
-    assert!(o.run.verdict("MW-001").unwrap().pass);
+    assert!(o.run.verdict("MW-001").unwrap().status.is_pass());
     let v = o.run.verdict("MW-004").unwrap();
-    assert!(!v.pass);
+    assert!(!v.status.is_pass());
     // First sample beyond the 20 ms limit after the door opened at 45 s.
     assert!((v.first_violation_s.unwrap() - 45.021).abs() < 1e-9);
     // The door-open event never reached the MCU: the oven kept cooking with the door open

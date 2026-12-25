@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sysml_ir::EvaluableRequirement;
+use sysml_ir::Verdict;
 
 /// When a monitor is sampled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,15 +219,18 @@ impl MonitorState {
         m: &Monitor<S>,
         scenario: &S,
         scenario_name: &str,
-    ) -> Verdict {
+    ) -> RequirementResult {
         let vacuous = self.samples > 0 && self.active_samples == 0;
-        let pass = self.pass && !vacuous;
+        let status = match vacuous {
+            true => Verdict::Unknown,
+            false => Verdict::of(self.pass),
+        };
         let message = if vacuous {
             format!(
                 "assumptions never met during scenario (0/{} active samples)",
                 self.samples
             )
-        } else if pass {
+        } else if self.pass {
             m.pass_message.clone()
         } else {
             m.fail_message.clone()
@@ -236,13 +240,13 @@ impl MonitorState {
             .first_violation_evidence
             .take()
             .unwrap_or_else(|| m.evidence.as_ref().map_or(Value::Null, |e| e(scenario)));
-        Verdict {
+        RequirementResult {
             scenario: scenario_name.to_string(),
             requirement_id: m.requirement_id.clone(),
             requirement_name: m.requirement_name.clone(),
             satisfied_by: m.satisfied_by.clone(),
             verified_by: m.verified_by.clone(),
-            pass,
+            status,
             sampling: m.sampling,
             samples: self.samples,
             active_samples,
@@ -256,7 +260,7 @@ impl MonitorState {
 
 /// Outcome of one requirement monitor over one scenario run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Verdict {
+pub struct RequirementResult {
     pub scenario: String,
     pub requirement_id: String,
     pub requirement_name: String,
@@ -264,7 +268,7 @@ pub struct Verdict {
     /// Name of the modeled `#[sysml::verification]` case when constructed via `Monitor::verified_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_by: Option<String>,
-    pub pass: bool,
+    pub status: Verdict,
     pub sampling: Sampling,
     pub samples: usize,
     /// Active samples where `assumptions_met()` held (omitted from JSON when equal to `samples`
@@ -279,14 +283,14 @@ pub struct Verdict {
     pub evidence: Value,
 }
 
-impl Default for Verdict {
+impl Default for RequirementResult {
     fn default() -> Self {
         Self {
             scenario: String::new(),
             requirement_id: String::new(),
             requirement_name: String::new(),
             satisfied_by: String::new(),
-            pass: false,
+            status: Verdict::Unknown,
             sampling: Sampling::AtEnd,
             samples: 0,
             active_samples: None,

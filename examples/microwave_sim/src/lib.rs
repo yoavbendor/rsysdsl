@@ -38,8 +38,7 @@
 use serde_json::json;
 use sysml_dsl::prelude::{Machine, SafetyGoal, SysmlItemCore};
 use sysml_ir::{
-    FmeaEntry, Quantity, SysmlItem, SysmlPart, VerificationReport, VerificationStatus,
-    VerificationVerdict,
+    FmeaEntry, Quantity, SysmlItem, SysmlPart, Verdict, VerificationReport, VerificationVerdict,
 };
 use sysml_sim::{rk4_step, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome};
 use sysml_std::prelude::useful_power_watts;
@@ -601,8 +600,8 @@ pub fn verification_report() -> VerificationReport {
                 }
             };
             let (m, names, evidence) = &mut merged[idx];
-            if v.status == VerificationStatus::Fail {
-                m.status = VerificationStatus::Fail;
+            if v.status == Verdict::Fail {
+                m.status = Verdict::Fail;
                 m.message = v.message.clone();
             }
             names.push(v.scenario.clone());

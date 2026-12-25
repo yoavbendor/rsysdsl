@@ -492,7 +492,7 @@ fn round3(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_ir::VerificationStatus;
+    use sysml_ir::Verdict;
 
     #[test]
     fn sysml_sim_run_records_trace_fault_and_phase_events() {
@@ -572,8 +572,8 @@ mod tests {
             .iter()
             .find(|v| v.req_id == "CLR-R057")
             .unwrap();
-        assert_eq!(hlr.status, VerificationStatus::Fail);
-        assert_eq!(dps.status, VerificationStatus::Fail);
+        assert_eq!(hlr.status, Verdict::Fail);
+        assert_eq!(dps.status, Verdict::Fail);
         // Compiled SysML state-machine guard routed faulted touchdown to AbortToLunarOrbit!
         assert_eq!(hlr.evidence["final_phase"], "abortToLunarOrbit");
     }

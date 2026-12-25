@@ -6,15 +6,16 @@
 //!
 //! All timestamps are exact integer nanoseconds (`SimTimeNs(u64)`) to avoid `f64` drift
 //! across multi-scale runs (nanosecond packet serialization over tens of seconds of servo
-//! convergence). Produces the exact same [`RunResult`] / [`Verdict`] / `VerificationReport`
+//! convergence). Produces the exact same [`RunResult`] / [`RequirementResult`] / `VerificationReport`
 //! contract as [`crate::run`], so `rsysdsl verify` and `rsysdsl trace-matrix` work unchanged.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::fmt;
+use sysml_ir::Verdict;
 
 use crate::monitor::MonitorState;
-use crate::{EventKind, Monitor, RunResult, Sampling, Trace, TraceEvent, Verdict};
+use crate::{EventKind, Monitor, RequirementResult, RunResult, Sampling, Trace, TraceEvent};
 
 /// Exact monotonic simulation timestamp in integer nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -170,7 +171,7 @@ impl<S: DesScenario> DesFault<S> {
 
 /// A runnable discrete-event verification scenario.
 ///
-/// Reuses [`Monitor`], [`Trace`], [`RunResult`], [`Verdict`], and [`crate::Registry`]
+/// Reuses [`Monitor`], [`Trace`], [`RunResult`], [`RequirementResult`], and [`crate::Registry`]
 /// so DES scenarios integrate directly with `rsysdsl verify` and `rsysdsl trace-matrix`.
 pub trait DesScenario: Sized + 'static {
     type Event;
@@ -403,7 +404,7 @@ pub fn run_des<S: DesScenario>(scenario: &mut S) -> RunResult {
     note_des_mode(scenario, end_s, &mut last_mode, &mut trace);
 
     let name = scenario.name().to_string();
-    let verdicts: Vec<Verdict> = monitors
+    let verdicts: Vec<RequirementResult> = monitors
         .iter()
         .zip(stats)
         .map(|(m, mut st)| {
@@ -421,7 +422,7 @@ pub fn run_des<S: DesScenario>(scenario: &mut S) -> RunResult {
         steps: events_processed,
         end_time_s: end_s,
         stopped_early,
-        pass: verdicts.iter().all(|v| v.pass),
+        status: Verdict::all(verdicts.iter().map(|v| v.status)),
         verdicts,
         trace,
     }
@@ -552,9 +553,9 @@ mod tests {
 
         assert_eq!(r1.steps, 10);
         assert!(!r1.stopped_early);
-        assert!(r1.verdict("REQ-COUNT").unwrap().pass);
+        assert!(r1.verdict("REQ-COUNT").unwrap().status.is_pass());
         let nf = r1.verdict("REQ-NO-FAULT").unwrap();
-        assert!(!nf.pass);
+        assert!(!nf.status.is_pass());
         // Fault injected at 5 ms, observed at the 6 ms periodic sample.
         assert!((nf.first_violation_s.unwrap() - 0.006).abs() < 1e-12);
         // Compact trace: 0, 2, 4, 6, 8, 10 ms = 6 samples (not 11).
@@ -585,7 +586,7 @@ mod tests {
         assert!(r.stopped_early);
         assert_eq!(r.steps, 3);
         assert!((r.end_time_s - 0.003).abs() < 1e-12);
-        assert!(r.verdict("REQ-NO-FAULT").unwrap().pass);
-        assert!(!r.verdict("REQ-COUNT").unwrap().pass);
+        assert!(r.verdict("REQ-NO-FAULT").unwrap().status.is_pass());
+        assert!(!r.verdict("REQ-COUNT").unwrap().status.is_pass());
     }
 }

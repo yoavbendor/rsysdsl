@@ -43,7 +43,10 @@ fn live_buckets_match_the_recorded_run() {
     // Same network, same verdicts.
     assert_eq!(live_summary.requirements.len(), summary.requirements.len());
     for (a, b) in live_summary.requirements.iter().zip(&summary.requirements) {
-        assert_eq!((a.id.as_str(), a.pass), (b.id.as_str(), b.pass));
+        assert_eq!(
+            (a.id.as_str(), a.status.is_pass()),
+            (b.id.as_str(), b.status.is_pass())
+        );
     }
     // The skeleton is the recorded bundle without its buckets.
     assert!(skel.live);

@@ -15,7 +15,7 @@
 
 use serde_json::json;
 use sysml_dsl::prelude::{Machine, SysmlItemCore};
-use sysml_ir::{Quantity, VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_ir::{Quantity, Verdict, VerificationReport, VerificationVerdict};
 use sysml_sim::{
     rk4_step, Crossing, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome, ZeroCrossing,
 };
@@ -514,8 +514,8 @@ pub fn verification_report() -> VerificationReport {
                 }
             };
             let (m, names, evidence) = &mut merged[idx];
-            if v.status == VerificationStatus::Fail {
-                m.status = VerificationStatus::Fail;
+            if v.status == Verdict::Fail {
+                m.status = Verdict::Fail;
                 m.message = v.message.clone();
             }
             names.push(v.scenario.clone());
@@ -540,18 +540,18 @@ mod tests {
     #[test]
     fn nominal_wash_cycle_completes_and_passes_all_requirements() {
         let out = run_scenario(NOMINAL_SCENARIO, WashConfig::nominal());
-        assert!(out.run.pass, "verdicts: {:?}", out.run.verdicts);
+        assert!(out.run.status.is_pass(), "verdicts: {:?}", out.run.verdicts);
         assert!(out.run.stopped_early, "cycle should finish before 3600 s");
-        assert!(out.run.verdict("DW-001").unwrap().pass);
-        assert!(out.run.verdict("DW-002").unwrap().pass);
-        assert!(out.run.verdict("DW-003").unwrap().pass);
+        assert!(out.run.verdict("DW-001").unwrap().status.is_pass());
+        assert!(out.run.verdict("DW-002").unwrap().status.is_pass());
+        assert!(out.run.verdict("DW-003").unwrap().status.is_pass());
     }
 
     #[test]
     fn door_open_mid_wash_pauses_and_resumes_safely() {
         let out = run_scenario(DOOR_OPEN_SCENARIO, WashConfig::door_open_pause());
-        assert!(out.run.pass, "verdicts: {:?}", out.run.verdicts);
-        assert!(out.run.verdict("DW-004").unwrap().pass);
+        assert!(out.run.status.is_pass(), "verdicts: {:?}", out.run.verdicts);
+        assert!(out.run.verdict("DW-004").unwrap().status.is_pass());
         assert!(out
             .run
             .trace
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn flood_fault_transitions_to_drain_and_idle() {
         let out = run_scenario(FLOOD_FAULT_SCENARIO, WashConfig::flood_fault());
-        assert!(out.run.pass, "verdicts: {:?}", out.run.verdicts);
+        assert!(out.run.status.is_pass(), "verdicts: {:?}", out.run.verdicts);
         assert!(out.run.trace.events.iter().any(|e| e.name == "floodFault"));
     }
 }

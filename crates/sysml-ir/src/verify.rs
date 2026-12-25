@@ -3,21 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Pass/fail verdict status for a requirement verification check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerificationStatus {
-    Pass,
-    Fail,
-    Skipped,
-}
+use crate::Verdict;
 
 /// Traceable verification result linked directly to a SysML requirement ID.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationVerdict {
     pub req_id: String,
     pub req_name: String,
-    pub status: VerificationStatus,
+    pub status: Verdict,
     pub scenario: String,
     pub satisfied_by: String,
     pub evidence: serde_json::Value,
@@ -30,26 +23,20 @@ pub struct VerificationReport {
     pub model: String,
     pub passed: usize,
     pub failed: usize,
-    /// None failed and none was skipped.
+    /// There are verdicts, and each is a pass.
     pub all_passed: bool,
     pub verdicts: Vec<VerificationVerdict>,
 }
 
 impl VerificationReport {
     pub fn from_verdicts(model: impl Into<String>, verdicts: Vec<VerificationVerdict>) -> Self {
-        let passed = verdicts
-            .iter()
-            .filter(|v| v.status == VerificationStatus::Pass)
-            .count();
-        let failed = verdicts
-            .iter()
-            .filter(|v| v.status == VerificationStatus::Fail)
-            .count();
+        let count = |status| verdicts.iter().filter(|v| v.status == status).count();
+        let (passed, failed) = (count(Verdict::Pass), count(Verdict::Fail));
         Self {
             model: model.into(),
             passed,
             failed,
-            all_passed: passed == verdicts.len(),
+            all_passed: Verdict::all(verdicts.iter().map(|v| v.status)).is_pass(),
             verdicts,
         }
     }

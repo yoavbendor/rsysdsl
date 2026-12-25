@@ -199,7 +199,7 @@ fn a_node_with_two_ports_keeps_a_clock_per_network() {
     assert!((31..=33).contains(&a.syncs_received), "{a:?}");
     assert!((126..=130).contains(&b.syncs_received), "{b:?}");
     assert!(
-        r.requirements.iter().all(|q| q.pass),
+        r.requirements.iter().all(|q| q.status.is_pass()),
         "{:?}",
         r.requirements
     );
@@ -249,7 +249,14 @@ fn a_gps_step_moves_only_the_utc_domain() {
     let mut log = with_gps_step(two_networks(), -0.004);
     log.sim.trace_level = TraceLevel::Events;
     let (r, obs) = simulate(log.to_spec().unwrap()).unwrap();
-    let pass = |id: &str| r.requirements.iter().find(|q| q.id == id).unwrap().pass;
+    let pass = |id: &str| {
+        r.requirements
+            .iter()
+            .find(|q| q.id == id)
+            .unwrap()
+            .status
+            .is_pass()
+    };
     assert!(!pass("Utc"), "a 4 ms jump breaks 1 us");
     assert!(pass("Mono"));
     assert!(clock(&r, "logger", "utc").max_abs_offset_after_settle_s > 3.9e-3);
@@ -411,7 +418,7 @@ fn a_clock_follows_only_the_domains_it_names() {
     let spec = net.to_spec().unwrap();
     let (r, _) = simulate(spec).unwrap();
     assert!(
-        r.requirements.iter().all(|q| q.pass),
+        r.requirements.iter().all(|q| q.status.is_pass()),
         "{:?}",
         r.requirements
     );
@@ -596,7 +603,7 @@ fn sysml_says_the_same() {
     assert_eq!(spec.streams[0].listener_port, Some(1));
     round_trip(&spec);
     let (r, _) = simulate(spec).unwrap();
-    assert!(r.requirements[0].pass, "{:?}", r.requirements);
+    assert!(r.requirements[0].status.is_pass(), "{:?}", r.requirements);
     assert_eq!(clock(&r, "logger", "utc").servo_state, "locked");
     assert!(r.streams[0].frames_delivered >= 249);
 }

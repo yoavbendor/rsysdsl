@@ -1,407 +1,381 @@
+//! Numbers and consequences: budgets, design spaces, coupling.
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use sysml_emit::{
     analyze_budgets, compute_blast_radius, compute_codependence, elevate_model, emit_model,
-    overall_not_applicable, render_blast_radius_markdown, render_budget_markdown,
-    render_codependence_markdown, render_elevate_markdown, render_reconcile_markdown,
-    render_refute_markdown, render_trade_study_markdown, render_what_if_markdown, BudgetLimits,
-    KgExport, ModelAspect, ReconcileSeverity, RefuteLimits,
+    render_blast_radius_markdown, render_budget_markdown, render_codependence_markdown,
+    render_elevate_markdown, render_reconcile_markdown, render_refute_markdown,
+    render_trade_study_markdown, render_what_if_markdown, BudgetLimits, KgExport, RangeSpec,
+    RefuteLimits, Severity, Verdict,
 };
 
-use crate::{
-    lifted_model, load_files_or_builtin, load_model, print_json, product_line_cmd,
-    read_units_with_std, report_unclassified, resolve_builtin_model, trace_log, LintFormat,
-};
+use super::CliAspect;
+use crate::output::{exit, show, write_file, Format, Outcome};
+use crate::source::{ProductSource, Source};
 
-pub(crate) fn cmd_elevate(
-    files: &[PathBuf],
-    model_name: &str,
-    format: LintFormat,
-    pretty: bool,
-) -> ExitCode {
-    let model = match load_files_or_builtin(files, model_name) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let report = elevate_model(&model);
-    match format {
-        LintFormat::Markdown => print!("{}", render_elevate_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
-    }
-    ExitCode::SUCCESS
+/// The design space that `trade-study`, `what-if` and `refute` search.
+#[derive(clap::Args)]
+pub(crate) struct Space {
+    /// Continuous design range `<Def.attr>=<lo>..<hi>` (bounds in the attribute's unit,
+    /// optionally written `1.5[kg]..2.5[kg]`); repeatable.
+    #[arg(long = "range")]
+    ranges: Vec<String>,
+
+    /// Context root(s) whose totals are reported and limited (default: the roots holding a
+    /// variation usage, else a ranged definition, else every root); repeatable.
+    #[arg(long = "context")]
+    contexts: Vec<String>,
+
+    /// Grid points per `--range` (endpoints included).
+    #[arg(long, default_value_t = 9)]
+    grid: usize,
 }
 
-pub(crate) fn cmd_slice(
-    aspect: ModelAspect,
-    files: &[PathBuf],
-    model_name: &str,
+impl Space {
+    fn ranges(&self) -> Result<Vec<RangeSpec>, String> {
+        self.ranges.iter().map(|r| r.parse()).collect()
+    }
+
+    fn options(self, limits: BudgetLimits) -> Result<sysml_emit::TradeOptions, String> {
+        Ok(sysml_emit::TradeOptions {
+            limits,
+            ranges: self.ranges()?,
+            contexts: self.contexts,
+            grid: self.grid,
+        })
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ElevateArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+}
+
+pub(crate) fn cmd_elevate(a: ElevateArgs, pretty: bool) -> Outcome {
+    let report = elevate_model(&a.source.load()?.model);
+    show(&report, a.format, render_elevate_markdown, None, pretty)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct SliceArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Domain aspect to project onto.
+    #[arg(long, value_enum)]
+    aspect: CliAspect,
+
+    /// Optional output `.sysml` file path (prints to stdout when omitted).
+    #[arg(short, long)]
     output: Option<PathBuf>,
-) -> ExitCode {
-    let model = match load_files_or_builtin(files, model_name) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+}
+
+pub(crate) fn cmd_slice(a: SliceArgs) -> Outcome {
+    let aspect = a.aspect.into();
+    let model = a.source.load()?.model;
     let (sliced, unclassified) = sysml_emit::slice_model_report(&model, aspect);
-    report_unclassified(&unclassified);
+    super::report_unclassified(&unclassified);
     let sysml = emit_model(&sliced);
-    if let Some(out) = output {
-        if let Some(parent) = out.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
-            }
-        }
-        if let Err(e) = fs::write(&out, &sysml) {
-            eprintln!("error: failed to write '{}': {e}", out.display());
-            return ExitCode::FAILURE;
-        }
-        eprintln!(
-            "wrote {} ({} bytes, aspect={})",
-            out.display(),
-            sysml.len(),
-            aspect.as_str()
-        );
-    } else {
+    let Some(out) = a.output else {
         print!("{sysml}");
-    }
-    ExitCode::SUCCESS
+        return Ok(ExitCode::SUCCESS);
+    };
+    write_file(&out, &sysml)?;
+    let (file, bytes, aspect) = (out.display(), sysml.len(), aspect.as_str());
+    eprintln!("wrote {file} ({bytes} bytes, aspect={aspect})");
+    Ok(ExitCode::SUCCESS)
 }
 
-fn parse_ranges(raw: &[String]) -> Result<Vec<sysml_emit::RangeSpec>, String> {
-    raw.iter().map(|r| r.parse()).collect()
-}
+#[derive(clap::Args)]
+pub(crate) struct RefuteArgs {
+    #[command(flatten)]
+    source: ProductSource,
 
-pub(crate) fn cmd_refute(
-    files: &[PathBuf],
-    model_name: &str,
-    limits: RefuteLimits,
-    (ranges, contexts, grid): (Vec<String>, Vec<String>, usize),
-    format: LintFormat,
+    /// Candidate limit on the total mass [kg] of the context roots (budget rollup).
+    #[arg(long)]
+    max_mass_kg: Option<f64>,
+
+    /// Candidate limit on the total power [W] of the context roots (budget rollup).
+    #[arg(long)]
+    max_power_w: Option<f64>,
+
+    /// Candidate limit on the total cost of the context roots (budget rollup).
+    #[arg(long)]
+    max_cost_usd: Option<f64>,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    /// Exit with non-zero code if the requirement set is refuted (UNSAT; `not_applicable` exits 0).
+    #[arg(long)]
     strict: bool,
-    pretty: bool,
-) -> ExitCode {
-    let model = match load_files_or_builtin(files, model_name) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let ranges = match parse_ranges(&ranges) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
+
+    #[command(flatten)]
+    space: Space,
+}
+
+pub(crate) fn cmd_refute(a: RefuteArgs, pretty: bool) -> Outcome {
     let opts = sysml_emit::RefuteOptions {
-        limits,
-        ranges,
-        contexts,
-        grid,
+        limits: RefuteLimits {
+            max_mass_kg: a.max_mass_kg,
+            max_power_w: a.max_power_w,
+            max_cost_usd: a.max_cost_usd,
+        },
+        ranges: a.space.ranges()?,
+        contexts: a.space.contexts,
+        grid: a.space.grid,
     };
-    let report = match sysml_emit::refute_with(&model, &opts) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    match format {
-        LintFormat::Markdown => print!("{}", render_refute_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
-    }
-    if strict && report.status == sysml_emit::RefuteStatus::Refuted {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    let report = sysml_emit::refute_with(&a.source.load()?, &opts)?;
+    show(&report, a.format, render_refute_markdown, None, pretty)?;
+    Ok(exit(!a.strict || report.status != Verdict::Fail))
 }
 
-fn trade_options(
-    limits: BudgetLimits,
-    (ranges, contexts, grid): (Vec<String>, Vec<String>, usize),
-) -> Result<sysml_emit::TradeOptions, String> {
-    Ok(sysml_emit::TradeOptions {
-        limits,
-        ranges: parse_ranges(&ranges)?,
-        contexts,
-        grid,
-    })
+#[derive(clap::Args)]
+pub(crate) struct TradeStudyArgs {
+    #[command(flatten)]
+    source: ProductSource,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    /// Optional maximum mass [kg].
+    #[arg(long)]
+    max_mass_kg: Option<f64>,
+
+    /// Optional maximum power [W].
+    #[arg(long)]
+    max_power_w: Option<f64>,
+
+    /// Optional limit on the total cost of the context roots.
+    #[arg(long)]
+    max_cost_usd: Option<f64>,
+
+    #[command(flatten)]
+    space: Space,
 }
 
-pub(crate) fn cmd_trade_study(
-    files: &[PathBuf],
-    model_name: &str,
-    format: LintFormat,
-    limits: BudgetLimits,
-    space: (Vec<String>, Vec<String>, usize),
-    pretty: bool,
-) -> ExitCode {
-    let model = match load_files_or_builtin(files, model_name) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
+pub(crate) fn cmd_trade_study(a: TradeStudyArgs, pretty: bool) -> Outcome {
+    let limits = BudgetLimits {
+        max_mass_kg: a.max_mass_kg,
+        max_power_w: a.max_power_w,
+        max_cost_usd: a.max_cost_usd,
+        ..Default::default()
     };
-    let report = match trade_options(limits, space)
-        .and_then(|o| sysml_emit::run_trade_study_with(&model, &o))
-    {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    match format {
-        LintFormat::Markdown => print!("{}", render_trade_study_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
-    }
-    ExitCode::SUCCESS
+    let opts = a.space.options(limits)?;
+    let report = sysml_emit::run_trade_study_with(&a.source.load()?, &opts)?;
+    show(&report, a.format, render_trade_study_markdown, None, pretty)?;
+    Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn cmd_what_if(
-    files: &[PathBuf],
-    model_name: &str,
+#[derive(clap::Args)]
+pub(crate) struct WhatIfArgs {
+    #[command(flatten)]
+    source: ProductSource,
+
+    /// Perturbation percentage (±%, default 10.0); ignored for `--range` parameters.
+    #[arg(long, default_value_t = 10.0)]
     delta_pct: f64,
-    format: LintFormat,
-    space: (Vec<String>, Vec<String>, usize),
-    pretty: bool,
-) -> ExitCode {
-    let model = match load_files_or_builtin(files, model_name) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let report = match trade_options(BudgetLimits::default(), space)
-        .and_then(|o| sysml_emit::run_what_if_with(&model, delta_pct, &o))
-    {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    match format {
-        LintFormat::Markdown => print!("{}", render_what_if_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
-    }
-    ExitCode::SUCCESS
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    #[command(flatten)]
+    space: Space,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_reconcile(
-    kg_path: &Path,
-    files: &[PathBuf],
-    model_name: &str,
-    corpus_dir: Option<&Path>,
-    format: LintFormat,
+pub(crate) fn cmd_what_if(a: WhatIfArgs, pretty: bool) -> Outcome {
+    let opts = a.space.options(BudgetLimits::default())?;
+    let report = sysml_emit::run_what_if_with(&a.source.load()?, a.delta_pct, &opts)?;
+    show(&report, a.format, render_what_if_markdown, None, pretty)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct BudgetArgs {
+    #[command(flatten)]
+    source: ProductSource,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    /// Maximum allowed critical-path latency [ms].
+    #[arg(long)]
+    max_latency_ms: Option<f64>,
+
+    /// Minimum required pipeline FPS.
+    #[arg(long)]
+    min_fps: Option<f64>,
+
+    /// Maximum allowed total power [W].
+    #[arg(long)]
+    max_power_w: Option<f64>,
+
+    /// Maximum allowed total mass [kg].
+    #[arg(long)]
+    max_mass_kg: Option<f64>,
+
+    /// Maximum allowed BOM cost [USD].
+    #[arg(long)]
+    max_cost_usd: Option<f64>,
+
+    /// Exit 1 unless `ok`: every domain with a limit must be `pass` (`fail` or `incomplete` exit 1).
+    /// `ok` is also false when every domain is `not_applicable` (nothing to check); that case still exits 0.
+    #[arg(long)]
     strict: bool,
+}
+
+pub(crate) fn cmd_budget(a: BudgetArgs, pretty: bool) -> Outcome {
+    let limits = BudgetLimits {
+        max_latency_ms: a.max_latency_ms,
+        min_fps: a.min_fps,
+        max_power_w: a.max_power_w,
+        max_mass_kg: a.max_mass_kg,
+        max_cost_usd: a.max_cost_usd,
+    };
+    let report = analyze_budgets(&a.source.load()?, &limits);
+    show(&report, a.format, render_budget_markdown, None, pretty)?;
+    // Without a limit nothing is checked: that is no pass, but no error of the model either.
+    Ok(exit(!a.strict || !report.status.is_problem()))
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ReconcileArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Path to `kg_export.json` produced by `tools/corpus_kg/`.
+    #[arg(long)]
+    kg: PathBuf,
+
+    /// Optional corpus directory containing `manifest.json` for stale-document detection.
+    #[arg(long)]
+    corpus_dir: Option<PathBuf>,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    /// Exit with non-zero code on any error OR warning (alias drift, missing entity, unresolved conflict).
+    #[arg(long)]
+    strict: bool,
+
+    /// Minimum percentage of KG entities the model must match (`matched / kg entities`).
+    /// Below it the status is `incomplete` and the run exits non-zero.
+    #[arg(long, default_value_t = sysml_emit::DEFAULT_MIN_ENTITY_COVERAGE_PCT)]
     min_entity_coverage: f64,
-    pretty: bool,
-) -> ExitCode {
-    if !(0.0..=100.0).contains(&min_entity_coverage) {
-        eprintln!("error: --min-entity-coverage must be between 0 and 100");
-        return ExitCode::from(2);
-    }
-    let kg_raw = match fs::read_to_string(kg_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!(
-                "error: failed to read KG export '{}': {e}",
-                kg_path.display()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let kg: KgExport = match serde_json::from_str(&kg_raw) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("error: invalid KG JSON '{}': {e}", kg_path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let model = if !files.is_empty() {
-        match read_units_with_std(files).and_then(|units| lifted_model(&units)) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        match resolve_builtin_model(model_name) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
-
-    let report =
-        sysml_emit::reconcile_model_with_min_coverage(&model, &kg, corpus_dir, min_entity_coverage);
-    match format {
-        LintFormat::Markdown => print!("{}", render_reconcile_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
-    }
-    let has_warn = report
-        .findings
-        .iter()
-        .any(|f| f.severity == ReconcileSeverity::Warning);
-    if !report.ok || (strict && has_warn) {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
-pub(crate) fn cmd_budget(
-    files: &[PathBuf],
-    model_name: &str,
-    format: LintFormat,
-    limits: BudgetLimits,
-    strict: bool,
-    pretty: bool,
-) -> ExitCode {
-    let model = if !files.is_empty() {
-        match read_units_with_std(files).and_then(|units| lifted_model(&units)) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        match resolve_builtin_model(model_name) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
-    let model = match product_line_cmd::apply_product(model) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let report = analyze_budgets(&model, &limits);
-    match format {
-        LintFormat::Markdown => print!("{}", render_budget_markdown(&report)),
-        LintFormat::Json => print_json(&report, pretty),
+pub(crate) fn cmd_reconcile(a: ReconcileArgs, pretty: bool) -> Outcome {
+    if !(0.0..=100.0).contains(&a.min_entity_coverage) {
+        return Err("--min-entity-coverage must be between 0 and 100".into());
     }
-    // Nothing to check at all (every domain `not_applicable`) keeps the exit code it had before:
-    // `ok` is false there, so it does not read as a pass, but `--strict` does not start to fail.
-    if strict && !report.ok && !overall_not_applicable(&report) {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    let kg_file = a.kg.display();
+    let kg = fs::read_to_string(&a.kg)
+        .map_err(|e| format!("failed to read KG export '{kg_file}': {e}"))?;
+    let kg: KgExport =
+        serde_json::from_str(&kg).map_err(|e| format!("invalid KG JSON '{kg_file}': {e}"))?;
+    let report = sysml_emit::reconcile_model_with_min_coverage(
+        &a.source.load()?.model,
+        &kg,
+        a.corpus_dir.as_deref(),
+        a.min_entity_coverage,
+    );
+    show(&report, a.format, render_reconcile_markdown, None, pretty)?;
+    let warned = |f: &sysml_emit::ReconcileFinding| f.severity == Severity::Warning;
+    Ok(exit(
+        report.ok && !(a.strict && report.findings.iter().any(warned)),
+    ))
 }
 
-pub(crate) fn cmd_blast_radius(
-    req: &str,
-    files: &[PathBuf],
-    model: &str,
-    format: &str,
+#[derive(clap::Args)]
+pub(crate) struct BlastRadiusArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Requirement ID, name, or `Package::Name` to analyze.
+    #[arg(long)]
+    req: String,
+
+    /// Output format: json or markdown.
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+
+    /// Fail with exit code 1 if the requirement has zero design/test coupling (`!design_coupled`).
+    #[arg(long)]
     strict: bool,
-    pretty: bool,
-) -> ExitCode {
-    let is_markdown = match format.to_ascii_lowercase().as_str() {
-        "json" => false,
-        "markdown" | "md" => true,
-        other => {
-            eprintln!("error: unknown format '{other}' (expected 'json' or 'markdown')");
-            return ExitCode::from(2);
-        }
-    };
-    let (label, ir_model) = match load_model(model, files) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
+}
 
-    let report = compute_blast_radius(label, &ir_model, req);
-    if is_markdown {
-        let md = render_blast_radius_markdown(&report);
-        trace_log::emit_output("markdown", &md);
-        print!("{md}");
-    } else {
-        print_json(&report, pretty);
-    }
-
+pub(crate) fn cmd_blast_radius(a: BlastRadiusArgs, pretty: bool) -> Outcome {
+    let loaded = a.source.load()?;
+    let report = compute_blast_radius(loaded.label, &loaded.model, &a.req);
+    show(
+        &report,
+        a.format,
+        render_blast_radius_markdown,
+        None,
+        pretty,
+    )?;
+    let (req, model) = (&a.req, &report.model);
     if !report.found {
-        eprintln!(
-            "error: requirement '{}' not found in model '{}'",
-            req, report.model
-        );
-        ExitCode::from(2)
-    } else if strict && !report.design_coupled {
-        eprintln!(
-            "error: requirement '{}' has zero design/test coupling (paper satisfy)",
-            req
-        );
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
+        return Err(format!("requirement '{req}' not found in model '{model}'"));
     }
+    if a.strict && !report.design_coupled {
+        eprintln!("error: requirement '{req}' has zero design/test coupling (paper satisfy)");
+        return Ok(exit(false));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn cmd_codependence(
-    reqs: &[String],
-    files: &[PathBuf],
-    model: &str,
+#[derive(clap::Args)]
+pub(crate) struct CodependenceArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Optional requirement ID(s) or name(s) (0 = full model matrix, 1 = all peers of that req, 2+ = pairwise).
+    #[arg(long = "req")]
+    reqs: Vec<String>,
+
+    /// Perturbation percentage for `what-if` sensitivity tension detection (default 10%).
+    #[arg(long, default_value_t = 10.0)]
     delta_pct: f64,
-    format: &str,
-    pretty: bool,
-) -> ExitCode {
-    let is_markdown = match format.to_ascii_lowercase().as_str() {
-        "json" => false,
-        "markdown" | "md" => true,
-        other => {
-            eprintln!("error: unknown format '{other}' (expected 'json' or 'markdown')");
-            return ExitCode::from(2);
-        }
-    };
-    if !delta_pct.is_finite() || delta_pct < 0.0 {
-        eprintln!("error: --delta-pct must be a finite non-negative number");
-        return ExitCode::from(2);
-    }
-    let (label, ir_model) = match load_model(model, files) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
 
-    let report = compute_codependence(label, &ir_model, reqs, delta_pct);
-    if is_markdown {
-        let md = render_codependence_markdown(&report);
-        trace_log::emit_output("markdown", &md);
-        print!("{md}");
-    } else {
-        print_json(&report, pretty);
-    }
+    /// Output format: json or markdown.
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+}
 
+pub(crate) fn cmd_codependence(a: CodependenceArgs, pretty: bool) -> Outcome {
+    if !a.delta_pct.is_finite() || a.delta_pct < 0.0 {
+        return Err("--delta-pct must be a finite non-negative number".into());
+    }
+    let loaded = a.source.load()?;
+    let report = compute_codependence(loaded.label, &loaded.model, &a.reqs, a.delta_pct);
+    show(
+        &report,
+        a.format,
+        render_codependence_markdown,
+        None,
+        pretty,
+    )?;
     if !report.missing_requirements.is_empty() {
-        eprintln!(
-            "error: requirement(s) not found in model '{}': {}",
-            report.model,
-            report.missing_requirements.join(", ")
-        );
-        ExitCode::from(2)
-    } else {
-        ExitCode::SUCCESS
+        let missing = report.missing_requirements.join(", ");
+        let model = &report.model;
+        return Err(format!(
+            "requirement(s) not found in model '{model}': {missing}"
+        ));
     }
+    Ok(ExitCode::SUCCESS)
 }

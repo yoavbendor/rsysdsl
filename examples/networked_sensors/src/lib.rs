@@ -14,8 +14,8 @@ use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::observe::Observer;
 use sysml_net::sim::RunSummary;
 use sysml_sim::{
-    EventKind, RegisteredScenario, RunResult, Sampling, ScenarioOutcome, Signal, Trace, TraceEvent,
-    Verdict,
+    EventKind, RegisteredScenario, RequirementResult, RunResult, Sampling, ScenarioOutcome, Signal,
+    Trace, TraceEvent,
 };
 
 pub const MODEL_NAME: &str = "NetworkedSensorsModel";
@@ -157,14 +157,14 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
         }
     }
 
-    let verdicts: Vec<Verdict> = summary
+    let verdicts: Vec<RequirementResult> = summary
         .requirements
         .iter()
-        .map(|r| Verdict {
+        .map(|r| RequirementResult {
             scenario: BASELINE_SCENARIO.to_string(),
             requirement_id: r.id.clone(),
             requirement_name: r.id.clone(),
-            pass: r.pass,
+            status: r.status,
             sampling: Sampling::AtEnd,
             samples: 1,
             message: format!("measured {}; limit {}", r.measured, r.limit),
@@ -180,7 +180,7 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
         steps: SAMPLES,
         end_time_s: duration,
         stopped_early: false,
-        pass: summary.pass,
+        status: summary.status,
         verdicts,
         trace: Trace {
             time_s,

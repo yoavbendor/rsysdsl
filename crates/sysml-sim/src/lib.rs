@@ -7,7 +7,7 @@
 //! - [`rk4_step`] / [`ZeroCrossing`]: continuous dynamics and event detection so the
 //!   model's generated `step_with(...)` state machines can fire mid-run.
 //! - [`Monitor`]: requirement checks (closures or `EvaluableRequirement::evaluate()`),
-//!   sampled every step or once at the end, producing a [`Verdict`] each.
+//!   sampled every step or once at the end, producing a [`RequirementResult`] each.
 //! - [`run`]: executes a scenario and returns a [`RunResult`] (JSON [`Trace`] + verdicts).
 //! - [`Registry`]: named scenarios for `rsysdsl verify --scenario <name>`.
 
@@ -19,12 +19,13 @@ mod monitor;
 mod registry;
 
 pub use integrate::{rk4_step, Crossing, ZeroCrossing};
-pub use monitor::{Monitor, Sampling, Verdict};
+pub use monitor::{Monitor, RequirementResult, Sampling};
 pub use registry::{RegisteredScenario, Registry, ScenarioOutcome};
 
 use monitor::MonitorState;
 use serde::{Deserialize, Serialize};
-use sysml_ir::{VerificationReport, VerificationStatus, VerificationVerdict};
+pub use sysml_ir::Verdict;
+use sysml_ir::{VerificationReport, VerificationVerdict};
 
 /// A time-triggered fault: `apply` mutates the scenario once, at the first sample with
 /// `t >= at_s` (before that sample is observed and before the next step).
@@ -167,8 +168,8 @@ pub struct RunResult {
     pub end_time_s: f64,
     /// `true` when `is_done` ended the run before `duration()`.
     pub stopped_early: bool,
-    pub pass: bool,
-    pub verdicts: Vec<Verdict>,
+    pub status: Verdict,
+    pub verdicts: Vec<RequirementResult>,
     pub trace: Trace,
 }
 
@@ -177,7 +178,7 @@ impl RunResult {
         serde_json::to_string(self).expect("RunResult serializes")
     }
 
-    pub fn verdict(&self, requirement_id: &str) -> Option<&Verdict> {
+    pub fn verdict(&self, requirement_id: &str) -> Option<&RequirementResult> {
         self.verdicts
             .iter()
             .find(|v| v.requirement_id == requirement_id)
@@ -191,11 +192,7 @@ impl RunResult {
             .map(|v| VerificationVerdict {
                 req_id: v.requirement_id.clone(),
                 req_name: v.requirement_name.clone(),
-                status: if v.pass {
-                    VerificationStatus::Pass
-                } else {
-                    VerificationStatus::Fail
-                },
+                status: v.status,
                 scenario: v.scenario.clone(),
                 satisfied_by: v.satisfied_by.clone(),
                 evidence: v.evidence.clone(),
@@ -259,7 +256,7 @@ pub fn run<S: Scenario>(scenario: &mut S) -> RunResult {
     note_mode(scenario, t, &mut last_mode, &mut trace);
 
     let name = scenario.name().to_string();
-    let verdicts: Vec<Verdict> = monitors
+    let verdicts: Vec<RequirementResult> = monitors
         .iter()
         .zip(stats)
         .map(|(m, mut st)| {
@@ -277,7 +274,7 @@ pub fn run<S: Scenario>(scenario: &mut S) -> RunResult {
         steps: k,
         end_time_s: t,
         stopped_early: k < max_steps,
-        pass: verdicts.iter().all(|v| v.pass),
+        status: Verdict::all(verdicts.iter().map(|v| v.status)),
         verdicts,
         trace,
     }

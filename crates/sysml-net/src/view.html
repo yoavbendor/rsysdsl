@@ -276,8 +276,8 @@ function renderVerdicts() {
   if (B.live && !B.summary) { $("verdicts").innerHTML = `<li class="sub">Verdicts come when the run ends.</li>`; return; }
   const reqs = (B.summary && B.summary.requirements) || [];
   $("verdicts").innerHTML = reqs.map((r) => {
-    const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
-    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span>${whereItFailed(r)}</li>`;
+    const st = { pass: { v: "--good", icon: "✓" }, unknown: { v: "--warning", icon: "?" } }[r.status] || { v: "--critical", icon: "✕" };
+    return `<li title="${esc(r.measured || "")}">${badge(st, esc(`${r.id} ${r.status}`))}<span class="sub">${esc(r.measured || "")}</span>${whereItFailed(r)}</li>`;
   }).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
 }
 renderVerdicts();

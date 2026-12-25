@@ -106,8 +106,8 @@ fn the_last_live_values_are_the_summary_and_the_evidence_is_the_verdict() {
         let r = m.requirements.iter().find(|r| r.id == v.id).unwrap();
         let e = r.evidence.as_ref().unwrap();
         assert_eq!(
-            (e.pass, &e.measured, &e.limit),
-            (v.pass, &v.measured, &v.limit)
+            (e.status.is_pass(), &e.measured, &e.limit),
+            (v.status.is_pass(), &v.measured, &v.limit)
         );
     }
 }

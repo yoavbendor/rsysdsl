@@ -104,7 +104,7 @@ fn zero_crossing_fires_mode_change_mid_run() {
     assert_eq!(modes[1].0, "low");
     assert!((modes[1].1 - 0.7).abs() < 1e-12, "first sample after ln 2");
     let v = r.verdict("DECAY-001").unwrap();
-    assert!(v.pass);
+    assert!(v.status.is_pass());
     assert_eq!(v.samples, 51);
     assert_eq!(v.min_margin, Some(xs_last(&r)));
 }
@@ -178,7 +178,7 @@ fn monitor_records_first_violation_at_the_right_step() {
     let r = run(&mut s);
     // x = 0.4 at k = 4 is the first sample above 0.35.
     let every = r.verdict("RAMP-001").unwrap();
-    assert!(!every.pass);
+    assert!(!every.status.is_pass());
     assert_eq!(every.first_violation_s, Some(0.4));
     // is_done stops the run once x > 0.85, i.e. at t = 0.9 (k = 9).
     assert!(r.stopped_early);
@@ -189,7 +189,7 @@ fn monitor_records_first_violation_at_the_right_step() {
     let end = r.verdict("RAMP-002").unwrap();
     assert_eq!(end.requirement_name, "RampLimit");
     assert_eq!(end.samples, 1);
-    assert!(!end.pass);
+    assert!(!end.status.is_pass());
     assert_eq!(end.message, "too high");
     assert!((end.first_violation_s.unwrap() - 0.9).abs() < 1e-12);
 
@@ -227,7 +227,7 @@ fn fault_schedule_applies_at_its_time() {
         frozen: false,
     });
     let r = run(&mut s);
-    assert!(r.pass, "x frozen at 0.3 never exceeds 0.35");
+    assert!(r.status.is_pass(), "x frozen at 0.3 never exceeds 0.35");
     assert!((s.0.x - 0.3).abs() < 1e-12);
     assert_eq!(r.steps, 10);
     assert_eq!(
@@ -398,7 +398,7 @@ fn evidence_at_violation_and_substep_event_time_are_recorded() {
     };
     let res = run(&mut s);
     let v = res.verdict("LIM-1").unwrap();
-    assert!(!v.pass);
+    assert!(!v.status.is_pass());
     // At end of run x is 0.0, but evidence_at_violation captured the first failing sample (x = 0.6 at t = 0.3)
     let captured_x = v.evidence["x"].as_f64().unwrap();
     assert!(
@@ -482,7 +482,7 @@ fn monitor_requirement_gates_evaluation_on_assumptions_met() {
     let r_vacuous = run(&mut unassumed);
     let v_vacuous = r_vacuous.verdict("ASSUME-001").unwrap();
     assert!(
-        !v_vacuous.pass,
+        !v_vacuous.status.is_pass(),
         "when assumptions_met() is false on all samples, Monitor::requirement must fail"
     );
     assert_eq!(v_vacuous.samples, 3);
@@ -503,7 +503,7 @@ fn monitor_requirement_gates_evaluation_on_assumptions_met() {
     };
     let r_warmup = run(&mut warmup);
     let v_warmup = r_warmup.verdict("ASSUME-001").unwrap();
-    assert!(v_warmup.pass);
+    assert!(v_warmup.status.is_pass());
     assert_eq!(v_warmup.samples, 3);
     assert_eq!(v_warmup.active_samples, Some(2));
     assert!(v_warmup.active_samples.unwrap() < v_warmup.samples);
@@ -523,7 +523,7 @@ fn monitor_requirement_gates_evaluation_on_assumptions_met() {
     let r_fail = run(&mut assumed);
     let v_fail = r_fail.verdict("ASSUME-001").unwrap();
     assert!(
-        !v_fail.pass,
+        !v_fail.status.is_pass(),
         "when assumptions_met() is true and evaluate() is false, Monitor::requirement must fail"
     );
     assert_eq!(v_fail.active_samples, None);
@@ -571,7 +571,7 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     };
     let r_pass = run(&mut passing);
     let v_pass = r_pass.verdict("RAMP-002").unwrap();
-    assert!(v_pass.pass);
+    assert!(v_pass.status.is_pass());
     assert_eq!(v_pass.requirement_name, "RampLimit");
     assert_eq!(v_pass.verified_by.as_deref(), Some("MyVerifCase"));
 
@@ -581,18 +581,19 @@ fn monitor_verified_by_enforces_verifies_trait_and_evaluates_verdict() {
     };
     let r_fail = run(&mut failing);
     let v_fail = r_fail.verdict("RAMP-002").unwrap();
-    assert!(!v_fail.pass);
+    assert!(!v_fail.status.is_pass());
     assert_eq!(v_fail.first_violation_s, Some(1.0));
     assert_eq!(v_fail.verified_by.as_deref(), Some("MyVerifCase"));
 }
 
 #[test]
 fn verdict_default_serializes_without_optional_keys() {
-    let v = Verdict::default();
-    let json_val = serde_json::to_value(&v).expect("Verdict::default() serializes");
+    let v = RequirementResult::default();
+    let json_val = serde_json::to_value(&v).expect("RequirementResult::default() serializes");
     let obj = json_val.as_object().expect("JSON object");
     assert!(!obj.contains_key("active_samples"));
     assert!(!obj.contains_key("verified_by"));
-    let roundtrip: Verdict = serde_json::from_value(json_val).expect("Verdict deserializes");
+    let roundtrip: RequirementResult =
+        serde_json::from_value(json_val).expect("RequirementResult deserializes");
     assert_eq!(roundtrip, v);
 }

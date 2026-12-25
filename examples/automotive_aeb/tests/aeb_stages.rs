@@ -15,7 +15,7 @@ use automotive_aeb::{
 use sysml_dsl::prelude::*;
 use sysml_emit::{
     audit_model_with_stdlib, emit_model, lint_model, validate_model_ir, LintFinding, LintReport,
-    LintSeverity,
+    Severity,
 };
 
 fn rule_findings(r: &LintReport) -> Vec<&LintFinding> {
@@ -32,7 +32,7 @@ fn stage1_shallow_lints_w001_only_and_audits_clean() {
     let rules = rule_findings(&lint);
     let mut w001: Vec<&str> = rules
         .iter()
-        .filter(|f| f.code == "W001" && f.severity == LintSeverity::Warning)
+        .filter(|f| f.code == "W001" && f.severity == Severity::Warning)
         .map(|f| f.element.as_str())
         .collect();
     w001.sort();
@@ -111,7 +111,7 @@ fn e003_timing_and_node_overutilization_on_lifted_sysml() {
         3,
         "2 task timing errors + 1 node utilization error: {e003:#?}"
     );
-    assert!(e003.iter().all(|f| f.severity == LintSeverity::Error));
+    assert!(e003.iter().all(|f| f.severity == Severity::Error));
     assert!(e003.iter().any(|f| f.element == "PlausibilityCheckTask"
         && f.message.contains("wcet (0.009 s) > deadline (0.005 s)")));
     assert!(e003.iter().any(|f| f.element == "SafetyMcu"
@@ -245,7 +245,7 @@ fn e004_ai_into_asil_d_without_guardrail_on_macro_model() {
     let d = e004[0];
     assert_eq!(d.element, "unsafeDirectAiToBrake");
     assert_eq!(d.package, "AebUnsafe");
-    assert_eq!(d.severity, LintSeverity::Error);
+    assert_eq!(d.severity, Severity::Error);
     assert!(
         d.message.contains("BrakeActuator") && d.message.contains("UnsafePerceptionAi"),
         "{d:#?}"

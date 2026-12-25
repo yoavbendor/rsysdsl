@@ -8,7 +8,7 @@
 //! Scanned: the modeling skill, the modeling loop (`tools/modeling_loop`, its `test_*` files excepted),
 //! the small-model tools and the library crates.
 //! Not scanned: `docs/`, `examples/`, `tests/fixtures/` (demos, eval material and ground truth)
-//! and the CLI's built-in demo model registry in `crates/sysml-cli/src/main.rs`.
+//! and the table of the CLI's built-in examples, `crates/sysml-cli/src/examples.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ const ROOTS: &[&str] = &[
     "crates/sysml-cli/src",
 ];
 
-const SKIP: &[&str] = &["crates/sysml-cli/src/main.rs"];
+const SKIP: &[&str] = &["crates/sysml-cli/src/examples.rs"];
 
 fn files(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {

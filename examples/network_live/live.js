@@ -508,9 +508,9 @@ onmessage = async ({ data }) => {
     if (data.summary) {
       if (pending.length) { view.append(pending); pending = []; }
       view.finish(data.summary);
-      const failed = (data.summary.requirements || []).filter(r => !r.pass).length;
+      const failed = (data.summary.requirements || []).filter(r => r.status !== 'pass').length;
       stop(`complete in ${((performance.now() - startedAt) / 1000).toFixed(1)} s wall time · ` +
-        `${data.summary.events} events · ${failed ? failed + " requirement(s) failed" : "all requirements pass"}`);
+        `${data.summary.events} events · ${failed ? failed + " requirement(s) not passed" : "all requirements pass"}`);
     }
   };
   const feedBtn = document.getElementById("live-feed-btn");

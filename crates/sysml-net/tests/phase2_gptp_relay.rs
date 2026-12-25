@@ -167,7 +167,7 @@ fn gm_ecu_switch_relay_ecu_to_mcu_automatic_and_explicit_tree() {
         };
         let (summary, _, _) = simulate_with_capture(spec, None, Some(req)).unwrap();
         assert!(
-            summary.pass,
+            summary.status.is_pass(),
             "explicit={explicit}: reqs={:?}",
             summary.requirements
         );
@@ -337,7 +337,7 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
 
     let mut live = LiveSim::new(net).unwrap();
     let summary = live.finish().unwrap();
-    assert!(summary.pass, "reqs={:?}", summary.requirements);
+    assert!(summary.status.is_pass(), "reqs={:?}", summary.requirements);
 
     for (node, dom) in [
         ("sw", "dom_a"),

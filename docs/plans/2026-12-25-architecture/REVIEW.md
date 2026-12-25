@@ -104,7 +104,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | --- | --- | --- |
 | 1. **The full path is the identity** of a definition in a SysML file, in every analysis and the network reader | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
 | 2. **The full path in Rust too:** the macros record which module a type is in, and the lifter writes the path everywhere | a model with two definitions of every kind means the same in Rust and in SysML, both ways | **done**, see below |
-| 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | open |
+| 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | done |
 | 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | open |
 | 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | open |

@@ -15,7 +15,7 @@
 
 use serde_json::json;
 use sysml_dsl::prelude::Machine;
-use sysml_ir::{Quantity, VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_ir::{Quantity, Verdict, VerificationReport, VerificationVerdict};
 use sysml_sim::{
     rk4_step, Crossing, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome, ZeroCrossing,
 };
@@ -390,8 +390,8 @@ pub fn verification_report() -> VerificationReport {
                 }
             };
             let (m, names, evidence) = &mut merged[idx];
-            if v.status == VerificationStatus::Fail {
-                m.status = VerificationStatus::Fail;
+            if v.status == Verdict::Fail {
+                m.status = Verdict::Fail;
                 m.message = v.message.clone();
             }
             names.push(v.scenario.clone());
@@ -416,26 +416,26 @@ mod tests {
     #[test]
     fn drill_5ah_passes_all_requirements() {
         let out = run_scenario(DRILL_5AH_SCENARIO, ToolSimConfig::drill_5ah());
-        assert!(out.run.pass, "verdicts: {:?}", out.run.verdicts);
-        assert!(out.run.verdict("TOOL-001").unwrap().pass);
-        assert!(out.run.verdict("TOOL-002").unwrap().pass);
-        assert!(out.run.verdict("TOOL-003").unwrap().pass);
+        assert!(out.run.status.is_pass(), "verdicts: {:?}", out.run.verdicts);
+        assert!(out.run.verdict("TOOL-001").unwrap().status.is_pass());
+        assert!(out.run.verdict("TOOL-002").unwrap().status.is_pass());
+        assert!(out.run.verdict("TOOL-003").unwrap().status.is_pass());
     }
 
     #[test]
     fn drill_2ah_fails_runtime_requirement_only() {
         let out = run_scenario(DRILL_2AH_SCENARIO, ToolSimConfig::drill_2ah());
-        assert!(!out.run.pass);
-        assert!(!out.run.verdict("TOOL-001").unwrap().pass);
-        assert!(out.run.verdict("TOOL-002").unwrap().pass);
-        assert!(out.run.verdict("TOOL-003").unwrap().pass);
+        assert!(!out.run.status.is_pass());
+        assert!(!out.run.verdict("TOOL-001").unwrap().status.is_pass());
+        assert!(out.run.verdict("TOOL-002").unwrap().status.is_pass());
+        assert!(out.run.verdict("TOOL-003").unwrap().status.is_pass());
     }
 
     #[test]
     fn blocked_vents_triggers_thermal_cutoff_and_fails_tool_002() {
         let out = run_scenario(OVERHEAT_SCENARIO, ToolSimConfig::overheat_fault());
-        assert!(!out.run.pass);
-        assert!(!out.run.verdict("TOOL-002").unwrap().pass);
+        assert!(!out.run.status.is_pass());
+        assert!(!out.run.verdict("TOOL-002").unwrap().status.is_pass());
         assert!(out
             .run
             .trace

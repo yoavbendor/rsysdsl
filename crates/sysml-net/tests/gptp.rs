@@ -86,7 +86,7 @@ fn a_slave_that_never_synchronizes_fails_sync_accuracy() {
         .iter()
         .find(|r| r.measured.contains("offset from GM"))
         .unwrap();
-    assert!(!v.pass, "{v:?}");
+    assert!(!v.status.is_pass(), "{v:?}");
     assert!(
         v.measured.contains("never synchronized: d1"),
         "{}",

@@ -4,8 +4,8 @@
 mod common;
 
 use sysml_emit::budget::BudgetLimits;
-use sysml_emit::expr_eval::Verdict;
 use sysml_ir::Model;
+use sysml_ir::Verdict;
 
 const TWO_MOTORS: &str =
     include_str!("../../../docs/plans/2026-12-25-architecture/probes/two_motors.sysml");

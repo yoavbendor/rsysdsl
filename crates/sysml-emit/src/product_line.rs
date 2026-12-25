@@ -18,10 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::names::last;
 use sysml_ir::{
-    Import, Model, Package, PackageMember, PartDef, PartUsage, PlMark, PlRole, VariantPart,
+    Import, Model, Package, PackageMember, PartDef, PartUsage, PlMark, PlRole, Severity,
+    VariantPart,
 };
 
-use crate::lint::{LintFinding, LintSeverity};
+use crate::lint::LintFinding;
 
 /// Where a usage of a product comes from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -553,7 +554,7 @@ pub fn product_matrix_csv(m: &ProductMatrix) -> String {
 
 fn finding(
     code: &str,
-    sev: LintSeverity,
+    sev: Severity,
     idx: &PlIndex<'_>,
     element: &str,
     message: String,
@@ -607,7 +608,7 @@ fn lint_modules(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
     modules.extend(idx.with_role(PlRole::ModuleVariant));
     for m in modules {
         if !used.contains(&m.name) {
-            out.push(finding("PL001", LintSeverity::Warning, idx, &m.name,
+            out.push(finding("PL001", Severity::Warning, idx, &m.name,
                 format!("module `{}` is not used by the product core, a product feature, a product or a module variant", m.name),
                 "Use it (a part usage in the core, a product feature or a product), or remove it from the module library."));
         }
@@ -619,7 +620,7 @@ fn lint_modules(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
             || !m.ports.is_empty()
             || !m.items.is_empty();
         if is_variant && !changes {
-            out.push(finding("PL006", LintSeverity::Warning, idx, &m.name,
+            out.push(finding("PL006", Severity::Warning, idx, &m.name,
                 format!("module variant `{}` changes nothing of `{}`", m.name, m.pl.as_ref().and_then(|p| p.variant_of.clone()).unwrap_or_default()),
                 "Redefine what differs (`#[sysml::attr(redefines = ...)]`, `#[sysml::part(redefines)]`). If the module has no attribute for it (a processor type, a supplier), add an enum attribute to the module and redefine it in the variant: `#[sysml::attr(redefines = \"processor\", default = Processor::B)]`. If nothing differs, use the module itself."));
         }
@@ -645,7 +646,7 @@ fn lint_features(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
         let is_capability = f.pl.as_ref().is_some_and(|m| !m.requires.is_empty())
             && (!f.attributes.is_empty() || !f.performs.is_empty() || !f.satisfies.is_empty());
         if !adds_module && !is_capability {
-            out.push(finding("PL002", LintSeverity::Error, idx, &f.name,
+            out.push(finding("PL002", Severity::Error, idx, &f.name,
                 format!("product feature `{}` adds no module", f.name),
                 "A product feature is delivered by optional modules: add their part usages (and their wiring to the core). A capability that only needs other features' modules `requires(...)` them and says what it is (an attribute, a `perform`, a `satisfy`)."));
         }
@@ -658,7 +659,7 @@ fn lint_features(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
         if !selected.contains(&f.name) && !parent_selected(&f.name) {
             out.push(finding(
                 "PL002",
-                LintSeverity::Warning,
+                Severity::Warning,
                 idx,
                 &f.name,
                 format!(
@@ -669,7 +670,7 @@ fn lint_features(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
             ));
         }
         for (name, a, b) in collisions {
-            out.push(finding("PL003", LintSeverity::Error, idx, &f.name,
+            out.push(finding("PL003", Severity::Error, idx, &f.name,
                 format!("usage `{name}` is declared by both `{a}` and `{b}`: two parts would collide"),
                 "Give each usage its own name (a module may be used many times under different names), or redefine (`adapt`) the existing one."));
         }
@@ -681,7 +682,7 @@ fn lint_products(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
     for p in idx.with_role(PlRole::Product) {
         let (us, collisions) = idx.resolve(&p.name);
         for (name, a, b) in collisions {
-            out.push(finding("PL003", LintSeverity::Error, idx, &p.name,
+            out.push(finding("PL003", Severity::Error, idx, &p.name,
                 format!("usage `{name}` is declared by both `{a}` and `{b}` in product `{}`", p.name),
                 "Rename one of the usages; product features selected together must not declare the same name."));
         }
@@ -691,14 +692,14 @@ fn lint_products(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
             .map(|u| format!("{}: {}", u.name, u.ty))
             .collect();
         if !specific.is_empty() {
-            out.push(finding("PL004", LintSeverity::Info, idx, &p.name,
+            out.push(finding("PL004", Severity::Info, idx, &p.name,
                 format!("product-specific parts of `{}`: {}", p.name, specific.join(", ")),
                 "Fine when only this product needs them; if several products do, make them a product feature."));
         }
         for pu in p.parts.iter().filter(|u| {
             !u.redefines.is_empty() && (!u.attributes.is_empty() || !u.nested_parts.is_empty())
         }) {
-            out.push(finding("PL005", LintSeverity::Warning, idx, &p.name,
+            out.push(finding("PL005", Severity::Warning, idx, &p.name,
                 format!("product `{}` changes the inside of `{}` in place", p.name, pu.redefines[0]),
                 "Make the change a module variant in the module library (`#[sysml::module(variant_of = ...)]`) and pick it with `adapt(...)`."));
         }
@@ -722,7 +723,7 @@ fn lint_products(idx: &PlIndex<'_>, out: &mut Vec<LintFinding>) {
         shape.sort();
         let key = shape.join(",");
         if let Some(other) = shapes.get(&key) {
-            out.push(finding("PL008", LintSeverity::Warning, idx, &p.name,
+            out.push(finding("PL008", Severity::Warning, idx, &p.name,
                 format!("products `{other}` and `{}` have the same parts, attribute values and satisfied requirements", p.name),
                 "Merge them, or model what tells them apart: a product feature, a module variant, a product-specific part, or (same hardware, different use) the product's own attributes (`#[sysml::attr]`, e.g. a destination) and the requirements it satisfies."));
         } else {
@@ -741,7 +742,7 @@ fn lint_selection(idx: &PlIndex<'_>, p: &PartDef, out: &mut Vec<LintFinding>) {
         if idx.core_of(f) != core {
             out.push(finding(
                 "PL007",
-                LintSeverity::Error,
+                Severity::Error,
                 idx,
                 &p.name,
                 format!(
@@ -758,7 +759,7 @@ fn lint_selection(idx: &PlIndex<'_>, p: &PartDef, out: &mut Vec<LintFinding>) {
         for r in req.iter().filter(|r| !names.contains(*r)) {
             out.push(finding(
                 "PL007",
-                LintSeverity::Error,
+                Severity::Error,
                 idx,
                 &p.name,
                 format!("product `{}` selects `{f}`, which requires `{r}`", p.name),
@@ -768,7 +769,7 @@ fn lint_selection(idx: &PlIndex<'_>, p: &PartDef, out: &mut Vec<LintFinding>) {
         for x in exc.iter().filter(|x| names.contains(*x)) {
             out.push(finding(
                 "PL007",
-                LintSeverity::Error,
+                Severity::Error,
                 idx,
                 &p.name,
                 format!(

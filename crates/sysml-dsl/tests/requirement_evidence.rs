@@ -3,7 +3,7 @@
 //! case supplies it); the trace matrix only counts verdicts as verification, and the audit flags
 //! a "measured" value copied from the limit as `hollow-requirement`.
 
-use sysml_dsl::ir::{VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_dsl::ir::{Verdict, VerificationReport, VerificationVerdict};
 use sysml_dsl::prelude::*;
 
 #[sysml::package(name = "EvidenceDemo")]
@@ -115,7 +115,7 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
         vec![VerificationVerdict {
             req_id: "EV-001".into(),
             req_name: "HeaterPowerLimit".into(),
-            status: VerificationStatus::Pass,
+            status: Verdict::Pass,
             scenario: "bench".into(),
             satisfied_by: "Heater".into(),
             evidence: serde_json::json!({ "measured_power_w": 1210.0 }),

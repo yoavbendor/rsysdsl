@@ -48,6 +48,7 @@ use sysml_ir::names::last;
 use sysml_core::units::{DimKind, DimVal, MsgBuf};
 use sysml_ir::{
     AttributeUsage, CalcDef, Model, Package, PackageMember, PartDef, RequirementDef, TbdKind,
+    Verdict,
 };
 
 use crate::roles::{attr_key, RoleIndex};
@@ -1380,16 +1381,6 @@ impl Scope for PartScope<'_, '_> {
 // ---------------------------------------------------------------------------------------------
 // Requirement verdicts
 // ---------------------------------------------------------------------------------------------
-
-/// Three-valued verdict of one constraint (plus `error` when it cannot be evaluated at all).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Pass,
-    Fail,
-    Unknown,
-    Error,
-}
 
 /// Outcome of evaluating one constraint string.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

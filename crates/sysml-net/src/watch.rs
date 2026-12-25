@@ -13,12 +13,12 @@
 //! for a short time. [`diff`] compares two reports: the model values that changed, then the
 //! warnings, drafts, findings, verdicts and stream figures that changed with them.
 
-use crate::check::Severity;
 use crate::net::Network;
 use crate::sim::{NetSim, RunSummary};
 use crate::spec::TraceLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sysml_ir::Verdict;
 
 /// The line [`emit`] starts its report with, so a binary may print other things too.
 pub const REPORT_PREFIX: &str = "rsysdsl-net-watch-report: ";
@@ -48,8 +48,8 @@ pub struct WatchReport {
 pub struct RunDigest {
     pub duration_s: f64,
     pub warmup_s: f64,
-    pub pass: bool,
-    pub requirements: Vec<Verdict>,
+    pub status: Verdict,
+    pub requirements: Vec<RequirementDigest>,
     pub streams: Vec<StreamFigures>,
     /// Worst |offset from the grandmaster| of any gPTP clock after the settle time; `None`
     /// when the run ends before the settle time (nothing was measured).
@@ -60,9 +60,9 @@ pub struct RunDigest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Verdict {
+pub struct RequirementDigest {
     pub id: String,
-    pub pass: bool,
+    pub status: Verdict,
     pub measured: String,
 }
 
@@ -161,9 +161,7 @@ fn name_the_ends(model: &mut serde_json::Map<String, Value>) {
 fn finding_line(f: &crate::check::Finding) -> String {
     let level = match f.severity {
         _ if f.allowed.is_some() => "allowed",
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::Info => "info",
+        _ => f.severity.as_str(),
     };
     format!("{level} [{}] {}", f.check, f.message)
 }
@@ -172,13 +170,13 @@ fn digest(s: &RunSummary, settle_s: f64) -> RunDigest {
     RunDigest {
         duration_s: s.duration_s,
         warmup_s: s.warmup_s,
-        pass: s.pass,
+        status: s.status,
         requirements: s
             .requirements
             .iter()
-            .map(|v| Verdict {
+            .map(|v| RequirementDigest {
                 id: v.id.clone(),
-                pass: v.pass,
+                status: v.status,
                 measured: v.measured.clone(),
             })
             .collect(),
@@ -247,7 +245,7 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
         let failed: Vec<&str> = run
             .requirements
             .iter()
-            .filter(|v| !v.pass)
+            .filter(|v| !v.status.is_pass())
             .map(|v| v.id.as_str())
             .collect();
         let clocks = match run.worst_clock_offset_s {
@@ -261,10 +259,10 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
         out.push(format!(
             "run {} s: {}; {clocks}",
             run.duration_s,
-            if run.pass {
-                "all requirements pass".to_string()
-            } else {
-                format!("failing: {}", failed.join(", "))
+            match run.status {
+                Verdict::Pass => "all requirements pass".to_string(),
+                Verdict::NotApplicable => "no requirements to check".to_string(),
+                _ => format!("not passed: {}", failed.join(", ")),
             },
         ));
     }
@@ -322,39 +320,14 @@ fn set_diff(what: &str, old: &[String], new: &[String], out: &mut Vec<String>) {
 }
 
 fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
-    if a.pass != b.pass {
+    if a.status != b.status {
         out.push(format!(
-            "~ run: {}",
-            if b.pass { "now passes" } else { "now fails" }
+            "~ run: {} -> {}",
+            a.status.as_str(),
+            b.status.as_str()
         ));
     }
-    for v in &b.requirements {
-        match a.requirements.iter().find(|x| x.id == v.id) {
-            Some(o) if o.pass != v.pass => out.push(format!(
-                "~ requirement {}: {} -> {} ({})",
-                v.id,
-                pass_word(o.pass),
-                pass_word(v.pass),
-                v.measured
-            )),
-            Some(o) if o.measured != v.measured => out.push(format!(
-                "~ requirement {}: {} -> {}",
-                v.id, o.measured, v.measured
-            )),
-            Some(_) => {}
-            None => out.push(format!(
-                "+ requirement {}: {} ({})",
-                v.id,
-                pass_word(v.pass),
-                v.measured
-            )),
-        }
-    }
-    for o in &a.requirements {
-        if !b.requirements.iter().any(|v| v.id == o.id) {
-            out.push(format!("- requirement {}", o.id));
-        }
-    }
+    requirements_diff(&a.requirements, &b.requirements, out);
     for s in &b.streams {
         let Some(o) = a.streams.iter().find(|x| x.name == s.name) else {
             out.push(format!("+ stream {}", s.name));
@@ -390,19 +363,45 @@ fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
     set_diff("run warning", &a.run_warnings, &b.run_warnings, out);
 }
 
+fn requirements_diff(
+    before: &[RequirementDigest],
+    after: &[RequirementDigest],
+    out: &mut Vec<String>,
+) {
+    for v in after {
+        match before.iter().find(|x| x.id == v.id) {
+            Some(o) if o.status != v.status => out.push(format!(
+                "~ requirement {}: {} -> {} ({})",
+                v.id,
+                o.status.as_str(),
+                v.status.as_str(),
+                v.measured
+            )),
+            Some(o) if o.measured != v.measured => out.push(format!(
+                "~ requirement {}: {} -> {}",
+                v.id, o.measured, v.measured
+            )),
+            Some(_) => {}
+            None => out.push(format!(
+                "+ requirement {}: {} ({})",
+                v.id,
+                v.status.as_str(),
+                v.measured
+            )),
+        }
+    }
+    for o in before {
+        if !after.iter().any(|v| v.id == o.id) {
+            out.push(format!("- requirement {}", o.id));
+        }
+    }
+}
+
 /// Different by more than 1 % (or one is missing).
 fn changed(a: Option<f64>, b: Option<f64>) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => (x - y).abs() > 0.01 * x.abs().max(y.abs()),
         (x, y) => x.is_some() != y.is_some(),
-    }
-}
-
-fn pass_word(p: bool) -> &'static str {
-    if p {
-        "pass"
-    } else {
-        "FAIL"
     }
 }
 

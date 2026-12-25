@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
+pub use sysml_ir::Severity;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,19 +31,6 @@ pub const CHECKS: [&str; 9] = [
     "management_overload",
 ];
 
-/// How bad a finding is when no element allows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Severity {
-    /// The configuration is wrong: `net-check` and `check_network!` fail.
-    #[default]
-    Error,
-    /// It can go wrong in some conditions (start-up, lost sync, peaks that coincide).
-    Warning,
-    /// A computed figure worth seeing (a convergence point and its bounds).
-    Info,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
     /// One of [`CHECKS`].
@@ -53,6 +41,8 @@ pub struct Finding {
     /// The reason an element gave for allowing this check; `None`: an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed: Option<String>,
+    /// How bad it is when no element allows it. An error makes `net-check` and `check_network!`
+    /// fail.
     #[serde(default)]
     pub severity: Severity,
 }

@@ -6,13 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sysml_emit::{audit_units_with_lib, discover_omg_stdlib, lint_model, LintSeverity};
+use sysml_emit::{audit_units_with_lib, discover_omg_stdlib, lint_model, Severity};
 use sysml_lift::lift_sysml_units;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckDiagnostic {
     pub stage: String,
-    pub severity: String,
+    pub severity: Severity,
     pub file: Option<String>,
     pub line: Option<u32>,
     pub message: String,
@@ -192,7 +192,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 .map(|n| n as u32);
             diagnostics.push(CheckDiagnostic {
                 stage: "rustc".into(),
-                severity: "error".into(),
+                severity: Severity::Error,
                 file,
                 line: line_num,
                 message: msg.to_string(),
@@ -205,7 +205,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
                 .to_string();
             diagnostics.push(CheckDiagnostic {
                 stage: "rustc".into(),
-                severity: "error".into(),
+                severity: Severity::Error,
                 file: None,
                 line: None,
                 message: if stderr.is_empty() {
@@ -261,7 +261,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             readiness: None,
             diagnostics: vec![CheckDiagnostic {
                 stage: "emit".into(),
-                severity: "error".into(),
+                severity: Severity::Error,
                 file: Some("src/bin/emit.rs".into()),
                 line: None,
                 message: String::from_utf8_lossy(&emit_out.stderr).trim().to_string(),
@@ -274,13 +274,13 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
 
     // Stage 3: strict OMG stdlib audit
     let stdlib_dir = discover_omg_stdlib();
-    let all_units = crate::read_units_with_std(std::slice::from_ref(&sysml_path))?;
+    let all_units = crate::source::read_units_with_std(std::slice::from_ref(&sysml_path))?;
     let lifted = lift_sysml_units(&all_units);
     let audit = audit_units_with_lib(&all_units, &lifted.model, None, stdlib_dir.as_deref(), true);
     let readiness = Some(audit.readiness.clone());
     let mut diagnostics = Vec::new();
     for f in &audit.findings {
-        let is_err = f.severity == "error";
+        let is_err = f.severity == Severity::Error;
         let fix = if f.rule == "orphan-requirement" {
             format!(
                 "fix: add `#[sysml::satisfy(req = <ReqStruct>, id = \"{}\")]` on the realizing #[sysml::part].",
@@ -297,7 +297,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
         };
         diagnostics.push(CheckDiagnostic {
             stage: "audit".into(),
-            severity: f.severity.clone(),
+            severity: f.severity,
             file: None,
             line: None,
             message: format!("[{}] {}: {}", f.rule, f.element, f.message),
@@ -319,17 +319,12 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     if !skip_lint {
         let lint = lint_model(&snake, &lifted.model);
         for f in &lint.findings {
-            let sev = match f.severity {
-                LintSeverity::Error => "error",
-                LintSeverity::Warning => "warning",
-                LintSeverity::Info => "info",
-            };
-            if sev == "info" {
+            if f.severity == Severity::Info {
                 continue;
             }
             diagnostics.push(CheckDiagnostic {
                 stage: "lint".into(),
-                severity: sev.into(),
+                severity: f.severity,
                 file: None,
                 line: None,
                 message: format!("[{}] {}: {}", f.code, f.element, f.message),
@@ -357,7 +352,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
             fsm_failed = true;
             diagnostics.push(CheckDiagnostic {
                 stage: "model-check".into(),
-                severity: "error".into(),
+                severity: Severity::Error,
                 file: None,
                 line: None,
                 message: format!(

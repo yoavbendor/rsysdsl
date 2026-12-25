@@ -22,6 +22,7 @@ mod scope_visit;
 pub mod traits;
 pub mod usage;
 pub mod values;
+pub mod verdict;
 pub mod verify;
 
 pub use behavior::*;
@@ -35,6 +36,7 @@ pub use quantity::Quantity;
 pub use safety_metadata::iso26262_metadata_package;
 pub use traits::*;
 pub use usage::*;
+pub use verdict::{Severity, Verdict};
 pub use verify::*;
 
 /// `s` as text or a quoted attribute in an HTML page.

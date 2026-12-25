@@ -1,13 +1,15 @@
+//! Write, read and draw models: `new`, `check`, `emit`, `lift`, `view`.
+
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sysml_emit::{
-    build_viewer_snapshot, emit_model, render_standalone_html, validate_sysml_units, ModelAspect,
+    build_viewer_snapshot, emit_model, product_line, render_standalone_html, validate_sysml_units,
     ViewerOptions, ViewerTheme, ViewerView,
 };
 use sysml_lift::{
@@ -15,78 +17,10 @@ use sysml_lift::{
     RustDropped,
 };
 
-use crate::{
-    check, print_json, read_units, read_units_with_std, report_unclassified, resolve_builtin_model,
-    scaffold, trace_log, LintFormat,
-};
-
-#[allow(clippy::too_many_arguments)]
-/// `rsysdsl view --product-line [--product P]`: the product line page (`product_line_view`).
-pub(crate) fn cmd_view_product_line(
-    files: &[PathBuf],
-    model_name: &str,
-    output: Option<PathBuf>,
-    title: Option<String>,
-    product: Option<&str>,
-) -> ExitCode {
-    let (model, stem, dir) = if files.is_empty() {
-        match resolve_builtin_model(model_name) {
-            Ok(m) => (m, model_name.to_string(), PathBuf::new()),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    } else {
-        let units = match read_units_with_std(files) {
-            Ok(u) => u,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let lifted = lift_sysml_units(&units);
-        if !lifted.parse_errors.is_empty() {
-            lifted
-                .parse_errors
-                .iter()
-                .for_each(|e| eprintln!("parse error: {e}"));
-            return ExitCode::from(2);
-        }
-        let stem = files[0]
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("product_line")
-            .to_string();
-        let dir = files[0].parent().map(PathBuf::from).unwrap_or_default();
-        (lifted.model, stem, dir)
-    };
-    let matrix = sysml_emit::product_line::product_matrix(&model);
-    if matrix.products.is_empty() {
-        eprintln!(
-            "error: no products: `view --product-line` needs a model with #[sysml::product] parts"
-        );
-        return ExitCode::from(2);
-    }
-    if let Some(p) = product {
-        if !matrix.products.iter().any(|x| x == p) {
-            eprintln!(
-                "error: unknown product `{p}`; products: {}",
-                matrix.products.join(", ")
-            );
-            return ExitCode::from(2);
-        }
-    }
-    let title = title.unwrap_or_else(|| format!("{stem}: product line"));
-    let html = sysml_emit::product_line_view::product_line_html(&matrix, &title, product);
-    let out = output.unwrap_or_else(|| dir.join(format!("{stem}.product-line.html")));
-    if let Err(e) = std::fs::write(&out, html) {
-        eprintln!("error: cannot write {}: {e}", out.display());
-        return ExitCode::from(2);
-    }
-    println!("{}", out.display());
-    ExitCode::SUCCESS
-}
+use super::{report_unclassified, CliAspect, CliViewerTheme, CliViewerView};
+use crate::output::{exit, print_json, show, write_file, Format, Outcome};
+use crate::source::{read_units, Source};
+use crate::{check, scaffold, trace_log};
 
 /// The viewer draws the packages of the files it was given, not the library packages that
 /// `read_units_with_std` added only so that their names resolve.
@@ -101,169 +35,66 @@ fn drop_added_library_packages(model: &mut sysml_ir::Model, units: &[(String, St
         .retain(|p| !p.name.starts_with("SysmlStd") || declared_by_user(&p.name));
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_view(
-    files: &[PathBuf],
-    model_name: &str,
+/// Where the page of a model goes if the user does not say: next to its first file.
+fn page_beside(files: &[PathBuf], label: &str, extension: &str) -> PathBuf {
+    match files.first() {
+        Some(file) => file.with_extension(extension),
+        None => PathBuf::from(format!("{label}.{extension}")),
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ViewArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Output `.html` path (defaults to `<stem>.html` alongside the first file or `<model>.html`).
+    #[arg(short, long)]
     output: Option<PathBuf>,
-    view: ViewerView,
-    theme: ViewerTheme,
-    title_override: Option<String>,
+
+    /// Initial diagram view.
+    #[arg(long, value_enum, default_value = "general")]
+    view: CliViewerView,
+
+    /// Default color theme (`dark` or `light`).
+    #[arg(long, value_enum, default_value = "dark")]
+    theme: CliViewerTheme,
+
+    /// Custom HTML page title (defaults to filename or model name).
+    #[arg(long)]
+    title: Option<String>,
+
+    /// Print the `ViewerSnapshot` JSON to stdout instead of writing HTML.
+    #[arg(long)]
     json_snapshot: bool,
+
+    /// Serve the generated HTML on `http://127.0.0.1:<port>` instead of exiting after writing.
+    #[arg(long)]
     serve: bool,
-    trace_path: Option<PathBuf>,
-    aspect: Option<ModelAspect>,
+
+    /// Optional simulation trace JSON (`rsysdsl verify --trace <path>`) to embed for interactive playback.
+    #[arg(long)]
+    trace: Option<PathBuf>,
+
+    /// Optional domain aspect projection (`thermal`, `power`, `comms`, `safety`, `latency`, `mechanics`, `hmi`).
+    #[arg(long, value_enum)]
+    aspect: Option<CliAspect>,
+
+    /// TCP port for `--serve`.
+    #[arg(long, default_value_t = 8080)]
     port: u16,
-    pretty: bool,
-) -> ExitCode {
-    let (default_title, default_out, raw_model) = if !files.is_empty() {
-        let units = match read_units_with_std(files) {
-            Ok(u) => u,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let mut lifted = lift_sysml_units(&units);
-        if !lifted.parse_errors.is_empty() {
-            for err in &lifted.parse_errors {
-                eprintln!("parse error: {err}");
-            }
-            return ExitCode::from(2);
-        }
-        drop_added_library_packages(&mut lifted.model, &units);
-        let first = &files[0];
-        let stem = first
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("sysml_model");
-        let default_title = if files.len() == 1 {
-            first
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(stem)
-                .to_string()
-        } else {
-            format!("{stem} (+{} files)", files.len() - 1)
-        };
-        let default_out = match first.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(format!("{stem}.html")),
-            _ => PathBuf::from(format!("{stem}.html")),
-        };
-        (default_title, default_out, lifted.model)
-    } else {
-        let model = match resolve_builtin_model(model_name) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let default_out = PathBuf::from(format!("{model_name}.html"));
-        (model_name.to_string(), default_out, model)
-    };
-    let model = match aspect {
-        Some(a) => {
-            let (sliced, unclassified) = sysml_emit::slice_model_report(&raw_model, a);
-            report_unclassified(&unclassified);
-            sliced
-        }
-        None => raw_model,
-    };
 
-    let title = title_override.unwrap_or(default_title);
-    let snapshot = build_viewer_snapshot(&model, view);
+    /// Product line page instead of the diagram viewer: modules at the bottom, core and product
+    /// features in the middle, products on top; pick a product to highlight its path.
+    #[arg(long)]
+    product_line: bool,
 
-    if json_snapshot {
-        print_json(&snapshot, pretty);
-        return ExitCode::SUCCESS;
-    }
+    /// Product line page with this product's path highlighted (implies `--product-line`).
+    #[arg(long)]
+    product: Option<String>,
+}
 
-    let trace_json = match trace_path {
-        Some(p) => match fs::read_to_string(&p) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("error: failed to read trace '{}': {e}", p.display());
-                return ExitCode::FAILURE;
-            }
-        },
-        None => None,
-    };
-
-    let html = render_standalone_html(
-        &model,
-        &ViewerOptions {
-            title: title.clone(),
-            initial_view: view,
-            theme,
-            trace_json,
-        },
-    );
-
-    if serve {
-        if let Some(out) = &output {
-            if let Some(parent) = out.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            if let Err(e) = fs::write(out, &html) {
-                eprintln!("error: failed to write '{}': {e}", out.display());
-                return ExitCode::from(2);
-            }
-        }
-        let addr = format!("127.0.0.1:{port}");
-        let listener = match TcpListener::bind(&addr) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("error: failed to bind HTTP server on {addr}: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let actual_addr = listener.local_addr().map_or(addr, |a| a.to_string());
-        eprintln!("Serving SysML v2 viewer at http://{actual_addr}/ (Ctrl+C to stop)");
-        for stream in listener.incoming() {
-            let mut stream = match stream {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("warning: accept error: {e}");
-                    continue;
-                }
-            };
-            let mut reader = BufReader::new(&stream);
-            let mut request_line = String::new();
-            let _ = reader.read_line(&mut request_line);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                if line.trim().is_empty() {
-                    break;
-                }
-                line.clear();
-            }
-
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                html.len()
-            );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(html.as_bytes());
-            let _ = stream.flush();
-        }
-        return ExitCode::SUCCESS;
-    }
-
-    let out = output.unwrap_or(default_out);
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
-    }
-    if let Err(e) = fs::write(&out, &html) {
-        eprintln!("error: failed to write '{}': {e}", out.display());
-        return ExitCode::from(2);
-    }
-
+pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
     #[derive(Serialize)]
     struct ViewOutput {
         ok: bool,
@@ -275,95 +106,197 @@ pub(crate) fn cmd_view(
         packages: usize,
         relationships: usize,
     }
-    print_json(
-        &ViewOutput {
-            ok: true,
-            output: out.display().to_string(),
-            bytes: html.len(),
-            title,
-            view: view.runtime_id(),
-            theme: theme.as_str(),
-            packages: snapshot.elements.len(),
-            relationships: snapshot.relationships.len(),
-        },
-        pretty,
-    );
-    ExitCode::SUCCESS
+    if a.product_line || a.product.is_some() {
+        return view_product_line(a);
+    }
+    let files = a.source.files();
+    let mut loaded = a.source.load()?;
+    if let Some(units) = &loaded.units {
+        drop_added_library_packages(&mut loaded.model, units);
+    }
+    let mut model = loaded.model;
+    if let Some(aspect) = a.aspect {
+        let (sliced, unclassified) = sysml_emit::slice_model_report(&model, aspect.into());
+        report_unclassified(&unclassified);
+        model = sliced;
+    }
+    let (view, theme) = (ViewerView::from(a.view), ViewerTheme::from(a.theme));
+    let snapshot = build_viewer_snapshot(&model, view);
+    if a.json_snapshot {
+        print_json(&snapshot, pretty);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let read = |p: &PathBuf| {
+        fs::read_to_string(p).map_err(|e| format!("failed to read trace '{}': {e}", p.display()))
+    };
+    let title = a.title.unwrap_or_else(|| title_of(&files, &loaded.label));
+    let options = ViewerOptions {
+        title: title.clone(),
+        initial_view: view,
+        theme,
+        trace_json: a.trace.as_ref().map(read).transpose()?,
+    };
+    let html = render_standalone_html(&model, &options);
+    if a.serve {
+        if let Some(out) = &a.output {
+            write_file(out, &html)?;
+        }
+        return serve(&html, a.port);
+    }
+    let out = (a.output).unwrap_or_else(|| page_beside(&files, &loaded.label, "html"));
+    write_file(&out, &html)?;
+    let output = ViewOutput {
+        ok: true,
+        output: out.display().to_string(),
+        bytes: html.len(),
+        title,
+        view: view.runtime_id(),
+        theme: theme.as_str(),
+        packages: snapshot.elements.len(),
+        relationships: snapshot.relationships.len(),
+    };
+    print_json(&output, pretty);
+    Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn cmd_emit(
-    model_name: &str,
-    output: Option<PathBuf>,
-    raw: bool,
-    pretty: bool,
-    product: Option<&str>,
-    as_variation: bool,
-    split: Option<PathBuf>,
-) -> ExitCode {
-    let model = match resolve_builtin_model(model_name)
-        .and_then(|m| sysml_emit::emit_cli::product_line_view(&m, product, as_variation))
-    {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
+/// `car.sysml`, `car (+2 files)`, or the name of the example.
+fn title_of(files: &[PathBuf], label: &str) -> String {
+    let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into();
+    match files {
+        [] => label.to_string(),
+        [file] => text(file.file_name()),
+        [first, others @ ..] => {
+            let stem: String = text(first.file_stem());
+            format!("{stem} (+{} files)", others.len())
         }
-    };
-    if let Some(dir) = &split {
-        return match sysml_emit::emit_cli::write_split(dir, &model) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(2)
-            }
-        };
+    }
+}
+
+/// The page on a local port, until the user stops it.
+fn serve(html: &str, port: u16) -> Outcome {
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr)
+        .map_err(|e| format!("failed to bind HTTP server on {addr}: {e}"))?;
+    let addr = listener.local_addr().map_or(addr, |a| a.to_string());
+    eprintln!("Serving SysML v2 viewer at http://{addr}/ (Ctrl+C to stop)");
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => answer(stream, html),
+            Err(e) => eprintln!("warning: accept error: {e}"),
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Whatever is asked: the page. A browser that has gone away is no error.
+fn answer(mut stream: TcpStream, html: &str) {
+    let request = BufReader::new(&stream).lines();
+    request
+        .map_while(Result::ok)
+        .take_while(|line| !line.trim().is_empty())
+        .for_each(drop);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        html.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(html.as_bytes());
+    let _ = stream.flush();
+}
+
+/// `view --product-line [--product P]`: the products and what each of them uses.
+fn view_product_line(a: ViewArgs) -> Outcome {
+    let loaded = a.source.load()?;
+    let matrix = product_line::product_matrix(&loaded.model);
+    if matrix.products.is_empty() {
+        return Err(
+            "no products: `view --product-line` needs a model with #[sysml::product] parts".into(),
+        );
+    }
+    if let Some(p) = a.product.as_ref().filter(|p| !matrix.products.contains(p)) {
+        let products = matrix.products.join(", ");
+        return Err(format!("unknown product `{p}`; products: {products}"));
+    }
+    let page = page_beside(&a.source.files(), &loaded.label, "product-line.html");
+    let name = page.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.trim_end_matches(".product-line.html");
+    let title = a.title.unwrap_or_else(|| format!("{name}: product line"));
+    let product = a.product.as_deref();
+    let html = sysml_emit::product_line_view::product_line_html(&matrix, &title, product);
+    let out = a.output.unwrap_or(page);
+    write_file(&out, &html)?;
+    println!("{}", out.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct EmitArgs {
+    #[command(flatten)]
+    source: Source,
+
+    /// Write emitted `.sysml` text to a file path.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Print raw `.sysml` text to stdout instead of a JSON envelope.
+    #[arg(long)]
+    raw: bool,
+
+    /// Product line: emit only what this product uses (core, its product features, modules, variants).
+    #[arg(long)]
+    product: Option<String>,
+
+    /// Product line: add the products as one SysML `variation` (for tools / design-space operators).
+    #[arg(long)]
+    as_variation: bool,
+
+    /// Write each package to `<DIR>/<Package>.sysml` (modules, core, product features, products, libraries).
+    #[arg(long)]
+    split: Option<PathBuf>,
+}
+
+pub(crate) fn cmd_emit(a: EmitArgs, pretty: bool) -> Outcome {
+    #[derive(Serialize)]
+    struct EmitOutput {
+        model: String,
+        packages: usize,
+        bytes: usize,
+        output_path: Option<String>,
+        validation_ok: bool,
+        validation_errors: usize,
+        sysml: String,
+    }
+    let loaded = a.source.load()?;
+    let (product, label) = (a.product.as_deref(), loaded.label);
+    let model = sysml_emit::emit_cli::product_line_view(&loaded.model, product, a.as_variation)?;
+    if let Some(dir) = &a.split {
+        sysml_emit::emit_cli::write_split(dir, &model)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let sysml = emit_model(&model);
-    let validation = validate_sysml_units(&[(format!("{model_name}.sysml"), sysml.clone())]);
-
-    if let Some(path) = &output {
-        if let Err(e) = fs::write(path, &sysml) {
-            eprintln!("error: failed to write '{}': {e}", path.display());
-            return ExitCode::from(2);
-        }
+    let validation = validate_sysml_units(&[(format!("{label}.sysml"), sysml.clone())]);
+    if let Some(path) = &a.output {
+        write_file(path, &sysml)?;
     }
-
-    if raw {
+    if a.raw {
         print!("{sysml}");
     } else {
-        #[derive(Serialize)]
-        struct EmitOutput {
-            model: String,
-            packages: usize,
-            bytes: usize,
-            output_path: Option<String>,
-            validation_ok: bool,
-            validation_errors: usize,
-            sysml: String,
-        }
-        print_json(
-            &EmitOutput {
-                model: model_name.to_string(),
-                packages: model.packages.len(),
-                bytes: sysml.len(),
-                output_path: output.map(|p| p.display().to_string()),
-                validation_ok: validation.valid,
-                validation_errors: validation.error_count,
-                sysml,
-            },
-            pretty,
-        );
+        let output = EmitOutput {
+            model: label,
+            packages: model.packages.len(),
+            bytes: sysml.len(),
+            output_path: a.output.map(|p| p.display().to_string()),
+            validation_ok: validation.valid,
+            validation_errors: validation.error_count,
+            sysml,
+        };
+        print_json(&output, pretty);
     }
-
-    if validation.valid {
-        ExitCode::SUCCESS
-    } else {
-        eprintln!(
-            "error: emitted SysML v2 failed validation with {} error(s)",
-            validation.error_count
-        );
-        ExitCode::from(1)
+    if !validation.valid {
+        let errors = validation.error_count;
+        eprintln!("error: emitted SysML v2 failed validation with {errors} error(s)");
     }
+    Ok(exit(validation.valid))
 }
 
 /// `attribute_def 1, flow 2`: the count of each kind of construct the Rust DSL drops.
@@ -379,43 +312,45 @@ fn rust_dropped_summary(dropped: &[RustDropped]) -> String {
         .join(", ")
 }
 
-pub(crate) fn cmd_lift(
-    files: &[PathBuf],
+#[derive(clap::Args)]
+pub(crate) struct LiftArgs {
+    /// Input `.sysml` file paths.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+
+    /// Write generated `.rs` source to a file path.
+    #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Include a `main()` that re-emits `.sysml` to stdout.
+    #[arg(long)]
     emit_main: bool,
-    pretty: bool,
-) -> ExitCode {
-    let units = match read_units(files) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let mut report = lift_sysml_units(&units);
+}
+
+pub(crate) fn cmd_lift(a: LiftArgs, pretty: bool) -> Outcome {
+    #[derive(Serialize)]
+    struct LiftOutput {
+        ok: bool,
+        output_path: Option<String>,
+        stats: sysml_lift::LiftStats,
+        unsupported: Vec<sysml_lift::UnsupportedConstruct>,
+        rust_dropped: Vec<RustDropped>,
+        rust_bytes: usize,
+        rust_source: String,
+    }
+    let mut report = lift_sysml_units(&read_units(&a.files)?);
     if !report.parse_errors.is_empty() {
-        for err in &report.parse_errors {
-            eprintln!("parse error: {err}");
-        }
-        return ExitCode::from(2);
+        return Err(report.parse_errors.join("\nerror: "));
     }
-
-    let (rust_src, rust_dropped) = generate_rust_dsl_with_drops(
-        &report.model,
-        &CodegenOptions {
-            emit_model_fn: true,
-            emit_main_emitter: emit_main,
-        },
-    );
+    let options = CodegenOptions {
+        emit_model_fn: true,
+        emit_main_emitter: a.emit_main,
+    };
+    let (rust_src, rust_dropped) = generate_rust_dsl_with_drops(&report.model, &options);
     report.stats.rust_dropped_count = rust_dropped.len();
-
-    if let Some(path) = &output {
-        if let Err(e) = fs::write(path, &rust_src) {
-            eprintln!("error: failed to write '{}': {e}", path.display());
-            return ExitCode::from(2);
-        }
+    if let Some(path) = &a.output {
+        write_file(path, &rust_src)?;
     }
-
     if !report.unsupported.is_empty() {
         eprintln!(
             "info: lifted {} package(s) with {} explicitly logged unsupported construct(s)",
@@ -430,64 +365,31 @@ pub(crate) fn cmd_lift(
             rust_dropped_summary(&rust_dropped)
         );
     }
-
-    #[derive(Serialize)]
-    struct LiftOutput {
-        ok: bool,
-        output_path: Option<String>,
-        stats: sysml_lift::LiftStats,
-        unsupported: Vec<sysml_lift::UnsupportedConstruct>,
-        rust_dropped: Vec<RustDropped>,
-        rust_bytes: usize,
-        rust_source: String,
-    }
-    print_json(
-        &LiftOutput {
-            ok: true,
-            output_path: output.map(|p| p.display().to_string()),
-            stats: report.stats,
-            unsupported: report.unsupported,
-            rust_dropped,
-            rust_bytes: rust_src.len(),
-            rust_source: rust_src,
-        },
-        pretty,
-    );
-    ExitCode::SUCCESS
+    let output = LiftOutput {
+        ok: true,
+        output_path: a.output.map(|p| p.display().to_string()),
+        stats: report.stats,
+        unsupported: report.unsupported,
+        rust_dropped,
+        rust_bytes: rust_src.len(),
+        rust_source: rust_src,
+    };
+    print_json(&output, pretty);
+    Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn cmd_roundtrip_check(
-    files: &[PathBuf],
+#[derive(clap::Args)]
+pub(crate) struct RoundtripCheckArgs {
+    /// Input `.sysml` file paths.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+
+    /// Optional path to write the re-emitted `.sysml` output.
+    #[arg(long)]
     reemitted_out: Option<PathBuf>,
-    pretty: bool,
-) -> ExitCode {
-    let units = match read_units(files) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let lifted = lift_sysml_units(&units);
-    if !lifted.parse_errors.is_empty() {
-        for err in &lifted.parse_errors {
-            eprintln!("parse error: {err}");
-        }
-        return ExitCode::from(2);
-    }
+}
 
-    let reemitted = emit_model(&lifted.model);
-    if let Some(path) = &reemitted_out {
-        if let Err(e) = fs::write(path, &reemitted) {
-            eprintln!("error: failed to write '{}': {e}", path.display());
-            return ExitCode::from(2);
-        }
-    }
-
-    let validation = validate_sysml_units(&[("reemitted.sysml".to_string(), reemitted.clone())]);
-    let diff = compare_sysml_roundtrip(&units, &[("reemitted.sysml".to_string(), reemitted)]);
-
-    let ok = validation.valid && diff.fidelity_ok;
+pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, pretty: bool) -> Outcome {
     #[derive(Serialize)]
     struct RoundtripOutput {
         ok: bool,
@@ -496,131 +398,144 @@ pub(crate) fn cmd_roundtrip_check(
         roundtrip: sysml_lift::RoundTripDiff,
         unsupported_logged: usize,
     }
-    print_json(
-        &RoundtripOutput {
-            ok,
-            validation_ok: validation.valid,
-            validation_errors: validation.error_count,
-            roundtrip: diff,
-            unsupported_logged: lifted.unsupported.len(),
-        },
-        pretty,
-    );
-
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("error: roundtrip-check detected validation or semantic fidelity mismatch");
-        ExitCode::from(1)
+    let units = read_units(&a.files)?;
+    let lifted = lift_sysml_units(&units);
+    if !lifted.parse_errors.is_empty() {
+        return Err(lifted.parse_errors.join("\nerror: "));
     }
+    let reemitted = emit_model(&lifted.model);
+    if let Some(path) = &a.reemitted_out {
+        write_file(path, &reemitted)?;
+    }
+    let reemitted = [("reemitted.sysml".to_string(), reemitted)];
+    let validation = validate_sysml_units(&reemitted);
+    let diff = compare_sysml_roundtrip(&units, &reemitted);
+    let ok = validation.valid && diff.fidelity_ok;
+    let output = RoundtripOutput {
+        ok,
+        validation_ok: validation.valid,
+        validation_errors: validation.error_count,
+        roundtrip: diff,
+        unsupported_logged: lifted.unsupported.len(),
+    };
+    print_json(&output, pretty);
+    if !ok {
+        eprintln!("error: roundtrip-check detected validation or semantic fidelity mismatch");
+    }
+    Ok(exit(ok))
 }
 
 #[derive(clap::Args)]
 pub(crate) struct NewArgs {
     /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
-    pub(crate) name: String,
+    name: String,
 
     /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
     #[arg(long)]
-    pub(crate) dir: Option<PathBuf>,
+    dir: Option<PathBuf>,
 
     /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
     #[arg(long)]
-    pub(crate) in_repo_example: bool,
+    in_repo_example: bool,
 
     /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
     /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
     /// file and line). Package files demand a `/// Source:` line on every valued attribute.
     #[arg(long)]
-    pub(crate) split: bool,
+    split: bool,
 
     /// A product line in four layer packages: modules, product core, product features and
     /// products (PATTERNS Pattern 11), with placeholder modules to replace.
     #[arg(long)]
-    pub(crate) product_line: bool,
+    product_line: bool,
 
     /// A network instead of a system: a camera, a switch and an ECU, ready for `net-watch`
     /// and `net-sim`.
     #[arg(long, conflicts_with_all = ["in_repo_example", "split", "product_line"])]
-    pub(crate) network: bool,
+    network: bool,
 }
 
-pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> ExitCode {
-    let made = if a.network {
-        scaffold::scaffold_network(&a.name, a.dir)
-    } else {
-        scaffold::scaffold_with(&a.name, a.dir, a.in_repo_example, a.split, a.product_line)
+pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> Outcome {
+    let report = match a.network {
+        true => scaffold::scaffold_network(&a.name, a.dir)?,
+        false => {
+            scaffold::scaffold_with(&a.name, a.dir, a.in_repo_example, a.split, a.product_line)?
+        }
     };
-    match made {
-        Ok(report) => {
-            eprintln!("created {} at {}", report.package, report.dir);
-            print_json(&report, pretty);
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(2)
-        }
+    eprintln!("created {} at {}", report.package, report.dir);
+    print_json(&report, pretty);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct CheckArgs {
+    /// Path to the model crate directory (defaults to current directory `.`).
+    #[arg(default_value = ".")]
+    dir: PathBuf,
+
+    /// Skip the architecture `lint` stage (run `rustc` + emit + OMG stdlib audit only).
+    #[arg(long)]
+    no_lint: bool,
+
+    /// Output format (`json` or `markdown`).
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+}
+
+pub(crate) fn cmd_check(a: CheckArgs, pretty: bool) -> Outcome {
+    let done = check::run_check(&a.dir, a.no_lint);
+    log_check(&a.dir, &done);
+    let report = done?;
+    show(
+        &report,
+        a.format,
+        check::render_check_markdown,
+        None,
+        pretty,
+    )?;
+    Ok(exit(report.ok))
+}
+
+/// The result for the trace log (`--trace-log`), which shows how an agent works.
+fn log_check(dir: &Path, done: &Result<check::CheckReport, String>) {
+    let (event, level, fields) = match done {
+        Ok(r) => (
+            "check.result",
+            2,
+            serde_json::json!({
+                "crate_dir": r.crate_dir,
+                "ok": r.ok,
+                "stage_reached": r.stage_reached,
+                "diagnostic_count": r.diagnostics.len(),
+                "diagnostics": r.diagnostics,
+            }),
+        ),
+        Err(e) => (
+            "check.error",
+            1,
+            serde_json::json!({ "crate_dir": dir.display().to_string(), "error": e }),
+        ),
+    };
+    if let (true, serde_json::Value::Object(fields)) = (trace_log::enabled(level), fields) {
+        trace_log::emit(event, level, fields);
     }
 }
 
-pub(crate) fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> ExitCode {
-    match check::run_check(dir, no_lint) {
-        Ok(report) => {
-            if trace_log::enabled(2) {
-                let mut fields = serde_json::Map::new();
-                fields.insert("crate_dir".into(), serde_json::json!(report.crate_dir));
-                fields.insert("ok".into(), serde_json::json!(report.ok));
-                fields.insert(
-                    "stage_reached".into(),
-                    serde_json::json!(report.stage_reached),
-                );
-                fields.insert(
-                    "diagnostic_count".into(),
-                    serde_json::json!(report.diagnostics.len()),
-                );
-                if let Ok(diags) = serde_json::to_value(&report.diagnostics) {
-                    fields.insert("diagnostics".into(), diags);
-                }
-                trace_log::emit("check.result", 2, fields);
-            }
-            match format {
-                LintFormat::Markdown => {
-                    let md = check::render_check_markdown(&report);
-                    trace_log::emit_output("markdown", &md);
-                    print!("{md}");
-                }
-                LintFormat::Json => print_json(&report, pretty),
-            }
-            if report.ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            }
-        }
-        Err(e) => {
-            if trace_log::enabled(1) {
-                let mut fields = serde_json::Map::new();
-                fields.insert(
-                    "crate_dir".into(),
-                    serde_json::json!(dir.display().to_string()),
-                );
-                fields.insert("error".into(), serde_json::json!(e));
-                trace_log::emit("check.error", 1, fields);
-            }
-            eprintln!("error: {e}");
-            ExitCode::from(2)
-        }
-    }
+#[derive(clap::Args)]
+pub(crate) struct NoteArgs {
+    /// Short description of current modeling intent, decision, or obstacle.
+    intent: String,
+
+    /// Optional crystallization phase label (e.g. `phase-1`, `phase-2`, `debug`).
+    #[arg(long)]
+    phase: Option<String>,
+
+    /// Optional model or crate name this note applies to.
+    #[arg(long)]
+    model: Option<String>,
 }
 
-pub(crate) fn cmd_note(
-    intent: &str,
-    phase: Option<&str>,
-    model: Option<&str>,
-    pretty: bool,
-) -> ExitCode {
-    let path = trace_log::emit_agent_note(intent, phase, model);
+pub(crate) fn cmd_note(a: NoteArgs, pretty: bool) -> Outcome {
     #[derive(Serialize)]
     struct NoteOut<'a> {
         ok: bool,
@@ -631,15 +546,15 @@ pub(crate) fn cmd_note(
         model: Option<&'a str>,
         log_path: String,
     }
-    print_json(
-        &NoteOut {
-            ok: true,
-            intent,
-            phase,
-            model,
-            log_path: path.display().to_string(),
-        },
-        pretty,
-    );
-    ExitCode::SUCCESS
+    let (phase, model) = (a.phase.as_deref(), a.model.as_deref());
+    let path = trace_log::emit_agent_note(&a.intent, phase, model);
+    let output = NoteOut {
+        ok: true,
+        intent: &a.intent,
+        phase,
+        model,
+        log_path: path.display().to_string(),
+    };
+    print_json(&output, pretty);
+    Ok(ExitCode::SUCCESS)
 }

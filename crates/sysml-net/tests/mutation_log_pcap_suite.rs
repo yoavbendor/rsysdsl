@@ -1606,7 +1606,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         assert_summary_and_observer_invariants("high_drift_offset", &summary, &obs, &spec);
         assert_pcapng_and_wire_invariants("high_drift_offset", &recs, &expected_vlans, &[0, 1]);
         assert!(
-            summary.pass,
+            summary.status.is_pass(),
             "high drift sync failed: {:?}",
             summary.requirements
         );
@@ -1817,7 +1817,7 @@ fn mutation_gptp_clock_drift_step_and_relay_chain() {
         assert_summary_and_observer_invariants(label, &summary, &obs, &spec);
         assert_pcapng_and_wire_invariants(label, &recs, &expected_vlans, &[0, 24]);
         assert!(
-            summary.pass,
+            summary.status.is_pass(),
             "[{label}] reqs failed: {:?}",
             summary.requirements
         );

@@ -180,7 +180,7 @@ def main() -> int:
         print(f"running at speed {state['speed']:g}, revision {state['revision']}")
         if args.stop:
             for verdict in sim("stop")["requirements"]:
-                print(f"{'pass' if verdict['pass'] else 'FAIL'}  {verdict['id']}")
+                print(f"{verdict['status']:<7}  {verdict['id']}")
     except (ControlError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

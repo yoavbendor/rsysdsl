@@ -1043,12 +1043,12 @@ fn watch_diff_and_allowed_status() {
     // Requirement pass -> fail diff transition.
     let mut r_fail = r_ok.clone();
     if let Some(run) = r_fail.run.as_mut() {
-        run.pass = false;
+        run.status = sysml_ir::Verdict::Fail;
         if let Some(v) = run.requirements.first_mut() {
-            v.pass = false;
+            v.status = sysml_ir::Verdict::Fail;
         }
     }
     let d_reg = watch::diff(&r_ok, &r_fail, 20);
-    assert!(d_reg.iter().any(|l| l.contains("now fails")));
+    assert!(d_reg.iter().any(|l| l.contains("run: pass -> fail")));
     assert!(d_reg.iter().any(|l| l.contains("~ requirement")));
 }

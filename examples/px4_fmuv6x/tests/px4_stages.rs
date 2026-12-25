@@ -4,7 +4,7 @@
 use px4_fmuv6x::{build_cycle1_model, build_cycle4_model, px4_requirements, px4_types};
 use sysml_dsl::prelude::*;
 use sysml_emit::{
-    audit_model_with_stdlib, emit_model, lint_model, LintFinding, LintReport, LintSeverity,
+    audit_model_with_stdlib, emit_model, lint_model, LintFinding, LintReport, Severity,
 };
 
 fn rule_findings(r: &LintReport) -> Vec<&LintFinding> {
@@ -21,7 +21,7 @@ fn cycle1_shallow_lints_w001_only_and_audits_clean() {
     let rules = rule_findings(&lint);
     let mut w001: Vec<&str> = rules
         .iter()
-        .filter(|f| f.code == "W001" && f.severity == LintSeverity::Warning)
+        .filter(|f| f.code == "W001" && f.severity == Severity::Warning)
         .map(|f| f.element.as_str())
         .collect();
     w001.sort();
@@ -153,7 +153,7 @@ fn e004_ai_bypassing_commander_guardrail_on_macro_model() {
     let d = e004[0];
     assert_eq!(d.element, "unsafeAiToIo");
     assert_eq!(d.package, "Px4Unsafe");
-    assert_eq!(d.severity, LintSeverity::Error);
+    assert_eq!(d.severity, Severity::Error);
     assert!(
         d.message.contains("UnprotectedIoActuator") && d.message.contains("ObstacleAvoidanceAI"),
         "{d:#?}"

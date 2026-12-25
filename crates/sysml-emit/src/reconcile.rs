@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, PackageMember};
+use sysml_ir::{Model, PackageMember, Severity, Verdict};
 
 use crate::emit_cli::is_sysml_std_package;
 
@@ -51,20 +51,11 @@ pub struct KgConflict {
     pub source: String,
 }
 
-/// Severity of a reconciliation finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReconcileSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
 /// One structured reconciliation finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileFinding {
     pub code: String,
-    pub severity: ReconcileSeverity,
+    pub severity: Severity,
     pub element: String,
     pub message: String,
     pub suggested_fix: String,
@@ -91,28 +82,6 @@ pub struct ReconcileSummary {
 /// Default minimum entity coverage (percent) below which a reconcile run is `incomplete`.
 pub const DEFAULT_MIN_ENTITY_COVERAGE_PCT: f64 = 80.0;
 
-/// Verdict of a reconcile run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReconcileStatus {
-    /// No errors, and entity coverage is at or above the minimum.
-    Pass,
-    /// No errors, but fewer KG entities are matched than the minimum coverage requires.
-    Incomplete,
-    /// At least one error finding.
-    Fail,
-}
-
-impl ReconcileStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReconcileStatus::Pass => "pass",
-            ReconcileStatus::Incomplete => "incomplete",
-            ReconcileStatus::Fail => "fail",
-        }
-    }
-}
-
 /// Full report produced by [`reconcile_model`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReconcileReport {
@@ -120,7 +89,7 @@ pub struct ReconcileReport {
     pub ok: bool,
     /// `fail` on any error finding, `incomplete` when entity coverage is below the minimum,
     /// else `pass`.
-    pub status: ReconcileStatus,
+    pub status: Verdict,
     pub summary: ReconcileSummary,
     pub findings: Vec<ReconcileFinding>,
 }
@@ -194,7 +163,7 @@ fn reconcile(
                     } else {
                         findings.push(ReconcileFinding {
                             code: "R003".into(),
-                            severity: ReconcileSeverity::Info,
+                            severity: Severity::Info,
                             element: format!("{}::{}", pkg.name, p.name),
                             message: format!("part `{}` has no document provenance citation", p.name),
                             suggested_fix: format!(
@@ -223,7 +192,7 @@ fn reconcile(
                     } else {
                         findings.push(ReconcileFinding {
                             code: "R003".into(),
-                            severity: ReconcileSeverity::Info,
+                            severity: Severity::Info,
                             element: format!("{}::{}", pkg.name, r.name),
                             message: format!(
                                 "requirement `{}` has no document provenance citation",
@@ -269,7 +238,7 @@ fn reconcile(
                 alias_drift_count += 1;
                 findings.push(ReconcileFinding {
                     code: "R002".into(),
-                    severity: ReconcileSeverity::Warning,
+                    severity: Severity::Warning,
                     element: actual_name.clone(),
                     message: format!(
                         "model element `{actual_name}` uses alias `{alias_used}` instead of KG canonical name `{canonical}`"
@@ -280,7 +249,7 @@ fn reconcile(
                 missing_entities += 1;
                 findings.push(ReconcileFinding {
                     code: "R001".into(),
-                    severity: ReconcileSeverity::Warning,
+                    severity: Severity::Warning,
                     element: canonical.clone(),
                     message: format!(
                         "KG canonical entity `{canonical}` (cited in {} doc(s)) is not modeled",
@@ -302,9 +271,9 @@ fn reconcile(
         if !addressed {
             unresolved_conflicts += 1;
             let sev = if c.kind.contains("conflict") || c.kind.contains("incompatib") {
-                ReconcileSeverity::Warning
+                Severity::Warning
             } else {
-                ReconcileSeverity::Info
+                Severity::Info
             };
             findings.push(ReconcileFinding {
                 code: "R004".into(),
@@ -344,7 +313,7 @@ fn reconcile(
                                 stale_docs += 1;
                                 findings.push(ReconcileFinding {
                                     code: "R005".into(),
-                                    severity: ReconcileSeverity::Error,
+                                    severity: Severity::Error,
                                     element: rel.to_string(),
                                     message: format!(
                                         "corpus document `{rel}` changed on disk (expected {expected_len} bytes, found {} bytes)",
@@ -357,7 +326,7 @@ fn reconcile(
                                 stale_docs += 1;
                                 findings.push(ReconcileFinding {
                                     code: "R005".into(),
-                                    severity: ReconcileSeverity::Error,
+                                    severity: Severity::Error,
                                     element: rel.to_string(),
                                     message: format!("corpus document `{rel}` is missing on disk"),
                                     suggested_fix: "re-fetch corpus or remove stale citations"
@@ -378,9 +347,7 @@ fn reconcile(
         ((cited_elements as f64 / total_elements as f64) * 1000.0).round() / 10.0
     };
 
-    let has_errors = findings
-        .iter()
-        .any(|f| f.severity == ReconcileSeverity::Error);
+    let has_errors = findings.iter().any(|f| f.severity == Severity::Error);
 
     let kg_entities = kg.entities.len();
     let raw_entity_coverage = if kg_entities == 0 {
@@ -391,15 +358,15 @@ fn reconcile(
     let entity_coverage_pct = (raw_entity_coverage * 10.0).round() / 10.0;
 
     let status = if has_errors {
-        ReconcileStatus::Fail
+        Verdict::Fail
     } else if raw_entity_coverage + 1e-9 < min_entity_coverage_pct {
-        ReconcileStatus::Incomplete
+        Verdict::Unknown
     } else {
-        ReconcileStatus::Pass
+        Verdict::Pass
     };
 
     ReconcileReport {
-        ok: status == ReconcileStatus::Pass,
+        ok: status == Verdict::Pass,
         status,
         summary: ReconcileSummary {
             kg_entities,
@@ -425,7 +392,7 @@ pub fn render_reconcile_markdown(report: &ReconcileReport) -> String {
     out.push_str("# Knowledge Graph Reconciliation Report\n\n");
     out.push_str(&format!(
         "- **Status:** {}\n- **KG Entities Matched:** {}/{} ({:.1}%; missing: {}, alias drift: {})\n- **Provenance Coverage:** {}/{} ({:.1}%)\n- **KG Conflicts/Gaps:** {} ({} unrecorded in model)\n- **Stale Corpus Docs:** {}\n\n",
-        report.status.as_str().to_uppercase(),
+        report.status.label(),
         s.matched_entities,
         s.kg_entities,
         s.entity_coverage_pct,
@@ -536,7 +503,7 @@ mod tests {
 
         // 1 of 3 KG entities matched is 33.3%, below the default 80% minimum: incomplete, not ok.
         let report = reconcile_model(&model, &kg, None);
-        assert_eq!(report.status, ReconcileStatus::Incomplete);
+        assert_eq!(report.status, Verdict::Unknown);
         assert!(!report.ok);
         assert_eq!(report.summary.entity_coverage_pct, 33.3);
         assert_eq!(report.summary.matched_entities, 1);
@@ -562,7 +529,7 @@ mod tests {
 
         // Warnings and info only: with the minimum at 0 the same run passes.
         let relaxed = reconcile_model_with_min_coverage(&model, &kg, None, 0.0);
-        assert_eq!(relaxed.status, ReconcileStatus::Pass);
+        assert_eq!(relaxed.status, Verdict::Pass);
         assert!(relaxed.ok);
     }
 
@@ -591,11 +558,11 @@ mod tests {
         assert_eq!(default_run.summary.matched_entities, 1);
         assert_eq!(default_run.summary.kg_entities, 4);
         assert_eq!(default_run.summary.entity_coverage_pct, 25.0);
-        assert_eq!(default_run.status, ReconcileStatus::Incomplete);
+        assert_eq!(default_run.status, Verdict::Unknown);
         assert!(!default_run.ok);
 
         let lowered = reconcile_model_with_min_coverage(&model, &kg, None, 20.0);
-        assert_eq!(lowered.status, ReconcileStatus::Pass);
+        assert_eq!(lowered.status, Verdict::Pass);
         assert!(lowered.ok);
     }
 }

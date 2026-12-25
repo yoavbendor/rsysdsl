@@ -598,7 +598,7 @@ The design-space operators evaluate **your own** `require_constraint`s, so tell 
 | --- | --- |
 | Requirement attribute = a design value | `#[sysml::satisfy(req = R, id = "...", bind(actual_x = self.part.attr))]` on the satisfying part. `rustc` checks both fields exist and have the same dimension **and** unit symbol (`g` vs `kg` is an error: values are never converted). Emitted as `satisfy requirement : R { attribute :>> actualX = part.attr; }`. |
 | Requirement attribute = a budget total of the satisfying part | `bind(total_mass_kg = budget(mass))` (`mass`, `power`, `waste_heat`, `cost`), emitted with `@SysmlStdBudget::BudgetTotal`. |
-| A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `incomplete`). |
+| A value that is the whole subtree's total (datasheet mass of a complete tool) | `#[sysml::attr(budget = "mass", budget_aggregate, ...)]`: it replaces its parts' masses. Without it, a part and a descendant with the same role is an `overlapping aggregate` (`budget` domain `unknown`). |
 | A product-line choice at a usage site | `#[sysml::part(variation = PackOption)] pub pack: Pack` (Rust type = the variation's base, so ports/connects type-check). One choice per variation applies at every usage. |
 | A derived design value | `#[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]` |
 | A measured operand | `#[sysml::attr(unit = "...", evidence)]`, no default: bound -> evaluated from the design; unbound -> `unknown` and listed as `unbound` (never counts as satisfied). |
@@ -711,7 +711,7 @@ rsysdsl trade-study --files target/kit.sysml --format markdown                # 
 rsysdsl what-if --files target/kit.sysml --range Tool.ratedPower=400..1200    # swing of totals and margins
 ```
 
-`refute` is three-valued (`feasible | refuted | unknown | not_applicable`); `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a written `[unit]` must match it), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
+`refute` says `pass` (some point keeps every constraint), `fail` (refuted), `unknown` or `not_applicable`; `--range` takes `<Def.attr>=<lo>..<hi>` in the attribute's unit (a written `[unit]` must match it), sampled on `--grid` points with feasibility boundaries bisected to 1e-6 of the range width. CLI `--max-mass-kg / --max-power-w / --max-cost-usd` constrain the totals of the context roots (the roots holding a variation usage; `--context` overrides).
 
 ---
 

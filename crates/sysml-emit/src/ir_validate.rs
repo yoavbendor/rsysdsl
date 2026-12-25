@@ -6,30 +6,13 @@ use std::fmt;
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, PackageMember};
-
-/// Severity of an [`IrDiagnostic`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IrSeverity {
-    Error,
-    Warning,
-}
-
-impl fmt::Display for IrSeverity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            IrSeverity::Error => write!(f, "error"),
-            IrSeverity::Warning => write!(f, "warning"),
-        }
-    }
-}
+use sysml_ir::{Model, PackageMember, Severity};
 
 /// A single structured, actionable IR diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IrDiagnostic {
     pub code: String,
-    pub severity: IrSeverity,
+    pub severity: Severity,
     pub element: String,
     pub source_hint: String,
     pub message: String,
@@ -64,11 +47,11 @@ impl IrValidationReport {
     fn from_diagnostics(diagnostics: Vec<IrDiagnostic>) -> Self {
         let error_count = diagnostics
             .iter()
-            .filter(|d| d.severity == IrSeverity::Error)
+            .filter(|d| d.severity == Severity::Error)
             .count();
         let warning_count = diagnostics
             .iter()
-            .filter(|d| d.severity == IrSeverity::Warning)
+            .filter(|d| d.severity == Severity::Warning)
             .count();
         Self {
             ok: error_count == 0,
@@ -116,7 +99,7 @@ fn validate(model: &Model) -> IrValidationReport {
                     if !req_names.contains(&sat.requirement) && !req_names.contains(simple) {
                         diags.push(IrDiagnostic {
                             code: "E002".into(),
-                            severity: IrSeverity::Error,
+                            severity: Severity::Error,
                             element: format!("{}::{}", pkg.name, p.name),
                             source_hint: format!("satisfy {}", sat.requirement),
                             message: format!(
@@ -143,7 +126,7 @@ fn validate(model: &Model) -> IrValidationReport {
                         if !child_names.contains(root) && !own_ports.contains(root) {
                             diags.push(IrDiagnostic {
                                 code: "E001".into(),
-                                severity: IrSeverity::Error,
+                                severity: Severity::Error,
                                 element: format!(
                                     "{}::{}::{}",
                                     pkg.name,

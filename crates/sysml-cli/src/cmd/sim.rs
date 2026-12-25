@@ -1,11 +1,15 @@
+//! Run it: scenarios, requirements in simulation, and the search of all states.
+
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sysml_lift::lift_sysml_units;
+use sysml_ir::Verdict;
+use sysml_sim::bfs::{BfsConfig, BfsReport, RegisteredBfsCheck};
 
-use crate::{print_json, read_units_with_std};
+use crate::output::{exit, print_json, Outcome};
+use crate::source::{lifted_model, read_units_with_std};
 
 /// Every scenario `rsysdsl verify` can run: the showcase registry.
 fn verify_registry() -> sysml_sim::Registry {
@@ -30,75 +34,51 @@ impl Serialize for AllVerifyOutput {
     }
 }
 
-pub(crate) fn cmd_sim_view(
-    model: Option<&str>,
+#[derive(clap::Args)]
+pub(crate) struct SimViewArgs {
+    /// The example to show. Required unless `--all`; an unknown name lists what there is.
+    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    model: Option<String>,
+
+    /// Render every showcase model and an `index.html` listing them.
+    #[arg(long)]
     all: bool,
+
+    /// Output directory (default: `target/sim-live`); each page is `<model>.html`.
+    #[arg(long)]
     out: Option<PathBuf>,
-    pretty: bool,
-) -> ExitCode {
-    let dir = out.unwrap_or_else(|| PathBuf::from("target/sim-live"));
+}
+
+pub(crate) fn cmd_sim_view(a: SimViewArgs, pretty: bool) -> Outcome {
+    let dir = (a.out).unwrap_or_else(|| PathBuf::from("target/sim-live"));
     let showcase = showcase::models();
-    let selected: Vec<&showcase::ShowcaseModel> = if all {
-        showcase.iter().collect()
-    } else {
-        let name = model.unwrap_or_default();
-        match showcase.iter().find(|m| m.name == name) {
-            Some(m) => vec![m],
-            None => {
-                let names: Vec<_> = showcase.iter().map(|m| m.name).collect();
-                eprintln!(
-                    "no showcase simulation for model `{name}` (available: {})",
-                    names.join(", ")
-                );
-                return ExitCode::from(2);
-            }
-        }
+    let selected: Vec<_> = match &a.model {
+        None => showcase.iter().collect(),
+        Some(name) => showcase.iter().filter(|m| m.name == name).collect(),
     };
-    let mut pages = Vec::new();
-    for m in selected {
-        let ir = (m.ir)();
-        let scenarios: Vec<_> = (m.scenarios)();
-        match sysml_sim::live::write_page(m.name, m.title, scenarios, &ir, &dir) {
-            Ok(path) => pages.push((path, m.title)),
-            Err(e) => {
-                eprintln!("sim-view: {}: {e}", m.name);
-                return ExitCode::from(2);
-            }
-        }
+    if selected.is_empty() {
+        let names: Vec<_> = showcase.iter().map(|m| m.name).collect();
+        let (name, names) = (a.model.unwrap_or_default(), names.join(", "));
+        return Err(format!(
+            "no showcase simulation for model `{name}` (available: {names})"
+        ));
     }
-    let index = if all {
-        let rows: Vec<(String, String)> = pages
-            .iter()
-            .map(|(p, t)| {
-                (
-                    p.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    t.to_string(),
-                )
-            })
-            .collect();
-        match sysml_sim::live::write_index(&rows, &dir) {
-            Ok(path) => Some(path),
-            Err(e) => {
-                eprintln!("sim-view: index: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    } else {
-        None
-    };
-    let outputs: Vec<String> = pages
-        .iter()
-        .map(|(p, _)| p.display().to_string())
-        .chain(index.map(|p| p.display().to_string()))
-        .collect();
-    print_json(
-        &serde_json::json!({ "ok": true, "output": outputs }),
-        pretty,
-    );
-    ExitCode::SUCCESS
+    let mut output = Vec::new();
+    let mut rows = Vec::new();
+    for m in selected {
+        let page = sysml_sim::live::write_page(m.name, m.title, (m.scenarios)(), &(m.ir)(), &dir)
+            .map_err(|e| format!("sim-view: {}: {e}", m.name))?;
+        let file = page.file_name().unwrap_or_default().to_string_lossy();
+        rows.push((file.into_owned(), m.title.to_string()));
+        output.push(page.display().to_string());
+    }
+    if a.all {
+        let index = sysml_sim::live::write_index(&rows, &dir);
+        let index = index.map_err(|e| format!("sim-view: index: {e}"))?;
+        output.push(index.display().to_string());
+    }
+    print_json(&serde_json::json!({ "ok": true, "output": output }), pretty);
+    Ok(ExitCode::SUCCESS)
 }
 
 /// One line per failed requirement: which, where and when; then the command that shows more.
@@ -107,8 +87,7 @@ fn explain_failures(
     outcome: &sysml_sim::ScenarioOutcome,
 ) {
     let name = scenario.name;
-    let failed =
-        |v: &&sysml_ir::VerificationVerdict| v.status == sysml_ir::VerificationStatus::Fail;
+    let failed = |v: &&sysml_ir::VerificationVerdict| v.status == sysml_ir::Verdict::Fail;
     for v in outcome.report.verdicts.iter().filter(failed) {
         let since = outcome.run.verdict(&v.req_id);
         let at = match since.and_then(|v| v.first_violation_s) {
@@ -153,34 +132,39 @@ fn write_trace(path: &std::path::Path, runs: &[&sysml_sim::RunResult]) -> Result
         .map_err(|e| format!("cannot write trace to {}: {e}", path.display()))
 }
 
-pub(crate) fn cmd_verify(
-    scenario: Option<&str>,
-    reqs: &[String],
+#[derive(clap::Args)]
+pub(crate) struct VerifyArgs {
+    /// Scenario name or alias (see `--list`); defaults to `nominal` unless `--req` is given, and `all` runs every registered scenario.
+    #[arg(long)]
+    scenario: Option<String>,
+
+    /// Filter and run registered verification scenarios covering the given requirement ID(s) or name(s); repeatable.
+    #[arg(long = "req")]
+    reqs: Vec<String>,
+
+    /// List registered scenarios as JSON and exit.
+    #[arg(long)]
     list: bool,
+
+    /// Write the sysml-sim run (JSON time-series trace + per-requirement verdicts) here.
+    #[arg(long)]
     trace: Option<PathBuf>,
-    pretty: bool,
-) -> ExitCode {
+}
+
+pub(crate) fn cmd_verify(a: VerifyArgs, pretty: bool) -> Outcome {
     let registry = verify_registry();
-    if list {
+    if a.list {
         print_json(&registry.iter().collect::<Vec<_>>(), pretty);
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
-    let default = if reqs.is_empty() { "nominal" } else { "all" };
-    let done = select_scenarios(&registry, scenario.unwrap_or(default)).and_then(|selected| {
-        if reqs.is_empty() {
-            verify_scenarios(&selected, scenario == Some("all"), trace, pretty)
-        } else {
-            verify_requirements(&selected, reqs, trace, pretty)
-        }
-    });
-    match done {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(2)
-        }
-    }
+    let default = if a.reqs.is_empty() { "nominal" } else { "all" };
+    let name = a.scenario.as_deref();
+    let selected = select_scenarios(&registry, name.unwrap_or(default))?;
+    let passed = match a.reqs.is_empty() {
+        true => verify_scenarios(&selected, name == Some("all"), a.trace, pretty)?,
+        false => verify_requirements(&selected, &a.reqs, a.trace, pretty)?,
+    };
+    Ok(exit(passed))
 }
 
 #[derive(Serialize)]
@@ -230,7 +214,7 @@ fn verify_requirements(
             model: s.model,
             expect_pass: s.expect_pass,
             meets_expectation: match s.expect_pass {
-                true => v.status == sysml_ir::VerificationStatus::Pass,
+                true => v.status == sysml_ir::Verdict::Pass,
                 false => s.meets_expectation(outcome),
             },
             verdict: v.clone(),
@@ -303,114 +287,119 @@ fn bfs_registry() -> sysml_sim::bfs::BfsRegistry {
     reg
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cmd_model_check(
-    check_name: &str,
+#[derive(clap::Args)]
+pub(crate) struct ModelCheckArgs {
+    /// Registered discrete check name or alias (see `--list`); `all` runs every check.
+    #[arg(long, default_value = "all")]
+    check: String,
+
+    /// List registered executable discrete checks as JSON and exit.
+    #[arg(long)]
     list: bool,
-    files: &[PathBuf],
+
+    /// Optional `.sysml` files to run IR-level BFS state-machine reachability & deadlock checks on.
+    #[arg(long, num_args = 1..)]
+    files: Vec<PathBuf>,
+
+    /// Continue exploring past the first violation (`warpspec --continue`) to catalog all violation classes.
+    #[arg(long = "continue")]
     continue_past_violations: bool,
+
+    /// Use bounded-depth iterative deepening (DFID) up to N transitions instead of BFS.
+    #[arg(long)]
     dfid: Option<usize>,
+
+    /// Worker threads for multi-core BFS (default: available CPU cores).
+    #[arg(long)]
     threads: Option<usize>,
+
+    /// Fingerprint table slots (rounded up to a power of two; default 65536).
+    #[arg(long)]
     slots: Option<usize>,
-    pretty: bool,
-) -> ExitCode {
-    if !files.is_empty() {
-        let units = match read_units_with_std(files) {
-            Ok(u) => u,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let lifted = lift_sysml_units(&units);
-        let reports = sysml_sim::bfs::check_ir_state_machines(&lifted.model);
-        let ok = reports.iter().all(|r| r.unreachable_states.is_empty());
-        let out = serde_json::json!({
-            "ok": ok,
-            "mode": "ir_state_machines",
-            "state_machines": reports,
-        });
-        print_json(&out, pretty);
-        return if ok {
-            ExitCode::SUCCESS
-        } else {
-            eprintln!("error: one or more state machines have unreachable states");
-            ExitCode::from(1)
-        };
-    }
+}
 
+pub(crate) fn cmd_model_check(a: ModelCheckArgs, pretty: bool) -> Outcome {
+    if !a.files.is_empty() {
+        return check_state_machines(&a.files, pretty);
+    }
     let registry = bfs_registry();
-    if list {
+    if a.list {
         print_json(&registry.iter().collect::<Vec<_>>(), pretty);
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
-
-    let mut cfg = sysml_sim::bfs::BfsConfig {
-        continue_past_violations,
-        slots: slots.unwrap_or(1 << 16),
-        ..Default::default()
+    let all = a.check == "all";
+    let selected: Vec<_> = match all {
+        true => registry.iter().collect(),
+        false => registry.find(&a.check).into_iter().collect(),
     };
-    if let Some(t) = threads {
-        cfg.threads = t.max(1);
+    if selected.is_empty() {
+        let names: Vec<_> = registry.iter().map(|c| c.name).collect();
+        let (name, names) = (&a.check, names.join(", "));
+        return Err(format!(
+            "unknown model-check '{name}' (available: all, {names}; see `rsysdsl model-check --list`)"
+        ));
     }
-
-    let selected: Vec<&sysml_sim::bfs::RegisteredBfsCheck> = if check_name == "all" {
-        registry.iter().collect()
-    } else {
-        match registry.find(check_name) {
-            Some(c) => vec![c],
-            None => {
-                let names: Vec<_> = registry.iter().map(|c| c.name).collect();
-                eprintln!(
-                    "error: unknown model-check '{check_name}' (available: all, {}; see `rsysdsl model-check --list`)",
-                    names.join(", ")
-                );
-                return ExitCode::from(2);
-            }
-        }
+    let defaults = BfsConfig::default();
+    let config = BfsConfig {
+        continue_past_violations: a.continue_past_violations,
+        slots: a.slots.unwrap_or(1 << 16),
+        threads: a.threads.map_or(defaults.threads, |t| t.max(1)),
+        ..defaults
     };
-
-    let outcomes: Vec<_> = selected
-        .iter()
-        .map(|c| (c, (c.run)(cfg.clone(), dfid)))
+    let outcomes: Vec<_> = (selected.into_iter())
+        .map(|c| (c, (c.run)(config.clone(), a.dfid)))
         .collect();
-
-    if check_name == "all" {
-        let ok = outcomes.iter().all(|(c, r)| c.meets_expectation(r));
-        let mut map = serde_json::Map::new();
-        map.insert("ok".into(), serde_json::json!(ok));
-        for (c, r) in outcomes {
-            map.insert(
-                c.name.into(),
-                serde_json::to_value(r).expect("BfsReport serializes"),
-            );
-        }
-        print_json(&serde_json::Value::Object(map), pretty);
-        return if ok {
-            ExitCode::SUCCESS
-        } else {
-            eprintln!("error: model-check suite expectation mismatch");
-            ExitCode::from(1)
-        };
+    match &outcomes[..] {
+        [(check, report)] if !all => Ok(show_model_check(check, report, pretty)),
+        several => Ok(show_model_checks(several, pretty)),
     }
+}
 
-    let (entry, report) = &outcomes[0];
+/// `--files`: can every state of each state machine be reached?
+fn check_state_machines(files: &[PathBuf], pretty: bool) -> Outcome {
+    let model = lifted_model(&read_units_with_std(files)?)?;
+    let reports = sysml_sim::bfs::check_ir_state_machines(&model);
+    let reached = |r: &sysml_sim::bfs::IrStateMachineReport| r.unreachable_states.is_empty();
+    let status = Verdict::all(reports.iter().map(|r| Verdict::of(reached(r))));
+    let out = serde_json::json!({
+        "ok": status.is_pass(),
+        "status": status,
+        "mode": "ir_state_machines",
+        "state_machines": reports,
+    });
+    print_json(&out, pretty);
+    if status.is_problem() {
+        eprintln!("error: one or more state machines have unreachable states");
+    }
+    Ok(exit(!status.is_problem()))
+}
+
+/// `all`: does each check end as expected? Some models have a fault on purpose.
+fn show_model_checks(outcomes: &[(&RegisteredBfsCheck, BfsReport)], pretty: bool) -> ExitCode {
+    let ok = outcomes.iter().all(|(c, r)| c.meets_expectation(r));
+    let mut out = serde_json::json!({ "ok": ok });
+    for (check, report) in outcomes {
+        out[check.name] = serde_json::to_value(report).expect("reports serialize");
+    }
+    print_json(&out, pretty);
+    if !ok {
+        eprintln!("error: model-check suite expectation mismatch");
+    }
+    exit(ok)
+}
+
+fn show_model_check(check: &RegisteredBfsCheck, report: &BfsReport, pretty: bool) -> ExitCode {
     print_json(report, pretty);
-    if report.status == sysml_sim::bfs::BfsStatus::Ok {
-        ExitCode::SUCCESS
-    } else if entry.expect_status == sysml_sim::bfs::BfsStatus::Violations
-        && report.status == sysml_sim::bfs::BfsStatus::Violations
-    {
-        eprintln!(
-            "info: fault-injection model-check found {} expected violation class(es)",
-            report.violations.len()
-        );
-        ExitCode::from(1)
-    } else {
-        eprintln!(
-            "error: model-check '{}' finished with status {:?}",
-            entry.name, report.status
-        );
-        ExitCode::from(1)
+    let (name, status, found) = (check.name, report.status, report.violations.len());
+    match (status, check.expect_status) {
+        (Verdict::Pass, _) => return ExitCode::SUCCESS,
+        (Verdict::Fail, Verdict::Fail) => eprintln!(
+            "info: fault-injection model-check found {found} expected violation class(es)"
+        ),
+        (Verdict::Unknown, _) => {
+            eprintln!("error: model-check '{name}': unknown, not every state was seen");
+        }
+        _ => eprintln!("error: model-check '{name}': {}", status.as_str()),
     }
+    exit(false)
 }

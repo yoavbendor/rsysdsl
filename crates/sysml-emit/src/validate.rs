@@ -16,7 +16,7 @@ use sysmlv2_syntax::span::LineIndex;
 pub struct ValidationDiagnostic {
     pub unit: String,
     pub stage: String,
-    pub severity: String,
+    pub severity: sysml_ir::Severity,
     pub line: usize,
     pub column: usize,
     pub message: String,
@@ -77,13 +77,13 @@ pub fn discover_omg_stdlib() -> Option<PathBuf> {
 fn to_diag(unit: &str, stage: &str, lines: &LineIndex, d: &Diagnostic) -> ValidationDiagnostic {
     let lc = lines.line_col(d.span.start);
     let severity = match d.severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
+        Severity::Error => sysml_ir::Severity::Error,
+        Severity::Warning => sysml_ir::Severity::Warning,
     };
     ValidationDiagnostic {
         unit: unit.to_string(),
         stage: stage.to_string(),
-        severity: severity.to_string(),
+        severity,
         line: lc.line as usize,
         column: lc.col as usize,
         message: d.message.clone(),

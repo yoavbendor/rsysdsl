@@ -58,7 +58,7 @@ fn the_page_gets_a_skeleton_every_bucket_and_the_verdicts() {
     assert_eq!(verdicts.len(), plain.requirements.len());
     for (v, p) in verdicts.iter().zip(&plain.requirements) {
         assert_eq!(v["id"], p.id.as_str());
-        assert_eq!(v["pass"], p.pass);
+        assert_eq!(v["status"], p.status.as_str());
         assert_eq!(v["measured"], p.measured.as_str());
     }
 }

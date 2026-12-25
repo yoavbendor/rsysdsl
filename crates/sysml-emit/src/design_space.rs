@@ -27,12 +27,13 @@ use serde::{Deserialize, Serialize};
 use sysml_core::units::parse_unit;
 use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, RequirementDef,
+    Verdict,
 };
 
 use crate::budget::subtree_totals;
 use crate::emit_cli::is_sysml_std_package;
 use crate::expr_eval::{
-    parse_expr, render, BinOp, Evaluator, Expr, PartScope, RequirementScope, Value, Verdict,
+    parse_expr, render, BinOp, Evaluator, Expr, PartScope, RequirementScope, Value,
 };
 use crate::roles::{attr_key, AttrValue, RoleIndex};
 
