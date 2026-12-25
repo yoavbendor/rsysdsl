@@ -7,9 +7,10 @@ use syn::{Field, Fields, Meta, Path, Type};
 
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
+    analyze_rust_type, extract_doc, extract_sysml_name_override, inner_type, is_sysml_attr,
     normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
-    quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity, RefName,
+    quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, type_text_check,
+    unwrap_container_type, KvArgs, Multiplicity, RefName,
 };
 
 /// What the fields need to know about their part.
@@ -340,7 +341,13 @@ fn part_types(
     }
     match args.get_str("ty") {
         Some(given) if given.is_empty() => vec![],
-        Some(given) => given.split(',').map(|s| s.trim().into()).collect(),
+        Some(given) => {
+            if !given.contains(',') {
+                let check = type_text_check(&given, &inner_type(&entry.field.ty));
+                out.type_checks.push(check);
+            }
+            given.split(',').map(|s| s.trim().into()).collect()
+        }
         None => vec![rust_type],
     }
 }
@@ -403,27 +410,4 @@ fn requirement(entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
         }
     });
     Ok(())
-}
-
-fn inner_type(ty: &Type) -> Type {
-    unwrap_container_type(ty).unwrap_or_else(|| ty.clone())
-}
-
-/// The `T` of `Vec<T>`, `Option<T>`, `Box<T>` and `[T; N]`, for the checks of its type.
-fn unwrap_container_type(ty: &Type) -> Option<Type> {
-    match ty {
-        Type::Array(arr) => Some((*arr.elem).clone()),
-        Type::Path(tp) => {
-            let last = tp.path.segments.last()?;
-            if ["Vec", "Option", "Box"].iter().any(|c| last.ident == c) {
-                if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
-                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                        return Some(inner.clone());
-                    }
-                }
-            }
-            Some(ty.clone())
-        }
-        _ => None,
-    }
 }

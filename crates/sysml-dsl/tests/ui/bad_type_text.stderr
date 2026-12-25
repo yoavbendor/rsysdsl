@@ -1,0 +1,17 @@
+error[E0425]: cannot find type `Ruler` in this scope
+  --> tests/ui/bad_type_text.rs:27:33
+   |
+27 |         #[sysml::reference(ty = Ruler)]
+   |                                 ^^^^^ not found in this scope
+
+error[E0080]: evaluation panicked: `ty = "House::Lamp"` is another definition than the Rust type of the field
+  --> tests/ui/bad_type_text.rs:19:27
+   |
+19 |         pub light: Option<Motor>,
+   |                           ^^^^^ evaluation of `house::_::{closure#0}::{constant#0}` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/bad_type_text.rs:19:27
+   |
+19 |         pub light: Option<Motor>,
+   |                           ^^^^^

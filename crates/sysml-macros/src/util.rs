@@ -1,9 +1,10 @@
 //! Shared parsing, naming, and attribute helpers for `sysml-macros`.
 
 use proc_macro2::TokenStream;
-use quote::{quote, ToTokens};
+use quote::{quote, quote_spanned, ToTokens};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned as _;
 use syn::{
     Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type,
 };
@@ -193,6 +194,16 @@ fn name_in_package(ty: &impl ToTokens, otherwise: &TokenStream) -> TokenStream {
     })
 }
 
+/// Refuses `ty = "Lamp"` on a field of the type `Motor`.
+pub fn type_text_check(text: &str, ty: &Type) -> TokenStream {
+    let why = format!("`ty = \"{text}\"` is another definition than the Rust type of the field");
+    quote_spanned!(ty.span()=> const {
+        #[allow(unused_imports)]
+        use ::sysml_dsl::ir::rust_names::{can_mean, TypeName, Undefined as _};
+        assert!(can_mean(#text, TypeName::<#ty>::PATH), #why);
+    };)
+}
+
 /// The same for a type with the core trait `of_trait` (`SysmlPartCore`, ..).
 pub fn element_name(ty: &impl ToTokens, of_trait: &str) -> TokenStream {
     let of_trait = quote::format_ident!("{of_trait}");
@@ -212,6 +223,29 @@ pub fn path_to_sysml_string(path: &Path) -> String {
 
 /// A multiplicity: the lower bound, when it is given, and the upper one.
 pub type Multiplicity = (Option<String>, String);
+
+pub fn inner_type(ty: &Type) -> Type {
+    unwrap_container_type(ty).unwrap_or_else(|| ty.clone())
+}
+
+/// The `T` of `Vec<T>`, `Option<T>`, `Box<T>` and `[T; N]`, for the checks of its type.
+pub fn unwrap_container_type(ty: &Type) -> Option<Type> {
+    match ty {
+        Type::Array(arr) => Some((*arr.elem).clone()),
+        Type::Path(tp) => {
+            let last = tp.path.segments.last()?;
+            if ["Vec", "Option", "Box"].iter().any(|c| last.ident == c) {
+                if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+                        return Some(inner.clone());
+                    }
+                }
+            }
+            Some(ty.clone())
+        }
+        _ => None,
+    }
+}
 
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
 pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {

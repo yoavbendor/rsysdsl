@@ -20,8 +20,8 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Expr, ExprLit, Fields, Ident, ItemEnum, ItemStruct, Lit, Meta, Token, Type};
 
 use crate::util::{
-    extract_doc, extract_sysml_name_override, has_derive_default, is_sysml_attr, snake_to_camel,
-    KvArgs,
+    extract_doc, extract_sysml_name_override, has_derive_default, inner_type, is_sysml_attr,
+    snake_to_camel, type_text_check, KvArgs,
 };
 
 /// `key`, `key = expr`, ... of one `#[sysml::attr(..)]`.
@@ -98,7 +98,8 @@ struct Field {
     ty: Type,
     role: Role,
     sysml: String,
-    sysml_ty: Option<String>,
+    /// `Option<&'static str>`: the type in SysML, when it is not that of the field.
+    sysml_ty: TokenStream,
     unit: Option<String>,
     upper: Option<String>,
     doc: Option<String>,
@@ -203,7 +204,7 @@ fn field(f: &syn::Field, name: Ident) -> syn::Result<Field> {
     Ok(Field {
         sysml,
         role,
-        sysml_ty: args.text("ty")?,
+        sysml_ty: sysml_ty(role, &args, &f.ty)?,
         unit,
         upper: args.text("mult")?,
         doc: extract_doc(&f.attrs),
@@ -214,6 +215,27 @@ fn field(f: &syn::Field, name: Ident) -> syn::Result<Field> {
         ty: f.ty.clone(),
         ident: name,
     })
+}
+
+/// What `ty` says. A reference holds only a name, so `ty = Rule` says what it is the name of.
+fn sysml_ty(role: Role, args: &Args, field: &Type) -> syn::Result<TokenStream> {
+    let some = |text: TokenStream| Ok(quote!(::std::option::Option::Some(#text)));
+    match (role, args.get("ty")) {
+        (_, None) => Ok(opt(&None)),
+        (Role::Reference, Some(Expr::Path(of))) => some(quote!(const {
+            use ::sysml_dsl::ir::rust_names::{short, Defined};
+            short(<#of as Defined>::PATH)
+        })),
+        (Role::Reference, Some(e)) => Err(syn::Error::new_spanned(
+            e,
+            "`ty` of a reference is the Rust type it names: `ty = Rule`",
+        )),
+        (_, Some(_)) => {
+            let text = args.text("ty")?.unwrap_or_default();
+            let check = type_text_check(&text, &inner_type(field));
+            some(quote!({ #check #text }))
+        }
+    }
 }
 
 fn opt(v: &Option<String>) -> TokenStream {
@@ -238,7 +260,7 @@ impl Field {
     fn decl(&self) -> TokenStream {
         let (name, ty, unit, doc, upper) = (
             &self.sysml,
-            opt(&self.sysml_ty),
+            &self.sysml_ty,
             self.unit(),
             opt(&self.doc),
             opt(&self.upper),

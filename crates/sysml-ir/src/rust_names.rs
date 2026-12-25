@@ -32,6 +32,8 @@ impl<T: ?Sized> TypeName<T> {
 }
 
 impl<T: Defined + ?Sized> TypeName<T> {
+    pub const PATH: Option<&'static str> = Some(T::PATH);
+
     pub fn name(&self, _rust: &str) -> String {
         reference(T::PATH)
     }
@@ -39,12 +41,46 @@ impl<T: Defined + ?Sized> TypeName<T> {
 
 /// The method of [`TypeName`] for every other type. (Rust takes the one above where it fits.)
 pub trait Undefined {
+    const PATH: Option<&'static str> = None;
+
     fn name(&self, rust: &str) -> String {
         rust.to_string()
     }
 }
 
 impl<T: ?Sized> Undefined for TypeName<T> {}
+
+/// Whether a type written as text can be the definition `path`: its path, or the end of it.
+pub const fn can_mean(written: &str, path: Option<&str>) -> bool {
+    const fn unquote(name: &[u8], mut end: usize) -> usize {
+        while end > 0 && name[end - 1] == b'\'' {
+            end -= 1;
+        }
+        end
+    }
+    let Some(path) = path else { return true };
+    let (path, written) = (path.as_bytes(), written.as_bytes());
+    let (mut p, mut w) = (path.len(), written.len());
+    loop {
+        (p, w) = (unquote(path, p), unquote(written, w));
+        if p == 0 || w == 0 {
+            return (p == 0 || path[p - 1] == b':') && (w == 0 || written[w - 1] == b':');
+        }
+        if path[p - 1] != written[w - 1] {
+            return false;
+        }
+        (p, w) = (p - 1, w - 1);
+    }
+}
+
+/// `TcamRule` of the path `SysmlNet::TcamRule`.
+pub const fn short(path: &'static str) -> &'static str {
+    let mut start = path.len();
+    while start > 0 && path.as_bytes()[start - 1] != b':' {
+        start -= 1;
+    }
+    path.split_at(start).1
+}
 
 /// A package while its members are made.
 struct Building {
@@ -132,5 +168,28 @@ fn take_meanings(packages: &mut [Package], scope: &str, all: &mut Meanings) {
                 take_meanings(std::slice::from_mut(sub), &path, all);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_mean, short};
+
+    #[test]
+    fn a_text_means_a_definition_when_its_path_ends_so() {
+        let means = |text| can_mean(text, Some("House::'Desk lamp'::Bulb"));
+        for text in [
+            "Bulb",
+            "'Bulb'",
+            "'Desk lamp'::Bulb",
+            "$::House::'Desk lamp'::Bulb",
+        ] {
+            assert!(means(text), "{text}");
+        }
+        for text in ["bulb", "RedBulb", "ulb", "Lamp::Bulb", "House"] {
+            assert!(!means(text), "{text}");
+        }
+        assert!(can_mean("Real", None));
+        assert_eq!((short("A::B"), short("B")), ("B", "B"));
     }
 }
