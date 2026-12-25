@@ -138,7 +138,7 @@ what is not: [`crates/sysml-net/README.md`](crates/sysml-net/README.md).
 
 ## How far you can trust it
 
-<!-- count tests -->906<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
+<!-- count tests -->912<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
 <!-- count refusals -->88<!-- end --> wrong models that the compiler must refuse with the right message,
 an independent SysML parser over everything that is written, a round trip of the 28 files of Airbus'
 Apollo 11 model, and <!-- count golden -->135<!-- end --> recorded outputs that may not change unnoticed.
@@ -148,6 +148,7 @@ How it is built and what the tests prove: [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_W
 SysML coverage: [`COVERAGE.md`](COVERAGE.md). Known gaps and the plan:
 [`docs/plans/2026-12-24-review-and-hardening`](docs/plans/2026-12-24-review-and-hardening/PLAN.md).
 The code was written by AI agents. Tests and tools check it; they do not replace a human review.
+Where to start one, and who has reviewed what: [`docs/HUMAN_REVIEW.md`](docs/HUMAN_REVIEW.md).
 
 ## More
 
