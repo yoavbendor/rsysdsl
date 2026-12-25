@@ -327,33 +327,7 @@ fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
             b.status.as_str()
         ));
     }
-    for v in &b.requirements {
-        match a.requirements.iter().find(|x| x.id == v.id) {
-            Some(o) if o.status != v.status => out.push(format!(
-                "~ requirement {}: {} -> {} ({})",
-                v.id,
-                o.status.as_str(),
-                v.status.as_str(),
-                v.measured
-            )),
-            Some(o) if o.measured != v.measured => out.push(format!(
-                "~ requirement {}: {} -> {}",
-                v.id, o.measured, v.measured
-            )),
-            Some(_) => {}
-            None => out.push(format!(
-                "+ requirement {}: {} ({})",
-                v.id,
-                v.status.as_str(),
-                v.measured
-            )),
-        }
-    }
-    for o in &a.requirements {
-        if !b.requirements.iter().any(|v| v.id == o.id) {
-            out.push(format!("- requirement {}", o.id));
-        }
-    }
+    requirements_diff(&a.requirements, &b.requirements, out);
     for s in &b.streams {
         let Some(o) = a.streams.iter().find(|x| x.name == s.name) else {
             out.push(format!("+ stream {}", s.name));
@@ -387,6 +361,40 @@ fn run_diff(a: &RunDigest, b: &RunDigest, out: &mut Vec<String>) {
         ));
     }
     set_diff("run warning", &a.run_warnings, &b.run_warnings, out);
+}
+
+fn requirements_diff(
+    before: &[RequirementDigest],
+    after: &[RequirementDigest],
+    out: &mut Vec<String>,
+) {
+    for v in after {
+        match before.iter().find(|x| x.id == v.id) {
+            Some(o) if o.status != v.status => out.push(format!(
+                "~ requirement {}: {} -> {} ({})",
+                v.id,
+                o.status.as_str(),
+                v.status.as_str(),
+                v.measured
+            )),
+            Some(o) if o.measured != v.measured => out.push(format!(
+                "~ requirement {}: {} -> {}",
+                v.id, o.measured, v.measured
+            )),
+            Some(_) => {}
+            None => out.push(format!(
+                "+ requirement {}: {} ({})",
+                v.id,
+                v.status.as_str(),
+                v.measured
+            )),
+        }
+    }
+    for o in before {
+        if !after.iter().any(|v| v.id == o.id) {
+            out.push(format!("- requirement {}", o.id));
+        }
+    }
 }
 
 /// Different by more than 1 % (or one is missing).

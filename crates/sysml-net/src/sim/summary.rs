@@ -336,6 +336,15 @@ impl NetSim {
         }
     }
 
+    /// How often the offset of a synchronized clock was measured after the settle time.
+    fn offset_samples(&self, domain: usize) -> u64 {
+        (self.nodes.iter())
+            .map(|n| &n.domains[domain])
+            .filter(|n| !n.is_gm && n.member)
+            .map(|n| n.offset_samples_after_settle)
+            .sum()
+    }
+
     fn sync_verdict(
         &self,
         id: &str,
@@ -346,29 +355,23 @@ impl NetSim {
     ) -> RequirementVerdict {
         let several = !self.spec.other_domains.is_empty();
         let name = several.then(|| self.spec.domain(domain).name.clone());
-        let clocks: Vec<_> = clocks.iter().filter(|c| c.domain == name).collect();
-        let worst = clocks
+        let follows = |c: &&ClockSummary| c.domain == name && !c.is_grandmaster && c.gptp_member;
+        let followers: Vec<_> = clocks.iter().filter(follows).collect();
+        let worst = followers
             .iter()
-            .filter(|c| !c.is_grandmaster && c.gptp_member)
             .map(|c| (c.max_abs_offset_after_settle_s, c.node.as_str()))
             .max_by(|a, b| a.0.total_cmp(&b.0));
         let (m, who) = worst.unwrap_or_default();
         // A slave that never synchronized cannot meet the requirement, whatever
         // its sampled offset happens to be.
-        let never: Vec<&str> = clocks
+        let never: Vec<&str> = followers
             .iter()
-            .filter(|c| !c.is_grandmaster && c.gptp_member && c.last_sync_s.is_none())
+            .filter(|c| c.last_sync_s.is_none())
             .map(|c| c.node.as_str())
             .collect();
         // No offset sampled after the settle time (the run ends before it, or no
         // clock synchronizes to a grandmaster): nothing shows the requirement met.
-        let samples: u64 = self
-            .nodes
-            .iter()
-            .map(|n| &n.domains[domain])
-            .filter(|n| !n.is_gm && n.member)
-            .map(|n| n.offset_samples_after_settle)
-            .sum();
+        let samples = self.offset_samples(domain);
         let mut measured = match samples {
             0 => format!(
                 "not measured: no clock offset sampled after the {settle_time_s} s \
