@@ -26,7 +26,7 @@ simulators, commands) uses them, or fails where one can see it. The order is by 
 | 12 | [`bfs.rs`](../crates/sysml-sim/src/bfs.rs) | which states a system can reach | When it stops early, does it say "unknown"? |
 | 13 | [`emit.rs`](../crates/sysml-emit/src/emit.rs) | the SysML text | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
 
-About 7,700 lines without comments and tests. The first five are 2,000: start there if you have a morning.
+About 7,600 lines without comments and tests. The first five are 1,800: start there if you have a morning.
 
 When a file is good, sign it. When it is not, open an issue, however small.
 

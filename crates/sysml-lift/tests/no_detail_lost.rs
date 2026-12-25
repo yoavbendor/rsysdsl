@@ -230,3 +230,46 @@ fn a_word_comes_back_or_is_reported() {
         "{kept}, {kept_of_definitions}"
     );
 }
+
+/// `:> x;` after a part says one more thing about the part. With anything else in it, it is a feature of
+/// its own, and that must not get lost either.
+#[test]
+fn a_bare_subset_belongs_to_the_member_before() {
+    let mut wrong = Vec::new();
+    for before in [
+        "part y",
+        "item y",
+        "requirement y",
+        "connection y connect a to b",
+    ] {
+        for (statement, word) in [
+            (":> x;", "x"),
+            (":> x, Word;", "Word"),
+            (":> x [7731];", "7731"),
+            (":> x = 7731;", "7731"),
+            (":> x :>> Word;", "Word"),
+            (":> x : Word;", "Word"),
+            (":> x ordered;", "ordered"),
+            (":> x { doc /* Word */ }", "Word"),
+            ("private :> x;", "private"),
+            ("abstract :> x;", "abstract"),
+            ("in :> x;", "in"),
+            (":>> Word;", "Word"),
+            (": Word;", "Word"),
+            ("<Word> :> x;", "Word"),
+        ] {
+            let text = format!(
+                "package P {{ part def Q {{ part a; part b; {before}; {statement} part last; }} }}"
+            );
+            let has = |written: &str| {
+                let mut words = written.split(|c: char| !c.is_alphanumeric());
+                words.any(|w| w == word)
+            };
+            match outcome_of(&text, has) {
+                Outcome::Kept | Outcome::Reported => {}
+                fault => wrong.push(format!("{text}  // `{word}` {fault:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
