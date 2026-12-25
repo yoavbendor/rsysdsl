@@ -76,7 +76,8 @@ def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
         # `cargo mutants` first runs the tests without a bug, but looks for them in the crate of the file.
         subprocess.run(["cargo", "test", "-q", "-p", package, *which], cwd=ROOT, check=True)
         command += ["--baseline", "skip"]
-    command += ["--", *which]
+    # As `--cargo-arg`, and not after `--`: else every test of the crate is built for each bug.
+    command += [f"--cargo-arg={arg}" for arg in which]
     out.mkdir(parents=True, exist_ok=True)
     # Each copy of the repository builds for itself.
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
