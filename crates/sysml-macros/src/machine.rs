@@ -31,10 +31,13 @@ impl ActionCall {
         let mut lets = Vec::new();
         let mut args = Vec::new();
         let mut values = Vec::new();
+        let mut units = Vec::new();
         for (i, arg) in call.args.iter().enumerate() {
-            let (sysml, rust, borrows) = argument(arg, has_subject, roots)?;
-            values.push(roots.text(&sysml));
-            if borrows {
+            let read = argument(arg, has_subject, roots)?;
+            values.push(roots.text(&read.sysml));
+            units.push(read.unit);
+            let rust = read.rust;
+            if read.borrows {
                 args.push(rust);
             } else {
                 // Read before the call borrows the subject.
@@ -44,6 +47,7 @@ impl ActionCall {
             }
         }
         let (func, marker) = (&action.path, action_marker_path(&action.path));
+        let check = crate::one_unit::check_call(&marker, &units);
         let type_name = crate::util::element_name(&marker, "SysmlActionCore");
         let last = func.segments.last().map(|s| s.ident.to_string());
         let name = snake_to_camel(&last.unwrap_or_default());
@@ -51,25 +55,33 @@ impl ActionCall {
             usage: quote! {
                 ::sysml_dsl::ir::perform_usage::<#marker>(#type_name, #owner, #name, &[#(#values),*])
             },
-            rust: quote!({ #(#lets)* #func(#(#args),*); }),
+            rust: quote!({ #check #(#lets)* #func(#(#args),*); }),
             marker,
         })
     }
 }
 
-/// The SysML text and the Rust code of an argument, and whether it is a reference.
-fn argument(
-    arg: &Expr,
-    has_subject: bool,
-    roots: &Roots,
-) -> syn::Result<(String, TokenStream, bool)> {
+struct Argument {
+    sysml: String,
+    rust: TokenStream,
+    /// It is a reference.
+    borrows: bool,
+    unit: TokenStream,
+}
+
+fn argument(arg: &Expr, has_subject: bool, roots: &Roots) -> syn::Result<Argument> {
     let (inner, reference) = match arg {
         Expr::Reference(r) => (&*r.expr, Some(r.mutability)),
         e => (e, None),
     };
     if let Expr::Path(p) = inner {
         if p.path.is_ident("subject") && has_subject {
-            return Ok(("target".into(), quote!(&mut *__sysml_subject), true));
+            return Ok(Argument {
+                sysml: "target".into(),
+                rust: quote!(&mut *__sysml_subject),
+                borrows: true,
+                unit: quote!(::sysml_dsl::core_contracts::units::DimVal::UNKNOWN),
+            });
         }
         if p.path.is_ident("event") {
             return Err(syn::Error::new_spanned(
@@ -79,11 +91,17 @@ fn argument(
         }
     }
     let ctx = ExprContext::TransitionGuard { has_subject };
-    let t = transpile_expr(&crate::one_unit::formula(inner, roots)?, &ctx)?;
-    let rust = t.rust;
-    Ok(match reference {
-        Some(mutability) => (t.sysml, quote!(& #mutability #rust), true),
-        None => (t.sysml, rust, false),
+    let (marked, unit) = crate::one_unit::argument(inner, roots)?;
+    let read = transpile_expr(&marked, &ctx)?;
+    let rust = read.rust;
+    Ok(Argument {
+        sysml: read.sysml,
+        borrows: reference.is_some(),
+        rust: match reference {
+            Some(mutability) => quote!(& #mutability #rust),
+            None => rust,
+        },
+        unit,
     })
 }
 

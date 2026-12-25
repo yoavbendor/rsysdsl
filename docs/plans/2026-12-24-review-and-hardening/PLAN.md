@@ -175,8 +175,10 @@ two levels down (`rover.battery.charge`), because a macro cannot look up the typ
 refuses only what has none (`°C` with `K`, whole numbers); the SysML text keeps the formula as written. The
 agreement test now mixes `kg` with `g` and `s` with `min`. It found that the evaluator took an attribute without a
 unit for one with an unknown unit, so that `mass * share + 300 [g]` was added without a factor. The library's
-`ThermalMass` had its temperature as a plain number; it is in `°C` now. Still open: a parameter that is a plain
-`f64` has no unit in Rust, while the evaluator knows the one of the argument.
+`ThermalMass` had its temperature as a plain number; it is in `°C` now. A parameter that is a plain `f64`
+followed: each call checks the formulas inside with the units of its arguments. Nothing is converted there
+(the function does not know from what), so another unit than the formula needs does not compile, and the
+result has its unit where it is used.
 
 **What 1.5 and 1.7 found**, all fixed, each with a test:
 

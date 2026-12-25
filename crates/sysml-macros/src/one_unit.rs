@@ -10,6 +10,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
@@ -20,6 +21,7 @@ use syn::{
 
 use sysml_core::units::{unit_mismatch, DimVal};
 
+use crate::action_fn::action_marker_path;
 use crate::expr_transpile::{calc_marker_path, quantity_parts};
 use crate::field_names::Roots;
 use crate::util::is_quantity_type;
@@ -105,8 +107,8 @@ trait Units {
     /// Of a literal: it takes the unit of the other side.
     fn literal(&self) -> Self::Unit;
     fn unknown(&self) -> Self::Unit;
-    /// The unit of what the calc returns.
-    fn call(&self, calc: &Path) -> Self::Unit;
+    /// The unit of what the calc returns for `args`.
+    fn call(&self, calc: &Path, args: Vec<Self::Unit>) -> Self::Unit;
     fn mul(&self, a: Self::Unit, b: Self::Unit) -> Self::Unit;
     fn div(&self, a: Self::Unit, b: Self::Unit) -> Self::Unit;
     fn add(&self, a: Self::Unit, b: Self::Unit) -> Self::Unit;
@@ -183,11 +185,10 @@ fn call<U: Units>(at: &Expr, c: &mut ExprCall, units: &U) -> syn::Result<U::Unit
             return Ok(units.known(&unit));
         }
     }
-    for arg in &mut c.args {
-        walk(arg, units)?;
-    }
+    let args = c.args.iter_mut().map(|arg| walk(arg, units));
+    let args = args.collect::<syn::Result<_>>()?;
     Ok(match &*c.func {
-        Expr::Path(calc) => units.call(&calc.path),
+        Expr::Path(calc) => units.call(&calc.path, args),
         _ => units.unknown(),
     })
 }
@@ -296,7 +297,7 @@ impl Units for Declared<'_> {
     fn unknown(&self) -> DimVal<'static> {
         DimVal::UNKNOWN
     }
-    fn call(&self, _: &Path) -> DimVal<'static> {
+    fn call(&self, _: &Path, _: Vec<DimVal<'static>>) -> DimVal<'static> {
         DimVal::UNKNOWN
     }
     fn mul(&self, a: DimVal<'static>, b: DimVal<'static>) -> DimVal<'static> {
@@ -345,6 +346,8 @@ pub fn constraint(formula: &Expr, units: &BTreeMap<String, String>) -> syn::Resu
 struct Computed {
     code: TokenStream,
     kind: Kind,
+    /// It depends on the units of the arguments, which only a call knows.
+    is_passed: bool,
 }
 
 /// What is known of it here.
@@ -374,11 +377,17 @@ struct Names {
     of: String,
     /// A calc: an `if` is a value there, not a step.
     returns: bool,
+    /// What a call has to check, with the units of its arguments in `units`.
+    checks: RefCell<Vec<TokenStream>>,
 }
 
 fn dim_val(rest: TokenStream, kind: Kind) -> Computed {
     let code = quote!(::sysml_dsl::core_contracts::units::DimVal::#rest);
-    Computed { code, kind }
+    Computed {
+        code,
+        kind,
+        is_passed: false,
+    }
 }
 
 fn field(ty: &Path, field: &str) -> Computed {
@@ -415,15 +424,11 @@ impl Units for Names {
     fn unknown(&self) -> Computed {
         dim_val(quote!(UNKNOWN), Kind::Unknown)
     }
-    fn call(&self, calc: &Path) -> Computed {
+    fn call(&self, calc: &Path, args: Vec<Computed>) -> Computed {
         if calc.is_ident(&self.of) {
             return self.unknown();
         }
-        let marker = calc_marker_path(calc);
-        Computed {
-            code: quote!(<#marker as ::sysml_dsl::core_contracts::SysmlCalcCore>::RESULT),
-            kind: Kind::Product,
-        }
+        self.result_of(&calc_marker_path(calc), &args)
     }
     fn mul(&self, a: Computed, b: Computed) -> Computed {
         match (a.kind, b.kind) {
@@ -441,6 +446,14 @@ impl Units for Names {
         }
     }
     fn add(&self, a: Computed, b: Computed) -> Computed {
+        // A number that is passed has to be in the unit of what it is added to.
+        let is_known =
+            |x: &Computed| !x.is_passed && matches!(x.kind, Kind::Declared | Kind::Product);
+        match (is_known(&a), is_known(&b)) {
+            (true, _) if b.is_passed => return a,
+            (_, true) if a.is_passed => return b,
+            _ => {}
+        }
         let kind = match (a.kind, b.kind) {
             // A literal says nothing about the unit of what it stands beside.
             (Kind::Unknown, Kind::Literal) | (Kind::Literal, Kind::Literal) => return a,
@@ -466,18 +479,30 @@ impl Units for Names {
             _ => {}
         }
         let (left, right) = (render(left), render(right));
+        let is_passed = to.is_passed || from.is_passed;
         let (to, from) = (&to.code, &from.code);
-        Ok(Some(quote_spanned! {at.span()=>
-            ::sysml_dsl::core_contracts::one_unit::Conversion::between(#op, #left, #to, #right, #from)
-        }))
+        // An error points at the formula.
+        let sides = quote_spanned!(at.span()=> #op, #left, #to, #right, #from);
+        let units = quote_spanned!(at.span()=> ::sysml_dsl::core_contracts::one_unit);
+        if is_passed {
+            let check = quote_spanned!(at.span()=> #units::assert_one_unit(#sides););
+            self.checks.borrow_mut().push(check);
+            return Ok(None);
+        }
+        Ok(Some(
+            quote_spanned!(at.span()=> #units::Conversion::between(#sides)),
+        ))
     }
 }
 
 impl Computed {
     fn with(self, op: TokenStream, other: Self, kind: Kind) -> Self {
         let (a, b) = (self.code, other.code);
-        let code = quote!((#a).#op(#b));
-        Self { code, kind }
+        Self {
+            code: quote!((#a).#op(#b)),
+            kind,
+            is_passed: self.is_passed || other.is_passed,
+        }
     }
 }
 
@@ -516,7 +541,8 @@ pub fn time(formula: &Expr, roots: &Roots) -> syn::Result<(Expr, TokenStream)> {
 pub fn rate(value: TokenStream, calc: &Path, part: &Path, field: &syn::Ident) -> TokenStream {
     let names = Names::default();
     let per_second = names.div(self::field(part, &field.to_string()), names.known("s"));
-    let (per_second, of) = (per_second.code, names.call(calc).code);
+    let (per_second, marker) = (per_second.code, calc_marker_path(calc));
+    let of = quote!(<#marker as ::sysml_dsl::core_contracts::SysmlCalcCore>::RESULT);
     let name = quote!(#calc).to_string();
     let changed = format!("{field} per second");
     let how: Expr = parse_quote_spanned! {field.span()=>
@@ -525,33 +551,88 @@ pub fn rate(value: TokenStream, calc: &Path, part: &Path, field: &syn::Ident) ->
     in_unit(value, Some(&how))
 }
 
-/// Puts conversions into the body of a `#[sysml::calc]` or `#[sysml::action]` function. The unit of
-/// what it returns.
-pub fn body(sig: &Signature, body: &mut Block) -> syn::Result<TokenStream> {
+/// `f64`, `u8`, ..
+fn is_number(ty: &Path) -> bool {
+    let numbers = "f64 f32 u8 u16 u32 u64 usize i8 i16 i32 i64 isize";
+    numbers.split(' ').any(|number| ty.is_ident(number))
+}
+
+/// Puts conversions into the body of a `#[sysml::calc]` or `#[sysml::action]` function. What it
+/// returns gives the marker type of the function `in_units`: with the units of the arguments it checks
+/// the formulas they are in, and returns the unit of the result. `RESULT` is that without a call.
+pub fn body(sig: &Signature, body: &mut Block, marker: &syn::Ident) -> syn::Result<TokenStream> {
     let mut names = Names {
         returns: matches!(sig.output, syn::ReturnType::Type(..)),
         of: sig.ident.to_string(),
         ..Names::default()
     };
-    for arg in &sig.inputs {
+    for (i, arg) in sig.inputs.iter().enumerate() {
         let FnArg::Typed(arg) = arg else { continue };
         let ty = match &*arg.ty {
             Type::Reference(r) => &*r.elem,
             ty => ty,
         };
         if let (Pat::Ident(name), Type::Path(p)) = (&*arg.pat, ty) {
-            if !is_quantity_type(ty) {
-                let modeled = Name::Modeled(p.path.clone());
-                names.known.insert(name.ident.to_string(), modeled);
-            }
+            let unit = Computed {
+                code: quote!(units[#i]),
+                kind: Kind::Product,
+                is_passed: true,
+            };
+            let known = match &p.path {
+                number if is_number(number) => Name::Local(unit),
+                _ if is_quantity_type(ty) => continue,
+                modeled => Name::Modeled(modeled.clone()),
+            };
+            names.known.insert(name.ident.to_string(), known);
         }
     }
-    let result = names.block(body)?;
+    let result = names.block(body)?.code;
     Convert.visit_block_mut(body);
-    Ok(result.code)
+    let (count, checks) = (sig.inputs.len(), names.checks.take());
+    let dim_val = quote!(::sysml_dsl::core_contracts::units::DimVal);
+    Ok(quote! {
+        #[doc(hidden)]
+        impl #marker {
+            pub const RESULT: #dim_val<'static> = Self::in_units([#dim_val::UNKNOWN; #count]);
+
+            pub const fn in_units(units: [#dim_val<'static>; #count]) -> #dim_val<'static> {
+                let _ = units;
+                #(#checks)*
+                #result
+            }
+        }
+        // Checks what it calls with units that are known here.
+        const _: #dim_val<'static> = #marker::RESULT;
+    })
+}
+
+/// The unit of an argument that a transition passes, and the argument, marked.
+pub fn argument(formula: &Expr, roots: &Roots) -> syn::Result<(Expr, TokenStream)> {
+    let mut marked = formula.clone();
+    let unit = walk(&mut marked, &event_and_subject(roots))?;
+    Ok((marked, unit.code))
+}
+
+/// Checks an action that a transition calls with arguments in `units`.
+pub fn check_call(marker: &Path, units: &[TokenStream]) -> TokenStream {
+    let unit = quote!(::sysml_dsl::core_contracts::units::DimVal<'static>);
+    quote_spanned!(marker.span()=> const _: #unit = <#marker>::in_units([#(#units),*]);)
 }
 
 impl Names {
+    /// The unit of what a calc or an action returns. Its own formulas are checked for these arguments.
+    fn result_of(&self, marker: &Path, args: &[Computed]) -> Computed {
+        let units = args.iter().map(|arg| &arg.code);
+        let code = quote_spanned!(marker.span()=> <#marker>::in_units([#(#units),*]));
+        let check = quote_spanned!(marker.span()=> let _ = #code;);
+        self.checks.borrow_mut().push(check);
+        Computed {
+            code,
+            kind: Kind::Product,
+            is_passed: args.iter().any(|arg| arg.is_passed),
+        }
+    }
+
     /// The unit of its last expression.
     fn block(&mut self, block: &mut Block) -> syn::Result<Computed> {
         let outer = self.known.clone();
@@ -599,6 +680,13 @@ impl Names {
                 }
             }
             Expr::Block(b) => return self.block(&mut b.block),
+            Expr::Call(c) if !self.returns => {
+                let args = c.args.iter_mut().map(|arg| walk(arg, self));
+                let args: Vec<_> = args.collect::<syn::Result<_>>()?;
+                if let Expr::Path(action) = &*c.func {
+                    self.result_of(&action_marker_path(&action.path), &args);
+                }
+            }
             Expr::While(w) => {
                 walk(&mut w.cond, self)?;
                 self.block(&mut w.body)?;

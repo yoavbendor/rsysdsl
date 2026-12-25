@@ -307,14 +307,14 @@ fn reject_qualifiers(sig: &syn::Signature) -> syn::Result<()> {
 }
 
 /// The feature whose rate of change the function computes, and the code that applies it.
-fn rate_law(args: &KvArgs, func: &ItemFn) -> syn::Result<(TokenStream, TokenStream)> {
+fn rate_law(args: &KvArgs, func: &ItemFn) -> syn::Result<(TokenStream, Option<TokenStream>)> {
     match args.get_path("rate_of") {
-        Some(feature) => law(&feature, func),
+        Some(feature) => law(&feature, func).map(|(name, step)| (name, Some(step))),
         None if args.get_str("rate_of").is_some() => {
             let help = "`rate_of` of a function is a path: `rate_of = ThermalMass::temperature_c`";
             Err(syn::Error::new_spanned(&func.sig.ident, help))
         }
-        None => Ok((quote!(::std::option::Option::None), quote!())),
+        None => Ok((quote!(::std::option::Option::None), None)),
     }
 }
 
@@ -339,9 +339,10 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     crate::tbd::reject_tbd(&func.attrs, "calc")?;
 
     let marker = format_ident!("__sysml_calc_marker_{}", func.sig.ident);
+    let step = step.map(|step| quote!(#reflect #step));
     let probe = calc_probe_supported(&func).then(|| probe_impl(&func, &marker, &name, &reflect));
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
-    let unit = crate::one_unit::body(&func.sig, &mut func.block)?;
+    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker)?;
     *func.block = crate::numbers::checked(*func.block);
     let callees = &body.callees;
     let CalcBody { params, locals, .. } = &body;
@@ -352,32 +353,30 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
         #[allow(non_camel_case_types)]
         pub struct #marker;
 
+        #in_units
+
         #probe
 
-        #reflect
         #step
 
         impl ::sysml_dsl::core_contracts::SysmlCalcCore for #marker {
             const SYSML_NAME: &'static str = #name;
-            const RESULT: ::sysml_dsl::core_contracts::units::DimVal<'static> = #unit;
+            const RESULT: ::sysml_dsl::core_contracts::units::DimVal<'static> = Self::RESULT;
         }
 
         #reflect
         impl ::sysml_dsl::ir::SysmlCalc for #marker {
             fn calc_def() -> ::sysml_dsl::ir::CalcDef {
                 ::sysml_dsl::ir::CalcDef {
-                    type_name: ::std::option::Option::None,
-                    short_name: ::std::option::Option::None,
                     name: ::std::string::String::from(#name),
                     doc: #doc,
                     params: ::std::vec![#(#params),*],
                     locals: ::std::vec![#(#locals),*],
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
-                    return_subsets: ::std::option::Option::None,
-                    return_multiplicity: ::std::option::Option::None,
                     result_expr: ::sysml_dsl::ir::Formula::from(#result),
                     rate_of: #rate_of,
+                    ..::std::default::Default::default()
                 }
             }
         }

@@ -111,6 +111,18 @@ pub mod bakery {
         6.0 * (oven.heat + 10.0) / oven.program
     }
 
+    /// In the unit that it is given.
+    #[sysml::calc]
+    pub fn half_of(time: f64) -> f64 {
+        time * 0.5
+    }
+
+    /// In kJ: what `half_of` returns is in minutes here.
+    #[sysml::calc]
+    pub fn heat_until_ready(oven: &Oven) -> f64 {
+        oven.heat + oven.power * half_of(oven.program)
+    }
+
     #[sysml::action]
     pub fn start(oven: &mut Oven, extra: f64) {
         oven.remaining = oven.program;
@@ -133,7 +145,7 @@ pub mod bakery {
     pub enum OvenMode {
         #[sysml::initial]
         #[sysml::transition(on = Loaded, guard = event.load + event.tray + event.count > subject.limit, to = Overloaded)]
-        #[sysml::transition(on = Loaded, effect = start(subject, subject.warning + subject.pause), to = Baking)]
+        #[sysml::transition(on = Loaded, effect = start(subject, subject.pause + subject.warning), to = Baking)]
         Ready,
         #[sysml::transition(when = subject.remaining < subject.program, to = Ready)]
         #[sysml::transition(after = subject.program + subject.warning, to = Ready)]
@@ -207,6 +219,13 @@ fn a_calc_converts_and_says_its_unit() {
 }
 
 #[test]
+fn a_number_that_is_passed_keeps_its_unit() {
+    let oven = oven();
+    // 1 kW for 0.75 min.
+    assert_eq!(heat_until_ready(&oven), 45.0);
+}
+
+#[test]
 fn an_action_converts() {
     let mut oven = oven();
     start(&mut oven, 5.0);
@@ -232,8 +251,8 @@ fn guards_and_times_convert() {
     assert_eq!(mode.state(), OvenMode::Ready);
     mode.dispatch(30.0, &loaded(1500.0, 400.0, 100), &mut oven);
     assert_eq!(mode.state(), OvenMode::Baking);
-    // 90 s, 1.5 min, and 10 s + 0.5 min: a parameter is a number, so this is 40 min.
-    assert_eq!(oven.remaining, 180.0 + 40.0 * 60.0);
+    // 90 s, 1.5 min, and 0.5 min + 10 s.
+    assert!((oven.remaining - 220.0).abs() < 1e-9, "{}", oven.remaining);
     // 1.5 min + 60 s.
     mode.advance(179.0, &mut oven);
     assert_eq!(mode.state(), OvenMode::Baking);
