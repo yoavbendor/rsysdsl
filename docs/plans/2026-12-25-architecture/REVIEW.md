@@ -25,7 +25,7 @@ up `Motor`. The files in `probes/` are valid by the independent validator, and n
 | `unused_sensor.sysml`: a second, unused `SensorA2M10` | `net-sim` | 46,590 events | 10,090, as without it |
 | `named_like_library.sysml`: `PhysicalComponent` extends the library's `PhysicalComponent` | `budget` | mass 0 kg, not applicable; both masses listed as untracked | 12 kg |
 
-Cause: 26 files cut a name to its last part, with 14 private copies of the function that does it. The two
+Cause: 26 files cut a name to its last part, with 15 private copies of the function that does it. The two
 shared indexes disagree on a clash: `RoleIndex` keeps the first definition, `ir::Index` the last. `audit` was
 once fixed for requirements, but only there.
 
@@ -56,7 +56,7 @@ their meaning, which is why A1 also hits formulas. A typing error in one is foun
 
 ## A4. The network simulator is one object
 
-- `NetSim` has 48 fields. Splitting `sim.rs` by subject moved the functions, not the data: 16 files still
+- `NetSim` has 41 fields. Splitting `sim.rs` by subject moved the functions, not the data: 16 files still
   read and write the same object, so a change to gPTP can break queues and the compiler cannot say so.
 - 12 of the 18 modules of `sysml-net` depend on each other in a circle: model, checks, simulator, recording
   and page.
@@ -65,10 +65,10 @@ their meaning, which is why A1 also hits formulas. A typing error in one is foun
 
 ## A5. The `rsysdsl` tool contains the examples
 
-- The installed tool compiles Apollo, the dishwasher, the microwave and 11 more crates into itself.
+- The installed tool compiles Apollo, the dishwasher, the microwave and their relatives, 14 crates, into itself.
 - A command without a file reports on a built-in example. `rsysdsl budget` in your own project prints
-  `"ok": true`, about our dishwasher. The default differs: three commands use the dishwasher, nine Apollo,
-  four the power tools. An agent can take that for its own result.
+  `"ok": true`, about our dishwasher. The default differs: three commands use the dishwasher, eight Apollo,
+  five the power tools. An agent can take that for its own result.
 
 ## A6. Many words for one verdict
 
