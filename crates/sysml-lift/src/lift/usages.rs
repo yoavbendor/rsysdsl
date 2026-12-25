@@ -214,7 +214,10 @@ impl LifterCtx {
                         out.attribute_defs.push(self.attribute_def(inside, def));
                     }
                     ast::DefKind::Enum => out.enum_defs.push(self.enum_def(inside, def)),
-                    _ => self.unsupported_member(at, m, "part def"),
+                    _ => {
+                        let inner = self.lift_definition(at, m, def);
+                        self.inner.extend(inner);
+                    }
                 }
             }
             _ => self.unsupported_member(at, m, "part def"),

@@ -1213,6 +1213,7 @@ mode.deadline_s(&kettle); // when the next `after` is due, for an event-driven s
 | `bind camera.supply = screen.supply;` | `#[sysml::bind(camera.supply = screen.supply)]` |
 | `allocate` / `satisfy` / `flow` in a package | the same attributes on the package module |
 | `attribute def` / `enum def` inside a part | `#[sysml::attribute_def(inline)]` / `#[sysml::enum_def(inline)]`, then `#[sysml::nested(Mode, Lens)]` on the part |
+| any other definition inside a part (`part def Lamp { part def Bulb; }`) | beside it, with both names: `LampBulb`; `lift` does this and all references follow |
 | a package-level part (`part rig : Rig { .. }`) | `#[sysml::part(usage)]` on a struct that specializes `Rig` |
 | a package-level value | `#[sysml::attr(unit = "s")] pub const MAX_EXPOSURE: f64 = 0.5;` |
 | `public import Lib::*;` | `#[sysml::import("public Lib::*")]` (imports are private otherwise) |

@@ -7,6 +7,8 @@
 //! lookup by the last name cannot confuse them. Every analysis starts with it ([`analyze`]) and
 //! writes the path with `::` in its report.
 
+mod inner;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +16,8 @@ use crate::names::{bare, last, path_as_name, segments, unquoted};
 use crate::rust_names::Meanings;
 use crate::scope_visit::{visit, Place};
 use crate::{Import, ImportWildcard, Model, Package, PackageMember, PartDef, Visibility};
+
+pub use inner::move_inner_definitions;
 
 /// A model in which no two definitions share a name.
 pub struct Scoped<'a> {
@@ -61,7 +65,7 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
         };
         match place {
             Place::Definition(name) => rename.definition(name),
-            Place::Reference(name) => rename.reference(name),
+            Place::Reference(text) => replace_name(text, |name| rename.new_name(name)),
             Place::Formula(f) => f.rename_definitions(|name| rename.new_name(name)),
         }
     });
@@ -102,12 +106,7 @@ pub(crate) fn write_paths(model: &mut Model, meanings: &Meanings) {
     };
     visit(model, &mut |scope, place| match place {
         Place::Definition(_) => {}
-        Place::Reference(text) => {
-            let (name, features) = text.split_at(text.find('.').unwrap_or(text.len()));
-            if let Some(path) = path_of(scope, name) {
-                *text = path + features;
-            }
-        }
+        Place::Reference(text) => replace_name(text, |name| path_of(scope, name)),
         Place::Formula(f) => f.rename_definitions(|name| path_of(scope, name)),
     });
 }
@@ -204,7 +203,9 @@ struct Namespace<'a> {
     imports: Vec<&'a Import>,
     /// The definitions this one specializes: their members are its members.
     bases: &'a [String],
+    /// A path can be both: see [`move_inner_definitions`].
     is_package: bool,
+    is_definition: bool,
     /// In the library of the tool.
     library: bool,
 }
@@ -289,6 +290,7 @@ impl<'a> Names<'a> {
         }
         let own = self.all.entry(path).or_default();
         own.library = library;
+        own.is_definition = true;
         own.bases = bases;
     }
 
@@ -308,7 +310,7 @@ impl<'a> Names<'a> {
     }
 
     fn definitions(&self) -> impl Iterator<Item = (&String, &Namespace<'a>)> {
-        self.all.iter().filter(|(_, n)| !n.is_package)
+        self.all.iter().filter(|(_, n)| n.is_definition)
     }
 
     /// The paths of the definitions with each name, without the tool's library.
@@ -500,6 +502,15 @@ fn definition_name(m: &PackageMember) -> Option<(&str, Option<&str>)> {
     })
 }
 
+/// Gives the definition in `text` its new name. `text` is a name, or a path of features that
+/// begins with one: `Left::Car.motor`.
+fn replace_name(text: &mut String, new: impl FnOnce(&str) -> Option<String>) {
+    let end = text.find('.').unwrap_or(text.len());
+    if let Some(name) = new(&text[..end]) {
+        text.replace_range(..end, &name);
+    }
+}
+
 struct Rename<'a> {
     names: &'a Names<'a>,
     renamed: &'a BTreeMap<String, String>,
@@ -511,14 +522,6 @@ impl Rename<'_> {
     fn definition(&self, name: &mut String) {
         if let Some(new) = self.renamed.get(&join(self.scope, name)) {
             *name = new.clone();
-        }
-    }
-
-    /// `text` is a name, or a path of features that begins with one: `Left::Car.motor`.
-    fn reference(&mut self, text: &mut String) {
-        let end = text.find('.').unwrap_or(text.len());
-        if let Some(name) = self.new_name(&text[..end]) {
-            text.replace_range(..end, &name);
         }
     }
 
