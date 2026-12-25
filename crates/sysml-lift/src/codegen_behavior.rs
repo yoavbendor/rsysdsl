@@ -15,7 +15,7 @@ use crate::codegen::{
     emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident,
     to_snake_ident,
 };
-use crate::codegen_structure::Enums;
+use crate::codegen_structure::{ByName, Enums};
 use crate::lift::{clean_lifted_unit, is_unit};
 
 type Res<T> = Result<T, String>;
@@ -37,24 +37,25 @@ enum Ty {
 /// The behaviors of a model, converted when they are first asked for.
 pub(crate) struct Behaviors<'a> {
     /// The Rust module of each action and calculation.
-    modules: BTreeMap<String, String>,
-    actions: BTreeMap<String, &'a ActionDef>,
-    calcs: BTreeMap<String, &'a CalcDef>,
-    attributes: BTreeMap<String, &'a [AttributeUsage]>,
-    parts: BTreeMap<String, &'a [PartUsage]>,
+    modules: ByName<'a, String>,
+    actions: ByName<'a, &'a ActionDef>,
+    calcs: ByName<'a, &'a CalcDef>,
+    attributes: ByName<'a, &'a [AttributeUsage]>,
+    parts: ByName<'a, &'a [PartUsage]>,
     enums: Enums<'a>,
-    done: RefCell<BTreeMap<String, Res<String>>>,
+    /// By the address of the definition: another package can have one of the same name.
+    done: RefCell<BTreeMap<*const ActionDef, Res<String>>>,
     called_calcs: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Behaviors<'a> {
     pub(crate) fn new(model: &'a Model) -> Self {
         let mut all = Self {
-            modules: BTreeMap::new(),
-            actions: BTreeMap::new(),
-            calcs: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-            parts: BTreeMap::new(),
+            modules: ByName::default(),
+            actions: ByName::default(),
+            calcs: ByName::default(),
+            attributes: ByName::default(),
+            parts: ByName::default(),
             enums: Enums::new(model),
             done: RefCell::default(),
             called_calcs: RefCell::default(),
@@ -64,11 +65,8 @@ impl<'a> Behaviors<'a> {
         }
         // Every action and state machine is converted once now, so that it is known which calcs
         // they call.
-        for a in all.actions.values() {
-            let _ = all.action(a);
-        }
         for p in &model.packages {
-            all.visit_states(p);
+            all.convert_all(p);
         }
         all
     }
@@ -102,19 +100,19 @@ impl<'a> Behaviors<'a> {
         for m in &package.members {
             match m {
                 PackageMember::ActionDef(a) => {
-                    self.modules.insert(a.name.clone(), module.clone());
-                    self.actions.insert(a.name.clone(), a);
+                    self.modules.insert(&a.name, module.clone());
+                    self.actions.insert(&a.name, a);
                 }
                 PackageMember::CalcDef(c) => {
-                    self.modules.insert(c.name.clone(), module.clone());
-                    self.calcs.insert(c.name.clone(), c);
+                    self.modules.insert(&c.name, module.clone());
+                    self.calcs.insert(&c.name, c);
                 }
                 PackageMember::ItemDef(i) => {
-                    self.attributes.insert(i.name.clone(), &i.attributes);
+                    self.attributes.insert(&i.name, &i.attributes);
                 }
                 PackageMember::PartDef(p) => {
-                    self.attributes.insert(p.name.clone(), &p.attributes);
-                    self.parts.insert(p.name.clone(), &p.parts);
+                    self.attributes.insert(&p.name, &p.attributes);
+                    self.parts.insert(&p.name, &p.parts);
                 }
                 PackageMember::Package(sub) => self.index(sub, &module),
                 _ => {}
@@ -122,13 +120,16 @@ impl<'a> Behaviors<'a> {
         }
     }
 
-    fn visit_states(&self, package: &Package) {
+    fn convert_all(&self, package: &Package) {
         for m in &package.members {
             match m {
+                PackageMember::ActionDef(a) => {
+                    let _ = self.action(a);
+                }
                 PackageMember::StateDef(s) => {
                     let _ = self.state(s, false);
                 }
-                PackageMember::Package(sub) => self.visit_states(sub),
+                PackageMember::Package(sub) => self.convert_all(sub),
                 _ => {}
             }
         }
@@ -152,15 +153,13 @@ impl<'a> Behaviors<'a> {
 
     /// `#[sysml::action] pub fn ...` for a definition with steps.
     pub(crate) fn action(&self, a: &ActionDef) -> Res<String> {
-        if let Some(done) = self.done.borrow().get(&a.name) {
+        if let Some(done) = self.done.borrow().get(&std::ptr::from_ref(a)) {
             return done.clone();
         }
         let started = Err(format!("`{}` performs itself", a.name));
-        self.done.borrow_mut().insert(a.name.clone(), started);
+        self.done.borrow_mut().insert(a, started);
         let result = self.convert_action(a);
-        self.done
-            .borrow_mut()
-            .insert(a.name.clone(), result.clone());
+        self.done.borrow_mut().insert(a, result.clone());
         result
     }
 
@@ -247,7 +246,7 @@ impl<'a> Behaviors<'a> {
                 return Err(format!("parameter `{}` is not a plain number", p.name));
             }
             let part = last(&p.type_name);
-            let ty = match self.attributes.contains_key(part) {
+            let ty = match self.attributes.has(part) {
                 true => Ty::Def(part.to_string()),
                 false => self.value_type(part)?,
             };
@@ -283,7 +282,7 @@ impl<'a> Behaviors<'a> {
     /// `(rate_of = Tank::level)` for `Tank::level`.
     fn law(&self, feature: &str) -> Res<String> {
         let known = feature.split_once("::").filter(|(part, name)| {
-            let of = self.attributes.get(*part).copied().unwrap_or_default();
+            let of = self.attributes.get(part).unwrap_or_default();
             of.iter().any(|a| a.name.as_deref() == Some(*name))
         });
         let (part, name) = known.ok_or(format!("`{feature}` is not a feature of the model"))?;
@@ -423,7 +422,7 @@ impl<'a> Behaviors<'a> {
         }
         let scope = self.machine_scope(machine, Some(t));
         if let Some(item) = &t.trigger {
-            if !self.attributes.contains_key(last(item)) {
+            if !self.attributes.has(last(item)) {
                 return Err(format!(
                     "`{item}`, which it accepts, is not an item of the model"
                 ));
@@ -549,7 +548,7 @@ impl<'b> Code<'b> {
                     .map(|i| format!("Receives<{}> + ", to_pascal_ident(i)));
                 format!("(impl {}?Sized)", items.collect::<String>())
             }
-            Ty::Def(d) if self.all.attributes.contains_key(d) => to_pascal_ident(d),
+            Ty::Def(d) if self.all.attributes.has(d) => to_pascal_ident(d),
             Ty::Def(d) => return Err(format!("parameter type `{d}` is not a part or an item")),
             value => self.all.rust_type(value),
         };
@@ -979,11 +978,11 @@ impl<'b> Code<'b> {
             return Err(format!("`{base}` has no `{name}`"));
         };
         let rust = format!("{base}.{}", rust_name(name)?);
-        let attributes = self.all.attributes.get(def).copied().unwrap_or_default();
+        let attributes = self.all.attributes.get(def).unwrap_or_default();
         if let Some(a) = attributes.iter().find(|a| a.name.as_deref() == Some(name)) {
             return Ok((rust, self.all.attribute_type(a)?));
         }
-        let parts = self.all.parts.get(def).copied().unwrap_or_default();
+        let parts = self.all.parts.get(def).unwrap_or_default();
         match parts.iter().find(|p| p.name.as_deref() == Some(name)) {
             Some(p) if p.multiplicity.is_none() && p.type_names.len() == 1 => {
                 Ok((rust, Ty::Def(last(&p.type_names[0]).to_string())))

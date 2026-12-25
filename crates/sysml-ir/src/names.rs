@@ -79,6 +79,9 @@ pub fn segments(name: &str) -> Vec<&str> {
 /// [`crate::scope::unique_names`].
 pub fn last(name: &str) -> &str {
     let name = name.trim().trim_start_matches('~');
+    if !name.contains('\'') {
+        return name.rsplit("::").next().unwrap_or(name).trim();
+    }
     segments(name).pop().unwrap_or(name)
 }
 

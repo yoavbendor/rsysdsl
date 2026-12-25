@@ -57,10 +57,39 @@ pub(crate) fn free_name(want: String, taken: &mut BTreeSet<String>) -> String {
 }
 
 /// The definitions a feature path goes through.
+/// Definitions by their last name. One that several packages define is not found: which of them is
+/// meant is not known here, and a guess would be wrong without a word.
+pub(crate) struct ByName<'a, T>(BTreeMap<&'a str, Option<T>>);
+
+impl<T> Default for ByName<'_, T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<'a, T: Clone> ByName<'a, T> {
+    pub fn insert(&mut self, name: &'a str, def: T) {
+        let entry = self.0.entry(name);
+        entry.and_modify(|d| *d = None).or_insert(Some(def));
+    }
+
+    pub fn find(&self, name: &str) -> Option<&T> {
+        self.0.get(name)?.as_ref()
+    }
+
+    pub fn get(&self, name: &str) -> Option<T> {
+        self.find(name).cloned()
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+}
+
 pub(crate) struct Features<'a> {
     pub enums: Enums<'a>,
-    parts: BTreeMap<&'a str, &'a PartDef>,
-    ports: BTreeMap<&'a str, &'a PortDef>,
+    parts: ByName<'a, &'a PartDef>,
+    ports: ByName<'a, &'a PortDef>,
     pub safety: Safety<'a>,
 }
 
@@ -84,7 +113,7 @@ fn is_many(m: &Option<Multiplicity>) -> bool {
 
 /// The enumerations of the packages of a model, each with its Rust path.
 #[derive(Default)]
-pub(crate) struct Enums<'a>(BTreeMap<&'a str, Option<(String, &'a EnumDef)>>);
+pub(crate) struct Enums<'a>(ByName<'a, (String, &'a EnumDef)>);
 
 impl<'a> Enums<'a> {
     pub fn new(model: &'a Model) -> Self {
@@ -99,9 +128,7 @@ impl<'a> Enums<'a> {
             match m {
                 PackageMember::EnumDef(e) => {
                     let path = format!("{module}::{}", to_pascal_ident(&e.name));
-                    let entry = self.0.entry(&e.name);
-                    // Two of the same name: which one is meant is not known here.
-                    entry.and_modify(|e| *e = None).or_insert(Some((path, e)));
+                    self.0.insert(&e.name, (path, e));
                 }
                 PackageMember::Package(sub) => self.add(sub, &module),
                 _ => {}
@@ -110,7 +137,7 @@ impl<'a> Enums<'a> {
     }
 
     fn get(&self, ty: &str) -> Option<&(String, &'a EnumDef)> {
-        self.0.get(last(ty))?.as_ref()
+        self.0.find(last(ty))
     }
 
     pub fn path(&self, ty: &str) -> Option<&str> {
@@ -144,8 +171,8 @@ impl<'a> Features<'a> {
     pub fn new(model: &'a Model) -> Self {
         let mut all = Features {
             enums: Enums::new(model),
-            parts: BTreeMap::new(),
-            ports: BTreeMap::new(),
+            parts: ByName::default(),
+            ports: ByName::default(),
             safety: Safety::new(model),
         };
         model.packages.iter().for_each(|p| all.add(p));
@@ -155,8 +182,8 @@ impl<'a> Features<'a> {
     fn add(&mut self, pkg: &'a Package) {
         for m in &pkg.members {
             match m {
-                PackageMember::PartDef(p) => drop(self.parts.entry(&p.name).or_insert(p)),
-                PackageMember::PortDef(p) => drop(self.ports.entry(&p.name).or_insert(p)),
+                PackageMember::PartDef(p) => self.parts.insert(&p.name, p),
+                PackageMember::PortDef(p) => self.ports.insert(&p.name, p),
                 PackageMember::Package(sub) => self.add(sub),
                 _ => {}
             }
@@ -245,7 +272,7 @@ impl<'a> Features<'a> {
                 }
                 if let Some(q) = p.ports.iter().find(|q| q.name == name) {
                     let at = self.ports.get(last(&q.type_name));
-                    let at = at.map_or(At::End, |d| At::Port(d));
+                    let at = at.map_or(At::End, At::Port);
                     return Some((field, at, format!("port {}", q.type_name)));
                 }
                 let u = p.parts.iter().find(|u| {

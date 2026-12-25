@@ -174,3 +174,34 @@ fn the_rust_of_a_model_with_shared_names_is_the_same_model() {
         sysml_emit::emit_model(&own)
     );
 }
+
+/// Two packages with an action `Stop` for their `Fan`.
+const TWO_STOPS: &str = "
+package Left {
+    private import ScalarValues::*;
+    part def Fan { attribute speed : Real = 1.0; }
+    action def Stop { inout fan : Fan; assign fan.speed := 0.0; }
+}
+package Right {
+    private import ScalarValues::*;
+    part def Pump { attribute speed : Real = 5.0; }
+    action def Stop { inout pump : Pump; assign pump.speed := 9.0; }
+}";
+
+#[test]
+fn each_action_keeps_its_own_steps() {
+    let rust = sysml_lift::generate_rust_dsl(&model(TWO_STOPS), &Default::default());
+    let (left, right) = rust.split_once("pub mod right").expect("two modules");
+    assert!(left.contains("fan.speed = 0.0;"), "{left}");
+    assert!(right.contains("pump.speed = 9.0;"), "{right}");
+}
+
+/// Which `Fan` a step means is not known in the generator: it says so and converts no step.
+#[test]
+fn steps_on_a_part_with_a_shared_name_are_reported() {
+    let m = model(&TWO_STOPS.replace("Pump", "Fan"));
+    let (rust, dropped) = sysml_lift::generate_rust_dsl_with_drops(&m, &Default::default());
+    assert!(!rust.contains(".speed = "), "{rust}");
+    let steps = dropped.iter().filter(|d| d.kind == "action_steps");
+    assert_eq!(steps.count(), 2, "{dropped:#?}");
+}

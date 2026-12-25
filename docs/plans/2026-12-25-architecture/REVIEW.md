@@ -13,7 +13,7 @@ Crates depend on each other in one direction only. Model crates never depend on 
 no part owns the question "which element does this name mean?". Each analysis answers it alone, most of
 them wrongly when two packages use the same name.
 
-## A1. Wrong results when two packages use the same name (critical, fixed)
+## A1. Wrong results when two packages use the same name (critical, fixed for SysML files)
 
 SysML allows a `Motor` in package `Left` and another in `Right`. Most of our code drops the package and looks
 up `Motor`. The files in `probes/` are valid by the independent validator, and no command warns.
@@ -102,8 +102,8 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 
 | Step | Done when | State |
 | --- | --- | --- |
-| 1. **The full path is the identity,** in every analysis, the network reader and the lifter | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
-| 2. **The package of a Rust type.** The macros see `crate::left::Motor` but know the last name only, so a clash in a Rust model is an error that asks for `ty = "Left::Motor"` | the path in Rust is enough | open |
+| 1. **The full path is the identity** of a definition in a SysML file, in every analysis and the network reader | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
+| 2. **The full path in Rust too:** the macros record which module a type is in, and the lifter writes the path everywhere | the two cases under "Still wrong" are tests that pass | open, next |
 | 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | open |
 | 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | open |
@@ -121,8 +121,20 @@ the trusted core gets a clear border there.
   them. Budget, trace matrix and requirement results must stay as they are. With the resolver switched off,
   all three test files fail.
 - `scripts/one-name-rule.py` runs in CI and refuses code that cuts a qualified name by itself.
-- Rust that the lifter writes has the right type for each field (`crate::right::Motor`); a test compiles it.
+- Rust that the lifter writes has the right type for each part (`crate::right::Motor`); a test compiles it. An
+  action had the steps of another package's action of the same name; now each has its own. Steps that use a
+  shared name are not converted, and the report says so.
+- The comparison of a model with its lifted copy goes by what names mean, not by their text.
 - The golden record did not change.
 
-Not covered: `model-check` puts the safe states that the safety goals name into one list, so a state of any
-machine with such a name counts as safe.
+### Still wrong (step 2)
+
+- **A model written in Rust.** The macros keep the last name of a type only. In package `Left`, which has a
+  `Motor`, the field `pub m: crate::right::Motor` counts as `Left::Motor`: 1 kg instead of 100 kg, without a
+  word. With `#[sysml::part(ty = "Right::Motor")]` it is right. If `Left` has no `Motor`, lint and audit report it.
+- **The lifter** writes the last name only for the types of items in ports, ends of interfaces, subjects of
+  requirements and state machines, and steps of actions. Where two definitions share it, the Rust can fail to
+  compile or mean the one of its own module. `roundtrip-check` finds the second.
+
+Smaller: `model-check` puts the safe states that the safety goals name into one list, so a state of any machine
+with such a name counts as safe.

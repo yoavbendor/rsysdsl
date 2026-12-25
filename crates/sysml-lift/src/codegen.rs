@@ -202,12 +202,12 @@ pub fn generate_rust_dsl_with_drops(
     let mut dropped = Vec::new();
     // Each reference to a name that several definitions have gets its full path.
     let scoped = sysml_ir::scope::unique_names(model);
-    let model = &scoped.as_written(scoped.model.clone().into_owned());
+    let model = &scoped.with_paths();
     let mut global_defs = GlobalDefs::new();
     for pkg in &model.packages {
         index_package_defs(pkg, "", &mut global_defs);
     }
-    global_defs.extend(shared_defs(&scoped));
+    global_defs.extend(shared_defs(&scoped, &model.packages));
     // Types that the model names but does not define, so that a part of a model compiles too
     // (e.g. OMG `StateAction`).
     let mut external_stubs = BTreeMap::new();
@@ -461,11 +461,27 @@ fn index_package_defs(
     }
 }
 
-/// The definitions that share their name, by full path.
-fn shared_defs(scoped: &sysml_ir::scope::Scoped) -> GlobalDefs {
+fn package_paths(packages: &[Package], scope: &str, out: &mut BTreeSet<String>) {
+    for p in packages {
+        let path = format!("{scope}{}", p.name.trim_matches('\''));
+        for m in &p.members {
+            if let PackageMember::Package(sub) = m {
+                package_paths(std::slice::from_ref(sub), &format!("{path}::"), out);
+            }
+        }
+        out.insert(path);
+    }
+}
+
+/// The definitions that share their name, by full path. Not those inside a part, which are no
+/// members of a Rust module.
+fn shared_defs(scoped: &sysml_ir::scope::Scoped, packages: &[Package]) -> GlobalDefs {
+    let mut in_packages = BTreeSet::new();
+    package_paths(packages, "", &mut in_packages);
     let def = |path: &str| {
         let mut module = segments(path);
         let name = module.pop()?;
+        in_packages.get(&module.join("::"))?;
         let module = module.into_iter().map(to_snake_ident);
         let module = module.collect::<Vec<_>>().join("::");
         let def = (module, to_pascal_ident(name), DefCategory::Shared);

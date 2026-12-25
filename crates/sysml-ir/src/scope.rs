@@ -29,9 +29,10 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
     let names = Names::new(model);
     let mut copy = model.clone();
     let mut renamed = names.shared();
+    let own = names.own_by_name();
     visit(&mut copy, &mut |scope, place, text| {
-        if place != Place::Definition {
-            renamed.extend(names.shadowed_by_unknown(scope, text));
+        if place != Place::Definition && text.contains("::") {
+            renamed.extend(names.shadowed_by_unknown(&own, scope, text));
         }
     });
     let renamed = new_names(renamed);
@@ -116,6 +117,12 @@ impl Scoped<'_> {
     /// The full paths of the definitions that share their name with another one.
     pub fn shared(&self) -> impl Iterator<Item = &str> {
         self.renamed.keys().map(String::as_str)
+    }
+
+    /// The model with the names as they are written in SysML, but with the full path wherever it
+    /// means a definition that shares its name.
+    pub fn with_paths(&self) -> Model {
+        self.as_written(self.model.clone().into_owned())
     }
 
     /// `model`, made from [`Self::model`], with the names as they are written in SysML.
@@ -269,19 +276,33 @@ impl<'a> Names<'a> {
         self.all.iter().filter(|(_, n)| !n.is_package)
     }
 
+    /// The paths of the definitions with each name, without the tool's library.
+    fn own_by_name(&self) -> BTreeMap<&str, Vec<&String>> {
+        let mut own: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for (path, _) in self.definitions().filter(|(_, n)| !n.library) {
+            own.entry(last(path)).or_default().push(path);
+        }
+        own
+    }
+
     /// Definitions of the model that `text`, a qualified name of something that is not in the
     /// model, would be taken for: `Bridge :> SysmlStdNet::Bridge` without the library.
-    fn shadowed_by_unknown(&self, scope: &str, text: &str) -> Vec<String> {
-        if segments(text).len() < 2 || self.meaning(scope, text) != Meaning::Unknown {
+    fn shadowed_by_unknown(
+        &self,
+        own: &BTreeMap<&str, Vec<&String>>,
+        scope: &str,
+        text: &str,
+    ) -> Vec<String> {
+        let Some(same) = own.get(bare(last(text))) else {
+            return Vec::new();
+        };
+        let head = segments(text)[0];
+        // A member of something known is a feature or an enumeration value.
+        let known = |name| self.meaning(scope, name) != Meaning::Unknown;
+        if known(text) || known(head) {
             return Vec::new();
         }
-        let head = segments(text)[0];
-        if self.lookup(scope, head) != Meaning::Unknown {
-            return Vec::new(); // a member of something known: a feature, an enumeration value
-        }
-        let same = |path: &&String| last(path) == bare(last(text)) && !self.all[*path].library;
-        let paths = self.definitions().map(|(path, _)| path);
-        paths.filter(same).cloned().collect()
+        same.iter().map(|path| path.to_string()).collect()
     }
 
     /// What the qualified name `text` means in `scope`. `Deep::Noise` is also understood where
