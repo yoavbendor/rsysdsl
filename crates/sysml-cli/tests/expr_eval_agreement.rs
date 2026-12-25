@@ -1,12 +1,12 @@
-//! C2 property test: the IR expression evaluator (`sysml_emit::expr_eval`), which only sees
+//! C2 property test: the IR expression evaluator (`sysml_analyze::expr_eval`), which only sees
 //! the emitted SysML strings, must agree with the compiled Rust of every
 //! `#[sysml::requirement]` with a compiled `require_constraint` and every numeric
 //! `#[sysml::calc]` in the examples and in `sysml-std`, on their defaults and on perturbed value
 //! sets. Also: every expression string the examples emit must parse, before and after an
 //! emit -> lift round trip.
 
-use sysml_emit::expr_eval::agreement::{check, expression_strings, AgreementReport};
-use sysml_emit::expr_eval::parse_expr;
+use sysml_analyze::expr_eval::agreement::{check, expression_strings, AgreementReport};
+use sysml_ir::expr::parse_expr;
 use sysml_ir::{CompiledProbes, Model};
 
 const RANDOM_SETS: usize = 24;

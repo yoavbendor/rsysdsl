@@ -8,7 +8,7 @@ mod common;
 
 use std::fmt::Write;
 
-use sysml_emit::expr_eval::{Evaluator, Value};
+use sysml_analyze::expr_eval::{Evaluator, Value};
 
 /// What an expression is. The macros refuse sums and comparisons of two units, so the generator has
 /// to know them.

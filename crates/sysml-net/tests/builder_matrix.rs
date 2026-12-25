@@ -30,7 +30,7 @@ fn check_point(p: &BuilderParams, validate: bool) -> NetSpec {
     if validate {
         let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../third_party/omg/sysml.library");
-        let v = sysml_emit::validate_sysml_units_with_lib(&u, Some(&lib));
+        let v = sysml_analyze::validate_sysml_units_with_lib(&u, Some(&lib));
         assert!(v.valid && v.warning_count == 0, "{p:?}: {v:#?}\n{text}");
     }
     let spec = elaborate_units(&u, &ElaborateOptions::default()).unwrap();

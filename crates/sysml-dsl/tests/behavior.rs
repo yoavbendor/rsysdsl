@@ -225,7 +225,8 @@ fn the_same_behavior_is_in_the_sysml() {
     ] {
         assert!(text.contains(part), "{part}\nis not in\n{text}");
     }
-    let report = sysml_emit::validate::validate_sysml_units(&[("oven.sysml".into(), text.clone())]);
+    let report =
+        sysml_analyze::validate::validate_sysml_units(&[("oven.sysml".into(), text.clone())]);
     assert!(report.valid, "{:#?}", report);
     let lifted = sysml_lift::lift_sysml_units(&[("oven.sysml".into(), text.clone())]);
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);

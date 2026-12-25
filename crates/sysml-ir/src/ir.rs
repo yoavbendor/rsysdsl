@@ -1071,3 +1071,8 @@ pub struct AnalysisUsage {
     pub params: Vec<AnalysisParam>,
     pub assert_constraints: Vec<String>,
 }
+
+/// `true` for packages of the `sysml-std` engineering library (`SysmlStdFlows`, ...).
+pub fn is_sysml_std_package(pkg: &Package) -> bool {
+    pkg.name.starts_with("SysmlStd")
+}

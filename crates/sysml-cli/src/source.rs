@@ -92,7 +92,7 @@ impl ProductSource {
     pub(crate) fn load(&self) -> Result<Model, String> {
         let model = self.source.load()?.model;
         match &self.product {
-            Some(product) => sysml_emit::product_line::product_slice(&model, product),
+            Some(product) => sysml_ir::products::product_slice(&model, product),
             None => Ok(model),
         }
     }
@@ -152,7 +152,7 @@ pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, Stri
             .iter()
             .any(|(_, t)| t.contains(sysml_ir::UNITS_METADATA_PACKAGE))
         {
-            std_pkgs.push(sysml_emit::units_metadata_package());
+            std_pkgs.push(sysml_ir::metadata::units_metadata_package());
         }
         let std_model = sysml_ir::Model::new(std_pkgs);
         units.push((

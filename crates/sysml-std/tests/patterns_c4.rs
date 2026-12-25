@@ -126,13 +126,13 @@ fn pattern9_snippet_is_in_patterns_md() {
 #[test]
 fn pattern9_audits_and_lints_clean() {
     let model = model();
-    let audit = sysml_emit::audit_model_with_stdlib("patterns_c4", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("patterns_c4", &model, None, None, true);
     let sysml = sysml_emit::emit_model(&model);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"
     );
-    let lint = sysml_emit::lint_model("patterns_c4", &model);
+    let lint = sysml_analyze::lint_model("patterns_c4", &model);
     assert!(lint.clean, "{lint:#?}");
 }
 
@@ -157,7 +157,7 @@ fn pattern9_rules_fire_when_broken() {
             }
         }
     }
-    let lint = sysml_emit::lint_model("patterns_c4", &model);
+    let lint = sysml_analyze::lint_model("patterns_c4", &model);
     let codes: Vec<(&str, &str)> = lint
         .findings
         .iter()

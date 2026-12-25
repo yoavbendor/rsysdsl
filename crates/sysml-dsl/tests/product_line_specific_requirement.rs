@@ -119,7 +119,7 @@ fn model() -> Model {
 
 #[test]
 fn the_full_model_keeps_what_only_one_product_has() {
-    let audit = sysml_emit::audit_model_with_stdlib("rover", &model(), None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("rover", &model(), None, None, true);
     assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}");
 }
 
@@ -127,7 +127,7 @@ fn the_full_model_keeps_what_only_one_product_has() {
 fn a_slice_drops_requirements_and_contexts_of_parts_the_product_lacks() {
     let model = model();
     for (p, has) in [("Scout", false), ("Prospector", true)] {
-        let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
+        let slice = sysml_ir::products::product_slice(&model, p).unwrap();
         let text = sysml_emit::emit_model(&slice);
         assert_eq!(
             text.contains("requirement def <'ROV-2'> DrillDepth"),
@@ -143,7 +143,7 @@ fn a_slice_drops_requirements_and_contexts_of_parts_the_product_lacks() {
             text.contains("part def GroundStation"),
             "{p}: the station itself is no product's part\n{text}"
         );
-        let audit = sysml_emit::audit_model_with_stdlib(p, &slice, None, None, true);
+        let audit = sysml_analyze::audit_model_with_stdlib(p, &slice, None, None, true);
         assert!(
             audit.ok && audit.validation_warnings == 0,
             "{p}: {audit:#?}\n{text}"

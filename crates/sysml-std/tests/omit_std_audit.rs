@@ -1,8 +1,9 @@
 //! S6.4b: `emit --omit-std` splits the sysml-std packages out of the model's file; the model
 //! file plus the std unit still passes the strict audit (what `rsysdsl audit --files` does).
 
+use sysml_analyze::validate_sysml_units_with_lib;
 use sysml_dsl::prelude::*;
-use sysml_emit::{emit_model_split_std, validate_sysml_units_with_lib};
+use sysml_emit::emit_model_split_std;
 use sysml_std::prelude::*;
 
 #[sysml::package(name = "OmitStdDemo")]
@@ -35,7 +36,7 @@ fn omit_std_output_passes_strict_audit_with_std_as_library_unit() {
             ("model.sysml".to_string(), own),
             ("<sysml-std>".to_string(), std_text),
         ],
-        sysml_emit::discover_omg_stdlib().as_deref(),
+        sysml_analyze::discover_omg_stdlib().as_deref(),
     );
     assert!(report.stdlib_loaded);
     assert!(

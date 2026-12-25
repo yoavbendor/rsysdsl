@@ -19,14 +19,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use sysml_ir::{Model, Package};
+use sysml_ir::{is_sysml_std_package, Model, Package};
 
 use crate::emit::emit_model;
-
-/// `true` for packages of the `sysml-std` engineering library (`SysmlStdFlows`, ...).
-pub fn is_sysml_std_package(pkg: &Package) -> bool {
-    pkg.name.starts_with("SysmlStd")
-}
 
 /// Split a model into (model packages, sysml-std library packages) and emit each.
 /// Requirement references are qualified against the full model before splitting.
@@ -36,14 +31,14 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
         full.packages.into_iter().partition(is_sysml_std_package);
     // Budget roles reference `SysmlStdBudget`, which travels with the std half.
     let own_model = Model::new(own);
-    if crate::emit::model_has_budget_roles(&own_model)
+    if sysml_ir::metadata::model_has_budget_roles(&own_model)
         && !std_pkgs
             .iter()
             .any(|p| p.name == sysml_ir::BUDGET_METADATA_PACKAGE)
     {
-        std_pkgs.push(crate::emit::budget_metadata_package());
+        std_pkgs.push(sysml_ir::metadata::budget_metadata_package());
     }
-    if crate::emit::model_has_pl_roles(&own_model)
+    if sysml_ir::metadata::model_has_pl_roles(&own_model)
         && !std_pkgs
             .iter()
             .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
@@ -59,7 +54,7 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
     {
         std_text.push('\n');
         std_text.push_str(&crate::emit::emit_package(
-            &crate::emit::units_metadata_package(),
+            &sysml_ir::metadata::units_metadata_package(),
         ));
     }
     (own_text, std_text)
@@ -167,11 +162,11 @@ pub fn product_line_view(
     as_variation: bool,
 ) -> Result<Model, String> {
     let mut m = match product {
-        Some(p) => crate::product_line::product_slice(model, p)?,
+        Some(p) => sysml_ir::products::product_slice(model, p)?,
         None => model.clone(),
     };
     if as_variation {
-        m = crate::product_line::with_product_variation(&m)?;
+        m = sysml_ir::products::with_product_variation(&m)?;
     }
     Ok(m)
 }

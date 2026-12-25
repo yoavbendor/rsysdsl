@@ -55,7 +55,7 @@ pub mod bus_line {
 #[test]
 fn a_wide_product_core_is_not_a_flat_god_assembly() {
     let model = Model::new(vec![bus_line::sysml_package()]);
-    let report = sysml_emit::lint_model("bus", &model);
+    let report = sysml_analyze::lint_model("bus", &model);
     let codes: Vec<_> = report.findings.iter().map(|f| f.code.as_str()).collect();
     assert!(!codes.contains(&"flat_god_assembly"), "{codes:?}");
     assert!(report.clean, "{:#?}", report.findings);

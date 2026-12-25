@@ -7,8 +7,9 @@
 //! - `require_source` accepting requirement rationale `Source:` for limit fields
 //! - auto-inserted `ScalarValues::*`, `SI::*`, `ModelingMetadata::*` imports
 
+use sysml_analyze::{audit_model_with_stdlib, lint_model};
 use sysml_dsl::prelude::*;
-use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+use sysml_emit::emit_model;
 
 #[sysml::package(name = "ErgoTypes", require_source)]
 pub mod types {

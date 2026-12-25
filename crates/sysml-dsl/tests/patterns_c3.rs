@@ -125,7 +125,7 @@ fn pattern9_snippet_matches_patterns_md() {
 #[test]
 fn pattern9_audits_strict_and_refutes_as_documented() {
     let model = model();
-    let audit = sysml_emit::audit_model_with_stdlib("kit", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("kit", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{}",
@@ -133,14 +133,14 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
     );
 
     // Pro pack: 324000 J / 550 W = 589 s and 1.95 + 0.68 = 2.63 kg <= 2.7 kg; Compact: 236 s.
-    let rep = sysml_emit::refute_with(&model, &sysml_emit::RefuteOptions::default()).unwrap();
-    assert_eq!(rep.status, sysml_emit::Verdict::Pass, "{rep:#?}");
+    let rep = sysml_analyze::refute_with(&model, &sysml_analyze::RefuteOptions::default()).unwrap();
+    assert_eq!(rep.status, sysml_analyze::Verdict::Pass, "{rep:#?}");
     assert_eq!(rep.witness_variants, ["pro"]);
 
     // Vary the tool's rating: the pro kit stays feasible up to 324000 J / 300 s = 1080 W.
-    let rep = sysml_emit::refute_with(
+    let rep = sysml_analyze::refute_with(
         &model,
-        &sysml_emit::RefuteOptions {
+        &sysml_analyze::RefuteOptions {
             ranges: vec!["Tool.ratedPower=400..1200".parse().unwrap()],
             ..Default::default()
         },
@@ -155,10 +155,10 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
     assert_eq!(b.feasible_side, "below");
 
     // A 2.5 kg limit on the kit (CLI --max-mass-kg) refutes it: core = KIT-001 runtime + limit.
-    let rep = sysml_emit::refute_with(
+    let rep = sysml_analyze::refute_with(
         &model,
-        &sysml_emit::RefuteOptions {
-            limits: sysml_emit::RefuteLimits {
+        &sysml_analyze::RefuteOptions {
+            limits: sysml_analyze::RefuteLimits {
                 max_mass_kg: Some(2.5),
                 ..Default::default()
             },
@@ -166,7 +166,7 @@ fn pattern9_audits_strict_and_refutes_as_documented() {
         },
     )
     .unwrap();
-    assert_eq!(rep.status, sysml_emit::Verdict::Fail);
+    assert_eq!(rep.status, sysml_analyze::Verdict::Fail);
     let core: Vec<&str> = rep
         .minimal_unsat_core
         .iter()

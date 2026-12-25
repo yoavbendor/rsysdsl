@@ -90,18 +90,18 @@ fn tbd_channel_is_emitted_counted_and_not_an_untyped_connection() {
     );
     assert!(sysml.contains("category = \"channel\";"), "{sysml}");
 
-    let audit = sysml_emit::audit_model_with_stdlib("tbd_channel", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("tbd_channel", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"
     );
 
-    let ledger = sysml_emit::collect_tbd_ledger(&model);
+    let ledger = sysml_analyze::collect_tbd_ledger(&model);
     assert_eq!(ledger.len(), 1, "{ledger:#?}");
     assert_eq!(ledger[0].kind, TbdKind::Channel);
     assert_eq!(ledger[0].element, "TbdChannelDemo::Mission::auxLink");
 
-    let lint = sysml_emit::lint_model("tbd_channel", &model);
+    let lint = sysml_analyze::lint_model("tbd_channel", &model);
     assert!(
         !lint
             .findings
@@ -112,5 +112,5 @@ fn tbd_channel_is_emitted_counted_and_not_an_untyped_connection() {
 
     let lifted = sysml_lift::lift_sysml_units(&[("ch.sysml".to_string(), sysml)]);
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);
-    assert_eq!(sysml_emit::collect_tbd_ledger(&lifted.model), ledger);
+    assert_eq!(sysml_analyze::collect_tbd_ledger(&lifted.model), ledger);
 }

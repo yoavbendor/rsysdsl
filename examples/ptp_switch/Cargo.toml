@@ -11,3 +11,6 @@ description = "IEEE 802.1AS (gPTP) & TSN strict-priority switched LAN architectu
 sysml-dsl = { workspace = true }
 sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

@@ -79,7 +79,8 @@ pub fn build_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     #[test]
     fn model_emits_and_audits_zero_errors_zero_warnings() {
@@ -103,7 +104,7 @@ mod tests {
 
     #[test]
     fn every_tbd_has_a_reason() {
-        for t in sysml_emit::collect_tbd_ledger(&build_model()) {
+        for t in sysml_analyze::collect_tbd_ledger(&build_model()) {
             assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
         }
     }

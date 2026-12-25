@@ -77,7 +77,7 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
     let sysml = sysml_emit::emit_model(&model);
     assert!(sysml.contains("[evidence]"), "{sysml}");
 
-    let audit = sysml_emit::audit_model_with_stdlib("evidence", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("evidence", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "hollow requirements warn but do not fail: {audit:#?}\n{sysml}"
@@ -85,7 +85,7 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
     assert_eq!(audit.hollow_requirements.len(), 1, "{audit:#?}");
     assert!(audit.hollow_requirements[0].starts_with("EV-002"));
 
-    let tm = sysml_emit::build_trace_matrix("evidence", &model, None);
+    let tm = sysml_analyze::build_trace_matrix("evidence", &model, None);
     let row = |id: &str| tm.rows.iter().find(|r| r.req_id == id).unwrap().clone();
     // Evidence attribute without a value: nothing is claimed yet.
     assert_eq!(row("EV-001").evidence_source, "no evidence supplied");
@@ -101,7 +101,7 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
         tm.summary.placeholder_evidence, 2,
         "EV-002 + EV-003, not EV-001"
     );
-    let md = sysml_emit::render_trace_matrix_markdown(&tm);
+    let md = sysml_analyze::render_trace_matrix_markdown(&tm);
     let line = |id: &str| md.lines().find(|l| l.contains(id)).unwrap().to_string();
     assert!(line("EV-001").contains("no evidence supplied yet"), "{md}");
     assert!(
@@ -122,7 +122,7 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
             message: "ok".into(),
         }],
     );
-    let tm = sysml_emit::build_trace_matrix("evidence", &model, Some(&report));
+    let tm = sysml_analyze::build_trace_matrix("evidence", &model, Some(&report));
     let r1 = tm.rows.iter().find(|r| r.req_id == "EV-001").unwrap();
     assert_eq!(r1.verification_status, "pass");
     assert_eq!(r1.evidence_source, "verification");

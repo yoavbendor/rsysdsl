@@ -8,13 +8,14 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sysml_emit::{
-    build_viewer_snapshot, emit_model, product_line, render_standalone_html, validate_sysml_units,
-    ViewerOptions, ViewerTheme, ViewerView,
-};
+use sysml_analyze::{product_line, validate_sysml_units};
+use sysml_emit::emit_model;
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl_with_drops, lift_sysml_units, CodegenOptions,
     RustDropped,
+};
+use sysml_view::{
+    build_viewer_snapshot, render_standalone_html, ViewerOptions, ViewerTheme, ViewerView,
 };
 
 use super::{report_unclassified, CliAspect, CliViewerTheme, CliViewerView};
@@ -116,7 +117,7 @@ pub(crate) fn cmd_view(a: ViewArgs, pretty: bool) -> Outcome {
     }
     let mut model = loaded.model;
     if let Some(aspect) = a.aspect {
-        let (sliced, unclassified) = sysml_emit::slice_model_report(&model, aspect.into());
+        let (sliced, unclassified) = sysml_analyze::slice_model_report(&model, aspect.into());
         report_unclassified(&unclassified);
         model = sliced;
     }
@@ -222,7 +223,7 @@ fn view_product_line(a: ViewArgs) -> Outcome {
     let name = name.trim_end_matches(".product-line.html");
     let title = a.title.unwrap_or_else(|| format!("{name}: product line"));
     let product = a.product.as_deref();
-    let html = sysml_emit::product_line_view::product_line_html(&matrix, &title, product);
+    let html = sysml_view::product_line_view::product_line_html(&matrix, &title, product);
     let out = a.output.unwrap_or(page);
     write_file(&out, &html)?;
     println!("{}", out.display());

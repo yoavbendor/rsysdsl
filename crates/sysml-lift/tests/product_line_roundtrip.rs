@@ -60,7 +60,7 @@ fn product_line_lifts_to_layered_attributes_and_round_trips() {
         format!(
             "[package]\nname = \"pl-lifted-roundtrip\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n\
              sysml-dsl = {{ path = \"{r}/crates/sysml-dsl\" }}\nsysml-ir = {{ path = \"{r}/crates/sysml-ir\" }}\n\
-             sysml-emit = {{ path = \"{r}/crates/sysml-emit\", default-features = false }}\n",
+             sysml-emit = {{ path = \"{r}/crates/sysml-emit\" }}\n",
             r = root.display()
         ),
     )

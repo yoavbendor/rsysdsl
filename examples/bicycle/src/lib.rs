@@ -297,7 +297,8 @@ pub fn build_model() -> Model {
 mod tests {
     use super::*;
     use bicycle_model::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     #[test]
     fn bicycle_model_audits_zero_errors_zero_warnings_zero_orphans() {

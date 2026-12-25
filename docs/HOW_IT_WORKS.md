@@ -38,11 +38,13 @@ nobody reviews it. rsysdsl separates:
 | Crate | What it holds |
 | --- | --- |
 | [`sysml-core`](../crates/sysml-core) | The contracts that rustc checks: ports, units, requirements, ISO 26262 levels. `no_std`, no dependencies. |
-| [`sysml-ir`](../crates/sysml-ir) | The model as data. |
+| [`sysml-ir`](../crates/sysml-ir) | The model as data, and the simple questions about it: expressions, names, products, open points. |
 | [`sysml-macros`](../crates/sysml-macros) | The `#[sysml::...]` macros and the translation of Rust expressions to SysML. |
 | [`sysml-dsl`](../crates/sysml-dsl) | What a model crate uses: `use sysml_dsl::prelude::*`. |
 | [`sysml-std`](../crates/sysml-std) | Ready-made bases: power, motion, electronics, software, thermal, timing. |
-| [`sysml-emit`](../crates/sysml-emit) | IR to SysML text, and the analyses on the IR: audit, lint, budgets, traceability, pages. |
+| [`sysml-emit`](../crates/sysml-emit) | Writes the model as SysML text. |
+| [`sysml-analyze`](../crates/sysml-analyze) | Checks and analyzes the model: values, validity, audit, lint, traceability, budgets, design spaces. |
+| [`sysml-view`](../crates/sysml-view) | Draws the model as a page. |
 | [`sysml-lift`](../crates/sysml-lift) | SysML text to IR, IR to Rust source, and the round-trip comparison. |
 | [`sysml-sim`](../crates/sysml-sim) | Scenario runner, discrete events and exhaustive state search. |
 | [`sysml-net`](../crates/sysml-net) | Networks: vocabulary, checks, simulator, browser page. |

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use crate::product_line::ProductMatrix;
+use sysml_analyze::product_line::ProductMatrix;
 use sysml_ir::escape_html;
 
 const BOX_H: f64 = 34.0;

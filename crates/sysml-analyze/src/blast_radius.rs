@@ -13,8 +13,8 @@ use sysml_ir::{
     RequirementDef, RequirementUsage, SatisfyStmt, StateDef, VerificationDef,
 };
 
-use crate::product_line::PlIndex;
 use crate::roles::{AttrValue, RoleIndex};
+use sysml_ir::products::PlIndex;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BoundTarget {
@@ -1211,13 +1211,12 @@ fn blast_radius(
     // 3g. Logic statements & logically coupled requirements
     let mut logic_statement_set = BTreeSet::new();
     for t in &all_targets {
-        for line in crate::codependence::extract_logic_lines(t.def.doc.as_deref()) {
+        for line in crate::logic_lines::extract_logic_lines(t.def.doc.as_deref()) {
             logic_statement_set.insert(line);
         }
     }
     let logic_statements: Vec<String> = logic_statement_set.into_iter().collect();
-    let (target_preds, target_terms) =
-        crate::codependence::extract_logic_symbols(&logic_statements);
+    let (target_preds, target_terms) = crate::logic_lines::extract_logic_symbols(&logic_statements);
     let mut logically_coupled_set = BTreeSet::new();
     if !target_preds.is_empty() || !target_terms.is_empty() {
         for (_, qpkg, other) in &idx.req_defs {
@@ -1225,9 +1224,9 @@ fn blast_radius(
             if visited_reqs.contains(&other_key) {
                 continue;
             }
-            let other_lines = crate::codependence::extract_logic_lines(other.doc.as_deref());
+            let other_lines = crate::logic_lines::extract_logic_lines(other.doc.as_deref());
             let (other_preds, other_terms) =
-                crate::codependence::extract_logic_symbols(&other_lines);
+                crate::logic_lines::extract_logic_symbols(&other_lines);
             if !target_preds.is_disjoint(&other_preds) || !target_terms.is_disjoint(&other_terms) {
                 let label = match &other.short_name {
                     Some(short) => format!("{short} ({})", other.name),

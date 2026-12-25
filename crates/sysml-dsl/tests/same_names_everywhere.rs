@@ -379,6 +379,6 @@ fn the_checks_and_a_reader_agree() {
     let model = Model::new(vec![left::sysml_package(), right::sysml_package()]);
     let names = sysml_ir::scope::unique_names(&model);
     assert_eq!(names.ambiguous, Vec::<String>::new());
-    let audit = sysml_emit::audit_model_with_stdlib("fans", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("fans", &model, None, None, true);
     assert_eq!(audit.validation_errors, 0, "{audit:#?}");
 }

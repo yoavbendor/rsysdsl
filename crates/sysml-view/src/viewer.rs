@@ -1351,28 +1351,20 @@ fn index_port_defs(pkg: &Package, map: &mut HashMap<String, &'static str>) {
     }
 }
 
-#[cfg(feature = "viewer")]
 const ASSET_SHELL_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/shell.js");
-#[cfg(feature = "viewer")]
 const ASSET_RUNTIME_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/runtime.js");
-#[cfg(feature = "viewer")]
 const ASSET_D3_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/vendor/d3.min.js");
-#[cfg(feature = "viewer")]
 const ASSET_ELK_JS: &str =
     include_str!("../../../third_party/vscode-sysml-viewer/vendor/elk.bundled.js");
-#[cfg(feature = "viewer")]
 const ASSET_CYTOSCAPE_JS: &str =
     include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape.min.js");
-#[cfg(feature = "viewer")]
 const ASSET_CYTOSCAPE_ELK_JS: &str =
     include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-elk.js");
-#[cfg(feature = "viewer")]
 const ASSET_CYTOSCAPE_SVG_JS: &str =
     include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-svg.js");
 
 /// Standalone CSS definitions for all `--vscode-*` custom properties used by
 /// `shell.js` and `runtime.js` (supporting both Dark and Light themes).
-#[cfg(feature = "viewer")]
 const STANDALONE_THEME_CSS: &str = r#"
 :root, :root[data-theme="dark"] {
     color-scheme: dark;
@@ -1508,7 +1500,6 @@ const STANDALONE_THEME_CSS: &str = r#"
 "#;
 
 /// Escape closing `</script>` sequences so arbitrary JS/JSON embeds safely in `<script>` tags.
-#[cfg(feature = "viewer")]
 fn escape_script_tag(s: &str) -> String {
     s.replace("</script", "<\\/script")
         .replace("</SCRIPT", "<\\/SCRIPT")
@@ -1525,7 +1516,7 @@ pub struct ProductDimSet {
 /// For each product, in product-matrix order, what to grey out when that product is picked in the
 /// diagram viewer. Empty for a model without products.
 pub fn product_dim_sets(model: &Model) -> Vec<ProductDimSet> {
-    let products = crate::product_line::product_matrix(model).products;
+    let products = sysml_analyze::product_line::product_matrix(model).products;
     if products.is_empty() {
         return Vec::new();
     }
@@ -1534,7 +1525,7 @@ pub fn product_dim_sets(model: &Model) -> Vec<ProductDimSet> {
     products
         .into_iter()
         .filter_map(|product| {
-            let slice = crate::product_line::product_slice(model, &product).ok()?;
+            let slice = sysml_ir::products::product_slice(model, &product).ok()?;
             let kept = snapshot_names(&build_viewer_snapshot(&slice, ViewerView::General));
             let mut dim: BTreeSet<String> = all.difference(&kept).cloned().collect();
             dim_detached_behaviour(&full, &mut dim);
@@ -1657,7 +1648,6 @@ fn snapshot_names(snapshot: &ViewerSnapshot) -> BTreeSet<String> {
 /// the MIT-licensed `VSCode_SysML_Extension` diagram runtime, light/dark themes,
 /// working SVG/PNG/JSON download export, and the model snapshot JSON. It opens
 /// directly in any modern browser over `file://` or `http://` with zero network access.
-#[cfg(feature = "viewer")]
 pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String {
     let snapshot = build_viewer_snapshot(model, options.initial_view);
     let snapshot_json =
@@ -1795,7 +1785,6 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
 /// the diagram that the product does not use. Boxes carry `data-element-name`, lines
 /// `data-source` / `data-target`; the runtime redraws the SVG on every view change, so the
 /// fading is applied again after each redraw.
-#[cfg(feature = "viewer")]
 const PRODUCT_DIM_JS: &str = r##"
   (function mountProductFilter(sets) {
     if (!Array.isArray(sets) || sets.length === 0) return;
@@ -1898,7 +1887,6 @@ const PRODUCT_DIM_JS: &str = r##"
   })(PRODUCT_DIM);
 "##;
 
-#[cfg(feature = "viewer")]
 const SIM_TRACE_PLAYBACK_JS: &str = r##"
   (function mountTraceDrawer(run) {
     if (!run || !run.trace || !Array.isArray(run.trace.time_s) || run.trace.time_s.length === 0) return;
@@ -2209,7 +2197,6 @@ mod tests {
         }));
     }
 
-    #[cfg(feature = "viewer")]
     #[test]
     fn standalone_html_is_self_contained_and_escapes_script_tags() {
         let html = render_standalone_html(

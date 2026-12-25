@@ -39,6 +39,8 @@ const ROOTS: &[&str] = &[
     "crates/sysml-core/src",
     "crates/sysml-dsl/src",
     "crates/sysml-emit/src",
+    "crates/sysml-analyze/src",
+    "crates/sysml-view/src",
     "crates/sysml-ir/src",
     "crates/sysml-macros/src",
     "crates/sysml-std/src",

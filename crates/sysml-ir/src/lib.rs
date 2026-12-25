@@ -3,22 +3,26 @@
 //!
 //! This crate forms the zero-macro foundation shared by:
 //! - `sysml-macros` (generates IR builders and compile-time `rustc` checks)
-//! - `sysml-emit` (deterministically renders IR into OMG-valid `.sysml`)
+//! - `sysml-emit` (writes the model as SysML), `sysml-analyze` (checks it), `sysml-view` (draws it)
 //! - `sysml-lift` (lifts parsed `.sysml` ASTs into IR and Rust DSL code)
 //! - `sysml-cli` (agent-native CLI tooling)
 
 pub mod behavior;
+pub mod expr;
 pub mod index;
 pub mod ir;
 pub mod laws;
+pub mod metadata;
 pub mod names;
 pub mod probe;
 pub mod product_line;
+pub mod products;
 pub mod quantity;
 pub mod rust_names;
 mod safety_metadata;
 pub mod scope;
 mod scope_visit;
+pub mod tbd;
 pub mod traits;
 pub mod usage;
 pub mod values;

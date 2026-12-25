@@ -16,10 +16,11 @@ use sysml_ir::{
     RequirementUsage, Severity, TbdPhase, Verdict, VerificationReport,
 };
 
-use crate::tbd::{collect_tbd_ledger, overdue_at, TbdEntry};
+use crate::tbd::overdue_at;
+use sysml_ir::tbd::{collect_tbd_ledger, TbdEntry};
 
-use crate::emit::emit_model;
 use crate::validate::{discover_omg_stdlib, validate_sysml_units_with_lib};
+use sysml_emit::emit_model;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditFinding {
@@ -569,7 +570,7 @@ fn audit_report(
     }
 
     let lint_rep = crate::lint::lint_model("", model);
-    let format_lint_el = |f: &crate::lint::LintFinding| -> String {
+    let format_lint_el = |f: &crate::finding::LintFinding| -> String {
         if f.package.is_empty() {
             f.element.clone()
         } else {
@@ -865,7 +866,7 @@ fn index_pkg<'a>(pkg: &'a Package, parent: &Scope, in_library: bool, idx: &mut R
             }
             PackageMember::CalcDef(_) => idx.total_calcs += 1,
             PackageMember::PartDef(p) => {
-                if !in_library && !crate::emit_cli::is_sysml_std_package(pkg) {
+                if !in_library && !sysml_ir::is_sysml_std_package(pkg) {
                     idx.has_non_lib_part = true;
                 }
                 for s in &p.satisfies {

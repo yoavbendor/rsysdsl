@@ -50,7 +50,7 @@ fn action_inputs_and_outputs_compile_emit_and_audit() {
     let text = sysml_emit::emit_model(&model);
     assert!(text.contains("in reading : PressureReading"), "{text}");
     assert!(text.contains("out command : ValveCommand"), "{text}");
-    let audit = sysml_emit::audit_model_with_stdlib("pump", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("pump", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{text}"

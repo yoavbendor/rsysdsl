@@ -146,7 +146,8 @@ pub fn build_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model};
+    use sysml_analyze::audit_model_with_stdlib;
+    use sysml_emit::emit_model;
 
     #[test]
     fn starter_model_emits_and_audits_zero_errors_zero_warnings() {

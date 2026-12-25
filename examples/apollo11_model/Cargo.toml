@@ -10,4 +10,4 @@ description = "Pure 100% declarative 5-layer Apollo 11 SysML v2 model in strict 
 [dependencies]
 sysml-dsl = { workspace = true }
 sysml-ir = { workspace = true }
-sysml-emit = { path = "../../crates/sysml-emit", default-features = false }
+sysml-emit = { workspace = true }

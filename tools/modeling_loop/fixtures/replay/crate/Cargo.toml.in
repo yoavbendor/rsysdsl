@@ -15,3 +15,6 @@ path = "src/bin/emit.rs"
 sysml-dsl = { path = "@RSYSDSL@/crates/sysml-dsl" }
 sysml-std = { path = "@RSYSDSL@/crates/sysml-std" }
 sysml-emit = { path = "@RSYSDSL@/crates/sysml-emit" }
+
+[dev-dependencies]
+sysml-analyze = { path = "@RSYSDSL@/crates/sysml-analyze" }

@@ -3,9 +3,10 @@
 //! emitted without a value plus `@TbdMetadata::TBD`, passes the strict audit, counts in the TBD
 //! ledger, and `inherited_std_default` no longer lists it.
 
+use sysml_analyze::validate_sysml_units_with_lib;
 use sysml_dsl::ir::TbdKind;
 use sysml_dsl::prelude::*;
-use sysml_emit::{emit_model_split_std, validate_sysml_units_with_lib};
+use sysml_emit::emit_model_split_std;
 use sysml_std::prelude::*;
 
 #[sysml::package(name = "TbdValueDemo")]
@@ -59,7 +60,7 @@ fn tbd_value_blanks_inherited_std_default_and_passes_strict_audit() {
             ("model.sysml".to_string(), own),
             ("<sysml-std>".to_string(), std_text),
         ],
-        sysml_emit::discover_omg_stdlib().as_deref(),
+        sysml_analyze::discover_omg_stdlib().as_deref(),
     );
     assert!(report.stdlib_loaded);
     assert!(
@@ -67,12 +68,12 @@ fn tbd_value_blanks_inherited_std_default_and_passes_strict_audit() {
         "{report:#?}"
     );
 
-    let ledger = sysml_emit::collect_tbd_ledger(&model);
+    let ledger = sysml_analyze::collect_tbd_ledger(&model);
     assert_eq!(ledger.len(), 1, "{ledger:#?}");
     assert_eq!(ledger[0].kind, TbdKind::Value);
     assert_eq!(ledger[0].element, "TbdValueDemo::Mains::nominalVoltage");
 
-    let lint = sysml_emit::lint_model("tbd_value", &model);
+    let lint = sysml_analyze::lint_model("tbd_value", &model);
     let inherited: Vec<_> = lint
         .findings
         .iter()

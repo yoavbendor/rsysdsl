@@ -2,8 +2,9 @@
 //! `J/(kg*K)`, `1/h`, `°C`) must compile, emit as OMG-resolvable unit expressions and pass a
 //! strict (0 errors / 0 warnings) audit against the OMG SysML v2 Standard Library.
 
+use sysml_analyze::audit_model_with_stdlib;
 use sysml_dsl::prelude::*;
-use sysml_emit::{audit_model_with_stdlib, emit_model};
+use sysml_emit::emit_model;
 
 #[sysml::package(name = "DerivedUnitsRoundTrip")]
 #[sysml::import("ScalarValues::*")]

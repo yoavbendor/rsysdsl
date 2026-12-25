@@ -132,14 +132,14 @@ fn endless_abstract_interface_base_audits_and_lints_clean() {
         "{sysml}"
     );
 
-    let audit = sysml_emit::audit_model_with_stdlib("iface", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("iface", &model, None, None, true);
     assert!(audit.stdlib_loaded);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "strict audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
     );
 
-    let lint = sysml_emit::lint_model("iface", &model);
+    let lint = sysml_analyze::lint_model("iface", &model);
     assert!(lint.clean, "lint must be clean: {:#?}", lint.findings);
     assert_eq!(lint.summary.classified_interfaces, 3);
 }

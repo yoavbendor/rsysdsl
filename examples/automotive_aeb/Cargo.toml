@@ -13,4 +13,5 @@ sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
 
 [dev-dependencies]
+sysml-analyze = { workspace = true }
 sysml-lift = { workspace = true }

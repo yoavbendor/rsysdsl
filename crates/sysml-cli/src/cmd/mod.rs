@@ -1,7 +1,8 @@
 //! The commands on models, one function each, with the options it takes.
 
 use clap::ValueEnum;
-use sysml_emit::{ModelAspect, ViewerTheme, ViewerView};
+use sysml_analyze::ModelAspect;
+use sysml_view::{ViewerTheme, ViewerView};
 
 mod analysis;
 mod io;

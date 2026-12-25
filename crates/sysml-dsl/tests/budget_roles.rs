@@ -64,7 +64,7 @@ fn budget_roles_emit_audit_and_round_trip() {
         "auto-included: {sysml}"
     );
 
-    let audit = sysml_emit::audit_model_with_stdlib("budget_roles", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("budget_roles", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"

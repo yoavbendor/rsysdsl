@@ -2,8 +2,9 @@
 //! use `#[sysml::out_item(redefines)]` (emits `out item :>> electrical : ...;`). Without it the
 //! strict audit reports `validateNamespaceDistinguishibility` (duplicate inherited member).
 
+use sysml_analyze::audit_model_with_stdlib;
 use sysml_dsl::prelude::*;
-use sysml_emit::{audit_model_with_stdlib, emit_model};
+use sysml_emit::emit_model;
 use sysml_std::prelude::*;
 
 #[sysml::package(name = "PortItemRedefines")]
@@ -84,9 +85,9 @@ fn redeclaring_inherited_item_without_redefines_is_flagged() {
         "out item :>> electrical : MainsEnergy;",
         "out item electrical : MainsEnergy;",
     );
-    let report = sysml_emit::validate_sysml_units_with_lib(
+    let report = sysml_analyze::validate_sysml_units_with_lib(
         &[("dup.sysml".to_string(), sysml)],
-        sysml_emit::discover_omg_stdlib().as_deref(),
+        sysml_analyze::discover_omg_stdlib().as_deref(),
     );
     assert!(
         report

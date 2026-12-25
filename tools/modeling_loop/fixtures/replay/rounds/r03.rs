@@ -75,7 +75,7 @@ pub fn build_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
 
     #[test]
     fn model_audits_and_lints_clean() {

@@ -3,9 +3,10 @@
 //! model specializing every base (partition, AI marker, guardrail, task, compute node, bus,
 //! data port, link, allocation, ASIL via a safety goal) passes the strict audit.
 
+use sysml_analyze::audit_model_with_stdlib;
 use sysml_dsl::ir::{Model, PackageMember};
 use sysml_dsl::prelude::*;
-use sysml_emit::{audit_model_with_stdlib, emit_model, iso26262_metadata_package};
+use sysml_emit::{emit_model, iso26262_metadata_package};
 
 #[sysml::package(name = "SoftwareDemo")]
 #[sysml::import("ScalarValues::*")]
@@ -258,7 +259,7 @@ fn safety_goal_without_ftti_emits_no_number_and_is_a_tbd() {
     );
     assert!(!text.contains("fttiMs = 0"), "{text}");
 
-    let ledger = sysml_emit::collect_tbd_ledger(&model);
+    let ledger = sysml_analyze::collect_tbd_ledger(&model);
     assert_eq!(ledger.len(), 1, "{ledger:#?}");
     assert!(
         ledger[0].reason.contains("FTTI not given in the source"),

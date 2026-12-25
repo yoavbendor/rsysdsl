@@ -11,3 +11,6 @@ description = "Shared-platform Cordless Power Tool Family (18V Battery, Drill, I
 sysml-dsl = { workspace = true }
 sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

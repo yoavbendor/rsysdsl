@@ -727,12 +727,13 @@ pub fn build_model() -> Model {
 mod tests {
     use super::power_tools_family_model::*;
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     /// `rsysdsl layer` on this mixed family: the layers `examples/power_tools_line` was built with.
     #[test]
     fn layer_proposal_finds_core_battery_variants_and_one_feature_per_tool() {
-        use sysml_emit::layer_proposal::{find_products, propose_layers};
+        use sysml_analyze::layer_proposal::{find_products, propose_layers};
         let model = build_model();
         let (products, source) = find_products(&model, &[], None).unwrap();
         assert_eq!(source, "variation PowerToolVariant");

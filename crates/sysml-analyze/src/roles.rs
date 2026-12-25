@@ -16,7 +16,7 @@ use sysml_ir::{
     TbdKind,
 };
 
-use crate::emit_cli::is_sysml_std_package;
+use sysml_ir::is_sysml_std_package;
 
 /// The physical dimension classes a budget domain is keyed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

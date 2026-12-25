@@ -66,8 +66,9 @@ pub fn std_packages() -> Vec<sysml_dsl::ir::Package> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sysml_analyze::validate_sysml_source_with_stdlib;
     use sysml_dsl::ir::Model;
-    use sysml_emit::{emit_model, validate_sysml_source_with_stdlib};
+    use sysml_emit::emit_model;
 
     #[test]
     fn sysml_std_validates_zero_errors_zero_warnings_against_omg_stdlib() {

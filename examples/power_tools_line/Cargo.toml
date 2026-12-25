@@ -10,3 +10,7 @@ description = "The 18V cordless power tool family as a layered product line: mod
 [dependencies]
 sysml-dsl = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-view = { workspace = true }
+sysml-analyze = { workspace = true }

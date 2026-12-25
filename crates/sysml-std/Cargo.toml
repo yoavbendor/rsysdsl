@@ -11,4 +11,5 @@ description = "Universal SI-unit engineering standard library for rsysdsl: physi
 sysml-dsl = { path = "../sysml-dsl" }
 
 [dev-dependencies]
+sysml-analyze = { path = "../sysml-analyze" }
 sysml-emit = { path = "../sysml-emit" }

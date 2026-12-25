@@ -119,7 +119,7 @@ fn binding_emits_audits_strict_and_round_trips() {
         "{sysml}"
     );
 
-    let audit = sysml_emit::audit_model_with_stdlib("binding", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("binding", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"
@@ -150,7 +150,7 @@ fn field_tables_carry_sysml_names_and_units() {
 
 #[test]
 fn bound_constraints_evaluate_on_design_values_and_report_unbound_evidence() {
-    use sysml_emit::design_space::{DesignSpace, SpaceOptions};
+    use sysml_analyze::design_space::{DesignSpace, SpaceOptions};
     use sysml_ir::Verdict;
     let model = Model::new(vec![binding_demo::sysml_package()]);
     let space = DesignSpace::new(&model, &SpaceOptions::default()).unwrap();

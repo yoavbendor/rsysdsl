@@ -1,24 +1,14 @@
 //! 1:1 Deterministic IR -> OMG SysML v2 textual notation emitter.
 
 use crate::behavior::{emit_arguments, emit_body};
+use crate::text::{format_ref, indent};
 use std::fmt::Write;
+use sysml_ir::metadata::*;
 use sysml_ir::names::last;
 use sysml_ir::*;
 
 use sysml_ir::names::escape_qualified;
 pub use sysml_ir::names::escape_sysml_name;
-
-/// Format a qualified name or dot-separated feature chain, escaping individual segments as needed.
-pub(crate) fn format_ref(s: &str) -> String {
-    if s.contains('.') {
-        s.split('.')
-            .map(escape_qualified)
-            .collect::<Vec<_>>()
-            .join(".")
-    } else {
-        escape_qualified(s)
-    }
-}
 
 /// The value in front of a `[unit]` suffix. The suffix binds tighter than any operator, so
 /// `a / b [s]` reads as `a / (b [s])`: a compound expression is wrapped, `(a / b) [s]`.
@@ -79,7 +69,7 @@ fn format_unit(unit: &str) -> String {
         _ => 'a',
     });
     let is_operator_expr = u.chars().any(is_delim)
-        && crate::expr_eval::parse_expr(&shape.collect::<String>()).is_ok()
+        && sysml_ir::expr::parse_expr(&shape.collect::<String>()).is_ok()
         && u.split(is_delim)
             .map(str::trim)
             .filter(|a| !a.is_empty())
@@ -176,32 +166,6 @@ fn units_marker() -> String {
     )
 }
 
-/// `library package SysmlStdUnits` defining the `Unit` metadata that carries the unit of an
-/// attribute with no value. [`emit_model`] appends it whenever the emitted text uses it.
-pub fn units_metadata_package() -> Package {
-    Package {
-        name: sysml_ir::UNITS_METADATA_PACKAGE.to_string(),
-        is_library: true,
-        doc: Some(
-            "The unit of an attribute that has no value yet: a value is written `= 2.0 [kg]`, an attribute still to be designed carries `@SysmlStdUnits::Unit { symbol = \"kg\"; }`."
-                .to_string(),
-        ),
-        comments: Vec::new(),
-        imports: vec![Import::private_star("ScalarValues")],
-        members: vec![PackageMember::MetadataDef(MetadataDef {
-            name: sysml_ir::UNIT_DEF.to_string(),
-            doc: Some("symbol: the unit as rsysdsl writes it in a `[unit]` suffix (kg, m/s, J/(kg*K)).".to_string()),
-            attributes: vec![AttributeUsage {
-                name: Some("symbol".to_string()),
-                type_name: Some("String".to_string()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })],
-        ..Package::default()
-    }
-}
-
 /// Each top-level package of the model as its own `.sysml` text, after the same preparation
 /// [`emit_model`] does (qualified requirement references, auto-included metadata libraries):
 /// `(package name, text)` in model order (`emit --split`).
@@ -260,7 +224,7 @@ fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
             .push(custom_unit_metadata_package(&custom_units));
     }
     // TBD markers reference `TbdMetadata::TBD`: include its definition so authors cannot forget it.
-    if crate::tbd::model_has_tbd(&model)
+    if sysml_ir::tbd::model_has_tbd(&model)
         && !model
             .packages
             .iter()
@@ -284,10 +248,6 @@ pub fn emit_package(pkg: &Package) -> String {
     let mut out = String::new();
     emit_package_into(pkg, 0, &mut out);
     out
-}
-
-pub(crate) fn indent(level: usize) -> String {
-    "    ".repeat(level)
 }
 
 fn emit_doc(doc: &Option<String>, level: usize, out: &mut String) {
@@ -2061,18 +2021,6 @@ fn emit_pl_mark(m: &sysml_ir::PlMark, level: usize, out: &mut String) {
     );
 }
 
-/// `true` if any part definition of the model carries a product-line role.
-pub fn model_has_pl_roles(model: &Model) -> bool {
-    fn pkg(p: &Package) -> bool {
-        p.members.iter().any(|m| match m {
-            PackageMember::Package(sub) => pkg(sub),
-            PackageMember::PartDef(d) => d.pl.is_some(),
-            _ => false,
-        })
-    }
-    model.packages.iter().any(pkg)
-}
-
 /// What stands between the `"` of a SysML string.
 fn escape_text(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
@@ -2119,137 +2067,6 @@ fn emit_metadata_def(m: &MetadataDef, level: usize, out: &mut String) {
             let _ = writeln!(out, "{}ref :>> baseType = {bt};", indent(level + 1));
         }
         let _ = writeln!(out, "{ind}}}");
-    }
-}
-
-/// `library package TbdMetadata` defining the `TBD` metadata used by every S7 escape hatch
-/// (`tbd_unit`, `tbd_value`, `custom_unit`, `#[sysml::tbd]`, `#[sysml::connect(tbd = ...)]`).
-/// [`emit_model`] appends it automatically whenever a model carries a TBD marker.
-pub fn tbd_metadata_package() -> Package {
-    let attr = |name: &str| AttributeUsage {
-        name: Some(name.to_string()),
-        type_name: Some("String".to_string()),
-        ..Default::default()
-    };
-    Package {
-        name: TBD_METADATA_PACKAGE.to_string(),
-        is_library: true,
-        doc: Some(
-            "To-be-determined markers: every rsysdsl escape hatch carries a reason, an optional owner and the design phase (concept, preliminary, detailed, release) by which it must be resolved."
-                .to_string(),
-        ),
-        comments: Vec::new(),
-        imports: vec![Import::private_star("ScalarValues")],
-        members: vec![PackageMember::MetadataDef(MetadataDef {
-            name: TBD_METADATA_DEF.to_string(),
-            doc: Some(
-                "category: unit | value | element | channel | custom_unit; resolveBy: concept | preliminary | detailed | release."
-                    .to_string(),
-            ),
-            attributes: vec![attr("category"), attr("reason"), attr("owner"), attr("resolveBy")], ..Default::default()
-        })],
-        ..Package::default()
-    }
-}
-
-/// `true` if any attribute of the model (at any depth) carries a budget role.
-pub fn model_has_budget_roles(model: &Model) -> bool {
-    fn attrs(list: &[AttributeUsage]) -> bool {
-        list.iter()
-            .any(|a| a.budget_role.is_some() || attrs(&a.nested_attributes))
-    }
-    fn pkg(p: &Package) -> bool {
-        p.members.iter().any(|m| match m {
-            PackageMember::Package(sub) => pkg(sub),
-            PackageMember::PartDef(d) => {
-                attrs(&d.attributes)
-                    || d.satisfies
-                        .iter()
-                        .any(|s| s.bindings.iter().any(|b| b.total.is_some()))
-            }
-            PackageMember::ItemDef(d) => attrs(&d.attributes),
-            PackageMember::PortDef(d) => attrs(&d.attributes),
-            PackageMember::RequirementDef(d) => attrs(&d.attributes),
-            PackageMember::AttributeUsage(a) => attrs(std::slice::from_ref(a)),
-            _ => false,
-        })
-    }
-    model.packages.iter().any(pkg)
-}
-
-/// `library package SysmlStdBudget` defining the `BudgetRole` metadata that
-/// `#[sysml::attr(budget = "...")]` and the sysml-std role attributes carry.
-/// [`emit_model`] includes it automatically whenever a model uses a budget role; it is part of
-/// [`sysml_std`]'s package set, so `emit --omit-std` leaves it out of the model file.
-pub fn budget_metadata_package() -> Package {
-    Package {
-        name: BUDGET_METADATA_PACKAGE.to_string(),
-        is_library: true,
-        doc: Some(
-            "Budget roles read by rsysdsl budget, trade-study and refute: an attribute contributes to a budget only through its role (mass, power, waste_heat, cost, latency, efficiency) or opts out with none, never by its name."
-                .to_string(),
-        ),
-        comments: Vec::new(),
-        imports: vec![Import::private_star("ScalarValues")],
-        members: vec![PackageMember::MetadataDef(MetadataDef {
-            name: BUDGET_ROLE_DEF.to_string(),
-            doc: Some(
-                "role: mass | power | waste_heat | cost | latency | efficiency | none. aggregate = true: the value is the total of the owning part including its subtree and replaces the subtree's contributions of that role.".to_string(),
-            ),
-            attributes: vec![
-                AttributeUsage {
-                    name: Some("role".to_string()),
-                    type_name: Some("String".to_string()),
-                    ..Default::default()
-                },
-                AttributeUsage {
-                    name: Some("aggregate".to_string()),
-                    type_name: Some("Boolean".to_string()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }), PackageMember::MetadataDef(MetadataDef {
-            name: sysml_ir::BUDGET_TOTAL_DEF.to_string(),
-            doc: Some(
-                "On a requirement attribute redefined in a satisfy usage: the attribute is the budget rollup total (role: mass | power | waste_heat | cost) of the satisfying part's subtree.".to_string(),
-            ),
-            attributes: vec![AttributeUsage {
-                name: Some("role".to_string()),
-                type_name: Some("String".to_string()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })],
-        ..Package::default()
-    }
-}
-
-/// `library package CustomUnitMetadata` declaring non-SI custom unit symbols referenced via
-/// `#[sysml::attr(unit = "...", custom_unit = "reason")]` as `MeasurementReferences::MeasurementUnit`
-/// attributes so strict OMG stdlib validation resolves them with 0 errors and 0 warnings.
-fn custom_unit_metadata_package(units: &std::collections::BTreeSet<String>) -> Package {
-    let members = units
-        .iter()
-        .map(|u| {
-            PackageMember::AttributeUsage(AttributeUsage {
-                name: Some(u.clone()),
-                type_name: Some("MeasurementUnit".to_string()),
-                ..Default::default()
-            })
-        })
-        .collect();
-    Package {
-        name: CUSTOM_UNIT_METADATA_PACKAGE.to_string(),
-        is_library: true,
-        doc: Some(
-            "Auto-generated declarations for custom units referenced by `custom_unit` TBDs so models pass strict OMG stdlib validation while tracking each non-SI unit in the TBD ledger."
-                .to_string(),
-        ),
-        comments: Vec::new(),
-        imports: vec![Import::private_star("MeasurementReferences")],
-        members,
-        ..Package::default()
     }
 }
 

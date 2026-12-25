@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sysml_emit::layer_proposal::{find_products, layer_proposal_markdown, propose_layers};
-use sysml_emit::product_line::{
-    product_matrix, product_matrix_csv, product_matrix_markdown, PlIndex,
-};
+use sysml_analyze::layer_proposal::{find_products, layer_proposal_markdown, propose_layers};
+use sysml_analyze::product_line::{product_matrix, product_matrix_csv, product_matrix_markdown};
+
+use sysml_ir::products::PlIndex;
 
 use crate::output::{exit, show, show_table, Format, Outcome, TableFormat};
 use crate::source::Source;

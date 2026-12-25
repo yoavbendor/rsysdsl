@@ -10,7 +10,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sysml_emit::{discover_omg_stdlib, emit_model, validate_sysml_units_with_lib};
+use sysml_analyze::{discover_omg_stdlib, validate_sysml_units_with_lib};
+use sysml_emit::emit_model;
 use sysml_lift::{compare_sysml_roundtrip, lift_sysml_units};
 
 fn workspace_root() -> PathBuf {

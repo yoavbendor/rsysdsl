@@ -222,7 +222,8 @@ pub fn build_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     #[test]
     fn model_emits_and_audits_zero_errors_zero_warnings() {
@@ -255,7 +256,7 @@ mod tests {
     fn placeholder_gaps_are_tbds_not_numbers() {
         // No limit, no evidence: the placeholder requirement cannot pass.
         assert!(!requirements::PlaceholderRequirement::default().evaluate());
-        let tbds = sysml_emit::collect_tbd_ledger(&build_model());
+        let tbds = sysml_analyze::collect_tbd_ledger(&build_model());
         assert_eq!(tbds.len(), 2, "{tbds:#?}");
     }
 }

@@ -10,3 +10,6 @@ description = "Copy-pasteable starter template for authoring new systems in rsys
 [dependencies]
 sysml-dsl = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

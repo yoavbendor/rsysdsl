@@ -482,7 +482,8 @@ pub fn build_model() -> Model {
 mod tests {
     use super::ptp_switch_model::*;
     use super::*;
-    use sysml_emit::{emit_model, validate_sysml_source_with_stdlib};
+    use sysml_analyze::validate_sysml_source_with_stdlib;
+    use sysml_emit::emit_model;
 
     #[test]
     fn ptp_switch_validates_zero_errors_zero_warnings_against_omg_stdlib() {

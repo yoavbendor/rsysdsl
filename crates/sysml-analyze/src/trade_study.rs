@@ -14,10 +14,10 @@ use crate::design_space::{
     set_attribute, DesignPoint, PointEval, RangeAxis, RangeSpec, SpaceOptions, TotalLimits,
     UnboundAttr, VariationAxis,
 };
-use crate::emit_cli::is_sysml_std_package;
 use crate::refute::{evaluate_space, ActiveConstraint as AC};
 pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use sysml_ir::is_sysml_std_package;
 use sysml_ir::Verdict;
 
 /// Margin of one constraint at a point (`>= 0` passes), in the constraint's unit.

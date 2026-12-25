@@ -1,7 +1,7 @@
 //! C2: IR evaluator agreement on the expression patterns the transpiler accepts (if/else,
 //! `!`, `||`, unary minus, `self.field`, integer and boolean fields, several constraints, calcs
 //! with locals, conditionals and nested calc calls). The compiled `evaluate()` / calc fns and
-//! `sysml_emit::expr_eval` must agree on defaults and on perturbed value sets.
+//! `sysml_analyze::expr_eval` must agree on defaults and on perturbed value sets.
 
 use sysml_dsl::prelude::*;
 
@@ -137,7 +137,7 @@ fn ir_evaluator_agrees_with_compiled_patterns() {
     let probes = expr_patterns::sysml_compiled_probes();
     assert_eq!(probes.requirements.len(), 5);
     assert_eq!(probes.calcs.len(), 3);
-    let r = sysml_emit::expr_eval::agreement::check(&model, &probes, 64);
+    let r = sysml_analyze::expr_eval::agreement::check(&model, &probes, 64);
     assert!(r.unmatched_probes.is_empty(), "{:?}", r.unmatched_probes);
     assert!(r.disagreements.is_empty(), "{:#?}", r.disagreements);
     assert_eq!(r.requirements_compared, 5);
@@ -167,7 +167,7 @@ fn agreement_check_detects_a_diverging_ir() {
         }
     }
     let probes = expr_patterns::sysml_compiled_probes();
-    let r = sysml_emit::expr_eval::agreement::check(&model, &probes, 0);
+    let r = sysml_analyze::expr_eval::agreement::check(&model, &probes, 0);
     assert_eq!(r.disagreements.len(), 1, "{:#?}", r.disagreements);
     assert!(r.disagreements[0].contains("ModalPowerLimit"));
 }

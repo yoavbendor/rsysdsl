@@ -131,7 +131,7 @@ fn model() -> Model {
 #[test]
 fn same_hardware_products_differ_by_attributes_and_capability_features_need_no_module() {
     let model = model();
-    let report = sysml_emit::lint_model("missions", &model);
+    let report = sysml_analyze::lint_model("missions", &model);
     let pl: Vec<(&str, &str)> = report
         .findings
         .iter()
@@ -147,7 +147,7 @@ fn same_hardware_products_differ_by_attributes_and_capability_features_need_no_m
     let sysml = sysml_emit::emit_model(&model);
     assert!(sysml.contains("Destination::lunarorbit"), "{sysml}");
     assert!(sysml.contains("default Destination::l;"), "{sysml}");
-    let audit = sysml_emit::audit_model_with_stdlib("missions", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("missions", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{}",
@@ -172,7 +172,7 @@ fn identical_products_still_fire_pl008_and_an_empty_feature_pl002() {
             }
         }
     }
-    let report = sysml_emit::lint_model("missions", &model);
+    let report = sysml_analyze::lint_model("missions", &model);
     let has = |c: &str, e: &str| {
         report
             .findings
