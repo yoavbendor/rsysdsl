@@ -170,8 +170,10 @@ impl Body {
             bindings: &self.names,
         };
         let t = transpile_expr(e, &ctx)?;
-        self.calcs
-            .extend(t.calc_callees.iter().map(calc_marker_path));
+        for marker in t.calc_callees.iter().map(calc_marker_path) {
+            self.roots.name(marker.clone());
+            self.calcs.push(marker);
+        }
         Ok(t.sysml)
     }
 
@@ -350,7 +352,10 @@ impl Body {
     /// `Item { a: x }` -> `new Item(a = x)`, `Item` -> `new Item()`.
     fn item(&mut self, e: &Expr) -> syn::Result<String> {
         match e {
-            Expr::Path(p) => Ok(format!("new {}()", item_name(&p.path))),
+            Expr::Path(p) => {
+                self.roots.name(p.path.clone());
+                Ok(format!("new {}()", item_name(&p.path)))
+            }
             Expr::Struct(s) if s.rest.is_none() => {
                 let mut fields = Vec::new();
                 for f in &s.fields {
@@ -360,6 +365,7 @@ impl Body {
                     let name = quoted(&snake_to_camel(&name.to_string()));
                     fields.push(format!("{name} = {}", self.expr(&f.expr)?));
                 }
+                self.roots.name(s.path.clone());
                 let item = item_name(&s.path);
                 Ok(format!("new {item}({})", fields.join(", ")))
             }

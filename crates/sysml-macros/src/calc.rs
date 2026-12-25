@@ -256,7 +256,10 @@ impl CalcBody {
             bindings: &self.bindings,
         };
         let transpiled = transpile_expr(expr, &ctx)?;
-        self.callees.extend(transpiled.calc_callees);
+        for marker in transpiled.calc_callees.iter().map(calc_marker_path) {
+            self.roots.name(marker.clone());
+            self.callees.push(marker);
+        }
         Ok(self.roots.text(&transpiled.sysml))
     }
 }
@@ -332,7 +335,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
     let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
     *func.block = crate::numbers::checked(*func.block);
-    let callees = body.callees.iter().map(calc_marker_path);
+    let callees = &body.callees;
     let CalcBody { params, locals, .. } = &body;
     Ok(quote! {
         #func

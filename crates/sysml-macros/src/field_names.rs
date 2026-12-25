@@ -105,31 +105,28 @@ pub fn calc_name(path: &Path) -> String {
     format!("{PATH}{CALC}{}{PATH}", quote!(#path))
 }
 
-/// Code for the SysML of a path between two [`PATH`].
-fn path_text(path: &str) -> TokenStream {
-    let parse = |path| syn::parse_str::<Path>(path).expect("written by the functions above");
-    let escaped = |name| quote!(::sysml_dsl::ir::names::escape_qualified(&::std::string::String::from(#name)));
-    if let Some(item) = path.strip_prefix(ITEM) {
-        return escaped(RefName::of(&parse(item)).to_token_stream());
-    }
-    if let Some(calc) = path.strip_prefix(CALC) {
-        return escaped(element_name(&parse(calc), "SysmlCalcCore"));
-    }
-    let path = parse(path);
-    let mut ty = path.clone();
-    ty.segments.pop();
-    ty.segments.pop_punct();
-    let name = element_name(&ty, "SysmlEnumCore");
-    quote!(::std::format!("{}::{}", #name, #path.__sysml_literal()))
-}
-
 /// The types of the names in scope of an expression.
 #[derive(Default, Clone)]
-pub struct Roots(Vec<(String, Path)>);
+pub struct Roots {
+    types: Vec<(String, Path)>,
+    /// Paths that expressions name, with their place in the source for the errors of `rustc`.
+    named: Vec<Path>,
+}
 
 impl Roots {
+    pub fn name(&mut self, path: Path) {
+        self.named.push(path);
+    }
+
+    fn parse(&self, path: &str) -> Path {
+        let named = self.named.iter().find(|p| quote!(#p).to_string() == path);
+        let parsed = || syn::parse_str(path).expect("written by the functions above");
+        named.cloned().unwrap_or_else(parsed)
+    }
+
     pub fn add(&mut self, sysml: &str, ty: Option<&Path>) {
-        self.0.extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
+        self.types
+            .extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
     }
 
     /// A parameter, if its type is a modeled one.
@@ -146,7 +143,7 @@ impl Roots {
     /// `sysml` after `accept after`: `unit` is what the number needs behind it.
     pub fn after_text(&self, sysml: &str, unit: &TokenStream) -> TokenStream {
         let text = self.text(sysml);
-        let roots = self.0.iter().map(
+        let roots = self.types.iter().map(
             |(root, ty)| quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS)),
         );
         quote!(::sysml_dsl::ir::after_text(#text, #unit, &[#(#roots),*]))
@@ -169,7 +166,7 @@ impl Roots {
                     false => "payload",
                 };
                 let name = field.to_string();
-                let known = self.0.iter().find(|(r, _)| r == root);
+                let known = self.types.iter().find(|(r, _)| r == root);
                 checks.extend(known.map(|(_, ty)| {
                     quote_spanned! {f.span()=>
                         const _: () = ::sysml_dsl::core_contracts::assert_in_seconds(
@@ -183,10 +180,27 @@ impl Roots {
         }
     }
 
+    /// Code for the SysML of a path between two [`PATH`].
+    fn path_text(&self, path: &str) -> TokenStream {
+        let escaped = |name| quote!(::sysml_dsl::ir::names::escape_qualified(&::std::string::String::from(#name)));
+        if let Some(item) = path.strip_prefix(ITEM) {
+            return escaped(RefName::of(&self.parse(item)).to_token_stream());
+        }
+        if let Some(calc) = path.strip_prefix(CALC) {
+            return escaped(element_name(&self.parse(calc), "SysmlCalcCore"));
+        }
+        let path = self.parse(path);
+        let mut ty = path.clone();
+        ty.segments.pop();
+        ty.segments.pop_punct();
+        let name = element_name(&ty, "SysmlEnumCore");
+        quote!(::std::format!("{}::{}", #name, #path.__sysml_literal()))
+    }
+
     /// A SysML expression, as code for its text (a `String`).
     pub fn text(&self, sysml: &str) -> TokenStream {
         let used = |root: &str| sysml.contains(&format!("{root}."));
-        let roots = self.0.iter().filter(|(root, _)| used(root));
+        let roots = self.types.iter().filter(|(root, _)| used(root));
         let roots: Vec<TokenStream> = roots
             .map(|(root, ty)| {
                 quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::RENAMED))
@@ -199,7 +213,7 @@ impl Roots {
         let paths = sysml.split(PATH).skip(1).step_by(2);
         let values = paths.map(|path| {
             let marked = format!("{PATH}{path}{PATH}");
-            let text = path_text(path);
+            let text = self.path_text(path);
             quote!(.replace(#marked, &#text))
         });
         quote!(#text #(#values)*)
