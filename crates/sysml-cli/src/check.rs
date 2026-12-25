@@ -500,10 +500,11 @@ path = "src/bin/emit.rs"
 
 /// What to do about one finding of the audit.
 fn audit_fix(f: &AuditFinding) -> String {
-    if f.rule == "orphan-requirement" {
+    // The element is `<id> (<name>)`.
+    let requirement = f.element.trim_end_matches(')').split_once(" (");
+    if let ("orphan-requirement", Some((id, name))) = (f.rule.as_str(), requirement) {
         return format!(
-            "add `#[sysml::satisfy(req = <ReqStruct>, id = \"{}\")]` on the realizing #[sysml::part].",
-            f.element
+            "add `#[sysml::satisfy(req = {name}, id = \"{id}\")]` on the realizing #[sysml::part]."
         );
     }
     if let Some((_, fix)) = audit_rule_fix(&f.rule) {
@@ -562,8 +563,20 @@ fn redefines_type_hint(message: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod redefines_type_hint_tests {
-    use super::redefines_type_hint;
+mod advice_tests {
+    use super::{audit_fix, redefines_type_hint, AuditFinding, Severity};
+
+    #[test]
+    fn a_missing_satisfy_can_be_copied_from_the_advice() {
+        let fix = audit_fix(&AuditFinding {
+            rule: "orphan-requirement".into(),
+            severity: Severity::Error,
+            element: "SYS-REQ-001 (MaxMass)".into(),
+            message: String::new(),
+        });
+        let line = "`#[sysml::satisfy(req = MaxMass, id = \"SYS-REQ-001\")]`";
+        assert!(fix.contains(line), "{fix}");
+    }
 
     #[test]
     fn names_the_target_type() {
