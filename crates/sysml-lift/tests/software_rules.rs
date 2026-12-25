@@ -314,14 +314,15 @@ fn data_from_a_source_that_nobody_trusts_is_found() {
         &["E004 into|`Source` (QM)"],
     );
     // The port gets its type where it is redefined.
-    let redefined = "part def Base :> SwPartition { port cmdIn; }
-        part def Late :> Base { port :>> cmdIn : ~CmdPort; satisfy requirement : GoalD; }";
     let parts = "part source : Source; part late : Late; allocate late to ecu;
         connection link connect late.cmdIn to source.cmdOut;";
-    assert_found(
-        &system(&format!("{source} }} {redefined}"), parts),
-        &["E004 link|`Late` (ASIL_D)"],
-    );
+    for port in ["cmdIn", "Base::cmdIn"] {
+        let defs = format!(
+            "{source} }} part def Base :> SwPartition {{ port cmdIn; }}
+            part def Late :> Base {{ port :>> {port} : ~CmdPort; satisfy requirement : GoalD; }}"
+        );
+        assert_found(&system(&defs, parts), &["E004 link|`Late` (ASIL_D)"]);
+    }
 }
 
 #[test]
