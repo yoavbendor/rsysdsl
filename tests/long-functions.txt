@@ -12,7 +12,6 @@ sysml-analyze/src/design_space.rs DesignSpace::new 195
 sysml-analyze/src/design_space.rs resolve_range 65
 sysml-analyze/src/expr_eval.rs Evaluator::binary 88
 sysml-analyze/src/expr_eval.rs Evaluator::eval 76
-sysml-analyze/src/expr_eval.rs check 188
 sysml-analyze/src/ir_validate.rs validate 81
 sysml-analyze/src/layer_proposal.rs layers 77
 sysml-analyze/src/lint.rs collect_nonlib_reqs 106
