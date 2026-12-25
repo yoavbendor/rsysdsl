@@ -1,6 +1,7 @@
 //! Every kind of element with every detail SysML allows on it: the detail comes back in the SysML that
 //! we write, or the lifter says that it is not read. Nobody has to think of the combination first.
 
+use std::collections::HashMap;
 use sysml_lift::lift_sysml_units;
 
 /// Where a member stands, and what it is written with up to its name.
@@ -159,10 +160,46 @@ enum Outcome {
     ReportedInVain,
 }
 
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+}
+
+/// How often each name, number and small word that says something is in `text`.
+fn details(text: &str) -> HashMap<&str, usize> {
+    let says = [
+        "ordered",
+        "nonunique",
+        "variant",
+        "snapshot",
+        "timeslice",
+        "end",
+        "ref",
+        "individual",
+        "private",
+    ];
+    let is_name =
+        |w: &str| w.len() == 1 || w.contains(|c: char| c.is_uppercase() || c.is_numeric());
+    let mut out = HashMap::new();
+    for word in words(text).filter(|w| is_name(w) || says.contains(w)) {
+        *out.entry(word).or_default() += 1;
+    }
+    out
+}
+
+fn all_back(text: &str, written: &str) -> bool {
+    let back = details(written);
+    let is_back = |(word, n): (&str, usize)| back.get(word).is_some_and(|m| *m >= n);
+    details(text).into_iter().all(is_back)
+}
+
+/// Whether every detail in `text` comes back.
 fn outcome(text: &str) -> Outcome {
-    let value = [" default 7731", " := 7731", "7731"];
-    let value = value.into_iter().find(|v| text.contains(v));
-    outcome_of(text, |written| written.contains(value.unwrap_or("Lost")))
+    let sign = [" default 7731", " := 7731"];
+    let sign = sign.into_iter().find(|v| text.contains(v));
+    outcome_of(text, |written| {
+        all_back(text, written) && written.contains(sign.unwrap_or_default())
+    })
 }
 
 fn outcome_of(text: &str, is_there: impl Fn(&str) -> bool) -> Outcome {
@@ -180,25 +217,66 @@ fn outcome_of(text: &str, is_there: impl Fn(&str) -> bool) -> Outcome {
     }
 }
 
-#[test]
-fn a_detail_comes_back_or_is_reported() {
+/// Writes every kind of usage as each of `members` (`~` is the kind). At least `expected` must be kept.
+fn check_details(members: &[String], expected: usize) {
     let (mut kept, mut wrong) = (0, Vec::new());
     for (place, kinds) in USAGES {
-        for (kind, detail) in kinds
+        for (kind, member) in kinds
             .iter()
-            .flat_map(|k| DETAILS.iter().map(move |d| (k, d)))
+            .flat_map(|k| members.iter().map(move |m| (k, m)))
         {
-            let text = place.replace('@', &format!("{kind} {detail}"));
+            let text = place.replace('@', &member.replace('~', kind));
             match outcome(&text) {
                 Outcome::Kept => kept += 1,
-                Outcome::Lost => wrong.push(format!("{text}  // lost")),
-                Outcome::ReportedInVain => wrong.push(format!("{text}  // there, but reported")),
                 Outcome::NotSysml | Outcome::Reported => {}
+                fault => wrong.push(format!("{text}  // {fault:?}")),
             }
         }
     }
-    assert!(kept > 1000, "only {kept} combinations are kept");
+    assert!(kept > expected, "only {kept} combinations are kept");
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn a_detail_comes_back_or_is_reported() {
+    let members = DETAILS.iter().map(|d| format!("~ {d}"));
+    check_details(&members.collect::<Vec<_>>(), 1000);
+}
+
+/// One detail can hide another: `require constraint n { .. }` was fine without a body.
+#[test]
+fn two_details_come_back_or_are_reported() {
+    let heads = [
+        "",
+        " : Type",
+        "[7731]",
+        " ordered",
+        " nonunique",
+        " :> S",
+        " :>> R",
+        " ::> T",
+        " = 5511",
+    ];
+    let bodies = [
+        ";",
+        " { doc /* D */ }",
+        " { attribute x = 6611; }",
+        " { :>> x = 6; }",
+        " { in x = 4411; }",
+        " { perform x; }",
+        " { action x : X; }",
+    ];
+    let mut members = Vec::new();
+    for (i, first) in heads.iter().enumerate() {
+        for body in bodies {
+            let both = heads[i..].iter().filter(|second| *second != first);
+            members.extend(both.map(|second| format!("~ n{first}{second}{body}")));
+        }
+        for word in ["variant", "snapshot", "end", "ref", "individual", "private"] {
+            members.push(format!("{word} ~ n{first};"));
+        }
+    }
+    check_details(&members, 1000);
 }
 
 /// How often the word comes back, and where it goes wrong.
@@ -207,12 +285,11 @@ fn check_words(places: &[(&str, &[&str])], members: &[(&str, &str)]) -> (usize, 
     for (place, kinds) in places {
         let members = |kind| members.iter().map(move |m| (kind, m));
         for (kind, (member, word)) in kinds.iter().flat_map(members) {
-            let words = |text: &str| {
-                let words = text.split(|c: char| !c.is_alphanumeric());
-                words.filter(|w| w == word).count()
-            };
+            let count = |text: &str| words(text).filter(|w| w == word).count();
             let text = place.replace('@', &member.replace('~', kind));
-            match outcome_of(&text, |written| words(written) >= words(&text)) {
+            match outcome_of(&text, |written| {
+                count(written) >= count(&text) && all_back(&text, written)
+            }) {
                 Outcome::Kept => kept += 1,
                 Outcome::NotSysml | Outcome::Reported => {}
                 fault => wrong.push(format!("{text}  // `{word}` {fault:?}")),
@@ -264,10 +341,7 @@ fn a_bare_subset_belongs_to_the_member_before() {
             let text = format!(
                 "package P {{ part def Q {{ part a; part b; {before}; {statement} part last; }} }}"
             );
-            let has = |written: &str| {
-                let mut words = written.split(|c: char| !c.is_alphanumeric());
-                words.any(|w| w == word)
-            };
+            let has = |written: &str| words(written).any(|w| w == word);
             match outcome_of(&text, has) {
                 Outcome::Kept | Outcome::Reported => {}
                 fault => wrong.push(format!("{text}  // `{word}` {fault:?}")),

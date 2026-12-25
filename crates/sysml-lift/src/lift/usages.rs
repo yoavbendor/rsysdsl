@@ -238,11 +238,11 @@ impl LifterCtx {
         match u.kind {
             // `variant part u1 : OneU;` inside a `variation part def`.
             ast::UsageKind::Part => {
-                let part = self.part_usage(at, u);
+                self.check_body(at, "variant part", u, is_doc);
                 out.variants.push(VariantPart {
-                    name: part.name.unwrap_or_default(),
-                    type_name: part.type_names.into_iter().next().unwrap_or_default(),
-                    doc: part.doc,
+                    name: name_of(&u.declaration.id).unwrap_or_default(),
+                    type_name: type_of(u).unwrap_or_default(),
+                    doc: body_doc(u),
                 });
             }
             // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).

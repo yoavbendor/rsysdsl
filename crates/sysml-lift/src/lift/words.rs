@@ -101,7 +101,8 @@ fn usage_holder(u: &ast::Usage) -> Holder {
 fn declared(m: &ast::Member) -> Option<&ast::Usage> {
     match &m.kind {
         MemberKind::Usage(u) | MemberKind::Subject(u) | MemberKind::Return(u) => Some(u),
-        MemberKind::RequirementVerification(u) => Some(u),
+        MemberKind::RequirementVerification(u) | MemberKind::Objective(u) => Some(u),
+        MemberKind::RequirementConstraint { usage, .. } => Some(usage),
         MemberKind::StateSubaction { action, .. } => action.as_ref(),
         _ => None,
     }
@@ -116,13 +117,21 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
     const DEFAULT: &str = "default";
     const ONE: &str = "one :>";
     Some(match (&m.kind, u.kind, holder) {
-        (MemberKind::Subject(_), ..) => &[],
+        _ if is_portion(u, holder) => &["second type", ":>", ":>>", "[n]"],
+        (MemberKind::Subject(_) | MemberKind::Objective(_), ..) => &[],
         (MemberKind::Return(_), ..) => &["[n]", VALUE, ONE],
         (MemberKind::RequirementVerification(_), ..) => &["::>"],
+        (MemberKind::RequirementConstraint { .. }, ..) | (_, AssertConstraint, _) => &[],
         (_, Default | Enum, Holder::Enum) => &[],
-        (_, Default | Part | Port, Holder::InterfaceDef) if u.prefix.is_end => &["[n]"],
+        (_, _, Holder::InterfaceDef) if u.prefix.is_end => &["[n]"],
+        (_, Part, Holder::PartDef) if u.prefix.is_variant => &[],
         (_, Part | Ref | Default, Holder::ConnectionDef) if !is_attribute(u) => &[":>", "[n]"],
         (_, _, Holder::ActionDef) if u.prefix.direction.is_some() => &[],
+        // `in :>> x = 1`: `x` is the name of the argument.
+        (_, _, Holder::Behavior) if is_argument(u) && u.declaration.id.name.is_none() => {
+            &[":>>", VALUE]
+        }
+        (_, _, Holder::Behavior) if is_argument(u) => &[VALUE],
         (_, Attribute, Holder::ActionDef | Holder::Behavior) => &[VALUE],
         (_, Default, Holder::Behavior) => &[":>", ":>>", "::>", "[n]", VALUE],
         (_, Attribute | Default, Holder::Analysis) => &[":>", ":>>", "[n]", VALUE, DEFAULT],
@@ -137,7 +146,6 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, Attribute | Default | Enum, _) => &[":>", ":>>", "[n]", VALUE, DEFAULT, ":="],
         (_, Part | Ref, _) => &["second type", ":>", ":>>", "[n]", VALUE, DEFAULT],
         (_, Item | Port, _) => &[":>", ":>>", "[n]"],
-        (_, Occurrence, _) => &["second type", ":>", ":>>", "[n]"],
         (_, Action | Perform, _) => &[":>", ":>>", "[n]", "::>"],
         (_, State | Exhibit, _) => &[],
         (_, Requirement, _) => &[":>", "[n]"],
@@ -146,6 +154,50 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, Calc | Analysis | View, _) => &[],
         _ => return None,
     })
+}
+
+/// A snapshot or a time slice of a part.
+fn is_portion(u: &ast::Usage, holder: Holder) -> bool {
+    u.prefix.portion.is_some() && holder == Holder::Part
+}
+
+/// `in x = 1` in an action that is used.
+fn is_argument(u: &ast::Usage) -> bool {
+    u.prefix.direction.is_some()
+}
+
+/// The model has a place for the name of `u`.
+fn keeps_name(m: &ast::Member, u: &ast::Usage, holder: Holder) -> bool {
+    let has_reference = first_references(&u.declaration).is_some();
+    match (&m.kind, u.kind) {
+        _ if is_portion(u, holder) => true,
+        (MemberKind::Objective(_) | MemberKind::RequirementConstraint { .. }, _)
+        | (_, UsageKind::AssertConstraint) => false,
+        // `verify r;`: `r` is the requirement.
+        (MemberKind::RequirementVerification(_), _) => !has_reference && type_of(u).is_none(),
+        (_, UsageKind::Satisfy) => !has_reference,
+        _ => true,
+    }
+}
+
+/// The model has a place for the type of `u`.
+fn keeps_type(m: &ast::Member, u: &ast::Usage, holder: Holder) -> bool {
+    use UsageKind::*;
+    match (&m.kind, u.kind, holder) {
+        _ if is_portion(u, holder) => true,
+        (MemberKind::Return(_) | MemberKind::Subject(_), ..) => true,
+        (MemberKind::Objective(_) | MemberKind::RequirementConstraint { .. }, ..)
+        | (_, AssertConstraint, _) => false,
+        (MemberKind::RequirementVerification(_), ..) | (_, Satisfy, _) => {
+            first_references(&u.declaration).is_none()
+        }
+        (_, _, Holder::Enum) => false,
+        (_, _, Holder::Behavior) => !is_argument(u),
+        (_, Attribute | Default, Holder::Calc) => {
+            u.prefix.direction == Some(ast::FeatureDirection::In)
+        }
+        _ => true,
+    }
 }
 
 /// The parts of the declaration `u` that are there and not kept.
@@ -166,7 +218,11 @@ fn lost_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static s
     let keeps_subset = kept.contains(&"one :>") && all_subsets(declaration).len() == 1;
     let there = [
         (
-            has(|s| matches!(s, TypedBy(_))) && holder == Holder::Enum,
+            declaration.id.name.is_some() && !keeps_name(m, u, holder),
+            "name",
+        ),
+        (
+            has(|s| matches!(s, TypedBy(_))) && !keeps_type(m, u, holder),
             "type",
         ),
         (all_typed_by(declaration).len() > 1, "second type"),
@@ -239,7 +295,7 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
     );
     match u.kind {
         _ if u.prefix.is_end && is_link => &["end", "ref"],
-        _ if u.prefix.portion.is_some() && holder == Holder::Part => &["snapshot/timeslice"],
+        _ if is_portion(u, holder) => &["snapshot/timeslice"],
         State if holder == Holder::Behavior => &[],
         _ if holder.has_parameters() && u.prefix.direction.is_some() => &[DIRECTION],
         Attribute | Default | Enum => match holder {
@@ -250,7 +306,9 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
         },
         Part | Ref => match holder {
             Holder::ConnectionDef => &["ref"],
-            Holder::PartDef if u.kind == Part => &["individual", "ref", "ordered", "variant"],
+            // What a variant is stands in the definition that it names.
+            Holder::PartDef if u.kind == Part && u.prefix.is_variant => &["variant"],
+            Holder::PartDef if u.kind == Part => &["individual", "ref", "ordered"],
             // `ref part target : Fan;`: what a state machine is about.
             Holder::Behavior => &["ref"],
             _ if holder.has_parameters() => &[],

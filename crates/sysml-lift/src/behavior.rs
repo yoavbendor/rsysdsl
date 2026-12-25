@@ -197,6 +197,9 @@ fn split_arguments(u: &ast::Usage, dropped: &mut Dropped) -> (Vec<Argument>, Vec
         match &m.kind {
             ast::MemberKind::Usage(p) if p.prefix.direction.is_some() => {
                 let direction = lift_direction(p.prefix.direction.unwrap());
+                for inside in p.body.iter().flatten() {
+                    dropped.push(("member of a parameter".into(), inside.span.start as usize));
+                }
                 // `in x = 1`, and `in :>> x = 1`.
                 let name = name_of(&p.declaration)
                     .or_else(|| all_redefines(&p.declaration).into_iter().next());
