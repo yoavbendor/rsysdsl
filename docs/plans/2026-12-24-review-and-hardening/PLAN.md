@@ -330,7 +330,7 @@ Until phase 1 is done, do not use its verdicts for a decision that matters witho
 
 1. **Mixed units:** refuse now and convert later (recommended), or refuse for good?
 2. ~~**Old builder (F8)**~~: deleted.
-3. **`tools/small_model_eval`** (about 3,600 lines) is an older route to a first model. Keep, or archive?
+3. ~~**`tools/small_model_eval`**~~, an older route to a first model: archived, see [ARCHIVE.md](../../ARCHIVE.md).
 4. ~~**Finished plans and trials**~~: archived, see [ARCHIVE.md](../../ARCHIVE.md).
 5. **A human reviewer** for the trusted core: is there someone who could do it?
    The guide for them: [HUMAN_REVIEW.md](../../HUMAN_REVIEW.md).
