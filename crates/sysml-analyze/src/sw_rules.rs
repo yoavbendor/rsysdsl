@@ -38,7 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::last_bare;
 
 use sysml_ir::{
-    Model, Package, PackageMember, PartDef, RequirementDef, Severity, StateDef, StateUsage,
+    Model, Package, PackageMember, PartDef, RequirementDef, SafetyGoalMeta, Severity, StateDef,
+    StateUsage,
 };
 
 use crate::ir_validate::IrDiagnostic;
@@ -202,9 +203,7 @@ impl<'a> Ctx<'a> {
                 };
                 let qualified_std = sup.trim().starts_with(&format!("{SOFTWARE_PACKAGE}::"));
                 let resolved = self.idx.get(sup);
-                let resolved_std =
-                    resolved.is_some_and(|r| self.software_defs.contains(r.name.as_str()));
-                if qualified_std || resolved_std || resolved.is_none() {
+                if qualified_std || resolved.is_none() {
                     kinds.insert(*k);
                 }
             }
@@ -215,25 +214,15 @@ impl<'a> Ctx<'a> {
         kinds
     }
 
-    fn satisfied_goals(&self, def: &'a PartDef) -> Vec<&'a RequirementDef> {
-        let mut out = Vec::new();
-        for d in self.idx.lineage(def) {
-            for s in &d.satisfies {
-                let key = last_bare(&s.requirement);
-                if let Some(r) = self
-                    .requirements
-                    .get(key)
-                    .or_else(|| self.requirements.get(s.requirement.as_str()))
-                {
-                    if r.safety_goal.is_some()
-                        && !out.iter().any(|x: &&RequirementDef| x.name == r.name)
-                    {
-                        out.push(*r);
-                    }
-                }
-            }
-        }
-        out
+    fn satisfied_goals(&self, def: &'a PartDef) -> Vec<&'a SafetyGoalMeta> {
+        let lineage = self.idx.lineage(def);
+        let requirements = lineage.iter().flat_map(|d| &d.satisfies).filter_map(|s| {
+            let bare = self.requirements.get(last_bare(&s.requirement));
+            bare.or_else(|| self.requirements.get(s.requirement.as_str()))
+        });
+        requirements
+            .filter_map(|r| r.safety_goal.as_ref())
+            .collect()
     }
 
     fn compute_facts(&self, def: &'a PartDef) -> SwFacts {
@@ -244,7 +233,7 @@ impl<'a> Ctx<'a> {
         let goals = self.satisfied_goals(def);
         let goal_asil = goals
             .iter()
-            .filter_map(|g| g.safety_goal.as_ref().and_then(|sg| asil_rank(&sg.asil)))
+            .filter_map(|goal| asil_rank(&goal.asil))
             .max()
             .unwrap_or(0);
         let lineage = self.idx.lineage(def);
@@ -255,8 +244,7 @@ impl<'a> Ctx<'a> {
         // Compared case-insensitively: `safe_state = "SafeStop"` names the emitted `state safeStop`.
         let safe_states: BTreeSet<String> = goals
             .iter()
-            .filter_map(|g| g.safety_goal.as_ref())
-            .map(|sg| sg.safe_state.to_ascii_lowercase())
+            .map(|goal| goal.safe_state.to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
         let fallback = !safe_states.is_empty() && self.has_state_named(&lineage, &safe_states);
@@ -361,15 +349,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// Utilization (`sum wcet / period`) of the tasks of a partition (recursively), or of a task.
+    /// `above` are the parts around it: one that contains itself is counted once.
     fn utilization(
         &self,
         def: &'a PartDef,
         overlays: &[&'a sysml_ir::AttributeUsage],
-        depth: usize,
+        above: &[&str],
     ) -> f64 {
-        if depth > 16 {
+        if above.contains(&def.name.as_str()) {
             return 0.0;
         }
+        let above = [above, &[def.name.as_str()]].concat();
         let f = self.facts(def);
         if f.is(TASK) {
             let t = self.timing(def, overlays);
@@ -390,7 +380,7 @@ impl<'a> Ctx<'a> {
             if tf.is(TASK) || tf.partition() {
                 let n = crate::roles::instance_count(p.multiplicity.as_ref()).unwrap_or_else(|l| l)
                     as f64;
-                sum += n * self.utilization(ty, &p.attributes, depth + 1);
+                sum += n * self.utilization(ty, &p.attributes, &above);
             }
         }
         sum
@@ -533,7 +523,7 @@ fn node_loads<'a>(
         let partitions = source.iter().filter(|(ty, _)| ctx.facts(ty).partition());
         allocated.extend(partitions.map(|(ty, _)| ty.name.clone()));
         if let Some((ty, overlays)) = source.last() {
-            loads.entry(&a.to).or_insert((0.0, node)).0 += ctx.utilization(ty, overlays, 0);
+            loads.entry(&a.to).or_insert((0.0, node)).0 += ctx.utilization(ty, overlays, &[]);
         }
     }
     for (path, (used, node)) in loads {
@@ -649,7 +639,7 @@ fn unguarded_flows<'a>(ctx: &Ctx<'a>, owner: &'a PartDef, diags: &mut Vec<IrDiag
                     target.name,
                     asil_label(target.asil),
                     source.name,
-                    if source.asil == 0 { "QM" } else { asil_label(source.asil) },
+                    asil_label(source.asil),
                     if source.is(AI) { ", AI component" } else { "" }
                 ),
                 format!(
