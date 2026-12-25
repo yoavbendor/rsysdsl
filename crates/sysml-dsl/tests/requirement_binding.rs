@@ -104,10 +104,18 @@ fn binding_emits_audits_strict_and_round_trips() {
     assert!(sat.is_typed);
 
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains("satisfy requirement : ToolLimits {"), "{sysml}");
-    assert!(sysml.contains("attribute :>> actualPowerW = motor.ratedPower;"), "{sysml}");
     assert!(
-        sysml.contains("attribute :>> totalMassKg { @SysmlStdBudget::BudgetTotal { role = \"mass\"; } }"),
+        sysml.contains("satisfy requirement : ToolLimits {"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("attribute :>> actualPowerW = motor.ratedPower;"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains(
+            "attribute :>> totalMassKg { @SysmlStdBudget::BudgetTotal { role = \"mass\"; } }"
+        ),
         "{sysml}"
     );
 
@@ -127,11 +135,17 @@ fn binding_emits_audits_strict_and_round_trips() {
 
 #[test]
 fn field_tables_carry_sysml_names_and_units() {
-    use sysml_dsl::core_contracts::{field_entry, SysmlFields};
     use binding_demo::*;
-    assert_eq!(field_entry(Motor::SYSML_FIELDS, "rated_power"), ("rated_power", "ratedPower", "W"));
+    use sysml_dsl::core_contracts::{field_entry, SysmlFields};
+    assert_eq!(
+        field_entry(Motor::SYSML_FIELDS, "rated_power"),
+        ("rated_power", "ratedPower", "W")
+    );
     assert_eq!(field_entry(Tool::SYSML_FIELDS, "motor").1, "motor");
-    assert_eq!(field_entry(ToolLimits::SYSML_FIELDS, "total_mass_kg").2, "kg");
+    assert_eq!(
+        field_entry(ToolLimits::SYSML_FIELDS, "total_mass_kg").2,
+        "kg"
+    );
 }
 
 #[test]
@@ -144,15 +158,33 @@ fn bound_constraints_evaluate_on_design_values_and_report_unbound_evidence() {
     let ids: Vec<&str> = space.constraints.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["BIND-002@Motor#1", "BIND-002@Motor#2", "BIND-001@Tool#1", "BIND-001@Tool#2"]
+        [
+            "BIND-002@Motor#1",
+            "BIND-002@Motor#2",
+            "BIND-001@Tool#1",
+            "BIND-001@Tool#2"
+        ]
     );
     let e = space.evaluate(&space.base_point());
     let v: Vec<Verdict> = e.outcomes.iter().map(|o| o.verdict).collect();
     // winding temp: unbound evidence -> unknown; 400 W <= 450 W; 400 W <= 500 W;
     // budget(mass) of Tool = 0.9 + 0.4 = 1.3 kg <= 2.0 kg.
-    assert_eq!(v, [Verdict::Unknown, Verdict::Pass, Verdict::Pass, Verdict::Pass], "{:?}", e.outcomes);
+    assert_eq!(
+        v,
+        [
+            Verdict::Unknown,
+            Verdict::Pass,
+            Verdict::Pass,
+            Verdict::Pass
+        ],
+        "{:?}",
+        e.outcomes
+    );
     assert!((e.outcomes[3].margin.unwrap() - 0.7).abs() < 1e-9);
     assert_eq!(e.unbound.len(), 1, "{:?}", e.unbound);
     assert_eq!(e.unbound[0].attribute, "windingTempK");
-    assert_eq!(space.constraints[0].limit_attribute.as_deref(), Some("maxWindingTempK"));
+    assert_eq!(
+        space.constraints[0].limit_attribute.as_deref(),
+        Some("maxWindingTempK")
+    );
 }

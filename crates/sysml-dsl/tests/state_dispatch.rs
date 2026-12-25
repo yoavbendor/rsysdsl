@@ -67,7 +67,9 @@ fn dispatch_with_reports_ignored_events_without_error() {
     assert_eq!(mode, OvenMode::Running);
 
     // Wrong trigger for the current state: ignored.
-    assert!(mode.dispatch_with(&ResetCommand::default(), &oven).is_ignored());
+    assert!(mode
+        .dispatch_with(&ResetCommand::default(), &oven)
+        .is_ignored());
 
     // Guard true: moves.
     let hot = TempReading { temp_k: 600.0 };
@@ -80,11 +82,17 @@ fn dispatch_with_reports_ignored_events_without_error() {
 #[test]
 fn dispatch_event_without_subject() {
     let mut lamp = LampMode::initial_state();
-    assert_eq!(lamp.dispatch_event(&TempReading::default()), StepOutcome::Ignored);
+    assert_eq!(
+        lamp.dispatch_event(&TempReading::default()),
+        StepOutcome::Ignored
+    );
     assert_eq!(
         lamp.dispatch_event(&ResetCommand::default()),
         StepOutcome::Moved(LampMode::On)
     );
     // `On` has no outgoing transition: every event is ignored.
-    assert_eq!(lamp.dispatch_event(&ResetCommand::default()), StepOutcome::Ignored);
+    assert_eq!(
+        lamp.dispatch_event(&ResetCommand::default()),
+        StepOutcome::Ignored
+    );
 }

@@ -49,8 +49,8 @@ pub fn discover_omg_stdlib() -> Option<PathBuf> {
         }
     }
 
-    let manifest_candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../third_party/omg/sysml.library");
+    let manifest_candidate =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/omg/sysml.library");
     if manifest_candidate.is_dir() {
         return Some(manifest_candidate);
     }

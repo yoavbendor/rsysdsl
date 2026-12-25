@@ -832,3 +832,68 @@ fn token_is_percent_decoded() {
     assert!(get("a%2Bb%2Fc%3D%3D").contains("200 OK"));
     assert!(get("a%2Bb").contains("401"));
 }
+
+/// The answer to a page of `origin` that opens `path`.
+fn status_for_page(addr: &str, path: &str, origin: &str) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let request = format!(
+        "{path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Length: 0\r\n\
+         Upgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    s.write_all(request.as_bytes()).unwrap();
+    let mut status = String::new();
+    BufReader::new(s).read_line(&mut status).unwrap();
+    status.split(' ').nth(1).unwrap().to_string()
+}
+
+const DOORS: [&str; 3] = [
+    "GET /ws/sim",
+    "GET /ws/control?role=sim",
+    "POST /ingest/cam0",
+];
+
+/// Any page open in the browser can reach a local server: only local pages get in.
+#[test]
+fn a_foreign_page_is_refused() {
+    let server = Server::start(&["--allow-origin", "https://sim.example"]);
+    let port = server.addr.rsplit(':').next().unwrap();
+    // The third: a name that its owner pointed at this computer.
+    let foreign = [
+        "https://evil.example".to_string(),
+        "null".to_string(),
+        format!("http://evil.example:{port}"),
+        "http://localhost.evil.example".to_string(),
+        "http://127.0.0.1.evil.example".to_string(),
+        "http://127.0.0.1@evil.example".to_string(),
+    ];
+    let local = [
+        format!("http://{}", server.addr),
+        "http://localhost:3000".to_string(),
+        "http://[::1]:3000".to_string(),
+        "https://sim.example".to_string(),
+    ];
+    for door in DOORS {
+        for origin in &foreign {
+            let status = status_for_page(&server.addr, door, origin);
+            assert_eq!(status, "403", "{door} from {origin}");
+        }
+        for origin in &local {
+            let status = status_for_page(&server.addr, door, origin);
+            assert!(
+                ["101", "200"].contains(&status.as_str()),
+                "{door} from {origin}: {status}"
+            );
+        }
+    }
+}
+
+/// Whoever knows the secret may come from anywhere.
+#[test]
+fn a_page_with_the_token_is_let_in() {
+    let server = Server::start(&["--token", "s"]);
+    let ask = |door| status_for_page(&server.addr, door, "https://elsewhere.example");
+    assert_eq!(ask("GET /ws/control?token=s"), "101");
+    assert_eq!(ask("GET /ws/control"), "401");
+}

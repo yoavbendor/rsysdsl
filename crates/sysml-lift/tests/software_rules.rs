@@ -50,14 +50,19 @@ fn lift(source: &str) -> Model {
 /// `code element` of each finding.
 fn findings(model: &Model) -> Vec<String> {
     let found = check_software_rules(model);
-    let mut found: Vec<_> = found.iter().map(|d| format!("{} {}", d.code, d.element)).collect();
+    let mut found: Vec<_> = found
+        .iter()
+        .map(|d| format!("{} {}", d.code, d.element))
+        .collect();
     found.sort();
     found
 }
 
 #[test]
 fn every_fault_is_found() {
-    let model = lift(include_str!("../../../tests/fixtures/software/faulty.sysml"));
+    let model = lift(include_str!(
+        "../../../tests/fixtures/software/faulty.sysml"
+    ));
     let expected = [
         "E003 ActuatorDrive",    // takes 5 ms, has 4 ms
         "E003 Ecu",              // 0.9 + 0.5 of one core that may be half used
@@ -79,7 +84,10 @@ fn every_fault_is_found() {
     assert_eq!(found, expected);
     assert!(!lint.clean);
     let e004 = lint.findings.iter().find(|f| f.code == "E004").unwrap();
-    assert_eq!((e004.severity, e004.package.as_str()), (LintSeverity::Error, "RuleDemo"));
+    assert_eq!(
+        (e004.severity, e004.package.as_str()),
+        (LintSeverity::Error, "RuleDemo")
+    );
 }
 
 #[test]
@@ -122,13 +130,19 @@ fn chain(groups: usize, wcet: f64) -> String {
     }}"#
         );
         let _ = write!(parts, "\n        part comp{i} : Comp{i};");
-        let _ = write!(parts, "\n        allocation allocate comp{i} to node{node};");
+        let _ = write!(
+            parts,
+            "\n        allocation allocate comp{i} to node{node};"
+        );
         if i % 10 == 0 {
             let _ = write!(parts, "\n        part node{node} : Node;");
         }
         if i > 0 {
             let from = i - 1;
-            let _ = write!(parts, "\n        connection link{i} connect comp{from}.dataOut to comp{i}.dataIn;");
+            let _ = write!(
+                parts,
+                "\n        connection link{i} connect comp{from}.dataOut to comp{i}.dataIn;"
+            );
         }
     }
     format!(

@@ -199,7 +199,11 @@ pub fn build_safety_report(model_name: impl Into<String>, model: &Model) -> Safe
 
 pub fn render_safety_report_markdown(report: &SafetyReport) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# ISO 26262 Safety, FMEA & Cut-Set Report — `{}`\n", report.model_name);
+    let _ = writeln!(
+        out,
+        "# ISO 26262 Safety, FMEA & Cut-Set Report — `{}`\n",
+        report.model_name
+    );
     let _ = writeln!(
         out,
         "- **Safety Goals:** {} | **ASIL Decompositions:** {} | **FMEA Entries:** {} (max RPN: {})",
@@ -216,7 +220,10 @@ pub fn render_safety_report_markdown(report: &SafetyReport) -> String {
 
     if !report.safety_goals.is_empty() {
         let _ = writeln!(out, "## Safety Goals (`@SafetyGoal`)\n");
-        let _ = writeln!(out, "| Goal ID | Name | ASIL | Safe State | FTTI (ms) | Satisfied By | Decomposition |");
+        let _ = writeln!(
+            out,
+            "| Goal ID | Name | ASIL | Safe State | FTTI (ms) | Satisfied By | Decomposition |"
+        );
         let _ = writeln!(out, "| --- | --- | --- | --- | ---: | --- | --- |");
         for g in &report.safety_goals {
             let sats = if g.satisfied_by.is_empty() {
@@ -229,15 +236,26 @@ pub fn render_safety_report_markdown(report: &SafetyReport) -> String {
             } else {
                 g.decompositions
                     .iter()
-                    .map(|d| format!("{} ({}) + {} ({})", d.left_part, d.left_asil, d.right_part, d.right_asil))
+                    .map(|d| {
+                        format!(
+                            "{} ({}) + {} ({})",
+                            d.left_part, d.left_asil, d.right_part, d.right_asil
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("; ")
             };
             let _ = writeln!(
                 out,
                 "| `{}` | `{}` | **{}** | `{}` | {} | {} | {} |",
-                g.req_id, g.req_name, g.asil, g.safe_state,
-                g.ftti_ms.map_or_else(|| "unknown (TBD)".to_string(), |v| v.to_string()), sats, decomp
+                g.req_id,
+                g.req_name,
+                g.asil,
+                g.safe_state,
+                g.ftti_ms
+                    .map_or_else(|| "unknown (TBD)".to_string(), |v| v.to_string()),
+                sats,
+                decomp
             );
         }
         out.push('\n');
@@ -245,7 +263,10 @@ pub fn render_safety_report_markdown(report: &SafetyReport) -> String {
 
     if !report.fmea_entries.is_empty() {
         let _ = writeln!(out, "## FMEA Table (`@FMEA`, Ranked by RPN)\n");
-        let _ = writeln!(out, "| Part | Failure Mode | Effect | S | O | D | RPN | ASIL |");
+        let _ = writeln!(
+            out,
+            "| Part | Failure Mode | Effect | S | O | D | RPN | ASIL |"
+        );
         let _ = writeln!(out, "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |");
         for f in &report.fmea_entries {
             let _ = writeln!(

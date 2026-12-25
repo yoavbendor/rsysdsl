@@ -3,8 +3,8 @@
 //! case supplies it); the trace matrix only counts verdicts as verification, and the audit flags
 //! a "measured" value copied from the limit as `hollow-requirement`.
 
-use sysml_dsl::prelude::*;
 use sysml_dsl::ir::{VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_dsl::prelude::*;
 
 #[sysml::package(name = "EvidenceDemo")]
 #[sysml::import("ScalarValues::*")]
@@ -89,16 +89,25 @@ fn evidence_is_emitted_audited_and_traced_as_placeholder_until_verified() {
     let row = |id: &str| tm.rows.iter().find(|r| r.req_id == id).unwrap().clone();
     // Evidence attribute without a value: nothing is claimed yet.
     assert_eq!(row("EV-001").evidence_source, "no evidence supplied");
-    assert_eq!(row("EV-001").evidence_attributes, vec!["measuredPowerW".to_string()]);
+    assert_eq!(
+        row("EV-001").evidence_attributes,
+        vec!["measuredPowerW".to_string()]
+    );
     assert_eq!(row("EV-002").evidence_source, "unmarked");
     // Evidence attribute with a default: a model placeholder.
     assert_eq!(row("EV-003").evidence_source, "model default (placeholder)");
     assert_eq!(tm.summary.hollow_requirements, 1);
-    assert_eq!(tm.summary.placeholder_evidence, 2, "EV-002 + EV-003, not EV-001");
+    assert_eq!(
+        tm.summary.placeholder_evidence, 2,
+        "EV-002 + EV-003, not EV-001"
+    );
     let md = sysml_emit::render_trace_matrix_markdown(&tm);
     let line = |id: &str| md.lines().find(|l| l.contains(id)).unwrap().to_string();
     assert!(line("EV-001").contains("no evidence supplied yet"), "{md}");
-    assert!(line("EV-003").contains("evidence is a model default (placeholder)"), "{md}");
+    assert!(
+        line("EV-003").contains("evidence is a model default (placeholder)"),
+        "{md}"
+    );
     assert!(!line("EV-001").contains("placeholder"), "{md}");
 
     let report = VerificationReport::from_verdicts(

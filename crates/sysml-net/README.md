@@ -29,7 +29,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 | `src/net/typed.rs`, `src/rules.rs` | `network!`: a network whose structure rustc checks; the rules on numbers it shares with the simulator. |
 | `src/elaborate.rs` | SysML text → `NetSpec`: lift, `Network::from_sysml`, `Network::to_spec`. |
 | `src/builder.rs` | `net-config`: the Rust model and its SysML for any target-space point. |
-| `src/sim.rs` | The discrete-event network simulator (integer ns, deterministic). |
+| `src/sim.rs`, `src/sim/` | The discrete-event network simulator (integer ns, deterministic): the state and event loop in `sim.rs`, then a file per subject (`setup`, `transmit`, `receive`, `ptp`, `clock`, `record`, `external`, `summary`, ...). |
 | `src/observe.rs` | The state registry, change log, JSONL run file and queries. |
 | `src/view.rs`, `src/view.html` | `net-view`: run directory -> bucketed bundle -> one offline HTML page. |
 | `src/columnar.rs` | Run directories: the streamed `states` / `changes` / `events` tables (Parquet or Arrow IPC) and `net-query` over them. |
@@ -52,6 +52,7 @@ rsysdsl net-sim net32.sysml --pcapng sw1.pcapng --capture '*.sw1.*'   # full fra
 
 # 3. Any internal state at any time (a JSONL file or a run directory)
 rsysdsl net-query run '*.clock.servo.servoState' --at 0.2
+# A failed requirement prints the state and the time to look at: `more: rsysdsl net-query run ...`
 rsysdsl net-query run.jsonl 'net.sw1.egress[p1].queues[*].occupancy' --at '2000.5 [ms]'
 
 # 4. The run as one offline HTML page (a run directory at trace level `events` or `full`)
@@ -61,9 +62,11 @@ rsysdsl net-view run -o run.html                 # --buckets 600 (default), --ex
 `net-view` folds the run into time buckets and draws two panels with one time scrubber.
 The topology panel colours each link by how busy it was in the bucket (the busier direction)
 and shows each node's servo state, its highest queue occupancy, and frames dropped in the bucket.
-The clocks panel has one row per clock: the worst |offset from the grandmaster| per bucket on a
+The clocks panel has one row per clock, grouped by gPTP domain when there are several (a clock that
+follows two domains has two rows): the worst |offset from the grandmaster| per bucket on a
 log scale, over a strip of servo states. Hover for values and click a node to select it.
-Tables below the panels list every port and clock at the scrubbed time. The page has a dark
+Tables below the panels list every port and clock at the scrubbed time. A live page also counts the
+frames and bytes that the chosen port sent, where they were received, and its time messages. The page has a dark
 mode and makes no network requests. Its size depends on the network, not on the run's length: Baseline8 is
 0.5 MB and the 32x6 tree is 1.9 MB at 600 buckets. A bucket is a summary of its span: the mean
 of `txBusy`, the highest occupancy of any queue, the extremes of `trueOffsetFromGm`, and the
@@ -136,7 +139,9 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     per switch queue, aligned unshaped bursts lose frames at both switches. Staggered phases or
     shaped cameras lose none; shaping only some talkers leaves the others' bursts dropping.
 - **Bridges.**
-  - Store-and-forward, with fabric latency.
+  - Store-and-forward, with fabric latency. With `forwarding = cutThrough` a data frame moves on once
+    its first 64 bytes are in; a frame for a faster port still waits for its end, and gPTP
+    messages are always received whole.
   - 8 queues per egress port, served in strict priority.
   - Per-queue capacity and a shared buffer, with tail drop.
     The capacity is `egress.queues.capacity` (bytes, uniform over the 8 queues; absent means
@@ -281,6 +286,7 @@ Capture timestamps (the pcapng packet times) are elapsed simulation time, not an
 | `ip_clash` | one IP address on two interfaces in one broadcast domain |
 | `shared_port` | two cables in one port |
 | `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
+| `vlan_mismatch` | a stream's listener is not in the stream's VLAN and discards every frame |
 | `management_overload` | a switch's management controller is asked for more CPU time than there is (error), or for 70% of it (warning) |
 
 Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),
@@ -676,7 +682,6 @@ The simulator reports each of these as a warning; none is ignored silently.
 |---|---|
 | CBS / TAS shapers | P3 |
 | 802.3br preemption | P3 |
-| Cut-through forwarding | P3 |
 | Announce and BMCA (`bmcaEnabled`) | P3 |
 | Closed control loops | P4 |
 | Prefixed units (G8) | — |

@@ -1,11 +1,16 @@
 //! Flows with contents, bindings, nested definitions, part usages and constants in Rust.
 
-use sysml_dsl::prelude::*;
 use sysml_dsl::ir::Model;
+use sysml_dsl::prelude::*;
 use sysml_emit::emit_model;
 
 #[sysml::package(name = "Camera")]
-#[sysml::flows(name = "spare", of = "Image", from = "rig.camera.video.image", to = "rig.screen.video.image")]
+#[sysml::flows(
+    name = "spare",
+    of = "Image",
+    from = "rig.camera.video.image",
+    to = "rig.screen.video.image"
+)]
 #[sysml::allocate(from = "rig.camera", to = "rig.screen")]
 #[allow(dead_code)]
 mod camera {

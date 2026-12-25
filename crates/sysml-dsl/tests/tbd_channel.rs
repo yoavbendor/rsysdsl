@@ -84,7 +84,10 @@ pub mod tbd_channel_demo {
 fn tbd_channel_is_emitted_counted_and_not_an_untyped_connection() {
     let model = Model::new(vec![tbd_channel_demo::sysml_package()]);
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains("connection auxLink connect probe.tmOut2 to station.cmdIn {"), "{sysml}");
+    assert!(
+        sysml.contains("connection auxLink connect probe.tmOut2 to station.cmdIn {"),
+        "{sysml}"
+    );
     assert!(sysml.contains("category = \"channel\";"), "{sysml}");
 
     let audit = sysml_emit::audit_model_with_stdlib("tbd_channel", &model, None, None, true);
@@ -100,7 +103,10 @@ fn tbd_channel_is_emitted_counted_and_not_an_untyped_connection() {
 
     let lint = sysml_emit::lint_model("tbd_channel", &model);
     assert!(
-        !lint.findings.iter().any(|f| f.code == "untyped_connections"),
+        !lint
+            .findings
+            .iter()
+            .any(|f| f.code == "untyped_connections"),
         "{lint:#?}"
     );
 

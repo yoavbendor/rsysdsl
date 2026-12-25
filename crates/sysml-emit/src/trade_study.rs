@@ -16,8 +16,8 @@ use crate::design_space::{
 };
 use crate::emit_cli::is_sysml_std_package;
 use crate::expr_eval::Verdict;
-pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::refute::{evaluate_space, ActiveConstraint as AC};
+pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
 
 /// Margin of one constraint at a point (`>= 0` passes), in the constraint's unit.
@@ -141,7 +141,10 @@ pub fn run_trade_study(model: &Model, limits: &BudgetLimits) -> TradeStudyReport
 /// Expand the design space, evaluate every point and mark the Pareto frontier: minimise the
 /// context totals (mass, power, cost) and maximise every comparison constraint's margin,
 /// among feasible points (an objective is used only when every feasible point has it).
-pub fn run_trade_study_with(model: &Model, opts: &TradeOptions) -> Result<TradeStudyReport, String> {
+pub fn run_trade_study_with(
+    model: &Model,
+    opts: &TradeOptions,
+) -> Result<TradeStudyReport, String> {
     let ev = evaluate_space(model, &opts.space())?;
     let space = &ev.space;
     let base = analyze_budgets(model, &BudgetLimits::default());
@@ -158,9 +161,21 @@ pub fn run_trade_study_with(model: &Model, opts: &TradeOptions) -> Result<TradeS
     // Objectives: (label, getter, minimise?)
     type Get = Box<dyn Fn(&TradePoint) -> Option<f64>>;
     let mut objectives: Vec<(String, Get, bool)> = vec![
-        ("min mass_kg".into(), Box::new(|p: &TradePoint| p.mass_kg), true),
-        ("min rated_power_w".into(), Box::new(|p: &TradePoint| p.rated_power_w), true),
-        ("min unit_cost_usd".into(), Box::new(|p: &TradePoint| p.unit_cost_usd), true),
+        (
+            "min mass_kg".into(),
+            Box::new(|p: &TradePoint| p.mass_kg),
+            true,
+        ),
+        (
+            "min rated_power_w".into(),
+            Box::new(|p: &TradePoint| p.rated_power_w),
+            true,
+        ),
+        (
+            "min unit_cost_usd".into(),
+            Box::new(|p: &TradePoint| p.unit_cost_usd),
+            true,
+        ),
     ];
     for (k, &i) in ev.active.iter().enumerate() {
         let id = space.constraints[i].id.clone();
@@ -195,15 +210,27 @@ pub fn run_trade_study_with(model: &Model, opts: &TradeOptions) -> Result<TradeS
     };
     let flags: Vec<bool> = feasible
         .iter()
-        .map(|&i| !feasible.iter().any(|&j| j != i && dominates(&points[j], &points[i])))
+        .map(|&i| {
+            !feasible
+                .iter()
+                .any(|&j| j != i && dominates(&points[j], &points[i]))
+        })
         .collect();
     for (k, &i) in feasible.iter().enumerate() {
         points[i].pareto_optimal = flags[k];
     }
 
-    let constraints: Vec<ActiveConstraint> = ev.active.iter().map(|&i| AC::of(&space.constraints[i])).collect();
+    let constraints: Vec<ActiveConstraint> = ev
+        .active
+        .iter()
+        .map(|&i| AC::of(&space.constraints[i]))
+        .collect();
     Ok(TradeStudyReport {
-        status: if space.has_space() { TradeStudyStatus::Ok } else { TradeStudyStatus::NotApplicable },
+        status: if space.has_space() {
+            TradeStudyStatus::Ok
+        } else {
+            TradeStudyStatus::NotApplicable
+        },
         variation_count: space.variations.len(),
         total_combinations: points.len(),
         feasible_count: points.iter().filter(|p| p.feasible).count(),
@@ -236,7 +263,13 @@ fn trade_point(
             let o = &e.outcomes[i];
             match o.verdict {
                 Verdict::Fail => failed.push(match o.margin {
-                    Some(m) => format!("{} `{}` short by {} {}", c.id, c.constraint, round6(-m), c.unit),
+                    Some(m) => format!(
+                        "{} `{}` short by {} {}",
+                        c.id,
+                        c.constraint,
+                        round6(-m),
+                        c.unit
+                    ),
                     None => format!("{} `{}`", c.id, c.constraint),
                 }),
                 Verdict::Unknown => unknown.push(format!("{}: {}", c.id, o.reasons.join("; "))),
@@ -315,7 +348,10 @@ pub fn run_what_if(model: &Model, delta_pct: f64, limits: &BudgetLimits) -> What
     })
 }
 
-fn metrics(space: &crate::design_space::DesignSpace<'_>, e: &PointEval) -> Vec<(String, Option<f64>)> {
+fn metrics(
+    space: &crate::design_space::DesignSpace<'_>,
+    e: &PointEval,
+) -> Vec<(String, Option<f64>)> {
     let mut out = vec![
         ("mass_kg".to_string(), e.totals.mass_kg),
         ("power_w".to_string(), e.totals.power_w),
@@ -334,12 +370,22 @@ fn metrics(space: &crate::design_space::DesignSpace<'_>, e: &PointEval) -> Vec<(
 /// (low / high = its bounds); otherwise every numeric literal attribute of the model's concrete
 /// part definitions is perturbed by ±`delta_pct` and kept when it moves a context total or a
 /// bound constraint's margin.
-pub fn run_what_if_with(model: &Model, delta_pct: f64, opts: &TradeOptions) -> Result<WhatIfReport, String> {
+pub fn run_what_if_with(
+    model: &Model,
+    delta_pct: f64,
+    opts: &TradeOptions,
+) -> Result<WhatIfReport, String> {
     let space = crate::design_space::DesignSpace::new(model, &opts.space())?;
     let base = space.base_point();
     let mut drivers = Vec::new();
     let mut evaluated = 0usize;
-    let push = |element: &str, attribute: &str, base_value: f64, d: f64, lo: &PointEval, hi: &PointEval, drivers: &mut Vec<SensitivityDriver>| {
+    let push = |element: &str,
+                attribute: &str,
+                base_value: f64,
+                d: f64,
+                lo: &PointEval,
+                hi: &PointEval,
+                drivers: &mut Vec<SensitivityDriver>| {
         for ((name, l), (_, h)) in metrics(&space, lo).into_iter().zip(metrics(&space, hi)) {
             let (Some(l), Some(h)) = (l, h) else { continue };
             let swing = (h - l).abs();
@@ -376,9 +422,21 @@ pub fn run_what_if_with(model: &Model, delta_pct: f64, opts: &TradeOptions) -> R
             }
             evaluated += 1;
             let mut lo = m0.clone();
-            set_attribute(&mut lo, &def, &key, v * (1.0 - delta_pct / 100.0), unit.as_deref());
+            set_attribute(
+                &mut lo,
+                &def,
+                &key,
+                v * (1.0 - delta_pct / 100.0),
+                unit.as_deref(),
+            );
             let mut hi = m0.clone();
-            set_attribute(&mut hi, &def, &key, v * (1.0 + delta_pct / 100.0), unit.as_deref());
+            set_attribute(
+                &mut hi,
+                &def,
+                &key,
+                v * (1.0 + delta_pct / 100.0),
+                unit.as_deref(),
+            );
             let (el, eh) = (space.evaluate_model(&lo), space.evaluate_model(&hi));
             push(&def, &key, v, delta_pct, &el, &eh, &mut drivers);
         }
@@ -446,19 +504,31 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
         out.push_str(&format!("- **Objectives:** {}\n", r.objectives.join(", ")));
     }
     for c in &r.constraints {
-        out.push_str(&format!("- **Constraint `{}`:** `{}`\n", c.id, c.constraint));
+        out.push_str(&format!(
+            "- **Constraint `{}`:** `{}`\n",
+            c.id, c.constraint
+        ));
     }
     for u in &r.unevaluated {
-        out.push_str(&format!("- **Not evaluated `{}`:** `{}` ({})\n", u.id, u.constraint, u.reason));
+        out.push_str(&format!(
+            "- **Not evaluated `{}`:** `{}` ({})\n",
+            u.id, u.constraint, u.reason
+        ));
     }
     for u in &r.unbound {
-        out.push_str(&format!("- **Unbound:** `{}.{}` (satisfied by `{}`)\n", u.requirement, u.attribute, u.satisfied_by));
+        out.push_str(&format!(
+            "- **Unbound:** `{}.{}` (satisfied by `{}`)\n",
+            u.requirement, u.attribute, u.satisfied_by
+        ));
     }
     for u in &r.unbound_requirements {
         out.push_str(&format!("- **No binding:** {u}\n"));
     }
     for u in &r.untracked {
-        out.push_str(&format!("- **Untracked (no budget role):** `{}.{}` [{}]\n", u.element, u.attribute, u.unit));
+        out.push_str(&format!(
+            "- **Untracked (no budget role):** `{}.{}` [{}]\n",
+            u.element, u.attribute, u.unit
+        ));
     }
     out.push('\n');
     let f = |v: Option<f64>, unit: &str| {
@@ -479,8 +549,11 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
             .margins
             .iter()
             .filter_map(|m| {
-                m.margin
-                    .map(|v| format!("{} {:+} {}", m.constraint_id, round6(v), m.unit).trim_end().to_string())
+                m.margin.map(|v| {
+                    format!("{} {:+} {}", m.constraint_id, round6(v), m.unit)
+                        .trim_end()
+                        .to_string()
+                })
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -498,7 +571,11 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
             f(p.mass_kg, "kg"),
             f(p.rated_power_w, "W"),
             f(p.unit_cost_usd, ""),
-            if margins.is_empty() { "—".into() } else { margins },
+            if margins.is_empty() {
+                "—".into()
+            } else {
+                margins
+            },
             extra
         ));
     }
@@ -523,7 +600,13 @@ pub fn render_what_if_markdown(r: &WhatIfReport) -> String {
     for d in &r.top_drivers {
         out.push_str(&format!(
             "- **`{}.{}`** (base {}): moves `{}` from {} to {} (**swing {}**)\n",
-            d.element, d.attribute, d.base_value, d.affected_metric, d.low_total, d.high_total, d.swing
+            d.element,
+            d.attribute,
+            d.base_value,
+            d.affected_metric,
+            d.low_total,
+            d.high_total,
+            d.swing
         ));
     }
     out
@@ -576,7 +659,11 @@ mod tests {
             is_variation: true,
             variants: v
                 .iter()
-                .map(|(n, t)| VariantPart { name: (*n).into(), type_name: (*t).into(), doc: None })
+                .map(|(n, t)| VariantPart {
+                    name: (*n).into(),
+                    type_name: (*t).into(),
+                    doc: None,
+                })
                 .collect(),
             ..Default::default()
         })
@@ -597,16 +684,46 @@ mod tests {
                     short_name: Some("TOOL-001".into()),
                     attributes: vec![
                         attr("minRuntimeS", "300.0", "s"),
-                        AttributeUsage { is_evidence: true, ..attr("actualRuntimeS", "", "s") },
+                        AttributeUsage {
+                            is_evidence: true,
+                            ..attr("actualRuntimeS", "", "s")
+                        },
                     ],
                     require_constraints: vec!["actualRuntimeS >= minRuntimeS".into()],
                     ..Default::default()
                 }),
-                def("Batt2Ah", vec![attr("energyCapacity", "129600.0", "J"), role("mass", "0.40", "kg", BudgetRole::Mass)]),
-                def("Batt5Ah", vec![attr("energyCapacity", "324000.0", "J"), role("mass", "0.68", "kg", BudgetRole::Mass)]),
-                variation("BatteryVar", &[("Compact2Ah", "Batt2Ah"), ("Pro5Ah", "Batt5Ah")]),
-                def("Drill", vec![role("ratedPower", "550.0", "W", BudgetRole::Power), role("mass", "1.95", "kg", BudgetRole::Mass)]),
-                def("Impact", vec![role("ratedPower", "650.0", "W", BudgetRole::Power), role("mass", "1.75", "kg", BudgetRole::Mass)]),
+                def(
+                    "Batt2Ah",
+                    vec![
+                        attr("energyCapacity", "129600.0", "J"),
+                        role("mass", "0.40", "kg", BudgetRole::Mass),
+                    ],
+                ),
+                def(
+                    "Batt5Ah",
+                    vec![
+                        attr("energyCapacity", "324000.0", "J"),
+                        role("mass", "0.68", "kg", BudgetRole::Mass),
+                    ],
+                ),
+                variation(
+                    "BatteryVar",
+                    &[("Compact2Ah", "Batt2Ah"), ("Pro5Ah", "Batt5Ah")],
+                ),
+                def(
+                    "Drill",
+                    vec![
+                        role("ratedPower", "550.0", "W", BudgetRole::Power),
+                        role("mass", "1.95", "kg", BudgetRole::Mass),
+                    ],
+                ),
+                def(
+                    "Impact",
+                    vec![
+                        role("ratedPower", "650.0", "W", BudgetRole::Power),
+                        role("mass", "1.75", "kg", BudgetRole::Mass),
+                    ],
+                ),
                 variation("ToolVar", &[("Drill", "Drill"), ("Impact", "Impact")]),
                 PackageMember::PartDef(PartDef {
                     name: "Kit".into(),
@@ -639,20 +756,48 @@ mod tests {
         assert_eq!(rep.variation_count, 2);
         assert_eq!(rep.total_combinations, 4);
         // 324000/550 = 589 s, 324000/650 = 498 s pass; the 2 Ah pack fails both tools.
-        let feasible: Vec<&str> = rep.points.iter().filter(|p| p.feasible).map(|p| p.id.as_str()).collect();
+        let feasible: Vec<&str> = rep
+            .points
+            .iter()
+            .filter(|p| p.feasible)
+            .map(|p| p.id.as_str())
+            .collect();
         assert_eq!(feasible, ["Pro5Ah + Drill", "Pro5Ah + Impact"]);
         // Drill: more margin, Impact: lighter -> both on the frontier.
         assert_eq!(rep.pareto_count, 2);
-        assert!(rep.objectives.contains(&"min mass_kg".to_string()), "{:?}", rep.objectives);
-        let drill = rep.points.iter().find(|p| p.id == "Pro5Ah + Drill").unwrap();
+        assert!(
+            rep.objectives.contains(&"min mass_kg".to_string()),
+            "{:?}",
+            rep.objectives
+        );
+        let drill = rep
+            .points
+            .iter()
+            .find(|p| p.id == "Pro5Ah + Drill")
+            .unwrap();
         assert_eq!(drill.mass_kg, Some(2.63));
         assert!((drill.margins[0].margin.unwrap() - (324000.0 / 550.0 - 300.0)).abs() < 1e-4);
-        let bad = rep.points.iter().find(|p| p.id == "Compact2Ah + Impact").unwrap();
+        let bad = rep
+            .points
+            .iter()
+            .find(|p| p.id == "Compact2Ah + Impact")
+            .unwrap();
         assert!(!bad.feasible && bad.failed_checks[0].starts_with("TOOL-001@Kit"));
 
         // A CLI mass limit is a constraint on the kit's total: only the impact kit remains.
-        let rep = run_trade_study(&kit(), &BudgetLimits { max_mass_kg: Some(2.5), ..Default::default() });
-        let feasible: Vec<&str> = rep.points.iter().filter(|p| p.feasible).map(|p| p.id.as_str()).collect();
+        let rep = run_trade_study(
+            &kit(),
+            &BudgetLimits {
+                max_mass_kg: Some(2.5),
+                ..Default::default()
+            },
+        );
+        let feasible: Vec<&str> = rep
+            .points
+            .iter()
+            .filter(|p| p.feasible)
+            .map(|p| p.id.as_str())
+            .collect();
         assert_eq!(feasible, ["Pro5Ah + Impact"]);
     }
 
@@ -663,7 +808,10 @@ mod tests {
         assert!(wi.parameters_evaluated >= 6);
         // The drill rating moves the power total most (2 x 55 W) ...
         let top = &wi.top_drivers[0];
-        assert_eq!((top.element.as_str(), top.attribute.as_str()), ("Drill", "ratedPower"));
+        assert_eq!(
+            (top.element.as_str(), top.attribute.as_str()),
+            ("Drill", "ratedPower")
+        );
         assert_eq!(top.affected_metric, "power_w");
         assert!((top.swing - 110.0).abs() < 1e-9, "{top:?}");
         // ... and the pack energy the runtime margin: 2 x 12960 J / 550 W = 47.1 s.
@@ -675,17 +823,26 @@ mod tests {
         assert_eq!(e.affected_metric, "margin TOOL-001@Kit");
         assert!((e.swing - 2.0 * 12960.0 / 550.0).abs() < 1e-3, "{e:?}");
         // Attributes of the variant not chosen at the base point move nothing.
-        assert!(wi.top_drivers.iter().all(|d| d.element != "Batt5Ah" && d.element != "Impact"));
+        assert!(wi
+            .top_drivers
+            .iter()
+            .all(|d| d.element != "Batt5Ah" && d.element != "Impact"));
 
         // With a range the parameter is the range itself.
         let wi = run_what_if_with(
             &kit(),
             10.0,
-            &TradeOptions { ranges: vec!["Drill.ratedPower=400..800".parse().unwrap()], ..Default::default() },
+            &TradeOptions {
+                ranges: vec!["Drill.ratedPower=400..800".parse().unwrap()],
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(wi.parameters_evaluated, 1);
-        assert!(wi.top_drivers.iter().any(|d| d.affected_metric == "power_w" && (d.swing - 400.0).abs() < 1e-9));
+        assert!(wi
+            .top_drivers
+            .iter()
+            .any(|d| d.affected_metric == "power_w" && (d.swing - 400.0).abs() < 1e-9));
     }
 
     #[test]

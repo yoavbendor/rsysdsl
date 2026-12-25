@@ -62,7 +62,9 @@ pub mod kettle_model {
     #[sysml::action]
     pub fn announce(kettle: &mut Kettle, display: &mut (impl Receives<Ready> + ?Sized)) {
         if kettle.temperature >= kettle.target {
-            display.send(Ready { temperature: kettle.temperature });
+            display.send(Ready {
+                temperature: kettle.temperature,
+            });
         }
     }
 
@@ -92,7 +94,10 @@ fn pattern12_snippet_matches_patterns_md() {
         .and_then(|s| s.split("// --- END PATTERN 12 ---").next())
         .unwrap();
     let doc = include_str!("../../../.agents/skills/rsysdsl-modeling/references/PATTERNS.md");
-    assert!(doc.contains(snippet.trim()), "PATTERNS.md Pattern 12 differs from the compiled snippet");
+    assert!(
+        doc.contains(snippet.trim()),
+        "PATTERNS.md Pattern 12 differs from the compiled snippet"
+    );
 }
 
 #[test]
@@ -100,7 +105,10 @@ fn pattern12_audits_strict() {
     let model = Model::new(vec![kettle_model::sysml_package()]);
     let audit = sysml_emit::audit_model_with_stdlib("kettle", &model, None, None, true);
     let text = sysml_emit::emit_model(&model);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{text}");
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{text}"
+    );
 }
 
 /// The run that Pattern 12 describes.
@@ -108,7 +116,9 @@ fn pattern12_audits_strict() {
 fn pattern12_heats_and_stops() {
     let mut kettle = Kettle::default();
     let mut mode = Machine::<KettleMode>::start(0.0, &mut kettle);
-    assert!(mode.dispatch(0.0, &StartPressed { wanted: 333.0 }, &mut kettle).moved());
+    assert!(mode
+        .dispatch(0.0, &StartPressed { wanted: 333.0 }, &mut kettle)
+        .moved());
     let mut now = 0.0;
     while mode.state() == KettleMode::Heating {
         now += 1.0;
@@ -116,7 +126,10 @@ fn pattern12_heats_and_stops() {
         mode.advance(now, &mut kettle);
     }
     // 40 K * 4200 J/K / 1900 W = 88.4 s.
-    assert_eq!((mode.state(), now, kettle.heater_power), (KettleMode::Off, 89.0, 0.0));
+    assert_eq!(
+        (mode.state(), now, kettle.heater_power),
+        (KettleMode::Off, 89.0, 0.0)
+    );
     let mut seen = Display::default();
     announce(&mut kettle, &mut seen);
     assert_eq!(seen.0, 1);
@@ -125,7 +138,10 @@ fn pattern12_heats_and_stops() {
     mode.dispatch(100.0, &StartPressed { wanted: 373.0 }, &mut kettle);
     assert_eq!(mode.deadline_s(&kettle), Some(400.0));
     assert!(mode.advance(400.0, &mut kettle).moved());
-    assert_eq!((mode.state(), kettle.heater_power), (KettleMode::Fault, 0.0));
+    assert_eq!(
+        (mode.state(), kettle.heater_power),
+        (KettleMode::Fault, 0.0)
+    );
 }
 
 #[derive(Default)]

@@ -13,6 +13,7 @@
 //! for a short time. [`diff`] compares two reports: the model values that changed, then the
 //! warnings, drafts, findings, verdicts and stream figures that changed with them.
 
+use crate::check::Severity;
 use crate::net::Network;
 use crate::sim::{NetSim, RunSummary};
 use crate::spec::TraceLevel;
@@ -35,7 +36,7 @@ pub struct WatchReport {
     pub warnings: Vec<String>,
     /// `draft: <path> = <value> assumed (<note>); fill in`.
     pub drafts: Vec<String>,
-    /// Configuration checks and burst bounds: `error|warning|allowed [check] message`.
+    /// Configuration checks and burst bounds: `error|warning|info|allowed [check] message`.
     pub findings: Vec<String>,
     pub run: Option<RunDigest>,
     /// The lowered model, for the list of changed values.
@@ -101,6 +102,7 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
         for k in ["warnings", "code_defaults", "findings"] {
             m.remove(k);
         }
+        name_the_ends(m);
     }
     let (findings, _) = crate::check::check_all(&spec);
     r.findings = findings.iter().map(finding_line).collect();
@@ -125,13 +127,43 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
     r
 }
 
+/// The lowered model says which node by its number, and a new node shifts the numbers: names
+/// instead, so that the list of changes shows only what changed.
+fn name_the_ends(model: &mut serde_json::Map<String, Value>) {
+    let nodes = model["nodes"].clone();
+    let streams = model["streams"].clone();
+    let name = |list: &Value, i: &Value| Some(list.get(i.as_u64()? as usize)?["name"].clone());
+    let port = |end: &Value| {
+        let node = nodes.get(end[0].as_u64()? as usize)?;
+        let port = &node["ports"].get(end[1].as_u64()? as usize)?["name"];
+        Some(format!("{}.{}", node["name"].as_str()?, port.as_str()?).into())
+    };
+    let mut rename = |list: &str, keys: &[&str], new: &dyn Fn(&Value) -> Option<Value>| {
+        for element in model[list].as_array_mut().into_iter().flatten() {
+            for key in keys {
+                let value = element.get_mut(*key);
+                if let Some((value, new)) = value.and_then(|v| new(v).map(|n| (v, n))) {
+                    *value = new;
+                }
+            }
+        }
+    };
+    rename("links", &["a", "b"], &port);
+    rename("streams", &["talker", "listener"], &|i| name(&nodes, i));
+    rename("requirements", &["streams"], &|all| {
+        all.as_array()?.iter().map(|i| name(&streams, i)).collect()
+    });
+    if let Some(new) = name(&nodes, &model["gptp"]["grandmaster"]) {
+        model["gptp"]["grandmaster"] = new;
+    }
+}
+
 fn finding_line(f: &crate::check::Finding) -> String {
-    let level = if f.allowed.is_some() {
-        "allowed"
-    } else if f.is_error() {
-        "error"
-    } else {
-        "warning"
+    let level = match f.severity {
+        _ if f.allowed.is_some() => "allowed",
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Info => "info",
     };
     format!("{level} [{}] {}", f.check, f.message)
 }
@@ -222,7 +254,7 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
             Some(o) => format!("worst clock offset {}", secs(o)),
             None => format!(
                 "clock offsets not measured (the run ends before the {} s settle time; \
-                 --short longer)",
+                 give a longer one: net-watch --short SECONDS)",
                 run.settle_s
             ),
         };
@@ -393,8 +425,13 @@ fn opt_secs(s: Option<f64>) -> String {
     s.map_or("-".into(), secs)
 }
 
+/// The name of an element in a list: its `name`, or the `id` of a requirement.
+fn key(v: &Value) -> Option<&str> {
+    v.get("name").or_else(|| v.get("id"))?.as_str()
+}
+
 /// Changed leaves of two JSON values, as `~ path: old -> new`. Arrays of objects with a `name`
-/// are matched by name, so adding a node does not shift every node after it.
+/// or `id` are matched by it, so adding a node does not shift every node after it.
 fn value_diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
@@ -411,17 +448,15 @@ fn value_diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
         }
         (Value::Array(x), Value::Array(y)) if named(x) && named(y) => {
             for va in x {
-                let n = va["name"].as_str().unwrap_or_default();
-                let p = format!("{path}[{n}]");
-                match y.iter().find(|vb| vb["name"] == va["name"]) {
+                let p = format!("{path}[{}]", key(va).unwrap_or_default());
+                match y.iter().find(|vb| key(vb) == key(va)) {
                     Some(vb) => value_diff(&p, va, vb, out),
                     None => out.push(format!("- {p}")),
                 }
             }
             for vb in y {
-                if !x.iter().any(|va| va["name"] == vb["name"]) {
-                    let n = vb["name"].as_str().unwrap_or_default();
-                    out.push(format!("+ {path}[{n}]"));
+                if !x.iter().any(|va| key(va) == key(vb)) {
+                    out.push(format!("+ {path}[{}]", key(vb).unwrap_or_default()));
                 }
             }
         }
@@ -442,9 +477,7 @@ fn value_diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
 }
 
 fn named(v: &[Value]) -> bool {
-    !v.is_empty()
-        && v.iter()
-            .all(|e| e.get("name").is_some_and(Value::is_string))
+    !v.is_empty() && v.iter().all(|e| key(e).is_some())
 }
 
 fn join(path: &str, k: &str) -> String {

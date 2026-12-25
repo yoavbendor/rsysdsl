@@ -515,7 +515,11 @@ pub mod gradual_design {
     #[sysml::require_constraint(measured_flow >= min_flow)]
     #[derive(Debug, Clone, Copy)]
     pub struct PumpFlow {
-        #[sysml::attr(unit = "m^3/s", tbd_value = "spec section 4 gives no minimum flow", tbd_owner = "hydraulics")]
+        #[sysml::attr(
+            unit = "m^3/s",
+            tbd_value = "spec section 4 gives no minimum flow",
+            tbd_owner = "hydraulics"
+        )]
         pub min_flow: Quantity<f64>,
         #[sysml::attr(unit = "m^3/s", evidence)]
         pub measured_flow: Quantity<f64>,
@@ -526,12 +530,20 @@ pub mod gradual_design {
     #[sysml::specializes(AcMainsSupply)]
     #[derive(Debug, Clone, Copy)]
     pub struct Mains {
-        #[sysml::attr(redefines = "nominalVoltage", tbd_value = "spec names the supply, not its voltage", unit = "V")]
+        #[sysml::attr(
+            redefines = "nominalVoltage",
+            tbd_value = "spec names the supply, not its voltage",
+            unit = "V"
+        )]
         pub nominal_voltage: Quantity<f64>,
     }
 
     #[sysml::part]
-    #[sysml::tbd(reason = "pump supplier not selected", owner = "procurement", resolve_by = "preliminary")]
+    #[sysml::tbd(
+        reason = "pump supplier not selected",
+        owner = "procurement",
+        resolve_by = "preliminary"
+    )]
     #[sysml::satisfy(req = PumpFlow, id = "GD-001")]
     #[derive(Debug, Clone, Copy)]
     pub struct Pump {
@@ -681,7 +693,11 @@ pub mod kit_model {
         pub pack: Pack,
         #[sysml::part]
         pub tool: Tool,
-        #[sysml::attr(unit = "s", budget = "none", expr = "pack.energyCapacity / tool.ratedPower")]
+        #[sysml::attr(
+            unit = "s",
+            budget = "none",
+            expr = "pack.energyCapacity / tool.ratedPower"
+        )]
         pub runtime: Quantity<f64>,
     }
 }
@@ -1078,6 +1094,7 @@ pub mod pump_line_products {
 | You want | Write | SysML |
 | --- | --- | --- |
 | steps | `#[sysml::action] pub fn stop(pump: &mut Pump) { pump.on = false; }` | `action def` with `assign`, `if`, `while`, `for`, `send`, and calls of other actions |
+| a step that sets a value with a unit | `tank.level = tank.level + Quantity::new(0.5, "m");` | `assign tank.level := tank.level + 0.5 [m];` |
 | on entering / while in / on leaving a state | `#[sysml::entry(stop(subject))]`, `#[sysml::during(..)]`, `#[sysml::exit(..)]` on the variant | `entry` / `do` / `exit action` |
 | on a transition | `effect = heat(subject, event.wanted)` | `do action` of the transition |
 | after a time | `after = subject.longest_heating` or `after = 60` (seconds) | `accept after` |
@@ -1147,7 +1164,9 @@ pub mod kettle_model {
     #[sysml::action]
     pub fn announce(kettle: &mut Kettle, display: &mut (impl Receives<Ready> + ?Sized)) {
         if kettle.temperature >= kettle.target {
-            display.send(Ready { temperature: kettle.temperature });
+            display.send(Ready {
+                temperature: kettle.temperature,
+            });
         }
     }
 

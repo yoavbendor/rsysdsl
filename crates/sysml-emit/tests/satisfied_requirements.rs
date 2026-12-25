@@ -20,7 +20,13 @@ package Design {{
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
     let report = sysml_emit::audit_model("m", &lifted.model, None);
     // `R-1 (Mass)`: the name is what is in the parentheses.
-    let name = |r: &String| r.split_once(" (").unwrap().1.trim_end_matches(')').to_string();
+    let name = |r: &String| {
+        r.split_once(" (")
+            .unwrap()
+            .1
+            .trim_end_matches(')')
+            .to_string()
+    };
     let mut found: Vec<_> = report.orphan_requirements.iter().map(name).collect();
     found.sort();
     found
@@ -29,7 +35,10 @@ package Design {{
 /// All four, less those in `satisfied`.
 fn all_but(satisfied: &[&str]) -> Vec<String> {
     let all = ["Mass", "Noise", "Other::Power", "Reqs::Power"];
-    all.iter().filter(|r| !satisfied.contains(r)).map(|r| r.to_string()).collect()
+    all.iter()
+        .filter(|r| !satisfied.contains(r))
+        .map(|r| r.to_string())
+        .collect()
 }
 
 #[test]
@@ -51,7 +60,10 @@ fn every_place_of_a_satisfy_counts() {
         assert_eq!(orphans(body), all_but(&["Mass"]), "{body}");
     }
     // A usage alone satisfies nothing.
-    assert_eq!(orphans("part p { requirement mass : Reqs::Mass; }"), all_but(&[]));
+    assert_eq!(
+        orphans("part p { requirement mass : Reqs::Mass; }"),
+        all_but(&[])
+    );
 }
 
 #[test]
@@ -76,7 +88,11 @@ fn a_name_means_what_its_scope_makes_of_it() {
         ("Weight", "private import Reqs::*;", ""),
     ] {
         let body = format!("{imports} part def P {{ satisfy requirement : {name}; }}");
-        assert_eq!(orphans(&body), all_but(&[found]), "{name} after `{imports}`");
+        assert_eq!(
+            orphans(&body),
+            all_but(&[found]),
+            "{name} after `{imports}`"
+        );
     }
     // The nearest package first.
     let body = "requirement def Power; part def P { satisfy requirement : Power; }";

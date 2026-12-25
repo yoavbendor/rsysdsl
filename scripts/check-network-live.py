@@ -31,6 +31,7 @@ from playwright.sync_api import sync_playwright
 
 ROLLING_MODEL = "multicast_fanout"
 MANAGED_MODEL = "managed_switch"
+DOMAINS_MODEL = "ecu_logger_mipi"
 
 
 def chromium_executable() -> str | None:
@@ -71,6 +72,12 @@ def check_rolling(page) -> list[str]:
     port("sw.p3")
     expect("queue (7 is served first)" in (page.locator("#port-detail").text_content() or ""), "no queue table")
     expect(drops("sw.p3") == 0, "drops at the modeled load")
+    # What it sent, and where the switch received it.
+    page.wait_for_function(
+        """() => { const tables = [...document.querySelectorAll('#port-detail .counts')].map(t => t.textContent);
+             return tables.some(t => t.includes('sent on the cable') && /data[1-9]/.test(t))
+               && tables.some(t => t.includes('received at') && /sw\\.p\\d, multicast/.test(t)); }""",
+        timeout=60_000)
     page.locator("#live-load-target").select_option(label="All multicast sources")
     page.locator("#live-multicast-load").select_option("16")
     page.wait_for_function("() => document.getElementById('live-load-status').textContent.includes('16×')")
@@ -129,6 +136,19 @@ def check_rolling(page) -> list[str]:
         timeout=60_000)
     expect("port0" in (page.locator("#mcus-table").text_content() or ""), "the internal port is not shown")
     expect("MCU" in (page.locator("#topo").text_content() or ""), "no controller at the switch")
+
+    # Two gPTP domains: a group of clock rows and table rows for each, and its time messages.
+    page.locator("#model-select").select_option(label=DOMAINS_MODEL)
+    page.wait_for_function("() => /running · /.test(document.getElementById('live-status')?.textContent)", timeout=60_000)
+    page.locator("#live-speed").select_option("0")
+    for domain in ("veh_domain", "aux_domain"):
+        expect(f"gPTP domain {domain}" in (page.locator("#clocks").text_content() or ""), f"no clock rows for {domain}")
+        rows = page.locator("#clocks-table tr", has_text=domain)
+        expect(rows.count() > 1, f"{rows.count()} clock(s) in the table for {domain}")
+        expect(rows.filter(has_text="grandmaster").count() == 1, f"{domain} does not show one grandmaster")
+    port("logger_pc.eth0")
+    page.wait_for_function(
+        "() => /time messages.*own clock/.test(document.getElementById('port-detail').textContent)", timeout=60_000)
     return problems
 
 

@@ -420,11 +420,8 @@ impl NetSim {
             for out in outs {
                 let mut frame = frame.clone();
                 frame.shared_slot = shared_slot;
-                if lat == 0 {
-                    self.enqueue(now, out as usize, frame, q);
-                } else {
-                    q.schedule(SimTimeNs(now + lat), Ev::Enqueue { port: out, frame });
-                }
+                let lat = lat + self.held_for_faster_port(out as usize, &frame);
+                self.enqueue_after(now, lat, out as usize, frame, q);
             }
             return;
         }
@@ -468,7 +465,7 @@ impl NetSim {
         } = frame.payload
         {
             if self.settle_copy(now, &frame, Some(m)) {
-                self.on_data_rx(now, node, m as u32, k, dgram, nfrags, &frame, q);
+                self.on_data_rx(now, node, (m as u32, k, dgram), nfrags, &frame, q);
             }
         }
     }

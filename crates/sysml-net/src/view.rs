@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::sim::domains::{clock_path, main_clock_domains};
+use crate::sim::domains::{self, clock_path, main_clock_domains};
 use crate::spec::{NetSpec, NodeKind};
 
 /// Default number of time buckets.
@@ -104,6 +104,15 @@ pub struct VClock {
     /// Name of the port clock when not the node's main `clock`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<String>,
+    /// The gPTP domain, when the network has several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// It sets the time of its domain.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grandmaster: bool,
+    /// Domain and clock of the node that the values come from.
+    #[serde(skip)]
+    pub(crate) source: Option<(usize, usize)>,
     /// Extremes of the true offset from the grandmaster (s) during the bucket.
     pub offset_min_s: Vec<f32>,
     pub offset_max_s: Vec<f32>,
@@ -353,38 +362,9 @@ fn fold_bundle(
         wanted.insert(format!("{path}.drops"), Role::McuDrops(mi));
         wanted.insert(format!("{path}.state"), Role::McuState(mi));
     }
-    let reach = crate::sim::domains::reach(spec);
-    let app = crate::sim::domains::time_domains(spec, &reach)
-        .unwrap_or_else(|_| vec![0; spec.nodes.len()]);
     for (ci, c) in bundle.clocks.iter().enumerate() {
-        let ni = c.node;
-        let clk = match &c.clock {
-            None => 0,
-            Some(name) => spec.nodes[ni]
-                .other_clocks
-                .iter()
-                .position(|oc| &oc.name == name)
-                .map_or(0, |k| k + 1),
-        };
-        let gptp_capable = spec.nodes[ni]
-            .bridge
-            .as_ref()
-            .is_none_or(|b| b.kind == crate::spec::BridgeKind::TimeAware);
-        let dom_and_clk = if reach[app[ni]][ni] == Some(clk) && (app[ni] == 0 || gptp_capable) {
-            Some((app[ni], clk))
-        } else if let Some(d) = reach
-            .iter()
-            .enumerate()
-            .position(|(d, r)| r[ni] == Some(clk) && (d == 0 || gptp_capable))
-        {
-            Some((d, clk))
-        } else if clk == 0 && reach[0][ni].is_none() {
-            Some((0, 0))
-        } else {
-            None
-        };
-        if let Some((dom, reg_clk)) = dom_and_clk {
-            let base = clock_path(spec, ni, reg_clk, dom);
+        if let Some((dom, clk)) = c.source {
+            let base = clock_path(spec, c.node, clk, dom);
             wanted.insert(format!("{base}.trueOffsetFromGm"), Role::Offset(ci));
             wanted.insert(format!("{base}.servo.servoState"), Role::Servo(ci));
         }
@@ -494,33 +474,6 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
             });
         }
     }
-    let mut clocks = Vec::new();
-    for (ni, n) in spec.nodes.iter().enumerate() {
-        clocks.push(VClock {
-            node: ni,
-            ports: n
-                .ports
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| n.clock_of_port(*i) == 0)
-                .map(|(_, p)| p.name.clone())
-                .collect(),
-            clock: None,
-            offset_min_s: Vec::new(),
-            offset_max_s: Vec::new(),
-            servo: Vec::new(),
-        });
-        for oc in &n.other_clocks {
-            clocks.push(VClock {
-                node: ni,
-                ports: vec![oc.port.clone()],
-                clock: Some(oc.name.clone()),
-                offset_min_s: Vec::new(),
-                offset_max_s: Vec::new(),
-                servo: Vec::new(),
-            });
-        }
-    }
     let links = spec
         .links
         .iter()
@@ -546,7 +499,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         nodes: layout(spec),
         links,
         ports,
-        clocks,
+        clocks: clocks(spec),
         management: spec
             .nodes
             .iter()
@@ -572,6 +525,48 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         live: false,
         rolling: false,
     }
+}
+
+/// One row for each clock and gPTP domain that it follows, and one for a clock that follows none.
+/// Of a node's rows the first is the one its main clock shows.
+fn clocks(spec: &NetSpec) -> Vec<VClock> {
+    let reach = domains::reach(spec);
+    let shown = domains::main_clock_domains(spec);
+    let several = reach.len() > 1;
+    let mut out = Vec::new();
+    for (ni, n) in spec.nodes.iter().enumerate() {
+        let is_in = |d: usize| d == 0 || domains::gptp_capable(spec, ni);
+        let follows = (0..reach.len()).filter(|&d| is_in(d));
+        let mut rows: Vec<(usize, Option<usize>)> = follows
+            .filter_map(|d| Some((reach[d][ni]?, Some(d))))
+            .collect();
+        for clk in 0..=n.other_clocks.len() {
+            if !rows.iter().any(|(c, _)| *c == clk) {
+                // The run records a main clock that runs free under the main domain.
+                rows.push((clk, (clk == 0 && reach[0][ni].is_none()).then_some(0)));
+            }
+        }
+        rows.sort_by_key(|&(clk, d)| (clk, d != Some(shown[ni]), d));
+        out.extend(rows.into_iter().map(|(clk, dom)| {
+            let ports = n.ports.iter().enumerate();
+            let ports = ports.filter(|(i, _)| n.clock_of_port(*i) == clk);
+            let reached = dom.filter(|d| reach[*d][ni].is_some());
+            VClock {
+                ports: ports.map(|(_, p)| p.name.clone()).collect(),
+                node: ni,
+                clock: (clk > 0).then(|| n.clock_name(clk).to_string()),
+                domain: reached
+                    .filter(|_| several)
+                    .map(|d| spec.domain(d).name.clone()),
+                grandmaster: reached.is_some_and(|d| spec.domain(d).grandmaster == Some(ni)),
+                source: dom.map(|d| (d, clk)),
+                offset_min_s: Vec::new(),
+                offset_max_s: Vec::new(),
+                servo: Vec::new(),
+            }
+        }));
+    }
+    out
 }
 
 /// Columns by hop distance from the grandmaster (else the first node). In each column, a node
@@ -697,8 +692,6 @@ pub struct LiveView {
     bundle: Bundle,
     /// Per bundle port: (model node index, port index in that node's ports).
     port_at: Vec<Option<(usize, usize)>>,
-    /// Per bundle clock: `(model node index, clock index where 0 is main and 1.. is other_clocks)`.
-    clock_at: Vec<Option<(usize, usize)>>,
     /// Per bundle controller: its model node index.
     mcu_at: Vec<Option<usize>>,
     next: usize,
@@ -740,17 +733,6 @@ pub struct McuRow {
     pub state: u8,
 }
 
-fn node_clock(node: &dyn crate::net::NetNode, clk: usize) -> Option<&crate::net::PtpClock> {
-    if clk == 0 {
-        node.device().ports_and_clock().1
-    } else {
-        node.device()
-            .station()
-            .and_then(|st| st.other_clocks.get(clk - 1))
-            .map(|c| &c.clock)
-    }
-}
-
 impl LiveView {
     const SAMPLES_PER_BUCKET: usize = 5;
 
@@ -773,27 +755,6 @@ impl LiveView {
                 Some((ni, ports.iter().position(|q| q.name == p.name)?))
             })
             .collect();
-        let clock_at = bundle
-            .clocks
-            .iter()
-            .map(|c| {
-                let ni = node_at(&spec.nodes[c.node].name)?;
-                let clk = match &c.clock {
-                    None => 0,
-                    Some(name) => {
-                        model.nodes[ni]
-                            .part
-                            .device()
-                            .station()?
-                            .other_clocks
-                            .iter()
-                            .position(|oc| &oc.name == name)?
-                            + 1
-                    }
-                };
-                Some((ni, clk))
-            })
-            .collect();
         let mcu_at: Vec<Option<usize>> = bundle
             .management
             .iter()
@@ -803,7 +764,6 @@ impl LiveView {
         Self {
             bundle,
             port_at,
-            clock_at,
             mcu_at,
             next: 0,
             last_busy_s: vec![0.0; np],
@@ -857,20 +817,15 @@ impl LiveView {
         } else {
             boundary.min(self.bundle.duration_s)
         };
-        let nc = self.clock_at.len();
-        let mut omin = vec![f64::INFINITY; nc];
-        let mut omax = vec![f64::NEG_INFINITY; nc];
+        let clocks = &self.bundle.clocks;
+        let mut offsets = vec![(f64::INFINITY, f64::NEG_INFINITY); clocks.len()];
         let sample = ((end - start) / Self::SAMPLES_PER_BUCKET as f64).max(1e-9);
-        let clock_at = &self.clock_at;
         live.count_traffic();
-        live.run_until_sampled(end, sample, |model, _t| {
-            for (ci, at) in clock_at.iter().enumerate() {
-                if let Some((ni, clk)) = *at {
-                    let Some(clock) = node_clock(model.nodes[ni].part.as_ref(), clk) else {
-                        continue;
-                    };
-                    omin[ci] = omin[ci].min(clock.live.true_offset_s);
-                    omax[ci] = omax[ci].max(clock.live.true_offset_s);
+        live.sample_until(end, sample, |live| {
+            for (c, (min, max)) in clocks.iter().zip(&mut offsets) {
+                if let Some((dom, _)) = c.source {
+                    let offset = live.clock_in(c.node, dom).true_offset_s;
+                    (*min, *max) = (min.min(offset), max.max(offset));
                 }
             }
         })?;
@@ -902,16 +857,15 @@ impl LiveView {
                 .push(queue_peaks[pi].into_iter().max().unwrap_or(0) as f32);
             row.drops.push(drops as f32);
         }
-        for (ci, at) in self.clock_at.iter().enumerate() {
-            let servo = at
-                .and_then(|(ni, clk)| node_clock(model.nodes[ni].part.as_ref(), clk))
-                .map(|clock| clock.live.servo_state)
-                .and_then(|s| crate::sim::SERVO_STATES.iter().position(|x| *x == s))
-                .unwrap_or(0);
+        for (c, (min, max)) in self.bundle.clocks.iter().zip(offsets) {
+            let state = c.source.map(|(d, _)| live.clock_in(c.node, d).servo_state);
+            let servo = crate::sim::SERVO_STATES
+                .iter()
+                .position(|s| Some(*s) == state);
             let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
-            row.offset_min_s.push(finite(omin[ci]));
-            row.offset_max_s.push(finite(omax[ci]));
-            row.servo.push(servo as u8);
+            row.offset_min_s.push(finite(min));
+            row.offset_max_s.push(finite(max));
+            row.servo.push(servo.unwrap_or(0) as u8);
         }
         for (mi, at) in self.mcu_at.iter().enumerate() {
             let m = at

@@ -267,7 +267,10 @@ pub fn part_key(p: &PartUsage) -> Option<String> {
 }
 
 /// Merge `usages` (less derived than what `out` already holds) into `out` by feature key.
-pub fn merge_part_usages<'a>(out: &mut Vec<EffectivePart<'a>>, usages: impl IntoIterator<Item = &'a PartUsage>) {
+pub fn merge_part_usages<'a>(
+    out: &mut Vec<EffectivePart<'a>>,
+    usages: impl IntoIterator<Item = &'a PartUsage>,
+) {
     for u in usages {
         let Some(key) = part_key(u) else { continue };
         match out.iter_mut().find(|e| e.key == key) {

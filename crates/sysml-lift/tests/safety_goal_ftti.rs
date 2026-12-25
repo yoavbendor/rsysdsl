@@ -8,7 +8,11 @@ use sysml_lift::lift_sysml_source;
 fn goal(name: &str, ftti: Option<u32>) -> PackageMember {
     PackageMember::RequirementDef(RequirementDef {
         name: name.into(),
-        safety_goal: Some(SafetyGoalMeta { asil: "ASIL_B".into(), safe_state: "Off".into(), ftti_ms: ftti }),
+        safety_goal: Some(SafetyGoalMeta {
+            asil: "ASIL_B".into(),
+            safe_state: "Off".into(),
+            ftti_ms: ftti,
+        }),
         tbd: if ftti.is_none() {
             vec![TbdMark::new(TbdKind::Value, "FTTI not given in the source")]
         } else {
@@ -28,7 +32,11 @@ fn ftti_round_trips_in_both_forms() {
     let model = Model::new(vec![iso26262_metadata_package(), pkg]);
     let text = emit_model(&model);
     assert!(text.contains("fttiMs = 50;"), "{text}");
-    assert_eq!(text.matches("fttiMs =").count(), 1, "no fttiMs for the absent form:\n{text}");
+    assert_eq!(
+        text.matches("fttiMs =").count(),
+        1,
+        "no fttiMs for the absent form:\n{text}"
+    );
 
     let lifted = lift_sysml_source("goals.sysml", &text);
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
@@ -43,10 +51,19 @@ fn ftti_round_trips_in_both_forms() {
         }
     }
     found.sort();
-    assert_eq!(found, vec![("WithFtti".to_string(), Some(50)), ("WithoutFtti".to_string(), None)]);
+    assert_eq!(
+        found,
+        vec![
+            ("WithFtti".to_string(), Some(50)),
+            ("WithoutFtti".to_string(), None)
+        ]
+    );
     assert_eq!(collect_tbd_ledger(&lifted.model).len(), 1);
     // The library metadata defs are not lifted; the user package must re-emit identically.
     let again = emit_model(&lifted.model);
-    let goals = |t: &str| t[t.find("package Goals").unwrap()..t.find("library package TbdMetadata").unwrap()].to_string();
+    let goals = |t: &str| {
+        t[t.find("package Goals").unwrap()..t.find("library package TbdMetadata").unwrap()]
+            .to_string()
+    };
     assert_eq!(goals(&again), goals(&text));
 }

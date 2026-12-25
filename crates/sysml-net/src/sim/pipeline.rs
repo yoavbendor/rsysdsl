@@ -26,7 +26,7 @@ pub struct PipelineSummary {
     pub triggered: u64,
     pub emitted: u64,
     pub overrun_drops: u64,
-    #[serde(default, skip_serializing_if = "super::is_zero_u64")]
+    #[serde(default, skip_serializing_if = "super::summary::is_zero_u64")]
     pub stale_ticks: u64,
     pub mean_processing_s: f64,
 }

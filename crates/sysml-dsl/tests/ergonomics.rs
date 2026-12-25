@@ -137,11 +137,23 @@ fn ergonomics_model_compiles_emits_audits_and_lints_clean() {
     let sysml = emit_model(&model);
 
     // Compile-time unit conversions evaluated to exact SI in SysML and Rust Default
-    assert!(sysml.contains("600000.0 [Pa]"), "6.0 * BAR -> 600000.0 [Pa]\n{sysml}");
-    assert!(sysml.contains("7500.0 [W]"), "7.5 * KW -> 7500.0 [W]\n{sysml}");
-    assert!(sysml.contains("133200.0 [J]"), "37.0 * WH -> 133200.0 [J]\n{sysml}");
+    assert!(
+        sysml.contains("600000.0 [Pa]"),
+        "6.0 * BAR -> 600000.0 [Pa]\n{sysml}"
+    );
+    assert!(
+        sysml.contains("7500.0 [W]"),
+        "7.5 * KW -> 7500.0 [W]\n{sysml}"
+    );
+    assert!(
+        sysml.contains("133200.0 [J]"),
+        "37.0 * WH -> 133200.0 [J]\n{sysml}"
+    );
     assert!((subsystems::PumpP40::default().battery_energy.value - 133200.0).abs() < 1e-6);
-    assert!(sysml.contains("172800.0 [s]"), "2.0 * DAY -> 172800.0 [s]\n{sysml}");
+    assert!(
+        sysml.contains("172800.0 [s]"),
+        "2.0 * DAY -> 172800.0 [s]\n{sysml}"
+    );
     assert!((subsystems::PumpP40::default().service_interval.value - 2.0 * DAY).abs() < 1e-6);
 
     // Bare and snake_case redefines emitted as camelCase SysML redefinitions
@@ -154,7 +166,10 @@ fn ergonomics_model_compiles_emits_audits_and_lints_clean() {
 
     // Auto-inserted standard SysML imports
     assert!(sysml.contains("private import SI::*;"), "{sysml}");
-    assert!(sysml.contains("private import ModelingMetadata::*;"), "{sysml}");
+    assert!(
+        sysml.contains("private import ModelingMetadata::*;"),
+        "{sysml}"
+    );
 
     // Strict OMG stdlib audit + lint clean
     let audit = audit_model_with_stdlib("ergonomics", &model, None, None, true);

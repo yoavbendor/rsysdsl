@@ -208,6 +208,10 @@ fn serve_stream<R: Read, W: Write>(
         if trimmed.is_empty() {
             continue;
         }
+        // A web page that posts to this port; the commands would be the body of its request.
+        if trimmed.contains(" HTTP/1.") && !trimmed.starts_with('{') {
+            return;
+        }
         let Some(_until_written) = undelivered.upgrade() else {
             return;
         };

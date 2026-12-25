@@ -33,7 +33,9 @@ fn attr_value(r: &RequirementDef, name: &str) -> Option<f64> {
 fn is_ident(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty()
-        && s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
@@ -54,7 +56,9 @@ pub fn analyze_requirement(r: &RequirementDef) -> RequirementEvidence {
     let mut hollow = Vec::new();
     for c in &r.require_constraints {
         for clause in c.split(&['&', '|', ';'][..]).flat_map(|s| s.split(" and ")) {
-            let clause = clause.trim().trim_matches(|ch| ch == '(' || ch == ')' || ch == '{' || ch == '}');
+            let clause = clause
+                .trim()
+                .trim_matches(|ch| ch == '(' || ch == ')' || ch == '{' || ch == '}');
             for op in ["<=", ">=", "==", "<", ">"] {
                 if let Some((lhs, rhs)) = clause.split_once(op) {
                     let (lhs, rhs) = (lhs.trim(), rhs.trim().trim_start_matches('='));
@@ -108,7 +112,10 @@ mod tests {
         assert_eq!(e.hollow_comparisons.len(), 1);
 
         let r2 = RequirementDef {
-            attributes: vec![attr("maxW", Some("800.0"), false), attr("measuredW", None, true)],
+            attributes: vec![
+                attr("maxW", Some("800.0"), false),
+                attr("measuredW", None, true),
+            ],
             ..r
         };
         assert!(analyze_requirement(&r2).hollow_comparisons.is_empty());

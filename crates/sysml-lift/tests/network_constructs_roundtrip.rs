@@ -6,8 +6,7 @@ use sysml_emit::{emit_model, validate_sysml_units_with_lib};
 use sysml_lift::{compare_sysml_roundtrip, lift_sysml_units};
 
 const LIB: &str = include_str!("../../sysml-net/sysml/SysmlStdNet.sysml");
-const REF: &str =
-    include_str!("../../sysml-net/sysml/NetSensorsRef.sysml");
+const REF: &str = include_str!("../../sysml-net/sysml/NetSensorsRef.sysml");
 
 fn units() -> Vec<(String, String)> {
     vec![
@@ -73,7 +72,11 @@ fn plan_files_roundtrip_losslessly_and_reemit_valid_sysml() {
 
     let diff = compare_sysml_roundtrip(&units(), &[("reemitted.sysml".to_string(), reemitted)]);
     assert!(diff.fidelity_ok && diff.lossless, "{diff:#?}");
-    assert!(diff.total_original_facts > 350, "{}", diff.total_original_facts);
+    assert!(
+        diff.total_original_facts > 350,
+        "{}",
+        diff.total_original_facts
+    );
 }
 
 /// Each mutation deletes one network construct from the "re-emitted" side; the comparator
@@ -199,7 +202,12 @@ package Sys {
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);
     let audit = sysml_emit::audit_model("s", &lifted.model, None);
     // Library templates are not model requirements; the local unsatisfied def still is.
-    assert_eq!(audit.orphan_requirements.len(), 1, "{:?}", audit.orphan_requirements);
+    assert_eq!(
+        audit.orphan_requirements.len(),
+        1,
+        "{:?}",
+        audit.orphan_requirements
+    );
     assert!(audit.orphan_requirements[0].contains("Local"));
 }
 
@@ -215,5 +223,9 @@ package Sys {
 "#;
     let lifted = lift_sysml_units(&[("s.sysml".to_string(), src.to_string())]);
     let audit = sysml_emit::audit_model("s", &lifted.model, None);
-    assert!(audit.orphan_requirements.is_empty(), "{:?}", audit.orphan_requirements);
+    assert!(
+        audit.orphan_requirements.is_empty(),
+        "{:?}",
+        audit.orphan_requirements
+    );
 }

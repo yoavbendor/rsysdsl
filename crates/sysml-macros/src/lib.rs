@@ -31,21 +31,25 @@ use syn::{parse_macro_input, Attribute, Item, ItemEnum, ItemMod, ItemStruct};
 
 mod action_fn;
 mod analysis;
+mod attr_usage;
 mod behavior;
 mod calc;
 mod constant;
+mod def;
 mod expr_transpile;
 mod field_names;
+mod interface;
 mod links;
 mod logic;
 mod machine;
+mod numbers;
 mod package;
 mod part;
 mod port;
 mod product_line;
 mod requirement;
+mod state_enum;
 mod tbd;
-mod numbers;
 mod units_check;
 mod util;
 mod values;
@@ -137,7 +141,7 @@ pub fn port(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn interface(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    port::expand_interface(args.into(), item)
+    interface::expand_interface(args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -226,9 +230,7 @@ pub fn action(args: TokenStream, input: TokenStream) -> TokenStream {
             "#[sysml::action] goes on a `fn` (an action that runs) or a `struct` (a declared one)",
         )),
     };
-    expanded
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
+    expanded.unwrap_or_else(|e| e.to_compile_error()).into()
 }
 
 #[proc_macro_attribute]

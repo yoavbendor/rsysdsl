@@ -214,7 +214,10 @@ pub fn reconcile_model_with_min_coverage(
                             code: "R003".into(),
                             severity: ReconcileSeverity::Info,
                             element: format!("{}::{}", pkg.name, r.name),
-                            message: format!("requirement `{}` has no document provenance citation", r.name),
+                            message: format!(
+                                "requirement `{}` has no document provenance citation",
+                                r.name
+                            ),
                             suggested_fix: format!(
                                 "cite source document in doc/rationale for `{}`",
                                 r.name
@@ -237,7 +240,9 @@ pub fn reconcile_model_with_min_coverage(
     let mut alias_drift_count = 0usize;
 
     for (canonical, ent) in &kg.entities {
-        if model_names.contains(canonical) || model_names_lower.contains_key(&canonical.to_lowercase()) {
+        if model_names.contains(canonical)
+            || model_names_lower.contains_key(&canonical.to_lowercase())
+        {
             matched_entities += 1;
         } else {
             // Check if the model accidentally used one of the non-canonical aliases
@@ -344,7 +349,8 @@ pub fn reconcile_model_with_min_coverage(
                                     severity: ReconcileSeverity::Error,
                                     element: rel.to_string(),
                                     message: format!("corpus document `{rel}` is missing on disk"),
-                                    suggested_fix: "re-fetch corpus or remove stale citations".into(),
+                                    suggested_fix: "re-fetch corpus or remove stale citations"
+                                        .into(),
                                 });
                             }
                             _ => {}
@@ -526,10 +532,22 @@ mod tests {
         assert_eq!(report.summary.alias_drift_count, 1);
         assert_eq!(report.summary.missing_entities, 1);
         assert_eq!(report.summary.unresolved_conflicts, 1);
-        assert!(report.findings.iter().any(|f| f.code == "R001" && f.element == "CompanionSoc"));
-        assert!(report.findings.iter().any(|f| f.code == "R002" && f.element == "PX4IO"));
-        assert!(report.findings.iter().any(|f| f.code == "R003" && f.element == "TestPkg::PX4IO"));
-        assert!(report.findings.iter().any(|f| f.code == "R004" && f.element == "CONFLICT-01"));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "R001" && f.element == "CompanionSoc"));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "R002" && f.element == "PX4IO"));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "R003" && f.element == "TestPkg::PX4IO"));
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "R004" && f.element == "CONFLICT-01"));
 
         // Warnings and info only: with the minimum at 0 the same run passes.
         let relaxed = reconcile_model_with_min_coverage(&model, &kg, None, 0.0);

@@ -4,7 +4,8 @@
 use proc_macro2::TokenStream;
 use syn::{Expr, ExprLit, ItemConst, Lit};
 
-use crate::util::{build_attr_usage_tokens, is_sysml_attr, KvArgs};
+use crate::attr_usage::build_attr_usage_tokens;
+use crate::util::{is_sysml_attr, KvArgs};
 
 pub fn attribute_usage(c: &ItemConst) -> syn::Result<TokenStream> {
     let name = c.ident.to_string().to_lowercase();

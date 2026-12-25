@@ -20,11 +20,11 @@ pub mod prelude {
     pub use crate::units::*;
     pub use sysml_core::{
         AnySubject, Asil, AsilA, AsilB, AsilC, AsilD, AsilDecomposable, AsilLevel, Conjugated,
-        EvaluableRequirement, IndependentFrom, Machine, NoStdTransitionError, Performs, StepOutcome, PortConnectable,
-        Qm, Quantity, Receives, SafetyGoal, Satisfies, SatisfiesSubject, Specializes, SymmetricPort, SysmlActionCore,
-        SysmlCalcCore, SysmlEnumCore, SysmlInterfaceCore, SysmlItemCore, SysmlMachine, SysmlPartCore,
-        SysmlPortCore, SysmlRequirementCore, SysmlStateCore, SysmlVerificationCore, ToScalar,
-        Verifies,
+        EvaluableRequirement, IndependentFrom, Machine, NoStdTransitionError, Performs,
+        PortConnectable, Qm, Quantity, Receives, SafetyGoal, Satisfies, SatisfiesSubject,
+        Specializes, StepOutcome, SymmetricPort, SysmlActionCore, SysmlCalcCore, SysmlEnumCore,
+        SysmlInterfaceCore, SysmlItemCore, SysmlMachine, SysmlPartCore, SysmlPortCore,
+        SysmlRequirementCore, SysmlStateCore, SysmlVerificationCore, ToScalar, Verifies,
     };
     #[cfg(feature = "reflect")]
     pub use sysml_ir::{

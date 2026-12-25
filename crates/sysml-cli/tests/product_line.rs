@@ -13,7 +13,10 @@ fn fixture() -> PathBuf {
 }
 
 fn rsysdsl(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_rsysdsl")).args(args).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rsysdsl"))
+        .args(args)
+        .output()
+        .unwrap();
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -29,23 +32,60 @@ fn lifted(text: &str) -> sysml_ir::Model {
 
 fn assert_valid(label: &str, units: &[(String, String)]) {
     let units: Vec<(String, String)> = units.to_vec();
-    let r = sysml_emit::validate::validate_sysml_units_with_lib(&units, sysml_emit::validate::discover_omg_stdlib().as_deref());
-    assert!(r.valid && r.warning_count == 0, "{label}: {}\n{}", serde_json::to_string_pretty(&r).unwrap(),
-        units.iter().map(|u| u.1.as_str()).collect::<Vec<_>>().join("\n"));
+    let r = sysml_emit::validate::validate_sysml_units_with_lib(
+        &units,
+        sysml_emit::validate::discover_omg_stdlib().as_deref(),
+    );
+    assert!(
+        r.valid && r.warning_count == 0,
+        "{label}: {}\n{}",
+        serde_json::to_string_pretty(&r).unwrap(),
+        units
+            .iter()
+            .map(|u| u.1.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 #[test]
 fn product_matrix_resolves_core_features_variants_and_specific_parts() {
     let f = fixture();
-    let (code, out, err) = rsysdsl(&["product-matrix", "--files", f.to_str().unwrap(), "--format", "json"]);
+    let (code, out, err) = rsysdsl(&[
+        "product-matrix",
+        "--files",
+        f.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
     assert_eq!(code, 0, "{err}");
     let m: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(m["products"], serde_json::json!(["ProductA", "ProductB", "ProductC"]));
-    let row = |u: &str| m["rows"].as_array().unwrap().iter().find(|r| r["usage"] == u).unwrap().clone();
-    assert_eq!(row("baseA")["cells"], serde_json::json!(["core", "core -> BaseAVariantB", "core"]));
-    assert_eq!(row("modA")["cells"], serde_json::json!(["FeatA", "-", "FeatAVariantX -> ModAVariantX"]));
+    assert_eq!(
+        m["products"],
+        serde_json::json!(["ProductA", "ProductB", "ProductC"])
+    );
+    let row = |u: &str| {
+        m["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["usage"] == u)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        row("baseA")["cells"],
+        serde_json::json!(["core", "core -> BaseAVariantB", "core"])
+    );
+    assert_eq!(
+        row("modA")["cells"],
+        serde_json::json!(["FeatA", "-", "FeatAVariantX -> ModAVariantX"])
+    );
     assert_eq!(row("modCRight")["layer"], "FeatB");
-    assert_eq!(row("approvalSticker")["cells"], serde_json::json!(["specific", "-", "-"]));
+    assert_eq!(
+        row("approvalSticker")["cells"],
+        serde_json::json!(["specific", "-", "-"])
+    );
 }
 
 #[test]
@@ -54,7 +94,13 @@ fn fixture_lints_clean_with_product_specific_parts_reported() {
     let (code, out, err) = rsysdsl(&["lint", "--files", f.to_str().unwrap(), "--strict"]);
     assert_eq!(code, 0, "{out}{err}");
     let rep: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let codes: Vec<&str> = rep["findings"].as_array().unwrap().iter().filter_map(|f| f["code"].as_str()).filter(|c| c.starts_with("PL")).collect();
+    let codes: Vec<&str> = rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["code"].as_str())
+        .filter(|c| c.starts_with("PL"))
+        .collect();
     assert_eq!(codes, ["PL004"]);
 }
 
@@ -65,22 +111,50 @@ fn per_product_split_and_variation_views_validate() {
         let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
         let text = sysml_emit::emit_model(&slice);
         assert_valid(p, &[(format!("{p}.sysml"), text.clone())]);
-        for other in ["ProductA", "ProductB", "ProductC"].iter().filter(|o| **o != p) {
-            assert!(!text.contains(&format!("part def {other}")), "{p} slice still has {other}");
+        for other in ["ProductA", "ProductB", "ProductC"]
+            .iter()
+            .filter(|o| **o != p)
+        {
+            assert!(
+                !text.contains(&format!("part def {other}")),
+                "{p} slice still has {other}"
+            );
         }
     }
-    let b = sysml_emit::emit_model(&sysml_emit::product_line::product_slice(&model, "ProductB").unwrap());
-    assert!(!b.contains("part def ModA ") && !b.contains("part def FeatA "), "{b}");
+    let b = sysml_emit::emit_model(
+        &sysml_emit::product_line::product_slice(&model, "ProductB").unwrap(),
+    );
+    assert!(
+        !b.contains("part def ModA ") && !b.contains("part def FeatA "),
+        "{b}"
+    );
     assert!(b.contains("part def BaseAVariantB"));
 
     let split = sysml_emit::emit_packages_separately(&model);
     let names: Vec<&str> = split.iter().map(|(n, _)| n.as_str()).collect();
-    assert!(names.starts_with(&["PumpLineModules", "PumpLineCore", "PumpLineFeatures", "PumpLineProducts"]), "{names:?}");
-    assert_valid("split", &split.iter().map(|(n, t)| (format!("{n}.sysml"), t.clone())).collect::<Vec<_>>());
+    assert!(
+        names.starts_with(&[
+            "PumpLineModules",
+            "PumpLineCore",
+            "PumpLineFeatures",
+            "PumpLineProducts"
+        ]),
+        "{names:?}"
+    );
+    assert_valid(
+        "split",
+        &split
+            .iter()
+            .map(|(n, t)| (format!("{n}.sysml"), t.clone()))
+            .collect::<Vec<_>>(),
+    );
 
     let var = sysml_emit::product_line::with_product_variation(&model).unwrap();
     let text = sysml_emit::emit_model(&var);
-    assert!(text.contains("variation part def PumpCoreProducts"), "{text}");
+    assert!(
+        text.contains("variation part def PumpCoreProducts"),
+        "{text}"
+    );
     assert_valid("variation", &[("variation.sysml".to_string(), text)]);
 }
 

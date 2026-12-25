@@ -5,6 +5,8 @@ use sysml_dsl::prelude::*;
 /// sysml-std library package defining universal physical flows, ports, links, and physics calcs.
 /// Flow items and generic physical links declare units without numeric placeholder defaults so
 /// specializing models never inherit fictional numbers.
+// The formulas become SysML text, where pi is written as a number.
+#[allow(clippy::approx_constant)]
 #[sysml::package(library, name = "SysmlStdFlows")]
 #[sysml::import("ScalarValues::*")]
 pub mod sysml_std_flows {
@@ -333,7 +335,11 @@ pub mod sysml_std_flows {
 
     /// Sensible heating energy: `E = m * c_p * dT`.
     #[sysml::calc]
-    pub fn sensible_heat_energy_j(mass_kg: f64, specific_heat_j_kg_k: f64, delta_temp_k: f64) -> f64 {
+    pub fn sensible_heat_energy_j(
+        mass_kg: f64,
+        specific_heat_j_kg_k: f64,
+        delta_temp_k: f64,
+    ) -> f64 {
         mass_kg * specific_heat_j_kg_k * delta_temp_k
     }
 

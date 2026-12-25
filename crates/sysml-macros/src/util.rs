@@ -4,7 +4,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type};
+use syn::{
+    Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type,
+};
 use sysml_core::units::CONVERSIONS;
 
 /// Extract concatenated Rust `///` doc comments from attributes, if any.
@@ -41,8 +43,12 @@ pub fn is_sysml_attr(attr: &Attribute, name: &str) -> bool {
         .collect();
     match segs.as_slice() {
         [last] => last == name,
-        [first, last] => (first == "sysml" || first == "sysml_macros" || first == "sysml_dsl") && last == name,
-        [.., prev, last] => (prev == "sysml" || prev == "sysml_macros" || prev == "sysml_dsl") && last == name,
+        [first, last] => {
+            (first == "sysml" || first == "sysml_macros" || first == "sysml_dsl") && last == name
+        }
+        [.., prev, last] => {
+            (prev == "sysml" || prev == "sysml_macros" || prev == "sysml_dsl") && last == name
+        }
         _ => false,
     }
 }
@@ -135,8 +141,11 @@ pub fn path_to_sysml_string(path: &Path) -> String {
     }
 }
 
+/// A multiplicity: the lower bound, when it is given, and the upper one.
+pub type Multiplicity = (Option<String>, String);
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
-pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, String)>) {
+pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
         if let Some(last) = tp.path.segments.last() {
             let ident = last.ident.to_string();
@@ -160,7 +169,11 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<(Option<String>, St
                 if let PathArguments::AngleBracketed(args) = &last.arguments {
                     if let Some(GenericArgument::Type(inner)) = args.args.first() {
                         let (inner_name, conj, _) = analyze_rust_type(inner);
-                        return (inner_name, conj, Some((Some("0".to_string()), "1".to_string())));
+                        return (
+                            inner_name,
+                            conj,
+                            Some((Some("0".to_string()), "1".to_string())),
+                        );
                     }
                 }
             }
@@ -359,8 +372,10 @@ impl Parse for KvArgs {
                                 ),
                             ));
                         };
-                        out.conv_units.push((key_str.clone(), si_unit, cname, unit_id.span()));
-                        out.strings.push((key_str, format_si_value(num_val * factor)));
+                        out.conv_units
+                            .push((key_str.clone(), si_unit, cname, unit_id.span()));
+                        out.strings
+                            .push((key_str, format_si_value(num_val * factor)));
                     } else {
                         out.strings.push((key_str, raw_s));
                     }
@@ -484,7 +499,7 @@ impl KvArgs {
 }
 
 /// Parse a multiplicity string such as `"*"`, `"1..*"`, `"0..2"`, `"3"`.
-pub fn parse_multiplicity_str(s: &str) -> (Option<String>, String) {
+pub fn parse_multiplicity_str(s: &str) -> Multiplicity {
     let trimmed = s.trim().trim_start_matches('[').trim_end_matches(']');
     if let Some((l, u)) = trimmed.split_once("..") {
         (Some(l.trim().to_string()), u.trim().to_string())
@@ -493,8 +508,8 @@ pub fn parse_multiplicity_str(s: &str) -> (Option<String>, String) {
     }
 }
 
-/// Quote an `Option<(Option<String>, String)>` as `Option<sysml_ir::Multiplicity>`.
-pub fn quote_opt_mult(opt: &Option<(Option<String>, String)>) -> TokenStream {
+/// Quote an `Option<Multiplicity>` as `Option<sysml_ir::Multiplicity>`.
+pub fn quote_opt_mult(opt: &Option<Multiplicity>) -> TokenStream {
     match opt {
         Some((lower, upper)) => {
             let l = quote_opt_str(lower);
@@ -595,7 +610,7 @@ pub fn reflect_cfg(is_no_std: bool) -> TokenStream {
 }
 
 /// Parse `#[sysml::comment("...")]` or `#[sysml::comment(name = "...", body = "...")]`.
-pub fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>, String)>> {
+fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>, String)>> {
     let mut out = Vec::new();
     for attr in attrs {
         if is_sysml_attr(attr, "comment") {
@@ -619,7 +634,10 @@ pub fn extract_comments(attrs: &[Attribute]) -> syn::Result<Vec<(Option<String>,
 
 /// Parse `#refinement dependency` helper attributes:
 /// `#[sysml::refines(supplier = "Pkg::Target")]` or `#[sysml::refines(client = "...", supplier = "...")]`
-pub fn extract_refinements(attrs: &[Attribute], default_client: &str) -> syn::Result<Vec<(String, String)>> {
+fn extract_refinements(
+    attrs: &[Attribute],
+    default_client: &str,
+) -> syn::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     for attr in attrs {
         if is_sysml_attr(attr, "refines") {
@@ -628,217 +646,15 @@ pub fn extract_refinements(attrs: &[Attribute], default_client: &str) -> syn::Re
                 .get_str("client")
                 .unwrap_or_else(|| default_client.to_string());
             let supplier = args.get_str("supplier").ok_or_else(|| {
-                syn::Error::new_spanned(attr, "expected `supplier = \"...\"` in #[sysml::refines(...)]")
+                syn::Error::new_spanned(
+                    attr,
+                    "expected `supplier = \"...\"` in #[sysml::refines(...)]",
+                )
             })?;
             out.push((client, supplier));
         }
     }
     Ok(out)
-}
-
-/// Parse `#[sysml::attr(...)]` on a struct field into an IR builder token stream.
-pub fn build_attr_usage_tokens(
-    field_name_rust: &str,
-    field_ty: &Type,
-    attrs: &[Attribute],
-) -> syn::Result<TokenStream> {
-    let doc = extract_doc(attrs);
-    let doc_tok = quote_opt_str(&doc);
-    let mut kv = KvArgs::default();
-    let mut attr_span = syn::spanned::Spanned::span(field_ty);
-    for attr in attrs {
-        if is_sysml_attr(attr, "attr") {
-            attr_span = syn::spanned::Spanned::span(attr);
-            if let Meta::List(_) = &attr.meta {
-                kv = attr.parse_args()?;
-            }
-        }
-    }
-    if let Some((key, e)) = kv.exprs.first() {
-        return Err(syn::Error::new_spanned(
-            e,
-            format!(
-                "`{key}` of attribute `{field_name_rust}` is not a literal\n\
-                 help: write a number, text or `Enum::Variant`; an expression needs a `values` type (`#[sysml::part(values)]`)"
-            ),
-        ));
-    }
-    crate::units_check::require_unit_decl(&kv, field_name_rust, field_ty, attr_span)?;
-    if kv.get_str("tbd_value").is_some() {
-        if let Some(key) = ["default", "value", "expr"].into_iter().find(|k| kv.get_str(k).is_some()) {
-            return Err(syn::Error::new(
-                kv.get_str_span(key).unwrap_or(attr_span),
-                format!(
-                    "attribute `{field_name_rust}` has both `tbd_value` and `{key}`\n\
-                     help: `tbd_value = \"reason\"` means the value is not in the source yet: remove `{key} = ...`, \
-                     or remove `tbd_value` if the source states the value"
-                ),
-            ));
-        }
-    }
-    let mut tbd_marks = crate::tbd::attr_marks(&kv, attr_span)?;
-    tbd_marks.extend(crate::tbd::extract_tbd_marks(attrs)?);
-    let tbd_tok = crate::tbd::quote_marks(&tbd_marks);
-    let name_override = extract_sysml_name_override(attrs)?.or_else(|| kv.get_str("name"));
-    let mut redefines: Vec<String> = kv
-        .get_all_str("redefines")
-        .into_iter()
-        .map(normalize_redefines_name)
-        .collect();
-    if redefines.is_empty() && kv.has_flag("redefines") {
-        redefines.push(snake_to_camel(field_name_rust));
-    }
-    let subsets = kv.get_all_str("subsets");
-    let is_keywordless = kv.has_flag("keywordless");
-    let is_evidence = kv.has_flag("evidence");
-    let is_anonymous_redef = kv.has_flag("anonymous")
-        || (!redefines.is_empty() && name_override.is_none() && kv.get_str("keep_name").is_none())
-        || (is_keywordless && !subsets.is_empty() && name_override.is_none() && kv.get_str("keep_name").is_none());
-
-    let attr_name: Option<String> = if is_anonymous_redef {
-        None
-    } else {
-        Some(name_override.unwrap_or_else(|| snake_to_camel(field_name_rust)))
-    };
-
-    let (rust_ty_name, _, rust_mult) = analyze_rust_type(field_ty);
-    let explicit_ty = kv.get_str("ty").or_else(|| kv.get_str("type"));
-    let is_text = matches!(explicit_ty.as_deref(), Some("String" | "ScalarValues::String"))
-        || (explicit_ty.is_none() && rust_ty_name == "String");
-    let type_name: Option<String> = if let Some(t) = explicit_ty {
-        if t.is_empty() { None } else { Some(t) }
-    } else if !subsets.is_empty() || !redefines.is_empty() || is_keywordless {
-        // In SysML v2, `attribute mass :> ISQ::mass`, `attribute :>> dryMass = 2100 [kg]`,
-        // or `:> influenceLevel = ...` does not also emit `: Real`.
-        None
-    } else {
-        Some(rust_ty_name)
-    };
-
-    let mult = kv
-        .get_str("mult")
-        .map(|m| parse_multiplicity_str(&m))
-        .or(rust_mult);
-
-    let value_kind = match kv.get_str("value_kind").as_deref() {
-        Some("initial") => quote!(::sysml_dsl::ir::ValueKind::Initial),
-        Some("default") => quote!(::sysml_dsl::ir::ValueKind::Default),
-        Some("default_initial") => quote!(::sysml_dsl::ir::ValueKind::DefaultInitial),
-        _ => {
-            if kv.get_str("default").is_some() || kv.get_path("default").is_some() {
-                quote!(::sysml_dsl::ir::ValueKind::Default)
-            } else {
-                quote!(::sysml_dsl::ir::ValueKind::Bound)
-            }
-        }
-    };
-
-    let value = kv
-        .get_str("value")
-        .or_else(|| kv.get_str("default"))
-        .or_else(|| kv.get_str("expr"))
-        .or_else(|| enum_literal_value(kv.get_path("value").or_else(|| kv.get_path("default"))))
-        .map(|v| if is_text { string_literal(&v) } else { v });
-    let unit = kv.get_str("unit");
-    crate::units_check::validate_unit_kv(&kv)?;
-    for (k, expected_si, cname, sp) in &kv.conv_units {
-        if k == "default" || k == "value" {
-            match unit.as_deref() {
-                Some(u) if u == *expected_si => {}
-                Some(u) => {
-                    return Err(syn::Error::new(
-                        *sp,
-                        format!(
-                            "conversion constant `{cname}` produces SI unit `{expected_si}`, \
-                             but attribute `{field_name_rust}` declares `unit = \"{u}\"`\n\
-                             help: change to `unit = \"{expected_si}\"` or use a constant matching `{u}`"
-                        ),
-                    ));
-                }
-                None => {
-                    return Err(syn::Error::new(
-                        *sp,
-                        format!(
-                            "conversion constant `{cname}` produces SI unit `{expected_si}`, \
-                             so attribute `{field_name_rust}` must declare `unit = \"{expected_si}\"`"
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    let budget_tok = match crate::units_check::budget_role(&kv, field_name_rust, attr_span)? {
-        Some(v) => {
-            let id = syn::Ident::new(v, proc_macro2::Span::call_site());
-            quote!(::std::option::Option::Some(::sysml_dsl::ir::BudgetRole::#id))
-        }
-        None => quote!(::std::option::Option::None),
-    };
-
-    let budget_aggregate = kv.has_flag("budget_aggregate");
-    if budget_aggregate
-        && !matches!(
-            kv.get_str("budget").as_deref().map(str::trim),
-            Some("mass" | "power" | "waste_heat" | "cost")
-        )
-    {
-        return Err(syn::Error::new(
-            attr_span,
-            format!(
-                "`budget_aggregate` on attribute `{field_name_rust}` needs an additive budget role\n\
-                 help: add budget = \"mass\" | \"power\" | \"waste_heat\" | \"cost\" (the value then replaces the subtree's contributions of that role)"
-            ),
-        ));
-    }
-    let name_tok = quote_opt_str(&attr_name);
-    let ty_tok = quote_opt_str(&type_name);
-    let subsets_tok = quote_vec_str(&subsets);
-    let redefines_tok = quote_vec_str(&redefines);
-    let mult_tok = quote_opt_mult(&mult);
-    let enum_path = if kv.get_str("value").or_else(|| kv.get_str("default")).or_else(|| kv.get_str("expr")).is_none() {
-        kv.get_path("value").or_else(|| kv.get_path("default")).filter(|p| enum_literal_value(Some(p.clone())).is_some())
-    } else {
-        None
-    };
-    let val_tok = match (&enum_path, &value) {
-        // an enum variant with `#[sysml::name("802.11b")]` is referred to by that name: `enum_def` gives the label
-        // through an inherent method; any other type falls back to the trait, and to the name derived here
-        (Some(path), Some(v)) => {
-            let ty = path.segments[path.segments.len() - 2].ident.to_string();
-            quote!(::std::option::Option::Some({
-                #[allow(unused_imports)]
-                use ::sysml_dsl::core_contracts::SysmlEnumLabelFallback as _;
-                ::sysml_dsl::ir::__enum_value(#ty, (#path).__sysml_label(), #v)
-            }))
-        }
-        _ => quote_opt_str(&value),
-    };
-    let unit_tok = quote_opt_str(&unit);
-    let short_name = quote_opt_str(&kv.get_str("short_name"));
-    let (is_private, is_nonunique) = (kv.has_flag("private"), kv.has_flag("nonunique"));
-
-    Ok(quote! {
-        ::sysml_dsl::ir::AttributeUsage {
-            short_name: #short_name,
-            name: #name_tok,
-            is_private: #is_private,
-            is_nonunique: #is_nonunique,
-            type_name: #ty_tok,
-            subsets: #subsets_tok,
-            redefines: #redefines_tok,
-            multiplicity: #mult_tok,
-            value_kind: #value_kind,
-            value: #val_tok,
-            unit: #unit_tok,
-            doc: #doc_tok,
-            is_keywordless: #is_keywordless,
-            nested_attributes: ::std::vec![],
-            is_evidence: #is_evidence,
-            tbd: #tbd_tok,
-            budget_role: #budget_tok,
-            budget_aggregate: #budget_aggregate,
-        }
-    })
 }
 
 /// Returns `true` if `#[derive(..., Default, ...)]` is already present on `attrs`.
@@ -888,8 +704,8 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
         let unit = kv.get_str("unit").unwrap_or_default();
         // `default = Mode::CutThrough`: that variant
         let variant = kv.get_path("value").or_else(|| kv.get_path("default"));
-        if let Some(path) =
-            variant.filter(|p| raw_val.is_none() && enum_literal_value(Some(p.clone())).is_some())
+        if let Some(path) = variant
+            .filter(|p| raw_val.is_none() && crate::attr_usage::enum_literal_value(p).is_some())
         {
             field_inits.push(quote!(#fname: #path));
             continue;
@@ -997,32 +813,51 @@ fn is_prim_ident(ty: &Type, name: &str) -> bool {
     false
 }
 
-/// `default = Destination::EarthOrbit` (an `#[sysml::enum_def]` variant) as the SysML literal
-/// `Destination::earthorbit`, named the way `#[sysml::enum_def]` names its literals.
-/// A `String` attribute's value as a SysML string literal: `"Flight 7"` -> `"\"Flight 7\""`.
-/// A value already in double quotes is kept, so `default = "\"x\""` still works.
-fn string_literal(v: &str) -> String {
-    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
-        return v.to_string();
+/// `CoastDown` as `coastDown`.
+pub fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
     }
-    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn enum_literal_value(path: Option<Path>) -> Option<String> {
-    let path = path?;
-    let n = path.segments.len();
-    if n < 2 {
-        return None;
+/// `#[sysml::comment(...)]`, as the comments of the model.
+pub fn comment_tokens(attrs: &[Attribute]) -> syn::Result<Vec<TokenStream>> {
+    let comments = extract_comments(attrs)?;
+    let tokens = comments.iter().map(|(name, body)| {
+        let name = quote_opt_str(name);
+        quote! {
+            ::sysml_dsl::ir::Comment {
+                name: #name,
+                body: ::std::string::String::from(#body),
+            }
+        }
+    });
+    Ok(tokens.collect())
+}
+
+/// `#[sysml::refines(...)]`, as the dependencies of the model.
+pub fn refinement_tokens(attrs: &[Attribute], client: &str) -> syn::Result<Vec<TokenStream>> {
+    let refinements = extract_refinements(attrs, client)?;
+    let tokens = refinements.iter().map(|(client, supplier)| {
+        quote! {
+            ::sysml_dsl::ir::RefinementDependency {
+                client: ::std::string::String::from(#client),
+                supplier: ::std::string::String::from(#supplier),
+            }
+        }
+    });
+    Ok(tokens.collect())
+}
+
+/// The types in `#[sysml::specializes(A, B)]`.
+pub fn specialized(attrs: &[Attribute]) -> syn::Result<Vec<Path>> {
+    let mut out = Vec::new();
+    for attr in attrs {
+        if is_sysml_attr(attr, "specializes") {
+            out.extend(attr.parse_args::<PathList>()?.paths);
+        }
     }
-    let ty = path.segments[n - 2].ident.to_string();
-    let var = path.segments[n - 1].ident.to_string();
-    let upper = |x: &str| x.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-    // `Type::Variant` only: not a `module::CONST` path, nor an associated `Type::MAX_X` constant (a
-    // single capital letter, `MissionType::C`, is a variant).
-    let is_const = var.len() > 1 && var.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    if !upper(&ty) || !upper(&var) || is_const {
-        return None;
-    }
-    let lit = snake_to_camel(&path.segments[n - 1].ident.to_string().to_lowercase());
-    Some(format!("{ty}::{lit}"))
+    Ok(out)
 }

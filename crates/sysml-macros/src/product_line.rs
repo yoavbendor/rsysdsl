@@ -119,7 +119,9 @@ impl Parse for PlArgs {
                     other => {
                         return Err(syn::Error::new(
                             key.span(),
-                            format!("unknown key `{other} = ...`; expected core, variant_of or name"),
+                            format!(
+                                "unknown key `{other} = ...`; expected core, variant_of or name"
+                            ),
                         ))
                     }
                 }
@@ -129,7 +131,9 @@ impl Parse for PlArgs {
                     other => {
                         return Err(syn::Error::new(
                             key.span(),
-                            format!("unknown flag `{other}`; expected abstract, no_std or individual"),
+                            format!(
+                                "unknown flag `{other}`; expected abstract, no_std or individual"
+                            ),
                         ))
                     }
                 }
@@ -162,7 +166,12 @@ fn last_ident(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn mark_tokens(role: &str, variant_of: Option<&Path>, requires: &[Path], excludes: &[Path]) -> TokenStream {
+fn mark_tokens(
+    role: &str,
+    variant_of: Option<&Path>,
+    requires: &[Path],
+    excludes: &[Path],
+) -> TokenStream {
     let names = |v: &[Path]| -> Vec<String> { v.iter().map(path_to_sysml_string).collect() };
     let vo = match variant_of {
         Some(p) => {
@@ -282,29 +291,63 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
             }
         }
         PlAttr::Core => {
-            reject(a.core.is_some() || a.variant_of.is_some() || !a.features.is_empty() || !a.requires.is_empty() || !a.excludes.is_empty() || !a.adapt.is_empty(),
-                &ident, "#[sysml::product_core] takes no arguments: its parts are the base modules")?;
+            reject(
+                a.core.is_some()
+                    || a.variant_of.is_some()
+                    || !a.features.is_empty()
+                    || !a.requires.is_empty()
+                    || !a.excludes.is_empty()
+                    || !a.adapt.is_empty(),
+                &ident,
+                "#[sysml::product_core] takes no arguments: its parts are the base modules",
+            )?;
             passthrough.push(quote!(abstract));
             extra.push(quote!(impl #cc::PlCore for #ident {}));
             (mark_tokens("core", None, &[], &[]), true)
         }
         PlAttr::Feature => {
-            reject(!a.features.is_empty(), &ident, "#[sysml::feature] takes `core = C` or `variant_of = F`, not features(...)")?;
+            reject(
+                !a.features.is_empty(),
+                &ident,
+                "#[sysml::feature] takes `core = C` or `variant_of = F`, not features(...)",
+            )?;
             passthrough.push(quote!(abstract));
-            let names_req: Vec<TokenStream> = a.requires.iter().map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME)).collect();
-            let names_exc: Vec<TokenStream> = a.excludes.iter().map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME)).collect();
-            let feature_checks = a.requires.iter().chain(a.excludes.iter()).map(|p| quote!(
-                const _: fn() = || { fn f<F: #cc::PlFeature + ?Sized>() {} f::<#p>(); };
-            ));
+            let names_req: Vec<TokenStream> = a
+                .requires
+                .iter()
+                .map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME))
+                .collect();
+            let names_exc: Vec<TokenStream> = a
+                .excludes
+                .iter()
+                .map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME))
+                .collect();
+            let feature_checks = a.requires.iter().chain(a.excludes.iter()).map(|p| {
+                quote!(
+                    const _: fn() = || { fn f<F: #cc::PlFeature + ?Sized>() {} f::<#p>(); };
+                )
+            });
             extra.push(quote!(#(#feature_checks)*));
             if let Some(parent) = &a.variant_of {
-                reject(a.core.is_some(), &ident, "a product feature variant takes its core from `variant_of`; drop `core = ...`")?;
+                reject(
+                    a.core.is_some(),
+                    &ident,
+                    "a product feature variant takes its core from `variant_of`; drop `core = ...`",
+                )?;
                 specializes.push(parent.clone());
                 let core_ty = quote!(<#parent as #cc::PlFeature>::Core);
                 aliases.push(("core".to_string(), core_ty.clone()));
                 aliases.push((camel_to_snake(&last_ident(parent)), quote!(#parent)));
-                let req = if a.requires.is_empty() { quote!(<#parent as #cc::PlFeature>::REQUIRES) } else { quote!(&[#(#names_req),*]) };
-                let exc = if a.excludes.is_empty() { quote!(<#parent as #cc::PlFeature>::EXCLUDES) } else { quote!(&[#(#names_exc),*]) };
+                let req = if a.requires.is_empty() {
+                    quote!(<#parent as #cc::PlFeature>::REQUIRES)
+                } else {
+                    quote!(&[#(#names_req),*])
+                };
+                let exc = if a.excludes.is_empty() {
+                    quote!(<#parent as #cc::PlFeature>::EXCLUDES)
+                } else {
+                    quote!(&[#(#names_exc),*])
+                };
                 extra.push(quote! {
                     impl #cc::PlFeature for #ident {
                         type Core = #core_ty;
@@ -315,7 +358,10 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
                 });
                 let home = quote!(#parent);
                 extra.push(adapt_fields(&mut item, &a.adapt, &home, &aliases)?);
-                (mark_tokens("feature_variant", Some(parent), &a.requires, &a.excludes), true)
+                (
+                    mark_tokens("feature_variant", Some(parent), &a.requires, &a.excludes),
+                    true,
+                )
             } else {
                 reject(!a.adapt.is_empty(), &ident, "`adapt(...)` belongs on a product or on a product feature variant (`variant_of = F`)")?;
                 let core = require(&a.core, attr, "core", &ident)?;
@@ -348,7 +394,11 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
                 impl #cc::PlProduct for #ident { type Core = #core; }
             });
             let pname = ident.to_string();
-            let sel: Vec<TokenStream> = a.features.iter().map(|f| quote!(<#f as #cc::PlFeature>::NAMES)).collect();
+            let sel: Vec<TokenStream> = a
+                .features
+                .iter()
+                .map(|f| quote!(<#f as #cc::PlFeature>::NAMES))
+                .collect();
             for f in &a.features {
                 let fname = path_to_sysml_string(f);
                 let msg_req = format!("product `{pname}` selects product feature `{fname}`, which `requires(...)` a product feature `{pname}` does not select: add it to features(...)");
@@ -368,13 +418,17 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
         }
     };
     if !specializes.is_empty() {
-        item.attrs.push(syn::parse_quote!(#[sysml::specializes(#(#specializes),*)]));
+        item.attrs
+            .push(syn::parse_quote!(#[sysml::specializes(#(#specializes),*)]));
     }
     // A `#[sysml::part(...)]` left on the struct would expand twice.
     if let Some(a) = item.attrs.iter().find(|a| is_sysml_attr(a, "part")) {
         return Err(syn::Error::new_spanned(
             a,
-            format!("{} already makes this a part: remove `#[sysml::part]`", attr.label()),
+            format!(
+                "{} already makes this a part: remove `#[sysml::part]`",
+                attr.label()
+            ),
         ));
     }
     let ctx = PlContext {

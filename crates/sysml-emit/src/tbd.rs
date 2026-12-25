@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use sysml_ir::{
-    AttributeUsage, ConnectionUsage, Model, Package, PackageMember, PartUsage, StateUsage,
-    TbdKind, TbdMark, TbdPhase, Transition,
+    AttributeUsage, ConnectionUsage, Model, Package, PackageMember, PartUsage, StateUsage, TbdKind,
+    TbdMark, TbdPhase, Transition,
 };
 
 /// One row of the TBD ledger.
@@ -163,7 +163,9 @@ fn walk_package(pkg: &Package, prefix: &str, out: &mut Vec<TbdEntry>) {
                 walk_connections(&p.connections, &path, out);
                 walk_states(&p.exhibit_states, &path, out);
             }
-            PackageMember::PartUsage(p) => walk_part_usages(std::slice::from_ref(p), &pkg_path, out),
+            PackageMember::PartUsage(p) => {
+                walk_part_usages(std::slice::from_ref(p), &pkg_path, out)
+            }
             PackageMember::PortDef(p) => {
                 let path = join(&pkg_path, &p.name);
                 push(out, &path, &p.tbd);
@@ -284,7 +286,10 @@ pub fn check_tbd_ratchet(baseline: &TbdLedger, current: &TbdLedger) -> TbdRatche
     let cur_keys: std::collections::BTreeSet<_> = current.entries.iter().map(key).collect();
     let mut rose = Vec::new();
     if current.tbd_count > baseline.tbd_count {
-        rose.push(format!("total: {} -> {}", baseline.tbd_count, current.tbd_count));
+        rose.push(format!(
+            "total: {} -> {}",
+            baseline.tbd_count, current.tbd_count
+        ));
     }
     for k in TbdKind::ALL {
         let b = baseline.by_kind.get(k.as_str()).copied().unwrap_or(0);

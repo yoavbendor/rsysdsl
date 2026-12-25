@@ -132,17 +132,21 @@ pub fn elevate_model(model: &Model) -> ElevateReport {
             let mut best_std: Option<(usize, String)> = None;
             for (std_name, std_feats) in &std_bases {
                 let overlap = common.intersection(std_feats).count();
-                if overlap > 0 && overlap * 2 >= common.len() {
-                    if best_std.as_ref().is_none_or(|(b, _)| overlap > *b) {
-                        best_std = Some((overlap, std_name.clone()));
-                    }
+                let is_better = best_std.as_ref().is_none_or(|(b, _)| overlap > *b);
+                if overlap > 0 && overlap * 2 >= common.len() && is_better {
+                    best_std = Some((overlap, std_name.clone()));
                 }
             }
 
             let suggested_base = suggest_base_name(&member_names);
             let matching_std_base = best_std.map(|(_, n)| n);
-            let suggested_rust_dsl =
-                render_elevate_snippet(&suggested_base, matching_std_base.as_deref(), &member_names, &shared_attrs, &shared_ports);
+            let suggested_rust_dsl = render_elevate_snippet(
+                &suggested_base,
+                matching_std_base.as_deref(),
+                &member_names,
+                &shared_attrs,
+                &shared_ports,
+            );
 
             proposals.push(ElevateProposal {
                 suggested_base,
@@ -253,8 +257,14 @@ fn std_part_aspects(name: &str) -> &'static [ModelAspect] {
         "ResistiveHeater" | "RadiativeEmitterLoad" => &[Thermal],
         "ThermalEnclosure" | "AmbientEnvironment" | "DeepSpaceSink" => &[Thermal],
         "CoolingFan" => &[Thermal, Mechanics],
-        "StructuralFrame" | "ElectricMotor" | "MechanicalTransmission" | "FluidPump"
-        | "FluidValve" | "FluidDistributor" | "RotatingWheel" | "FrictionBrake" => &[Mechanics],
+        "StructuralFrame"
+        | "ElectricMotor"
+        | "MechanicalTransmission"
+        | "FluidPump"
+        | "FluidValve"
+        | "FluidDistributor"
+        | "RotatingWheel"
+        | "FrictionBrake" => &[Mechanics],
         "SafetyInterlockSwitch" => &[Safety],
         "Microcontroller" | "SensorBase" => &[Comms],
         "TemperatureSensor" => &[Thermal],
@@ -267,11 +277,25 @@ fn unit_aspect(unit: &str) -> Option<ModelAspect> {
     use sysml_core::units::parse_unit;
     let d = parse_unit(unit.trim())?.dim;
     let is = |r: &str| parse_unit(r).is_some_and(|x| x.dim.eq(d));
-    if ["K", "W/K", "J/K", "W/(m*K)", "W/m^2", "W/(m^2*K)", "J/(kg*K)"].iter().any(|r| is(r)) {
+    if [
+        "K",
+        "W/K",
+        "J/K",
+        "W/(m*K)",
+        "W/m^2",
+        "W/(m^2*K)",
+        "J/(kg*K)",
+    ]
+    .iter()
+    .any(|r| is(r))
+    {
         Some(ModelAspect::Thermal)
     } else if ["V", "A", "Ω", "C", "F", "H", "S"].iter().any(|r| is(r)) {
         Some(ModelAspect::Power)
-    } else if ["N", "N*m", "kg/s", "m^3/s", "Pa", "m/s", "m/s^2"].iter().any(|r| is(r)) {
+    } else if ["N", "N*m", "kg/s", "m^3/s", "Pa", "m/s", "m/s^2"]
+        .iter()
+        .any(|r| is(r))
+    {
         Some(ModelAspect::Mechanics)
     } else if is("s") {
         Some(ModelAspect::Latency)
@@ -289,7 +313,12 @@ struct TypeIndex<'a> {
 }
 
 fn simple(n: &str) -> &str {
-    n.trim().trim_start_matches('~').rsplit("::").next().unwrap_or(n).trim()
+    n.trim()
+        .trim_start_matches('~')
+        .rsplit("::")
+        .next()
+        .unwrap_or(n)
+        .trim()
 }
 
 impl<'a> TypeIndex<'a> {
@@ -319,7 +348,11 @@ impl<'a> TypeIndex<'a> {
             std_part_names: BTreeSet::new(),
         };
         for std in [false, true] {
-            for pkg in model.packages.iter().filter(|p| is_sysml_std_package(p) == std) {
+            for pkg in model
+                .packages
+                .iter()
+                .filter(|p| is_sysml_std_package(p) == std)
+            {
                 walk(pkg, std, &mut ix);
             }
         }
@@ -361,7 +394,11 @@ impl<'a> TypeIndex<'a> {
         }
     }
 
-    fn interface_aspects(&self, def: &sysml_ir::InterfaceDef, depth: usize) -> BTreeSet<ModelAspect> {
+    fn interface_aspects(
+        &self,
+        def: &sysml_ir::InterfaceDef,
+        depth: usize,
+    ) -> BTreeSet<ModelAspect> {
         let mut out = BTreeSet::new();
         for end in &def.ends {
             self.port_aspects(&end.type_name, 0, &mut out);
@@ -453,7 +490,10 @@ pub fn classify_model(model: &Model) -> AspectClassification {
             match m {
                 PackageMember::PartDef(p) => {
                     let mut asp = ix.part_aspects(p);
-                    if p.satisfies.iter().any(|s| safety_reqs.contains(simple(&s.requirement))) {
+                    if p.satisfies
+                        .iter()
+                        .any(|s| safety_reqs.contains(simple(&s.requirement)))
+                    {
                         asp.insert(ModelAspect::Safety);
                     }
                     for s in &p.satisfies {
@@ -571,11 +611,8 @@ pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<Str
                                 .iter()
                                 .any(|t| kept_part_types.contains(simple(t)))
                         });
-                        let kept_fields: BTreeSet<&str> = sp
-                            .parts
-                            .iter()
-                            .filter_map(|c| c.name.as_deref())
-                            .collect();
+                        let kept_fields: BTreeSet<&str> =
+                            sp.parts.iter().filter_map(|c| c.name.as_deref()).collect();
                         let own_ports: BTreeSet<&str> =
                             sp.ports.iter().map(|pt| pt.name.as_str()).collect();
                         sp.connections.retain(|conn| {
@@ -591,12 +628,16 @@ pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<Str
                 }
                 PackageMember::RequirementDef(r) => {
                     if has(&cls.requirements, &r.name) {
-                        sliced_pkg.members.push(PackageMember::RequirementDef(r.clone()));
+                        sliced_pkg
+                            .members
+                            .push(PackageMember::RequirementDef(r.clone()));
                     }
                 }
                 PackageMember::InterfaceDef(i) => {
                     if i.is_abstract || has(&cls.interfaces, &i.name) {
-                        sliced_pkg.members.push(PackageMember::InterfaceDef(i.clone()));
+                        sliced_pkg
+                            .members
+                            .push(PackageMember::InterfaceDef(i.clone()));
                     }
                 }
                 // Keep ItemDefs, PortDefs, EnumDefs, StateDefs, Calcs so references remain valid
@@ -729,25 +770,42 @@ mod tests {
         // the transceiver is unclassifiable (a frequency says nothing about the aspect).
         pkg.members.push(PackageMember::PartDef(PartDef {
             name: "WashHeater".into(),
-            attributes: vec![AttributeUsage { unit: Some("K".into()), ..attr("maxElementTemp") }],
+            attributes: vec![AttributeUsage {
+                unit: Some("K".into()),
+                ..attr("maxElementTemp")
+            }],
             ..Default::default()
         }));
         pkg.members.push(PackageMember::PartDef(PartDef {
             name: "CanBusTransceiver".into(),
-            attributes: vec![AttributeUsage { unit: Some("Hz".into()), ..attr("baudRate") }],
+            attributes: vec![AttributeUsage {
+                unit: Some("Hz".into()),
+                ..attr("baudRate")
+            }],
             ..Default::default()
         }));
         // A part named like a heater but with nothing thermal about it is not kept.
         pkg.members.push(PackageMember::PartDef(PartDef {
             name: "HeatShieldLabel".into(),
-            attributes: vec![AttributeUsage { unit: Some("m".into()), ..attr("width") }],
+            attributes: vec![AttributeUsage {
+                unit: Some("m".into()),
+                ..attr("width")
+            }],
             ..Default::default()
         }));
         pkg.members.push(PackageMember::PartDef(PartDef {
             name: "SystemTop".into(),
             parts: vec![
-                PartUsage { name: Some("heater".into()), type_names: vec!["WashHeater".into()], ..Default::default() },
-                PartUsage { name: Some("canTx".into()), type_names: vec!["CanBusTransceiver".into()], ..Default::default() },
+                PartUsage {
+                    name: Some("heater".into()),
+                    type_names: vec!["WashHeater".into()],
+                    ..Default::default()
+                },
+                PartUsage {
+                    name: Some("canTx".into()),
+                    type_names: vec!["CanBusTransceiver".into()],
+                    ..Default::default()
+                },
             ],
             connections: vec![ConnectionUsage {
                 kind: ConnectionKind::Connection,
@@ -772,7 +830,10 @@ mod tests {
         assert!(!kept_names.contains(&"CanBusTransceiver".to_string()));
         assert!(!kept_names.contains(&"HeatShieldLabel".to_string()));
         let (_, unclassified) = slice_model_report(&model, ModelAspect::Thermal);
-        assert!(unclassified.contains(&"SliceTest::CanBusTransceiver".to_string()), "{unclassified:?}");
+        assert!(
+            unclassified.contains(&"SliceTest::CanBusTransceiver".to_string()),
+            "{unclassified:?}"
+        );
         assert!(unclassified.contains(&"SliceTest::HeatShieldLabel".to_string()));
     }
 }

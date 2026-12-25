@@ -62,7 +62,10 @@ fn tbd_value_blanks_inherited_std_default_and_passes_strict_audit() {
         sysml_emit::discover_omg_stdlib().as_deref(),
     );
     assert!(report.stdlib_loaded);
-    assert!(report.error_count == 0 && report.warning_count == 0, "{report:#?}");
+    assert!(
+        report.error_count == 0 && report.warning_count == 0,
+        "{report:#?}"
+    );
 
     let ledger = sysml_emit::collect_tbd_ledger(&model);
     assert_eq!(ledger.len(), 1, "{ledger:#?}");
@@ -77,7 +80,13 @@ fn tbd_value_blanks_inherited_std_default_and_passes_strict_audit() {
         .collect();
     assert_eq!(inherited.len(), 1, "{lint:#?}");
     let msg = &inherited[0].message;
-    assert!(!msg.contains("nominalVoltage"), "blanked by tbd_value: {msg}");
-    assert!(!msg.contains("mainsFrequency"), "redefined with the source value: {msg}");
+    assert!(
+        !msg.contains("nominalVoltage"),
+        "blanked by tbd_value: {msg}"
+    );
+    assert!(
+        !msg.contains("mainsFrequency"),
+        "redefined with the source value: {msg}"
+    );
     assert!(msg.contains("maxCurrent"), "still inherited: {msg}");
 }

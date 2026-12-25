@@ -1,0 +1,178 @@
+//! Small usages that the model keeps as one line. What stands in their bodies and has no place in
+//! the model is listed here, so that it is not lost without a word.
+
+use super::*;
+
+/// The metadata that says something about an attribute: TBD, its unit, its role in a budget.
+pub(super) fn is_attribute_metadata(u: &ast::Usage) -> bool {
+    let known = [
+        TBD_METADATA_DEF,
+        sysml_ir::UNIT_DEF,
+        sysml_ir::BUDGET_ROLE_DEF,
+        sysml_ir::BUDGET_TOTAL_DEF,
+    ];
+    let name = type_of(u).and_then(|t| t.rsplit("::").next().map(str::to_string));
+    u.kind == ast::UsageKind::Metadata && name.is_some_and(|n| known.contains(&n.as_str()))
+}
+
+impl LifterCtx {
+    /// Lists the members in the body of `u` that nothing `reads`.
+    pub(super) fn check_body(
+        &mut self,
+        at: Place,
+        what: &str,
+        u: &ast::Usage,
+        reads: impl Fn(&ast::Member) -> bool,
+    ) {
+        for m in u.body.iter().flatten().filter(|m| !reads(m)) {
+            let kind = format!("{what}_member:{}", member_kind_label(&m.kind));
+            self.not_lifted(at, m, kind, format!("unsupported {what} body member"));
+        }
+    }
+
+    /// As [`Self::check_body`] for a body of documentation, attributes and some metadata, and the
+    /// same for the attributes in it.
+    pub(super) fn check_attributes(
+        &mut self,
+        at: Place,
+        what: &str,
+        u: &ast::Usage,
+        reads: fn(&ast::Usage) -> bool,
+    ) {
+        self.check_body(at, what, u, |m| match &m.kind {
+            ast::MemberKind::Usage(u) => is_attribute(u) || reads(u),
+            _ => is_doc(m),
+        });
+        for m in u.body.iter().flatten() {
+            if let ast::MemberKind::Usage(u) = &m.kind {
+                if is_attribute(u) {
+                    self.check_attributes(at, "attribute", u, is_attribute_metadata);
+                }
+            }
+        }
+    }
+
+    pub(super) fn attribute(&mut self, at: Place, u: &ast::Usage) -> AttributeUsage {
+        self.stats.attributes += 1;
+        self.check_attributes(at, "attribute", u, is_attribute_metadata);
+        lift_attribute_usage(u)
+    }
+
+    pub(super) fn item(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<DirectedItem> {
+        self.check_body(at, "item", u, is_doc);
+        let item = lift_directed_item(u);
+        if item.is_none() {
+            self.not_lifted(at, m, "usage:Item", "item without a name");
+        }
+        item
+    }
+
+    pub(super) fn connection(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> ConnectionUsage {
+        self.stats.connections += 1;
+        self.check_attributes(at, "connection", u, is_tbd_metadata);
+        if matches!(&u.detail, ast::UsageDetail::Connector { ends } if ends.len() > 2) {
+            let detail = "connection with more than two ends: only the first two are kept";
+            self.not_lifted(at, m, member_kind_label(&m.kind), detail);
+        }
+        lift_connection_usage(u)
+    }
+
+    pub(super) fn flow(&mut self, at: Place, u: &ast::Usage) -> FlowUsage {
+        self.check_attributes(at, "flow", u, |_| false);
+        lift_flow_usage(u)
+    }
+
+    pub(super) fn allocation(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<AllocationUsage> {
+        self.check_body(at, "allocation", u, |_| false);
+        let allocation = lift_allocation(u);
+        if allocation.is_none() {
+            let detail = "allocation without `allocate X to Y`";
+            self.not_lifted(at, m, "usage:Allocation", detail);
+        }
+        allocation
+    }
+
+    pub(super) fn binding(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<BindingUsage> {
+        self.check_body(at, "binding", u, |_| false);
+        let binding = lift_binding_usage(u);
+        if binding.is_none() {
+            self.not_lifted(at, m, "usage:Binding", "binding without `bind X = Y`");
+        }
+        binding
+    }
+
+    pub(super) fn dependency(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        dep: &ast::Dependency,
+    ) -> Option<RefinementDependency> {
+        if dep.clients.len() != 1 || dep.suppliers.len() != 1 {
+            let detail = "dependency of several elements: only the first pair is kept";
+            self.not_lifted(at, m, "dependency", detail);
+        }
+        Some(RefinementDependency {
+            client: dep.clients.first()?.to_display_string(),
+            supplier: dep.suppliers.first()?.to_display_string(),
+        })
+    }
+
+    pub(super) fn subject(&mut self, at: Place, u: &ast::Usage) -> SubjectDecl {
+        self.check_body(at, "subject", u, |_| false);
+        lift_subject(u)
+    }
+
+    pub(super) fn satisfy(&mut self, at: Place, u: &ast::Usage) -> SatisfyStmt {
+        self.stats.satisfy_links += 1;
+        self.check_body(
+            at,
+            "satisfy",
+            u,
+            |m| matches!(&m.kind, ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute),
+        );
+        lift_satisfy(u)
+    }
+
+    pub(super) fn verify(&mut self, at: Place, u: &ast::Usage) -> VerifyStmt {
+        self.stats.verify_links += 1;
+        self.check_body(at, "verify", u, |_| false);
+        lift_verify(u)
+    }
+
+    /// `require constraint { a < b }`: the model keeps one expression.
+    pub(super) fn constraint(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<String> {
+        let is_read = |m: &&ast::Member| constraint_expr(m).is_some();
+        let read = u.body.iter().flatten().find(is_read);
+        let Some(read) = read else {
+            self.unsupported_member(at, m, "constraint");
+            return None;
+        };
+        self.check_body(at, "constraint", u, |m| std::ptr::eq(m, read));
+        constraint_expr(read)
+    }
+}

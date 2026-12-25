@@ -181,12 +181,15 @@ mod tests {
 
         // Safety goal trait constants & compiled requirement constraint
         assert_eq!(PreventUncommandedThrust::REQ_ID, "SG-001");
-        assert_eq!(<PreventUncommandedThrust as SafetyGoal>::Asil::LABEL, "ASIL_D");
+        assert_eq!(
+            <PreventUncommandedThrust as SafetyGoal>::Asil::LABEL,
+            "ASIL_D"
+        );
         assert_eq!(PreventUncommandedThrust::SAFE_STATE, "SafeCutoff");
         assert_eq!(PreventUncommandedThrust::FTTI_MS, Some(50));
 
-        let total_latency = assembly.primary.reaction_time_s.value
-            + assembly.monitor.trip_latency_s.value;
+        let total_latency =
+            assembly.primary.reaction_time_s.value + assembly.monitor.trip_latency_s.value;
         let margin = cutoff_margin_s(0.050, total_latency);
         assert!((margin - 0.032).abs() < 1e-12);
 
@@ -230,7 +233,9 @@ mod tests {
         // The running machine also does the action of the state it enters
         let mut controller = assembly;
         let mut machine: Machine<ControllerMode> = Machine::start(0.0, &mut controller);
-        assert!(machine.dispatch(0.1, &transient, &mut controller).is_ignored());
+        assert!(machine
+            .dispatch(0.1, &transient, &mut controller)
+            .is_ignored());
         assert!(controller.thrust_enabled);
         assert!(machine.dispatch(0.2, &fault, &mut controller).moved());
         assert!(!controller.thrust_enabled);
@@ -270,7 +275,11 @@ mod tests {
         assert!(
             report.valid && report.error_count == 0,
             "ISO 26262 SysML had errors: {:#?}\n--- SYSML ---\n{sysml}",
-            (&report.syntax_errors, &report.context_errors, &report.model_errors)
+            (
+                &report.syntax_errors,
+                &report.context_errors,
+                &report.model_errors
+            )
         );
         assert_eq!(
             report.warning_count, 0,

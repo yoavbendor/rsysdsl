@@ -10,20 +10,31 @@ use std::process::Command;
 use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
 
 fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 #[test]
 fn product_line_lifts_to_layered_attributes_and_round_trips() {
     let path = workspace_root().join("tests/fixtures/product-line/pump_line.sysml");
-    let units = vec![("pump_line.sysml".to_string(), fs::read_to_string(&path).unwrap())];
+    let units = vec![(
+        "pump_line.sysml".to_string(),
+        fs::read_to_string(&path).unwrap(),
+    )];
     let lifted = lift_sysml_units(&units);
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
     assert!(lifted.unsupported.is_empty(), "{:?}", lifted.unsupported);
 
     let rs = generate_rust_dsl(
         &lifted.model,
-        &CodegenOptions { emit_model_fn: true, emit_main_emitter: true },
+        &CodegenOptions {
+            emit_model_fn: true,
+            emit_main_emitter: true,
+        },
     );
     for needle in [
         "#[sysml::module]",
@@ -35,7 +46,10 @@ fn product_line_lifts_to_layered_attributes_and_round_trips() {
         "#[sysml::product(core = PumpCore, features(FeatB))]",
         "to = core.base_a.aux_in",
     ] {
-        assert!(rs.contains(needle), "missing `{needle}` in generated Rust:\n{rs}");
+        assert!(
+            rs.contains(needle),
+            "missing `{needle}` in generated Rust:\n{rs}"
+        );
     }
 
     let root = workspace_root();
@@ -64,7 +78,10 @@ fn product_line_lifts_to_layered_attributes_and_round_trips() {
         String::from_utf8_lossy(&out.stderr)
     );
     let reemitted = String::from_utf8(out.stdout).unwrap();
-    let diff = compare_sysml_roundtrip(&units, &[("reemitted.sysml".to_string(), reemitted.clone())]);
+    let diff = compare_sysml_roundtrip(
+        &units,
+        &[("reemitted.sysml".to_string(), reemitted.clone())],
+    );
     assert!(
         diff.fidelity_ok && diff.missing_count == 0 && diff.extra_count == 0,
         "{}\n{reemitted}",

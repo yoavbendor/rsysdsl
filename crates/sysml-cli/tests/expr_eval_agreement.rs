@@ -43,11 +43,21 @@ fn apollo_probes() -> CompiledProbes {
 /// (name, model, probes of the model's own packages)
 fn examples() -> Vec<(&'static str, Model, CompiledProbes)> {
     vec![
-        ("sysml-std", Model::new(sysml_std::std_packages()), std_probes()),
-        ("apollo11", apollo11_model::build_apollo11_model(), apollo_probes()),
+        (
+            "sysml-std",
+            Model::new(sysml_std::std_packages()),
+            std_probes(),
+        ),
+        (
+            "apollo11",
+            apollo11_model::build_apollo11_model(),
+            apollo_probes(),
+        ),
         (
             "embedded-flight-controller",
-            Model::new(vec![embedded_flight_controller::flight_controller::sysml_package()]),
+            Model::new(vec![
+                embedded_flight_controller::flight_controller::sysml_package(),
+            ]),
             embedded_flight_controller::flight_controller::sysml_compiled_probes(),
         ),
         (
@@ -106,7 +116,9 @@ fn ir_evaluator_agrees_with_compiled_requirements_and_calcs() {
         ));
         total.requirement_passes += r.requirement_passes;
         total.requirement_fails += r.requirement_fails;
-        total.requirements_without_probe.extend(r.requirements_without_probe.clone());
+        total
+            .requirements_without_probe
+            .extend(r.requirements_without_probe.clone());
         total.requirements_compared += r.requirements_compared;
         total.calcs_compared += r.calcs_compared;
         total.cases_compared += r.cases_compared;
@@ -114,14 +126,19 @@ fn ir_evaluator_agrees_with_compiled_requirements_and_calcs() {
         total
             .disagreements
             .extend(r.disagreements.into_iter().map(|d| format!("{name}: {d}")));
-        total
-            .unmatched_probes
-            .extend(r.unmatched_probes.into_iter().map(|d| format!("{name}: {d}")));
+        total.unmatched_probes.extend(
+            r.unmatched_probes
+                .into_iter()
+                .map(|d| format!("{name}: {d}")),
+        );
     }
     eprintln!("{}", lines.join("\n"));
     eprintln!(
         "TOTAL: {} requirements, {} calcs, {} compared cases, {} unknown",
-        total.requirements_compared, total.calcs_compared, total.cases_compared, total.cases_unknown
+        total.requirements_compared,
+        total.calcs_compared,
+        total.cases_compared,
+        total.cases_unknown
     );
     assert!(
         total.unmatched_probes.is_empty(),
@@ -139,7 +156,11 @@ fn ir_evaluator_agrees_with_compiled_requirements_and_calcs() {
     assert!(total.requirements_compared >= 26, "{}", lines.join("\n"));
     assert!(total.calcs_compared >= 28, "{}", lines.join("\n"));
     // The perturbed sets must exercise both outcomes, or agreement says little.
-    assert!(total.requirement_passes > 50 && total.requirement_fails > 50, "{}", lines.join("\n"));
+    assert!(
+        total.requirement_passes > 50 && total.requirement_fails > 50,
+        "{}",
+        lines.join("\n")
+    );
     // Every example requirement with a constraint has a compiled probe (no string-literal
     // constraints left unchecked).
     assert!(
@@ -171,14 +192,20 @@ fn every_emitted_expression_parses_before_and_after_lift() {
     }
     eprintln!("parsed {count} expression strings");
     assert!(count > 100);
-    assert!(failures.is_empty(), "{} unparsed:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} unparsed:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// Models authored by other agents (Haiku trial 3) and lifted from `.sysml`: every stored
 /// expression parses too.
 #[test]
 fn every_trial3_fixture_expression_parses() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/haiku_t3");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/haiku_t3");
     let mut count = 0usize;
     let mut failures = Vec::new();
     for f in std::fs::read_dir(&dir).unwrap() {

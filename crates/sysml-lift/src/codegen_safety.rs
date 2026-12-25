@@ -91,7 +91,11 @@ fn fmea(f: &FmeaEntry) -> Result<String, &'static str> {
     if ratings.iter().any(|r| !(1..=10).contains(r)) {
         return Err("a rating outside 1..=10");
     }
-    let level = f.asil.iter().map(|a| format!(", asil = {a:?}")).collect::<String>();
+    let level = f
+        .asil
+        .iter()
+        .map(|a| format!(", asil = {a:?}"))
+        .collect::<String>();
     Ok(format!(
         "#[sysml::fmea(failure_mode = {:?}, effect = {:?}, severity = {}, occurrence = {}, detection = {}{level})]",
         f.failure_mode, f.effect, f.severity, f.occurrence, f.detection,
@@ -100,9 +104,15 @@ fn fmea(f: &FmeaEntry) -> Result<String, &'static str> {
 
 /// `#[sysml::safety_goal(..)]`
 pub(crate) fn goal(g: &SafetyGoalMeta) -> Result<String, &'static str> {
-    let ftti = g.ftti_ms.map(|ms| format!(", ftti_ms = {ms}")).unwrap_or_default();
+    let ftti = g
+        .ftti_ms
+        .map(|ms| format!(", ftti_ms = {ms}"))
+        .unwrap_or_default();
     let level = asil(&g.asil)?;
-    Ok(format!("#[sysml::safety_goal(asil = {level}, safe_state = {:?}{ftti})]", g.safe_state))
+    Ok(format!(
+        "#[sysml::safety_goal(asil = {level}, safe_state = {:?}{ftti})]",
+        g.safe_state
+    ))
 }
 
 /// Writes the package of the definitions.

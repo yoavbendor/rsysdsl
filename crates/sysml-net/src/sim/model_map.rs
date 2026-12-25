@@ -145,9 +145,13 @@ fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f6
 fn clock_live(rt: &NodeRt, clk: usize, sim: &NetSim) -> ClockLive {
     let nd = rt.shown(clk);
     let dom = rt.domains.iter().position(|d| std::ptr::eq(d, nd));
+    domain_live(nd, dom.unwrap_or(0), sim)
+}
+
+/// A clock's time in domain `dom`.
+pub(super) fn domain_live(nd: &domains::NodeDomain, dom: usize, sim: &NetSim) -> ClockLive {
     ClockLive {
-        true_offset_s: (nd.clock.read(sim.now_ns) - sim.gm_time(dom.unwrap_or(0), sim.now_ns))
-            * 1e-9,
+        true_offset_s: (nd.clock.read(sim.now_ns) - sim.gm_time(dom, sim.now_ns)) * 1e-9,
         freq_adj_ppm: nd.clock.adj_ppm,
         servo_state: SERVO_STATES[nd.servo.state],
         syncs: nd.syncs,

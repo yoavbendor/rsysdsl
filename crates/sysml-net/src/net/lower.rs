@@ -331,11 +331,6 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
             shaper.as_str()
         ));
     }
-    if b.forwarding == ForwardingMode::CutThrough {
-        w.push(format!(
-            "{ctx}.forwarding = cutThrough: simulated as storeAndForward for now"
-        ));
-    }
     if b.egress.preemption_enabled {
         w.push(format!(
             "{ctx}.egress.preemptionEnabled: 802.3br preemption is not simulated yet"

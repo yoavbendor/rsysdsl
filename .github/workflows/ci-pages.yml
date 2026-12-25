@@ -115,21 +115,26 @@ jobs:
       - name: Check workspace and test targets, without warnings or unused code
         run: |
           python3 scripts/unused-public.py
+          python3 scripts/long-functions.py
+          python3 scripts/readme-counts.py
           cargo check --workspace --tests --message-format short 2>&1 | tee /tmp/check.log
           if grep -q "warning" /tmp/check.log; then exit 1; fi
 
       - name: Check #![no_std] Ferrocene embedded flight controller
         run: cargo check -p embedded-flight-controller --no-default-features
 
-      # Lint gates on the network crates, which are clean today. Older crates are not held to them
-      # yet; add a crate here once it is clean (`--no-deps`: only the crates named are linted).
-      - name: Format and clippy (network crates)
+      # `--no-deps`: our crates, not the bundled third-party ones.
+      - name: Format and clippy
         run: |
-          cargo fmt --check -p sysml-net -p sysml-net-check -p network-live
-          cargo clippy --no-deps -p sysml-net -p sysml-net-check -p network-live --all-targets -- -D warnings
+          cargo fmt --check
+          cargo clippy --workspace --no-deps --all-targets -- -D warnings
 
       - name: Run full workspace test suite
         run: cargo test --workspace
+
+      # Our change to the bundled parser: the plans of the OMG library stay in its cache.
+      - name: Test the library cache of the bundled parser
+        run: cargo test -p sysmlv2-model --lib library_plans
 
       # A minute of damaged .sysml files. At night with another seed, and other expressions to compare
       # Rust with SysML on: what they find is printed with its seed.
@@ -223,7 +228,7 @@ jobs:
       - name: Build static GitHub Pages showcase
         run: ./scripts/build-pages-site.sh _site
 
-      # What the tool prints for every example, byte for byte, and the instructions of two typical runs.
+      # What the tool prints for every example, byte for byte, and the instructions of three typical runs.
       - name: Compare with the golden record
         run: |
           sudo apt-get update -qq && sudo apt-get install -qq -y valgrind > /dev/null

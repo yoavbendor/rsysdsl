@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, StateUsage, TbdPhase};
+use sysml_ir::{
+    ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, StateUsage,
+    TbdPhase,
+};
 
 use crate::audit::{
     apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport, ReadinessSummary,
@@ -192,9 +195,7 @@ fn review_model_inner(
 
     // 1. Open-MBEE OMG stdlib audit (+ optional maturity gate)
     let mut audit: AuditReport = match raw_units {
-        Some(units) => {
-            audit_units_with_lib(units, model, None, lib_dir.as_deref(), opts.strict)
-        }
+        Some(units) => audit_units_with_lib(units, model, None, lib_dir.as_deref(), opts.strict),
         None => audit_model_with_lib(&model_name, model, None, lib_dir.as_deref(), opts.strict),
     };
     if let Some(phase) = opts.maturity {
@@ -1209,7 +1210,12 @@ mod tests {
             ..Default::default()
         };
         let baseline = review_model("broken", &broken, &opts);
-        assert_eq!(baseline.summary.verdict, ReviewVerdict::Fail, "{:#?}", baseline.findings);
+        assert_eq!(
+            baseline.summary.verdict,
+            ReviewVerdict::Fail,
+            "{:#?}",
+            baseline.findings
+        );
         assert!(baseline.summary.errors > 0);
         for f in &baseline.findings {
             opts.ignore_codes.insert(f.code.clone());

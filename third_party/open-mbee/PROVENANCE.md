@@ -13,4 +13,7 @@
   written as `--x`, which the parser refuses.
 - `sysmlv2-syntax/src/parser.rs`, `parse_member`: a member that read no token is refused. Before, a line
   that starts with `defined` and has no `by` was read for ever, until the memory was full.
+- `sysmlv2-model/src/json/implied.rs`, `SPELLED_RELATIONSHIPS`: lists `Redefinition`. Without it the plans
+  of the OMG library were never stored in the cache, without a message, and every run made them again:
+  half of a strict check. The cache's version (`prepared.rs`, `MAGIC`) went up with it.
 - `sysmlv2-syntax/src/parser.rs`, `(a, )`: a sequence of one is that one, as it is for `(a)`.

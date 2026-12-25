@@ -383,14 +383,27 @@ mod tests {
     fn product_line_audits_strict_zero_warnings() {
         let model = build_model();
         let audit = audit_model_with_stdlib("power_tools_line", &model, None, None, true);
-        assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{}", emit_model(&model));
+        assert!(
+            audit.ok && audit.validation_warnings == 0,
+            "{audit:#?}\n{}",
+            emit_model(&model)
+        );
     }
 
     #[test]
     fn product_line_lints_clean_with_only_the_product_specific_part_reported() {
         let report = lint_model("power_tools_line", &build_model());
-        assert!(report.clean && report.summary.warning_count == 0, "{:#?}", report.findings);
-        let pl: Vec<&str> = report.findings.iter().map(|f| f.code.as_str()).filter(|c| c.starts_with("PL")).collect();
+        assert!(
+            report.clean && report.summary.warning_count == 0,
+            "{:#?}",
+            report.findings
+        );
+        let pl: Vec<&str> = report
+            .findings
+            .iter()
+            .map(|f| f.code.as_str())
+            .filter(|c| c.starts_with("PL"))
+            .collect();
         assert_eq!(pl, ["PL004"]);
     }
 
@@ -399,14 +412,39 @@ mod tests {
     fn matrix_matches_the_hand_key() {
         let m = product_matrix(&build_model());
         assert_eq!(m.core.as_deref(), Some("CordlessPlatform"));
-        assert_eq!(m.products, ["Drill", "HammerDrill", "ImpactDriver", "CircularSaw"]);
+        assert_eq!(
+            m.products,
+            ["Drill", "HammerDrill", "ImpactDriver", "CircularSaw"]
+        );
         let row = |u: &str| m.rows.iter().find(|r| r.usage == u).unwrap().cells.clone();
-        assert_eq!(row("motor"), ["core", "core -> BrushlessMotorHighPower", "core", "core -> BrushlessMotorHighPower"]);
-        assert_eq!(row("battery"), ["core", "core", "core", "core -> BatteryPack5Ah"]);
-        assert_eq!(row("gearbox"), ["Drilling", "DrillingHeavyDuty -> PlanetaryGearboxMetal", "-", "-"]);
+        assert_eq!(
+            row("motor"),
+            [
+                "core",
+                "core -> BrushlessMotorHighPower",
+                "core",
+                "core -> BrushlessMotorHighPower"
+            ]
+        );
+        assert_eq!(
+            row("battery"),
+            ["core", "core", "core", "core -> BatteryPack5Ah"]
+        );
+        assert_eq!(
+            row("gearbox"),
+            [
+                "Drilling",
+                "DrillingHeavyDuty -> PlanetaryGearboxMetal",
+                "-",
+                "-"
+            ]
+        );
         assert_eq!(row("hammerClutch"), ["-", "Hammer", "-", "-"]);
         assert_eq!(row("guard"), ["-", "-", "-", "Cutting"]);
-        assert_eq!(row("workLight"), ["WorkLight", "WorkLight", "WorkLight", "-"]);
+        assert_eq!(
+            row("workLight"),
+            ["WorkLight", "WorkLight", "WorkLight", "-"]
+        );
         assert_eq!(row("fleetFirmware"), ["-", "-", "specific", "-"]);
     }
 
@@ -415,14 +453,26 @@ mod tests {
     #[test]
     fn product_line_page_highlights_each_products_path() {
         let m = product_matrix(&build_model());
-        let html = sysml_emit::product_line_view::product_line_html(&m, "power tools", Some("HammerDrill"));
+        let html = sysml_emit::product_line_view::product_line_html(
+            &m,
+            "power tools",
+            Some("HammerDrill"),
+        );
         // (kind, name, products) of every box on the page.
         let nodes: Vec<(String, String, String)> = html
             .split("<g class=\"node ")
             .skip(1)
             .map(|g| {
                 let kind = g.split('"').next().unwrap().to_string();
-                let attr = |a: &str| g.split(&format!("{a}=\"")).nth(1).unwrap().split('"').next().unwrap().to_string();
+                let attr = |a: &str| {
+                    g.split(&format!("{a}=\""))
+                        .nth(1)
+                        .unwrap()
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .to_string()
+                };
                 (kind, attr("data-name"), attr("data-p"))
             })
             .collect();
@@ -440,15 +490,29 @@ mod tests {
                 .rows
                 .iter()
                 .filter(|r| r.cells[i] != "-")
-                .map(|r| r.cells[i].split("->").nth(1).map(|v| v.trim().to_string()).unwrap_or_else(|| r.module.clone()))
+                .map(|r| {
+                    r.cells[i]
+                        .split("->")
+                        .nth(1)
+                        .map(|v| v.trim().to_string())
+                        .unwrap_or_else(|| r.module.clone())
+                })
                 .collect();
             want.sort();
             want.dedup();
             assert_eq!(lit(p, &["module", "module-variant"]), want, "{p}");
         }
-        assert_eq!(lit("HammerDrill", &["feature", "feature-variant"]), ["Drilling", "DrillingHeavyDuty", "Hammer", "WorkLight"]);
-        assert_eq!(lit("CircularSaw", &["feature", "feature-variant"]), ["Cutting"]);
-        assert!(lit("HammerDrill", &["module-variant"]).contains(&"PlanetaryGearboxMetal".to_string()));
+        assert_eq!(
+            lit("HammerDrill", &["feature", "feature-variant"]),
+            ["Drilling", "DrillingHeavyDuty", "Hammer", "WorkLight"]
+        );
+        assert_eq!(
+            lit("CircularSaw", &["feature", "feature-variant"]),
+            ["Cutting"]
+        );
+        assert!(
+            lit("HammerDrill", &["module-variant"]).contains(&"PlanetaryGearboxMetal".to_string())
+        );
         assert!(!lit("HammerDrill", &["module"]).contains(&"PlanetaryGearbox".to_string()));
         // The product-specific part hangs from its product; the page opens on the asked product.
         assert!(html.contains("class=\"edge\" data-p=\"|ImpactDriver|\""));
@@ -459,10 +523,20 @@ mod tests {
     #[test]
     fn product_slices_and_variation_view_audit_strict() {
         let model = build_model();
-        for p in [Some("Drill"), Some("HammerDrill"), Some("ImpactDriver"), Some("CircularSaw"), None] {
+        for p in [
+            Some("Drill"),
+            Some("HammerDrill"),
+            Some("ImpactDriver"),
+            Some("CircularSaw"),
+            None,
+        ] {
             let view = sysml_emit::emit_cli::product_line_view(&model, p, p.is_none()).unwrap();
             let audit = audit_model_with_stdlib("power_tools_line_view", &view, None, None, true);
-            assert!(audit.ok && audit.validation_warnings == 0, "{p:?}: {audit:#?}\n{}", emit_model(&view));
+            assert!(
+                audit.ok && audit.validation_warnings == 0,
+                "{p:?}: {audit:#?}\n{}",
+                emit_model(&view)
+            );
         }
     }
 
@@ -470,7 +544,12 @@ mod tests {
     #[test]
     fn per_product_mass_budgets() {
         let model = build_model();
-        for (p, kg) in [("Drill", 1.53), ("HammerDrill", 1.93), ("ImpactDriver", 1.40), ("CircularSaw", 1.91)] {
+        for (p, kg) in [
+            ("Drill", 1.53),
+            ("HammerDrill", 1.93),
+            ("ImpactDriver", 1.40),
+            ("CircularSaw", 1.91),
+        ] {
             let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
             let r = sysml_emit::analyze_budgets(&slice, &Default::default());
             assert!((r.mass.total - kg).abs() < 0.006, "{p}: {}", r.mass.total);

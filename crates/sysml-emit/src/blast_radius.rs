@@ -423,11 +423,10 @@ fn walk_req_usage(
             .any(|t| t.matches_ref(&s.requirement, &local_map, global_map))
         {
             let label = s.by.clone().unwrap_or_else(|| default_label.to_string());
-            let resolved_def = s
-                .by
-                .as_deref()
-                .and_then(|by| resolve_part_path_to_def(owner_part, by, part_defs_by_name))
-                .or_else(|| owner_part.map(|p| p.name.clone()));
+            let resolved_def =
+                s.by.as_deref()
+                    .and_then(|by| resolve_part_path_to_def(owner_part, by, part_defs_by_name))
+                    .or_else(|| owner_part.map(|p| p.name.clone()));
             collect_satisfy_hit(
                 s,
                 label,
@@ -500,14 +499,13 @@ fn walk_part_usage(
             .any(|t| t.matches_ref(&s.requirement, &local_map, global_map))
         {
             let label = s.by.clone().unwrap_or_else(|| pu_label.clone());
-            let resolved_def = s
-                .by
-                .as_deref()
-                .and_then(|by| {
-                    resolve_part_path_to_def(pu_type_def.or(owner_part), by, part_defs_by_name)
-                })
-                .or_else(|| pu_type_def.map(|d| d.name.clone()))
-                .or_else(|| owner_part.map(|p| p.name.clone()));
+            let resolved_def =
+                s.by.as_deref()
+                    .and_then(|by| {
+                        resolve_part_path_to_def(pu_type_def.or(owner_part), by, part_defs_by_name)
+                    })
+                    .or_else(|| pu_type_def.map(|d| d.name.clone()))
+                    .or_else(|| owner_part.map(|p| p.name.clone()));
             collect_satisfy_hit(
                 s,
                 label,
@@ -759,11 +757,7 @@ pub fn compute_blast_radius(
 
     // 2b. Satisfy links & bindings + PartDef/PartUsage/RequirementUsage verifies across {target} U downstream_targets
     for (_, qpkg, p) in &idx.part_defs {
-        let mut part_map = idx
-            .pkg_usage_maps
-            .get(qpkg)
-            .cloned()
-            .unwrap_or_default();
+        let mut part_map = idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
         for ru in &p.requirements {
             record_req_usage_map(ru, &mut part_map, &mut BTreeMap::new());
         }
@@ -1214,7 +1208,8 @@ pub fn compute_blast_radius(
         }
     }
     let logic_statements: Vec<String> = logic_statement_set.into_iter().collect();
-    let (target_preds, target_terms) = crate::codependence::extract_logic_symbols(&logic_statements);
+    let (target_preds, target_terms) =
+        crate::codependence::extract_logic_symbols(&logic_statements);
     let mut logically_coupled_set = BTreeSet::new();
     if !target_preds.is_empty() || !target_terms.is_empty() {
         for (_, qpkg, other) in &idx.req_defs {
@@ -1361,21 +1356,33 @@ pub fn render_blast_radius_markdown(report: &BlastRadiusReport) -> String {
     if !report.bound_attributes.is_empty() {
         let _ = writeln!(out, "## Bound Design Attributes\n");
         for b in &report.bound_attributes {
-            let _ = writeln!(out, "- `{}`: `{}` = `{}`", b.part, b.req_attr, b.design_path);
+            let _ = writeln!(
+                out,
+                "- `{}`: `{}` = `{}`",
+                b.part, b.req_attr, b.design_path
+            );
         }
         out.push('\n');
     }
     if !report.budget_bindings.is_empty() {
         let _ = writeln!(out, "## Budget Bindings\n");
         for b in &report.budget_bindings {
-            let _ = writeln!(out, "- `{}`: `{}` = `budget({})`", b.part, b.req_attr, b.role);
+            let _ = writeln!(
+                out,
+                "- `{}`: `{}` = `budget({})`",
+                b.part, b.req_attr, b.role
+            );
         }
         out.push('\n');
     }
 
     write_list(&mut out, "Budget Contributors", &report.budget_contributors);
     write_list(&mut out, "Refines (Upstream)", &report.refines_upstream);
-    write_list(&mut out, "Refined By (Downstream)", &report.refined_by_downstream);
+    write_list(
+        &mut out,
+        "Refined By (Downstream)",
+        &report.refined_by_downstream,
+    );
     write_list(&mut out, "Verified By", &report.verified_by);
     write_list(&mut out, "Allocated Actions", &report.allocated_actions);
 
@@ -1393,7 +1400,11 @@ pub fn render_blast_radius_markdown(report: &BlastRadiusReport) -> String {
 
     write_list(&mut out, "Allocated Peers", &report.allocated_peers);
     write_list(&mut out, "Affected State Machines", &report.affected_states);
-    write_list(&mut out, "Affected Safety Artifacts", &report.affected_safety);
+    write_list(
+        &mut out,
+        "Affected Safety Artifacts",
+        &report.affected_safety,
+    );
     write_list(&mut out, "Affected Products", &report.affected_products);
     write_list(&mut out, "Logic Statements", &report.logic_statements);
     write_list(
@@ -1677,10 +1688,7 @@ mod tests {
         assert!(report.bound_attributes.is_empty());
         assert!(report.budget_bindings.is_empty());
         assert!(report.verified_by.is_empty());
-        assert!(report
-            .notes
-            .iter()
-            .any(|n| n.contains("paper satisfy")));
+        assert!(report.notes.iter().any(|n| n.contains("paper satisfy")));
     }
 
     #[test]

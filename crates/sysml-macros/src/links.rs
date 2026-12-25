@@ -228,13 +228,10 @@ impl BindFeatures {
             rhs: ::std::string::String::from(#rhs),
         });
         let checks = match (walk(&self.one), walk(&self.other)) {
-            (Some(a), Some(b)) => check(
-                owner,
-                {
-                    let span = syn::spanned::Spanned::span(&self.one);
-                    quote_spanned!(span=> ::sysml_dsl::core_contracts::assert_bound(#a, #b))
-                },
-            ),
+            (Some(a), Some(b)) => check(owner, {
+                let span = syn::spanned::Spanned::span(&self.one);
+                quote_spanned!(span=> ::sysml_dsl::core_contracts::assert_bound(#a, #b))
+            }),
             (a, b) => {
                 let ends = [a, b].into_iter().flatten();
                 check(owner, quote!(#(let _ = #ends;)*))

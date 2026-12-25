@@ -187,7 +187,10 @@ fn pattern11_snippet_matches_patterns_md() {
         .and_then(|s| s.split("// --- END PATTERN 11 ---").next())
         .unwrap();
     let doc = include_str!("../../../.agents/skills/rsysdsl-modeling/references/PATTERNS.md");
-    assert!(doc.contains(snippet.trim()), "PATTERNS.md Pattern 11 differs from the compiled snippet");
+    assert!(
+        doc.contains(snippet.trim()),
+        "PATTERNS.md Pattern 11 differs from the compiled snippet"
+    );
 }
 
 #[test]
@@ -212,14 +215,20 @@ fn pattern11_emits_the_layers_and_audits_strict() {
         assert!(sysml.contains(needle), "missing `{needle}` in:\n{sysml}");
     }
     let audit = sysml_emit::audit_model_with_stdlib("pump_line", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{sysml}");
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{sysml}"
+    );
 }
 
 #[test]
 fn pattern11_traits_carry_the_layering() {
-    use sysml_dsl::core_contracts::PlFeature;
     use pump_line_features::*;
-    assert_eq!(<FeatAVariantX as PlFeature>::NAMES, ["FeatAVariantX", "FeatA"]);
+    use sysml_dsl::core_contracts::PlFeature;
+    assert_eq!(
+        <FeatAVariantX as PlFeature>::NAMES,
+        ["FeatAVariantX", "FeatA"]
+    );
     assert_eq!(<FeatB as PlFeature>::EXCLUDES, ["FeatA"]);
     assert!(<FeatAVariantX as PlFeature>::EXCLUDES.is_empty());
 }
@@ -229,11 +238,17 @@ fn pattern11_traits_carry_the_layering() {
 #[test]
 fn pattern11_matches_the_lift_fixture() {
     let sysml = sysml_emit::emit_model(&model());
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/product-line/pump_line.sysml");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/product-line/pump_line.sysml"
+    );
     if std::env::var_os("UPDATE_PL_FIXTURE").is_some() {
         std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
         std::fs::write(path, &sysml).unwrap();
     }
     let fixture = std::fs::read_to_string(path).unwrap_or_default();
-    assert_eq!(fixture, sysml, "fixture is stale: rerun with UPDATE_PL_FIXTURE=1");
+    assert_eq!(
+        fixture, sysml,
+        "fixture is stale: rerun with UPDATE_PL_FIXTURE=1"
+    );
 }

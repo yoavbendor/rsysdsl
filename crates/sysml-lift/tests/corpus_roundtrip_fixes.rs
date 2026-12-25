@@ -327,9 +327,16 @@ package UntypedPortPkg {
         ..Default::default()
     };
     let rep = review_units("rig.sysml", &units, &lifted.model, &opts);
-    assert_eq!(rep.summary.verdict, ReviewVerdict::Pass, "{:#?}", rep.findings);
+    assert_eq!(
+        rep.summary.verdict,
+        ReviewVerdict::Pass,
+        "{:#?}",
+        rep.findings
+    );
     assert!(
-        !rep.findings.iter().any(|f| f.element.contains(".sysml.sysml")),
+        !rep.findings
+            .iter()
+            .any(|f| f.element.contains(".sysml.sysml")),
         "review_units must never double .sysml extension: {:#?}",
         rep.findings
     );
@@ -417,4 +424,3 @@ package DropDemo {
         "{rust}"
     );
 }
-

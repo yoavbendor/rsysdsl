@@ -5,7 +5,7 @@
 //! - Human/tool diagnostics strictly on `stderr`.
 //! - Exit codes: `0` = ok, `1` = validation/audit/roundtrip/verification failure, `2` = IO/parse error.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use sysml_lift::lift_sysml_units;
 
 mod check;
 mod cmd;
+mod commands;
 mod net;
 mod net_control;
 mod net_serve;
@@ -32,7 +33,7 @@ mod trace_log;
     name = "rsysdsl",
     version,
     about = "Bidirectional Rust DSL <-> SysML v2 (System as Code) CLI",
-    after_help = COMMAND_GUIDE
+    help_template = "{about}\n\n{usage-heading} {usage}{after-help}\n\nOptions:\n{options}"
 )]
 struct Cli {
     /// Pretty-print JSON output instead of compact single-line JSON.
@@ -55,22 +56,10 @@ struct Cli {
     command: Commands,
 }
 
-/// The commands by task, shown after the list. A model author needs only the first group; every
-/// command is in exactly one group (`tests/cli_e2e.rs` checks it).
-const COMMAND_GUIDE: &str = "\
-Commands by task (a model author needs only the first group):
-  Model:        new, check, tbd, trace-matrix, product-matrix
-                (`new` scaffolds a crate; run `check <crate> --format markdown` after each edit:
-                it builds, emits, audits and lints, with a one-line `fix:` per problem)
-  Review:       review, audit, lint, validate, safety-report, blast-radius, codependence, slice
-  Restructure:  elevate, layer
-  Analysis:     budget, trade-study, what-if, refute
-  Simulation:   sim-view, verify, model-check
-  Networks:     net-config, net-check, net-sim, net-serve, net-query, net-view, net-import, net-export, net-watch
-  Interchange:  emit, lift, roundtrip-check, view, reconcile, note";
-
 #[derive(Subcommand)]
 enum Commands {
+    /// Write a Rust model as SysML v2.
+    ///
     /// Deterministically emit OMG-valid SysML v2 (.sysml) from a Rust DSL model.
     Emit {
         /// Built-in model name to emit.
@@ -98,6 +87,8 @@ enum Commands {
         split: Option<PathBuf>,
     },
 
+    /// Table of what each product of a product line is made of.
+    ///
     /// Product line: the products x usages matrix (core / product feature / module variant / product-specific), the product features and the products.
     ProductMatrix {
         /// `.sysml` files to lift (uses `--model` when empty).
@@ -117,6 +108,8 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Propose core, variants and features for products mixed in one place.
+    ///
     /// Product line migration: propose the layers (product core, module variants, product feature
     /// candidates, product attributes) for a model whose products are still mixed in one place.
     Layer {
@@ -141,6 +134,8 @@ enum Commands {
         format: product_line_cmd::LayerFormat,
     },
 
+    /// Turn SysML files into Rust source.
+    ///
     /// Lift existing `.sysml` files into compilable Rust DSL (`#[sysml::*]`) source code.
     Lift {
         /// Input `.sysml` file paths.
@@ -156,6 +151,8 @@ enum Commands {
         emit_main: bool,
     },
 
+    /// Check that SysML -> model -> SysML loses nothing.
+    ///
     /// Check bidirectional SysML v2 -> IR/Rust DSL -> SysML v2 round-trip fidelity.
     RoundtripCheck {
         /// Input `.sysml` file paths.
@@ -167,6 +164,8 @@ enum Commands {
         reemitted_out: Option<PathBuf>,
     },
 
+    /// Run a model's simulation and write it as a web page.
+    ///
     /// Run a showcase model's simulation and write a live HTML page: block diagram derived from
     /// the model, data flow, events and verdicts (open it in a browser; works offline).
     SimView {
@@ -182,6 +181,8 @@ enum Commands {
         out: Option<PathBuf>,
     },
 
+    /// Run the closed-loop scenarios and report which requirements hold.
+    ///
     /// Execute registered closed-loop verification scenarios (sysml-sim) and emit JSON verdicts.
     Verify {
         /// Scenario name or alias (see `--list`); defaults to `nominal` unless `--req` is given, and `all` runs every registered scenario.
@@ -198,6 +199,8 @@ enum Commands {
         trace: Option<PathBuf>,
     },
 
+    /// Try every reachable state of a small state model.
+    ///
     /// Exhaustive explicit-state BFS/DFID discrete model checking (`sysml-sim::bfs`).
     ModelCheck {
         /// Registered discrete check name or alias (see `--list`); `all` runs every check.
@@ -223,6 +226,8 @@ enum Commands {
         slots: Option<usize>,
     },
 
+    /// Find wrong references, orphan requirements and missing verification.
+    ///
     /// Audit semantic validity, orphan requirements, and verification traceability completeness.
     Audit {
         /// Built-in model name to audit (ignored when `--files` is provided).
@@ -256,6 +261,8 @@ enum Commands {
         maturity: CliPhase,
     },
 
+    /// List what is still open, with reason, owner and due phase.
+    ///
     /// Print the TBD ledger (every escape hatch with its reason, owner and resolve-by phase).
     Tbd {
         /// Built-in model name (ignored when `--files` is provided).
@@ -288,6 +295,8 @@ enum Commands {
         write_baseline: bool,
     },
 
+    /// Table from each requirement to what satisfies and verifies it.
+    ///
     /// Generate an ASPICE bidirectional traceability matrix (JSON, Markdown, or CSV).
     TraceMatrix {
         /// Built-in model name to trace (ignored when `--files` is provided).
@@ -311,6 +320,8 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Check SysML files against the standard, with an independent parser.
+    ///
     /// Validate `.sysml` files using the embedded Open-MBEE `sysml-toolkit` oracle.
     Validate {
         /// Input `.sysml` file paths.
@@ -330,6 +341,8 @@ enum Commands {
         strict: bool,
     },
 
+    /// Safety goals, failure ranking and smallest fault combinations.
+    ///
     /// Generate an ISO 26262 Safety, FMEA Ranking & Minimal Fault Cut-Set report (JSON or Markdown).
     SafetyReport {
         /// Built-in model name (ignored when `--files` is provided).
@@ -349,6 +362,8 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Find weak structure: missing hierarchy, reuse and physics.
+    ///
     /// Lint a model for architecture, hierarchy, reuse, and physical-modeling smells.
     Lint {
         /// Built-in model name (ignored when `--files` is provided).
@@ -373,6 +388,8 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Audit, lint, cross-checks and a map of the model in one report.
+    ///
     /// Unified single-command model evaluation dossier (OMG stdlib audit + lint + cross-view checks + Model Atlas + fix hints).
     Review {
         /// Built-in model name (ignored when `--files` is provided).
@@ -416,6 +433,8 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Draw the model as an interactive web page.
+    ///
     /// Generate a standalone offline interactive HTML diagram viewer (or serve locally).
     View {
         /// Optional `.sysml` files to lift and view (uses `--model` when empty).
@@ -471,31 +490,13 @@ enum Commands {
         product: Option<String>,
     },
 
+    /// Create a new model crate that compiles.
+    ///
     /// Scaffold a new compiling model crate (defaults to an out-of-source standalone crate in ~/my_sys/<name>).
-    New {
-        /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
-        name: String,
+    New(cmd::NewArgs),
 
-        /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
-        #[arg(long)]
-        dir: Option<PathBuf>,
-
-        /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
-        #[arg(long)]
-        in_repo_example: bool,
-
-        /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
-        /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
-        /// file and line). Package files demand a `/// Source:` line on every valued attribute.
-        #[arg(long)]
-        split: bool,
-
-        /// A product line in four layer packages: modules, product core, product features and
-        /// products (PATTERNS Pattern 11), with placeholder modules to replace.
-        #[arg(long)]
-        product_line: bool,
-    },
-
+    /// Build, emit, audit and lint a model crate, with a fix per problem.
+    ///
     /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
     Check {
         /// Path to the model crate directory (defaults to current directory `.`).
@@ -511,6 +512,8 @@ enum Commands {
         format: LintFormat,
     },
 
+    /// Compare a model with a knowledge graph of its documents.
+    ///
     /// Reconcile a SysML v2 model against a cppognee/docmem Knowledge Graph export (`kg_export.json`).
     Reconcile {
         /// Path to `kg_export.json` produced by `tools/corpus_kg/`.
@@ -543,6 +546,8 @@ enum Commands {
         min_entity_coverage: f64,
     },
 
+    /// Add up mass, power, heat, cost and latency against their limits.
+    ///
     /// Compute cross-domain budgets (mass, power, waste heat, cost), DAG critical-path latency, FPS bottleneck, and top-3 hot spots.
     Budget {
         /// `.sysml` files to lift and analyze (uses `--model` when empty).
@@ -587,6 +592,8 @@ enum Commands {
         strict: bool,
     },
 
+    /// Evaluate every design variant and keep the best trade-offs.
+    ///
     /// Expand the design space (variation usages x `--range` grid), evaluate the model's bound requirements and compute a Pareto frontier over totals and margins.
     TradeStudy {
         /// `.sysml` files to lift and evaluate (uses `--model` when empty).
@@ -632,6 +639,8 @@ enum Commands {
         grid: usize,
     },
 
+    /// Change each parameter a little and rank what matters most.
+    ///
     /// Run a ±delta% Tornado sensitivity sweep ranking which parameters move budgets most.
     WhatIf {
         /// `.sysml` files to lift and sweep (uses `--model` when empty).
@@ -669,6 +678,8 @@ enum Commands {
         format: LintFormat,
     },
 
+    /// Prove that some design meets the requirements, or show which clash.
+    ///
     /// Prove whether the model's bound requirements are feasible over its design space (variation usages + `--range`); if UNSAT, output a minimal unsatisfiable core + minimum relaxations.
     Refute {
         /// `.sysml` files to lift and check (uses `--model` when empty).
@@ -718,6 +729,8 @@ enum Commands {
         strict: bool,
     },
 
+    /// Find parts that share structure and propose a common base.
+    ///
     /// Analyze sibling parts for shared structure and propose `#[sysml::part(abstract)]` / `sysml-std` elevations.
     Elevate {
         /// `.sysml` files to lift and analyze (uses `--model` when empty).
@@ -733,6 +746,8 @@ enum Commands {
         format: LintFormat,
     },
 
+    /// Cut out one aspect of a model, such as power or safety.
+    ///
     /// Project a unified multi-domain model onto a single aspect (`thermal`, `power`, `comms`, `safety`, `latency`, `mechanics`, `hmi`) and emit `.sysml`.
     Slice {
         /// Domain aspect to project onto.
@@ -752,41 +767,61 @@ enum Commands {
         output: Option<PathBuf>,
     },
 
+    /// Generate an example network of a chosen size.
+    ///
     /// Generate a networked-sensor configuration (SysML v2, SysmlStdNet) for a target-space point.
     NetConfig(net::NetConfigArgs),
 
+    /// Simulate a network and report which requirements hold.
+    ///
     /// Simulate a SysmlStdNet network (gPTP, TSN queues, fragmentation) and report verdicts;
     /// every internal state is recorded under its SysML path.
     NetSim(net::NetSimArgs),
 
+    /// Connect live network pages to captures, control and other programs.
+    ///
     /// Local HTTP + WebSocket bridge for browser WASM simulations (`/ws/sim`, `/ws/control`,
     /// `/ingest/<if>`) with SHB/IDB replay cache, timestamp merge, and credit backpressure.
     NetServe(net_serve::NetServeArgs),
 
+    /// Find address clashes and loops in a network.
+    ///
     /// Check a SysmlStdNet network's configuration: MAC and IP addresses that clash in a
     /// broadcast domain, layer-2 loops without loop protection. Findings an element allows
     /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
     NetCheck(net::NetCheckArgs),
 
+    /// Turn a SysML network into Rust source.
+    ///
     /// Write an imported SysML network as a Rust model: a module whose function builds the same
     /// network (`sysml_net::net::Network`), so the model's source of truth is code.
     NetImport(net::NetImportArgs),
 
+    /// Write a network as SysML.
+    ///
     /// Write a network as SysML: one package over `SysmlStdNet` with the values as they are now
     /// (`--set`, or a live-edited network saved as JSON). Reading it back gives the same network.
     NetExport(net::NetExportArgs),
 
+    /// On every save: check the network, run it and show what changed.
+    ///
     /// Model as you simulate: on every save of a Rust model crate, run the check and the
     /// model's report binary, then print the report and what changed since the last save.
     NetWatch(net_watch::NetWatchArgs),
 
+    /// Read any state of a recorded run at a given time.
+    ///
     /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
     NetQuery(net::NetQueryArgs),
 
+    /// Draw a recorded run as a web page.
+    ///
     /// Render a `net-sim --out` run directory as one offline HTML page: topology with link load,
     /// queues and servo states at a scrubbed time, and every clock's offset over the run.
     NetView(net::NetViewArgs),
 
+    /// Show everything that a change of a requirement touches.
+    ///
     /// Compute change-impact blast radius for a requirement across parts, bindings, connections, states, safety, tests, and products.
     BlastRadius {
         /// Requirement ID, name, or `Package::Name` to analyze.
@@ -806,6 +841,8 @@ enum Commands {
         strict: bool,
     },
 
+    /// Show how two or more requirements depend on each other.
+    ///
     /// Analyze structural, logical, sensitivity-tension, and UNSAT-core co-dependence between requirements.
     Codependence {
         /// Optional requirement ID(s) or name(s) (0 = full model matrix, 1 = all peers of that req, 2+ = pairwise).
@@ -825,6 +862,8 @@ enum Commands {
         format: String,
     },
 
+    /// Write a line into the shared session log.
+    ///
     /// Append a lightweight agent intent/phase note to the shared session trace JSONL (`RSYSDSL_TRACE_LOG`).
     Note {
         /// Short description of current modeling intent, decision, or obstacle.
@@ -1059,7 +1098,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Lint { .. } => "lint",
         Commands::Review { .. } => "review",
         Commands::View { .. } => "view",
-        Commands::New { .. } => "new",
+        Commands::New(_) => "new",
         Commands::Check { .. } => "check",
         Commands::Reconcile { .. } => "reconcile",
         Commands::Budget { .. } => "budget",
@@ -1095,7 +1134,8 @@ fn exit_code_u8(code: ExitCode) -> u8 {
 
 fn main() -> ExitCode {
     let raw_argv: Vec<String> = std::env::args().skip(1).collect();
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&commands::with_guide(Cli::command()).get_matches());
+    let cli = cli.unwrap_or_else(|e| e.exit());
     trace_log::init(cli.trace_level, cli.trace_log, cli.trace_stderr);
     let guard = trace_log::CmdGuard::start(command_name(&cli.command), raw_argv);
     let code = run_command(cli.command, cli.pretty);
@@ -1304,13 +1344,7 @@ fn run_command(command: Commands, pretty: bool) -> ExitCode {
             port,
             pretty,
         ),
-        Commands::New {
-            name,
-            dir,
-            in_repo_example,
-            split,
-            product_line,
-        } => cmd::cmd_new(&name, dir, in_repo_example, split, product_line, pretty),
+        Commands::New(a) => cmd::cmd_new(a, pretty),
         Commands::Check {
             dir,
             no_lint,

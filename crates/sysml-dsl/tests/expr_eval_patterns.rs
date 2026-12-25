@@ -103,7 +103,11 @@ pub mod expr_patterns {
     #[sysml::calc]
     pub fn clamped_margin(limit: f64, actual: f64) -> f64 {
         let raw = limit - actual;
-        if raw > 0.0 { raw } else { -raw * 0.0 }
+        if raw > 0.0 {
+            raw
+        } else {
+            -raw * 0.0
+        }
     }
 
     /// Nested calc call with locals.
@@ -115,9 +119,15 @@ pub mod expr_patterns {
     }
 
     /// Boolean logic folded into a number.
+    // The `!` is what the test is about.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     #[sysml::calc]
     pub fn in_band(x: f64, lo: f64, hi: f64) -> f64 {
-        if x >= lo && !(x > hi) || x == lo { 1.0 } else { 0.0 }
+        if x >= lo && !(x > hi) || x == lo {
+            1.0
+        } else {
+            0.0
+        }
     }
 }
 
@@ -134,7 +144,10 @@ fn ir_evaluator_agrees_with_compiled_patterns() {
     assert_eq!(r.calcs_compared, 3);
     // XP-004 has an unmeasured evidence operand: unknown on defaults, never compared.
     assert_eq!(r.cases_unknown, 1);
-    assert!(r.requirement_passes > 20 && r.requirement_fails > 20, "{r:?}");
+    assert!(
+        r.requirement_passes > 20 && r.requirement_fails > 20,
+        "{r:?}"
+    );
 }
 
 /// The agreement check is not vacuous: an IR whose limit differs from the compiled default

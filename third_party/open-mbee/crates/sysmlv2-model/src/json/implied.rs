@@ -230,8 +230,8 @@ impl Candidates {
                 }
             };
             // Neither bound is reached: no build holds 2^32 rows, and the
-            // planner spells only the four relationships of
-            // `SPELLED_RELATIONSHIPS` (a fifth spelling still fits the byte;
+            // planner spells only the five relationships of
+            // `SPELLED_RELATIONSHIPS` (a sixth spelling still fits the byte;
             // the table's own length bounds the wire form). A stop here is
             // preferred to a column holding a wrong owner or spelling.
             owners.push(u32::try_from(owner).expect("a row index fits the owner column"));
@@ -925,7 +925,7 @@ impl SupportedImpliedSpecializations {
 
 /// The relationships the implied planner spells — kind, source role, target
 /// role — in the order a candidate edge's wire form indexes them.
-const SPELLED_RELATIONSHIPS: [(&str, &str, &str); 4] = [
+const SPELLED_RELATIONSHIPS: [(&str, &str, &str); 5] = [
     ("Subclassification", "subclassifier", "superclassifier"),
     ("Subsetting", "subsettingFeature", "subsettedFeature"),
     (
@@ -934,6 +934,7 @@ const SPELLED_RELATIONSHIPS: [(&str, &str, &str); 4] = [
         "referencedFeature",
     ),
     ("FeatureTyping", "typedFeature", "type"),
+    ("Redefinition", "redefiningFeature", "redefinedFeature"),
 ];
 
 /// The index of a spelled relationship in [`SPELLED_RELATIONSHIPS`]; `None`
@@ -942,7 +943,7 @@ fn spelled_relationship_index(kind: &str, source: &str, target: &str) -> Option<
     SPELLED_RELATIONSHIPS
         .iter()
         .position(|&(k, s, t)| k == kind && s == source && t == target)
-        .map(|i| u8::try_from(i).expect("a four-entry table"))
+        .map(|i| u8::try_from(i).expect("a five-entry table"))
 }
 
 /// The entries of a map as a vector sorted by key.

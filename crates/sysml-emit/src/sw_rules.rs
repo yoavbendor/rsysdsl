@@ -54,12 +54,20 @@ const BUS: &str = "BusChannel";
 const KINDS: [&str; 6] = [PARTITION, AI, GUARDRAIL, TASK, NODE, BUS];
 
 fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim().trim_matches('\'')
+    name.rsplit("::")
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .trim_matches('\'')
 }
 
 /// ASIL rank: QM = 0, A = 1 .. D = 4 (accepts `ASIL_D`, `AsilD`, `D`, `QM`).
 fn asil_rank(label: &str) -> Option<u8> {
-    let l = label.trim().trim_matches('"').to_ascii_uppercase().replace(['_', '-', ' '], "");
+    let l = label
+        .trim()
+        .trim_matches('"')
+        .to_ascii_uppercase()
+        .replace(['_', '-', ' '], "");
     Some(match l.as_str() {
         "QM" => 0,
         "ASILA" | "A" => 1,
@@ -106,7 +114,9 @@ struct Ctx<'a> {
     state_defs: BTreeMap<String, &'a StateDef>,
     facts: BTreeMap<String, SwFacts>,
     /// Effective part usages per definition name, by usage key (computed lazily).
-    parts: std::cell::RefCell<BTreeMap<String, std::rc::Rc<BTreeMap<String, crate::roles::EffectivePart<'a>>>>>,
+    parts: std::cell::RefCell<
+        BTreeMap<String, std::rc::Rc<BTreeMap<String, crate::roles::EffectivePart<'a>>>>,
+    >,
     empty: SwFacts,
 }
 
@@ -133,7 +143,9 @@ impl<'a> Ctx<'a> {
                         software_defs.insert(p.name.as_str());
                     }
                     for d in &p.asil_decompositions {
-                        for (part, asil) in [(&d.left_part, &d.left_asil), (&d.right_part, &d.right_asil)] {
+                        for (part, asil) in
+                            [(&d.left_part, &d.left_asil), (&d.right_part, &d.right_asil)]
+                        {
                             if let Some(r) = asil_rank(asil) {
                                 let e = decompositions.entry(simple(part).to_string()).or_insert(r);
                                 *e = (*e).max(r);
@@ -188,10 +200,13 @@ impl<'a> Ctx<'a> {
             }
             for sup in &d.specializes {
                 let s = simple(sup);
-                let Some(k) = KINDS.iter().find(|k| **k == s) else { continue };
+                let Some(k) = KINDS.iter().find(|k| **k == s) else {
+                    continue;
+                };
                 let qualified_std = sup.trim().starts_with(&format!("{SOFTWARE_PACKAGE}::"));
                 let resolved = self.idx.get(sup);
-                let resolved_std = resolved.is_some_and(|r| self.software_defs.contains(r.name.as_str()));
+                let resolved_std =
+                    resolved.is_some_and(|r| self.software_defs.contains(r.name.as_str()));
                 if qualified_std || resolved_std || resolved.is_none() {
                     kinds.insert(*k);
                 }
@@ -208,8 +223,14 @@ impl<'a> Ctx<'a> {
         for d in self.idx.lineage(def) {
             for s in &d.satisfies {
                 let key = simple(&s.requirement);
-                if let Some(r) = self.requirements.get(key).or_else(|| self.requirements.get(s.requirement.as_str())) {
-                    if r.safety_goal.is_some() && !out.iter().any(|x: &&RequirementDef| x.name == r.name) {
+                if let Some(r) = self
+                    .requirements
+                    .get(key)
+                    .or_else(|| self.requirements.get(s.requirement.as_str()))
+                {
+                    if r.safety_goal.is_some()
+                        && !out.iter().any(|x: &&RequirementDef| x.name == r.name)
+                    {
                         out.push(*r);
                     }
                 }
@@ -242,12 +263,18 @@ impl<'a> Ctx<'a> {
             .filter(|s| !s.is_empty())
             .collect();
         let fallback = !safe_states.is_empty() && self.has_state_named(&lineage, &safe_states);
-        SwFacts { name: def.name.clone(), kinds, asil, fallback }
+        SwFacts {
+            name: def.name.clone(),
+            kinds,
+            asil,
+            fallback,
+        }
     }
 
     fn has_state_named(&self, lineage: &[&'a PartDef], names: &BTreeSet<String>) -> bool {
         fn usage_has(u: &StateUsage, names: &BTreeSet<String>) -> bool {
-            names.contains(&u.name.to_ascii_lowercase()) || u.states.iter().any(|s| usage_has(s, names))
+            names.contains(&u.name.to_ascii_lowercase())
+                || u.states.iter().any(|s| usage_has(s, names))
         }
         let def_has = |sd: &StateDef| sd.states.iter().any(|s| usage_has(s, names));
         let lineage_names: BTreeSet<&str> = lineage.iter().map(|d| d.name.as_str()).collect();
@@ -256,7 +283,11 @@ impl<'a> Ctx<'a> {
                 if ex.states.iter().any(|s| usage_has(s, names)) {
                     return true;
                 }
-                if let Some(sd) = ex.type_name.as_deref().and_then(|t| self.state_defs.get(simple(t))) {
+                if let Some(sd) = ex
+                    .type_name
+                    .as_deref()
+                    .and_then(|t| self.state_defs.get(simple(t)))
+                {
                     if def_has(sd) {
                         return true;
                     }
@@ -275,7 +306,10 @@ impl<'a> Ctx<'a> {
         self.facts.get(&def.name).unwrap_or(&self.empty)
     }
 
-    fn parts_of(&self, def: &'a PartDef) -> std::rc::Rc<BTreeMap<String, crate::roles::EffectivePart<'a>>> {
+    fn parts_of(
+        &self,
+        def: &'a PartDef,
+    ) -> std::rc::Rc<BTreeMap<String, crate::roles::EffectivePart<'a>>> {
         if let Some(p) = self.parts.borrow().get(&def.name) {
             return p.clone();
         }
@@ -291,7 +325,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// Resolve a usage path (`a.b`) inside `owner` to the definitions along it.
-    fn resolve_path(&self, owner: &'a PartDef, path: &[&str]) -> Option<Vec<(&'a PartDef, Vec<&'a sysml_ir::AttributeUsage>)>> {
+    fn resolve_path(
+        &self,
+        owner: &'a PartDef,
+        path: &[&str],
+    ) -> Option<Vec<(&'a PartDef, Vec<&'a sysml_ir::AttributeUsage>)>> {
         let mut cur = owner;
         let mut out = Vec::new();
         for seg in path {
@@ -305,12 +343,16 @@ impl<'a> Ctx<'a> {
     }
 
     fn timing(&self, def: &'a PartDef, overlays: &[&'a sysml_ir::AttributeUsage]) -> Timing {
-        let attrs = self.idx.overlay_attributes(self.idx.effective_attributes(def), overlays, &def.name);
+        let attrs =
+            self.idx
+                .overlay_attributes(self.idx.effective_attributes(def), overlays, &def.name);
         let get = |k: &str| attrs.iter().find(|a| a.key == k);
-        let secs = |a: Option<&EffectiveAttr>| a.and_then(|a| match a.value {
-            AttrValue::Number(v) => Some(v * base_scale(a.unit.as_deref())?),
-            _ => None,
-        });
+        let secs = |a: Option<&EffectiveAttr>| {
+            a.and_then(|a| match a.value {
+                AttrValue::Number(v) => Some(v * base_scale(a.unit.as_deref())?),
+                _ => None,
+            })
+        };
         let num = |a: Option<&EffectiveAttr>| a.and_then(EffectiveAttr::number);
         Timing {
             period: secs(get("period")),
@@ -322,7 +364,12 @@ impl<'a> Ctx<'a> {
     }
 
     /// Utilization (`sum wcet / period`) of the tasks of a partition (recursively), or of a task.
-    fn utilization(&self, def: &'a PartDef, overlays: &[&'a sysml_ir::AttributeUsage], depth: usize) -> f64 {
+    fn utilization(
+        &self,
+        def: &'a PartDef,
+        overlays: &[&'a sysml_ir::AttributeUsage],
+        depth: usize,
+    ) -> f64 {
         if depth > 16 {
             return 0.0;
         }
@@ -339,10 +386,13 @@ impl<'a> Ctx<'a> {
             if p.is_ref {
                 continue;
             }
-            let Some(ty) = p.type_name.as_deref().and_then(|t| self.idx.get(t)) else { continue };
+            let Some(ty) = p.type_name.as_deref().and_then(|t| self.idx.get(t)) else {
+                continue;
+            };
             let tf = self.facts(ty);
             if tf.is(TASK) || tf.partition() {
-                let n = crate::roles::instance_count(p.multiplicity.as_ref()).unwrap_or_else(|l| l) as f64;
+                let n = crate::roles::instance_count(p.multiplicity.as_ref()).unwrap_or_else(|l| l)
+                    as f64;
                 sum += n * self.utilization(ty, &p.attributes, depth + 1);
             }
         }
@@ -359,7 +409,14 @@ struct Timing {
     max_utilization: Option<f64>,
 }
 
-fn diag(code: &str, severity: IrSeverity, element: String, hint: String, message: String, fix: String) -> IrDiagnostic {
+fn diag(
+    code: &str,
+    severity: IrSeverity,
+    element: String,
+    hint: String,
+    message: String,
+    fix: String,
+) -> IrDiagnostic {
     IrDiagnostic {
         code: code.to_string(),
         severity,
@@ -392,36 +449,57 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
     let mut diags = Vec::new();
 
     // E003: per-task timing sanity (concrete task definitions, effective values in s).
-    for d in defs.iter().filter(|d| !d.is_abstract && ctx.facts(d).is(TASK)) {
+    for d in defs
+        .iter()
+        .filter(|d| !d.is_abstract && ctx.facts(d).is(TASK))
+    {
         let t = ctx.timing(d, &[]);
         let elem = d.name.clone();
         if let (Some(w), Some(dl)) = (t.wcet, t.deadline) {
             if w > dl {
-                diags.push(diag("E003", IrSeverity::Error, elem.clone(),
+                diags.push(diag(
+                    "E003",
+                    IrSeverity::Error,
+                    elem.clone(),
                     format!("{elem} (wcet={w} s, deadline={dl} s)"),
                     format!("task `{elem}` has wcet ({w} s) > deadline ({dl} s)"),
-                    format!("reduce `wcet` to <= {dl} s or relax `deadline` on `{elem}`")));
+                    format!("reduce `wcet` to <= {dl} s or relax `deadline` on `{elem}`"),
+                ));
             }
         }
         if let (Some(dl), Some(p)) = (t.deadline, t.period) {
             if dl > p {
-                diags.push(diag("E003", IrSeverity::Error, elem.clone(),
+                diags.push(diag(
+                    "E003",
+                    IrSeverity::Error,
+                    elem.clone(),
                     format!("{elem} (deadline={dl} s, period={p} s)"),
                     format!("task `{elem}` has deadline ({dl} s) > period ({p} s)"),
-                    format!("set `deadline` <= {p} s or increase `period` on `{elem}`")));
+                    format!("set `deadline` <= {p} s or increase `period` on `{elem}`"),
+                ));
             }
         }
         if let (Some(w), Some(p)) = (t.wcet, t.period) {
             if p <= 0.0 || w < 0.0 {
-                diags.push(diag("E003", IrSeverity::Error, elem.clone(),
+                diags.push(diag(
+                    "E003",
+                    IrSeverity::Error,
+                    elem.clone(),
                     format!("{elem} (wcet={w} s, period={p} s)"),
-                    format!("task `{elem}` has non-positive period ({p} s) or negative wcet ({w} s)"),
-                    format!("set a positive `period` and a non-negative `wcet` on `{elem}`")));
+                    format!(
+                        "task `{elem}` has non-positive period ({p} s) or negative wcet ({w} s)"
+                    ),
+                    format!("set a positive `period` and a non-negative `wcet` on `{elem}`"),
+                ));
             } else if t.deadline.is_none() && w > p {
-                diags.push(diag("E003", IrSeverity::Error, elem.clone(),
+                diags.push(diag(
+                    "E003",
+                    IrSeverity::Error,
+                    elem.clone(),
                     format!("{elem} (wcet={w} s, period={p} s)"),
                     format!("task `{elem}` has wcet ({w} s) > period ({p} s)"),
-                    format!("reduce `wcet` to <= {p} s or increase `period` on `{elem}`")));
+                    format!("reduce `wcet` to <= {p} s or increase `period` on `{elem}`"),
+                ));
             }
         }
     }
@@ -433,24 +511,34 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
         for a in &owner.allocations {
             let to: Vec<&str> = a.to.split('.').collect();
             let from: Vec<&str> = a.from.split('.').collect();
-            let Some(to_chain) = ctx.resolve_path(owner, &to) else { continue };
-            let Some((node, _)) = to_chain.last() else { continue };
+            let Some(to_chain) = ctx.resolve_path(owner, &to) else {
+                continue;
+            };
+            let Some((node, _)) = to_chain.last() else {
+                continue;
+            };
             if !ctx.facts(node).is(NODE) {
                 continue;
             }
-            let Some(from_chain) = ctx.resolve_path(owner, &from) else { continue };
+            let Some(from_chain) = ctx.resolve_path(owner, &from) else {
+                continue;
+            };
             for (ty, _) in &from_chain {
                 if ctx.facts(ty).partition() {
                     allocated.insert(ty.name.clone());
                 }
             }
-            let Some((src, overlays)) = from_chain.last() else { continue };
+            let Some((src, overlays)) = from_chain.last() else {
+                continue;
+            };
             let u = ctx.utilization(src, overlays, 0);
             node_util.entry(a.to.clone()).or_insert((0.0, node)).0 += u;
         }
         for (path, (used, node)) in node_util {
             let t = ctx.timing(node, &[]);
-            let Some(max_u) = t.max_utilization else { continue };
+            let Some(max_u) = t.max_utilization else {
+                continue;
+            };
             let cores = t.cores.unwrap_or(1.0);
             let cap = max_u * cores;
             if used > cap + 1e-9 {
@@ -470,7 +558,9 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
         let mut nodes: BTreeMap<String, SwFacts> = BTreeMap::new();
         let mut edges: Vec<(String, String, String)> = Vec::new();
         for c in &owner.connections {
-            let (Some(from), Some(to)) = (c.from.as_deref(), c.to.as_deref()) else { continue };
+            let (Some(from), Some(to)) = (c.from.as_deref(), c.to.as_deref()) else {
+                continue;
+            };
             let ends: Vec<Option<(String, SwFacts, bool)>> = [from, to]
                 .iter()
                 .map(|ep| {
@@ -486,13 +576,17 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
                         .lineage(ty)
                         .iter()
                         .flat_map(|d| d.ports.iter())
-                        .find(|p| p.name == port[0] || p.redefines.iter().any(|r| simple(r) == port[0]))
+                        .find(|p| {
+                            p.name == port[0] || p.redefines.iter().any(|r| simple(r) == port[0])
+                        })
                         .map(|p| p.conjugated)
                         .unwrap_or(false);
                     Some((node_path.join("."), ctx.facts(ty).clone(), conj))
                 })
                 .collect();
-            let (Some((a, fa, ca)), Some((b, fb, cb))) = (ends[0].clone(), ends[1].clone()) else { continue };
+            let (Some((a, fa, ca)), Some((b, fb, cb))) = (ends[0].clone(), ends[1].clone()) else {
+                continue;
+            };
             let name = c.name.clone().unwrap_or_else(|| format!("{from} -> {to}"));
             nodes.insert(a.clone(), fa);
             nodes.insert(b.clone(), fb);
@@ -504,7 +598,9 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
         }
         let mut adj: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
         for (f, t, n) in &edges {
-            adj.entry(f.as_str()).or_default().push((t.as_str(), n.as_str()));
+            adj.entry(f.as_str())
+                .or_default()
+                .push((t.as_str(), n.as_str()));
         }
         for (src, sf) in &nodes {
             let untrusted = sf.partition() && !sf.is(GUARDRAIL) && (sf.is(AI) || sf.asil == 0);
@@ -579,7 +675,9 @@ pub fn check_software_rules_by_package(model: &Model) -> Vec<(String, IrDiagnost
     for top in model.packages.iter().filter(|p| !is_sysml_std_package(p)) {
         walk_pkg(top, &mut |pkg, m| {
             if let PackageMember::PartDef(p) = m {
-                pkg_of.entry(p.name.clone()).or_insert_with(|| pkg.name.clone());
+                pkg_of
+                    .entry(p.name.clone())
+                    .or_insert_with(|| pkg.name.clone());
             }
         });
     }

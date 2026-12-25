@@ -95,7 +95,11 @@ impl Quantity<f64> {
         if self.unit.is_empty() {
             return Some((self.value, rhs.value, rhs.unit));
         }
-        Some((self.value, convert(rhs.value, rhs.unit, self.unit)?, self.unit))
+        Some((
+            self.value,
+            convert(rhs.value, rhs.unit, self.unit)?,
+            self.unit,
+        ))
     }
 
     fn sum_of(self, rhs: Self, op: fn(f64, f64) -> f64) -> Self {

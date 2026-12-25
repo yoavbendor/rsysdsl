@@ -70,7 +70,15 @@ impl PackedMicrowaveState {
         let primary_welded = u.next_bool();
         let monitor_welded = u.next_bool();
         let exp = u.next_bits(6) as u8;
-        (mode, door_open, hv, overtemp, primary_welded, monitor_welded, exp)
+        (
+            mode,
+            door_open,
+            hv,
+            overtemp,
+            primary_welded,
+            monitor_welded,
+            exp,
+        )
     }
 
     pub fn mode(self) -> MicrowaveState {
@@ -221,13 +229,8 @@ impl BfsModel for MicrowaveBfsModel {
                     emit(
                         MicrowaveAction::InterlockCutoffTick,
                         PackedMicrowaveState::pack(
-                            next_mode,
-                            door_open,
-                            false, // HV relay opened
-                            overtemp,
-                            p_weld,
-                            m_weld,
-                            0,
+                            next_mode, door_open, false, // HV relay opened
+                            overtemp, p_weld, m_weld, 0,
                         ),
                     );
                 } else {
@@ -485,10 +488,7 @@ mod tests {
             trace.len()
         );
         for step in trace.iter().take(8) {
-            println!(
-                "  [d={}] {:?} -> {}",
-                step.depth, step.action, step.state
-            );
+            println!("  [d={}] {:?} -> {}", step.depth, step.action, step.state);
         }
     }
 }

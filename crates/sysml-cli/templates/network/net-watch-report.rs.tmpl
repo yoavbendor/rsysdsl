@@ -1,0 +1,5 @@
+//! What `rsysdsl net-watch` runs after every save.
+
+fn main() {
+    sysml_net::watch::emit(&{{SNAKE}}::network());
+}

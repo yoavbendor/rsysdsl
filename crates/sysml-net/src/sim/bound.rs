@@ -116,7 +116,9 @@ struct Flow {
     max_frame: f64,
     /// Host transmit processing range (ns).
     tx: (f64, f64),
-    /// gPTP-synchronised talker with a sync budget (ns).
+    /// Its talker follows a gPTP domain.
+    synced: bool,
+    /// How far a synchronised talker may be off, when a requirement says so (ns).
     eps: Option<f64>,
     /// The gPTP domain its talker releases on.
     time_domain: usize,
@@ -440,21 +442,23 @@ impl NetSim {
         per_sync + per_pdelay
     }
 
+    /// How far clocks of the domain may be apart (ns), when a requirement limits it.
+    fn sync_budget(&self, dom: usize) -> Option<f64> {
+        self.spec
+            .requirements
+            .iter()
+            .filter_map(|r| match r {
+                RequirementSpec::SyncAccuracy {
+                    max_offset_s,
+                    domain,
+                    ..
+                } if *domain == dom => Some(max_offset_s * 1e9),
+                _ => None,
+            })
+            .reduce(f64::max)
+    }
+
     fn bound_flows(&self, notes: &mut Vec<String>) -> Vec<Flow> {
-        let budget = |dom: usize| {
-            self.spec
-                .requirements
-                .iter()
-                .filter_map(|r| match r {
-                    RequirementSpec::SyncAccuracy {
-                        max_offset_s,
-                        domain,
-                        ..
-                    } if *domain == dom => Some(max_offset_s * 1e9),
-                    _ => None,
-                })
-                .reduce(f64::max)
-        };
         let mut out = Vec::new();
         for (si, s) in self.streams.iter().enumerate() {
             if matches!(s.mcast, Some((_, false))) {
@@ -467,18 +471,7 @@ impl NetSim {
                 ));
                 continue;
             };
-            let mut steps = Vec::new();
-            let mut max_frame = 0u32;
-            for (off, dgrams) in &s.groups {
-                let mut wire = 0.0;
-                for &pay in dgrams {
-                    for f in fragment_sizes(pay, s.ip, s.mtu, s.vlan) {
-                        wire += f as f64 + WIRE_EXTRA_B;
-                        max_frame = max_frame.max(f);
-                    }
-                }
-                steps.push((*off, wire));
-            }
+            let (steps, max_frame) = wire_steps(s);
             let total = steps.iter().map(|x| x.1).sum();
             let host = &self.nodes[s.talker].host;
             let tx = dist_range(&host.tx_processing).unwrap_or_else(|| {
@@ -506,7 +499,10 @@ impl NetSim {
                 active: (s.period_local_ns * t.active_fraction).max(1.0),
                 max_frame: max_frame as f64,
                 tx,
-                eps: budget(talker.app_domain).filter(|_| talker.app().member),
+                synced: talker.app().member,
+                eps: self
+                    .sync_budget(talker.app_domain)
+                    .filter(|_| talker.app().member),
                 time_domain: talker.app_domain,
                 hops,
             });
@@ -572,6 +568,8 @@ impl NetSim {
         notes: &mut Vec<String>,
     ) -> HashMap<(usize, u8), Qb> {
         let mut res: HashMap<(usize, u8), Qb> = HashMap::new();
+        // What a queue's bound was computed from, in the round before.
+        let mut last: HashMap<(usize, u8), Vec<(f64, f64)>> = HashMap::new();
         for pass in 0..12 {
             let ranges = self.delay_ranges(flows, &res, worst);
             let mut next = HashMap::new();
@@ -584,8 +582,16 @@ impl NetSim {
             keys.sort();
             keys.dedup();
             for (p, q) in keys {
-                if let Some(b) = self.queue_bound(flows, &ranges, p, q, worst) {
+                let from: Vec<(f64, f64)> = (0..flows.len())
+                    .filter_map(|fi| ranges.get(&(fi, p)).copied())
+                    .collect();
+                let bound = match res.get(&(p, q)) {
+                    Some(b) if last.get(&(p, q)) == Some(&from) => Some(*b),
+                    _ => self.queue_bound(flows, &ranges, p, q, worst),
+                };
+                if let Some(b) = bound {
                     next.insert((p, q), b);
+                    last.insert((p, q), from);
                 }
             }
             let settled = next.len() == res.len()
@@ -827,61 +833,14 @@ impl NetSim {
             .zip(alpha)
             .map(|(u, a)| ramp(u, a.rate, a.frame))
             .collect();
-        // s cells: between consecutive L jumps within [w0, w0 + h).
-        let mut sx: Vec<f64> = lows
-            .iter()
-            .flat_map(|s| s.0.iter().map(|p| p.0))
-            .filter(|&x| x >= w0 && x < w0 + h)
-            .collect();
-        sx.push(w0);
-        sx.push(w0 + h);
-        sx.sort_by(f64::total_cmp);
-        sx.dedup();
-        // t cells: between breakpoints of any ramp.
-        let mut tx: Vec<f64> = ramps
-            .iter()
-            .flat_map(|r| r.0.iter().map(|p| p.0))
-            .filter(|&x| x >= w0 && x <= w0 + h + horizon)
-            .collect();
-        tx.sort_by(f64::total_cmp);
-        tx.dedup();
-        let utot = |t: f64| ramps.iter().map(|r| r.at(t).0).sum::<f64>();
-        // Suffix max of Ū_tot(t) - C·t over the breakpoints, to skip s cells that cannot win.
-        let mut suffix = vec![f64::NEG_INFINITY; tx.len() + 1];
-        for k in (0..tx.len()).rev() {
-            suffix[k] = suffix[k + 1].max(utot(tx[k]) - rate * tx[k]);
-        }
-        let n = ins.len();
-        let (mut av, mut gv) = (vec![0.0; n], vec![0.0; n]);
-        let mut lines = Vec::new();
-        let mut best = 0.0f64;
-        for w in sx.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let lval: Vec<f64> = lows.iter().map(|l| l.at(a)).collect();
-            let ltot: f64 = lval.iter().sum();
-            let k = tx.partition_point(|&x| x < b);
-            if utot(b).max(suffix[k] + rate * b) - ltot <= best {
-                continue;
-            }
-            let first = tx.partition_point(|&x| x <= a);
-            let mut starts = vec![a];
-            starts.extend(tx[first..].iter().copied().take_while(|&x| x < b + horizon));
-            for (j, &t0) in starts.iter().enumerate() {
-                let t1 = starts.get(j + 1).copied().unwrap_or(b + horizon);
-                for (ci, r) in ramps.iter().enumerate() {
-                    (av[ci], gv[ci]) = r.at(t0);
-                }
-                let cell = Rect {
-                    s0: a,
-                    s1: b,
-                    t0,
-                    t1,
-                };
-                let v = rect_max(&av, &gv, &lval, alpha, rate, cell, &mut lines);
-                best = best.max(v);
-            }
-        }
-        Some(best)
+        Some(largest_backlog(
+            &ramps,
+            &lows,
+            alpha,
+            rate,
+            (w0, w0 + h),
+            horizon,
+        ))
     }
 
     /// Free phases between clock domains: each (input, domain) contributes its worst window.
@@ -927,9 +886,28 @@ impl NetSim {
     }
 
     fn burst_findings(&self, flows: &[Flow], queues: &[QueueBound]) -> Vec<Finding> {
+        let unused_phases = phases_note(flows);
+        let mut out = self.overloads(flows);
+        for q in queues.iter().filter(|q| q.backlog_b.is_finite()) {
+            out.extend(self.convergence(q));
+            out.extend(self.queue_overflow(q, unused_phases));
+        }
+        for n in 0..self.nodes.len() {
+            out.extend(self.shared_overflow(n, queues, unused_phases));
+        }
+        out
+    }
+
+    /// The port with this model path.
+    fn port_at(&self, path: &str) -> usize {
+        (0..self.ports.len())
+            .find(|&x| self.model_port(x) == path)
+            .unwrap_or(0)
+    }
+
+    /// `link_overload`: ports asked for more than their rate, over all their queues.
+    fn overloads(&self, flows: &[Flow]) -> Vec<Finding> {
         let mut out = Vec::new();
-        let sys = &self.spec.system;
-        // Per port: link_overload over all its queues.
         let mut ports: Vec<usize> = flows
             .iter()
             .flat_map(|f| f.hops.iter().map(|h| h.0))
@@ -958,21 +936,16 @@ impl NetSim {
                 ));
             }
         }
-        let p_of = |path: &str| {
-            (0..self.ports.len())
-                .find(|&x| self.model_port(x) == path)
-                .unwrap_or(0)
-        };
-        for q in queues {
-            let p = p_of(&q.port);
-            if !q.backlog_b.is_finite() {
-                continue;
-            }
-            if q.inputs > 1 || q.talkers > 1 {
-                out.push(self.burst_finding(
+        out
+    }
+
+    /// `coherent_burst_backlog`: streams meet in this queue, and what that costs at most.
+    fn convergence(&self, q: &QueueBound) -> Option<Finding> {
+        (q.inputs > 1 || q.talkers > 1).then(|| {
+            self.burst_finding(
                     "coherent_burst_backlog",
                     Severity::Info,
-                    p,
+                    self.port_at(&q.port),
                     format!(
                         "{} queue {}: {} ({} inputs) converge; backlog <= {:.1} kB, delay <= {:.3} ms (worst alignment {:.1} kB, {:.3} ms)",
                         q.port,
@@ -984,99 +957,119 @@ impl NetSim {
                         q.worst_backlog_b / 1e3,
                         q.worst_delay_s * 1e3
                     ),
-                ));
-            }
-            if let Some(cap) = q.capacity_b {
-                let (sev, what) = if q.backlog_b > cap {
-                    (
-                        Severity::Error,
-                        format!("backlog bound {:.1} kB", q.backlog_b / 1e3),
-                    )
-                } else if q.worst_backlog_b > cap {
-                    (
+            )
+        })
+    }
+
+    /// `buffer_overflow_risk` of a queue with a limit of its own.
+    fn queue_overflow(&self, q: &QueueBound, unused_phases: &str) -> Option<Finding> {
+        let cap = q.capacity_b?;
+        let (sev, what) = if q.backlog_b > cap {
+            (
+                Severity::Error,
+                format!("backlog bound {:.1} kB{unused_phases}", q.backlog_b / 1e3),
+            )
+        } else if q.worst_backlog_b > cap {
+            (
                         Severity::Warning,
                         format!(
                             "with the bursts aligned the worst way (start-up, lost sync) the bound is {:.1} kB",
                             q.worst_backlog_b / 1e3
                         ),
                     )
-                } else {
-                    continue;
-                };
-                out.push(self.burst_finding(
-                    "buffer_overflow_risk",
-                    sev,
-                    p,
-                    format!(
-                        "{} queue {} holds {:.1} kB; {what} ({})",
-                        q.port,
-                        q.queue,
-                        cap / 1e3,
-                        q.streams.join(", ")
-                    ),
-                ));
-            }
+        } else {
+            return None;
+        };
+        Some(self.burst_finding(
+            "buffer_overflow_risk",
+            sev,
+            self.port_at(&q.port),
+            format!(
+                "{} queue {} holds {:.1} kB; {what} ({})",
+                q.port,
+                q.queue,
+                cap / 1e3,
+                q.streams.join(", ")
+            ),
+        ))
+    }
+
+    /// The largest (backlog, worst-case backlog) of each port of a node.
+    fn port_backlogs<'q>(
+        &self,
+        n: usize,
+        queues: &'q [QueueBound],
+    ) -> BTreeMap<&'q str, (f64, f64)> {
+        let mut per_port: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+        for q in queues
+            .iter()
+            .filter(|q| self.ports[self.port_at(&q.port)].node == n)
+        {
+            let e = per_port.entry(&q.port).or_insert((0.0, 0.0));
+            e.0 = e.0.max(q.backlog_b);
+            e.1 = e.1.max(q.worst_backlog_b);
         }
-        // Shared buffers: per port, the bound of its lowest data queue covers all of them.
-        for (n, node) in self.nodes.iter().enumerate() {
-            let Some(cap) = node.shared_cap.map(|c| c as f64) else {
-                continue;
-            };
-            let mut per_port: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
-            for q in queues
-                .iter()
-                .filter(|q| self.ports[p_of(&q.port)].node == n)
-            {
-                let e = per_port.entry(&q.port).or_insert((0.0, 0.0));
-                e.0 = e.0.max(q.backlog_b);
-                e.1 = e.1.max(q.worst_backlog_b);
-            }
-            let one = per_port.values().map(|v| v.0).fold(0.0, f64::max);
-            let sum: f64 = per_port.values().map(|v| v.0).sum();
-            let wsum: f64 = per_port.values().map(|v| v.1).sum();
-            let (sev, what) = if one > cap {
-                (
-                    Severity::Error,
-                    format!("one port's backlog bound is {:.1} kB", one / 1e3),
-                )
-            } else if sum > cap {
-                (
-                    Severity::Warning,
-                    format!(
-                        "the ports' backlog bounds add up to {:.1} kB if they peak together",
-                        sum / 1e3
-                    ),
-                )
-            } else if wsum > cap {
-                (
+        per_port
+    }
+
+    /// `buffer_overflow_risk` of the buffer that a node's ports share. Per port, the bound of its
+    /// lowest data queue covers all of them.
+    fn shared_overflow(
+        &self,
+        n: usize,
+        queues: &[QueueBound],
+        unused_phases: &str,
+    ) -> Option<Finding> {
+        let (sys, node) = (&self.spec.system, &self.nodes[n]);
+        let cap = node.shared_cap? as f64;
+        let per_port = self.port_backlogs(n, queues);
+        let one = per_port.values().map(|v| v.0).fold(0.0, f64::max);
+        let sum: f64 = per_port.values().map(|v| v.0).sum();
+        let wsum: f64 = per_port.values().map(|v| v.1).sum();
+        let (sev, what) = if one > cap {
+            (
+                Severity::Error,
+                format!(
+                    "one port's backlog bound is {:.1} kB{unused_phases}",
+                    one / 1e3
+                ),
+            )
+        } else if sum > cap {
+            (
+                Severity::Warning,
+                format!(
+                    "the ports' backlog bounds add up to {:.1} kB if they peak together",
+                    sum / 1e3
+                ),
+            )
+        } else if wsum > cap {
+            (
                     Severity::Warning,
                     format!(
                         "with the bursts aligned the worst way (start-up, lost sync) the ports' bounds add up to {:.1} kB",
                         wsum / 1e3
                     ),
                 )
-            } else {
-                continue;
-            };
-            let elements = vec![format!("{sys}.{}", node.name)];
-            let allowed = node
-                .bridge
-                .as_ref()
-                .and_then(|b| b.allow.iter().find(|a| a.check == "buffer_overflow_risk"))
-                .map(|a| a.reason.clone());
-            out.push(Finding {
-                check: "buffer_overflow_risk".into(),
-                message: format!(
-                    "{sys}.{}: shared buffer {:.1} kB; {what}",
-                    node.name,
-                    cap / 1e3
-                ),
-                elements,
-                allowed,
-                severity: sev,
-            });
-        }
-        out
+        } else {
+            return None;
+        };
+        let elements = vec![format!("{sys}.{}", node.name)];
+        let allowed = node
+            .bridge
+            .as_ref()
+            .and_then(|b| b.allow.iter().find(|a| a.check == "buffer_overflow_risk"))
+            .map(|a| a.reason.clone());
+        Some(Finding {
+            check: "buffer_overflow_risk".into(),
+            message: format!(
+                "{sys}.{}: shared buffer {:.1} kB; {what}",
+                node.name,
+                cap / 1e3
+            ),
+            elements,
+            allowed,
+            severity: sev,
+        })
     }
 
     /// A finding on an egress port; the port, its bridge or its link may allow the check.
@@ -1232,6 +1225,82 @@ struct Rect {
     t1: f64,
 }
 
+impl Rect {
+    /// More than [`rect_max`] can give here: the inputs' own limits are left out. Up to `s1` the
+    /// arrivals only add; after it the backlog drains, along a convex curve.
+    fn at_most(&self, a: &[f64], g: &[f64], lv: &[f64], rate: f64) -> f64 {
+        let at = |t: f64| {
+            let arrived = (0..a.len()).map(|l| (a[l] + g[l] * (t - self.t0) - lv[l]).max(0.0));
+            arrived.sum::<f64>() - rate * (t - self.s1).max(0.0)
+        };
+        at(self.t1).max(at(self.s1.clamp(self.t0, self.t1)))
+    }
+}
+
+/// The largest backlog of a busy period that starts between `w0` and `w1`: over all starts `s`
+/// and ends `t`, what may have arrived by `t` less what surely had by `s`, less what was sent.
+fn largest_backlog(
+    ramps: &[Ramp],
+    lows: &[Steps],
+    alpha: &[Alpha],
+    rate: f64,
+    (w0, w1): (f64, f64),
+    horizon: f64,
+) -> f64 {
+    // s cells: between consecutive L jumps within [w0, w1).
+    let jumps = lows.iter().flat_map(|s| s.0.iter().map(|p| p.0));
+    let inside = jumps.filter(|&x| x >= w0 && x < w1);
+    let sx = sorted(inside.chain([w0, w1]));
+    // t cells: between breakpoints of any ramp.
+    let breaks = ramps.iter().flat_map(|r| r.0.iter().map(|p| p.0));
+    let tx = sorted(breaks.filter(|&x| x >= w0 && x <= w1 + horizon));
+    let arrivals = |t: f64| {
+        ramps
+            .iter()
+            .map(move |r| r.at(t))
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    // The arrivals of every input at every breakpoint, looked up once.
+    let (at_tx, slope_tx): (Vec<Vec<f64>>, Vec<Vec<f64>>) = tx.iter().map(|&t| arrivals(t)).unzip();
+    let utot = |t: f64| arrivals(t).0.iter().sum::<f64>();
+    // Suffix max of Ū_tot(t) - C·t over the breakpoints, to skip s cells that cannot win.
+    let mut suffix = vec![f64::NEG_INFINITY; tx.len() + 1];
+    for k in (0..tx.len()).rev() {
+        suffix[k] = suffix[k + 1].max(at_tx[k].iter().sum::<f64>() - rate * tx[k]);
+    }
+    let mut lines = Vec::new();
+    let mut best = 0.0f64;
+    for w in sx.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let lval: Vec<f64> = lows.iter().map(|l| l.at(a)).collect();
+        let ltot: f64 = lval.iter().sum();
+        let k = tx.partition_point(|&x| x < b);
+        if utot(b).max(suffix[k] + rate * b) - ltot <= best {
+            continue;
+        }
+        let first = tx.partition_point(|&x| x <= a);
+        let last = first + tx[first..].partition_point(|&x| x < b + horizon);
+        let (av, gv) = arrivals(a);
+        let cells = (first..last).map(|k| (tx[k], &at_tx[k], &slope_tx[k]));
+        for (j, (t0, av, gv)) in std::iter::once((a, &av, &gv)).chain(cells).enumerate() {
+            let next = first + j;
+            let t1 = if next < last { tx[next] } else { b + horizon };
+            let cell = Rect {
+                s0: a,
+                s1: b,
+                t0,
+                t1,
+            };
+            if cell.at_most(av, gv, &lval, rate) < best - 1e-3 {
+                continue;
+            }
+            let v = rect_max(av, gv, &lval, alpha, rate, cell, &mut lines);
+            best = best.max(v);
+        }
+    }
+    best
+}
+
 /// Max over `s` in `[s0, s1]`, `t` in `[t0, t1]`, `s <= t` of
 /// `Σ_l min(a_l + g_l·(t - t0) - L_l, α_l(t - s)) - C·(t - s)`. The function is concave and
 /// piecewise linear, so its maximum is at a vertex: an intersection of two of the lines where
@@ -1300,4 +1369,46 @@ fn rect_max(
         }
     }
     best
+}
+
+/// In order, each once.
+fn sorted(points: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut points: Vec<f64> = points.collect();
+    points.sort_by(f64::total_cmp);
+    points.dedup();
+    points
+}
+
+/// What a stream puts on the wire: (offset, bytes) of each group of datagrams, and its largest frame.
+fn wire_steps(s: &super::StreamRt) -> (Vec<(f64, f64)>, u32) {
+    let mut steps = Vec::new();
+    let mut max_frame = 0u32;
+    for (off, dgrams) in &s.groups {
+        let mut wire = 0.0;
+        for &pay in dgrams {
+            for f in fragment_sizes(pay, s.ip, s.mtu, s.vlan) {
+                wire += f as f64 + WIRE_EXTRA_B;
+                max_frame = max_frame.max(f);
+            }
+        }
+        steps.push((*off, wire));
+    }
+    (steps, max_frame)
+}
+
+/// What to add to a finding when the phases would matter but may not be used.
+fn phases_note(flows: &[Flow]) -> &'static str {
+    if phases_unused(flows) {
+        "; the streams' phases do not count here, because no SyncAccuracy requirement limits \
+             how far the clocks are apart"
+    } else {
+        ""
+    }
+}
+
+/// Whether talkers on gPTP time have different phases that no sync budget lets the bound use.
+fn phases_unused(flows: &[Flow]) -> bool {
+    let mut free = flows.iter().filter(|f| f.synced && f.eps.is_none());
+    let first = free.next().map(|f| f.phase);
+    free.any(|f| Some(f.phase) != first)
 }

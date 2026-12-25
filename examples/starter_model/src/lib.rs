@@ -68,7 +68,9 @@ pub mod starter_architecture {
 
     /// Requirement with explicit document provenance and a compiled constraint.
     #[sysml::requirement(id = "SYS-REQ-001")]
-    #[sysml::rationale("Source: Thermal Control Concept v1.0, Section 3.2 (max operating temperature 350 K)")]
+    #[sysml::rationale(
+        "Source: Thermal Control Concept v1.0, Section 3.2 (max operating temperature 350 K)"
+    )]
     #[sysml::require_constraint(measured_temp_k <= max_temp_k)]
     #[derive(Debug, Clone, Copy)]
     pub struct MaxOperatingTemperature {

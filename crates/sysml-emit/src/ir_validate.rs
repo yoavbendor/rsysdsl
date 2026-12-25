@@ -107,7 +107,11 @@ pub fn validate_model_ir(model: &Model) -> IrValidationReport {
             if let PackageMember::PartDef(p) = m {
                 // E002: dangling satisfy
                 for sat in &p.satisfies {
-                    let simple = sat.requirement.rsplit("::").next().unwrap_or(&sat.requirement);
+                    let simple = sat
+                        .requirement
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(&sat.requirement);
                     if !req_names.contains(&sat.requirement) && !req_names.contains(simple) {
                         diags.push(IrDiagnostic {
                             code: "E002".into(),
@@ -126,11 +130,8 @@ pub fn validate_model_ir(model: &Model) -> IrValidationReport {
                     }
                 }
                 // E001: connection endpoints referencing unknown direct child parts
-                let child_names: BTreeSet<&str> = p
-                    .parts
-                    .iter()
-                    .filter_map(|c| c.name.as_deref())
-                    .collect();
+                let child_names: BTreeSet<&str> =
+                    p.parts.iter().filter_map(|c| c.name.as_deref()).collect();
                 let own_ports: BTreeSet<&str> = p.ports.iter().map(|pt| pt.name.as_str()).collect();
                 for conn in &p.connections {
                     for (side, endpoint_opt) in [("from", &conn.from), ("to", &conn.to)] {

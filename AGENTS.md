@@ -74,6 +74,20 @@ rsysdsl tbd --files target/my_system.sysml --format markdown
 rsysdsl view target/my_system.sysml --view interconnection -o target/my_system.html
 ```
 
+### A network instead of a system
+
+For cameras, switches and ECUs on Ethernet, the vocabulary, the checks and the simulator already exist:
+do not model packets or queues yourself.
+
+```bash
+rsysdsl new my_net --network && cd ~/my_sys/my_net   # a camera, a switch and an ECU in src/lib.rs
+rsysdsl net-watch --once                             # after every edit: compile, check, run, what changed
+cargo run -q --bin emit > my_net.sysml && rsysdsl net-sim my_net.sysml --out run
+rsysdsl net-query run '*.sw.*' --at 0.2              # a failed requirement prints the query to use
+```
+
+Read [`.agents/skills/rsysdsl-network/SKILL.md`](.agents/skills/rsysdsl-network/SKILL.md) first (one page).
+
 ---
 
 ## 3. MBSE & Visio -> `rsysdsl` Concept Map
@@ -160,6 +174,8 @@ Keep your context small — only read these files when you need copy-pasteable t
 - **Copy-pasteable Rust DSL patterns (IBD, Provenance, States, Calcs, ISO 26262, `no_std`):** [`.agents/skills/rsysdsl-modeling/references/PATTERNS.md`](.agents/skills/rsysdsl-modeling/references/PATTERNS.md)
 - **Compiler & Open-MBEE error -> 1-line fix + SI unit table:** [`.agents/skills/rsysdsl-modeling/references/ERRORS.md`](.agents/skills/rsysdsl-modeling/references/ERRORS.md)
 - **Universal Standard Library:** [`crates/sysml-std/`](crates/sysml-std/)
+- **Networks (cameras, switches, ECUs, gPTP, VLANs, deadlines): model, run, debug:** [`.agents/skills/rsysdsl-network/SKILL.md`](.agents/skills/rsysdsl-network/SKILL.md)
+- **One example from a requirement to a failure and its fix:** [`docs/WORKED_EXAMPLE.md`](docs/WORKED_EXAMPLE.md); **all commands by job:** [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - **Simulation & live sim-view pages (only when building a `*_sim` crate; never change a model to make a sim pass):** [`.agents/skills/rsysdsl-simulation/SKILL.md`](.agents/skills/rsysdsl-simulation/SKILL.md)
 - **Working reference examples:** [`examples/starter_model/`](examples/starter_model/), [`examples/solar_system/`](examples/solar_system/), [`examples/earth_water_cycle/`](examples/earth_water_cycle/), [`examples/bicycle/`](examples/bicycle/), [`examples/power_tools_family/`](examples/power_tools_family/), [`examples/dishwasher/`](examples/dishwasher/), [`examples/microwave/`](examples/microwave/), [`examples/apollo11_model/`](examples/apollo11_model/), [`examples/embedded_flight_controller/`](examples/embedded_flight_controller/), [`examples/automotive_aeb/`](examples/automotive_aeb/), [`examples/px4_fmuv6x/`](examples/px4_fmuv6x/) (trial reference: do not copy values from it), [`examples/ptp_switch/`](examples/ptp_switch/) (+ [`examples/ptp_switch_sim/`](examples/ptp_switch_sim/) for dual BFS + DES verification)
 

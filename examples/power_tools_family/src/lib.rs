@@ -657,7 +657,11 @@ pub mod power_tools_family_model {
         #[sysml::part(variation = BatteryPackVariant)]
         pub battery: Battery18VBase,
         /// Continuous runtime at rated power (derived, not a budget contributor).
-        #[sysml::attr(unit = "s", budget = "none", expr = "battery.energyCapacity / tool.ratedPower")]
+        #[sysml::attr(
+            unit = "s",
+            budget = "none",
+            expr = "battery.energyCapacity / tool.ratedPower"
+        )]
         pub runtime: Quantity<f64>,
     }
 
@@ -734,22 +738,52 @@ mod tests {
         assert_eq!(source, "variation PowerToolVariant");
         assert_eq!(products, ["CordlessDrill", "ImpactDriver", "CircularSaw"]);
         let p = propose_layers(&model, &products, &source);
-        let core: Vec<String> = p.core.iter().map(|c| format!("{}: {}", c.usage, c.module)).collect();
+        let core: Vec<String> = p
+            .core
+            .iter()
+            .map(|c| format!("{}: {}", c.usage, c.module))
+            .collect();
         assert_eq!(
             core,
-            ["battery: Battery18VBase", "inverter: MotorInverterStage", "mcu: ToolControllerMcu", "motor: SpindleMotor", "tempSensor: MotorTempSensor", "trigger: TriggerHmi"]
+            [
+                "battery: Battery18VBase",
+                "inverter: MotorInverterStage",
+                "mcu: ToolControllerMcu",
+                "motor: SpindleMotor",
+                "tempSensor: MotorTempSensor",
+                "trigger: TriggerHmi"
+            ]
         );
         assert_eq!(p.module_variants.len(), 1);
-        assert_eq!(p.module_variants[0].from_variation, ["Battery18V2Ah", "Battery18V5Ah"]);
+        assert_eq!(
+            p.module_variants[0].from_variation,
+            ["Battery18V2Ah", "Battery18V5Ah"]
+        );
         // The saw's arbor and guard always come together: one candidate, not two.
-        let saw = p.features.iter().find(|f| f.products == ["CircularSaw"]).unwrap();
-        assert_eq!(saw.parts, ["bladeArbor: CircularBladeArbor", "guardInterlock: BladeGuardInterlock"]);
+        let saw = p
+            .features
+            .iter()
+            .find(|f| f.products == ["CircularSaw"])
+            .unwrap();
+        assert_eq!(
+            saw.parts,
+            [
+                "bladeArbor: CircularBladeArbor",
+                "guardInterlock: BladeGuardInterlock"
+            ]
+        );
         assert_eq!(p.features.len(), 3);
         assert!(p.features.iter().all(|f| f.single_product));
         // The products' own attributes are what the layered model keeps on each product.
-        assert_eq!(p.product_attributes["CordlessDrill"], ["ratedPower", "maxNoiseDb", "mass", "maxTorqueNm"]);
+        assert_eq!(
+            p.product_attributes["CordlessDrill"],
+            ["ratedPower", "maxNoiseDb", "mass", "maxTorqueNm"]
+        );
         // The reference each tool holds to its own base is not a part to layer.
-        assert!(p.features.iter().all(|f| f.parts.iter().all(|x| !x.starts_with("base:"))));
+        assert!(p
+            .features
+            .iter()
+            .all(|f| f.parts.iter().all(|x| !x.starts_with("base:"))));
     }
 
     #[test]

@@ -37,7 +37,8 @@ fn braces(body: &[BodyStep], level: usize, out: &mut String) {
 }
 
 fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
-    let opt = |kw: &str, v: &Option<String>| v.as_ref().map_or(String::new(), |v| format!(" {kw} {v}"));
+    let opt =
+        |kw: &str, v: &Option<String>| v.as_ref().map_or(String::new(), |v| format!(" {kw} {v}"));
     let _ = match node {
         ActionNode::First(name) => writeln!(out, "first {};", format_ref(name)),
         ActionNode::Succession { source, target } => match source {

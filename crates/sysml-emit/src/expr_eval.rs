@@ -95,7 +95,10 @@ impl BinOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     /// Numeric literal; `int` when written without `.` or exponent.
-    Num { value: f64, int: bool },
+    Num {
+        value: f64,
+        int: bool,
+    },
     Bool(bool),
     Str(String),
     /// Attribute reference, plain (`maxPower`) or dotted (`motor.ratedPower`).
@@ -262,7 +265,11 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
                 _ => return Err(err(start, &format!("unexpected character `{}`", c as char))),
             },
         };
-        i += if matches!(two, "<=" | ">=" | "==" | "!=" | "&&" | "||") { 2 } else { 1 };
+        i += if matches!(two, "<=" | ">=" | "==" | "!=" | "&&" | "||") {
+            2
+        } else {
+            1
+        };
         out.push((start, Tok::Sym(sym)));
     }
     Ok(out)
@@ -752,9 +759,11 @@ impl<'m> Evaluator<'m> {
                     Some(false) => Ok(fv),
                     None => Ok(match (tv, fv) {
                         (Value::Num(a), Value::Num(b)) => Value::Num(Num {
-                            value: (a.value.is_some() && a.value == b.value && a.dim.same_scale(b.dim))
-                                .then_some(a.value)
-                                .flatten(),
+                            value: (a.value.is_some()
+                                && a.value == b.value
+                                && a.dim.same_scale(b.dim))
+                            .then_some(a.value)
+                            .flatten(),
                             dim: a.dim.add(b.dim),
                             unit: None,
                             why: merge(&cwhy, &merge(&a.why, &b.why)),
@@ -788,7 +797,12 @@ impl<'m> Evaluator<'m> {
     }
 
     /// The functions of `RealFunctions` that a `#[sysml::calc]` can call.
-    fn library_function(&self, name: &str, args: &[Expr], vals: Vec<Value>) -> Result<Value, EvalError> {
+    fn library_function(
+        &self,
+        name: &str,
+        args: &[Expr],
+        vals: Vec<Value>,
+    ) -> Result<Value, EvalError> {
         let mut nums = Vec::with_capacity(vals.len());
         for v in vals {
             nums.push(self.num(v, name)?);
@@ -816,7 +830,11 @@ impl<'m> Evaluator<'m> {
                     why: merge(&a.why, &b.why),
                 }
             }
-            _ => return Err(EvalError::Call(format!("`{name}` is not a calc def in the model"))),
+            _ => {
+                return Err(EvalError::Call(format!(
+                    "`{name}` is not a calc def in the model"
+                )))
+            }
         };
         Ok(Value::Num(n))
     }
@@ -834,7 +852,10 @@ impl<'m> Evaluator<'m> {
         {
             let mut d = self.depth.borrow_mut();
             if *d >= MAX_CALL_DEPTH {
-                return Err(EvalError::Recursion(format!("calc `{}` nests too deep", calc.name)));
+                return Err(EvalError::Recursion(format!(
+                    "calc `{}` nests too deep",
+                    calc.name
+                )));
             }
             *d += 1;
         }
@@ -864,8 +885,12 @@ impl<'m> Evaluator<'m> {
                 unit: None,
                 why,
             }),
-            Value::Bool(..) => Err(EvalError::Type(format!("`{op}` needs a number, got a boolean"))),
-            Value::Str(_) => Err(EvalError::Type(format!("`{op}` needs a number, got a string"))),
+            Value::Bool(..) => Err(EvalError::Type(format!(
+                "`{op}` needs a number, got a boolean"
+            ))),
+            Value::Str(_) => Err(EvalError::Type(format!(
+                "`{op}` needs a number, got a string"
+            ))),
         }
     }
 
@@ -873,13 +898,24 @@ impl<'m> Evaluator<'m> {
         match v {
             Value::Bool(b, why) => Ok((b, why)),
             Value::Unknown(why) => Ok((None, why)),
-            Value::Num(_) => Err(EvalError::Type(format!("`{op}` needs a boolean, got a number"))),
-            Value::Str(_) => Err(EvalError::Type(format!("`{op}` needs a boolean, got a string"))),
+            Value::Num(_) => Err(EvalError::Type(format!(
+                "`{op}` needs a boolean, got a number"
+            ))),
+            Value::Str(_) => Err(EvalError::Type(format!(
+                "`{op}` needs a boolean, got a string"
+            ))),
         }
     }
 
     /// The values of both sides, in the unit of `a`. An error when the units do not allow it.
-    fn in_one_unit(&self, op: BinOp, a: &Num, b: &Num, l: &Expr, r: &Expr) -> Result<Option<(f64, f64)>, EvalError> {
+    fn in_one_unit(
+        &self,
+        op: BinOp,
+        a: &Num,
+        b: &Num,
+        l: &Expr,
+        r: &Expr,
+    ) -> Result<Option<(f64, f64)>, EvalError> {
         if !a.dim.compatible(b.dim) {
             return Err(EvalError::Dimension(format!(
                 "`{}` {} `{}`: {} vs {}",
@@ -890,8 +926,20 @@ impl<'m> Evaluator<'m> {
                 render_dim(b.dim)
             )));
         }
-        let (la, lb) = (a.unit.as_deref().unwrap_or(""), b.unit.as_deref().unwrap_or(""));
-        let (ua, ub) = (DimVal { label: la.trim(), ..a.dim }, DimVal { label: lb.trim(), ..b.dim });
+        let (la, lb) = (
+            a.unit.as_deref().unwrap_or(""),
+            b.unit.as_deref().unwrap_or(""),
+        );
+        let (ua, ub) = (
+            DimVal {
+                label: la.trim(),
+                ..a.dim
+            },
+            DimVal {
+                label: lb.trim(),
+                ..b.dim
+            },
+        );
         let both = a.value.zip(b.value);
         if ua.same_scale(ub) {
             return Ok(both);
@@ -907,23 +955,43 @@ impl<'m> Evaluator<'m> {
         }
     }
 
-    fn binary(&self, op: BinOp, lv: Value, rv: Value, l: &Expr, r: &Expr) -> Result<Value, EvalError> {
+    fn binary(
+        &self,
+        op: BinOp,
+        lv: Value,
+        rv: Value,
+        l: &Expr,
+        r: &Expr,
+    ) -> Result<Value, EvalError> {
         match op {
             BinOp::And | BinOp::Or => {
                 let (a, aw) = self.truth(lv, op.symbol())?;
                 let (b, bw) = self.truth(rv, op.symbol())?;
-                let (dominant, v) = if op == BinOp::And { (false, a.zip(b).map(|(x, y)| x && y)) } else { (true, a.zip(b).map(|(x, y)| x || y)) };
+                let (dominant, v) = if op == BinOp::And {
+                    (false, a.zip(b).map(|(x, y)| x && y))
+                } else {
+                    (true, a.zip(b).map(|(x, y)| x || y))
+                };
                 Ok(if a == Some(dominant) || b == Some(dominant) {
                     Value::Bool(Some(dominant), Vec::new())
                 } else {
-                    Value::Bool(v, if v.is_some() { Vec::new() } else { merge(&aw, &bw) })
+                    Value::Bool(
+                        v,
+                        if v.is_some() {
+                            Vec::new()
+                        } else {
+                            merge(&aw, &bw)
+                        },
+                    )
                 })
             }
             BinOp::Eq | BinOp::Ne => {
                 let eq = match (&lv, &rv) {
                     (Value::Str(a), Value::Str(b)) => Some(a == b),
                     (Value::Bool(a, _), Value::Bool(b, _)) => a.zip(*b).map(|(x, y)| x == y),
-                    (Value::Num(_), _) | (_, Value::Num(_)) | (Value::Unknown(_), Value::Unknown(_)) => {
+                    (Value::Num(_), _)
+                    | (_, Value::Num(_))
+                    | (Value::Unknown(_), Value::Unknown(_)) => {
                         let a = self.num(lv.clone(), op.symbol())?;
                         let b = self.num(rv.clone(), op.symbol())?;
                         self.in_one_unit(op, &a, &b, l, r)?.map(|(x, y)| x == y)
@@ -971,7 +1039,11 @@ impl<'m> Evaluator<'m> {
                         let v = both.map(|(x, y)| if op == BinOp::Mul { x * y } else { x / y });
                         Ok(Value::Num(Num {
                             value: v,
-                            dim: if op == BinOp::Mul { a.dim.mul(b.dim) } else { a.dim.div(b.dim) },
+                            dim: if op == BinOp::Mul {
+                                a.dim.mul(b.dim)
+                            } else {
+                                a.dim.div(b.dim)
+                            },
                             unit: None,
                             why: if v.is_some() { Vec::new() } else { why },
                         }))
@@ -1000,7 +1072,10 @@ pub fn render(e: &Expr) -> String {
         Expr::Not(x) => format!("not {}", render(x)),
         Expr::Bin(op, l, r) => format!("({} {} {})", render(l), op.symbol(), render(r)),
         Expr::If(c, t, f) => format!("(if {} ? {} else {})", render(c), render(t), render(f)),
-        Expr::Call(n, a) => format!("{n}({})", a.iter().map(render).collect::<Vec<_>>().join(", ")),
+        Expr::Call(n, a) => format!(
+            "{n}({})",
+            a.iter().map(render).collect::<Vec<_>>().join(", ")
+        ),
     }
 }
 
@@ -1064,7 +1139,9 @@ impl AttrTable {
                     .iter()
                     .find(|a| a.value.is_some() || a.tbd.iter().any(|m| m.kind == TbdKind::Value))
                     .copied();
-                let expr = decider.and_then(|a| a.value.as_deref()).map(|v| v.trim().to_string());
+                let expr = decider
+                    .and_then(|a| a.value.as_deref())
+                    .map(|v| v.trim().to_string());
                 let why = if expr.is_some() {
                     ""
                 } else if decider.is_some() {
@@ -1075,7 +1152,16 @@ impl AttrTable {
                     "no value"
                 };
                 let evidence = list.iter().any(|a| a.is_evidence);
-                (k, AttrSource { expr, evidence, why, unit, kind })
+                (
+                    k,
+                    AttrSource {
+                        expr,
+                        evidence,
+                        why,
+                        unit,
+                        kind,
+                    },
+                )
             })
             .collect();
         AttrTable { attrs }
@@ -1147,9 +1233,7 @@ impl<'m> RequirementScope<'m> {
     /// possibly unknown with its reasons).
     pub fn set_value(&mut self, name: &str, v: Value) {
         let v = match (self.table.attrs.get(name).map(|a| a.kind), v) {
-            (Some(AttrKind::Bool), Value::Num(n)) => {
-                Value::Bool(n.value.map(|x| x != 0.0), n.why)
-            }
+            (Some(AttrKind::Bool), Value::Num(n)) => Value::Bool(n.value.map(|x| x != 0.0), n.why),
             (_, v) => v,
         };
         self.overrides.insert(name.to_string(), v);
@@ -1215,7 +1299,9 @@ fn resolve_attr(
     };
     let unit = &src.unit;
     if !evaluating.borrow_mut().insert(name.to_string()) {
-        return Some(Err(EvalError::Recursion(format!("attribute `{name}` depends on itself"))));
+        return Some(Err(EvalError::Recursion(format!(
+            "attribute `{name}` depends on itself"
+        ))));
     }
     let r = parse_expr(raw).map_err(EvalError::Parse).and_then(|e| {
         let is_literal = matches!(&e, Expr::Num { .. } | Expr::Neg(_) | Expr::WithUnit(..));
@@ -1265,7 +1351,8 @@ pub struct PartScope<'i, 'a> {
 impl<'i, 'a> PartScope<'i, 'a> {
     pub fn new(idx: &'i RoleIndex<'a>, def: &'a PartDef) -> Self {
         let lineage = idx.lineage(def);
-        let chain: Vec<&[AttributeUsage]> = lineage.iter().map(|d| d.attributes.as_slice()).collect();
+        let chain: Vec<&[AttributeUsage]> =
+            lineage.iter().map(|d| d.attributes.as_slice()).collect();
         PartScope {
             idx,
             def,
@@ -1424,21 +1511,34 @@ pub mod agreement {
         for probe in &probes.requirements {
             let Some(def) = reqs.iter().find(|r| {
                 r.name == probe.name
-                    && probe.constraints.iter().all(|c| r.require_constraints.iter().any(|x| x == c))
+                    && probe
+                        .constraints
+                        .iter()
+                        .all(|c| r.require_constraints.iter().any(|x| x == c))
             }) else {
-                rep.unmatched_probes.push(format!("requirement {}", probe.name));
+                rep.unmatched_probes
+                    .push(format!("requirement {}", probe.name));
                 continue;
             };
             rep.requirements_compared += 1;
             let base = RequirementScope::new(model, def);
             let names = base.attribute_names();
-            let defaults: Vec<(String, Option<f64>)> =
-                names.iter().map(|n| (n.clone(), base.literal_of(n))).collect();
+            let defaults: Vec<(String, Option<f64>)> = names
+                .iter()
+                .map(|n| (n.clone(), base.literal_of(n)))
+                .collect();
             // Base magnitude for an attribute without a default: a same-unit default, else the
             // mean magnitude of the requirement's defaults, else 1.
             let mean = {
-                let v: Vec<f64> = defaults.iter().filter_map(|(_, d)| d.map(f64::abs)).collect();
-                if v.is_empty() { 1.0 } else { (v.iter().sum::<f64>() / v.len() as f64).max(1e-9) }
+                let v: Vec<f64> = defaults
+                    .iter()
+                    .filter_map(|(_, d)| d.map(f64::abs))
+                    .collect();
+                if v.is_empty() {
+                    1.0
+                } else {
+                    (v.iter().sum::<f64>() / v.len() as f64).max(1e-9)
+                }
             };
             let base_of = |n: &str| -> f64 {
                 if let Some(d) = base.literal_of(n) {
@@ -1509,7 +1609,9 @@ pub mod agreement {
                             rep.disagreements.push(format!(
                                 "requirement {}: IR {verdict:?}, compiled {compiled} on {}",
                                 probe.name,
-                                set.as_ref().map(|m| format!("{m:?}")).unwrap_or_else(|| "defaults".into())
+                                set.as_ref()
+                                    .map(|m| format!("{m:?}"))
+                                    .unwrap_or_else(|| "defaults".into())
                             ));
                         }
                     }
@@ -1517,8 +1619,13 @@ pub mod agreement {
                     _ => rep.disagreements.push(format!(
                         "requirement {}: IR {verdict:?} ({:?}) on {}",
                         probe.name,
-                        outcomes.iter().flat_map(|o| o.reasons.clone()).collect::<Vec<_>>(),
-                        set.as_ref().map(|m| format!("{m:?}")).unwrap_or_else(|| "defaults".into())
+                        outcomes
+                            .iter()
+                            .flat_map(|o| o.reasons.clone())
+                            .collect::<Vec<_>>(),
+                        set.as_ref()
+                            .map(|m| format!("{m:?}"))
+                            .unwrap_or_else(|| "defaults".into())
                     )),
                 }
             }
@@ -1553,7 +1660,11 @@ pub mod agreement {
                     (0..probe.arity)
                         .map(|_| {
                             let r = rng.next();
-                            if k % 4 == 3 { 200.0 * r - 100.0 } else { 0.1 + 99.9 * r }
+                            if k % 4 == 3 {
+                                200.0 * r - 100.0
+                            } else {
+                                0.1 + 99.9 * r
+                            }
                         })
                         .collect(),
                 );
@@ -1658,7 +1769,12 @@ mod tests {
     }
 
     fn scope(pairs: &[(&str, Value)]) -> MapScope {
-        MapScope(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+        MapScope(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
     }
 
     #[test]
@@ -1717,24 +1833,48 @@ mod tests {
         assert_eq!(ev.eval_str("p * t <= e", &s).unwrap().truth(), Some(false));
         assert_eq!(ev.eval_str("p <= 120", &s).unwrap().truth(), Some(true));
         assert_eq!(ev.eval_str("x <= p", &s).unwrap().truth(), Some(true));
-        assert!(matches!(ev.eval_str("p <= t", &s), Err(EvalError::Dimension(_))));
-        assert!(matches!(ev.eval_str("p + e", &s), Err(EvalError::Dimension(_))));
-        assert!(matches!(ev.eval_str("if x > 0 ? p else t", &s), Err(EvalError::Dimension(_))));
+        assert!(matches!(
+            ev.eval_str("p <= t", &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert!(matches!(
+            ev.eval_str("p + e", &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert!(matches!(
+            ev.eval_str("if x > 0 ? p else t", &s),
+            Err(EvalError::Dimension(_))
+        ));
         // One dimension, two units: converted.
         assert_eq!(ev.eval_str("m <= mMax", &s).unwrap().truth(), Some(true));
         assert_eq!(ev.eval_str("m + mMax", &s).unwrap().as_f64(), Some(580.0));
-        assert_eq!(ev.eval_str("mMax - m > 419 [g]", &s).unwrap().truth(), Some(true));
-        assert_eq!(ev.eval_str("0.1 * p * t == e / 7.5", &s).unwrap().truth(), Some(true));
+        assert_eq!(
+            ev.eval_str("mMax - m > 419 [g]", &s).unwrap().truth(),
+            Some(true)
+        );
+        assert_eq!(
+            ev.eval_str("0.1 * p * t == e / 7.5", &s).unwrap().truth(),
+            Some(true)
+        );
         // No factor leads from °C to K.
-        assert!(matches!(ev.eval_str("20 [°C] < 300 [K]", &s), Err(EvalError::Dimension(_))));
-        assert_eq!(ev.eval_str("20 [°C] < 30 [°C]", &s).unwrap().truth(), Some(true));
+        assert!(matches!(
+            ev.eval_str("20 [°C] < 300 [K]", &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert_eq!(
+            ev.eval_str("20 [°C] < 30 [°C]", &s).unwrap().truth(),
+            Some(true)
+        );
     }
 
     #[test]
     fn unknowns_are_three_valued_never_guessed() {
         let ev = Evaluator::empty();
         let s = scope(&[
-            ("measured", Value::unknown_number(Some("W"), "evidence without a value")),
+            (
+                "measured",
+                Value::unknown_number(Some("W"), "evidence without a value"),
+            ),
             ("limit", n(100.0, "W")),
             ("flag", Value::Bool(Some(false), vec![])),
         ]);
@@ -1742,11 +1882,27 @@ mod tests {
         assert_eq!(v.truth(), None);
         assert!(v.reasons()[0].contains("evidence"));
         // Kleene: false and unknown = false; true or unknown = true.
-        assert_eq!(ev.eval_str("flag and measured <= limit", &s).unwrap().truth(), Some(false));
-        assert_eq!(ev.eval_str("not flag or measured <= limit", &s).unwrap().truth(), Some(true));
+        assert_eq!(
+            ev.eval_str("flag and measured <= limit", &s)
+                .unwrap()
+                .truth(),
+            Some(false)
+        );
+        assert_eq!(
+            ev.eval_str("not flag or measured <= limit", &s)
+                .unwrap()
+                .truth(),
+            Some(true)
+        );
         // A dimension error is reported even when the value is unknown.
-        assert!(matches!(ev.eval_str("measured <= 3 [s]", &s), Err(EvalError::Dimension(_))));
-        assert!(matches!(ev.eval_str("missing > 0", &s), Err(EvalError::Unresolved(_))));
+        assert!(matches!(
+            ev.eval_str("measured <= 3 [s]", &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert!(matches!(
+            ev.eval_str("missing > 0", &s),
+            Err(EvalError::Unresolved(_))
+        ));
     }
 
     #[test]
@@ -1757,10 +1913,21 @@ mod tests {
                 PackageMember::CalcDef(CalcDef {
                     name: "runtime".into(),
                     params: vec![
-                        sysml_ir::CalcParam { name: "energy".into(), type_name: "Real".into(), ..Default::default() },
-                        sysml_ir::CalcParam { name: "power".into(), type_name: "Real".into(), ..Default::default() },
+                        sysml_ir::CalcParam {
+                            name: "energy".into(),
+                            type_name: "Real".into(),
+                            ..Default::default()
+                        },
+                        sysml_ir::CalcParam {
+                            name: "power".into(),
+                            type_name: "Real".into(),
+                            ..Default::default()
+                        },
                     ],
-                    locals: vec![sysml_ir::CalcLocal { name: "r".into(), expr: "energy / power".into() }],
+                    locals: vec![sysml_ir::CalcLocal {
+                        name: "r".into(),
+                        expr: "energy / power".into(),
+                    }],
                     return_name: "result".into(),
                     return_type: "Real".into(),
                     result_expr: "r".into(),
@@ -1768,7 +1935,11 @@ mod tests {
                 }),
                 PackageMember::CalcDef(CalcDef {
                     name: "twice".into(),
-                    params: vec![sysml_ir::CalcParam { name: "x".into(), type_name: "Real".into(), ..Default::default() }],
+                    params: vec![sysml_ir::CalcParam {
+                        name: "x".into(),
+                        type_name: "Real".into(),
+                        ..Default::default()
+                    }],
                     result_expr: "runtime(x, 1) * 2 + 1 / 2".into(),
                     ..Default::default()
                 }),
@@ -1776,22 +1947,41 @@ mod tests {
             ..Default::default()
         }]);
         let ev = Evaluator::new(&model);
-        let s = scope(&[("e", n(3600.0, "J")), ("p", n(100.0, "W")), ("tMin", n(30.0, "s"))]);
-        assert_eq!(ev.eval_str("runtime(e, p) >= tMin", &s).unwrap().truth(), Some(true));
+        let s = scope(&[
+            ("e", n(3600.0, "J")),
+            ("p", n(100.0, "W")),
+            ("tMin", n(30.0, "s")),
+        ]);
+        assert_eq!(
+            ev.eval_str("runtime(e, p) >= tMin", &s).unwrap().truth(),
+            Some(true)
+        );
         // The calc result carries J / W = s; comparing it with W is a dimension error.
-        assert!(matches!(ev.eval_str("runtime(e, p) >= p", &s), Err(EvalError::Dimension(_))));
+        assert!(matches!(
+            ev.eval_str("runtime(e, p) >= p", &s),
+            Err(EvalError::Dimension(_))
+        ));
         assert_eq!(ev.eval_str("twice(5.0)", &s).unwrap().as_f64(), Some(10.5));
         // The functions of the library that a calc can call.
         for (src, value) in [
             ("RealFunctions::max(e, 1 [kJ])", 3600.0),
             ("RealFunctions::min(1, 2)", 1.0),
-            ("RealFunctions::floor(7 / 2) + RealFunctions::round(0.6)", 4.0),
+            (
+                "RealFunctions::floor(7 / 2) + RealFunctions::round(0.6)",
+                4.0,
+            ),
             ("RealFunctions::sqrt(RealFunctions::abs(-16))", 4.0),
         ] {
             assert_eq!(ev.eval_str(src, &s).unwrap().as_f64(), Some(value), "{src}");
         }
-        assert!(matches!(ev.eval_str("runtime(e)", &s), Err(EvalError::Call(_))));
-        assert!(matches!(ev.eval_str("nope(e)", &s), Err(EvalError::Call(_))));
+        assert!(matches!(
+            ev.eval_str("runtime(e)", &s),
+            Err(EvalError::Call(_))
+        ));
+        assert!(matches!(
+            ev.eval_str("nope(e)", &s),
+            Err(EvalError::Call(_))
+        ));
     }
 
     #[test]
@@ -1833,7 +2023,10 @@ mod tests {
         };
         let model = Model::new(vec![Package {
             name: "R".into(),
-            members: vec![PackageMember::RequirementDef(base), PackageMember::RequirementDef(derived)],
+            members: vec![
+                PackageMember::RequirementDef(base),
+                PackageMember::RequirementDef(derived),
+            ],
             ..Default::default()
         }]);
         let req = match &model.packages[0].members[1] {
@@ -1846,11 +2039,23 @@ mod tests {
         assert_eq!(o.verdict, Verdict::Unknown);
         assert!(o.reasons[0].contains("evidence"));
         assert_eq!(scope.unit_of("limit").as_deref(), Some("W"));
-        assert_eq!(evaluate_constraint(&ev, "margin == 70", &scope).verdict, Verdict::Pass);
+        assert_eq!(
+            evaluate_constraint(&ev, "margin == 70", &scope).verdict,
+            Verdict::Pass
+        );
         scope.set("measured", 90.0);
-        assert_eq!(evaluate_constraint(&ev, "measured <= limit", &scope).verdict, Verdict::Fail);
+        assert_eq!(
+            evaluate_constraint(&ev, "measured <= limit", &scope).verdict,
+            Verdict::Fail
+        );
         scope.set("measured", 80.0);
-        assert_eq!(evaluate_constraint(&ev, "measured <= limit", &scope).verdict, Verdict::Pass);
-        assert_eq!(evaluate_constraint(&ev, "measured <= 3 [s]", &scope).verdict, Verdict::Error);
+        assert_eq!(
+            evaluate_constraint(&ev, "measured <= limit", &scope).verdict,
+            Verdict::Pass
+        );
+        assert_eq!(
+            evaluate_constraint(&ev, "measured <= 3 [s]", &scope).verdict,
+            Verdict::Error
+        );
     }
 }

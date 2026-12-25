@@ -30,6 +30,8 @@ pub(super) struct NodeDomain {
     pub external: bool,
     pub servo: Servo,
     pub max_abs_offset_after_settle: f64,
+    /// When that was.
+    pub worst_offset_ns: u64,
     /// Offsets sampled (at Syncs) after the settle time.
     pub offset_samples_after_settle: u64,
     /// `None` where another domain than the main one does not reach the node.
@@ -113,6 +115,7 @@ impl NodeDomain {
                 last_sync_t: None,
             },
             max_abs_offset_after_settle: 0.0,
+            worst_offset_ns: 0,
             offset_samples_after_settle: 0,
             ids,
         }
@@ -575,7 +578,7 @@ fn start_grandmaster(
     }
 }
 
-fn gptp_capable(spec: &NetSpec, i: usize) -> bool {
+pub(crate) fn gptp_capable(spec: &NetSpec, i: usize) -> bool {
     spec.nodes[i]
         .bridge
         .as_ref()
@@ -951,7 +954,10 @@ impl NetSim {
     pub(super) fn note_true_offset(&mut self, now: u64, node: usize, dom: usize, off_s: f64) {
         let nd = &mut self.nodes[node].domains[dom];
         if now >= self.domains[dom].settle_ns && !nd.is_gm && nd.member {
-            nd.max_abs_offset_after_settle = nd.max_abs_offset_after_settle.max(off_s.abs());
+            if off_s.abs() > nd.max_abs_offset_after_settle {
+                nd.max_abs_offset_after_settle = off_s.abs();
+                nd.worst_offset_ns = now;
+            }
             nd.offset_samples_after_settle += 1;
         }
         if let Some(ids) = nd.ids {

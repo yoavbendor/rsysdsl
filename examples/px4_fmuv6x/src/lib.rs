@@ -223,7 +223,11 @@ pub mod px4_shallow {
     pub struct FmuMcu {
         #[sysml::attr(redefines = "cores", default = 1, dimensionless)]
         pub cores: i64,
-        #[sysml::attr(redefines = "maxUtilization", tbd_value = "maxUtilization not given in the public corpus", dimensionless)]
+        #[sysml::attr(
+            redefines = "maxUtilization",
+            tbd_value = "maxUtilization not given in the public corpus",
+            dimensionless
+        )]
         pub max_utilization: f64,
     }
 
@@ -234,7 +238,11 @@ pub mod px4_shallow {
     pub struct IoMcu {
         #[sysml::attr(redefines = "cores", default = 1, dimensionless)]
         pub cores: i64,
-        #[sysml::attr(redefines = "maxUtilization", tbd_value = "maxUtilization not given in the public corpus", dimensionless)]
+        #[sysml::attr(
+            redefines = "maxUtilization",
+            tbd_value = "maxUtilization not given in the public corpus",
+            dimensionless
+        )]
         pub max_utilization: f64,
     }
 
@@ -243,7 +251,11 @@ pub mod px4_shallow {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct SensorSpiBus {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -252,7 +264,11 @@ pub mod px4_shallow {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct FmuIoUart {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -261,7 +277,11 @@ pub mod px4_shallow {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct CanFdBus {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -270,7 +290,11 @@ pub mod px4_shallow {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct EthernetMavlink {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -345,7 +369,9 @@ pub mod px4_brownfield {
     use super::px4_requirements::*;
     use super::px4_types::*;
     use super::*;
-    use sysml_std::prelude::{AiComponent, BusChannel, ComputeNode, SafetyGuardrail, SwPartition, SwTask};
+    use sysml_std::prelude::{
+        AiComponent, BusChannel, ComputeNode, SafetyGuardrail, SwPartition, SwTask,
+    };
 
     /// STM32H753 flight MCU (NuttX work queue; scheduling policy: docs only).
     #[sysml::part]
@@ -354,7 +380,11 @@ pub mod px4_brownfield {
     pub struct FmuMcu {
         #[sysml::attr(redefines = "cores", default = 1, dimensionless)]
         pub cores: i64,
-        #[sysml::attr(redefines = "maxUtilization", tbd_value = "maxUtilization not given in the public corpus", dimensionless)]
+        #[sysml::attr(
+            redefines = "maxUtilization",
+            tbd_value = "maxUtilization not given in the public corpus",
+            dimensionless
+        )]
         pub max_utilization: f64,
     }
 
@@ -365,7 +395,11 @@ pub mod px4_brownfield {
     pub struct IoMcu {
         #[sysml::attr(redefines = "cores", default = 1, dimensionless)]
         pub cores: i64,
-        #[sysml::attr(redefines = "maxUtilization", tbd_value = "maxUtilization not given in the public corpus", dimensionless)]
+        #[sysml::attr(
+            redefines = "maxUtilization",
+            tbd_value = "maxUtilization not given in the public corpus",
+            dimensionless
+        )]
         pub max_utilization: f64,
     }
 
@@ -376,7 +410,11 @@ pub mod px4_brownfield {
     pub struct CompanionSoc {
         #[sysml::attr(redefines = "cores", default = 4, dimensionless)]
         pub cores: i64,
-        #[sysml::attr(redefines = "maxUtilization", tbd_value = "maxUtilization not given in the public corpus", dimensionless)]
+        #[sysml::attr(
+            redefines = "maxUtilization",
+            tbd_value = "maxUtilization not given in the public corpus",
+            dimensionless
+        )]
         pub max_utilization: f64,
     }
 
@@ -385,7 +423,11 @@ pub mod px4_brownfield {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct SensorSpiBus {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -394,7 +436,11 @@ pub mod px4_brownfield {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct FmuIoUart {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -403,7 +449,11 @@ pub mod px4_brownfield {
     #[sysml::specializes(BusChannel)]
     #[derive(Debug, Clone, Copy)]
     pub struct CanFdBus {
-        #[sysml::attr(redefines = "latency", tbd_value = "bus latency not given in the public corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "latency",
+            tbd_value = "bus latency not given in the public corpus",
+            unit = "s"
+        )]
         pub latency: Quantity<f64>,
     }
 
@@ -467,9 +517,17 @@ pub mod px4_brownfield {
     pub struct ImuSampleTask {
         #[sysml::attr(redefines = "period", default = 0.001, unit = "s")]
         pub period: Quantity<f64>,
-        #[sysml::attr(redefines = "deadline", tbd_value = "deadline not given in the PX4 corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "deadline",
+            tbd_value = "deadline not given in the PX4 corpus",
+            unit = "s"
+        )]
         pub deadline: Quantity<f64>,
-        #[sysml::attr(redefines = "wcet", tbd_value = "WCET not in the public PX4 corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "wcet",
+            tbd_value = "WCET not in the public PX4 corpus",
+            unit = "s"
+        )]
         pub wcet: Quantity<f64>,
     }
 
@@ -480,9 +538,17 @@ pub mod px4_brownfield {
     pub struct ImuPublishTask {
         #[sysml::attr(redefines = "period", default = 0.004, unit = "s")]
         pub period: Quantity<f64>,
-        #[sysml::attr(redefines = "deadline", tbd_value = "deadline not given in the PX4 corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "deadline",
+            tbd_value = "deadline not given in the PX4 corpus",
+            unit = "s"
+        )]
         pub deadline: Quantity<f64>,
-        #[sysml::attr(redefines = "wcet", tbd_value = "WCET not in the public PX4 corpus", unit = "s")]
+        #[sysml::attr(
+            redefines = "wcet",
+            tbd_value = "WCET not in the public PX4 corpus",
+            unit = "s"
+        )]
         pub wcet: Quantity<f64>,
     }
 

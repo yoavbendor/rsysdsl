@@ -110,6 +110,9 @@ tr.sel td { background: color-mix(in srgb, var(--select) 10%, transparent); }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 @media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 #ports-table tr[data-port] { cursor: pointer; }
+.counts { margin-top: 10px; table-layout: fixed; }
+.counts th:first-child { width: 45%; }
+.count-bar { display: block; height: 8px; border-radius: 2px; background: var(--series-1); min-width: 1px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; }
 select, input[type=number] { font: inherit; color: var(--text-primary); background: var(--surface-1);
   border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
@@ -232,7 +235,7 @@ const MCU_STATUS = [
   { v: "--critical", icon: "✕", label: "booting" },
 ];
 const servoName = (i) => B.servo_states[i] || String(i);
-const statusOf = (clock, b) => B.nodes[clock.node].grandmaster ? GM_STATUS
+const statusOf = (clock, b) => clock.grandmaster ? GM_STATUS
   : (STATUS[servoName(clock.servo[b])] || { v: "--neutral", icon: "?", label: servoName(clock.servo[b]) });
 const badge = (st, text) =>
   `<span class="badge"><span class="ic" style="background:var(${st.v})">${st.icon}</span>${text ?? st.label}</span>`;
@@ -260,12 +263,21 @@ if (B.captures?.length) {
     $("capture-files").append(file, ports);
   }
 }
+/** A failed requirement's state and time; the time is a button that goes there. */
+function whereItFailed(r) {
+  if (!r.state) return "";
+  return `<span class="sub">see ${esc(r.state)} at <button data-at="${r.at_s}">${(+r.at_s).toFixed(3)} s</button></span>`;
+}
+$("verdicts").addEventListener("click", (ev) => {
+  const at = ev.target.dataset.at;
+  if (at) setBucket(Math.min(lastBucket(), Math.floor((at - B.start_s) / B.dt_s)));
+});
 function renderVerdicts() {
   if (B.live && !B.summary) { $("verdicts").innerHTML = `<li class="sub">Verdicts come when the run ends.</li>`; return; }
   const reqs = (B.summary && B.summary.requirements) || [];
   $("verdicts").innerHTML = reqs.map((r) => {
     const st = r.pass ? { v: "--good", icon: "✓" } : { v: "--critical", icon: "✕" };
-    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span></li>`;
+    return `<li title="${esc(r.measured || "")}">${badge(st, esc(r.id) + (r.pass ? " pass" : " fail"))}<span class="sub">${esc(r.measured || "")}</span>${whereItFailed(r)}</li>`;
   }).join("") || `<li class="sub">No requirement verdicts in this run.</li>`;
 }
 renderVerdicts();
@@ -306,7 +318,8 @@ const mcuTip = (m, b) => `<div><b>${esc(B.nodes[m.node].name)} controller</b> ·
 
 // ---------- topology ----------
 const topo = $("topo");
-const NW = 92, NH = 34, CX = 190, RY = 56, PAD = 24;
+const longest = (names) => Math.max(...names.map((n) => n.length)) * 7; // about 7 units a letter
+const NW = Math.max(92, 34 + longest(B.nodes.map((n) => n.name))), NH = 34, CX = NW + 98, RY = 56, PAD = 24;
 const cols = Math.max(...B.nodes.map((n) => n.x)) + 1;
 const rows = Math.max(...B.nodes.map((n) => n.y)) + 1; // y may be fractional
 const MCU_W = 58; // a controller's box hangs off the right of its switch
@@ -334,7 +347,8 @@ const linkEls = B.links.map((l, li) => {
 function linkTip(li) {
   const l = B.links[li], A = B.nodes[l.a].name, Bn = B.nodes[l.b].name;
   const dir = (pi, from, to) => pi == null ? `<div>${from} → ${to}: no egress data</div>`
-    : `<div>${from} → ${to}: busy <b>${fmtPct(B.ports[pi].util[cur])}</b>, queue max <b>${fmtBytes(B.ports[pi].queue_max_b[cur])}</b>, drops <b>${B.ports[pi].drops[cur]}</b></div>`;
+    : `<div>${from} → ${to}: busy <b>${fmtPct(B.ports[pi].util[cur])}</b>, queue max <b>${fmtBytes(B.ports[pi].queue_max_b[cur])}</b>, drops <b>${B.ports[pi].drops[cur]}</b>` +
+      (B.ports[pi].wire ? `, frames <b>${framesSent(pi, cur)}</b>` : "") + "</div>";
   return `<div><b>${esc(l.name)}</b> · ${fmtRate(l.speed_bps)} · ${bucketText(cur)}</div>` + dir(l.port_ab, A, Bn) + dir(l.port_ba, Bn, A);
 }
 const nodeEls = B.nodes.map((n, ni) => {
@@ -363,9 +377,12 @@ const nodeEls = B.nodes.map((n, ni) => {
 });
 function nodeQueueMax(ni, b) { return nodePorts[ni].reduce((m, pi) => Math.max(m, B.ports[pi].queue_max_b[b]), 0); }
 function nodeTip(ni) {
-  const n = B.nodes[ni], c = nodeClock.get(ni);
+  const n = B.nodes[ni];
   let h = `<div><b>${esc(n.name)}</b> · ${esc(n.kind)} · ${bucketText(cur)}</div>`;
-  if (c) h += `<div>${badge(statusOf(c, cur))} · offset ${fmtOff(c.offset_min_s[cur])} … ${fmtOff(c.offset_max_s[cur])}</div>`;
+  for (const c of B.clocks.filter((c) => c.node === ni)) {
+    const which = [c.clock, c.domain && "in " + c.domain].filter(Boolean).join(" ");
+    h += `<div>${badge(statusOf(c, cur))} ${esc(which)} · offset ${fmtOff(c.offset_min_s[cur])} … ${fmtOff(c.offset_max_s[cur])}</div>`;
+  }
   if (nodePorts[ni].length) h += `<div>highest queue occupancy ${fmtBytes(nodeQueueMax(ni, cur))}</div>`;
   const m = nodeMcu.get(ni);
   if (m) h += `<div>controller on ${esc(m.port)}: ${badge(MCU_STATUS[m.state[cur]])} CPU busy ${fmtPct(m.cpu[cur])}</div>`;
@@ -382,8 +399,11 @@ $("topo-legend").innerHTML =
 
 // ---------- clocks ----------
 const clk = $("clocks");
-const LW = 96, RH = 26, SH = 6, CW = 900, AX = 30;
-const clocks = B.clocks.slice().sort((a, b) => (B.nodes[b.node].grandmaster - B.nodes[a.node].grandmaster)
+const clockName = (c) => B.nodes[c.node].name + (c.clock ? "." + c.clock : "");
+const LW = Math.max(96, 26 + longest(B.clocks.map(clockName))), RH = 26, SH = 6, CW = 900, AX = 30;
+const domains = [...new Set(B.clocks.map((c) => c.domain))].filter(Boolean);
+const clocks = B.clocks.slice().sort((a, b) => domains.indexOf(a.domain) - domains.indexOf(b.domain)
+  || !!b.grandmaster - !!a.grandmaster
   || B.nodes[a.node].x - B.nodes[b.node].x || B.nodes[a.node].y - B.nodes[b.node].y);
 const CH = AX + clocks.length * RH + 20;
 clk.setAttribute("viewBox", `0 0 ${LW + CW + 8} ${CH}`);
@@ -434,7 +454,11 @@ clocks.forEach((c, r) => {
   const g = el("g", { transform: `translate(0,${y0})` }, gRows);
   rowSel.push(el("rect", { class: "row-sel", x: 0, y: 0, width: LW + CW, height: RH - 2, visibility: "hidden" }, g));
   const name = el("text", { x: LW - 8, y: (RH - SH) / 2 + 2, "text-anchor": "end" }, g);
-  name.textContent = B.nodes[c.node].name + (c.clock ? "." + c.clock : "") + (B.nodes[c.node].grandmaster && !c.clock ? " ★" : "");
+  name.textContent = clockName(c) + (c.grandmaster ? " ★" : "");
+  if (c.domain && (!r || clocks[r - 1].domain !== c.domain)) {
+    el("line", { class: "axis", x1: 0, x2: LW + CW, y1: -1, y2: -1 }, g);
+    el("text", { x: LW + CW - 4, y: 9, "text-anchor": "end", class: "muted halo" }, g).textContent = "gPTP domain " + c.domain;
+  }
   el("line", { class: "axis", x1: LW, x2: LW + CW, y1: RH - SH - 4, y2: RH - SH - 4 }, g);
   // Band: worst |offset| per bucket, as a filled step area with a 2px top line.
   let top = "", area = `M${bx(0)},${ly(0)}`;
@@ -448,11 +472,10 @@ clocks.forEach((c, r) => {
   const ln = el("path", { d: top, fill: "none", "stroke-width": 2, "stroke-linejoin": "round" }, g);
   ln.style.stroke = "var(--series-1)";
   // Servo strip: runs of equal state.
-  const gm = B.nodes[c.node].grandmaster;
   let s0 = 0;
   for (let b = 1; b <= filled; b++) {
     if (b === filled || c.servo[b] !== c.servo[s0]) {
-      const st = gm ? GM_STATUS : statusOf(c, s0);
+      const st = statusOf(c, s0);
       const rc = el("rect", { x: bx(s0), y: RH - SH - 2, width: Math.max(0.5, bx(b) - bx(s0) - (b < filled ? 1 : 0)), height: SH, rx: 1 }, g);
       rc.style.fill = `var(${st.v})`;
       s0 = b;
@@ -464,7 +487,7 @@ clocks.forEach((c, r) => {
     const x = p.matrixTransform(clk.getScreenCTM().inverse()).x;
     if (!filled) return;
     const b = Math.min(lastBucket(), Math.max(0, Math.floor(((x - LW) / CW) * B.buckets)));
-    showTip(ev, `<div><b>${esc(B.nodes[c.node].name)}</b> · ${bucketText(b)}</div><div>${badge(statusOf(c, b))}</div>` +
+    showTip(ev, `<div><b>${esc(clockName(c))}</b>${c.domain ? " in " + esc(c.domain) : ""} · ${bucketText(b)}</div><div>${badge(statusOf(c, b))}</div>` +
       `<div>offset ${fmtOff(c.offset_min_s[b])} … ${fmtOff(c.offset_max_s[b])}</div><div class="sub">${B.rolling ? "click to select the clock" : "click to inspect this time and select the clock"}</div>`);
   });
   hit.addEventListener("mouseleave", hideTip);
@@ -538,6 +561,29 @@ function mcusTable(b) {
   return `<table><thead><tr><th>switch</th><th>internal port</th><th>state</th><th>CPU busy</th><th>tasks waiting (max)</th><th>lost (total)</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
 }
 
+// ---------- traffic (a live run counts it) ----------
+const trafficName = (domain) => domain == null ? "data" : `gPTP domain ${domain}`;
+const wireOf = (i, b) => B.ports[i].wire?.[b] || [];
+const framesSent = (i, b) => wireOf(i, b).reduce((n, [, frames]) => n + frames, 0);
+// A row of counts; the bar compares the bytes with the largest row of its table.
+const countRow = (what, frames, bytes, most) => `<tr><td>${esc(what)}</td><td>${frames}</td><td>${fmtBytes(bytes)}</td>` +
+  `<td><span class="count-bar" style="width:${(100 * bytes / most).toFixed(1)}%"></span></td></tr>`;
+function countTable(caption, rows) {
+  const most = Math.max(1, ...rows.map((r) => r[2]));
+  const body = rows.map((r) => countRow(...r, most)).join("") || `<tr><td colspan="4" class="empty">none in this bucket</td></tr>`;
+  return `<table class="counts"><thead><tr><th>${caption}</th><th>frames</th><th>bytes</th><th></th></tr></thead><tbody>${body}</tbody></table>`;
+}
+function trafficTables(i, b) {
+  const p = B.ports[i];
+  if (!p.wire) return "";
+  const at = (port) => port == null ? "own clock" : port === i ? "this port" : B.ports[port].name;
+  return countTable("sent on the cable", wireOf(i, b).map(([domain, frames, bytes]) => [trafficName(domain), frames, bytes])) +
+    (p.from[b].length ? countTable("queued here, received at", p.from[b].map(([port, multicast, frames, bytes]) =>
+      [portName(port) + (multicast ? ", multicast" : ""), frames, bytes])) : "") +
+    (p.timing[b].length ? countTable("time messages", p.timing[b].map(([from, to, domain, frames, bytes]) =>
+      [`domain ${domain}: ${at(from)} → ${at(to)}`, frames, bytes])) : "");
+}
+
 // ---------- tables ----------
 const linkOf = (i) => B.links.find((l) => l.port_ab === i || l.port_ba === i);
 // A cabled port runs at its link's speed, which may be below its own.
@@ -571,7 +617,7 @@ function portDetail(i, b) {
     return `<tr><td>${q}</td><td>${pcps || "–"}</td><td>${fmtBytes(p.queue_end_b[b][q])}</td><td>${fmtBytes(p.queue_peak_b[b][q])}</td>` +
       `<td>${p.queue_capacity_b[q] == null ? "–" : fmtBytes(p.queue_capacity_b[q])}</td></tr>`;
   }).join("");
-  return `<p class="sub">${facts.join(" · ")}</p>` + (queues ? `<table><thead><tr><th>queue (7 is served first)</th><th>PCP</th><th>waiting at the end</th><th>peak</th><th>capacity</th></tr></thead><tbody>${queues}</tbody></table>` : "");
+  return `<p class="sub">${facts.join(" · ")}</p>` + (queues ? `<table><thead><tr><th>queue (7 is served first)</th><th>PCP</th><th>waiting at the end</th><th>peak</th><th>capacity</th></tr></thead><tbody>${queues}</tbody></table>` : "") + trafficTables(i, b);
 }
 function selectPort(i) {
   port = i;
@@ -593,9 +639,9 @@ if (B.live && B.ports.length) {
 }
 function clocksTable(b) {
   const rowsHtml = clocks.map((c) =>
-    `<tr class="${c.node === selected ? "sel" : ""}"><td>${esc(B.nodes[c.node].name + (c.clock ? "." + c.clock : ""))}</td><td>${badge(statusOf(c, b))}</td>` +
+    `<tr class="${c.node === selected ? "sel" : ""}"><td>${esc(clockName(c))}</td>${domains.length ? `<td>${esc(c.domain || "none")}</td>` : ""}<td>${badge(statusOf(c, b))}</td>` +
     `<td>${fmtOff(c.offset_min_s[b])}</td><td>${fmtOff(c.offset_max_s[b])}</td></tr>`).join("");
-  return `<table><thead><tr><th>clock</th><th>servo</th><th>offset min</th><th>offset max</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+  return `<table><thead><tr><th>clock</th>${domains.length ? "<th>gPTP domain</th>" : ""}<th>servo</th><th>offset min</th><th>offset max</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
 }
 
 // ---------- update ----------
@@ -682,6 +728,14 @@ function refreshDetails() {
   }
   render();
 }
+// Arrays that a live run adds to each port, one entry per bucket.
+const COUNTS = ["queue_end_b", "queue_peak_b", "wire", "from", "timing"];
+const countsOf = (r, i) => ({
+  queue_end_b: r.queue_end_b[i], queue_peak_b: r.queue_peak_b[i],
+  wire: r.wire_activity.filter((x) => x[0] === i).map((x) => x.slice(1)),
+  from: r.forwarding.filter((x) => x[1] === i).map(([from, , ...counts]) => [from, ...counts]),
+  timing: r.timing_activity.filter((x) => x[0] === i || x[1] === i),
+});
 function append(rows) {
   const follow = B.rolling || (cur >= filled - 1 && !timer);
   if (B.rolling && filled + rows.length > B.buckets) {
@@ -691,7 +745,7 @@ function append(rows) {
     B.ports.forEach((p, i) => {
       if (skip) p.drops_before_window = rows[skip - 1].drops[i];
       else if (old) p.drops_before_window = p.drops[old - 1];
-      [p.util, p.queue_max_b, p.drops, p.queue_end_b || [], p.queue_peak_b || []].forEach(a => a.splice(0, old));
+      [p.util, p.queue_max_b, p.drops, ...COUNTS.map((k) => p[k] || [])].forEach(a => a.splice(0, old));
     });
     B.clocks.forEach(c => [c.offset_min_s, c.offset_max_s, c.servo].forEach(a => a.splice(0, old)));
     mcus.forEach((m, i) => {
@@ -707,7 +761,8 @@ function append(rows) {
   for (const r of rows) {
     if (filled >= B.buckets) break;
     B.ports.forEach((p, i) => { p.util.push(r.util[i]); p.queue_max_b.push(r.queue_max_b[i]); p.drops.push(r.drops[i]);
-      (p.queue_end_b ||= []).push(r.queue_end_b[i]); (p.queue_peak_b ||= []).push(r.queue_peak_b[i]); });
+      const counts = countsOf(r, i);
+      COUNTS.forEach((k) => (p[k] ||= []).push(counts[k])); });
     B.clocks.forEach((c, i) => { c.offset_min_s.push(r.offset_min_s[i]); c.offset_max_s.push(r.offset_max_s[i]); c.servo.push(r.servo[i]); });
     mcus.forEach((m, i) => { const v = r.management[i]; m.cpu.push(v.cpu); m.queue_max.push(v.queue_max); m.drops.push(v.drops); m.state.push(v.state); });
     filled++;
@@ -723,7 +778,7 @@ function restart(bundle) {
   const names = b => JSON.stringify([b.nodes.map(n => n.name), b.ports.map(p => [p.node, p.name]), b.clocks.length, (b.management || []).map(m => m.node)]);
   if (names(bundle) !== names(B)) return false;
   B.start_s = 0;
-  B.ports.forEach((p, i) => { delete p.drops_before_window; Object.assign(p, bundle.ports[i], { queue_end_b: [], queue_peak_b: [] }); });
+  B.ports.forEach((p, i) => { delete p.drops_before_window; Object.assign(p, bundle.ports[i]); COUNTS.forEach((k) => { p[k] = []; }); });
   B.clocks.forEach((c, i) => Object.assign(c, bundle.clocks[i]));
   mcus.forEach((m, i) => { delete m.drops_before_window; Object.assign(m, bundle.management[i]); });
   filled = cur = 0;

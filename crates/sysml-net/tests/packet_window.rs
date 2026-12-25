@@ -40,7 +40,7 @@ fn eth_for(d: &Datagram, tag: Option<(u8, u16)>) -> EthAddr {
     }
 }
 
-/// The frame as `sim.rs` `data_bytes` + `frame_bytes` build it for fragment `frag`.
+/// The frame as `sim/record.rs` `data_bytes` + `frame_bytes` build it for fragment `frag`.
 fn reference(
     d: &Datagram,
     udp: &[u8],
@@ -382,7 +382,7 @@ fn measure_lazy_window_against_full_build() {
     let t = Instant::now();
     for _ in 0..REPS {
         for (frag, &size) in sizes.iter().enumerate() {
-            // sim.rs data_bytes: the datagram is built per fragment, then the frame.
+            // sim/record.rs data_bytes: the datagram is built per fragment, then the frame.
             let udp = wire::udp_datagram(&d);
             let mut b = wire::eth_header(d.dst_mac, SRC_MAC, tag, ETH_IPV4);
             b.extend(wire::ip_fragment(&d, &udp, 1500, frag));

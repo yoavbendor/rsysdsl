@@ -120,7 +120,16 @@ fn names_and_plain_steps_are_read() {
 }";
     let model = lift_sysml_units(&[("m.sysml".into(), text.into())]).model;
     let again = emit_model(&model);
-    for line in ["transition go", "first start;", "then action on : On;", " action off;", "then done;", "glow : On :>> old {", "in x = 1;", "perform a.b {"] {
+    for line in [
+        "transition go",
+        "first start;",
+        "then action on : On;",
+        " action off;",
+        "then done;",
+        "glow : On :>> old {",
+        "in x = 1;",
+        "perform a.b {",
+    ] {
         assert!(again.contains(line), "{line} is not in\n{again}");
     }
     assert!(!again.contains("then action off"), "{again}");
@@ -136,8 +145,19 @@ fn names_and_plain_steps_are_read() {
     assert_eq!((plain.steps.len(), plain.body.len()), (2, 0));
     assert!(plain.has_initial_start && plain.has_done);
     assert_eq!(plain.doc.as_deref(), Some("why\nand how"));
-    for other in ["assign x := 1;", "first other;", "action b { in x = 1; }", "action b = c;", "first on then off;", "first on then done;", "then off;"] {
-        let full = blink(&text.replace("blink {", &format!("blink {{ doc /* why */ /* and how */ {other}")));
+    for other in [
+        "assign x := 1;",
+        "first other;",
+        "action b { in x = 1; }",
+        "action b = c;",
+        "first on then off;",
+        "first on then done;",
+        "then off;",
+    ] {
+        let full = blink(&text.replace(
+            "blink {",
+            &format!("blink {{ doc /* why */ /* and how */ {other}"),
+        ));
         assert_eq!((full.steps.len(), full.body.len()), (0, 5), "{other}");
         assert_eq!(full.doc.as_deref(), Some("why\nand how"));
     }
@@ -145,7 +165,14 @@ fn names_and_plain_steps_are_read() {
     let model = lift_sysml_units(&[("m.sysml".into(), without_end)]).model;
     assert!(!emit_model(&model).contains("done"));
     let (_, dropped) = to_rust(text);
-    assert_eq!(dropped.iter().filter(|d| d.kind == "perform_detail").count(), 3, "{dropped:?}");
+    assert_eq!(
+        dropped
+            .iter()
+            .filter(|d| d.kind == "perform_detail")
+            .count(),
+        3,
+        "{dropped:?}"
+    );
 }
 
 /// Each line is written back as it stands.
@@ -209,7 +236,8 @@ package P {
         ("attribute z : Real { doc /* why */ }", "usage:Attribute"),
         ("transition first again then again;", "usage:Transition"),
     ] {
-        let (_, lost) = read(&text.replace("then merge again;", &format!("then merge again; {rare}")));
+        let (_, lost) =
+            read(&text.replace("then merge again;", &format!("then merge again; {rare}")));
         assert_eq!(lost, [name], "{rare}");
     }
 }
@@ -284,6 +312,15 @@ package Oven {
         then assign oven.starts := oven.starts + 1;
     }
 
+    action def Preheat {
+        inout oven : Oven;
+        in extra : Real;
+        assign oven.warmUp := oven.warmUp + 0.5 [s] - (extra * 2.0) [s];
+        then if oven.warmUp > 3.0 [s] {
+            assign oven.warmUp := 3.0 [s];
+        }
+    }
+
     action def Finish {
         inout oven : Oven;
         inout speaker : Occurrences::Occurrence;
@@ -347,6 +384,8 @@ fn behavior_becomes_rust_and_comes_back() {
         "for i in 1..=3 {",
         "speaker.send(Beep { volume: i as f64 * 0.5 });",
         "let full = crate::oven::limited(level, 1.0);",
+        r#"oven.warm_up = oven.warm_up + Quantity::new(0.5, "s") - Quantity::new(extra * 2.0, "s");"#,
+        r#"if oven.warm_up > Quantity::new(3.0, "s") {"#,
         "#[sysml::entry(crate::oven::switch_off(subject))]",
         "#[sysml::transition(after = subject.warm_up, to = Hot)]",
     ] {
@@ -366,7 +405,10 @@ fn behavior_without_a_rust_form_is_reported() {
     let (rust, dropped) = to_rust(BEHAVIOR);
     let machine = dropped.iter().find(|d| d.kind == "state_machine").unwrap();
     assert!(machine.reason.is_some(), "{dropped:#?}");
-    assert!(dropped.iter().any(|d| d.kind == "action_steps"), "{dropped:#?}");
+    assert!(
+        dropped.iter().any(|d| d.kind == "action_steps"),
+        "{dropped:#?}"
+    );
     assert!(rust.contains("unsupported in Rust DSL"), "{rust}");
     // The rest still compiles.
     common::run_generated("behavior-declared", &rust);
@@ -378,10 +420,17 @@ fn the_name_of_a_satisfy_is_kept_and_reported_where_rust_has_no_place_for_it() {
         part def Q { satisfy requirement b : R; } requirement whole { satisfy requirement c : R; } }";
     let again = emit_model(&lift_sysml_units(&[("m.sysml".into(), text.into())]).model);
     for name in ["a", "b", "c"] {
-        assert!(again.contains(&format!("satisfy requirement {name} : R")), "{name}: {again}");
+        assert!(
+            again.contains(&format!("satisfy requirement {name} : R")),
+            "{name}: {again}"
+        );
     }
     let (_, dropped) = to_rust(text);
-    let mut names: Vec<_> = dropped.iter().filter(|d| d.kind == "satisfy_name").map(|d| d.name.as_str()).collect();
+    let mut names: Vec<_> = dropped
+        .iter()
+        .filter(|d| d.kind == "satisfy_name")
+        .map(|d| d.name.as_str())
+        .collect();
     names.sort_unstable();
     assert_eq!(names, ["a", "b", "c"]);
 }

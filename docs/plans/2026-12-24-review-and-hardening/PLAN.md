@@ -1,6 +1,7 @@
 # Review of rsysdsl and plan to harden it
 
-Status: **proposal, 2026-12-24**. Nothing here has been changed yet, apart from adding this folder.
+Status: **phases 0 to 5 done, 2026-12-25**; each phase in section 4 says what is still open. Sections 1 and 2
+describe the state before the work.
 Reviewed: `main` at `85905eb`, about 90,000 lines of library code (without tests). Written to be read without knowing Rust or SysML.
 
 ## 1. The short version
@@ -112,10 +113,10 @@ tests still do; the examples moved to the macros.
 capture format (`feed.rs`, `net_serve.rs`). Three copies of HTML escaping. Two copies of the
 name-conversion function.
 
-**F11. A modeled option that is not simulated.** `forwarding = cutThrough` is accepted, then simulated as
+**F11. A modeled option that is not simulated.** *(Simulated since 2026-12-24.)* `forwarding = cutThrough` is accepted, then simulated as
 store-and-forward with a warning. Implement it or make it an error.
 
-**F12. Known gaps in the Rust form.** Units defined inside a model, connections with their own ends,
+**F12. Known gaps in the Rust form.** *(Partly closed; see phase 4.)* Units defined inside a model, connections with their own ends,
 views, custom metadata and flows on abstract parts have no Rust form. Actions cannot assign a value with a
 unit. The page receives traffic counts it does not draw yet, and its clock timeline shows only the main
 time domain.
@@ -244,6 +245,16 @@ Status on 2026-12-24: all six steps are done.
 | 3.4 Split the longest functions, starting with those that decide meaning: macros, lifter, simulator setup | golden record unchanged; no more than 1% more instructions |
 | 3.5 Split `sim.rs` by subject | pure moves |
 
+**Done on 2026-12-24**, except for what the length list still holds:
+
+- 3.3 and 3.4: from 279 functions over 60 lines to 214 (23,700 lines). The macros, the lifter, the Rust writer
+  and the simulator's setup and reception are split. Still long: reports in `sysml-emit` (blast radius, safe
+  states, audit, lint) and the CLI. The list may only shrink.
+- Splitting showed five silent losses, each now fixed with a test: nested members the lifter passed over, a
+  second definition with the same Rust name, what a typed parameter subsets, a calc without a result (its text
+  could not be read back), and `end`, the base and attributes of a connection definition.
+- The round-trip check compared about 30 kinds of fact. It now compares every field of the model.
+
 ### Phase 4: the best tool for agents and learners
 
 | Step | Done when |
@@ -257,11 +268,40 @@ Status on 2026-12-24: all six steps are done.
 | 4.7 Close the gaps in F11 and F12, by what users need first | round trip through Rust and back for each |
 | 4.8 Check the origin of browser connections (F7) | a foreign page is refused in a test |
 
+**Done on 2026-12-25**, except for the rest of F12:
+
+- 4.2: a Haiku agent modeled three cameras, two switches and an ECU from the docs alone, found why frames were
+  lost, repaired it without touching a requirement, and wrote the SysML, a recorded run and the page. It met one
+  real defect: a receiver that is not in a stream's VLAN lost every frame without a word. That is now the error
+  `vlan_mismatch`. The other things it stumbled on are fixed in the skill and the messages.
+- 4.3: the example on the front page is compiled and run by a test; `scripts/readme-counts.py` checks the numbers.
+- 4.4: `docs/WORKED_EXAMPLE.md`. A test makes its output again and fails when the page shows something else.
+- 4.7: cut-through forwarding is simulated, and an action can set a value with a unit. Still without a Rust form,
+  by how often it occurs in our SysML files: connections with their own named ends (38), attributes of an attribute (30), custom metadata
+  (13), flows on abstract parts (11), details of ports (6), views (2). All of it survives from SysML to SysML, and
+  `rsysdsl lift` lists each loss. They need new macro syntax, so they wait until a model needs one.
+
 ### Phase 5: performance, once meaning is settled
 
 Measure first: compile time of a model, `rsysdsl check` time, simulator instructions per event, WASM size.
 Then work on the largest cost. A control change takes 2.8 s in a debug build, so start by measuring it in a
 release build. Each result is recorded, and CI fails if it gets worse.
+
+**Done on 2026-12-25.** Release build, 4 cores:
+
+| What a user waits for | Before | Now | Why |
+| --- | --- | --- | --- |
+| `net-check`, 32 cameras and 6 switches | 5.3 s | 0.10 s | the buffer bounds skip what cannot be the maximum, and look nothing up twice |
+| `net-check`, 16 cameras in a ring of 4 | 2.5 s | 0.22 s | the same |
+| a live change of a running network | 0.16 s | 0.01 s | the same |
+| strict check of the dishwasher | 0.5 s | 0.25 s | the parser's cache dropped the prepared OMG library without a message |
+| a system model after an edit, `rsysdsl check` | 1.3 s, on a busy machine | 0.7 s | the parser's cache, as above |
+| a network after an edit, `net-watch --once` | not measured | 1 s | compile, check and a run of 1 s |
+
+The simulator needs about 2,600 instructions per event. The browser module is 5,809 KiB; CI allows 5,900.
+CI also fails when one of the three recorded runs in `golden/instructions.json` changes by more than 3%, up or
+down. Compile time is not guarded: it varies too much between CI machines. The first build of a new model
+crate takes one to two minutes.
 
 ## 5. "We do not trust code no human reviewed"
 
@@ -304,4 +344,4 @@ Planted bugs: `cargo mutants -p <crate> --shard <n>/<m> --baseline skip`, with s
 ## 8. Order
 
 Phase 0, then phase 1, both before anything else. Phase 2 before phase 3, so that nobody tidies code that is
-about to go. Phase 4 can start with 4.2, which depends on nothing. Phase 5 comes last.
+about to go. Phase 4 could start with 4.2, which depends on nothing. Phase 5 came last.

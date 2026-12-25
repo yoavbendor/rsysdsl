@@ -123,8 +123,14 @@ pub mod iface_taxonomy {
 fn endless_abstract_interface_base_audits_and_lints_clean() {
     let model = Model::new(vec![iface_taxonomy::sysml_package()]);
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains("abstract interface def EnergyChannel {"), "{sysml}");
-    assert!(sysml.contains("interface def HeatLink :> EnergyChannel {"), "{sysml}");
+    assert!(
+        sysml.contains("abstract interface def EnergyChannel {"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("interface def HeatLink :> EnergyChannel {"),
+        "{sysml}"
+    );
 
     let audit = sysml_emit::audit_model_with_stdlib("iface", &model, None, None, true);
     assert!(audit.stdlib_loaded);

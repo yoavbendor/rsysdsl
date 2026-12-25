@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, FnArg, Lit, Member, Pat, Path, Signature, Stmt, Type, UnOp};
 use sysml_core::units::{self, DimVal, UnitCheck, UNITS};
 
+use crate::expr_transpile::quantity_parts;
 use crate::util::{is_quantity_type, is_sysml_attr, KvArgs};
 
 // ---------------------------------------------------------------------------------------------
@@ -162,7 +163,10 @@ pub fn require_unit_decl(
             return Ok(());
         }
     }
-    if kv.get_all_str("subsets").iter().any(|s| s.starts_with("ISQ::"))
+    if kv
+        .get_all_str("subsets")
+        .iter()
+        .any(|s| s.starts_with("ISQ::"))
         || kv.get_str("expr").is_some()
     {
         return Ok(());
@@ -252,7 +256,7 @@ pub fn budget_role(kv: &KvArgs, field_name: &str, span: Span) -> syn::Result<Opt
     ))
 }
 
-fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
+pub(crate) fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
     match units::check_unit(unit) {
         UnitCheck::Ok(_) => return Ok(()),
         UnitCheck::BareOne => {
@@ -407,7 +411,11 @@ pub fn sysml_fields_impl(ident: &syn::Ident, fields: &syn::Fields) -> syn::Resul
             let rust = f.ident.as_ref().unwrap().to_string();
             let key = field_sysml_key(f)?;
             let unit = units.get(&rust).cloned().unwrap_or_default();
-            let unit = if unit.is_empty() || units::is_known_unit(&unit) { unit } else { String::new() };
+            let unit = if unit.is_empty() || units::is_known_unit(&unit) {
+                unit
+            } else {
+                String::new()
+            };
             rows.push(quote!((#rust, #key, #unit)));
         }
     }
@@ -434,6 +442,7 @@ fn render(e: &Expr) -> String {
 trait DimEval {
     type V: Clone;
     fn leaf(&mut self, e: &Expr) -> Self::V;
+    fn unit(&self, unit: &syn::LitStr) -> Self::V;
     fn wildcard(&self) -> Self::V;
     fn unknown(&self) -> Self::V;
     fn mul(&self, a: Self::V, b: Self::V) -> Self::V;
@@ -460,6 +469,13 @@ fn walk<E: DimEval>(e: &Expr, ev: &mut E) -> syn::Result<E::V> {
             _ => ev.unknown(),
         },
         Expr::Path(_) | Expr::Field(_) => ev.leaf(e),
+        Expr::Call(c) => match quantity_parts(c)? {
+            Some((value, unit)) => {
+                walk(value, ev)?;
+                ev.unit(unit)
+            }
+            None => ev.unknown(),
+        },
         Expr::Cast(c) => walk(&c.expr, ev)?,
         Expr::Index(i) => walk(&i.expr, ev)?,
         Expr::MethodCall(m) => method(e, m, ev)?,
@@ -493,23 +509,26 @@ fn walk<E: DimEval>(e: &Expr, ev: &mut E) -> syn::Result<E::V> {
                 ev.unknown()
             }
         }
-        Expr::If(eif) => {
-            walk(&eif.cond, ev)?;
-            let then_e = single_expr(&eif.then_branch);
-            let else_e = match eif.else_branch.as_ref().map(|(_, b)| &**b) {
-                Some(Expr::Block(b)) => single_expr(&b.block),
-                Some(other) => Some(other),
-                None => None,
-            };
-            match (then_e, else_e) {
-                (Some(t), Some(f)) => {
-                    let tv = walk(t, ev)?;
-                    let fv = walk(f, ev)?;
-                    ev.check("if/else", e, t, &tv, f, &fv)?;
-                    ev.add(tv, fv)
-                }
-                _ => ev.unknown(),
-            }
+        Expr::If(choice) => either(e, choice, ev)?,
+        _ => ev.unknown(),
+    })
+}
+
+/// Both branches of an `if` need the same unit.
+fn either<E: DimEval>(at: &Expr, eif: &syn::ExprIf, ev: &mut E) -> syn::Result<E::V> {
+    walk(&eif.cond, ev)?;
+    let then_e = single_expr(&eif.then_branch);
+    let else_e = match eif.else_branch.as_ref().map(|(_, b)| &**b) {
+        Some(Expr::Block(b)) => single_expr(&b.block),
+        Some(other) => Some(other),
+        None => None,
+    };
+    Ok(match (then_e, else_e) {
+        (Some(t), Some(f)) => {
+            let tv = walk(t, ev)?;
+            let fv = walk(f, ev)?;
+            ev.check("if/else", at, t, &tv, f, &fv)?;
+            ev.add(tv, fv)
         }
         _ => ev.unknown(),
     })
@@ -573,6 +592,9 @@ impl DimEval for ReqEval<'_> {
             Some(u) if !u.is_empty() => DimVal::from_unit(Box::leak(u.clone().into_boxed_str())),
             _ => DimVal::UNKNOWN,
         }
+    }
+    fn unit(&self, unit: &syn::LitStr) -> DimVal<'static> {
+        DimVal::from_unit(Box::leak(unit.value().into_boxed_str()))
     }
     fn wildcard(&self) -> DimVal<'static> {
         DimVal::WILDCARD
@@ -655,7 +677,9 @@ impl DimEval for ConstEval {
         };
         let known = match e {
             Expr::Field(f) => match (of(&f.base), &f.member) {
-                (Some(Name::Modeled(ty)), Member::Named(m)) => Some(Self::field(ty, &m.to_string())),
+                (Some(Name::Modeled(ty)), Member::Named(m)) => {
+                    Some(Self::field(ty, &m.to_string()))
+                }
                 _ => None,
             },
             _ => match of(e) {
@@ -664,6 +688,9 @@ impl DimEval for ConstEval {
             },
         };
         known.unwrap_or_else(|| self.unknown())
+    }
+    fn unit(&self, unit: &syn::LitStr) -> TokenStream {
+        quote!(::sysml_dsl::core_contracts::units::DimVal::from_unit(#unit))
     }
     fn wildcard(&self) -> TokenStream {
         quote!(::sysml_dsl::core_contracts::units::DimVal::WILDCARD)
@@ -818,7 +845,9 @@ impl ConstEval {
     /// `Item { field: value }`
     fn item(&mut self, item: &syn::ExprStruct) -> syn::Result<()> {
         for f in &item.fields {
-            let Member::Named(name) = &f.member else { continue };
+            let Member::Named(name) = &f.member else {
+                continue;
+            };
             let to = Self::field(&item.path, &name.to_string());
             let from = walk(&f.expr, self)?;
             let target: Expr = syn::parse_quote!(#name);

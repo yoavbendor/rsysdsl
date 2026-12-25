@@ -1,0 +1,16 @@
+[package]
+name = "{{KEBAB}}"
+version = "0.1.0"
+edition = "2021"
+description = "Network model (scaffolded by `rsysdsl new --network`)"
+
+# A crate of its own, outside of the rsysdsl repository.
+[workspace]
+
+# The path of the rsysdsl checkout that ran `rsysdsl new`; update it if that checkout moves.
+[dependencies]
+sysml-net = { path = "{{SYSML_NET}}" }
+
+# Simulations are slow without it.
+[profile.dev]
+opt-level = 2

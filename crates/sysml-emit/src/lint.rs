@@ -371,7 +371,10 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
         }
         // a product core or feature lists its modules flat by design (R1: every part is a module), so
         // grouping them into subsystems is not the fix; `wide_part` (info) still notes the long list
-        if p.pl.as_ref().is_some_and(|m| matches!(m.role, sysml_ir::PlRole::Core | sysml_ir::PlRole::Feature)) {
+        if p.pl
+            .as_ref()
+            .is_some_and(|m| matches!(m.role, sysml_ir::PlRole::Core | sysml_ir::PlRole::Feature))
+        {
             continue;
         }
         let has_nested_subsystems = p.parts.iter().any(|sub| {
@@ -949,6 +952,11 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
     findings
 }
 
+/// An attribute, as (name, unit).
+type NameAndUnit = (String, Option<String>);
+/// Who declares it: (child of the base, the part itself).
+type ChildAndPart = (String, String);
+
 /// `renamed_inherited_attribute` and `repeated_sibling_attribute` (see module docs).
 fn attribute_reuse_findings(
     parts: &[(String, bool, &PartDef)],
@@ -1079,8 +1087,8 @@ fn attribute_reuse_findings(
         }
         let mut seen_on_anc = inherited_names(anc_name);
         seen_on_anc.extend(anc_def.attributes.iter().filter_map(|a| a.name.clone()));
-        // (name, unit) -> (branch child, declaring part)
-        let mut decl: BTreeMap<(String, Option<String>), Vec<(String, String)>> = BTreeMap::new();
+        // Who declares the attribute: the branch child, and the part itself.
+        let mut decl: BTreeMap<NameAndUnit, Vec<ChildAndPart>> = BTreeMap::new();
         for kid in kids {
             for member in subtree(kid) {
                 if let Some((_, false, mp)) = by_name.get(member.as_str()) {
@@ -1857,10 +1865,13 @@ fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
             continue;
         }
         let has_binding = req_matches(&bound_qualified, &bound_unqualified, &pkg_name, rdef);
-        let is_satisfied =
-            req_matches(&satisfied_qualified, &satisfied_unqualified, &pkg_name, rdef);
-        let is_verified =
-            req_matches(&verified_qualified, &verified_unqualified, &pkg_name, rdef);
+        let is_satisfied = req_matches(
+            &satisfied_qualified,
+            &satisfied_unqualified,
+            &pkg_name,
+            rdef,
+        );
+        let is_verified = req_matches(&verified_qualified, &verified_unqualified, &pkg_name, rdef);
 
         if is_satisfied && !has_binding && !is_verified {
             findings.push(LintFinding {
@@ -2074,6 +2085,7 @@ fn missing_safe_state_findings(
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_pkg_meta<'a>(
         pkg: &'a Package,
         part_def_names: &mut BTreeSet<String>,
@@ -2776,9 +2788,7 @@ fn unused_calc_findings(model: &Model) -> Vec<LintFinding> {
 
     let mut findings = Vec::new();
     for (idx, (pkg_name, c)) in calcs.into_iter().enumerate() {
-        let used = non_calc_exprs
-            .iter()
-            .any(|e| expr_calls_calc(e, &c.name))
+        let used = non_calc_exprs.iter().any(|e| expr_calls_calc(e, &c.name))
             || calc_exprs
                 .iter()
                 .any(|(owner, e)| *owner != Some(idx) && expr_calls_calc(e, &c.name));
@@ -3929,7 +3939,10 @@ mod tests {
         // Once PartA's own StateDefA has SafeStop, missing_safe_state stops firing.
         let rep_ok = lint_model("scoped_ok", &make_model(true));
         assert!(
-            !rep_ok.findings.iter().any(|f| f.code == "missing_safe_state"),
+            !rep_ok
+                .findings
+                .iter()
+                .any(|f| f.code == "missing_safe_state"),
             "{:#?}",
             rep_ok.findings
         );
@@ -4042,4 +4055,3 @@ mod tests {
         );
     }
 }
-

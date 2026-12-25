@@ -14,8 +14,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TERMS: &[&str] = &[
-    "apollo", "u-boat", "uboat", "type vii", "typevii", "u-47", "u-96", "u47", "u96", "saturn v",
-    "oresat", "birds-", "birds open", "torpedo", "snorkel", "cubesat",
+    "apollo",
+    "u-boat",
+    "uboat",
+    "type vii",
+    "typevii",
+    "u-47",
+    "u-96",
+    "u47",
+    "u96",
+    "saturn v",
+    "oresat",
+    "birds-",
+    "birds open",
+    "torpedo",
+    "snorkel",
+    "cubesat",
 ];
 
 const ROOTS: &[&str] = &[
@@ -39,7 +53,10 @@ fn files(path: &Path, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(path).unwrap() {
             files(&e.unwrap().path(), out);
         }
-    } else if matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "md" | "py" | "sh" | "json")) {
+    } else if matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("rs" | "md" | "py" | "sh" | "json")
+    ) {
         let name = path.file_name().unwrap().to_string_lossy();
         if !name.starts_with("test_") {
             out.push(path.to_path_buf());
@@ -57,7 +74,11 @@ fn pipeline_has_no_eval_domain_terms() {
     assert!(all.len() > 20, "guard scanned too few files: {}", all.len());
     let mut hits = Vec::new();
     for f in &all {
-        let rel = f.strip_prefix(&repo).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = f
+            .strip_prefix(&repo)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         if SKIP.contains(&rel.as_str()) {
             continue;
         }
@@ -71,5 +92,9 @@ fn pipeline_has_no_eval_domain_terms() {
             }
         }
     }
-    assert!(hits.is_empty(), "eval-domain terms in pipeline files (use a neutral example):\n{}", hits.join("\n"));
+    assert!(
+        hits.is_empty(),
+        "eval-domain terms in pipeline files (use a neutral example):\n{}",
+        hits.join("\n")
+    );
 }

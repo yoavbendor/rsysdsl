@@ -9,9 +9,10 @@ use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::net::codegen::rust_source;
 use sysml_net::net::*;
 use sysml_net::sim::{
-    simulate, simulate_with_capture, CaptureRequest, ClockSummary, NetSim, RunSummary,
+    simulate, simulate_with_capture, CaptureRequest, ClockSummary, LiveSim, NetSim, RunSummary,
 };
 use sysml_net::spec::NetSpec;
+use sysml_net::view::{self, LiveView};
 
 #[derive(Debug, Clone, Default)]
 struct Unit {
@@ -642,4 +643,50 @@ fn wander_reaches_every_domain_of_the_crystal() {
     assert!((utc - 15.0).abs() > 10.0, "it wandered: {utc}");
     // `mono` runs 35 ppm fast, whatever the crystal does.
     assert!((mono - utc - 35.0).abs() < 8.0, "utc {utc}, mono {mono}");
+}
+
+/// The page draws the rows of the summary: every clock in every domain that reaches it, from a
+/// recorded run and from a live one.
+#[test]
+fn the_page_has_a_row_for_every_clock_and_domain() {
+    for net in [one_network(), two_networks()] {
+        let spec = net.to_spec().unwrap();
+        let (summary, obs) = sysml_net::sim::simulate(spec.clone()).unwrap();
+        let recorded = view::from_run(&spec, &summary, &obs, 50).unwrap();
+        let mut live = LiveSim::new(net).unwrap();
+        let mut page = LiveView::new(&live, 50);
+        let rows = page.advance(&mut live, 50).unwrap();
+
+        let name = |c: &view::VClock| (recorded.nodes[c.node].name.clone(), c.domain.clone());
+        let mut drawn: Vec<_> = recorded.clocks.iter().map(name).collect();
+        let summed = summary
+            .clocks
+            .iter()
+            .filter(|c| c.is_grandmaster || c.syncs_received > 0);
+        let mut summed: Vec<_> = summed.map(|c| (c.node.clone(), c.domain.clone())).collect();
+        drawn.retain(|(_, domain)| domain.is_some());
+        drawn.sort();
+        summed.sort();
+        assert_eq!(drawn, summed);
+
+        let last = rows.len() - 1;
+        for (i, c) in recorded
+            .clocks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.domain.is_some())
+        {
+            let (node, domain) = (&recorded.nodes[c.node].name, c.domain.as_deref().unwrap());
+            let sum = clock(&summary, node, domain);
+            assert_eq!(c.grandmaster, sum.is_grandmaster, "{node} in {domain}");
+            let state = &recorded.servo_states[c.servo[last] as usize];
+            assert_eq!(state, &sum.servo_state, "{node} in {domain}");
+            assert_eq!(rows[last].servo[i], c.servo[last], "{node} in {domain}");
+            let (seen, max) = (rows[last].offset_max_s[i], c.offset_max_s[last]);
+            assert!(
+                (seen - max).abs() < 1e-7,
+                "{node} in {domain}: {seen}, {max}"
+            );
+        }
+    }
 }

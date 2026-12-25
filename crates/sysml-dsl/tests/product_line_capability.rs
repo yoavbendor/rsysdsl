@@ -138,13 +138,21 @@ fn same_hardware_products_differ_by_attributes_and_capability_features_need_no_m
         .filter(|f| f.code.starts_with("PL"))
         .map(|f| (f.code.as_str(), f.element.as_str()))
         .collect();
-    assert!(pl.is_empty() && report.summary.warning_count == 0, "{:#?}", report.findings);
+    assert!(
+        pl.is_empty() && report.summary.warning_count == 0,
+        "{:#?}",
+        report.findings
+    );
     // The enum default reaches SysML as a literal.
     let sysml = sysml_emit::emit_model(&model);
     assert!(sysml.contains("Destination::lunarorbit"), "{sysml}");
     assert!(sysml.contains("default Destination::l;"), "{sysml}");
     let audit = sysml_emit::audit_model_with_stdlib("missions", &model, None, None, true);
-    assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}\n{}", sysml_emit::emit_model(&model));
+    assert!(
+        audit.ok && audit.validation_warnings == 0,
+        "{audit:#?}\n{}",
+        sysml_emit::emit_model(&model)
+    );
 }
 
 #[test]
@@ -165,8 +173,12 @@ fn identical_products_still_fire_pl008_and_an_empty_feature_pl002() {
         }
     }
     let report = sysml_emit::lint_model("missions", &model);
-    let has = |c: &str, e: &str| report.findings.iter().any(|f| f.code == c && f.element == e);
+    let has = |c: &str, e: &str| {
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == c && f.element == e)
+    };
     assert!(has("PL008", "MissionF"), "{:#?}", report.findings);
     assert!(has("PL002", "LunarLanding"), "{:#?}", report.findings);
 }
-

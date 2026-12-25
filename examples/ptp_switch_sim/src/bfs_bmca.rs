@@ -166,7 +166,11 @@ impl BfsModel for BmcaBfsModel {
             if let StepOutcome::Moved(r) = next_role.dispatch_with(&ev, &self.sw) {
                 next_role = r;
             }
-            let next_gm2_act = if self.enforce_tiebreak { false } else { gm2_act };
+            let next_gm2_act = if self.enforce_tiebreak {
+                false
+            } else {
+                gm2_act
+            };
             emit(
                 BmcaAction::LockToGm1,
                 PackedBmcaState::pack(
@@ -200,14 +204,7 @@ impl BfsModel for BmcaBfsModel {
             emit(
                 BmcaAction::FailoverToGm2,
                 PackedBmcaState::pack(
-                    gm1_ok,
-                    gm2_ok,
-                    l1_up,
-                    l2_up,
-                    gm1_act,
-                    true,
-                    next_role,
-                    faults,
+                    gm1_ok, gm2_ok, l1_up, l2_up, gm1_act, true, next_role, faults,
                 ),
             );
         }
@@ -279,46 +276,19 @@ impl BfsModel for BmcaBfsModel {
         if !gm1_ok {
             emit(
                 BmcaAction::Gm1Recover,
-                PackedBmcaState::pack(
-                    true,
-                    gm2_ok,
-                    l1_up,
-                    l2_up,
-                    gm1_act,
-                    gm2_act,
-                    role,
-                    faults,
-                ),
+                PackedBmcaState::pack(true, gm2_ok, l1_up, l2_up, gm1_act, gm2_act, role, faults),
             );
         }
         if !gm2_ok {
             emit(
                 BmcaAction::Gm2Recover,
-                PackedBmcaState::pack(
-                    gm1_ok,
-                    true,
-                    l1_up,
-                    l2_up,
-                    gm1_act,
-                    gm2_act,
-                    role,
-                    faults,
-                ),
+                PackedBmcaState::pack(gm1_ok, true, l1_up, l2_up, gm1_act, gm2_act, role, faults),
             );
         }
         if !l1_up {
             emit(
                 BmcaAction::Gm1LinkUp,
-                PackedBmcaState::pack(
-                    gm1_ok,
-                    gm2_ok,
-                    true,
-                    l2_up,
-                    gm1_act,
-                    gm2_act,
-                    role,
-                    faults,
-                ),
+                PackedBmcaState::pack(gm1_ok, gm2_ok, true, l2_up, gm1_act, gm2_act, role, faults),
             );
         }
 
@@ -330,9 +300,7 @@ impl BfsModel for BmcaBfsModel {
             {
                 emit(
                     BmcaAction::EnterHoldover,
-                    PackedBmcaState::pack(
-                        gm1_ok, gm2_ok, l1_up, l2_up, false, false, r, faults,
-                    ),
+                    PackedBmcaState::pack(gm1_ok, gm2_ok, l1_up, l2_up, false, false, r, faults),
                 );
             }
         }

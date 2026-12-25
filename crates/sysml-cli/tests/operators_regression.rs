@@ -92,12 +92,14 @@ fn budget_does_not_pass_unrecognised_watts_water_heater() {
     ]);
     let power = &val["power"];
     assert_ne!(
-        power["status"], "pass",
+        power["status"],
+        "pass",
         "false PASS: power.status must not be \"pass\" for an untracked 2000 W element\n{}",
         pretty(&val)
     );
     assert_eq!(
-        power["status"], "incomplete",
+        power["status"],
+        "incomplete",
         "power.status must be \"incomplete\"\n{}",
         pretty(&val)
     );
@@ -107,7 +109,8 @@ fn budget_does_not_pass_unrecognised_watts_water_heater() {
         pretty(power)
     );
     assert_eq!(
-        val["ok"], false,
+        val["ok"],
+        false,
         "top-level ok must be false\n{}",
         pretty(&val)
     );
@@ -146,12 +149,14 @@ fn budget_does_not_pass_unrecognised_watts_ventilation() {
     ]);
     let power = &val["power"];
     assert_ne!(
-        power["status"], "pass",
+        power["status"],
+        "pass",
         "false PASS: power.status must not be \"pass\" for untracked fan watts\n{}",
         pretty(&val)
     );
     assert_eq!(
-        power["status"], "incomplete",
+        power["status"],
+        "incomplete",
         "power.status must be \"incomplete\"\n{}",
         pretty(&val)
     );
@@ -161,7 +166,8 @@ fn budget_does_not_pass_unrecognised_watts_ventilation() {
         pretty(power)
     );
     assert_eq!(
-        val["ok"], false,
+        val["ok"],
+        false,
         "top-level ok must be false\n{}",
         pretty(&val)
     );
@@ -223,7 +229,8 @@ fn refute_empty_problem_is_not_applicable() {
     let fixture = fixture_path("water_heater_r1.sysml");
     let (_code, val, _stderr) = run_json(&["refute", "--files", fixture.to_str().unwrap()]);
     assert_eq!(
-        val["status"], "not_applicable",
+        val["status"],
+        "not_applicable",
         "refute status must be \"not_applicable\" for an empty problem\n{}",
         pretty(&val)
     );
@@ -241,7 +248,8 @@ fn trade_study_without_variations_is_not_applicable() {
     let fixture = fixture_path("water_heater_r1.sysml");
     let (_code, val, _stderr) = run_json(&["trade-study", "--files", fixture.to_str().unwrap()]);
     assert_eq!(
-        val["status"], "not_applicable",
+        val["status"],
+        "not_applicable",
         "trade-study status must be \"not_applicable\" when there are no variations\n{}",
         pretty(&val)
     );
@@ -259,7 +267,8 @@ fn budget_on_builtin_dishwasher_still_passes() {
         "1000000",
     ]);
     assert_eq!(
-        val["ok"], true,
+        val["ok"],
+        true,
         "built-in dishwasher must still pass a 1 MW budget (ok = true)\n{}",
         pretty(&val)
     );
@@ -284,12 +293,25 @@ fn budget_counts_each_usage_instance_and_multiplicity() {
         "--strict",
     ]);
     assert_eq!(val["rollup"], "usage_tree", "{}", pretty(&val));
-    assert_eq!(val["roots"], serde_json::json!(["VentilationUnit"]), "{}", pretty(&val));
-    assert_eq!(val["power"]["total"].as_f64(), Some(440.0), "{}", pretty(&val));
+    assert_eq!(
+        val["roots"],
+        serde_json::json!(["VentilationUnit"]),
+        "{}",
+        pretty(&val)
+    );
+    assert_eq!(
+        val["power"]["total"].as_f64(),
+        Some(440.0),
+        "{}",
+        pretty(&val)
+    );
     assert_eq!(val["power"]["contributors"], 4, "{}", pretty(&val));
     assert_eq!(val["power"]["status"], "fail", "{}", pretty(&val));
     assert_eq!(val["mass"]["total"].as_f64(), Some(5.0), "{}", pretty(&val));
-    assert!(val["power"]["uninstantiated"].as_array().unwrap().is_empty());
+    assert!(val["power"]["uninstantiated"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(code, Some(1), "--strict must exit 1 on fail");
 
     let (code, val, _stderr) = run_json(&[
@@ -316,7 +338,12 @@ fn budget_ventilation_two_identical_fans_total_twice() {
         "--max-power-w",
         "300",
     ]);
-    assert_eq!(val["power"]["total"].as_f64(), Some(340.0), "{}", pretty(&val));
+    assert_eq!(
+        val["power"]["total"].as_f64(),
+        Some(340.0),
+        "{}",
+        pretty(&val)
+    );
     assert_eq!(val["power"]["status"], "fail", "{}", pretty(&val));
 }
 
@@ -327,34 +354,61 @@ fn budget_ventilation_two_identical_fans_total_twice() {
 fn audit_reports_three_valued_requirement_evaluations() {
     let fixture = fixture_path("ventilation_r1.sysml");
     let (_code, val, _stderr) = run_json(&["audit", "--files", fixture.to_str().unwrap()]);
-    let evals = val["requirement_evaluations"].as_array().expect("requirement_evaluations");
-    assert_eq!(evals.len(), 4, "{}", pretty(&val["requirement_evaluations"]));
+    let evals = val["requirement_evaluations"]
+        .as_array()
+        .expect("requirement_evaluations");
+    assert_eq!(
+        evals.len(),
+        4,
+        "{}",
+        pretty(&val["requirement_evaluations"])
+    );
     for e in evals {
         assert_eq!(e["verdict"], "unknown", "{}", pretty(e));
         let reasons = e["constraints"][0]["reasons"].to_string();
-        assert!(reasons.contains("evidence without a value"), "{}", pretty(e));
+        assert!(
+            reasons.contains("evidence without a value"),
+            "{}",
+            pretty(e)
+        );
     }
     let hrv3 = evals
         .iter()
         .find(|e| e["requirement"].as_str().unwrap().starts_with("HRV-3"))
         .unwrap();
-    assert!(hrv3["constraints"][0]["reasons"].to_string().contains("tbd_value"));
+    assert!(hrv3["constraints"][0]["reasons"]
+        .to_string()
+        .contains("tbd_value"));
 
     let (_code, val, _stderr) = run_json(&["audit", "--model", "dishwasher"]);
     let evals = val["requirement_evaluations"].as_array().unwrap();
     assert_eq!(evals.len(), 4);
-    assert!(evals.iter().all(|e| e["verdict"] == "pass"), "{}", pretty(&val["requirement_evaluations"]));
+    assert!(
+        evals.iter().all(|e| e["verdict"] == "pass"),
+        "{}",
+        pretty(&val["requirement_evaluations"])
+    );
 }
 
 // C3.0b (owner decision): `audit --strict` fails on an `error` requirement evaluation only.
 fn gating_fixture(name: &str) -> PathBuf {
-    workspace_root().join("tests").join("fixtures").join("audit_gating").join(name)
+    workspace_root()
+        .join("tests")
+        .join("fixtures")
+        .join("audit_gating")
+        .join(name)
 }
 
 #[test]
 fn strict_audit_fails_on_requirement_evaluation_error() {
     let f = gating_fixture("eval_error.sysml");
-    let (code, val, _) = run_json(&["audit", "--files", f.to_str().unwrap(), "--stdlib", "--strict"]);
+    let (code, val, _) = run_json(&[
+        "audit",
+        "--files",
+        f.to_str().unwrap(),
+        "--stdlib",
+        "--strict",
+    ]);
     assert_eq!(code, Some(1), "{}", pretty(&val));
     assert_eq!(val["ok"], false);
     // The OMG validator alone accepts the file: only the evaluator gate fails it.
@@ -387,7 +441,13 @@ fn strict_audit_fails_on_requirement_evaluation_error() {
 #[test]
 fn strict_audit_reports_fail_and_unknown_verdicts_without_failing() {
     let f = gating_fixture("eval_fail_unknown.sysml");
-    let (code, val, _) = run_json(&["audit", "--files", f.to_str().unwrap(), "--stdlib", "--strict"]);
+    let (code, val, _) = run_json(&[
+        "audit",
+        "--files",
+        f.to_str().unwrap(),
+        "--stdlib",
+        "--strict",
+    ]);
     assert_eq!(code, Some(0), "{}", pretty(&val));
     let verdicts: Vec<&str> = val["requirement_evaluations"]
         .as_array()

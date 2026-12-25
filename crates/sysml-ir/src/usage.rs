@@ -5,7 +5,8 @@
 //! the two forms turn into each other here.
 
 use crate::{
-    AttributeDef, EnumDef, PackageMember, PartDef, PartUsage, PerformAction, PortionKind, PortionUsage,
+    AttributeDef, EnumDef, PackageMember, PartDef, PartUsage, PerformAction, PortionKind,
+    PortionUsage,
 };
 
 impl PartDef {
@@ -99,7 +100,12 @@ impl PartUsage {
 
 impl PortionUsage {
     /// A snapshot or time slice from its struct (`#[sysml::part(snapshot)]`).
-    pub fn of_body(kind: PortionKind, is_then: bool, conditions: Vec<String>, u: PartUsage) -> Self {
+    pub fn of_body(
+        kind: PortionKind,
+        is_then: bool,
+        conditions: Vec<String>,
+        u: PartUsage,
+    ) -> Self {
         PortionUsage {
             kind,
             is_then,

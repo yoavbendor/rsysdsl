@@ -30,11 +30,7 @@ pub fn action_marker_path(action: &Path) -> Path {
 }
 
 pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
+    let kv: KvArgs = syn::parse2(args)?;
     let sig = &func.sig;
     let refuse = |span: proc_macro2::Span, what: &str| {
         syn::Error::new(span, format!("{what} in #[sysml::action]\nhelp: {ALLOWED}"))
@@ -174,7 +170,8 @@ impl Body {
             bindings: &self.names,
         };
         let t = transpile_expr(e, &ctx)?;
-        self.calcs.extend(t.calc_callees.iter().map(calc_marker_path));
+        self.calcs
+            .extend(t.calc_callees.iter().map(calc_marker_path));
         Ok(t.sysml)
     }
 
@@ -196,7 +193,9 @@ impl Body {
             .map(|s| self.stmt(s))
             .collect::<syn::Result<Vec<_>>>()?;
         self.names = outer;
-        Ok(quote!(::sysml_dsl::ir::BodyStep::sequence(::std::vec![#(#nodes),*])))
+        Ok(quote!(::sysml_dsl::ir::BodyStep::sequence(
+            ::std::vec![#(#nodes),*]
+        )))
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> syn::Result<TokenStream> {

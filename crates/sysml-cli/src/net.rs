@@ -7,9 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use sysml_net::builder::{build, BuilderParams, IpMode, Phases, Topology};
-use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 use sysml_net::columnar::RunFormat;
 use sysml_net::elaborate::{elaborate_units, parse_quantity, ElaborateOptions, Override};
+use sysml_net::net::{BridgeKind, SimulationConfig, TraceLevel, TxPattern};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum CliTopology {
@@ -706,50 +706,17 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
             "format": "pcapng",
         }]);
     }
-    if let Some((dir, _)) = stream {
-        let extra = serde_json::to_value(&summary).unwrap_or_default();
-        match obs.finish_run(&header, &extra) {
-            Ok(f) => eprintln!(
-                "wrote {} ({} states, {} changes{}){}",
-                dir.display(),
-                f.states,
-                f.changes,
-                f.events
-                    .map(|n| format!(", {n} events"))
-                    .unwrap_or_default(),
-                format!(
-                    "; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>, \
-                     view with: rsysdsl net-view {} -o run.html",
-                    dir.display(),
-                    dir.display()
-                )
-            ),
-            Err(e) => {
-                eprintln!("error: failed to write '{}': {e}", dir.display());
-                return ExitCode::FAILURE;
-            }
-        }
-    } else if let Some(out) = &a.out {
-        let file = match fs::File::create(out) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("error: failed to create '{}': {e}", out.display());
-                return ExitCode::FAILURE;
-            }
-        };
-        let mut w = std::io::BufWriter::new(file);
-        let extra = serde_json::to_value(&summary).unwrap_or_default();
-        if let Err(e) = obs.write_jsonl(&mut w, &header, &extra) {
-            eprintln!("error: failed to write '{}': {e}", out.display());
-            return ExitCode::FAILURE;
-        }
-        eprintln!(
-            "wrote {} ({} states; query with: rsysdsl net-query {} '<path or glob>' --at <seconds>)",
-            out.display(),
-            obs.paths().len(),
-            out.display()
-        );
+    if let Err(e) = write_run(
+        &mut obs,
+        a.out.as_deref(),
+        stream.is_some(),
+        &header,
+        &summary,
+    ) {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
     }
+    explain_failures(&summary, a.out.as_deref());
     let pass = summary.pass;
     if !control_uses_stdio && !feed_out_uses_stdout {
         crate::print_json(&summary, pretty);
@@ -758,6 +725,59 @@ pub fn cmd_net_sim(a: NetSimArgs, pretty: bool) -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// Finishes a run directory, or writes the run to one JSONL file.
+fn write_run(
+    obs: &mut sysml_net::observe::Observer,
+    out: Option<&Path>,
+    is_dir: bool,
+    header: &serde_json::Value,
+    summary: &sysml_net::sim::RunSummary,
+) -> Result<(), String> {
+    let Some(out) = out else {
+        return Ok(());
+    };
+    let shown = out.display();
+    let extra = serde_json::to_value(summary).unwrap_or_default();
+    let failed = |e: std::io::Error| format!("failed to write '{shown}': {e}");
+    if is_dir {
+        let f = obs.finish_run(header, &extra).map_err(failed)?;
+        let events = f.events.map(|n| format!(", {n} events"));
+        eprintln!(
+            "wrote {shown} ({} states, {} changes{}); \
+             query with: rsysdsl net-query {shown} '<path or glob>' --at <seconds>, \
+             view with: rsysdsl net-view {shown} -o run.html",
+            f.states,
+            f.changes,
+            events.unwrap_or_default(),
+        );
+        return Ok(());
+    }
+    let file = fs::File::create(out).map_err(|e| format!("failed to create '{shown}': {e}"))?;
+    let mut w = std::io::BufWriter::new(file);
+    obs.write_jsonl(&mut w, header, &extra).map_err(failed)?;
+    eprintln!(
+        "wrote {shown} ({} states; query with: rsysdsl net-query {shown} '<path or glob>' --at <seconds>)",
+        obs.paths().len(),
+    );
+    Ok(())
+}
+
+/// One line per failed requirement: which, where and when; then the command that shows more.
+fn explain_failures(summary: &sysml_net::sim::RunSummary, out: Option<&Path>) {
+    let (run, first) = match out {
+        Some(run) => (run.display().to_string(), ""),
+        None => ("run".to_string(), "add `--out run`, then "),
+    };
+    for v in summary.requirements.iter().filter(|v| !v.pass) {
+        let (id, measured, limit) = (&v.id, &v.measured, &v.limit);
+        eprintln!("fail: {id}: {measured}; limit {limit}");
+        if let Some(f) = &v.failure {
+            let (state, at) = (&f.state, f.at_s);
+            eprintln!("more: {first}rsysdsl net-query {run} '{state}' --at {at}");
+        }
     }
 }
 

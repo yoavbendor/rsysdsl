@@ -16,8 +16,8 @@ use sysml_lift::{
 };
 
 use crate::{
-    check, print_json, read_units, read_units_with_std, report_unclassified,
-    resolve_builtin_model, scaffold, trace_log, LintFormat,
+    check, print_json, read_units, read_units_with_std, report_unclassified, resolve_builtin_model,
+    scaffold, trace_log, LintFormat,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -47,21 +47,33 @@ pub(crate) fn cmd_view_product_line(
         };
         let lifted = lift_sysml_units(&units);
         if !lifted.parse_errors.is_empty() {
-            lifted.parse_errors.iter().for_each(|e| eprintln!("parse error: {e}"));
+            lifted
+                .parse_errors
+                .iter()
+                .for_each(|e| eprintln!("parse error: {e}"));
             return ExitCode::from(2);
         }
-        let stem = files[0].file_stem().and_then(|s| s.to_str()).unwrap_or("product_line").to_string();
+        let stem = files[0]
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("product_line")
+            .to_string();
         let dir = files[0].parent().map(PathBuf::from).unwrap_or_default();
         (lifted.model, stem, dir)
     };
     let matrix = sysml_emit::product_line::product_matrix(&model);
     if matrix.products.is_empty() {
-        eprintln!("error: no products: `view --product-line` needs a model with #[sysml::product] parts");
+        eprintln!(
+            "error: no products: `view --product-line` needs a model with #[sysml::product] parts"
+        );
         return ExitCode::from(2);
     }
     if let Some(p) = product {
         if !matrix.products.iter().any(|x| x == p) {
-            eprintln!("error: unknown product `{p}`; products: {}", matrix.products.join(", "));
+            eprintln!(
+                "error: unknown product `{p}`; products: {}",
+                matrix.products.join(", ")
+            );
             return ExitCode::from(2);
         }
     }
@@ -80,9 +92,9 @@ pub(crate) fn cmd_view_product_line(
 /// `read_units_with_std` added only so that their names resolve.
 fn drop_added_library_packages(model: &mut sysml_ir::Model, units: &[(String, String)]) {
     let declared_by_user = |name: &str| {
-        units.iter().any(|(path, text)| {
-            !path.starts_with('<') && text.contains(&format!("package {name}"))
-        })
+        units
+            .iter()
+            .any(|(path, text)| !path.starts_with('<') && text.contains(&format!("package {name}")))
     };
     model
         .packages
@@ -503,15 +515,43 @@ pub(crate) fn cmd_roundtrip_check(
     }
 }
 
-pub(crate) fn cmd_new(
-    name: &str,
-    dir: Option<PathBuf>,
-    in_repo_example: bool,
-    split: bool,
-    product_line: bool,
-    pretty: bool,
-) -> ExitCode {
-    match scaffold::scaffold_with(name, dir, in_repo_example, split, product_line) {
+#[derive(clap::Args)]
+pub(crate) struct NewArgs {
+    /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
+    pub(crate) name: String,
+
+    /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
+    #[arg(long)]
+    pub(crate) dir: Option<PathBuf>,
+
+    /// Opt-in for repository maintainers: scaffold inside `<rsysdsl>/examples/<snake_name>` and register in the root workspace `Cargo.toml`.
+    #[arg(long)]
+    pub(crate) in_repo_example: bool,
+
+    /// One file per package: `src/types.rs`, `src/requirements.rs`, `src/subsystems.rs` and
+    /// `src/context.rs`, pulled into `src/lib.rs` with `include!` (compiler errors keep their
+    /// file and line). Package files demand a `/// Source:` line on every valued attribute.
+    #[arg(long)]
+    pub(crate) split: bool,
+
+    /// A product line in four layer packages: modules, product core, product features and
+    /// products (PATTERNS Pattern 11), with placeholder modules to replace.
+    #[arg(long)]
+    pub(crate) product_line: bool,
+
+    /// A network instead of a system: a camera, a switch and an ECU, ready for `net-watch`
+    /// and `net-sim`.
+    #[arg(long, conflicts_with_all = ["in_repo_example", "split", "product_line"])]
+    pub(crate) network: bool,
+}
+
+pub(crate) fn cmd_new(a: NewArgs, pretty: bool) -> ExitCode {
+    let made = if a.network {
+        scaffold::scaffold_network(&a.name, a.dir)
+    } else {
+        scaffold::scaffold_with(&a.name, a.dir, a.in_repo_example, a.split, a.product_line)
+    };
+    match made {
         Ok(report) => {
             eprintln!("created {} at {}", report.package, report.dir);
             print_json(&report, pretty);
@@ -524,12 +564,7 @@ pub(crate) fn cmd_new(
     }
 }
 
-pub(crate) fn cmd_check(
-    dir: &Path,
-    no_lint: bool,
-    format: LintFormat,
-    pretty: bool,
-) -> ExitCode {
+pub(crate) fn cmd_check(dir: &Path, no_lint: bool, format: LintFormat, pretty: bool) -> ExitCode {
     match check::run_check(dir, no_lint) {
         Ok(report) => {
             if trace_log::enabled(2) {

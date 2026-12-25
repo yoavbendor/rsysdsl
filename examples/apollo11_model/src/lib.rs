@@ -377,11 +377,21 @@ pub mod technical_components_package {
     pub struct LunarModuleDescentStage {
         #[sysml::attr(redefines = "dryMass", value = "2100", unit = "kg", budget = "mass")]
         pub dry_mass: Quantity<f64>,
-        #[sysml::attr(redefines = "propellantMass", value = "8250", unit = "kg", budget = "mass")]
+        #[sysml::attr(
+            redefines = "propellantMass",
+            value = "8250",
+            unit = "kg",
+            budget = "mass"
+        )]
         pub propellant_mass: Quantity<f64>,
         #[sysml::attr(redefines = "maxThrust", value = "45000", unit = "N")]
         pub max_thrust: Quantity<f64>,
-        #[sysml::attr(redefines = "specificImpulse", value = "305", unit = "s", budget = "none")]
+        #[sysml::attr(
+            redefines = "specificImpulse",
+            value = "305",
+            unit = "s",
+            budget = "none"
+        )]
         pub specific_impulse: Quantity<f64>,
         #[sysml::attr(redefines = "powerGenerated", value = "1500", unit = "W")]
         pub power_generated: Quantity<f64>,
@@ -409,11 +419,21 @@ pub mod technical_components_package {
     pub struct LunarModuleAscentStage {
         #[sysml::attr(redefines = "dryMass", value = "2220", unit = "kg", budget = "mass")]
         pub dry_mass: Quantity<f64>,
-        #[sysml::attr(redefines = "propellantMass", value = "2370", unit = "kg", budget = "mass")]
+        #[sysml::attr(
+            redefines = "propellantMass",
+            value = "2370",
+            unit = "kg",
+            budget = "mass"
+        )]
         pub propellant_mass: Quantity<f64>,
         #[sysml::attr(redefines = "maxThrust", value = "16000", unit = "N")]
         pub max_thrust: Quantity<f64>,
-        #[sysml::attr(redefines = "specificImpulse", value = "311", unit = "s", budget = "none")]
+        #[sysml::attr(
+            redefines = "specificImpulse",
+            value = "311",
+            unit = "s",
+            budget = "none"
+        )]
         pub specific_impulse: Quantity<f64>,
         #[sysml::attr(redefines = "powerGenerated", value = "1500", unit = "W")]
         pub power_generated: Quantity<f64>,

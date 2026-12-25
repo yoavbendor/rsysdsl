@@ -79,7 +79,11 @@ fn pascal(s: &str) -> String {
 
 /// The products: `explicit` if given, else the variants of the `variation` (named, or the one whose
 /// variants carry the most parts).
-pub fn find_products(model: &Model, explicit: &[String], variation: Option<&str>) -> Result<(Vec<String>, String), String> {
+pub fn find_products(
+    model: &Model,
+    explicit: &[String],
+    variation: Option<&str>,
+) -> Result<(Vec<String>, String), String> {
     let idx = RoleIndex::new(model);
     if !explicit.is_empty() {
         if let Some(missing) = explicit.iter().find(|p| idx.get(p).is_none()) {
@@ -87,27 +91,45 @@ pub fn find_products(model: &Model, explicit: &[String], variation: Option<&str>
         }
         return Ok((explicit.to_vec(), "--products".into()));
     }
-    let variations: Vec<_> = idx.defs().filter(|d| d.is_variation && !d.variants.is_empty()).collect();
+    let variations: Vec<_> = idx
+        .defs()
+        .filter(|d| d.is_variation && !d.variants.is_empty())
+        .collect();
     let size = |v: &&&sysml_ir::PartDef| -> usize {
-        v.variants.iter().filter_map(|x| idx.get(&x.type_name)).map(|d| idx.effective_parts(d).len()).sum()
+        v.variants
+            .iter()
+            .filter_map(|x| idx.get(&x.type_name))
+            .map(|d| idx.effective_parts(d).len())
+            .sum()
     };
     let chosen = match variation {
-        Some(name) => variations.iter().find(|v| v.name == name).copied().ok_or_else(|| {
-            let names: Vec<_> = variations.iter().map(|v| v.name.as_str()).collect();
-            format!("no variation `{name}`; variations: {}", names.join(", "))
-        })?,
+        Some(name) => variations
+            .iter()
+            .find(|v| v.name == name)
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<_> = variations.iter().map(|v| v.name.as_str()).collect();
+                format!("no variation `{name}`; variations: {}", names.join(", "))
+            })?,
         None => variations.iter().max_by_key(size).copied().ok_or(
-            "no `variation part def` lists the products: pass them with --products A,B,C".to_string(),
+            "no `variation part def` lists the products: pass them with --products A,B,C"
+                .to_string(),
         )?,
     };
-    let products = chosen.variants.iter().map(|v| v.type_name.clone()).collect();
+    let products = chosen
+        .variants
+        .iter()
+        .map(|v| v.type_name.clone())
+        .collect();
     Ok((products, format!("variation {}", chosen.name)))
 }
 
 /// Each product's part usages (`usage -> type`), own and inherited, without the reference a product
 /// may hold to its own base (`part base : ToolBase`).
 fn usages(idx: &RoleIndex<'_>, product: &str) -> BTreeMap<String, String> {
-    let Some(def) = idx.get(product) else { return BTreeMap::new() };
+    let Some(def) = idx.get(product) else {
+        return BTreeMap::new();
+    };
     let lineage: BTreeSet<String> = idx.lineage(def).iter().map(|d| d.name.clone()).collect();
     idx.effective_parts(def)
         .into_iter()
@@ -130,15 +152,21 @@ fn own_attributes(idx: &RoleIndex<'_>, product: &str) -> Vec<String> {
 /// The proposal for `products` (from [`find_products`]).
 pub fn propose_layers(model: &Model, products: &[String], source: &str) -> LayerProposal {
     let idx = RoleIndex::new(model);
-    let per: BTreeMap<&String, BTreeMap<String, String>> = products.iter().map(|p| (p, usages(&idx, p))).collect();
+    let per: BTreeMap<&String, BTreeMap<String, String>> =
+        products.iter().map(|p| (p, usages(&idx, p))).collect();
     let all_keys: BTreeSet<&String> = per.values().flat_map(|m| m.keys()).collect();
     let mut core = Vec::new();
     let mut module_variants = Vec::new();
     let mut groups: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
     for key in all_keys {
-        let have: Vec<&String> = products.iter().filter(|p| per[p].contains_key(key)).collect();
+        let have: Vec<&String> = products
+            .iter()
+            .filter(|p| per[p].contains_key(key))
+            .collect();
         if have.len() < products.len() {
-            let parts = groups.entry(have.iter().map(|p| p.to_string()).collect()).or_default();
+            let parts = groups
+                .entry(have.iter().map(|p| p.to_string()).collect())
+                .or_default();
             parts.push(format!("{key}: {}", per[have[0]][key]));
             continue;
         }
@@ -146,7 +174,11 @@ pub fn propose_layers(model: &Model, products: &[String], source: &str) -> Layer
         for p in products {
             *count.entry(&per[p][key]).or_default() += 1;
         }
-        let module = count.iter().max_by_key(|(_, n)| **n).map(|(t, _)| (*t).clone()).unwrap_or_default();
+        let module = count
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .map(|(t, _)| (*t).clone())
+            .unwrap_or_default();
         let by_product: BTreeMap<String, String> = products
             .iter()
             .filter(|p| per[p][key] != module)
@@ -158,19 +190,42 @@ pub fn propose_layers(model: &Model, products: &[String], source: &str) -> Layer
             .flat_map(|d| d.variants.iter().map(|v| v.type_name.clone()))
             .collect();
         if !by_product.is_empty() || !from_variation.is_empty() {
-            module_variants.push(ModuleVariantCandidate { usage: key.clone(), module: module.clone(), by_product, from_variation });
+            module_variants.push(ModuleVariantCandidate {
+                usage: key.clone(),
+                module: module.clone(),
+                by_product,
+                from_variation,
+            });
         }
-        core.push(CoreSlot { usage: key.clone(), module });
+        core.push(CoreSlot {
+            usage: key.clone(),
+            module,
+        });
     }
     let features = groups
         .into_iter()
         .map(|(products, parts)| {
             let first = parts[0].split(':').next().unwrap_or("x").to_string();
-            FeatureCandidate { name: format!("Feat{}", pascal(&first)), single_product: products.len() == 1, products, parts }
+            FeatureCandidate {
+                name: format!("Feat{}", pascal(&first)),
+                single_product: products.len() == 1,
+                products,
+                parts,
+            }
         })
         .collect();
-    let product_attributes = products.iter().map(|p| (p.clone(), own_attributes(&idx, p))).collect();
-    LayerProposal { source: source.to_string(), products: products.to_vec(), core, module_variants, features, product_attributes }
+    let product_attributes = products
+        .iter()
+        .map(|p| (p.clone(), own_attributes(&idx, p)))
+        .collect();
+    LayerProposal {
+        source: source.to_string(),
+        products: products.to_vec(),
+        core,
+        module_variants,
+        features,
+        product_attributes,
+    }
 }
 
 /// The proposal as markdown, in the order a layered model is written.
@@ -186,7 +241,11 @@ pub fn layer_proposal_markdown(p: &LayerProposal) -> String {
     for v in &p.module_variants {
         s += &format!("- `{}: {}`", v.usage, v.module);
         if !v.by_product.is_empty() {
-            let per: Vec<String> = v.by_product.iter().map(|(p, t)| format!("{p} uses {t}")).collect();
+            let per: Vec<String> = v
+                .by_product
+                .iter()
+                .map(|(p, t)| format!("{p} uses {t}"))
+                .collect();
             s += &format!(": {}", per.join("; "));
         }
         if !v.from_variation.is_empty() {
@@ -196,12 +255,28 @@ pub fn layer_proposal_markdown(p: &LayerProposal) -> String {
     }
     s += "\n## Product feature candidates\n\n| Candidate | Products | Parts |\n|---|---|---|\n";
     for f in &p.features {
-        let one = if f.single_product { " (one product: a feature or a product-specific part)" } else { "" };
-        s += &format!("| {}{one} | {} | {} |\n", f.name, f.products.join(", "), f.parts.join(", "));
+        let one = if f.single_product {
+            " (one product: a feature or a product-specific part)"
+        } else {
+            ""
+        };
+        s += &format!(
+            "| {}{one} | {} | {} |\n",
+            f.name,
+            f.products.join(", "),
+            f.parts.join(", ")
+        );
     }
     s += "\n## Product attributes (what tells products apart besides hardware)\n\n";
     for (prod, attrs) in &p.product_attributes {
-        s += &format!("- {prod}: {}\n", if attrs.is_empty() { "none".to_string() } else { attrs.join(", ") });
+        s += &format!(
+            "- {prod}: {}\n",
+            if attrs.is_empty() {
+                "none".to_string()
+            } else {
+                attrs.join(", ")
+            }
+        );
     }
     s
 }

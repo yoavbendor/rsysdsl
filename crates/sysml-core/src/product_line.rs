@@ -55,12 +55,15 @@ impl<T: PlModule, const N: usize> PlUsage for [T; N] {
 /// `rustc` error unless the module variant `V` specializes the module of the usage that `_get`
 /// reaches on `H` (the product core or a product feature); a multiplicity usage counts as its
 /// element type.
-pub fn assert_pl_adapt<H, U: PlUsage + ?Sized, V: Specializes<U::Module> + PlModule>(_get: fn(&H) -> &U) {}
+pub fn assert_pl_adapt<H, U: PlUsage + ?Sized, V: Specializes<U::Module> + PlModule>(
+    _get: fn(&H) -> &U,
+) {
+}
 
 /// A reference to an inherited element, for type-checking `core.x.y` / `feat_a.x` paths in
 /// `connect`. Only ever named inside closures that are type-checked and never called.
 pub fn pl_inherited<T: 'static>() -> &'static T {
-    loop {}
+    unreachable!()
 }
 
 const fn contains(list: &[&str], name: &str) -> bool {

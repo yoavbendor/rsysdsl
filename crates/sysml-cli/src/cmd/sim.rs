@@ -101,6 +101,58 @@ pub(crate) fn cmd_sim_view(
     ExitCode::SUCCESS
 }
 
+/// One line per failed requirement: which, where and when; then the command that shows more.
+fn explain_failures(
+    scenario: &sysml_sim::RegisteredScenario,
+    outcome: &sysml_sim::ScenarioOutcome,
+) {
+    let name = scenario.name;
+    let failed =
+        |v: &&sysml_ir::VerificationVerdict| v.status == sysml_ir::VerificationStatus::Fail;
+    for v in outcome.report.verdicts.iter().filter(failed) {
+        let since = outcome.run.verdict(&v.req_id);
+        let at = match since.and_then(|v| v.first_violation_s) {
+            Some(t) => format!("at {t} s"),
+            None => format!("at the end ({} s)", outcome.run.end_time_s),
+        };
+        let (id, what, part, message) = (&v.req_id, &v.req_name, &v.satisfied_by, &v.message);
+        eprintln!("fail: {id} {what} in {name} {at}, {part}: {message}");
+    }
+    let shows = |m: &showcase::ShowcaseModel| (m.scenarios)().iter().any(|s| s.name == name);
+    let model = showcase::models().into_iter().find(shows).map(|m| m.name);
+    if let (false, Some(model)) = (outcome.report.all_passed, model) {
+        eprintln!(
+            "more: rsysdsl verify --scenario {name} --trace run.json && \
+             rsysdsl view --model {model} --trace run.json -o run.html"
+        );
+    }
+}
+
+/// `--scenario`: one by name or alias, or `all`.
+fn select_scenarios<'a>(
+    registry: &'a sysml_sim::Registry,
+    name: &str,
+) -> Result<Vec<&'a sysml_sim::RegisteredScenario>, String> {
+    if name == "all" {
+        return Ok(registry.iter().collect());
+    }
+    registry.find(name).map(|s| vec![s]).ok_or_else(|| {
+        let names: Vec<_> = registry.iter().map(|s| s.name).collect();
+        let names = names.join(", ");
+        format!("unknown scenario '{name}' (available: all, {names}; see `rsysdsl verify --list`)")
+    })
+}
+
+/// One run as an object, several as a list.
+fn write_trace(path: &std::path::Path, runs: &[&sysml_sim::RunResult]) -> Result<(), String> {
+    let text = match runs {
+        [run] => serde_json::to_string(run),
+        runs => serde_json::to_string(runs),
+    };
+    fs::write(path, text.expect("run results serialize"))
+        .map_err(|e| format!("cannot write trace to {}: {e}", path.display()))
+}
+
 pub(crate) fn cmd_verify(
     scenario: Option<&str>,
     reqs: &[String],
@@ -113,185 +165,134 @@ pub(crate) fn cmd_verify(
         print_json(&registry.iter().collect::<Vec<_>>(), pretty);
         return ExitCode::SUCCESS;
     }
-
-    if !reqs.is_empty() {
-        #[derive(serde::Serialize)]
-        struct ReqScenarioVerdict {
-            scenario: &'static str,
-            model: &'static str,
-            expect_pass: bool,
-            meets_expectation: bool,
-            verdict: sysml_ir::VerificationVerdict,
-        }
-
-        #[derive(serde::Serialize)]
-        struct ReqVerifyOutput {
-            requested: Vec<String>,
-            ok: bool,
-            matched_scenarios: usize,
-            missing_requirements: Vec<String>,
-            verdicts: Vec<ReqScenarioVerdict>,
-        }
-
-        let candidates: Vec<&sysml_sim::RegisteredScenario> = match scenario {
-            None | Some("all") => registry.iter().collect(),
-            Some(name) => match registry.find(name) {
-                Some(s) => vec![s],
-                None => {
-                    let names: Vec<_> = registry.iter().map(|s| s.name).collect();
-                    eprintln!(
-                        "error: unknown scenario '{name}' (available: all, {}; see `rsysdsl verify --list`)",
-                        names.join(", ")
-                    );
-                    return ExitCode::from(2);
-                }
-            },
-        };
-
-        let candidates: Vec<&sysml_sim::RegisteredScenario> = candidates
-            .into_iter()
-            .filter(|s| reqs.iter().any(|q| s.may_cover_req(q)))
-            .collect();
-
-        let outcomes: Vec<_> = candidates.iter().map(|s| (*s, (s.run)())).collect();
-        let mut matched_flags = vec![false; reqs.len()];
-        let mut matched_runs: Vec<&sysml_sim::RunResult> = Vec::new();
-        let mut verdicts: Vec<ReqScenarioVerdict> = Vec::new();
-
-        for (s, outcome) in &outcomes {
-            let mut scenario_matched = false;
-            for v in &outcome.report.verdicts {
-                let mut hit = false;
-                for (i, q) in reqs.iter().enumerate() {
-                    if v.req_id.eq_ignore_ascii_case(q) || v.req_name.eq_ignore_ascii_case(q) {
-                        matched_flags[i] = true;
-                        hit = true;
-                    }
-                }
-                if hit {
-                    scenario_matched = true;
-                    let meets_expectation = if s.expect_pass {
-                        v.status == sysml_ir::VerificationStatus::Pass
-                    } else {
-                        s.meets_expectation(outcome)
-                    };
-                    verdicts.push(ReqScenarioVerdict {
-                        scenario: s.name,
-                        model: s.model,
-                        expect_pass: s.expect_pass,
-                        meets_expectation,
-                        verdict: v.clone(),
-                    });
-                }
-            }
-            if scenario_matched {
-                matched_runs.push(&outcome.run);
-            }
-        }
-
-        if let Some(path) = trace {
-            let text = if matched_runs.len() == 1 {
-                serde_json::to_string(matched_runs[0])
-            } else {
-                serde_json::to_string(&matched_runs)
-            }
-            .expect("run results serialize");
-            if let Err(e) = fs::write(&path, text) {
-                eprintln!("error: cannot write trace to {}: {e}", path.display());
-                return ExitCode::from(2);
-            }
-        }
-
-        let missing_requirements: Vec<String> = reqs
-            .iter()
-            .zip(matched_flags.iter())
-            .filter_map(|(q, &matched)| if !matched { Some(q.clone()) } else { None })
-            .collect();
-        let ok = missing_requirements.is_empty()
-            && !verdicts.is_empty()
-            && verdicts.iter().all(|v| v.meets_expectation);
-        let out = ReqVerifyOutput {
-            requested: reqs.to_vec(),
-            ok,
-            matched_scenarios: matched_runs.len(),
-            missing_requirements,
-            verdicts,
-        };
-        print_json(&out, pretty);
-        return if ok {
-            ExitCode::SUCCESS
+    let default = if reqs.is_empty() { "nominal" } else { "all" };
+    let done = select_scenarios(&registry, scenario.unwrap_or(default)).and_then(|selected| {
+        if reqs.is_empty() {
+            verify_scenarios(&selected, scenario == Some("all"), trace, pretty)
         } else {
-            eprintln!("error: requirement verification failed or missing requirement(s)");
-            ExitCode::from(1)
-        };
-    }
-
-    let scenario = scenario.unwrap_or("nominal");
-    let selected: Vec<&sysml_sim::RegisteredScenario> = if scenario == "all" {
-        registry.iter().collect()
-    } else {
-        match registry.find(scenario) {
-            Some(s) => vec![s],
-            None => {
-                let names: Vec<_> = registry.iter().map(|s| s.name).collect();
-                eprintln!(
-                    "error: unknown scenario '{scenario}' (available: all, {}; see `rsysdsl verify --list`)",
-                    names.join(", ")
-                );
-                return ExitCode::from(2);
-            }
+            verify_requirements(&selected, reqs, trace, pretty)
         }
+    });
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ReqScenarioVerdict {
+    scenario: &'static str,
+    model: &'static str,
+    expect_pass: bool,
+    meets_expectation: bool,
+    verdict: sysml_ir::VerificationVerdict,
+}
+
+#[derive(Serialize)]
+struct ReqVerifyOutput {
+    requested: Vec<String>,
+    ok: bool,
+    matched_scenarios: usize,
+    missing_requirements: Vec<String>,
+    verdicts: Vec<ReqScenarioVerdict>,
+}
+
+/// `--req`: the verdicts of these requirements, from every selected scenario that has one.
+fn verify_requirements(
+    selected: &[&sysml_sim::RegisteredScenario],
+    reqs: &[String],
+    trace: Option<PathBuf>,
+    pretty: bool,
+) -> Result<bool, String> {
+    let is = |v: &sysml_ir::VerificationVerdict, q: &String| {
+        v.req_id.eq_ignore_ascii_case(q) || v.req_name.eq_ignore_ascii_case(q)
     };
-
-    let outcomes: Vec<_> = selected.iter().map(|s| (s, (s.run)())).collect();
-
+    let candidates = selected
+        .iter()
+        .filter(|s| reqs.iter().any(|q| s.may_cover_req(q)));
+    let outcomes: Vec<_> = candidates.map(|s| (*s, (s.run)())).collect();
+    let mut runs = Vec::new();
+    let mut verdicts: Vec<ReqScenarioVerdict> = Vec::new();
+    for (s, outcome) in &outcomes {
+        let asked = |v: &&sysml_ir::VerificationVerdict| reqs.iter().any(|q| is(v, q));
+        let found: Vec<_> = outcome.report.verdicts.iter().filter(asked).collect();
+        if found.is_empty() {
+            continue;
+        }
+        runs.push(&outcome.run);
+        explain_failures(s, outcome);
+        verdicts.extend(found.into_iter().map(|v| ReqScenarioVerdict {
+            scenario: s.name,
+            model: s.model,
+            expect_pass: s.expect_pass,
+            meets_expectation: match s.expect_pass {
+                true => v.status == sysml_ir::VerificationStatus::Pass,
+                false => s.meets_expectation(outcome),
+            },
+            verdict: v.clone(),
+        }));
+    }
     if let Some(path) = trace {
-        let runs: Vec<&sysml_sim::RunResult> = outcomes.iter().map(|(_, o)| &o.run).collect();
-        let text = if runs.len() == 1 {
-            serde_json::to_string(runs[0])
-        } else {
-            serde_json::to_string(&runs)
-        }
-        .expect("run results serialize");
-        if let Err(e) = fs::write(&path, text) {
-            eprintln!("error: cannot write trace to {}: {e}", path.display());
-            return ExitCode::from(2);
-        }
+        write_trace(&path, &runs)?;
     }
+    let is_missing = |q: &&String| !verdicts.iter().any(|v| is(&v.verdict, q));
+    let missing: Vec<String> = reqs.iter().filter(is_missing).cloned().collect();
+    let ok = missing.is_empty() && verdicts.iter().all(|v| v.meets_expectation);
+    let out = ReqVerifyOutput {
+        requested: reqs.to_vec(),
+        ok,
+        matched_scenarios: runs.len(),
+        missing_requirements: missing,
+        verdicts,
+    };
+    print_json(&out, pretty);
+    if !ok {
+        eprintln!("error: requirement verification failed or missing requirement(s)");
+    }
+    Ok(ok)
+}
 
-    if scenario == "all" {
+/// `all`: whether every scenario ends as expected. One scenario: whether it passes.
+fn verify_scenarios(
+    selected: &[&sysml_sim::RegisteredScenario],
+    all: bool,
+    trace: Option<PathBuf>,
+    pretty: bool,
+) -> Result<bool, String> {
+    let outcomes: Vec<_> = selected.iter().map(|s| (s, (s.run)())).collect();
+    for (scenario, outcome) in &outcomes {
+        explain_failures(scenario, outcome);
+    }
+    if let Some(path) = trace {
+        let runs: Vec<_> = outcomes.iter().map(|(_, o)| &o.run).collect();
+        write_trace(&path, &runs)?;
+    }
+    if all {
         let ok = outcomes.iter().all(|(s, o)| s.meets_expectation(o));
-        let reports = outcomes
-            .into_iter()
-            .map(|(s, o)| (s.key, o.report))
-            .collect();
+        let reports = outcomes.into_iter().map(|(s, o)| (s.key, o.report));
+        let reports = reports.collect();
         print_json(&AllVerifyOutput { ok, reports }, pretty);
-        return if ok {
-            ExitCode::SUCCESS
-        } else {
+        if !ok {
             eprintln!("error: verification suite expectation mismatch");
-            ExitCode::from(1)
-        };
+        }
+        return Ok(ok);
     }
-
     let (entry, outcome) = &outcomes[0];
     let report = &outcome.report;
     print_json(report, pretty);
-    if report.all_passed {
-        ExitCode::SUCCESS
-    } else if !entry.expect_pass {
-        eprintln!(
-            "info: fault-injection scenario triggered {} expected requirement failure(s)",
-            report.failed
-        );
-        ExitCode::from(1)
-    } else {
-        eprintln!(
-            "error: {} requirement(s) failed verification",
-            report.failed
-        );
-        ExitCode::from(1)
+    let failed = report.failed;
+    match (report.all_passed, entry.expect_pass) {
+        (true, _) => {}
+        (false, true) => eprintln!("error: {failed} requirement(s) failed verification"),
+        (false, false) => eprintln!(
+            "info: fault-injection scenario triggered {failed} expected requirement failure(s)"
+        ),
     }
+    Ok(report.all_passed)
 }
 
 /// Every discrete BFS/DFID check `rsysdsl model-check` can run. Runner crates register here.
@@ -344,15 +345,13 @@ pub(crate) fn cmd_model_check(
         return ExitCode::SUCCESS;
     }
 
-    let mut cfg = sysml_sim::bfs::BfsConfig::default();
-    cfg.continue_past_violations = continue_past_violations;
+    let mut cfg = sysml_sim::bfs::BfsConfig {
+        continue_past_violations,
+        slots: slots.unwrap_or(1 << 16),
+        ..Default::default()
+    };
     if let Some(t) = threads {
         cfg.threads = t.max(1);
-    }
-    if let Some(s) = slots {
-        cfg.slots = s;
-    } else {
-        cfg.slots = 1 << 16;
     }
 
     let selected: Vec<&sysml_sim::bfs::RegisteredBfsCheck> = if check_name == "all" {

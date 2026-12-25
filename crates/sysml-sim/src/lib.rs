@@ -14,9 +14,9 @@
 pub mod bfs;
 pub mod des;
 mod integrate;
+pub mod live;
 mod monitor;
 mod registry;
-pub mod live;
 
 pub use integrate::{rk4_step, Crossing, ZeroCrossing};
 pub use monitor::{Monitor, Sampling, Verdict};
@@ -209,7 +209,10 @@ impl RunResult {
 /// Run a scenario to completion.
 pub fn run<S: Scenario>(scenario: &mut S) -> RunResult {
     let dt = scenario.dt();
-    assert!(dt > 0.0 && dt.is_finite(), "Scenario::dt() must be positive");
+    assert!(
+        dt > 0.0 && dt.is_finite(),
+        "Scenario::dt() must be positive"
+    );
     let max_steps = (scenario.duration() / dt).round() as usize;
 
     scenario.initialize();

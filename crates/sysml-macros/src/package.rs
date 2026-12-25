@@ -13,10 +13,10 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Item, ItemMod, LitStr};
+use syn::{Attribute, Ident, Item, ItemConst, ItemEnum, ItemFn, ItemMod, ItemStruct, LitStr};
 
 use crate::util::{
-    extract_comments, extract_doc, extract_sysml_name_override, is_sysml_attr, quote_opt_str,
+    comment_tokens, extract_doc, extract_sysml_name_override, is_sysml_attr, quote_opt_str,
     reflect_cfg, snake_to_pascal, strip_sysml_attrs, KvArgs,
 };
 
@@ -53,9 +53,8 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
         Some(all) => all.combine(e),
         None => errors = Some(e),
     };
-    let has_source = |attrs: &[syn::Attribute]| {
-        extract_doc(attrs).is_some_and(|d| d.contains("Source:"))
-    };
+    let has_source =
+        |attrs: &[syn::Attribute]| extract_doc(attrs).is_some_and(|d| d.contains("Source:"));
     for sub in items {
         let Item::Struct(s) = sub else { continue };
         let is_req = s.attrs.iter().any(|a| is_sysml_attr(a, "requirement"));
@@ -63,7 +62,8 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
         if is_req {
             let rationale_has_source = s.attrs.iter().any(|a| {
                 is_sysml_attr(a, "rationale")
-                    && a.parse_args::<LitStr>().is_ok_and(|l| l.value().contains("Source:"))
+                    && a.parse_args::<LitStr>()
+                        .is_ok_and(|l| l.value().contains("Source:"))
             });
             req_sourced = rationale_has_source || has_source(&s.attrs);
             if !req_sourced {
@@ -90,7 +90,11 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
             };
             let valued = ["default", "value"].iter().any(|k| kv.get_str(k).is_some());
             if valued && !has_source(&field.attrs) {
-                let name = field.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+                let name = field
+                    .ident
+                    .as_ref()
+                    .map(|i| i.to_string())
+                    .unwrap_or_default();
                 push(syn::Error::new_spanned(
                     field.ident.as_ref().map_or_else(|| quote!(#field), |i| quote!(#i)),
                     format!(
@@ -127,7 +131,9 @@ fn check_duplicate_req_ids(items: &[Item]) -> syn::Result<()> {
         if let Some(first) = seen.get(&id) {
             return Err(syn::Error::new_spanned(
                 &s.ident,
-                format!("duplicate requirement id `{id}` in package (already declared on `{first}`)"),
+                format!(
+                    "duplicate requirement id `{id}` in package (already declared on `{first}`)"
+                ),
             ));
         }
         seen.insert(id, s.ident.to_string());
@@ -135,323 +141,351 @@ fn check_duplicate_req_ids(items: &[Item]) -> syn::Result<()> {
     Ok(())
 }
 
-pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
-    let kv: KvArgs = if args.is_empty() {
-        KvArgs::default()
-    } else {
-        syn::parse2(args)?
-    };
-    let is_no_std = kv.has_flag("no_std");
-    let rcfg = reflect_cfg(is_no_std);
-    let doc = extract_doc(&item.attrs);
-    let comments = extract_comments(&item.attrs)?;
-    let comment_tokens: Vec<TokenStream> = comments
-        .iter()
-        .map(|(cname, body)| {
-            let cname_tok = quote_opt_str(cname);
-            quote! {
-                ::sysml_dsl::ir::Comment {
-                    name: #cname_tok,
-                    body: ::std::string::String::from(#body),
-                }
-            }
+/// The product-line attributes, each with the `layer = "..."` that holds it.
+const LAYERS: [(&str, &str); 4] = [
+    ("modules", "module"),
+    ("core", "product_core"),
+    ("features", "feature"),
+    ("products", "product"),
+];
+
+/// Reads the items of a package into its members, and refuses what is not modeled.
+struct Reader {
+    is_no_std: bool,
+    /// Product line (R6): (layer, the one product-line attribute it admits).
+    layer: Option<(&'static str, &'static str)>,
+    imports: Vec<TokenStream>,
+    members: Vec<TokenStream>,
+    /// Code that hands the package's requirements and calcs to the IR-agreement tests.
+    probes: Vec<TokenStream>,
+}
+
+/// The error for an item that has no place in a model.
+fn leak<T>(tokens: impl quote::ToTokens, what: &str, help: &str) -> syn::Result<T> {
+    Err(syn::Error::new_spanned(
+        tokens,
+        format!("{what} forbidden inside `#[sysml::package]` (semantic leakage prevented){help}"),
+    ))
+}
+
+fn has(attrs: &[Attribute], name: &str) -> bool {
+    attrs.iter().any(|a| is_sysml_attr(a, name))
+}
+
+impl Reader {
+    fn new(kv: &KvArgs) -> syn::Result<Self> {
+        let layer = kv.get_str("layer").map(|name| {
+            LAYERS.into_iter().find(|(layer, _)| *layer == name).ok_or_else(|| {
+                syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    format!("unknown `layer = \"{name}\"`; expected \"modules\", \"core\", \"features\" or \"products\""),
+                )
+            })
+        });
+        Ok(Self {
+            is_no_std: kv.has_flag("no_std"),
+            layer: layer.transpose()?,
+            imports: Vec::new(),
+            members: Vec::new(),
+            probes: Vec::new(),
         })
-        .collect();
-    let is_library = kv.has_flag("library");
-    // Product line (R6): `layer = "modules" | "core" | "features" | "products"` admits only
-    // its own product-line attribute.
-    let layer = kv.get_str("layer");
-    let layer_own: Option<&str> = match layer.as_deref() {
-        None => None,
-        Some("modules") => Some("module"),
-        Some("core") => Some("product_core"),
-        Some("features") => Some("feature"),
-        Some("products") => Some("product"),
-        Some(other) => {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                format!("unknown `layer = \"{other}\"`; expected \"modules\", \"core\", \"features\" or \"products\""),
-            ))
+    }
+
+    fn read_imports(&mut self, attrs: &[Attribute]) -> syn::Result<()> {
+        for attr in attrs {
+            if is_sysml_attr(attr, "import") {
+                self.imports
+                    .push(import(&attr.parse_args::<LitStr>()?.value()));
+            }
         }
+        Ok(())
+    }
+
+    /// Without the standard library, the model itself is compiled only on the host.
+    fn mark_no_std(&self, attrs: &mut Vec<Attribute>) {
+        if self.is_no_std {
+            attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
+        }
+    }
+
+    fn item(&mut self, item: &mut Item) -> syn::Result<()> {
+        match item {
+            // `type`: another name for something modeled.
+            Item::Use(_) | Item::Type(_) => Ok(()),
+            Item::Const(c) => self.constant(c),
+            Item::Struct(s) => {
+                self.check_layer(s)?;
+                self.mark_no_std(&mut s.attrs);
+                self.structure(s)
+            }
+            Item::Enum(e) => {
+                self.mark_no_std(&mut e.attrs);
+                self.choice(e)
+            }
+            Item::Mod(m) => self.package(m),
+            Item::Fn(f) => self.function(f),
+            Item::Impl(i) => leak(
+                i,
+                "raw `impl` blocks are",
+                ": `Default` is auto-generated from `#[sysml::attr(value = ...)]`, constraints generate `evaluate()`, and imperative runners belong in a separate crate",
+            ),
+            other => leak(other, "unmodeled Rust item is", ""),
+        }
+    }
+
+    fn constant(&mut self, c: &mut ItemConst) -> syn::Result<()> {
+        self.read_imports(&c.attrs)?;
+        if has(&c.attrs, "attr") {
+            let usage = crate::constant::attribute_usage(c)?;
+            self.members
+                .push(quote!(::sysml_dsl::ir::PackageMember::AttributeUsage(#usage)));
+        } else if !has(&c.attrs, "import") {
+            return leak(
+                c,
+                "unmodeled `const` is",
+                ": declare values as `#[sysml::attr(value = ...)]` or annotate imports with `#[sysml::import(...)]`",
+            );
+        }
+        c.attrs = strip_sysml_attrs(std::mem::take(&mut c.attrs));
+        Ok(())
+    }
+
+    /// A package of one layer of a product line holds nothing of the others.
+    fn check_layer(&self, s: &ItemStruct) -> syn::Result<()> {
+        let Some((layer, own)) = self.layer else {
+            return Ok(());
+        };
+        let id = &s.ident;
+        for (_, other) in LAYERS.iter().filter(|(_, other)| *other != own) {
+            if let Some(bad) = s.attrs.iter().find(|a| is_sysml_attr(a, other)) {
+                return Err(syn::Error::new_spanned(
+                    bad,
+                    format!("`#[sysml::{other}]` does not belong in a `layer = \"{layer}\"` package (it holds `#[sysml::{own}]` items): move `{id}` to its own layer's package"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn structure(&mut self, s: &ItemStruct) -> syn::Result<()> {
+        let (id, attrs) = (&s.ident, &s.attrs);
+        if attrs.iter().any(is_inline) {
+            return Ok(()); // It is written where a part has it.
+        }
+        if has(attrs, "requirement") && crate::requirement::has_compiled_constraint(attrs) {
+            self.probes
+                .push(quote! { __probes.requirements.push(#id::__sysml_requirement_probe()); });
+        }
+        let Some(member) = struct_member(id, attrs) else {
+            return leak(
+                id,
+                "unannotated `struct` is",
+                ": annotate with a `#[sysml::*]` macro or move outside the model package",
+            );
+        };
+        self.members.push(member);
+        Ok(())
+    }
+
+    fn choice(&mut self, e: &ItemEnum) -> syn::Result<()> {
+        let (id, attrs) = (&e.ident, &e.attrs);
+        if attrs.iter().any(is_inline) {
+            return Ok(()); // It is written where a part has it.
+        }
+        self.members.push(if has(attrs, "data") {
+            quote!(#id::__sysml_members())
+        } else if has(attrs, "state") {
+            defined(id, "StateDef", "SysmlState", "state_def")
+        } else if has(attrs, "variation") {
+            defined(id, "PartDef", "SysmlPart", "part_def")
+        } else if has(attrs, "enum_def") {
+            defined(id, "EnumDef", "SysmlEnum", "enum_def")
+        } else {
+            return leak(
+                id,
+                "unannotated `enum` is",
+                ": annotate with `#[sysml::state]`, `#[sysml::variation]`, or `#[sysml::enum_def]`",
+            );
+        });
+        Ok(())
+    }
+
+    fn package(&mut self, m: &ItemMod) -> syn::Result<()> {
+        let id = &m.ident;
+        if !has(&m.attrs, "package") {
+            return leak(
+                id,
+                "unannotated `mod` is",
+                ": annotate nested packages with `#[sysml::package]`",
+            );
+        }
+        self.probes
+            .push(quote! { __probes.extend(#id::sysml_compiled_probes()); });
+        self.members
+            .push(quote! { ::sysml_dsl::ir::PackageMember::Package(#id::sysml_package()) });
+        Ok(())
+    }
+
+    fn function(&mut self, f: &mut ItemFn) -> syn::Result<()> {
+        let id = &f.sig.ident;
+        if has(&f.attrs, "calc") {
+            let marker = format_ident!("__sysml_calc_marker_{id}");
+            self.mark_no_std(&mut f.attrs);
+            if crate::calc::calc_probe_supported(f) {
+                self.probes
+                    .push(quote! { __probes.calcs.push(#marker::__sysml_calc_probe()); });
+            }
+            self.members
+                .push(defined(&marker, "CalcDef", "SysmlCalc", "calc_def"));
+        } else if has(&f.attrs, "action") {
+            let marker = format_ident!("__sysml_action_marker_{id}");
+            self.mark_no_std(&mut f.attrs);
+            self.members
+                .push(defined(&marker, "ActionDef", "SysmlAction", "action_def"));
+        } else {
+            return leak(
+                id,
+                "unmodeled `fn` is",
+                ": annotate modeled calculations with `#[sysml::calc]`, modeled steps with `#[sysml::action]`, or move imperative logic to an external runner crate",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The member that a type defines through its trait: `PartDef(<Tank as SysmlPart>::part_def())`.
+fn defined(id: &Ident, member: &str, of_trait: &str, function: &str) -> TokenStream {
+    let [member, of_trait, function] = [member, of_trait, function].map(|n| format_ident!("{n}"));
+    quote! {
+        ::sysml_dsl::ir::PackageMember::#member(<#id as ::sysml_dsl::ir::#of_trait>::#function())
+    }
+}
+
+/// The member that a struct stands for, by its `#[sysml::...]` attribute.
+fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
+    let is_usage = |a: &Attribute| is_sysml_attr(a, "part") && has_flag(a, "usage");
+    let has_values = |a: &Attribute| {
+        is_sysml_attr(a, "interface")
+            && a.parse_args::<KvArgs>()
+                .is_ok_and(|kv| kv.has_flag("values"))
     };
+    if attrs.iter().any(is_usage) {
+        return Some(quote!(::sysml_dsl::ir::PackageMember::PartUsage(#id::__sysml_usage())));
+    }
+    if let Some(def) = features_def(attrs) {
+        return Some(quote!(::sysml_dsl::ir::PackageMember::#def(#id::__sysml_def())));
+    }
+    let is_product_line = LAYERS.iter().any(|(_, attr)| has(attrs, attr));
+    Some(if has(attrs, "part") || is_product_line {
+        defined(id, "PartDef", "SysmlPart", "part_def")
+    } else if has(attrs, "port") {
+        defined(id, "PortDef", "SysmlPort", "port_def")
+    } else if has(attrs, "data") || has(attrs, "flow") || attrs.iter().any(has_values) {
+        quote!(#id::__sysml_members())
+    } else if has(attrs, "interface") {
+        defined(id, "InterfaceDef", "SysmlInterface", "interface_def")
+    } else if has(attrs, "connection") {
+        quote!(::sysml_dsl::ir::PackageMember::ConnectionDef(#id::connection_def()))
+    } else if has(attrs, "item") {
+        defined(id, "ItemDef", "SysmlItem", "item_def")
+    } else if has(attrs, "action") {
+        defined(id, "ActionDef", "SysmlAction", "action_def")
+    } else if has(attrs, "state") {
+        defined(id, "StateDef", "SysmlState", "state_def")
+    } else if has(attrs, "requirement") {
+        defined(id, "RequirementDef", "SysmlRequirement", "requirement_def")
+    } else if has(attrs, "specification") {
+        quote!(::sysml_dsl::ir::PackageMember::RequirementUsage(#id::requirement_usage()))
+    } else if has(attrs, "verification") {
+        quote!(::sysml_dsl::ir::PackageMember::VerificationDef(#id::verification_def()))
+    } else if has(attrs, "calc") {
+        defined(id, "CalcDef", "SysmlCalc", "calc_def")
+    } else if has(attrs, "analysis") {
+        quote!(#id::analysis_member())
+    } else {
+        return None;
+    })
+}
+
+pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
+    let kv: KvArgs = syn::parse2(args)?;
+    let comments = comment_tokens(&item.attrs)?;
+    let mut reader = Reader::new(&kv)?;
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| snake_to_pascal(&item.ident.to_string()));
+    reader.read_imports(&item.attrs)?;
 
-    let mut import_tokens = Vec::new();
-    for attr in &item.attrs {
-        if is_sysml_attr(attr, "import") {
-            let s: LitStr = attr.parse_args()?;
-            import_tokens.push(import(&s.value()));
+    let (mut source_errors, mut logic_errors) = (None, None);
+    let links = package_links(&item.attrs)?;
+    if let Some((_, items)) = &mut item.content {
+        // reported next to the normal expansion, so the rest of the model still resolves and the
+        // author sees only the missing sources
+        if kv.has_flag("require_source") {
+            source_errors = check_sources(items).err().map(|e| e.to_compile_error());
         }
-    }
+        // statements of relations, named values and concepts: a contradiction fails the build here
+        logic_errors = crate::logic::package_errors(&item.attrs, items);
 
-    // reported next to the normal expansion, so the rest of the model still resolves and the
-    // author sees only the missing sources
-    let source_errors = match (&item.content, kv.has_flag("require_source")) {
-        (Some((_, items)), true) => check_sources(items).err().map(|e| e.to_compile_error()),
-        _ => None,
-    };
-
-    // statements of relations, named values and concepts: a contradiction fails the build here
-    let logic_errors = match &item.content {
-        Some((_, items)) => crate::logic::package_errors(&item.attrs, items),
-        None => None,
-    };
-
-    let mut member_tokens = Vec::new();
-    let link_tokens = package_links(&item.attrs)?;
-    let mut probe_tokens: Vec<TokenStream> = Vec::new();
-    if let Some((_, ref mut items)) = item.content {
         check_duplicate_req_ids(items)?;
         for sub in items.iter_mut() {
-            match sub {
-                Item::Use(_) => {}
-                Item::Const(c) => {
-                    let mut had_import = false;
-                    for attr in &c.attrs {
-                        if is_sysml_attr(attr, "import") {
-                            let s: LitStr = attr.parse_args()?;
-                            import_tokens.push(import(&s.value()));
-                            had_import = true;
-                        }
-                    }
-                    if c.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
-                        let usage = crate::constant::attribute_usage(c)?;
-                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::AttributeUsage(#usage)));
-                    } else if !had_import {
-                        return Err(syn::Error::new_spanned(
-                            c,
-                            "unmodeled `const` is forbidden inside `#[sysml::package]` (semantic leakage prevented): declare values as `#[sysml::attr(value = ...)]` or annotate imports with `#[sysml::import(...)]`",
-                        ));
-                    }
-                    c.attrs = strip_sysml_attrs(std::mem::take(&mut c.attrs));
-                }
-                Item::Struct(s) => {
-                    let id = &s.ident;
-                    if let (Some(own), Some(lname)) = (layer_own, layer.as_deref()) {
-                        for pl in ["module", "product_core", "feature", "product"] {
-                            if pl != own {
-                                if let Some(bad) = s.attrs.iter().find(|a| is_sysml_attr(a, pl)) {
-                                    return Err(syn::Error::new_spanned(
-                                        bad,
-                                        format!("`#[sysml::{pl}]` does not belong in a `layer = \"{lname}\"` package (it holds `#[sysml::{own}]` items): move `{id}` to its own layer's package"),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if is_no_std {
-                        s.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
-                    }
-                    if s.attrs.iter().any(is_inline) {
-                        // It is written where a part has it.
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "part") && has_flag(a, "usage")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::PartUsage(#id::__sysml_usage())
-                        });
-                    } else if let Some(def) = features_def(&s.attrs) {
-                        member_tokens.push(quote!(::sysml_dsl::ir::PackageMember::#def(#id::__sysml_def())));
-                    } else if s.attrs.iter().any(|a| {
-                        ["part", "module", "product_core", "feature", "product"]
-                            .iter()
-                            .any(|n| is_sysml_attr(a, n))
-                    }) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::PartDef(<#id as ::sysml_dsl::ir::SysmlPart>::part_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "port")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::PortDef(<#id as ::sysml_dsl::ir::SysmlPort>::port_def())
-                        });
-                    } else if s.attrs.iter().any(|a| {
-                        is_sysml_attr(a, "data")
-                            || is_sysml_attr(a, "flow")
-                            || (is_sysml_attr(a, "interface")
-                                && a.parse_args::<KvArgs>()
-                                    .is_ok_and(|kv| kv.has_flag("values")))
-                    }) {
-                        member_tokens.push(quote!(#id::__sysml_members()));
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "interface")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::InterfaceDef(<#id as ::sysml_dsl::ir::SysmlInterface>::interface_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "connection")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::ConnectionDef(#id::connection_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "item")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::ItemDef(<#id as ::sysml_dsl::ir::SysmlItem>::item_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "action")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::ActionDef(<#id as ::sysml_dsl::ir::SysmlAction>::action_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::StateDef(<#id as ::sysml_dsl::ir::SysmlState>::state_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "requirement")) {
-                        if crate::requirement::has_compiled_constraint(&s.attrs) {
-                            probe_tokens.push(quote! {
-                                __probes.requirements.push(#id::__sysml_requirement_probe());
-                            });
-                        }
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::RequirementDef(<#id as ::sysml_dsl::ir::SysmlRequirement>::requirement_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "specification")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::RequirementUsage(#id::requirement_usage())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "verification")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::VerificationDef(#id::verification_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "calc")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::CalcDef(<#id as ::sysml_dsl::ir::SysmlCalc>::calc_def())
-                        });
-                    } else if s.attrs.iter().any(|a| is_sysml_attr(a, "analysis")) {
-                        member_tokens.push(quote! {
-                            #id::analysis_member()
-                        });
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &s.ident,
-                            "unannotated `struct` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate with a `#[sysml::*]` macro or move outside the model package",
-                        ));
-                    }
-                }
-                Item::Enum(e) => {
-                    let id = &e.ident;
-                    if is_no_std {
-                        e.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
-                    }
-                    if e.attrs.iter().any(is_inline) {
-                        // It is written where a part has it.
-                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "data")) {
-                        member_tokens.push(quote!(#id::__sysml_members()));
-                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "state")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::StateDef(<#id as ::sysml_dsl::ir::SysmlState>::state_def())
-                        });
-                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "variation")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::PartDef(<#id as ::sysml_dsl::ir::SysmlPart>::part_def())
-                        });
-                    } else if e.attrs.iter().any(|a| is_sysml_attr(a, "enum_def")) {
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::EnumDef(<#id as ::sysml_dsl::ir::SysmlEnum>::enum_def())
-                        });
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &e.ident,
-                            "unannotated `enum` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate with `#[sysml::state]`, `#[sysml::variation]`, or `#[sysml::enum_def]`",
-                        ));
-                    }
-                }
-                Item::Mod(m) => {
-                    let id = &m.ident;
-                    if m.attrs.iter().any(|a| is_sysml_attr(a, "package")) {
-                        probe_tokens.push(quote! {
-                            __probes.extend(#id::sysml_compiled_probes());
-                        });
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::Package(#id::sysml_package())
-                        });
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &m.ident,
-                            "unannotated `mod` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate nested packages with `#[sysml::package]`",
-                        ));
-                    }
-                }
-                Item::Fn(f) => {
-                    if f.attrs.iter().any(|a| is_sysml_attr(a, "calc")) {
-                        if is_no_std {
-                            f.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
-                        }
-                        let marker = format_ident!("__sysml_calc_marker_{}", f.sig.ident);
-                        if crate::calc::calc_probe_supported(f) {
-                            probe_tokens.push(quote! {
-                                __probes.calcs.push(#marker::__sysml_calc_probe());
-                            });
-                        }
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::CalcDef(<#marker as ::sysml_dsl::ir::SysmlCalc>::calc_def())
-                        });
-                    } else if f.attrs.iter().any(|a| is_sysml_attr(a, "action")) {
-                        if is_no_std {
-                            f.attrs.push(syn::parse_quote!(#[sysml::no_std_reflect]));
-                        }
-                        let marker = format_ident!("__sysml_action_marker_{}", f.sig.ident);
-                        member_tokens.push(quote! {
-                            ::sysml_dsl::ir::PackageMember::ActionDef(<#marker as ::sysml_dsl::ir::SysmlAction>::action_def())
-                        });
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &f.sig.ident,
-                            "unmodeled `fn` is forbidden inside `#[sysml::package]` (semantic leakage prevented): annotate modeled calculations with `#[sysml::calc]`, modeled steps with `#[sysml::action]`, or move imperative logic to an external runner crate",
-                        ));
-                    }
-                }
-                Item::Impl(imp) => {
-                    return Err(syn::Error::new_spanned(
-                        imp,
-                        "raw `impl` blocks are forbidden inside `#[sysml::package]` (semantic leakage prevented): `Default` is auto-generated from `#[sysml::attr(value = ...)]`, constraints generate `evaluate()`, and imperative runners belong in a separate crate",
-                    ));
-                }
-                // Another name for something modeled.
-                Item::Type(_) => {}
-                other => {
-                    return Err(syn::Error::new_spanned(
-                        other,
-                        "unmodeled Rust item is forbidden inside `#[sysml::package]` (semantic leakage prevented)",
-                    ));
-                }
-            }
+            reader.item(sub)?;
         }
-
-        member_tokens.extend(link_tokens);
-        let doc_tok = quote_opt_str(&doc);
-        let builder_fn: Item = syn::parse2(quote! {
-            /// Deterministically builds the `sysml_ir::Package` IR for this module.
-            #rcfg
-            pub fn sysml_package() -> ::sysml_dsl::ir::Package {
-                #[allow(unused_mut)]
-                let mut __members: ::std::vec::Vec<::sysml_dsl::ir::PackageMember> = ::std::vec::Vec::new();
-                #(::sysml_dsl::ir::PackageMembers::add_to(#member_tokens, &mut __members);)*
-                ::sysml_dsl::ir::Package {
-                    name: ::std::string::String::from(#sysml_name),
-                    is_library: #is_library,
-                    doc: #doc_tok,
-                    comments: ::std::vec![#(#comment_tokens),*],
-                    imports: ::std::vec![#(#import_tokens),*],
-                    members: __members,
-                }
-            }
-        })?;
-        items.push(builder_fn);
-        let probes_fn: Item = syn::parse2(quote! {
-            /// Compiled-code probes of this package's requirements and calcs (IR-agreement
-            /// tests only; see `sysml_ir::probe`).
-            #[doc(hidden)]
-            #rcfg
-            pub fn sysml_compiled_probes() -> ::sysml_dsl::ir::CompiledProbes {
-                #[allow(unused_mut)]
-                let mut __probes = ::sysml_dsl::ir::CompiledProbes::default();
-                #(#probe_tokens)*
-                __probes
-            }
-        })?;
-        items.push(probes_fn);
+        reader.members.extend(links);
+        items.extend(builders(&kv, &item.attrs, &sysml_name, &comments, &reader)?);
     }
-
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
     Ok(quote!(#source_errors #logic_errors #item))
+}
+
+/// The two functions added to the module: `sysml_package()` and `sysml_compiled_probes()`.
+fn builders(
+    kv: &KvArgs,
+    attrs: &[Attribute],
+    sysml_name: &str,
+    comments: &[TokenStream],
+    reader: &Reader,
+) -> syn::Result<[Item; 2]> {
+    let rcfg = reflect_cfg(reader.is_no_std);
+    let is_library = kv.has_flag("library");
+    let doc = quote_opt_str(&extract_doc(attrs));
+    let Reader {
+        members,
+        imports,
+        probes,
+        ..
+    } = reader;
+    let package = syn::parse2(quote! {
+        /// Deterministically builds the `sysml_ir::Package` IR for this module.
+        #rcfg
+        pub fn sysml_package() -> ::sysml_dsl::ir::Package {
+            #[allow(unused_mut)]
+            let mut __members: ::std::vec::Vec<::sysml_dsl::ir::PackageMember> = ::std::vec::Vec::new();
+            #(::sysml_dsl::ir::PackageMembers::add_to(#members, &mut __members);)*
+            ::sysml_dsl::ir::Package {
+                name: ::std::string::String::from(#sysml_name),
+                is_library: #is_library,
+                doc: #doc,
+                comments: ::std::vec![#(#comments),*],
+                imports: ::std::vec![#(#imports),*],
+                members: __members,
+            }
+        }
+    })?;
+    let compiled_probes = syn::parse2(quote! {
+        /// Compiled-code probes of this package's requirements and calcs (IR-agreement
+        /// tests only; see `sysml_ir::probe`).
+        #[doc(hidden)]
+        #rcfg
+        pub fn sysml_compiled_probes() -> ::sysml_dsl::ir::CompiledProbes {
+            #[allow(unused_mut)]
+            let mut __probes = ::sysml_dsl::ir::CompiledProbes::default();
+            #(#probes)*
+            __probes
+        }
+    })?;
+    Ok([package, compiled_probes])
 }
 
 /// `#[sysml::state(inline)]`, `#[sysml::part(inline)]`, `#[sysml::enum_def(inline)]`, ..: written
@@ -460,12 +494,16 @@ fn is_inline(attr: &syn::Attribute) -> bool {
     ["state", "part", "enum_def", "attribute_def", "data"]
         .iter()
         .any(|n| is_sysml_attr(attr, n))
-        && ["inline", "snapshot", "timeslice"].iter().any(|f| has_flag(attr, f))
+        && ["inline", "snapshot", "timeslice"]
+            .iter()
+            .any(|f| has_flag(attr, f))
 }
 
 fn has_flag(attr: &syn::Attribute, flag: &str) -> bool {
     matches!(&attr.meta, syn::Meta::List(_))
-        && attr.parse_args::<KvArgs>().is_ok_and(|kv| kv.has_flag(flag))
+        && attr
+            .parse_args::<KvArgs>()
+            .is_ok_and(|kv| kv.has_flag(flag))
 }
 
 /// `#[sysml::attribute_def]` / `#[sysml::flow_def]`: the package member they are.
@@ -516,6 +554,9 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
 
 fn required(attr: &syn::Attribute, kv: &KvArgs, key: &str) -> syn::Result<String> {
     kv.get_str(key).ok_or_else(|| {
-        syn::Error::new_spanned(attr, format!("on a package, `{key} = \"SysML path\"` is needed"))
+        syn::Error::new_spanned(
+            attr,
+            format!("on a package, `{key} = \"SysML path\"` is needed"),
+        )
     })
 }

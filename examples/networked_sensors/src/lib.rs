@@ -14,8 +14,8 @@ use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::observe::Observer;
 use sysml_net::sim::RunSummary;
 use sysml_sim::{
-    EventKind, RegisteredScenario, RunResult, Sampling, ScenarioOutcome, Signal, Trace,
-    TraceEvent, Verdict,
+    EventKind, RegisteredScenario, RunResult, Sampling, ScenarioOutcome, Signal, Trace, TraceEvent,
+    Verdict,
 };
 
 pub const MODEL_NAME: &str = "NetworkedSensorsModel";
@@ -64,9 +64,8 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
     let duration = summary.duration_s;
     let dt = duration / SAMPLES as f64;
     let time_s: Vec<f64> = (0..=SAMPLES).map(|k| k as f64 * dt).collect();
-    let at = |path: &str, t: f64| -> f64 {
-        obs.at(path, (t * 1e9).round() as u64).unwrap_or(f64::NAN)
-    };
+    let at =
+        |path: &str, t: f64| -> f64 { obs.at(path, (t * 1e9).round() as u64).unwrap_or(f64::NAN) };
     let mut signals: Vec<Signal> = Vec::new();
     let mut events: Vec<TraceEvent> = Vec::new();
 
@@ -124,10 +123,13 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
                 values: time_s
                     .iter()
                     .map(|&t| {
-                        queues
-                            .iter()
-                            .map(|p| at(p, t))
-                            .fold(0.0_f64, |m, v| if v.is_finite() { m.max(v) } else { m })
+                        queues.iter().map(|p| at(p, t)).fold(0.0_f64, |m, v| {
+                            if v.is_finite() {
+                                m.max(v)
+                            } else {
+                                m
+                            }
+                        })
                     })
                     .collect(),
             });
@@ -142,9 +144,13 @@ fn to_run(summary: &RunSummary, obs: &Observer) -> RunResult {
                 values: time_s
                     .iter()
                     .map(|&t| {
-                        busy.iter()
-                            .map(|p| at(p, t))
-                            .fold(0.0_f64, |m, v| if v.is_finite() { m.max(v) } else { m })
+                        busy.iter().map(|p| at(p, t)).fold(0.0_f64, |m, v| {
+                            if v.is_finite() {
+                                m.max(v)
+                            } else {
+                                m
+                            }
+                        })
                     })
                     .collect(),
             });

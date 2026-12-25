@@ -258,7 +258,8 @@ impl Scenario for WashCycleScenario {
             |_t, x: &[f64; 2]| {
                 let m = x[0].max(0.5);
                 let temp = x[1];
-                let dtemp = (p_heat_eff - g_tub * (temp - AMBIENT_TEMP_K)) / (m * WATER_CP_J_PER_KG_K);
+                let dtemp =
+                    (p_heat_eff - g_tub * (temp - AMBIENT_TEMP_K)) / (m * WATER_CP_J_PER_KG_K);
                 [dm_dt, dtemp]
             },
             t,
@@ -271,7 +272,10 @@ impl Scenario for WashCycleScenario {
 
         // Track sub-step crossing of hygienic wash temperature
         let target_k = self.mcu().target_wash_temp_k.value();
-        if let Some(tc) = self.target_temp_cross.update(t_next, self.water_temp_k - target_k) {
+        if let Some(tc) = self
+            .target_temp_cross
+            .update(t_next, self.water_temp_k - target_k)
+        {
             self.last_event_t = Some(tc);
         }
 
@@ -319,8 +323,14 @@ impl Scenario for WashCycleScenario {
             ("washTub.water_temp_k", self.water_temp_k),
             ("mainsSupply.mains_power_w", self.mains_power_w),
             ("fluidicMech.emitted_noise_db", self.emitted_noise_db),
-            ("washHeater.heater_on", if self.mcu().heater_on { 1.0 } else { 0.0 }),
-            ("doorInterlock.door_open", if self.door_open { 1.0 } else { 0.0 }),
+            (
+                "washHeater.heater_on",
+                if self.mcu().heater_on { 1.0 } else { 0.0 },
+            ),
+            (
+                "doorInterlock.door_open",
+                if self.door_open { 1.0 } else { 0.0 },
+            ),
         ]
     }
 
@@ -426,10 +436,14 @@ impl Scenario for WashCycleScenario {
                 s.door_cutoff_latency_s = 0.015;
                 s.move_door(0.0);
             }));
-            faults.push(Fault::at(at + 20.0, "door_closed_resume", |s: &mut Self| {
-                s.door_open = false;
-                s.move_door(1.0);
-            }));
+            faults.push(Fault::at(
+                at + 20.0,
+                "door_closed_resume",
+                |s: &mut Self| {
+                    s.door_open = false;
+                    s.move_door(1.0);
+                },
+            ));
         }
         if let Some(at) = self.cfg.flood_at_s {
             faults.push(Fault::at(at, "flood_sensor_tripped", |s: &mut Self| {
@@ -550,11 +564,6 @@ mod tests {
     fn flood_fault_transitions_to_drain_and_idle() {
         let out = run_scenario(FLOOD_FAULT_SCENARIO, WashConfig::flood_fault());
         assert!(out.run.pass, "verdicts: {:?}", out.run.verdicts);
-        assert!(out
-            .run
-            .trace
-            .events
-            .iter()
-            .any(|e| e.name == "floodFault"));
+        assert!(out.run.trace.events.iter().any(|e| e.name == "floodFault"));
     }
 }

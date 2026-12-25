@@ -172,11 +172,13 @@ pub fn refute_requirements(model: &Model, limits: &RefuteLimits) -> RefuteReport
             ..Default::default()
         },
     )
-    .unwrap_or_else(|e| empty_report(vec![UnevaluatedConstraint {
-        id: "SPACE".into(),
-        constraint: String::new(),
-        reason: e,
-    }]))
+    .unwrap_or_else(|e| {
+        empty_report(vec![UnevaluatedConstraint {
+            id: "SPACE".into(),
+            constraint: String::new(),
+            reason: e,
+        }])
+    })
 }
 
 fn empty_report(unevaluated: Vec<UnevaluatedConstraint>) -> RefuteReport {
@@ -216,14 +218,18 @@ pub(crate) fn evaluate_space<'m>(
     opts: &SpaceOptions,
 ) -> Result<Evaluated<'m>, String> {
     let space = DesignSpace::new(model, opts)?;
-    let points = if space.has_space() { space.grid_points() } else { Vec::new() };
+    let points = if space.has_space() {
+        space.grid_points()
+    } else {
+        Vec::new()
+    };
     let evals: Vec<PointEval> = points.iter().map(|p| space.evaluate(p)).collect();
     let mut active = Vec::new();
     let mut unevaluated = Vec::new();
     for (i, c) in space.constraints.iter().enumerate() {
-        let err = evals
-            .iter()
-            .find_map(|e| (e.outcomes[i].verdict == Verdict::Error).then(|| e.outcomes[i].reasons.join("; ")));
+        let err = evals.iter().find_map(|e| {
+            (e.outcomes[i].verdict == Verdict::Error).then(|| e.outcomes[i].reasons.join("; "))
+        });
         match err {
             Some(reason) => unevaluated.push(UnevaluatedConstraint {
                 id: c.id.clone(),
@@ -233,9 +239,16 @@ pub(crate) fn evaluate_space<'m>(
             None => active.push(i),
         }
     }
-    let mut unbound: Vec<UnboundAttr> = evals.iter().flat_map(|e| e.unbound.iter().cloned()).collect();
+    let mut unbound: Vec<UnboundAttr> = evals
+        .iter()
+        .flat_map(|e| e.unbound.iter().cloned())
+        .collect();
     unbound.sort();
-    unbound.dedup_by(|a, b| a.requirement == b.requirement && a.attribute == b.attribute && a.satisfied_by == b.satisfied_by);
+    unbound.dedup_by(|a, b| {
+        a.requirement == b.requirement
+            && a.attribute == b.attribute
+            && a.satisfied_by == b.satisfied_by
+    });
     Ok(Evaluated {
         space,
         points,
@@ -260,8 +273,11 @@ pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, 
     };
     let ev = evaluate_space(model, &sopts)?;
     let space = &ev.space;
-    let active_constraints: Vec<ActiveConstraint> =
-        ev.active.iter().map(|&i| ActiveConstraint::of(&space.constraints[i])).collect();
+    let active_constraints: Vec<ActiveConstraint> = ev
+        .active
+        .iter()
+        .map(|&i| ActiveConstraint::of(&space.constraints[i]))
+        .collect();
     let mut report = RefuteReport {
         status: RefuteStatus::NotApplicable,
         feasible: None,
@@ -344,7 +360,10 @@ pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, 
     }
     report.status = RefuteStatus::Refuted;
     report.feasible = Some(false);
-    report.minimal_unsat_core = core.iter().map(|&i| ActiveConstraint::of(&space.constraints[i])).collect();
+    report.minimal_unsat_core = core
+        .iter()
+        .map(|&i| ActiveConstraint::of(&space.constraints[i]))
+        .collect();
 
     // Minimum relaxation of each core constraint, all other core members passing.
     for &c in &core {
@@ -354,7 +373,9 @@ pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, 
             if !e.feasible(&others) {
                 continue;
             }
-            let Some(m) = e.outcomes[c].margin else { continue };
+            let Some(m) = e.outcomes[c].margin else {
+                continue;
+            };
             let need = (-m).max(0.0);
             if best.is_none_or(|(b, _)| need < b) {
                 best = Some((need, pi));
@@ -400,7 +421,10 @@ pub(crate) fn boundaries(
             let Some(j) = points.iter().enumerate().position(|(j, q)| {
                 j > i
                     && q.variants == p.variants
-                    && q.values.iter().enumerate().all(|(k, v)| k == r || *v == p.values[k])
+                    && q.values
+                        .iter()
+                        .enumerate()
+                        .all(|(k, v)| k == r || *v == p.values[k])
                     && q.values[r] > p.values[r]
             }) else {
                 continue;
@@ -409,7 +433,10 @@ pub(crate) fn boundaries(
             let next = points[j].values[r];
             let nearest = points.iter().all(|q| {
                 !(q.variants == p.variants
-                    && q.values.iter().enumerate().all(|(k, v)| k == r || *v == p.values[k])
+                    && q.values
+                        .iter()
+                        .enumerate()
+                        .all(|(k, v)| k == r || *v == p.values[k])
                     && q.values[r] > p.values[r]
                     && q.values[r] < next)
             });
@@ -479,7 +506,11 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
             "- **Variation `{}`** at {}: {}\n",
             v.variation,
             v.usages.join(", "),
-            v.variants.iter().map(|(l, t)| format!("{l} ({t})")).collect::<Vec<_>>().join(", ")
+            v.variants
+                .iter()
+                .map(|(l, t)| format!("{l} ({t})"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     for a in &r.ranges {
@@ -496,10 +527,16 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
         out.push_str(&format!("- **Resolution:** {res}\n"));
     }
     for c in &r.active_constraints {
-        out.push_str(&format!("- **Constraint `{}`:** `{}`\n", c.id, c.constraint));
+        out.push_str(&format!(
+            "- **Constraint `{}`:** `{}`\n",
+            c.id, c.constraint
+        ));
     }
     for u in &r.unevaluated {
-        out.push_str(&format!("- **Not evaluated `{}`:** `{}` ({})\n", u.id, u.constraint, u.reason));
+        out.push_str(&format!(
+            "- **Not evaluated `{}`:** `{}` ({})\n",
+            u.id, u.constraint, u.reason
+        ));
     }
     for u in &r.unbound {
         out.push_str(&format!(
@@ -618,32 +655,53 @@ mod tests {
             }),
             PackageMember::PartDef(PartDef {
                 name: "Batt2Ah".into(),
-                attributes: vec![attr("energyCapacity", "129600.0", "J"), role("mass", "0.40", "kg", BudgetRole::Mass)],
+                attributes: vec![
+                    attr("energyCapacity", "129600.0", "J"),
+                    role("mass", "0.40", "kg", BudgetRole::Mass),
+                ],
                 ..Default::default()
             }),
             PackageMember::PartDef(PartDef {
                 name: "Batt5Ah".into(),
-                attributes: vec![attr("energyCapacity", "324000.0", "J"), role("mass", "0.68", "kg", BudgetRole::Mass)],
+                attributes: vec![
+                    attr("energyCapacity", "324000.0", "J"),
+                    role("mass", "0.68", "kg", BudgetRole::Mass),
+                ],
                 ..Default::default()
             }),
             PackageMember::PartDef(PartDef {
                 name: "BatteryVar".into(),
                 is_variation: true,
                 variants: vec![
-                    VariantPart { name: "Compact2Ah".into(), type_name: "Batt2Ah".into(), doc: None },
-                    VariantPart { name: "Pro5Ah".into(), type_name: "Batt5Ah".into(), doc: None },
+                    VariantPart {
+                        name: "Compact2Ah".into(),
+                        type_name: "Batt2Ah".into(),
+                        doc: None,
+                    },
+                    VariantPart {
+                        name: "Pro5Ah".into(),
+                        type_name: "Batt5Ah".into(),
+                        doc: None,
+                    },
                 ],
                 ..Default::default()
             }),
             PackageMember::PartDef(PartDef {
                 name: "Drill".into(),
-                attributes: vec![role("ratedPower", "550.0", "W", BudgetRole::Power), role("mass", "1.95", "kg", BudgetRole::Mass)],
+                attributes: vec![
+                    role("ratedPower", "550.0", "W", BudgetRole::Power),
+                    role("mass", "1.95", "kg", BudgetRole::Mass),
+                ],
                 ..Default::default()
             }),
             PackageMember::PartDef(PartDef {
                 name: "ToolVar".into(),
                 is_variation: true,
-                variants: vec![VariantPart { name: "Drill".into(), type_name: "Drill".into(), doc: None }],
+                variants: vec![VariantPart {
+                    name: "Drill".into(),
+                    type_name: "Drill".into(),
+                    doc: None,
+                }],
                 ..Default::default()
             }),
             PackageMember::PartDef(PartDef {
@@ -677,22 +735,49 @@ mod tests {
     fn refutes_mass_against_bound_runtime_with_core_and_relaxations() {
         let model = tool_line(false);
         // runtime >= 300 s needs Pro5Ah (2.63 kg); mass <= 2.40 kg needs Compact2Ah (235.6 s).
-        let rep = refute_requirements(&model, &RefuteLimits { max_mass_kg: Some(2.40), ..Default::default() });
+        let rep = refute_requirements(
+            &model,
+            &RefuteLimits {
+                max_mass_kg: Some(2.40),
+                ..Default::default()
+            },
+        );
         assert_eq!(rep.status, RefuteStatus::Refuted, "{rep:#?}");
         assert_eq!(rep.feasible, Some(false));
         assert_eq!(rep.total_variants_searched, 2);
-        let core: Vec<&str> = rep.minimal_unsat_core.iter().map(|c| c.id.as_str()).collect();
+        let core: Vec<&str> = rep
+            .minimal_unsat_core
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
         assert_eq!(core, ["TOOL-001@Config", "CLI-MAX-MASS"]);
-        let mass = rep.relaxations.iter().find(|r| r.constraint_id == "CLI-MAX-MASS").unwrap();
+        let mass = rep
+            .relaxations
+            .iter()
+            .find(|r| r.constraint_id == "CLI-MAX-MASS")
+            .unwrap();
         assert_eq!(mass.required_limit, Some(2.63));
         assert_eq!(mass.witness_variant, "Pro5Ah + Drill");
-        let rt = rep.relaxations.iter().find(|r| r.constraint_id == "TOOL-001@Config").unwrap();
+        let rt = rep
+            .relaxations
+            .iter()
+            .find(|r| r.constraint_id == "TOOL-001@Config")
+            .unwrap();
         assert_eq!(rt.limit_attribute.as_deref(), Some("minRuntimeS"));
         assert_eq!(rt.current_limit, Some(300.0));
-        assert!((rt.required_limit.unwrap() - 129600.0 / 550.0).abs() < 1e-6, "{rt:?}");
+        assert!(
+            (rt.required_limit.unwrap() - 129600.0 / 550.0).abs() < 1e-6,
+            "{rt:?}"
+        );
         assert_eq!(rt.witness_variant, "Compact2Ah + Drill");
         // Relaxing the mass limit makes it feasible.
-        let ok = refute_requirements(&model, &RefuteLimits { max_mass_kg: Some(2.70), ..Default::default() });
+        let ok = refute_requirements(
+            &model,
+            &RefuteLimits {
+                max_mass_kg: Some(2.70),
+                ..Default::default()
+            },
+        );
         assert_eq!(ok.status, RefuteStatus::Feasible);
         assert_eq!(ok.witness_variants, ["Pro5Ah + Drill"]);
     }
@@ -717,12 +802,18 @@ mod tests {
             .iter()
             .find(|b| b.at.starts_with("Pro5Ah + Drill"))
             .expect("boundary on the Pro5Ah line");
-        assert!((b.value - 165000.0).abs() <= 300000.0 * BOUNDARY_REL_TOL, "{b:?}");
+        assert!(
+            (b.value - 165000.0).abs() <= 300000.0 * BOUNDARY_REL_TOL,
+            "{b:?}"
+        );
         assert_eq!(b.feasible_side, "above");
         assert!(b.tolerance <= 300000.0 * BOUNDARY_REL_TOL);
         assert!(rep.resolution.is_some());
         // The 2 Ah line never changes: no boundary there.
-        assert!(rep.boundaries.iter().all(|b| !b.at.starts_with("Compact2Ah")));
+        assert!(rep
+            .boundaries
+            .iter()
+            .all(|b| !b.at.starts_with("Compact2Ah")));
     }
 
     #[test]
@@ -750,7 +841,10 @@ mod tests {
         }]);
         for limits in [
             RefuteLimits::default(),
-            RefuteLimits { max_power_w: Some(100.0), ..Default::default() },
+            RefuteLimits {
+                max_power_w: Some(100.0),
+                ..Default::default()
+            },
         ] {
             let rep = refute_requirements(&model, &limits);
             assert_eq!(rep.status, RefuteStatus::NotApplicable);

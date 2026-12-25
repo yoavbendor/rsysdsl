@@ -37,7 +37,11 @@ pub mod oven {
 
     #[sysml::calc]
     pub fn limited(x: f64, highest: f64) -> f64 {
-        if x > highest { highest } else { x }
+        if x > highest {
+            highest
+        } else {
+            x
+        }
     }
 
     /// Full power below 200 degrees, a tenth above.
@@ -56,6 +60,15 @@ pub mod oven {
         oven.power = 0.0;
     }
 
+    /// A tenth longer each time, up to 3 s.
+    #[sysml::action]
+    pub fn warm_up_longer(oven: &mut Oven) {
+        oven.warm_up = oven.warm_up + Quantity::new(oven.warm_up.value() * 0.1, "s");
+        if oven.warm_up > Quantity::new(3.0, "s") {
+            oven.warm_up = Quantity::new(3.0, "s");
+        }
+    }
+
     #[sysml::action]
     pub fn count_start(oven: &mut Oven, level: f64, extra: f64) {
         oven.starts += 1;
@@ -66,7 +79,9 @@ pub mod oven {
     #[sysml::action]
     pub fn finish(oven: &mut Oven, speaker: &mut (impl Receives<Beep> + ?Sized)) {
         for i in 1..=3 {
-            speaker.send(Beep { volume: i as f64 * 0.5 });
+            speaker.send(Beep {
+                volume: i as f64 * 0.5,
+            });
         }
         while oven.temperature > 100.0 {
             oven.temperature -= 30.0;
@@ -141,6 +156,19 @@ fn an_action_runs_its_steps() {
 }
 
 #[test]
+fn an_action_sets_a_value_with_its_unit() {
+    let mut o = Oven {
+        warm_up: Quantity::seconds(2.0),
+        ..Oven::default()
+    };
+    warm_up_longer(&mut o);
+    assert_eq!(o.warm_up, Quantity::seconds(2.2));
+    o.warm_up = Quantity::seconds(2.9);
+    warm_up_longer(&mut o);
+    assert_eq!(o.warm_up, Quantity::seconds(3.0));
+}
+
+#[test]
 fn the_same_behavior_is_in_the_sysml() {
     let text = sysml_emit::emit_model(&Model::new(vec![oven::sysml_package()]));
     for part in [
@@ -176,6 +204,12 @@ fn the_same_behavior_is_in_the_sysml() {
             entry action switchOff : SwitchOff {
                 inout oven = target;
             }
+        }
+",
+        "\
+        assign oven.warmUp := oven.warmUp + (oven.warmUp * 0.1) [s];
+        then if oven.warmUp > 3.0 [s] {
+            assign oven.warmUp := 3.0 [s];
         }
 ",
         "        transition first warmUp accept after target.warmUp then veryHot;\n",

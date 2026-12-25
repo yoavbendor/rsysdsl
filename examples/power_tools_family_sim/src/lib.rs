@@ -215,12 +215,19 @@ impl Scenario for ToolDutyScenario {
 
         // Sub-step crossing of MCU cutoff temperature
         let cutoff_k = self.drill.base.mcu.cutoff_temp.value();
-        if let Some(tc) = self.cutoff_cross.update(t_next, self.motor_temp_k - cutoff_k) {
+        if let Some(tc) = self
+            .cutoff_cross
+            .update(t_next, self.motor_temp_k - cutoff_k)
+        {
             self.last_event_t = Some(tc);
         }
 
         self.now_s = t_next;
-        let trigger = if self.battery_energy_j > 0.0 { 1.0 } else { 0.0 };
+        let trigger = if self.battery_energy_j > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
         self.read_sensors(trigger);
     }
 

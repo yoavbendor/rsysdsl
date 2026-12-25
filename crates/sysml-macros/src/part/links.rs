@@ -1,0 +1,549 @@
+//! What a part says about other elements: `perform`, `satisfy`, `verify`, `connect`, `allocate`
+//! and `exhibit`. Each becomes a piece of the model and the checks `rustc` makes of it.
+
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::{Expr, Ident, Path, Type};
+
+use super::args::{AllocateArgs, BindArg, BindTarget, ConnectArgs, End, PerformArgs, ReqLinkArgs};
+use super::fields::FieldsOut;
+use super::Expanded;
+use crate::util::{path_to_sysml_string, quote_opt_str, snake_to_camel, KvArgs};
+
+/// `#[sysml::perform(name: Action)]`.
+pub fn performs(ident: &Ident, list: &[PerformArgs]) -> Expanded {
+    let mut out = Expanded::default();
+    for p in list {
+        let name = p
+            .sysml_name
+            .clone()
+            .unwrap_or_else(|| snake_to_camel(&p.local_name.to_string()));
+        let path = &p.action_path;
+        let action = path_to_sysml_string(path);
+        out.model.push(quote! {
+            ::sysml_dsl::ir::PerformAction {
+                name: ::std::option::Option::Some(::std::string::String::from(#name)),
+                action_type: ::std::option::Option::Some(::std::string::String::from(#action)),
+                references: ::std::option::Option::None,
+                redefines: ::std::vec![],
+                detail: ::std::option::Option::None,
+            }
+        });
+        out.checks.push(quote! {
+            impl ::sysml_dsl::core_contracts::Performs<#path> for #ident {}
+            const _: fn() = || { ::sysml_dsl::core_contracts::assert_action_core::<#path>(); };
+        });
+    }
+    out
+}
+
+/// The `id = "..."` written with a requirement must be the requirement's own.
+fn id_check(req: &Path, expected: &Option<String>, attribute: &str) -> TokenStream {
+    let Some(expected) = expected else {
+        return quote!();
+    };
+    let message = format!("SysML requirement ID mismatch in #[sysml::{attribute}]");
+    quote! {
+        const _: () = {
+            if !::sysml_dsl::core_contracts::const_str_eq(<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::REQ_ID, #expected) {
+                panic!(#message);
+            }
+        };
+    }
+}
+
+/// `#[sysml::satisfy(Requirement, bind(...))]`.
+pub fn satisfies(ident: &Ident, list: &[ReqLinkArgs]) -> syn::Result<Expanded> {
+    let mut out = Expanded::default();
+    for s in list {
+        let req = &s.req_path;
+        let by = quote_opt_str(&s.by);
+        let asserted = s.asserted;
+        let name = match &s.raw_req_name {
+            Some(raw) => quote!(::std::string::String::from(#raw)),
+            None => {
+                quote!(::std::string::String::from(<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
+            }
+        };
+        // A binding needs the typed form: its redefinitions resolve against the requirement def.
+        let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty();
+        let bindings = binds(ident, req, &s.bindings)?;
+        let bound = bindings.model;
+        out.model.push(quote! {
+            ::sysml_dsl::ir::SatisfyStmt {
+                asserted: #asserted,
+                is_typed: #is_typed,
+                name: ::std::option::Option::None,
+                requirement: #name,
+                by: #by,
+                bindings: ::std::vec![#(#bound),*],
+            }
+        });
+        out.checks.extend(bindings.checks);
+        let id_check = id_check(req, &s.expected_id, "satisfy");
+        let subject_check = match s.raw_req_name.is_none() && s.by.is_none() {
+            true => subject_check(ident, req),
+            false => quote!(),
+        };
+        out.checks.push(quote! {
+            impl ::sysml_dsl::core_contracts::Satisfies<#req> for #ident {}
+            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#req>(); };
+            #id_check
+            #subject_check
+        });
+    }
+    Ok(out)
+}
+
+/// The part must be what the requirement is about.
+fn subject_check(ident: &Ident, req: &Path) -> TokenStream {
+    let span = req.span();
+    quote_spanned! {span=>
+        const _: fn() = || {
+            ::sysml_dsl::core_contracts::assert_satisfies_subject::<
+                #ident,
+                <#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::Subject,
+            >();
+        };
+    }
+}
+
+/// `#[sysml::verify(Requirement)]`.
+pub fn verifies(ident: &Ident, list: &[ReqLinkArgs]) -> Expanded {
+    let mut out = Expanded::default();
+    for v in list {
+        let req = &v.req_path;
+        let by = quote_opt_str(&v.by);
+        out.model.push(quote! {
+            ::sysml_dsl::ir::VerifyStmt {
+                requirement: ::std::string::String::from(<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME),
+                by: #by,
+            }
+        });
+        let id_check = id_check(req, &v.expected_id, "verify");
+        out.checks.push(quote! {
+            impl ::sysml_dsl::core_contracts::Verifies<#req> for #ident {}
+            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#req>(); };
+            #id_check
+        });
+    }
+    out
+}
+
+/// A `bind(...)` list (C3 / D6): the requirement field and every segment of the design path must
+/// exist (field access in a never-called closure), and the two sides must have the same dimension
+/// and unit symbol (`const` assertion over the generated `SysmlFields` tables).
+fn binds(ident: &Ident, req: &Path, list: &[BindArg]) -> syn::Result<Expanded> {
+    let mut out = Expanded::default();
+    for b in list {
+        let field = &b.req_field;
+        out.checks.push(quote! {
+            const _: fn(&#req) = |r: &#req| { let _ = &r.#field; };
+        });
+        match &b.target {
+            BindTarget::Path(segs) => bind_path(ident, req, field, segs, &mut out),
+            BindTarget::Budget(role) => bind_budget(req, field, role, &mut out)?,
+        }
+    }
+    Ok(out)
+}
+
+/// The entry of the requirement's field in its table of names and units.
+fn requirement_entry(req: &Path, field: &str) -> TokenStream {
+    let cc = quote!(::sysml_dsl::core_contracts);
+    quote!(#cc::field_entry(<#req as #cc::SysmlFields>::SYSML_FIELDS, #field))
+}
+
+fn bind_path(ident: &Ident, req: &Path, field: &Ident, segs: &[Ident], out: &mut Expanded) {
+    let cc = quote!(::sysml_dsl::core_contracts);
+    let names: Vec<String> = segs.iter().map(|i| i.to_string()).collect();
+    let source = format!("self.{}", names.join("."));
+    out.checks.push(quote! {
+        const _: fn(&#ident) = |s: &#ident| { let _ = &s.#(#segs).*; };
+    });
+    // SysML name of each segment, read from the owner's field table.
+    let mut name_parts = Vec::new();
+    let mut leaf_entry = quote!();
+    for (k, seg) in names.iter().enumerate() {
+        let owner = &segs[..k];
+        let owner = match owner.is_empty() {
+            true => quote!(|s: &#ident| s),
+            false => quote!(|s: &#ident| &s.#(#owner).*),
+        };
+        let entry = quote!(#cc::field_entry(#cc::fields_of(#owner), #seg));
+        name_parts.push(quote!(#entry.1));
+        leaf_entry = entry;
+    }
+    let (span, field) = (field.span(), field.to_string());
+    let req_entry = requirement_entry(req, &field);
+    out.checks.push(quote_spanned! {span=>
+        const _: () = #cc::units::assert_bind_units(#field, #req_entry.2, #source, #leaf_entry.2);
+    });
+    out.model.push(quote! {
+        ::sysml_dsl::ir::RequirementBinding {
+            attribute: ::std::string::String::from(#req_entry.1),
+            value: ::std::option::Option::Some([#(#name_parts),*].join(".")),
+            total: ::std::option::Option::None,
+        }
+    });
+}
+
+fn bind_budget(req: &Path, field: &Ident, role: &Ident, out: &mut Expanded) -> syn::Result<()> {
+    let (variant, unit) = match role.to_string().as_str() {
+        "mass" => ("Mass", "kg"),
+        "power" => ("Power", "W"),
+        "waste_heat" => ("WasteHeat", "W"),
+        "cost" => ("Cost", "*"),
+        other => {
+            return Err(syn::Error::new_spanned(
+                role,
+                format!(
+                    "unknown budget total `budget({other})` in bind(...)\n\
+                     help: use budget(mass), budget(power), budget(waste_heat) or budget(cost)"
+                ),
+            ))
+        }
+    };
+    let cc = quote!(::sysml_dsl::core_contracts);
+    let source = format!("budget({role})");
+    let variant = Ident::new(variant, role.span());
+    let (span, field) = (field.span(), field.to_string());
+    let req_entry = requirement_entry(req, &field);
+    out.checks.push(quote_spanned! {span=>
+        const _: () = #cc::units::assert_bind_units(#field, #req_entry.2, #source, #unit);
+    });
+    out.model.push(quote! {
+        ::sysml_dsl::ir::RequirementBinding {
+            attribute: ::std::string::String::from(#req_entry.1),
+            value: ::std::option::Option::None,
+            total: ::std::option::Option::Some(::sysml_dsl::ir::BudgetRole::#variant),
+        }
+    });
+    Ok(())
+}
+
+/// What the ends of a `connect` can start from, besides the part's own fields.
+pub struct Reach<'a> {
+    /// Product-line names of inherited elements (`core`, `feat_a`) and their types.
+    pub aliases: &'a [(String, TokenStream)],
+    pub fields: &'a FieldsOut,
+}
+
+impl Reach<'_> {
+    /// The Rust expression that reads an end from `s`, and its SysML path.
+    fn resolve(&self, end: &End) -> (TokenStream, String) {
+        let inherited = inherited_access(&end.expr, self.aliases, &self.fields.names)
+            .or_else(|| product_core_access(&end.expr, &self.fields.types));
+        let (access, path) = inherited.unwrap_or_else(|| own_access(&end.expr));
+        let span = end.expr.span();
+        let access = quote_spanned!(span=> &#access);
+        (access, end.sysml.clone().unwrap_or(path))
+    }
+}
+
+/// `a.b.c` as `s.a.b.c`, for a compile-time check, and its SysML path.
+fn own_access(expr: &Expr) -> (TokenStream, String) {
+    let access = quote_spanned!(expr.span()=> s.#expr);
+    (access, expr_chain_to_sysml(expr))
+}
+
+/// `#[sysml::connect(from = a.p1, to = b.p2)]`, with or without an interface.
+pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Result<Expanded> {
+    let mut out = Expanded::default();
+    for c in list {
+        let (from_access, from) = reach.resolve(&c.from);
+        let (to_access, to) = reach.resolve(&c.to);
+        let name = quote_opt_str(&c.name);
+        let tbd = connection_tbd(c)?;
+        let is_interface = c.interface_path.is_some() || c.untyped_interface;
+        let kind = match is_interface {
+            true => quote!(Interface),
+            false => quote!(Connection),
+        };
+        let interface = c.interface_path.as_ref().map(path_to_sysml_string);
+        let type_name = quote_opt_str(&interface.or_else(|| c.connection_type.clone()));
+        out.model.push(quote! {
+            ::sysml_dsl::ir::ConnectionUsage {
+                kind: ::sysml_dsl::ir::ConnectionKind::#kind,
+                is_abstract: false,
+                name: #name,
+                type_name: #type_name,
+                multiplicity: ::std::option::Option::None,
+                subsets: ::std::vec![],
+                from: ::std::option::Option::Some(::std::string::String::from(#from)),
+                to: ::std::option::Option::Some(::std::string::String::from(#to)),
+                doc: ::std::option::Option::None,
+                tbd: #tbd,
+                attributes: ::std::vec![],
+            }
+        });
+        if !is_text(&c.from.expr) && !is_text(&c.to.expr) {
+            out.checks
+                .push(connection_check(ident, c, &from_access, &to_access));
+        }
+    }
+    Ok(out)
+}
+
+fn connection_tbd(c: &ConnectArgs) -> syn::Result<TokenStream> {
+    let Some((reason, span)) = &c.tbd else {
+        return Ok(quote!(::std::vec![]));
+    };
+    let kind = match c.interface_path.is_some() {
+        true => "Element",
+        false => "Channel",
+    };
+    let mark = crate::tbd::mark_tokens(kind, reason, None, None, *span)?;
+    Ok(crate::tbd::quote_marks(&[mark]))
+}
+
+fn connection_check(
+    ident: &Ident,
+    c: &ConnectArgs,
+    from: &TokenStream,
+    to: &TokenStream,
+) -> TokenStream {
+    let span = c.to.expr.span();
+    let check = if let Some(iface) = &c.interface_path {
+        quote_spanned!(span=>
+            ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface>(#from, #to)
+        )
+    } else if c.tbd.is_some() || c.connection_type.is_some() {
+        // TBD channel or typed SysML `connection`: field paths are checked, port type equality is not.
+        quote!(let _ = (#from, #to))
+    } else {
+        quote_spanned!(span=>
+            ::sysml_dsl::core_contracts::assert_ports_connect_core(#from, #to)
+        )
+    };
+    quote! {
+        const _: fn(&#ident) = |s: &#ident| {
+            #check;
+        };
+    }
+}
+
+/// `#[sysml::allocate(from = ..., to = ...)]`.
+pub fn allocates(ident: &Ident, list: &[AllocateArgs]) -> Expanded {
+    let mut out = Expanded::default();
+    for a in list {
+        let name = quote_opt_str(&a.name);
+        let (from_access, from) = own_access(&a.from.expr);
+        let (to_access, to) = own_access(&a.to.expr);
+        let from = a.from.sysml.as_ref().unwrap_or(&from);
+        let to = a.to.sysml.as_ref().unwrap_or(&to);
+        out.model.push(quote! {
+            ::sysml_dsl::ir::AllocationUsage {
+                name: #name,
+                from: ::std::string::String::from(#from),
+                to: ::std::string::String::from(#to),
+                doc: ::std::option::Option::None,
+            }
+        });
+        if !is_text(&a.from.expr) && !is_text(&a.to.expr) {
+            out.checks.push(quote! {
+                const _: fn(&#ident) = |s| {
+                    let _ = &#from_access;
+                    let _ = &#to_access;
+                };
+            });
+        }
+    }
+    out
+}
+
+/// `#[sysml::exhibit(name = "phases", state = StateType)]`.
+pub struct Exhibit {
+    pub name: String,
+    pub state: Path,
+    /// `inline`: the states are written in the usage, with no state definition.
+    pub inline: bool,
+}
+
+impl Exhibit {
+    pub fn read(attr: &syn::Attribute) -> syn::Result<Self> {
+        let args: KvArgs = attr.parse_args()?;
+        let name = args.get_str("name");
+        let state = args.get_path("state").ok_or_else(|| {
+            syn::Error::new_spanned(
+                attr,
+                "expected `state = StateType` in #[sysml::exhibit(...)]",
+            )
+        })?;
+        Ok(Self {
+            name: name.unwrap_or_else(|| "stateMachine".to_string()),
+            state,
+            inline: args.has_flag("inline"),
+        })
+    }
+}
+
+pub fn exhibits(list: &[Exhibit]) -> Expanded {
+    let mut out = Expanded::default();
+    for Exhibit {
+        name,
+        state,
+        inline,
+    } in list
+    {
+        out.checks.push(quote! {
+            const _: fn() = || { ::sysml_dsl::core_contracts::assert_state_core::<#state>(); };
+        });
+        out.model.push(match inline {
+            true => inline_state(name, state),
+            false => typed_state(name, state),
+        });
+    }
+    out
+}
+
+fn inline_state(name: &str, state: &Path) -> TokenStream {
+    quote! {
+        {
+            let sd = <#state as ::sysml_dsl::ir::SysmlState>::state_def();
+            ::sysml_dsl::ir::StateUsage {
+                name: ::std::string::String::from(#name),
+                type_name: ::std::option::Option::None,
+                is_exhibit: true,
+                doc: sd.doc,
+                entry_action: sd.entry_action,
+                do_action: sd.do_action,
+                exit_action: sd.exit_action,
+                states: sd.states,
+                transitions: sd.transitions,
+                initial_state: sd.initial_state,
+                is_parallel: sd.is_parallel,
+                tbd: sd.tbd,
+            }
+        }
+    }
+}
+
+fn typed_state(name: &str, state: &Path) -> TokenStream {
+    let type_name = path_to_sysml_string(state);
+    quote! {
+        ::sysml_dsl::ir::StateUsage {
+            name: ::std::string::String::from(#name),
+            type_name: ::std::option::Option::Some(::std::string::String::from(#type_name)),
+            is_exhibit: true,
+            doc: ::std::option::Option::None,
+            entry_action: ::std::option::Option::None,
+            do_action: ::std::option::Option::None,
+            exit_action: ::std::option::Option::None,
+            states: ::std::vec![],
+            transitions: ::std::vec![],
+            tbd: ::std::vec![],
+            ..::std::default::Default::default()
+        }
+    }
+}
+
+/// Convert a Rust field-access chain like `lunar_module_descent_stage.upper_stage_port`
+/// into SysML camelCase chain `lunarModuleDescentStage.upperStagePort`.
+pub(crate) fn expr_chain_to_sysml(expr: &Expr) -> String {
+    match expr {
+        Expr::Field(ef) => {
+            let base = expr_chain_to_sysml(&ef.base);
+            let member = match &ef.member {
+                syn::Member::Named(id) => snake_to_camel(&id.to_string()),
+                syn::Member::Unnamed(idx) => idx.index.to_string(),
+            };
+            format!("{base}.{member}")
+        }
+        Expr::Path(ep) => {
+            if let Some(id) = ep.path.get_ident() {
+                snake_to_camel(&id.to_string())
+            } else {
+                path_to_sysml_string(&ep.path)
+            }
+        }
+        // `engines[0].air_in`: an element of a multiplicity usage (`[T; n]`).
+        // SysML addresses the usage itself, so the index is dropped.
+        Expr::Index(ei) => expr_chain_to_sysml(&ei.expr),
+        // A SysML path as text: a feature Rust does not see (inherited from another usage).
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => s.value(),
+        other => quote!(#other).to_string(),
+    }
+}
+
+/// A `connect` end `rover.core.x.y` where `rover` is a field typed by a product: the product's Rust struct
+/// has no fields for its core's parts, so the access tokens type-check `x.y` against the product's core
+/// (`PlProduct::Core`), and the SysML path is `rover.x.y` (the product specializes its core).
+fn product_core_access(
+    expr: &Expr,
+    fields: &[(String, String, Type)],
+) -> Option<(TokenStream, String)> {
+    let mut members = Vec::new();
+    let mut cur = expr;
+    while let Expr::Field(ef) = cur {
+        members.push(ef.member.clone());
+        cur = &ef.base;
+    }
+    let Expr::Path(ep) = cur else { return None };
+    let root = ep.path.get_ident()?.to_string();
+    members.reverse();
+    let named = |m: &syn::Member| match m {
+        syn::Member::Named(id) => Some(id.to_string()),
+        syn::Member::Unnamed(_) => None,
+    };
+    if members.len() < 2 || named(&members[0]).as_deref() != Some("core") {
+        return None;
+    }
+    let (_, sysml_root, ty) = fields.iter().find(|(r, _, _)| *r == root)?;
+    let rest = &members[1..];
+    let mut sysml = vec![sysml_root.clone()];
+    sysml.extend(rest.iter().map(|m| match m {
+        syn::Member::Named(id) => snake_to_camel(&id.to_string()),
+        syn::Member::Unnamed(i) => i.index.to_string(),
+    }));
+    let tokens = quote::quote_spanned!(expr.span()=>
+        ::sysml_dsl::core_contracts::pl_inherited::<
+            <#ty as ::sysml_dsl::core_contracts::PlProduct>::Core
+        >() #(.#rest)*
+    );
+    Some((tokens, sysml.join(".")))
+}
+
+/// A `connect` end rooted at a product-line alias (`core.base_a.aux_in`, `feat_a.mod_a.out`)
+/// that is not a field of this struct: the access tokens type-check it against the inherited
+/// type, and the SysML path drops the alias (`baseA.auxIn`: the element is inherited).
+fn inherited_access(
+    expr: &Expr,
+    aliases: &[(String, TokenStream)],
+    own_fields: &[String],
+) -> Option<(TokenStream, String)> {
+    let mut members = Vec::new();
+    let mut cur = expr;
+    while let Expr::Field(ef) = cur {
+        members.push(ef.member.clone());
+        cur = &ef.base;
+    }
+    let Expr::Path(ep) = cur else { return None };
+    let root = ep.path.get_ident()?.to_string();
+    if members.is_empty() || own_fields.contains(&root) {
+        return None;
+    }
+    let (_, ty) = aliases.iter().find(|(n, _)| *n == root)?;
+    members.reverse();
+    let sysml = members
+        .iter()
+        .map(|m| match m {
+            syn::Member::Named(id) => snake_to_camel(&id.to_string()),
+            syn::Member::Unnamed(i) => i.index.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    let tokens = quote::quote_spanned!(expr.span()=>
+        ::sysml_dsl::core_contracts::pl_inherited::<#ty>() #(.#members)*
+    );
+    Some((tokens, sysml))
+}
+
+/// An end given as text is a SysML path that rustc cannot check.
+fn is_text(e: &Expr) -> bool {
+    matches!(e, Expr::Lit(_))
+}

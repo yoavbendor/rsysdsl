@@ -184,6 +184,7 @@ const READINESS_GATE_RULES: &[&str] = &[
 /// - `Preliminary` (and higher) gates uncoupled requirements, prose-only leaf requirements, and zero-requirement models with parts.
 /// - `Detailed` (and higher) additionally gates tautological requirements, hollow requirements, and missing safe states.
 /// - `Release` additionally gates unverified constrained requirements.
+///
 /// Under `strict`, any maturity-gated finding is emitted as an `"error"` and sets `report.ok = false`.
 pub fn apply_maturity(report: &mut AuditReport, maturity: TbdPhase, strict: bool) {
     report
@@ -1403,7 +1404,10 @@ mod tests {
         assert!(detailed_rep.ok, "{:#?}", detailed_rep.findings);
         assert_eq!(detailed_rep.readiness.achieved_phase, TbdPhase::Detailed);
         assert!(detailed_rep.readiness.uncoupled_requirements.is_empty());
-        assert!(detailed_rep.readiness.prose_only_leaf_requirements.is_empty());
+        assert!(detailed_rep
+            .readiness
+            .prose_only_leaf_requirements
+            .is_empty());
         assert!(detailed_rep.readiness.tautological_requirements.is_empty());
         assert!(detailed_rep.readiness.missing_safe_states.is_empty());
         assert_eq!(

@@ -73,6 +73,8 @@ pub struct Package {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+// A model has few members, and nearly all of them are parts, the largest kind.
+#[allow(clippy::large_enum_variant)]
 pub enum PackageMember {
     Package(Package),
     PartDef(PartDef),
@@ -713,6 +715,9 @@ pub struct InterfaceDef {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionEndDecl {
+    /// `end`: one of the things the connection connects, not a part of the connection itself.
+    #[serde(default)]
+    pub is_end: bool,
     pub is_ref: bool,
     pub kind_keyword: String,
     pub name: String,

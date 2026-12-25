@@ -122,11 +122,14 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
             via: opt(via),
             to: opt(to),
         },
-        (_, ast::UsageDetail::Accept {
-            payload: p,
-            trigger,
-            via,
-        }) => {
+        (
+            _,
+            ast::UsageDetail::Accept {
+                payload: p,
+                trigger,
+                via,
+            },
+        ) => {
             let (name, item_type) = payload(p);
             ActionNode::Accept {
                 name,
@@ -135,11 +138,14 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
                 via: opt(via),
             }
         }
-        (_, ast::UsageDetail::IfNode {
-            cond,
-            then_body,
-            else_body,
-        }) => ActionNode::If {
+        (
+            _,
+            ast::UsageDetail::IfNode {
+                cond,
+                then_body,
+                else_body,
+            },
+        ) => ActionNode::If {
             condition: text(cond),
             then_body: nested(then_body, dropped),
             else_body: else_body.as_deref().and_then(|e| match e.kind {
@@ -165,14 +171,17 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
                 .map(|s| target_ref_to_string(&s.target)),
             target: target_ref_to_string(&target.target),
         },
-        (_, ast::UsageDetail::Transition {
-            source: None,
-            trigger: None,
-            effect: None,
-            guard,
-            target: Some(target),
-            is_default,
-        }) if *is_default || guard.is_some() => ActionNode::Guarded {
+        (
+            _,
+            ast::UsageDetail::Transition {
+                source: None,
+                trigger: None,
+                effect: None,
+                guard,
+                target: Some(target),
+                is_default,
+            },
+        ) if *is_default || guard.is_some() => ActionNode::Guarded {
             condition: opt(guard),
             target: target_ref_to_string(&target.target),
         },

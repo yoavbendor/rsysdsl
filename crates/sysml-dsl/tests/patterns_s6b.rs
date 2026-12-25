@@ -158,8 +158,14 @@ fn model() -> Model {
 fn s6b_pattern_snippets_emit_and_pass_strict_audit() {
     let model = model();
     let sysml = sysml_emit::emit_model(&model);
-    assert!(sysml.contains("satisfy requirement : PatRequirements::StopOnDoorOpen;"), "{sysml}");
-    assert!(sysml.contains("not payload.doorOpen and not payload.childLock"), "{sysml}");
+    assert!(
+        sysml.contains("satisfy requirement : PatRequirements::StopOnDoorOpen;"),
+        "{sysml}"
+    );
+    assert!(
+        sysml.contains("not payload.doorOpen and not payload.childLock"),
+        "{sysml}"
+    );
     assert!(sysml.contains(" or "), "{sysml}");
     let audit = sysml_emit::audit_model_with_stdlib("patterns_s6b", &model, None, None, true);
     assert!(audit.stdlib_loaded);
@@ -173,19 +179,44 @@ fn s6b_pattern_snippets_emit_and_pass_strict_audit() {
 fn bool_guards_and_fieldless_events_execute() {
     let heater = Heater::default();
     let mut mode = HeaterMode::initial_state();
-    let closed_cool = DoorStatus { door_open: false, child_lock: false, cavity_temp_k: 300.0 };
-    assert_eq!(mode.dispatch_with(&closed_cool, &heater), StepOutcome::Ignored);
+    let closed_cool = DoorStatus {
+        door_open: false,
+        child_lock: false,
+        cavity_temp_k: 300.0,
+    };
+    assert_eq!(
+        mode.dispatch_with(&closed_cool, &heater),
+        StepOutcome::Ignored
+    );
 
-    let open = DoorStatus { door_open: true, ..closed_cool };
-    assert_eq!(mode.dispatch_with(&open, &heater), StepOutcome::Moved(HeaterMode::Stopped));
+    let open = DoorStatus {
+        door_open: true,
+        ..closed_cool
+    };
+    assert_eq!(
+        mode.dispatch_with(&open, &heater),
+        StepOutcome::Moved(HeaterMode::Stopped)
+    );
 
     // Door closed but child lock on: `!event.child_lock` is false -> ignored.
-    let locked = DoorStatus { child_lock: true, ..closed_cool };
+    let locked = DoorStatus {
+        child_lock: true,
+        ..closed_cool
+    };
     assert_eq!(mode.dispatch_with(&locked, &heater), StepOutcome::Ignored);
-    assert_eq!(mode.dispatch_with(&closed_cool, &heater), StepOutcome::Moved(HeaterMode::Heating));
+    assert_eq!(
+        mode.dispatch_with(&closed_cool, &heater),
+        StepOutcome::Moved(HeaterMode::Heating)
+    );
 
-    let too_hot = DoorStatus { cavity_temp_k: 450.0, ..closed_cool };
-    assert_eq!(mode.dispatch_with(&too_hot, &heater), StepOutcome::Moved(HeaterMode::Stopped));
+    let too_hot = DoorStatus {
+        cavity_temp_k: 450.0,
+        ..closed_cool
+    };
+    assert_eq!(
+        mode.dispatch_with(&too_hot, &heater),
+        StepOutcome::Moved(HeaterMode::Stopped)
+    );
     assert_eq!(
         mode.dispatch_with(&ResetPressed {}, &heater),
         StepOutcome::Moved(HeaterMode::Heating)
