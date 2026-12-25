@@ -11,8 +11,11 @@ pub(super) fn is_attribute_metadata(u: &ast::Usage) -> bool {
         sysml_ir::BUDGET_ROLE_DEF,
         sysml_ir::BUDGET_TOTAL_DEF,
     ];
-    let name = type_of(u).map(|t| sysml_ir::names::last(&t).to_string());
-    u.kind == ast::UsageKind::Metadata && name.is_some_and(|n| known.contains(&n.as_str()))
+    known.into_iter().any(|name| is_metadata_of(u, name))
+}
+
+fn is_metadata_of(u: &ast::Usage, name: &str) -> bool {
+    u.kind == ast::UsageKind::Metadata && type_of(u).is_some_and(|t| last(&t) == name)
 }
 
 impl LifterCtx {
@@ -45,7 +48,7 @@ impl LifterCtx {
             return None;
         };
         let value = |m: &ast::Member| match &m.kind {
-            ast::MemberKind::Usage(v) if v.body.is_none() => {
+            ast::MemberKind::Usage(v) if is_attribute(v) && v.body.is_none() => {
                 let name = name_of(&v.declaration.id);
                 let name = name.or_else(|| all_redefines(&v.declaration).into_iter().next())?;
                 Some((name, value_of(v)?.clone()))
@@ -167,6 +170,13 @@ impl LifterCtx {
         m: &ast::Member,
         dep: &ast::Dependency,
     ) -> Option<RefinementDependency> {
+        let is_refinement =
+            |name: &ast::QualifiedName| last(&name.to_display_string()) == "refinement";
+        if !dep.metadata.iter().any(is_refinement) {
+            let detail = "a dependency that is not a `#refinement`";
+            self.not_lifted(at, m, "dependency", detail);
+            return None;
+        }
         if dep.clients.len() != 1 || dep.suppliers.len() != 1 {
             let detail = "dependency of several elements: only the first pair is kept";
             self.not_lifted(at, m, "dependency", detail);
@@ -182,7 +192,16 @@ impl LifterCtx {
         lift_subject(u)
     }
 
-    pub(super) fn satisfy(&mut self, at: Place, u: &ast::Usage) -> SatisfyStmt {
+    pub(super) fn satisfy(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<SatisfyStmt> {
+        if matches!(u.detail, ast::UsageDetail::Satisfy { negated: true, .. }) {
+            self.not_lifted(at, m, "not satisfy", "a requirement that is not satisfied");
+            return None;
+        }
         self.stats.satisfy_links += 1;
         self.check_body(
             at,
@@ -190,12 +209,24 @@ impl LifterCtx {
             u,
             |m| matches!(&m.kind, ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute),
         );
+        for m in u.body.iter().flatten() {
+            let ast::MemberKind::Usage(attribute) = &m.kind else {
+                continue;
+            };
+            // It is a sum or has a value: there is no place for both.
+            self.check_body(at, "attribute", attribute, |m| match &m.kind {
+                ast::MemberKind::Usage(u) => {
+                    attribute.value.is_none() && is_metadata_of(u, sysml_ir::BUDGET_TOTAL_DEF)
+                }
+                _ => false,
+            });
+        }
         let mut satisfy = lift_satisfy(u);
         let part = at.owner.rsplit('.').next().unwrap_or(at.owner);
         for value in satisfy.bindings.iter_mut().filter_map(|b| b.value.as_mut()) {
             value.omit_owner(part);
         }
-        satisfy
+        Some(satisfy)
     }
 
     pub(super) fn verify(&mut self, at: Place, u: &ast::Usage) -> VerifyStmt {

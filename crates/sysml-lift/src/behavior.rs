@@ -89,11 +89,31 @@ pub(crate) fn lift_body(
 
 /// The steps of the anonymous body of an `if`, `while` or `for`.
 fn nested(u: &ast::Usage, dropped: &mut Dropped) -> Vec<BodyStep> {
+    for m in u.body.iter().flatten() {
+        if let ast::MemberKind::Doc(_) | ast::MemberKind::Comment(_) = &m.kind {
+            let what = "documentation of an `if` or a loop";
+            dropped.push((what.into(), m.span.start as usize));
+        }
+    }
     let mut no_doc = None;
     lift_body(u.body.as_deref().unwrap_or(&[]), &mut no_doc, dropped)
 }
 
 fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
+    use ast::UsageKind::*;
+    // `action a accept X;`: an action with one step.
+    let is_step = matches!(
+        u.kind,
+        Accept | Send | Assign | IfNode | WhileLoop | ForLoop
+    );
+    if is_step && u.declaration != ast::FeatureDeclaration::default() {
+        let action = lift_action_usage(u, dropped);
+        return Some(ActionNode::Perform(Box::new(action)));
+    }
+    statement(u, dropped)
+}
+
+fn statement(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
     let opt = |e: &Option<Box<ast::Expr>>| e.as_deref().map(formula);
     Some(match (&u.kind, &u.detail) {
         (_, ast::UsageDetail::Assign { target, value }) => ActionNode::Assign {
@@ -121,53 +141,6 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
                 via: opt(via),
             }
         }
-        (
-            _,
-            ast::UsageDetail::IfNode {
-                cond,
-                then_body,
-                else_body,
-            },
-        ) => ActionNode::If {
-            condition: formula(cond),
-            then_body: nested(then_body, dropped),
-            else_body: else_body.as_deref().and_then(|e| match e.kind {
-                ast::UsageKind::IfNode => {
-                    lift_node(e, dropped).map(|n| BodyStep::sequence(vec![n]))
-                }
-                _ => Some(nested(e, dropped)),
-            }),
-        },
-        (_, ast::UsageDetail::WhileLoop { cond, body, until }) => ActionNode::While {
-            condition: opt(cond),
-            body: nested(body, dropped),
-            until: opt(until),
-        },
-        (_, ast::UsageDetail::ForLoop { var, seq, body }) => ActionNode::For {
-            var: name_of(var)?,
-            sequence: formula(seq),
-            body: nested(body, dropped),
-        },
-        (_, ast::UsageDetail::Succession { source, target }) => ActionNode::Succession {
-            source: (source.as_deref())
-                .filter(|s| !s.target.is_unspelled())
-                .map(|s| target_ref_to_string(&s.target)),
-            target: target_ref_to_string(&target.target),
-        },
-        (
-            _,
-            ast::UsageDetail::Transition {
-                source: None,
-                trigger: None,
-                effect: None,
-                guard,
-                target: Some(target),
-                is_default,
-            },
-        ) if *is_default || guard.is_some() => ActionNode::Guarded {
-            condition: opt(guard),
-            target: target_ref_to_string(&target.target),
-        },
         (ast::UsageKind::Fork, _) => control(ControlKind::Fork, u),
         (ast::UsageKind::Join, _) => control(ControlKind::Join, u),
         (ast::UsageKind::Merge, _) => control(ControlKind::Merge, u),
@@ -178,6 +151,55 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
             value: u.value.as_deref().map(|v| formula(&v.expr)),
         },
         (ast::UsageKind::Action, _) => ActionNode::Perform(Box::new(lift_action_usage(u, dropped))),
+        _ => return control_flow(u, dropped),
+    })
+}
+
+/// What decides which step comes next.
+fn control_flow(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
+    let opt = |e: &Option<Box<ast::Expr>>| e.as_deref().map(formula);
+    Some(match &u.detail {
+        ast::UsageDetail::IfNode {
+            cond,
+            then_body,
+            else_body,
+        } => ActionNode::If {
+            condition: formula(cond),
+            then_body: nested(then_body, dropped),
+            else_body: else_body.as_deref().and_then(|e| match e.kind {
+                ast::UsageKind::IfNode => {
+                    lift_node(e, dropped).map(|n| BodyStep::sequence(vec![n]))
+                }
+                _ => Some(nested(e, dropped)),
+            }),
+        },
+        ast::UsageDetail::WhileLoop { cond, body, until } => ActionNode::While {
+            condition: opt(cond),
+            body: nested(body, dropped),
+            until: opt(until),
+        },
+        ast::UsageDetail::ForLoop { var, seq, body } => ActionNode::For {
+            var: name_of(var)?,
+            sequence: formula(seq),
+            body: nested(body, dropped),
+        },
+        ast::UsageDetail::Succession { source, target } => ActionNode::Succession {
+            source: (source.as_deref())
+                .filter(|s| !s.target.is_unspelled())
+                .map(|s| target_ref_to_string(&s.target)),
+            target: target_ref_to_string(&target.target),
+        },
+        ast::UsageDetail::Transition {
+            source: None,
+            trigger: None,
+            effect: None,
+            guard,
+            target: Some(target),
+            is_default,
+        } if *is_default || guard.is_some() => ActionNode::Guarded {
+            condition: opt(guard),
+            target: target_ref_to_string(&target.target),
+        },
         _ => return None,
     })
 }
@@ -230,7 +252,7 @@ pub(crate) fn lift_action_usage(u: &ast::Usage, dropped: &mut Dropped) -> Action
         ..ActionUsage::default()
     };
     if !matches!(u.detail, ast::UsageDetail::None) {
-        au.body = BodyStep::sequence(lift_node(u, dropped).into_iter().collect());
+        au.body = BodyStep::sequence(statement(u, dropped).into_iter().collect());
         return au;
     }
     let (arguments, body) = split_arguments(u, dropped);

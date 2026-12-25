@@ -118,7 +118,7 @@ impl LifterCtx {
                     doc: body_doc(u),
                 })
             }
-            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, u)),
+            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, m, u)?),
             ast::UsageKind::Flow => PackageMember::FlowUsage(self.flow(at, u)),
             ast::UsageKind::Allocation => PackageMember::Allocation(self.allocation(at, m, u)?),
             other => {
@@ -181,7 +181,7 @@ impl LifterCtx {
                 to.requirements.push(self.requirement_usage(at, u));
                 *last = LastMember::Requirement;
             }
-            ast::UsageKind::Satisfy => to.satisfies.push(self.satisfy(at, u)),
+            ast::UsageKind::Satisfy => to.satisfies.extend(self.satisfy(at, m, u)),
             ast::UsageKind::Flow => to.flows.push(self.flow(at, u)),
             ast::UsageKind::Binding => to.bindings.extend(self.binding(at, m, u)),
             _ => return false,
@@ -463,7 +463,7 @@ impl LifterCtx {
                     out.nested_requirements.push(self.requirement_usage(at, u));
                 }
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Satisfy => {
-                    out.satisfies.push(self.satisfy(at, u));
+                    out.satisfies.extend(self.satisfy(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
                     out.attributes.push(self.attribute(at, m, u));

@@ -63,7 +63,6 @@ sysml-emit/src/emit_cli.rs run 74
 sysml-ir/src/expr.rs lex 129
 sysml-ir/src/products.rs drop_dependents 72
 sysml-ir/src/products.rs slice 72
-sysml-lift/src/behavior.rs lift_node 88
 sysml-lift/src/codegen.rs rust_pl_attr 65
 sysml-lift/src/codegen_behavior.rs Code::step 94
 sysml-lift/src/compare.rs record_part_usage 68

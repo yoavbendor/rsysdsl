@@ -222,6 +222,7 @@ package P {
     for (rare, name) in [
         ("attribute z : Real { doc /* why */ }", "usage:Attribute"),
         ("transition first again then again;", "usage:Transition"),
+        ("transition then again;", "usage:Transition"),
     ] {
         let (_, lost) =
             read(&text.replace("then merge again;", &format!("then merge again; {rare}")));
