@@ -128,8 +128,10 @@ fn blast_radius(
 }
 
 /// What the gates of the audit ask about a requirement.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Coupling {
+    /// Something says that it satisfies it.
+    pub is_satisfied: bool,
     /// As [`BlastRadiusReport::design_coupled`].
     pub is_coupled: bool,
     pub is_refined: bool,
@@ -138,11 +140,12 @@ pub(crate) struct Coupling {
 /// By `Package::Name`: the [`Coupling`] of every requirement of `model`, whose names are unique.
 pub(crate) fn couplings(model: &Model) -> BTreeMap<String, Coupling> {
     let idx = index_model(model);
-    let coupled = search(&idx, |_| true, &part_types(&idx)).coupled;
+    let hits = search(&idx, |_| true, &part_types(&idx));
     let of = |(i, req): (usize, &Requirement<'_>)| {
         let targets = with_refinements(&idx, i);
         let coupling = Coupling {
-            is_coupled: targets.iter().any(|t| coupled.contains(t)),
+            is_satisfied: hits.satisfied.contains(&i),
+            is_coupled: targets.iter().any(|t| hits.coupled.contains(t)),
             is_refined: targets.len() > 1,
         };
         (req.key(), coupling)

@@ -16,7 +16,7 @@ pub(super) fn readiness(
     gaps: &Gaps<'_>,
     unverified_at_release: Vec<String>,
 ) -> ReadinessSummary {
-    let (uncoupled_requirements, prose_only_leaf_requirements) = loose_requirements(model, index);
+    let (uncoupled_requirements, prose_only_leaf_requirements) = loose_requirements(index);
     let lint = crate::lint::lint_model("", model);
     let of_rule = |rule: &str| -> Vec<String> {
         let found = lint.findings.iter().filter(|f| f.code == rule);
@@ -49,15 +49,12 @@ pub(super) fn readiness(
 }
 
 /// Requirements that a part only claims to satisfy, and those that are nothing but text.
-fn loose_requirements(model: &Model, index: &ReqIndex<'_>) -> (Vec<String>, Vec<String>) {
+fn loose_requirements(index: &ReqIndex<'_>) -> (Vec<String>, Vec<String>) {
     let (mut uncoupled, mut only_text) = (Vec::new(), Vec::new());
-    let couplings = crate::blast_radius::couplings(model);
     let defs = index.defs.iter();
     for e in defs.filter(|e| !e.def.is_abstract && e.def.tbd.is_empty()) {
-        let Some(coupling) = couplings.get(&e.qname) else {
-            continue;
-        };
-        if index.satisfied.contains(&e.qname) && !coupling.is_coupled {
+        let coupling = index.coupling(e);
+        if coupling.is_satisfied && !coupling.is_coupled {
             uncoupled.push(label(e));
         }
         let has_logic = e.def.doc.as_deref().unwrap_or("").contains("Logic:");

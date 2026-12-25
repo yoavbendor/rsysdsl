@@ -8,12 +8,12 @@
 //! 3. Full verification coverage (when a `VerificationReport` is supplied, every
 //!    constrained `requirement def` must have a recorded PASS verdict linked by ID).
 
+use crate::blast_radius::Coupling;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use sysml_ir::{
-    Import, ImportWildcard, Model, Package, PackageMember, PartUsage, RequirementDef,
-    RequirementUsage, Severity, TbdPhase, Verdict, VerificationReport,
+    Model, Package, PackageMember, RequirementDef, Severity, TbdPhase, Verdict, VerificationReport,
 };
 
 use crate::tbd::overdue_at;
@@ -153,7 +153,7 @@ fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
                 .collect();
             let id = requirement_id(r);
             RequirementEvaluation {
-                requirement: format!("{id} ({})", e.display),
+                requirement: format!("{id} ({})", e.def.name),
                 verdict: combine(&constraints),
                 constraints,
             }
@@ -422,7 +422,7 @@ fn audit_report(
 }
 /// `REQ-1 (MaxMass)`
 fn label(e: &ReqDefEntry<'_>) -> String {
-    format!("{} ({})", requirement_id(e.def), e.display)
+    format!("{} ({})", requirement_id(e.def), e.def.name)
 }
 
 /// The requirements that have a constraint to check.
@@ -470,11 +470,11 @@ fn syntax_findings(val: &crate::validate::ValidationReport, strict: bool) -> Vec
 /// The requirements that nothing satisfies.
 fn orphans(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> Vec<String> {
     let defs = index.defs.iter();
-    let orphans = defs.filter(|e| !index.satisfied.contains(&e.qname));
+    let orphans = defs.filter(|e| !index.coupling(e).is_satisfied);
     let report = |e: &ReqDefEntry<'_>| {
         let message = format!(
             "requirement `{}` has no `satisfy` link in any part or specification",
-            e.display
+            e.def.name
         );
         let rule = "orphan-requirement";
         findings.push(finding(rule, Severity::Error, label(e), message));
@@ -537,13 +537,13 @@ fn repeated_ids(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> bool 
             continue;
         }
         let Some(first) = seen.get(id) else {
-            seen.insert(id, &e.display);
+            seen.insert(id, &e.def.name);
             continue;
         };
         has_twice = true;
         let message =
             format!("duplicate requirement id `{id}` across model (also declared on `{first}`)");
-        let element = format!("{id} ({})", e.display);
+        let element = format!("{id} ({})", e.def.name);
         let rule = "duplicate-requirement-id";
         findings.push(finding(rule, Severity::Error, element, message));
     }
@@ -568,56 +568,22 @@ impl RequirementVerdictCounts {
 /// A requirement definition, with its package-qualified name (`PkgA::MaxTempReq`).
 struct ReqDefEntry<'a> {
     qname: String,
-    pkg: String,
     def: &'a RequirementDef,
-    /// The simple name, or the qualified name when the simple name is declared more than once.
-    display: String,
-}
-
-/// A requirement usage (`requirement x : Req;`), resolved to a definition after collection.
-struct ReqUsageEntry {
-    qname: String,
-    name: String,
-    type_ref: String,
-    scope: Scope,
-}
-
-/// The lexical scope a name is written in: enclosing packages (innermost first) and every
-/// import of those packages.
-#[derive(Clone, Default)]
-struct Scope {
-    pkg: String,
-    names: Vec<String>,
-    imports: Vec<Import>,
 }
 
 #[derive(Default)]
 struct ReqIndex<'a> {
     defs: Vec<ReqDefEntry<'a>>,
-    usages: Vec<ReqUsageEntry>,
-    /// Raw `satisfy` references, each with the scope it is written in.
-    satisfies: Vec<(String, Scope)>,
     total_calcs: usize,
     has_non_lib_part: bool,
-    /// Qualified names of the definitions that some `satisfy` link resolves to.
-    satisfied: BTreeSet<String>,
+    /// What is known of a requirement, by its qualified name.
+    couplings: BTreeMap<String, Coupling>,
 }
 
-fn qualify(pkg: &str, name: &str) -> String {
-    if pkg.is_empty() {
-        name.to_string()
-    } else {
-        format!("{pkg}::{name}")
+impl ReqIndex<'_> {
+    fn coupling(&self, e: &ReqDefEntry<'_>) -> Coupling {
+        self.couplings.get(&e.qname).copied().unwrap_or_default()
     }
-}
-
-/// Strips quotes and whitespace from each segment of a possibly qualified name.
-fn normalize_ref(raw: &str) -> String {
-    raw.trim()
-        .split("::")
-        .map(|s| s.trim().trim_matches('\''))
-        .collect::<Vec<_>>()
-        .join("::")
 }
 
 /// The short name that a report starts with, or else the name.
@@ -626,226 +592,48 @@ fn requirement_id(r: &RequirementDef) -> &str {
     r.short_name.as_deref().unwrap_or(name)
 }
 
-/// Collect every requirement definition and usage, and every `satisfy` reference, with its scope.
+/// The requirements of `model`, whose names are unique.
 fn index_requirements(model: &Model) -> ReqIndex<'_> {
-    let mut idx = ReqIndex::default();
-    let root = Scope::default();
-    for pkg in &model.packages {
-        index_pkg(pkg, &root, false, &mut idx);
-    }
-    let satisfied = satisfied_defs(&idx);
-    idx.satisfied = satisfied;
-
-    let displays: Vec<String> = {
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for e in &idx.defs {
-            *counts.entry(e.def.name.as_str()).or_default() += 1;
-        }
-        idx.defs
-            .iter()
-            .map(|e| {
-                if counts[e.def.name.as_str()] == 1 {
-                    e.def.name.clone()
-                } else {
-                    e.qname.clone()
-                }
-            })
-            .collect()
+    let mut idx = ReqIndex {
+        couplings: crate::blast_radius::couplings(model),
+        ..Default::default()
     };
-    for (e, display) in idx.defs.iter_mut().zip(displays) {
-        e.display = display;
+    for pkg in &model.packages {
+        index_pkg(pkg, "", false, &mut idx);
     }
-    idx.defs.sort_by(|a, b| {
-        (a.def.name.as_str(), a.qname.as_str()).cmp(&(b.def.name.as_str(), b.qname.as_str()))
-    });
+    let by_name = |a: &ReqDefEntry<'_>, b: &ReqDefEntry<'_>| a.def.name.cmp(&b.def.name);
+    idx.defs.sort_by(by_name);
     idx
 }
 
-fn index_pkg<'a>(pkg: &'a Package, parent: &Scope, in_library: bool, idx: &mut ReqIndex<'a>) {
-    let qpkg = qualify(&parent.pkg, &pkg.name);
-    let mut names = vec![qpkg.clone()];
-    names.extend(parent.names.iter().cloned());
-    let mut imports = parent.imports.clone();
-    imports.extend(pkg.imports.iter().cloned());
-    let scope = Scope {
-        pkg: qpkg,
-        names,
-        imports,
+/// The definitions of a library are there to be used, so nothing of the model is missing when one
+/// is not.
+fn index_pkg<'a>(pkg: &'a Package, parent: &str, in_library: bool, idx: &mut ReqIndex<'a>) {
+    let path = match parent {
+        "" => pkg.name.clone(),
+        _ => format!("{parent}::{}", pkg.name),
     };
-    // Requirement *definitions* in a `library package` are reusable templates, not model
-    // requirements: they are never orphans themselves (their usages are checked instead).
     let in_library = in_library || pkg.is_library;
     for member in &pkg.members {
         match member {
-            PackageMember::Package(sub) => index_pkg(sub, &scope, in_library, idx),
-            PackageMember::RequirementDef(r) => {
-                if !in_library {
-                    idx.defs.push(ReqDefEntry {
-                        qname: qualify(&scope.pkg, &r.name),
-                        pkg: scope.pkg.clone(),
-                        def: r,
-                        display: String::new(),
-                    });
-                }
-            }
+            PackageMember::Package(sub) => index_pkg(sub, &path, in_library, idx),
+            PackageMember::RequirementDef(def) if !in_library => idx.defs.push(ReqDefEntry {
+                qname: format!("{path}::{}", def.name),
+                def,
+            }),
             PackageMember::CalcDef(_) => idx.total_calcs += 1,
-            PackageMember::PartDef(p) => {
-                if !in_library && !sysml_ir::is_sysml_std_package(pkg) {
-                    idx.has_non_lib_part = true;
-                }
-                for s in &p.satisfies {
-                    idx.satisfies
-                        .push((normalize_ref(&s.requirement), scope.clone()));
-                }
-                for ru in &p.requirements {
-                    index_req_usage(ru, &scope, idx);
-                }
-                for pu in &p.parts {
-                    index_part_usage(pu, &scope, idx);
-                }
-            }
-            PackageMember::PartUsage(pu) => index_part_usage(pu, &scope, idx),
-            PackageMember::RequirementUsage(ru) => index_req_usage(ru, &scope, idx),
-            PackageMember::Satisfy(s) => {
-                idx.satisfies
-                    .push((normalize_ref(&s.requirement), scope.clone()));
+            PackageMember::PartDef(_) if !in_library && !sysml_ir::is_sysml_std_package(pkg) => {
+                idx.has_non_lib_part = true;
             }
             _ => {}
         }
     }
 }
 
-fn index_part_usage<'a>(pu: &'a PartUsage, scope: &Scope, idx: &mut ReqIndex<'a>) {
-    for s in &pu.satisfies {
-        idx.satisfies
-            .push((normalize_ref(&s.requirement), scope.clone()));
-    }
-    for ru in &pu.requirements {
-        index_req_usage(ru, scope, idx);
-    }
-    for sub in &pu.nested_parts {
-        index_part_usage(sub, scope, idx);
-    }
-}
-
-fn index_req_usage(ru: &RequirementUsage, scope: &Scope, idx: &mut ReqIndex<'_>) {
-    if let Some(ty) = &ru.type_name {
-        idx.usages.push(ReqUsageEntry {
-            qname: qualify(&scope.pkg, &ru.name),
-            name: ru.name.clone(),
-            type_ref: normalize_ref(ty),
-            scope: scope.clone(),
-        });
-    }
-    for nested in &ru.nested_requirements {
-        index_req_usage(nested, scope, idx);
-    }
-    for s in &ru.satisfies {
-        idx.satisfies
-            .push((normalize_ref(&s.requirement), scope.clone()));
-    }
-}
-
-/// A named requirement-like entity, as seen by [`lookup`].
-struct EntryKey<'a> {
-    pkg: &'a str,
-    qname: &'a str,
-    simple: &'a str,
-    short: Option<&'a str>,
-}
-
-fn def_key<'a>(e: &'a ReqDefEntry<'_>) -> EntryKey<'a> {
-    EntryKey {
-        pkg: &e.pkg,
-        qname: &e.qname,
-        simple: &e.def.name,
-        short: e.def.short_name.as_deref(),
-    }
-}
-
-fn usage_key(u: &ReqUsageEntry) -> EntryKey<'_> {
-    EntryKey {
-        pkg: &u.scope.pkg,
-        qname: &u.qname,
-        simple: &u.name,
-        short: None,
-    }
-}
-
-/// Resolve `raw`, written in `scope`, to indices into `items`.
-///
-/// A qualified reference matches by qualified name. An unqualified one is tried, in order, in
-/// the enclosing packages (innermost first), then through the imports in scope, and finally
-/// as a simple name that is unique model-wide. An ambiguous simple name resolves to nothing.
-fn lookup<T>(
-    items: &[T],
-    key: impl Fn(&T) -> EntryKey<'_>,
-    raw: &str,
-    scope: &Scope,
-) -> Vec<usize> {
-    let keys: Vec<EntryKey<'_>> = items.iter().map(&key).collect();
-    let select = |pred: &dyn Fn(&EntryKey<'_>) -> bool| -> Vec<usize> {
-        keys.iter()
-            .enumerate()
-            .filter(|(_, k)| pred(k))
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let named = |k: &EntryKey<'_>| k.simple == raw || k.short == Some(raw);
-    if raw.contains("::") {
-        let suffix = format!("::{raw}");
-        return select(&|k| k.qname == raw || k.qname.ends_with(&suffix));
-    }
-    for p in &scope.names {
-        let hits = select(&|k| k.pkg == p && named(k));
-        if !hits.is_empty() {
-            return hits;
-        }
-    }
-    for imp in &scope.imports {
-        let target = imp.target.trim_end_matches("::**").trim_end_matches("::*");
-        let hits = match imp.wildcard {
-            ImportWildcard::None => select(&|k| k.qname == target && named(k)),
-            ImportWildcard::Star => select(&|k| k.pkg == target && named(k)),
-            ImportWildcard::RecursiveStar => {
-                let nested = format!("{target}::");
-                select(&|k| (k.pkg == target || k.pkg.starts_with(&nested)) && named(k))
-            }
-        };
-        if !hits.is_empty() {
-            return hits;
-        }
-    }
-    let hits = select(&|k| named(k));
-    if hits.len() == 1 {
-        hits
-    } else {
-        Vec::new()
-    }
-}
-
-/// Qualified names of every definition that a `satisfy` link reaches. A reference to a
-/// requirement usage reaches the definition its type names.
-fn satisfied_defs(idx: &ReqIndex<'_>) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for (raw, scope) in &idx.satisfies {
-        for i in lookup(&idx.defs, def_key, raw, scope) {
-            out.insert(idx.defs[i].qname.clone());
-        }
-        for i in lookup(&idx.usages, usage_key, raw, scope) {
-            let u = &idx.usages[i];
-            for j in lookup(&idx.defs, def_key, &u.type_ref, &u.scope) {
-                out.insert(idx.defs[j].qname.clone());
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_ir::{AttributeUsage, PackageMember, PartDef, SatisfyStmt, TbdKind, TbdMark};
+    use sysml_ir::{AttributeUsage, Import, PackageMember, PartDef, SatisfyStmt, TbdKind, TbdMark};
 
     /// A4: the audit reports what it could not verify, so a clean exit is not read as verified:
     /// one open TBD and one requirement whose constraint is unknown (unmeasured evidence).
