@@ -177,7 +177,13 @@ package P {
 
     state def Mode {
         entry action twice[2] : Go;
-        state a;
+        state a {
+            @TbdMetadata::TBD {
+                category = \"value\";
+                reason = \"how long?\";
+                resolveBy = \"detailed\";
+            }
+        }
         state b;
         transition first a then b {
             @TbdMetadata::TBD {

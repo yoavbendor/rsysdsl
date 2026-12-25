@@ -22,6 +22,7 @@ const USAGES: &[(&str, &[&str])] = &[
         ],
     ),
     ("package P { part H { @ } }", &["attribute", "part", "item", "port", "requirement", "perform action", "connection", "flow", "snapshot"]),
+    ("package P { part Q { snapshot H { @ } } }", &["attribute", "part", "item", "snapshot", "perform action", "assert constraint", ""]),
     ("package P { item def H { @ } }", &["attribute", "part", "item", "ref"]),
     ("package P { port def H { @ } }", &["attribute", "in item", "out item", "inout item", "item", "in attribute", "port", "in", "out"]),
     ("package P { interface def H { @ } }", &["end", "end port", "end part", "attribute", "flow", "", "part", "port"]),
@@ -91,6 +92,8 @@ const DETAILS: &[&str] = &[
 /// What can stand before the kind (`~`) or after the name, and the word that must come back.
 const WORDS: &[(&str, &str)] = &[
     ("private ~ n;", "private"),
+    ("snapshot ~ n;", "snapshot"),
+    ("timeslice ~ n;", "timeslice"),
     ("protected ~ n;", "protected"),
     ("abstract ~ n;", "abstract"),
     ("derived ~ n;", "derived"),

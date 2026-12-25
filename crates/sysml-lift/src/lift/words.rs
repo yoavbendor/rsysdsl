@@ -14,6 +14,8 @@ pub(super) enum Holder {
     Calc,
     Analysis,
     PartDef,
+    /// A part that is used, or a snapshot of one: these have snapshots and time slices.
+    Part,
     MetadataDef,
     ConnectionDef,
     InterfaceDef,
@@ -54,7 +56,7 @@ impl LifterCtx {
                 self.record(at, m.span.start, "word", detail);
             }
             let (body, holder) = match &m.kind {
-                MemberKind::Usage(u) => (&u.body, usage_holder(u.kind)),
+                MemberKind::Usage(u) => (&u.body, usage_holder(u)),
                 MemberKind::StateSubaction {
                     action: Some(u), ..
                 } => (&u.body, Holder::Behavior),
@@ -82,13 +84,15 @@ fn def_holder(kind: DefKind) -> Holder {
     }
 }
 
-fn usage_holder(kind: UsageKind) -> Holder {
+fn usage_holder(u: &ast::Usage) -> Holder {
     use UsageKind::*;
-    match kind {
+    match u.kind {
+        _ if u.prefix.portion.is_some() => Holder::Part,
         Action | Perform | State | Exhibit | IfNode | WhileLoop | ForLoop => Holder::Behavior,
         Calc | Constraint => Holder::Calc,
         Analysis => Holder::Analysis,
         Connection | Interface => Holder::Link,
+        Part => Holder::Part,
         _ => Holder::Other,
     }
 }
@@ -235,6 +239,7 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
     );
     match u.kind {
         _ if u.prefix.is_end && is_link => &["end", "ref"],
+        _ if u.prefix.portion.is_some() && holder == Holder::Part => &["snapshot/timeslice"],
         State if holder == Holder::Behavior => &[],
         _ if holder.has_parameters() && u.prefix.direction.is_some() => &[DIRECTION],
         Attribute | Default | Enum => match holder {
@@ -276,6 +281,7 @@ fn usage_words(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static 
         (prefix.is_ref, "ref"),
         (prefix.direction.is_some(), "in/out"),
         (prefix.is_end, "end"),
+        (prefix.portion.is_some(), "snapshot/timeslice"),
         (prefix.end_cross.is_some(), "cross feature"),
         (prefix.is_variation, "variation"),
         (prefix.is_variant, "variant"),
