@@ -139,6 +139,10 @@ pub struct RequirementEvaluation {
 
 /// Evaluate every requirement definition's `require constraint`s on its own values.
 pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
+    sysml_ir::scope::analyze(model, evaluate_all)
+}
+
+fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
     use crate::expr_eval::{combine, evaluate_constraint, Evaluator, RequirementScope};
     let index = index_requirements(model);
     let ev = Evaluator::new(model);
@@ -154,7 +158,7 @@ pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
                 .iter()
                 .map(|c| evaluate_constraint(&ev, c, &scope))
                 .collect();
-            let id = r.short_name.as_deref().unwrap_or(r.name.as_str());
+            let id = requirement_id(r);
             RequirementEvaluation {
                 requirement: format!("{id} ({})", e.display),
                 verdict: combine(&constraints),
@@ -350,6 +354,17 @@ fn build_audit_report(
     val: crate::validate::ValidationReport,
     strict: bool,
 ) -> AuditReport {
+    sysml_ir::scope::analyze(model, |model| {
+        audit_report(model, verification, val, strict)
+    })
+}
+
+fn audit_report(
+    model: &Model,
+    verification: Option<&VerificationReport>,
+    val: crate::validate::ValidationReport,
+    strict: bool,
+) -> AuditReport {
     let index = index_requirements(model);
     let total_calcs = index.total_calcs;
 
@@ -388,7 +403,7 @@ fn build_audit_report(
 
     let mut orphan_requirements = Vec::new();
     for e in &index.defs {
-        let req_id = e.def.short_name.as_deref().unwrap_or(e.def.name.as_str());
+        let req_id = requirement_id(e.def);
         if !index.satisfied.contains(&e.qname) {
             let label = format!("{req_id} ({})", e.display);
             orphan_requirements.push(label.clone());
@@ -416,7 +431,7 @@ fn build_audit_report(
         for e in &index.defs {
             let rdef = e.def;
             if !rdef.require_constraints.is_empty() {
-                let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+                let req_id = requirement_id(rdef);
                 if !passed_ids.contains(req_id) && !passed_ids.contains(rdef.name.as_str()) {
                     let label = format!("{req_id} ({})", e.display);
                     unverified_constrained_requirements.push(label.clone());
@@ -440,7 +455,7 @@ fn build_audit_report(
         if ev.hollow_comparisons.is_empty() {
             continue;
         }
-        let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+        let req_id = requirement_id(rdef);
         let label = format!("{req_id} ({})", e.display);
         hollow_requirements.push(label.clone());
         findings.push(AuditFinding {
@@ -536,7 +551,7 @@ fn build_audit_report(
         if rdef.is_abstract || !rdef.tbd.is_empty() {
             continue;
         }
-        let req_id = rdef.short_name.as_deref().unwrap_or(rdef.name.as_str());
+        let req_id = requirement_id(rdef);
         let label = format!("{req_id} ({})", e.display);
         let is_satisfied = index.satisfied.contains(&e.qname);
         let br = crate::blast_radius::compute_blast_radius("", model, &e.qname);
@@ -583,7 +598,7 @@ fn build_audit_report(
             .iter()
             .filter(|e| !e.def.require_constraints.is_empty())
             .map(|e| {
-                let req_id = e.def.short_name.as_deref().unwrap_or(e.def.name.as_str());
+                let req_id = requirement_id(e.def);
                 format!("{req_id} ({})", e.display)
             })
             .collect()
@@ -778,6 +793,12 @@ fn normalize_ref(raw: &str) -> String {
         .map(|s| s.trim().trim_matches('\''))
         .collect::<Vec<_>>()
         .join("::")
+}
+
+/// The short name that a report starts with, or else the name.
+fn requirement_id(r: &RequirementDef) -> &str {
+    let name = sysml_ir::names::written(&r.name);
+    r.short_name.as_deref().unwrap_or(name)
 }
 
 /// Collect every requirement definition and usage, and every `satisfy` reference, with its scope.

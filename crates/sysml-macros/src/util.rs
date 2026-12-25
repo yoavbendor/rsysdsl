@@ -1,7 +1,7 @@
 //! Shared parsing, naming, and attribute helpers for `sysml-macros`.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, ToTokens};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{
@@ -131,6 +131,75 @@ pub fn extract_sysml_name_override(attrs: &[Attribute]) -> syn::Result<Option<St
     Ok(None)
 }
 
+/// The SysML name of a Rust type: in quoted code, how the package refers to the definition that the
+/// type is (`sysml_ir::rust_names`); as text, what Rust calls it.
+#[derive(Clone)]
+pub struct RefName {
+    text: String,
+    of: Option<TokenStream>,
+}
+
+impl RefName {
+    fn new(text: String, ty: impl ToTokens) -> Self {
+        Self {
+            text,
+            of: Some(quote!(#ty)),
+        }
+    }
+
+    /// The type that `path` names.
+    pub fn of(path: &Path) -> Self {
+        Self::new(path_to_sysml_string(path), path)
+    }
+}
+
+impl From<String> for RefName {
+    /// A name in SysML, as the author wrote it.
+    fn from(text: String) -> Self {
+        Self { text, of: None }
+    }
+}
+
+impl From<&str> for RefName {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+impl std::ops::Deref for RefName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl ToTokens for RefName {
+    fn to_tokens(&self, out: &mut TokenStream) {
+        let text = &self.text;
+        out.extend(match &self.of {
+            Some(ty) => name_in_package(ty, &quote!(#text)),
+            None => quote!(#text),
+        });
+    }
+}
+
+/// How the package refers to the definition that `ty` is; `otherwise` if it is none.
+fn name_in_package(ty: &impl ToTokens, otherwise: &TokenStream) -> TokenStream {
+    quote!({
+        #[allow(unused_imports)]
+        use ::sysml_dsl::ir::rust_names::Undefined as _;
+        ::sysml_dsl::ir::rust_names::TypeName::<#ty>::OF.name(#otherwise)
+    })
+}
+
+/// The same for a type with the core trait `of_trait` (`SysmlPartCore`, ..).
+pub fn element_name(ty: &impl ToTokens, of_trait: &str) -> TokenStream {
+    let of_trait = quote::format_ident!("{of_trait}");
+    let name = quote!(<#ty as ::sysml_dsl::core_contracts::#of_trait>::SYSML_NAME);
+    name_in_package(ty, &name)
+}
+
 /// Convert a `syn::Path` to a SysML qualified name string (`A::B`).
 pub fn path_to_sysml_string(path: &Path) -> String {
     let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -145,7 +214,7 @@ pub fn path_to_sysml_string(path: &Path) -> String {
 pub type Multiplicity = (Option<String>, String);
 
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
-pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<Multiplicity>) {
+pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
         if let Some(last) = tp.path.segments.last() {
             let ident = last.ident.to_string();
@@ -178,16 +247,16 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<Multiplicity>) {
                 }
             }
             if ident == "Quantity" {
-                return ("Real".to_string(), false, None);
+                return ("Real".into(), false, None);
             }
             let mapped = match ident.as_str() {
-                "f64" | "f32" => "Real".to_string(),
+                "f64" | "f32" => "Real".into(),
                 "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
-                    "Integer".to_string()
+                    "Integer".into()
                 }
-                "bool" => "Boolean".to_string(),
-                "String" => "String".to_string(),
-                _ => path_to_sysml_string(&tp.path),
+                "bool" => "Boolean".into(),
+                "String" => "String".into(),
+                _ => RefName::of(&tp.path),
             };
             return (mapped, false, None);
         }
@@ -202,14 +271,14 @@ pub fn analyze_rust_type(ty: &Type) -> (String, bool, Option<Multiplicity>) {
     }
     if let Type::Reference(r) = ty {
         if matches!(&*r.elem, Type::Path(tp) if tp.path.is_ident("str")) {
-            return ("String".to_string(), false, None);
+            return ("String".into(), false, None);
         }
     }
-    (quote!(#ty).to_string(), false, None)
+    (quote!(#ty).to_string().into(), false, None)
 }
 
 /// Quote an `Option<String>`.
-pub fn quote_opt_str(opt: &Option<String>) -> TokenStream {
+pub fn quote_opt_str(opt: &Option<impl ToTokens>) -> TokenStream {
     match opt {
         Some(s) => quote!(::std::option::Option::Some(::std::string::String::from(#s))),
         None => quote!(::std::option::Option::None),
@@ -217,7 +286,7 @@ pub fn quote_opt_str(opt: &Option<String>) -> TokenStream {
 }
 
 /// Quote a `Vec<String>`.
-pub fn quote_vec_str(v: &[String]) -> TokenStream {
+pub fn quote_vec_str(v: &[impl ToTokens]) -> TokenStream {
     quote!(::std::vec![#(::std::string::String::from(#v)),*])
 }
 
@@ -447,6 +516,12 @@ impl KvArgs {
             .map(|(_, v)| v.clone())
     }
 
+    /// The type given as `name = Path` or as `name = "Text"`.
+    pub fn get_type(&self, name: &str) -> Option<RefName> {
+        let path = self.get_path(name).map(|p| RefName::of(&p));
+        path.or_else(|| self.get_str(name).map(RefName::from))
+    }
+
     /// Reject any unrecognized flag, string key, or path key with a clear compile error.
     pub fn reject_unknown_keys(
         &self,
@@ -535,6 +610,7 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "subaction",
         "exit",
         "name",
+        "inside",
         "specializes",
         "perform",
         "satisfy",
@@ -571,7 +647,6 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "import",
         "exhibit",
         "step",
-        "subaction",
         "requirement_ref",
         "comment",
         "assert_constraint",

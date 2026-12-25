@@ -21,6 +21,7 @@
 //! listed and never decide anything); `unknown` never counts as satisfied.
 
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_core::units::parse_unit;
@@ -34,10 +35,6 @@ use crate::expr_eval::{
     parse_expr, render, BinOp, Evaluator, Expr, PartScope, RequirementScope, Value, Verdict,
 };
 use crate::roles::{attr_key, AttrValue, RoleIndex};
-
-fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
-}
 
 // ---------------------------------------------------------------------------------------------
 // Inputs
@@ -463,7 +460,7 @@ impl<'m> DesignSpace<'m> {
             let Some(t) = u.type_names.first() else {
                 return;
             };
-            let Some(v) = var_defs.iter().find(|v| v.name == simple(t)) else {
+            let Some(v) = var_defs.iter().find(|v| v.name == last(t)) else {
                 return;
             };
             let path = format!("{owner}.{}", crate::roles::part_key(u).unwrap_or_default());
@@ -475,7 +472,7 @@ impl<'m> DesignSpace<'m> {
                     variants: v
                         .variants
                         .iter()
-                        .map(|x| (x.name.clone(), simple(&x.type_name).to_string()))
+                        .map(|x| (x.name.clone(), last(&x.type_name).to_string()))
                         .collect(),
                 }),
             }
@@ -530,7 +527,7 @@ impl<'m> DesignSpace<'m> {
         let mut unbound_requirements = Vec::new();
         for d in &defs {
             for s in &d.satisfies {
-                let Some(req) = reqs.get(simple(&s.requirement)).copied() else {
+                let Some(req) = reqs.get(last(&s.requirement)).copied() else {
                     continue;
                 };
                 let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
@@ -777,7 +774,7 @@ impl<'m> DesignSpace<'m> {
                 return;
             }
             if let Some(t) = u.type_names.first() {
-                if let Some(ty) = choice.get(simple(t)) {
+                if let Some(ty) = choice.get(last(t)) {
                     u.type_names = vec![ty.clone()];
                 }
             }
@@ -921,8 +918,8 @@ impl<'m> DesignSpace<'m> {
         // The satisfy statement (with its bindings) from the satisfier's definition.
         let Some(sat) = idx.get(satisfied_by).and_then(|d| {
             d.satisfies.iter().find(|s| {
-                simple(&s.requirement) == req.name
-                    || Some(simple(&s.requirement)) == req.short_name.as_deref()
+                last(&s.requirement) == req.name
+                    || Some(last(&s.requirement)) == req.short_name.as_deref()
             })
         }) else {
             return Outcome {
@@ -1315,7 +1312,7 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
         let Some(def) = idx.get(&n) else { continue };
         if def.is_variation && with_variations {
             for v in &def.variants {
-                stack.push(simple(&v.type_name).to_string());
+                stack.push(last(&v.type_name).to_string());
             }
         }
         for p in idx.effective_parts(def) {
@@ -1323,7 +1320,7 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
                 continue;
             }
             if let Some(t) = p.type_name.as_deref() {
-                stack.push(simple(t).to_string());
+                stack.push(last(t).to_string());
             }
         }
     }

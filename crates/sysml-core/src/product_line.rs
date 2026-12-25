@@ -15,9 +15,11 @@ pub trait PlCore: SysmlPartCore {}
 pub trait PlFeature: SysmlPartCore {
     /// The product core this product feature specializes.
     type Core: PlCore;
-    /// This product feature's name, then the names of the features it is a variant of: a
-    /// product with `FeatAVariantX` also has `FeatA`.
-    const NAMES: &'static [&'static str];
+    /// The path of this type in Rust: another package can have a feature of the same name.
+    const PATH: &'static str;
+    /// Its path, then the paths of the features it is a variant of: a product with
+    /// `FeatAVariantX` also has `FeatA`.
+    const PATHS: &'static [&'static str];
     /// Product features a product with this one must also have.
     const REQUIRES: &'static [&'static str];
     /// Product features a product with this one must not have.
@@ -88,7 +90,7 @@ const fn selected(selection: &[&[&str]], name: &str) -> bool {
     false
 }
 
-/// `true` when every name in `wanted` is in one of the selected product features' `NAMES`.
+/// `true` when every path in `wanted` is in one of the selected product features' `PATHS`.
 pub const fn pl_all_selected(selection: &[&[&str]], wanted: &[&str]) -> bool {
     let mut i = 0;
     while i < wanted.len() {
@@ -100,7 +102,7 @@ pub const fn pl_all_selected(selection: &[&[&str]], wanted: &[&str]) -> bool {
     true
 }
 
-/// `true` when no name in `unwanted` is in one of the selected product features' `NAMES`.
+/// `true` when no path in `unwanted` is in one of the selected product features' `PATHS`.
 pub const fn pl_none_selected(selection: &[&[&str]], unwanted: &[&str]) -> bool {
     let mut i = 0;
     while i < unwanted.len() {

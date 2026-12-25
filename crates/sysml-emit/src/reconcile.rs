@@ -139,6 +139,17 @@ pub fn reconcile_model_with_min_coverage(
     corpus_dir: Option<&Path>,
     min_entity_coverage_pct: f64,
 ) -> ReconcileReport {
+    sysml_ir::scope::analyze(model, |model| {
+        reconcile(model, kg, corpus_dir, min_entity_coverage_pct)
+    })
+}
+
+fn reconcile(
+    model: &Model,
+    kg: &KgExport,
+    corpus_dir: Option<&Path>,
+    min_entity_coverage_pct: f64,
+) -> ReconcileReport {
     let mut findings = Vec::new();
 
     // Collect non-library model elements (PartDefs, InterfaceDefs, RequirementDefs)

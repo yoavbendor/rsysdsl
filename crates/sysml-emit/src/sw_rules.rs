@@ -35,6 +35,7 @@
 //! [`crate::validate_model_ir`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last_bare;
 
 use sysml_ir::{Model, Package, PackageMember, PartDef, RequirementDef, StateDef, StateUsage};
 
@@ -52,14 +53,6 @@ const TASK: &str = "SwTask";
 const NODE: &str = "ComputeNode";
 const BUS: &str = "BusChannel";
 const KINDS: [&str; 6] = [PARTITION, AI, GUARDRAIL, TASK, NODE, BUS];
-
-fn simple(name: &str) -> &str {
-    name.rsplit("::")
-        .next()
-        .unwrap_or(name)
-        .trim()
-        .trim_matches('\'')
-}
 
 /// ASIL rank: QM = 0, A = 1 .. D = 4 (accepts `ASIL_D`, `AsilD`, `D`, `QM`).
 fn asil_rank(label: &str) -> Option<u8> {
@@ -147,7 +140,9 @@ impl<'a> Ctx<'a> {
                             [(&d.left_part, &d.left_asil), (&d.right_part, &d.right_asil)]
                         {
                             if let Some(r) = asil_rank(asil) {
-                                let e = decompositions.entry(simple(part).to_string()).or_insert(r);
+                                let e = decompositions
+                                    .entry(last_bare(part).to_string())
+                                    .or_insert(r);
                                 *e = (*e).max(r);
                             }
                         }
@@ -199,7 +194,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             for sup in &d.specializes {
-                let s = simple(sup);
+                let s = last_bare(sup);
                 let Some(k) = KINDS.iter().find(|k| **k == s) else {
                     continue;
                 };
@@ -222,7 +217,7 @@ impl<'a> Ctx<'a> {
         let mut out = Vec::new();
         for d in self.idx.lineage(def) {
             for s in &d.satisfies {
-                let key = simple(&s.requirement);
+                let key = last_bare(&s.requirement);
                 if let Some(r) = self
                     .requirements
                     .get(key)
@@ -286,7 +281,7 @@ impl<'a> Ctx<'a> {
                 if let Some(sd) = ex
                     .type_name
                     .as_deref()
-                    .and_then(|t| self.state_defs.get(simple(t)))
+                    .and_then(|t| self.state_defs.get(last_bare(t)))
                 {
                     if def_has(sd) {
                         return true;
@@ -297,7 +292,7 @@ impl<'a> Ctx<'a> {
         self.state_defs.values().any(|sd| {
             sd.subject_type
                 .as_deref()
-                .is_some_and(|t| lineage_names.contains(simple(t)))
+                .is_some_and(|t| lineage_names.contains(last_bare(t)))
                 && def_has(sd)
         })
     }
@@ -334,7 +329,7 @@ impl<'a> Ctx<'a> {
         let mut out = Vec::new();
         for seg in path {
             let parts = self.parts_of(cur);
-            let p = parts.get(simple(seg))?;
+            let p = parts.get(last_bare(seg))?;
             let ty = self.idx.get(p.type_name.as_deref()?)?;
             out.push((ty, p.attributes.clone()));
             cur = ty;
@@ -441,6 +436,10 @@ fn user_defs(model: &Model) -> Vec<&PartDef> {
 
 /// Run `E003`, `E004` and `W001` over any model (see the module docs).
 pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
+    sysml_ir::scope::analyze(model, software_rules)
+}
+
+fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
     let ctx = Ctx::new(model);
     let defs = user_defs(model);
     if !defs.iter().any(|d| !ctx.facts(d).kinds.is_empty()) {
@@ -577,7 +576,7 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
                         .iter()
                         .flat_map(|d| d.ports.iter())
                         .find(|p| {
-                            p.name == port[0] || p.redefines.iter().any(|r| simple(r) == port[0])
+                            p.name == port[0] || p.redefines.iter().any(|r| last_bare(r) == port[0])
                         })
                         .map(|p| p.conjugated)
                         .unwrap_or(false);
@@ -671,6 +670,10 @@ pub fn check_software_rules(model: &Model) -> Vec<IrDiagnostic> {
 
 /// [`check_software_rules`] with the package owning each diagnostic's element (for `lint`).
 pub fn check_software_rules_by_package(model: &Model) -> Vec<(String, IrDiagnostic)> {
+    sysml_ir::scope::analyze(model, software_rules_by_package)
+}
+
+fn software_rules_by_package(model: &Model) -> Vec<(String, IrDiagnostic)> {
     let mut pkg_of: BTreeMap<String, String> = BTreeMap::new();
     for top in model.packages.iter().filter(|p| !is_sysml_std_package(p)) {
         walk_pkg(top, &mut |pkg, m| {

@@ -547,7 +547,7 @@ pub fn expand_def(kind: &str, a: TokenStream, item: ItemStruct) -> syn::Result<T
         &expanded
             .bases
             .iter()
-            .map(crate::util::path_to_sysml_string)
+            .map(crate::util::RefName::of)
             .collect::<Vec<_>>(),
     );
     if let Some(s) = kv.get_str("specializes") {
@@ -582,7 +582,7 @@ pub fn expand_def(kind: &str, a: TokenStream, item: ItemStruct) -> syn::Result<T
                 .paths
                 .iter()
                 .map(|(end, ty)| {
-                    let ty_name = crate::util::path_to_sysml_string(ty);
+                    let ty_name = crate::util::RefName::of(ty);
                     quote!(::sysml_dsl::ir::InterfaceEnd {
                         name: ::std::string::String::from(#end),
                         type_name: ::std::string::String::from(#ty_name),

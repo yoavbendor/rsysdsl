@@ -145,6 +145,10 @@ pub fn run_trade_study_with(
     model: &Model,
     opts: &TradeOptions,
 ) -> Result<TradeStudyReport, String> {
+    sysml_ir::scope::analyze(model, |model| trade_study(model, opts))
+}
+
+fn trade_study(model: &Model, opts: &TradeOptions) -> Result<TradeStudyReport, String> {
     let ev = evaluate_space(model, &opts.space())?;
     let space = &ev.space;
     let base = analyze_budgets(model, &BudgetLimits::default());
@@ -375,6 +379,10 @@ pub fn run_what_if_with(
     delta_pct: f64,
     opts: &TradeOptions,
 ) -> Result<WhatIfReport, String> {
+    sysml_ir::scope::analyze(model, |model| what_if(model, delta_pct, opts))
+}
+
+fn what_if(model: &Model, delta_pct: f64, opts: &TradeOptions) -> Result<WhatIfReport, String> {
     let space = crate::design_space::DesignSpace::new(model, &opts.space())?;
     let base = space.base_point();
     let mut drivers = Vec::new();

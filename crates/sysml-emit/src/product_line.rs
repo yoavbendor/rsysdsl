@@ -16,15 +16,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last;
 use sysml_ir::{
     Import, Model, Package, PackageMember, PartDef, PartUsage, PlMark, PlRole, VariantPart,
 };
 
 use crate::lint::{LintFinding, LintSeverity};
-
-fn simple(n: &str) -> &str {
-    n.rsplit("::").next().unwrap_or(n)
-}
 
 /// Where a usage of a product comes from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -88,11 +85,11 @@ impl<'a> PlIndex<'a> {
     }
 
     pub fn get(&self, name: &str) -> Option<&'a PartDef> {
-        self.defs.get(simple(name)).map(|(_, d)| *d)
+        self.defs.get(last(name)).map(|(_, d)| *d)
     }
 
     fn package_of(&self, name: &str) -> Option<&'a str> {
-        self.defs.get(simple(name)).map(|(p, _)| *p)
+        self.defs.get(last(name)).map(|(p, _)| *p)
     }
 
     pub fn role(&self, name: &str) -> Option<PlRole> {
@@ -115,14 +112,14 @@ impl<'a> PlIndex<'a> {
 
     /// The product feature a variant (chain) is a variant of; itself for a product feature.
     pub fn root_feature(&self, name: &str) -> String {
-        let mut cur = simple(name).to_string();
+        let mut cur = last(name).to_string();
         for _ in 0..32 {
             match self.get(&cur).and_then(|d| d.pl.as_ref()) {
                 Some(PlMark {
                     role: PlRole::FeatureVariant,
                     variant_of: Some(p),
                     ..
-                }) => cur = simple(p).to_string(),
+                }) => cur = last(p).to_string(),
                 _ => break,
             }
         }
@@ -135,13 +132,13 @@ impl<'a> PlIndex<'a> {
             .specializes
             .iter()
             .filter(|s| self.role(s).is_some_and(PlRole::is_feature))
-            .map(|s| simple(s).to_string())
+            .map(|s| last(s).to_string())
             .collect()
     }
 
     /// The product core of a product / product feature (first core reached by specialization).
     pub fn core_of(&self, name: &str) -> Option<String> {
-        let mut stack = vec![simple(name).to_string()];
+        let mut stack = vec![last(name).to_string()];
         let mut seen = BTreeSet::new();
         while let Some(n) = stack.pop() {
             if !seen.insert(n.clone()) {
@@ -151,7 +148,7 @@ impl<'a> PlIndex<'a> {
                 return Some(n);
             }
             if let Some(d) = self.get(&n) {
-                stack.extend(d.specializes.iter().rev().map(|s| simple(s).to_string()));
+                stack.extend(d.specializes.iter().rev().map(|s| last(s).to_string()));
             }
         }
         None
@@ -162,7 +159,7 @@ impl<'a> PlIndex<'a> {
     pub fn resolve(&self, def: &str) -> (Vec<ResolvedUsage>, Vec<(String, String, String)>) {
         let mut out = Vec::new();
         let mut collisions = Vec::new();
-        self.resolve_into(simple(def), &mut out, &mut collisions, &mut Vec::new());
+        self.resolve_into(last(def), &mut out, &mut collisions, &mut Vec::new());
         (out, collisions)
     }
 
@@ -180,7 +177,7 @@ impl<'a> PlIndex<'a> {
         stack.push(name.to_string());
         for sp in &d.specializes {
             if self.get(sp).is_some_and(|p| p.pl.is_some()) {
-                self.resolve_into(simple(sp), out, collisions, stack);
+                self.resolve_into(last(sp), out, collisions, stack);
             }
         }
         stack.pop();
@@ -207,10 +204,10 @@ impl<'a> PlIndex<'a> {
         let ty = pu
             .type_names
             .first()
-            .map(|t| simple(t).to_string())
+            .map(|t| last(t).to_string())
             .unwrap_or_default();
         if let Some(r) = pu.redefines.first() {
-            if let Some(e) = out.iter_mut().find(|e| e.name == simple(r)) {
+            if let Some(e) = out.iter_mut().find(|e| e.name == last(r)) {
                 if !ty.is_empty() {
                     e.ty = ty;
                 }
@@ -316,6 +313,10 @@ fn layer_label(o: &Origin) -> String {
 
 /// The products x usages matrix, the product features and the products of a product line.
 pub fn product_matrix(model: &Model) -> ProductMatrix {
+    sysml_ir::scope::analyze(model, matrix)
+}
+
+fn matrix(model: &Model) -> ProductMatrix {
     let idx = PlIndex::new(model);
     let products = idx.with_role(PlRole::Product);
     let resolved: Vec<Vec<ResolvedUsage>> =
@@ -402,7 +403,7 @@ fn feature_rows(idx: &PlIndex<'_>, products: &[&PartDef]) -> Vec<FeatureRow> {
                 requirements: f
                     .satisfies
                     .iter()
-                    .map(|s| simple(&s.requirement).to_string())
+                    .map(|s| last(&s.requirement).to_string())
                     .collect(),
                 products: products
                     .iter()
@@ -572,19 +573,23 @@ fn finding(
 fn used_types(idx: &PlIndex<'_>) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
     fn usage_types(u: &PartUsage, used: &mut BTreeSet<String>) {
-        used.extend(u.type_names.iter().map(|t| simple(t).to_string()));
+        used.extend(u.type_names.iter().map(|t| last(t).to_string()));
         u.nested_parts.iter().for_each(|n| usage_types(n, used));
     }
     for (_, d) in idx.defs.values() {
         d.parts.iter().for_each(|u| usage_types(u, &mut used));
-        used.extend(d.specializes.iter().map(|s| simple(s).to_string()));
-        used.extend(d.variants.iter().map(|v| simple(&v.type_name).to_string()));
+        used.extend(d.specializes.iter().map(|s| last(s).to_string()));
+        used.extend(d.variants.iter().map(|v| last(&v.type_name).to_string()));
     }
     used
 }
 
 /// Product-line rules PL001-PL008 (empty for a model without product-line roles).
 pub fn pl_lint_findings(model: &Model) -> Vec<LintFinding> {
+    sysml_ir::scope::analyze(model, lint_findings)
+}
+
+fn lint_findings(model: &Model) -> Vec<LintFinding> {
     let idx = PlIndex::new(model);
     if !idx.is_product_line() {
         return Vec::new();
@@ -805,9 +810,9 @@ fn effective_rules(idx: &PlIndex<'_>, f: &str, m: &PlMark) -> (Vec<String>, Vec<
 /// included), and theirs, transitively.
 fn reachable(idx: &PlIndex<'_>, root: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
-    let mut stack = vec![simple(root).to_string()];
+    let mut stack = vec![last(root).to_string()];
     fn usage_types(u: &PartUsage, stack: &mut Vec<String>) {
-        stack.extend(u.type_names.iter().map(|t| simple(t).to_string()));
+        stack.extend(u.type_names.iter().map(|t| last(t).to_string()));
         u.nested_parts.iter().for_each(|n| usage_types(n, stack));
     }
     while let Some(n) = stack.pop() {
@@ -815,9 +820,9 @@ fn reachable(idx: &PlIndex<'_>, root: &str) -> BTreeSet<String> {
         if !seen.insert(n) {
             continue;
         }
-        stack.extend(d.specializes.iter().map(|s| simple(s).to_string()));
+        stack.extend(d.specializes.iter().map(|s| last(s).to_string()));
         d.parts.iter().for_each(|u| usage_types(u, &mut stack));
-        stack.extend(d.variants.iter().map(|v| simple(&v.type_name).to_string()));
+        stack.extend(d.variants.iter().map(|v| last(&v.type_name).to_string()));
     }
     seen
 }
@@ -827,6 +832,14 @@ fn reachable(idx: &PlIndex<'_>, root: &str) -> BTreeSet<String> {
 /// features, unused modules and variants) with the state machines whose subject they are, packages left empty are dropped with the imports
 /// of them. Other packages (libraries, sysml-std) are kept whole.
 pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
+    let scoped = sysml_ir::scope::unique_names(model);
+    let sliced = slice(&scoped.model, scoped.name_of(product));
+    sliced
+        .map(|m| scoped.as_written(m))
+        .map_err(|e| scoped.readable(&e))
+}
+
+fn slice(model: &Model, product: &str) -> Result<Model, String> {
     let idx = PlIndex::new(model);
     if idx.role(product) != Some(PlRole::Product) {
         let known: Vec<String> = idx
@@ -864,7 +877,7 @@ pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
             PackageMember::StateDef(s) => s
                 .subject_type
                 .as_deref()
-                .map(simple)
+                .map(last)
                 .is_none_or(|t| keep.contains(t) || idx.get(t).is_none_or(|d| d.pl.is_none())),
             _ => true,
         });
@@ -903,14 +916,10 @@ pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
 /// The types a part definition is built on: what it specializes and the types of its usages.
 fn part_def_types(d: &PartDef) -> Vec<String> {
     fn usage(u: &PartUsage, out: &mut Vec<String>) {
-        out.extend(u.type_names.iter().map(|t| simple(t).to_string()));
+        out.extend(u.type_names.iter().map(|t| last(t).to_string()));
         u.nested_parts.iter().for_each(|n| usage(n, out));
     }
-    let mut out: Vec<String> = d
-        .specializes
-        .iter()
-        .map(|s| simple(s).to_string())
-        .collect();
+    let mut out: Vec<String> = d.specializes.iter().map(|s| last(s).to_string()).collect();
     d.parts.iter().for_each(|u| usage(u, &mut out));
     out
 }
@@ -955,7 +964,7 @@ fn drop_dependents(
     for d in &all {
         for s in &d.satisfies {
             satisfiers
-                .entry(simple(&s.requirement).to_string())
+                .entry(last(&s.requirement).to_string())
                 .or_default()
                 .push(d.name.clone());
         }
@@ -965,7 +974,7 @@ fn drop_dependents(
         .filter(|(_, by)| by.iter().all(|b| gone.contains(b)))
         .map(|(r, _)| r.clone())
         .collect();
-    let req_gone = |r: &str| gone_reqs.contains(simple(r));
+    let req_gone = |r: &str| gone_reqs.contains(last(r));
     packages.retain_mut(|p| {
         if pl_pkgs.contains(&p.name) {
             return true;
@@ -1003,6 +1012,11 @@ fn simple_pkg(target: &str) -> &str {
 /// tools and the design-space operators (`refute`, `trade-study`) see the products as one
 /// SysML variation.
 pub fn with_product_variation(model: &Model) -> Result<Model, String> {
+    let scoped = sysml_ir::scope::unique_names(model);
+    product_variation(&scoped.model).map(|m| scoped.as_written(m))
+}
+
+fn product_variation(model: &Model) -> Result<Model, String> {
     let idx = PlIndex::new(model);
     let products = idx.with_role(PlRole::Product);
     if products.is_empty() {

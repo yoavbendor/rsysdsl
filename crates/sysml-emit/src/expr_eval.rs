@@ -43,6 +43,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last;
 
 use sysml_core::units::{DimKind, DimVal, MsgBuf};
 use sysml_ir::{
@@ -646,10 +647,6 @@ pub struct Evaluator<'m> {
     depth: RefCell<usize>,
 }
 
-fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
-}
-
 fn merge(a: &[String], b: &[String]) -> Vec<String> {
     let mut out = a.to_vec();
     for x in b {
@@ -693,7 +690,7 @@ impl<'m> Evaluator<'m> {
     }
 
     pub fn calc(&self, name: &str) -> Option<&'m CalcDef> {
-        self.calcs.get(simple(name)).copied()
+        self.calcs.get(last(name)).copied()
     }
 
     /// Parse and evaluate `src` (requirement semantics: all arithmetic in `f64`).
@@ -811,7 +808,7 @@ impl<'m> Evaluator<'m> {
             value: x.value.map(f),
             ..x.clone()
         };
-        let n = match (simple(name), nums.as_slice()) {
+        let n = match (last(name), nums.as_slice()) {
             ("abs", [x]) => one(x, f64::abs),
             ("floor", [x]) => one(x, f64::floor),
             ("round", [x]) => one(x, f64::round),
@@ -1092,7 +1089,7 @@ pub enum AttrKind {
 }
 
 fn kind_of(type_name: Option<&str>) -> Option<AttrKind> {
-    match simple(type_name?) {
+    match last(type_name?) {
         "Boolean" => Some(AttrKind::Bool),
         "Integer" | "Natural" | "Positive" => Some(AttrKind::Int),
         "Real" | "Rational" | "Number" => Some(AttrKind::Real),
@@ -1206,7 +1203,7 @@ impl<'m> RequirementScope<'m> {
             }
             chain.push(&r.attributes);
             for s in &r.specializes {
-                if let Some(p) = index.get(simple(s)) {
+                if let Some(p) = index.get(last(s)) {
                     queue.push_back(p);
                 }
             }

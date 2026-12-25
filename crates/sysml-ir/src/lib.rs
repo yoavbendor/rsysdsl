@@ -15,7 +15,10 @@ pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
+pub mod rust_names;
 mod safety_metadata;
+pub mod scope;
+mod scope_visit;
 pub mod traits;
 pub mod usage;
 pub mod values;
@@ -56,7 +59,11 @@ pub fn __enum_value(ty: &str, label: Option<&str>, fallback: &str) -> String {
             format!("{ty}::{l}")
         }
         Some(l) => format!("{ty}::'{}'", l.trim_matches('\'')),
-        None => fallback.to_string(),
+        // `Mode::fast` of the `Mode` that `ty` is.
+        None => match fallback.strip_prefix(names::last(ty)) {
+            Some(literal) => format!("{ty}{literal}"),
+            None => fallback.to_string(),
+        },
     }
 }
 

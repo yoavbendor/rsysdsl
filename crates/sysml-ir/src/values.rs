@@ -17,7 +17,7 @@ use std::net::IpAddr;
 
 use sysml_core::units::{convert, parse_unit};
 
-pub use crate::index::{simple, Index};
+pub use crate::index::Index;
 use crate::{AttributeUsage, Multiplicity, PartDef, PartUsage, PortUsage, ValueKind};
 
 // ---------------------------------------------------------------------------------------------

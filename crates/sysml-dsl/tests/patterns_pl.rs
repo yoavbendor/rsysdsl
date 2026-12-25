@@ -226,10 +226,14 @@ fn pattern11_traits_carry_the_layering() {
     use pump_line_features::*;
     use sysml_dsl::core_contracts::PlFeature;
     assert_eq!(
-        <FeatAVariantX as PlFeature>::NAMES,
-        ["FeatAVariantX", "FeatA"]
+        <FeatAVariantX as PlFeature>::PATHS,
+        [
+            <FeatAVariantX as PlFeature>::PATH,
+            <FeatA as PlFeature>::PATH
+        ]
     );
-    assert_eq!(<FeatB as PlFeature>::EXCLUDES, ["FeatA"]);
+    let excluded = <FeatB as PlFeature>::EXCLUDES;
+    assert_eq!(excluded, [<FeatA as PlFeature>::PATH]);
     assert!(<FeatAVariantX as PlFeature>::EXCLUDES.is_empty());
 }
 

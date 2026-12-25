@@ -1,0 +1,431 @@
+//! Every place in a model that holds the name of a definition, for [`crate::scope`].
+
+use crate::scope::join;
+use crate::*;
+
+/// What stands at a visited place.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    /// The name a definition gets.
+    Definition,
+    /// The name of a definition, or a path of features that begins with one.
+    Reference,
+    Expression,
+}
+
+/// Calls `f` with the package or definition around it, the kind and the text of each place.
+pub(crate) fn visit(model: &mut Model, f: &mut dyn FnMut(&str, Place, &mut String)) {
+    for p in &mut model.packages {
+        Visitor {
+            scope: String::new(),
+            f,
+        }
+        .package(p);
+    }
+}
+
+struct Visitor<'f> {
+    scope: String,
+    f: &'f mut dyn FnMut(&str, Place, &mut String),
+}
+
+impl Visitor<'_> {
+    fn definition(&mut self, name: &mut String) {
+        (self.f)(&self.scope, Place::Definition, name);
+    }
+
+    fn refs<'a>(&mut self, names: impl IntoIterator<Item = &'a mut String>) {
+        for name in names {
+            (self.f)(&self.scope, Place::Reference, name);
+        }
+    }
+
+    fn exprs<'a>(&mut self, texts: impl IntoIterator<Item = &'a mut String>) {
+        for text in texts {
+            (self.f)(&self.scope, Place::Expression, text);
+        }
+    }
+
+    /// Visits what is inside the package or definition `name`.
+    fn inside(&mut self, name: &str, body: impl FnOnce(&mut Self)) {
+        let inner = join(&self.scope, name);
+        let outer = std::mem::replace(&mut self.scope, inner);
+        body(self);
+        self.scope = outer;
+    }
+
+    fn package(&mut self, p: &mut Package) {
+        let name = p.name.clone();
+        self.inside(&name, |v| p.members.iter_mut().for_each(|m| v.member(m)));
+    }
+
+    fn member(&mut self, m: &mut PackageMember) {
+        match m {
+            PackageMember::Package(p) => self.package(p),
+            PackageMember::PartDef(d) => self.part_def(d),
+            PackageMember::PartUsage(u) => self.part(u),
+            PackageMember::PortDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.items(&mut d.items);
+                self.attributes(&mut d.attributes);
+            }
+            PackageMember::InterfaceDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.attributes(&mut d.attributes);
+                self.refs(d.ends.iter_mut().map(|e| &mut e.type_name));
+            }
+            PackageMember::ConnectionDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.refs(d.ends.iter_mut().map(|e| &mut e.type_name));
+            }
+            PackageMember::ItemDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.attributes(&mut d.attributes);
+            }
+            PackageMember::EnumDef(d) => self.definition(&mut d.name),
+            PackageMember::AttributeDef(d) => self.attribute_def(d),
+            PackageMember::AttributeUsage(a) => self.attributes(std::slice::from_mut(a)),
+            PackageMember::MetadataDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.attributes(&mut d.attributes);
+            }
+            PackageMember::FlowDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.attributes(&mut d.attributes);
+            }
+            PackageMember::FlowUsage(u) => self.flows(std::slice::from_mut(u)),
+            PackageMember::Allocation(a) => self.allocations(std::slice::from_mut(a)),
+            _ => self.other_member(m),
+        }
+    }
+
+    /// The members that are not structure.
+    fn other_member(&mut self, m: &mut PackageMember) {
+        match m {
+            PackageMember::ActionDef(d) => self.action_def(d),
+            PackageMember::StateDef(d) => self.state_def(d),
+            PackageMember::RequirementDef(d) => self.requirement_def(d),
+            PackageMember::RequirementUsage(u) => {
+                self.definition(&mut u.name);
+                self.requirement(u);
+            }
+            PackageMember::VerificationDef(d) => {
+                self.definition(&mut d.name);
+                self.subject(&mut d.subject);
+                self.verifies(&mut d.verifies);
+            }
+            PackageMember::CalcDef(d) | PackageMember::CalcUsage(d) => self.calc(d),
+            PackageMember::AnalysisDef(d) => {
+                self.definition(&mut d.name);
+                self.refs(&mut d.specializes);
+                self.subject(&mut d.subject);
+                self.analysis_params(&mut d.params);
+                self.exprs(&mut d.assert_constraints);
+            }
+            PackageMember::AnalysisUsage(u) => {
+                self.refs(&mut u.type_name);
+                self.subject(&mut u.subject);
+                self.analysis_params(&mut u.params);
+                self.exprs(&mut u.assert_constraints);
+            }
+            PackageMember::ViewUsage(v) => self.refs(&mut v.type_name),
+            PackageMember::Satisfy(s) => self.satisfies(std::slice::from_mut(s)),
+            _ => {}
+        }
+    }
+
+    fn part_def(&mut self, d: &mut PartDef) {
+        let name = d.name.clone();
+        self.definition(&mut d.name);
+        self.refs(&mut d.specializes);
+        if let Some(pl) = &mut d.pl {
+            self.refs(&mut pl.variant_of);
+            self.refs(&mut pl.requires);
+            self.refs(&mut pl.excludes);
+        }
+        self.inside(&name, |v| {
+            d.attribute_defs.iter_mut().for_each(|a| v.attribute_def(a));
+            d.enum_defs
+                .iter_mut()
+                .for_each(|e| v.definition(&mut e.name));
+            v.attributes(&mut d.attributes);
+            d.parts.iter_mut().for_each(|p| v.part(p));
+            v.refs(d.variants.iter_mut().map(|x| &mut x.type_name));
+            v.ports(&mut d.ports);
+            v.items(&mut d.items);
+            v.performs(&mut d.performs);
+            v.connections(&mut d.connections);
+            v.allocations(&mut d.allocations);
+            d.exhibit_states.iter_mut().for_each(|s| v.state(s));
+            d.requirements.iter_mut().for_each(|r| v.requirement(r));
+            v.satisfies(&mut d.satisfies);
+            v.verifies(&mut d.verifies);
+            v.refinements(&mut d.refinements);
+            for a in &mut d.asil_decompositions {
+                v.refs([&mut a.goal, &mut a.left_part, &mut a.right_part]);
+            }
+            v.flows(&mut d.flows);
+            v.exprs(d.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
+        });
+    }
+
+    fn part(&mut self, u: &mut PartUsage) {
+        self.refs(&mut u.type_names);
+        self.exprs(&mut u.default_value);
+        self.attributes(&mut u.attributes);
+        u.nested_parts.iter_mut().for_each(|p| self.part(p));
+        self.ports(&mut u.ports);
+        self.items(&mut u.items);
+        self.performs(&mut u.performs);
+        self.connections(&mut u.connections);
+        u.requirements.iter_mut().for_each(|r| self.requirement(r));
+        u.portions.iter_mut().for_each(|p| self.portion(p));
+        self.flows(&mut u.flows);
+        self.exprs(u.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
+        self.allocations(&mut u.allocations);
+        self.satisfies(&mut u.satisfies);
+    }
+
+    fn portion(&mut self, p: &mut PortionUsage) {
+        self.refs(&mut p.type_names);
+        self.exprs(&mut p.assert_constraints);
+        self.attributes(&mut p.attributes);
+        p.parts.iter_mut().for_each(|x| self.part(x));
+        self.performs(&mut p.performs);
+        p.portions.iter_mut().for_each(|x| self.portion(x));
+    }
+
+    fn attribute_def(&mut self, d: &mut AttributeDef) {
+        self.definition(&mut d.name);
+        self.refs(&mut d.specializes);
+        self.attributes(&mut d.attributes);
+    }
+
+    fn attributes(&mut self, attributes: &mut [AttributeUsage]) {
+        for a in attributes {
+            self.refs(&mut a.type_name);
+            self.exprs(&mut a.value);
+            self.attributes(&mut a.nested_attributes);
+        }
+    }
+
+    fn ports(&mut self, ports: &mut [PortUsage]) {
+        for p in ports {
+            self.refs([&mut p.type_name]);
+            self.attributes(&mut p.attributes);
+        }
+    }
+
+    fn items(&mut self, items: &mut [DirectedItem]) {
+        self.refs(items.iter_mut().map(|i| &mut i.type_name));
+    }
+
+    fn flows(&mut self, flows: &mut [FlowUsage]) {
+        for u in flows {
+            self.refs(&mut u.item_type);
+            self.refs(&mut u.type_name);
+            self.attributes(&mut u.attributes);
+        }
+    }
+
+    fn connections(&mut self, connections: &mut [ConnectionUsage]) {
+        for c in connections {
+            self.refs(&mut c.type_name);
+            self.attributes(&mut c.attributes);
+        }
+    }
+
+    fn allocations(&mut self, allocations: &mut [AllocationUsage]) {
+        self.refs(
+            allocations
+                .iter_mut()
+                .flat_map(|a| [&mut a.from, &mut a.to]),
+        );
+    }
+
+    fn refinements(&mut self, refinements: &mut [RefinementDependency]) {
+        for r in refinements {
+            self.refs([&mut r.client, &mut r.supplier]);
+        }
+    }
+
+    fn satisfies(&mut self, satisfies: &mut [SatisfyStmt]) {
+        for s in satisfies {
+            self.refs([&mut s.requirement]);
+            self.refs(&mut s.by);
+            self.exprs(s.bindings.iter_mut().filter_map(|b| b.value.as_mut()));
+        }
+    }
+
+    fn verifies(&mut self, verifies: &mut [VerifyStmt]) {
+        for s in verifies {
+            self.refs([&mut s.requirement]);
+            self.refs(&mut s.by);
+        }
+    }
+
+    fn subject(&mut self, subject: &mut Option<SubjectDecl>) {
+        self.refs(subject.iter_mut().map(|s| &mut s.type_name));
+    }
+
+    fn requirement_def(&mut self, d: &mut RequirementDef) {
+        self.definition(&mut d.name);
+        self.refs(&mut d.specializes);
+        self.subject(&mut d.subject);
+        self.attributes(&mut d.attributes);
+        self.exprs(&mut d.require_constraints);
+        self.exprs(&mut d.assume_constraints);
+        self.refinements(&mut d.refinements);
+        d.nested_requirements
+            .iter_mut()
+            .for_each(|r| self.requirement(r));
+    }
+
+    fn requirement(&mut self, u: &mut RequirementUsage) {
+        self.refs(&mut u.type_name);
+        self.subject(&mut u.subject);
+        self.attributes(&mut u.attributes);
+        u.nested_requirements
+            .iter_mut()
+            .for_each(|r| self.requirement(r));
+        self.satisfies(&mut u.satisfies);
+        self.verifies(&mut u.verifies);
+    }
+
+    fn calc(&mut self, d: &mut CalcDef) {
+        self.definition(&mut d.name);
+        self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
+        self.exprs(d.locals.iter_mut().map(|l| &mut l.expr));
+        self.refs([&mut d.return_type]);
+        self.exprs([&mut d.result_expr]);
+        self.refs(&mut d.rate_of);
+    }
+
+    fn analysis_params(&mut self, params: &mut [AnalysisParam]) {
+        for p in params {
+            self.refs(&mut p.type_name);
+            self.exprs(&mut p.value);
+        }
+    }
+
+    fn action_def(&mut self, d: &mut ActionDef) {
+        self.definition(&mut d.name);
+        self.refs(&mut d.specializes);
+        self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
+        d.subactions.iter_mut().for_each(|a| self.action(a));
+        self.refs(d.steps.iter_mut().filter_map(|s| s.type_name.as_mut()));
+        self.refinements(&mut d.refinements);
+        self.body(&mut d.body);
+    }
+
+    fn action(&mut self, u: &mut ActionUsage) {
+        self.refs(&mut u.references);
+        self.refs(&mut u.type_name);
+        self.exprs(u.arguments.iter_mut().map(|a| &mut a.value));
+        self.refs(u.steps.iter_mut().filter_map(|s| s.type_name.as_mut()));
+        self.body(&mut u.body);
+    }
+
+    fn performs(&mut self, performs: &mut [PerformAction]) {
+        for p in performs {
+            self.refs(&mut p.action_type);
+            self.refs(&mut p.references);
+            p.detail.iter_mut().for_each(|d| self.action(d));
+        }
+    }
+
+    fn body(&mut self, body: &mut [BodyStep]) {
+        for step in body {
+            self.node(&mut step.node);
+        }
+    }
+
+    fn node(&mut self, node: &mut ActionNode) {
+        match node {
+            ActionNode::First(_) | ActionNode::Succession { .. } | ActionNode::Control { .. } => {}
+            ActionNode::Guarded { condition, .. } => self.exprs(condition),
+            ActionNode::Local {
+                type_name, value, ..
+            } => {
+                self.refs(type_name);
+                self.exprs(value);
+            }
+            ActionNode::Assign { value, .. } => self.exprs([value]),
+            ActionNode::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.exprs([condition]);
+                self.body(then_body);
+                else_body.iter_mut().for_each(|b| self.body(b));
+            }
+            ActionNode::While {
+                condition,
+                body,
+                until,
+            } => {
+                self.exprs(condition);
+                self.body(body);
+                self.exprs(until);
+            }
+            ActionNode::For { sequence, body, .. } => {
+                self.exprs([sequence]);
+                self.body(body);
+            }
+            ActionNode::Send { payload, .. } => self.exprs(payload),
+            ActionNode::Accept {
+                item_type, trigger, ..
+            } => {
+                self.refs(item_type);
+                self.exprs(trigger.iter_mut().map(|t| &mut t.expr));
+            }
+            ActionNode::Perform {
+                type_name,
+                arguments,
+                body,
+                ..
+            } => {
+                self.refs(type_name);
+                self.exprs(arguments.iter_mut().map(|a| &mut a.value));
+                self.body(body);
+            }
+        }
+    }
+
+    fn state_def(&mut self, d: &mut StateDef) {
+        self.definition(&mut d.name);
+        self.refs(&mut d.specializes);
+        self.refs(&mut d.subject_type);
+        for a in [&mut d.entry_action, &mut d.do_action, &mut d.exit_action] {
+            a.iter_mut().for_each(|a| self.action(a));
+        }
+        d.states.iter_mut().for_each(|s| self.state(s));
+        self.transitions(&mut d.transitions);
+    }
+
+    fn state(&mut self, u: &mut StateUsage) {
+        self.refs(&mut u.type_name);
+        for a in [&mut u.entry_action, &mut u.do_action, &mut u.exit_action] {
+            a.iter_mut().for_each(|a| self.action(a));
+        }
+        u.states.iter_mut().for_each(|s| self.state(s));
+        self.transitions(&mut u.transitions);
+    }
+
+    fn transitions(&mut self, transitions: &mut [Transition]) {
+        for t in transitions {
+            self.refs(&mut t.trigger);
+            self.exprs(t.timing.iter_mut().map(|t| &mut t.expr));
+            self.exprs(&mut t.guard);
+            self.exprs(&mut t.effect);
+            t.effect_action.iter_mut().for_each(|a| self.action(a));
+        }
+    }
+}

@@ -6,8 +6,8 @@ use syn::{Fields, ItemStruct, LitStr, Meta};
 
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg,
+    snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -21,7 +21,7 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
 
-    let mut specializes = Vec::new();
+    let mut specializes: Vec<RefName> = Vec::new();
     let mut subject_tok = quote!(::std::option::Option::None);
     let mut assert_constraints = Vec::new();
 
@@ -29,15 +29,12 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
         if is_sysml_attr(attr, "specializes") {
             let list: PathList = attr.parse_args()?;
             for p in list.paths {
-                specializes.push(path_to_sysml_string(&p));
+                specializes.push(RefName::of(&p));
             }
         } else if is_sysml_attr(attr, "subject") {
             let skv: KvArgs = attr.parse_args()?;
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
-            let sty = skv
-                .get_str("ty")
-                .or_else(|| skv.get_path("ty").map(|p| path_to_sysml_string(&p)))
-                .unwrap_or_default();
+            let sty = skv.get_type("ty").unwrap_or_else(|| "".into());
             subject_tok = quote!(::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
                 name: ::std::string::String::from(#sname),
                 type_name: ::std::string::String::from(#sty),

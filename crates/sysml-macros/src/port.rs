@@ -14,8 +14,8 @@ use crate::def::{args_of, field_names, has_field_fn, redefined, strip, Def};
 use crate::util::{
     analyze_rust_type, ensure_default_derives, extract_doc, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, normalize_redefines_name, parse_multiplicity_str,
-    path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg,
-    snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel, strip_sysml_attrs,
+    KvArgs, PathList, RefName,
 };
 
 pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -87,7 +87,7 @@ pub fn expand_features(
     let name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
-    let mut bases = kv.get_all_str("specializes");
+    let mut bases = Vec::from_iter(kv.get_all_str("specializes").into_iter().map(RefName::from));
     let mut base_checks = Vec::new();
     for attr in item
         .attrs
@@ -95,7 +95,7 @@ pub fn expand_features(
         .filter(|a| is_sysml_attr(a, "specializes"))
     {
         for base in attr.parse_args::<PathList>()?.paths {
-            bases.push(path_to_sysml_string(&base));
+            bases.push(RefName::of(&base));
             base_checks.push(quote!(const _: fn(&#base) = |_| {};));
         }
     }

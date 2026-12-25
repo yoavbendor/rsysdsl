@@ -23,7 +23,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, ItemStruct, LitStr, Path, Token};
 
-use crate::util::{camel_to_snake, is_sysml_attr, path_to_sysml_string, snake_to_camel};
+use crate::util::{camel_to_snake, is_sysml_attr, path_to_sysml_string, snake_to_camel, RefName};
 
 /// Which product-line attribute is being expanded.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,10 +172,10 @@ fn mark_tokens(
     requires: &[Path],
     excludes: &[Path],
 ) -> TokenStream {
-    let names = |v: &[Path]| -> Vec<String> { v.iter().map(path_to_sysml_string).collect() };
+    let names = |v: &[Path]| -> Vec<RefName> { v.iter().map(RefName::of).collect() };
     let vo = match variant_of {
         Some(p) => {
-            let s = path_to_sysml_string(p);
+            let s = RefName::of(p);
             quote!(::std::option::Option::Some(::std::string::String::from(#s)))
         }
         None => quote!(::std::option::Option::None),
@@ -312,16 +312,13 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
                 "#[sysml::feature] takes `core = C` or `variant_of = F`, not features(...)",
             )?;
             passthrough.push(quote!(abstract));
-            let names_req: Vec<TokenStream> = a
-                .requires
-                .iter()
-                .map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME))
-                .collect();
-            let names_exc: Vec<TokenStream> = a
-                .excludes
-                .iter()
-                .map(|p| quote!(<#p as #cc::SysmlPartCore>::SYSML_NAME))
-                .collect();
+            let name = ident.to_string();
+            let path = quote!(::core::concat!(::core::module_path!(), "::", #name));
+            let paths = |of: &[Path]| {
+                let paths = of.iter().map(|p| quote!(<#p as #cc::PlFeature>::PATH));
+                paths.collect::<Vec<_>>()
+            };
+            let (paths_req, paths_exc) = (paths(&a.requires), paths(&a.excludes));
             let feature_checks = a.requires.iter().chain(a.excludes.iter()).map(|p| {
                 quote!(
                     const _: fn() = || { fn f<F: #cc::PlFeature + ?Sized>() {} f::<#p>(); };
@@ -341,17 +338,18 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
                 let req = if a.requires.is_empty() {
                     quote!(<#parent as #cc::PlFeature>::REQUIRES)
                 } else {
-                    quote!(&[#(#names_req),*])
+                    quote!(&[#(#paths_req),*])
                 };
                 let exc = if a.excludes.is_empty() {
                     quote!(<#parent as #cc::PlFeature>::EXCLUDES)
                 } else {
-                    quote!(&[#(#names_exc),*])
+                    quote!(&[#(#paths_exc),*])
                 };
                 extra.push(quote! {
                     impl #cc::PlFeature for #ident {
                         type Core = #core_ty;
-                        const NAMES: &'static [&'static str] = &[<#ident as #cc::SysmlPartCore>::SYSML_NAME, <#parent as #cc::SysmlPartCore>::SYSML_NAME];
+                        const PATH: &'static str = #path;
+                        const PATHS: &'static [&'static str] = &[Self::PATH, <#parent as #cc::PlFeature>::PATH];
                         const REQUIRES: &'static [&'static str] = #req;
                         const EXCLUDES: &'static [&'static str] = #exc;
                     }
@@ -371,9 +369,10 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
                     const _: fn() = || { #cc::assert_pl_core::<#core>(); };
                     impl #cc::PlFeature for #ident {
                         type Core = #core;
-                        const NAMES: &'static [&'static str] = &[<#ident as #cc::SysmlPartCore>::SYSML_NAME];
-                        const REQUIRES: &'static [&'static str] = &[#(#names_req),*];
-                        const EXCLUDES: &'static [&'static str] = &[#(#names_exc),*];
+                        const PATH: &'static str = #path;
+                        const PATHS: &'static [&'static str] = &[Self::PATH];
+                        const REQUIRES: &'static [&'static str] = &[#(#paths_req),*];
+                        const EXCLUDES: &'static [&'static str] = &[#(#paths_exc),*];
                     }
                 });
                 (mark_tokens("feature", None, &a.requires, &a.excludes), true)
@@ -397,7 +396,7 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
             let sel: Vec<TokenStream> = a
                 .features
                 .iter()
-                .map(|f| quote!(<#f as #cc::PlFeature>::NAMES))
+                .map(|f| quote!(<#f as #cc::PlFeature>::PATHS))
                 .collect();
             for f in &a.features {
                 let fname = path_to_sysml_string(f);

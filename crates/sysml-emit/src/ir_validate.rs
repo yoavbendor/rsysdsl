@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, PackageMember};
@@ -80,6 +81,10 @@ impl IrValidationReport {
 
 /// Checks that need no library: `E001` a connection to nothing, `E002` a `satisfy` of nothing.
 pub fn validate_model_ir(model: &Model) -> IrValidationReport {
+    sysml_ir::scope::analyze(model, validate)
+}
+
+fn validate(model: &Model) -> IrValidationReport {
     let mut diags = Vec::new();
     let mut req_names: BTreeSet<String> = BTreeSet::new();
     let mut part_defs: BTreeMap<String, &sysml_ir::PartDef> = BTreeMap::new();
@@ -107,11 +112,7 @@ pub fn validate_model_ir(model: &Model) -> IrValidationReport {
             if let PackageMember::PartDef(p) = m {
                 // E002: dangling satisfy
                 for sat in &p.satisfies {
-                    let simple = sat
-                        .requirement
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or(&sat.requirement);
+                    let simple = last(&sat.requirement);
                     if !req_names.contains(&sat.requirement) && !req_names.contains(simple) {
                         diags.push(IrDiagnostic {
                             code: "E002".into(),

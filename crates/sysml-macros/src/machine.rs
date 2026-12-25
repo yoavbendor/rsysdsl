@@ -44,11 +44,12 @@ impl ActionCall {
             }
         }
         let (func, marker) = (&action.path, action_marker_path(&action.path));
+        let type_name = crate::util::element_name(&marker, "SysmlActionCore");
         let last = func.segments.last().map(|s| s.ident.to_string());
         let name = snake_to_camel(&last.unwrap_or_default());
         Ok(Self {
             usage: quote! {
-                ::sysml_dsl::ir::perform_usage::<#marker>(#owner, #name, &[#(#values),*])
+                ::sysml_dsl::ir::perform_usage::<#marker>(#type_name, #owner, #name, &[#(#values),*])
             },
             rust: quote!({ #(#lets)* #func(#(#args),*); }),
             marker,

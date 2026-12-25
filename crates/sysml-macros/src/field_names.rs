@@ -3,14 +3,14 @@
 //! ones (`target.bootTimeS`); the types they name tell, when the model is built, the real ones.
 
 use proc_macro2::{TokenStream, TokenTree};
-use quote::{quote, quote_spanned};
+use quote::{quote, quote_spanned, ToTokens};
 use syn::spanned::Spanned;
 use syn::{
     Attribute, BinOp, Expr, ExprLit, Fields, ItemStruct, Lit, LitStr, Member, Meta, Path, Type,
 };
 
 use crate::units_check::field_units;
-use crate::util::{is_quantity_type, is_sysml_attr, snake_to_camel};
+use crate::util::{element_name, is_quantity_type, is_sysml_attr, snake_to_camel, RefName};
 
 /// `event` is a word of SysML: in an expression it is `'event'`.
 pub fn quoted(name: &str) -> String {
@@ -86,19 +86,47 @@ pub(crate) fn name_in(attr: &Attribute) -> Option<String> {
 
 /// Around a Rust path in a SysML expression, until [`Roots::text`] looks its name up.
 const PATH: char = '\u{1}';
+/// Before a path that is an item or a calc, and not a value of an enum.
+const ITEM: char = '+';
+const CALC: char = '=';
 
 /// `Mode::Boost`, a value of a `#[sysml::enum_def]`.
 pub fn enum_value(path: &Path) -> String {
     format!("{PATH}{}{PATH}", quote!(#path))
 }
 
+/// The name of the item `path`.
+pub fn item_name(path: &Path) -> String {
+    format!("{PATH}{ITEM}{}{PATH}", quote!(#path))
+}
+
+/// The name of the calc with the marker `path`.
+pub fn calc_name(path: &Path) -> String {
+    format!("{PATH}{CALC}{}{PATH}", quote!(#path))
+}
+
 /// The types of the names in scope of an expression.
 #[derive(Default, Clone)]
-pub struct Roots(Vec<(String, Path)>);
+pub struct Roots {
+    types: Vec<(String, Path)>,
+    /// Paths that expressions name, with their place in the source for the errors of `rustc`.
+    named: Vec<Path>,
+}
 
 impl Roots {
+    pub fn name(&mut self, path: Path) {
+        self.named.push(path);
+    }
+
+    fn parse(&self, path: &str) -> Path {
+        let named = self.named.iter().find(|p| quote!(#p).to_string() == path);
+        let parsed = || syn::parse_str(path).expect("written by the functions above");
+        named.cloned().unwrap_or_else(parsed)
+    }
+
     pub fn add(&mut self, sysml: &str, ty: Option<&Path>) {
-        self.0.extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
+        self.types
+            .extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
     }
 
     /// A parameter, if its type is a modeled one.
@@ -115,7 +143,7 @@ impl Roots {
     /// `sysml` after `accept after`: `unit` is what the number needs behind it.
     pub fn after_text(&self, sysml: &str, unit: &TokenStream) -> TokenStream {
         let text = self.text(sysml);
-        let roots = self.0.iter().map(
+        let roots = self.types.iter().map(
             |(root, ty)| quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS)),
         );
         quote!(::sysml_dsl::ir::after_text(#text, #unit, &[#(#roots),*]))
@@ -138,7 +166,7 @@ impl Roots {
                     false => "payload",
                 };
                 let name = field.to_string();
-                let known = self.0.iter().find(|(r, _)| r == root);
+                let known = self.types.iter().find(|(r, _)| r == root);
                 checks.extend(known.map(|(_, ty)| {
                     quote_spanned! {f.span()=>
                         const _: () = ::sysml_dsl::core_contracts::assert_in_seconds(
@@ -152,10 +180,27 @@ impl Roots {
         }
     }
 
+    /// Code for the SysML of a path between two [`PATH`].
+    fn path_text(&self, path: &str) -> TokenStream {
+        let escaped = |name| quote!(::sysml_dsl::ir::names::escape_qualified(&::std::string::String::from(#name)));
+        if let Some(item) = path.strip_prefix(ITEM) {
+            return escaped(RefName::of(&self.parse(item)).to_token_stream());
+        }
+        if let Some(calc) = path.strip_prefix(CALC) {
+            return escaped(element_name(&self.parse(calc), "SysmlCalcCore"));
+        }
+        let path = self.parse(path);
+        let mut ty = path.clone();
+        ty.segments.pop();
+        ty.segments.pop_punct();
+        let name = element_name(&ty, "SysmlEnumCore");
+        quote!(::std::format!("{}::{}", #name, #path.__sysml_literal()))
+    }
+
     /// A SysML expression, as code for its text (a `String`).
     pub fn text(&self, sysml: &str) -> TokenStream {
         let used = |root: &str| sysml.contains(&format!("{root}."));
-        let roots = self.0.iter().filter(|(root, _)| used(root));
+        let roots = self.types.iter().filter(|(root, _)| used(root));
         let roots: Vec<TokenStream> = roots
             .map(|(root, ty)| {
                 quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::RENAMED))
@@ -168,15 +213,8 @@ impl Roots {
         let paths = sysml.split(PATH).skip(1).step_by(2);
         let values = paths.map(|path| {
             let marked = format!("{PATH}{path}{PATH}");
-            let path: Path = syn::parse_str(path).expect("written by `enum_value`");
-            let mut ty = path.clone();
-            ty.segments.pop();
-            ty.segments.pop_punct();
-            quote!(.replace(#marked, &::std::format!(
-                "{}::{}",
-                <#ty as ::sysml_dsl::core_contracts::SysmlEnumCore>::SYSML_NAME,
-                #path.__sysml_literal(),
-            )))
+            let text = self.path_text(path);
+            quote!(.replace(#marked, &#text))
         });
         quote!(#text #(#values)*)
     }

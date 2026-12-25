@@ -9,7 +9,7 @@ use crate::def::{args_of, redefined};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
     normalize_redefines_name, parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str,
-    snake_to_camel, KvArgs,
+    snake_to_camel, KvArgs, RefName,
 };
 
 /// One field with its `#[sysml::attr]`.
@@ -144,7 +144,7 @@ impl Attr<'_> {
         // `attribute mass :> ISQ::mass` does not also say `: Real`.
         let typed_by_other = !subsets.is_empty() || !redefines.is_empty() || keywordless;
         let type_name = match self.explicit_type() {
-            Some(t) => Some(t).filter(|t| !t.is_empty()),
+            Some(t) => Some(t.into()).filter(|t: &RefName| !t.is_empty()),
             None => (!typed_by_other).then_some(rust_type),
         };
         let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
@@ -166,7 +166,7 @@ impl Attr<'_> {
     fn is_text(&self) -> bool {
         match self.explicit_type() {
             Some(t) => matches!(t.as_str(), "String" | "ScalarValues::String"),
-            None => analyze_rust_type(self.ty).0 == "String",
+            None => &*analyze_rust_type(self.ty).0 == "String",
         }
     }
 
@@ -199,16 +199,19 @@ impl Attr<'_> {
         let path = args.get_path("value").or_else(|| args.get_path("default"));
         let Some((path, v)) = path.and_then(|p| enum_literal_value(&p).map(|v| (p, text(v))))
         else {
-            return quote_opt_str(&None);
+            return quote!(::std::option::Option::None);
         };
         // An enum variant with `#[sysml::name("802.11b")]` is referred to by that name: `enum_def`
         // gives the label through an inherent method; any other type falls back to the trait, and
         // to the name derived here.
-        let ty = path.segments[path.segments.len() - 2].ident.to_string();
+        let mut ty = path.clone();
+        ty.segments.pop();
+        ty.segments.pop_punct();
+        let ty = RefName::of(&ty);
         quote!(::std::option::Option::Some({
             #[allow(unused_imports)]
             use ::sysml_dsl::core_contracts::SysmlEnumLabelFallback as _;
-            ::sysml_dsl::ir::__enum_value(#ty, (#path).__sysml_label(), #v)
+            ::sysml_dsl::ir::__enum_value(&::std::string::String::from(#ty), (#path).__sysml_label(), #v)
         }))
     }
 

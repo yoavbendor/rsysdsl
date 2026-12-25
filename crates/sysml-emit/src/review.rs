@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{
@@ -620,10 +621,6 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-fn simple_name(raw: &str) -> &str {
-    raw.rsplit("::").next().unwrap_or(raw)
-}
-
 fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     fn walk(pkg: &Package, out: &mut BTreeSet<String>) {
@@ -679,7 +676,7 @@ fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
         let trimmed = req.trim();
         if !trimmed.is_empty() {
             out.insert(trimmed.to_string());
-            out.insert(simple_name(trimmed).to_string());
+            out.insert(last(trimmed).to_string());
         }
     }
     fn walk(pkg: &Package, out: &mut BTreeSet<String>) {
@@ -739,15 +736,15 @@ fn cross_view_and_hygiene_findings(
 
     fn record_action_usage(au: &ActionUsage, used: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
-            used.insert(simple_name(ty).to_string());
+            used.insert(last(ty).to_string());
         }
         for st in &au.steps {
             if let Some(ty) = &st.type_name {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for ty in sysml_ir::performed_types(&au.body) {
-            used.insert(simple_name(ty).to_string());
+            used.insert(last(ty).to_string());
         }
     }
 
@@ -763,7 +760,7 @@ fn cross_view_and_hygiene_findings(
         }
         for tr in &su.transitions {
             if let Some(ev) = &tr.trigger {
-                used.insert(simple_name(ev).to_string());
+                used.insert(last(ev).to_string());
             }
         }
         for child in &su.states {
@@ -774,7 +771,7 @@ fn cross_view_and_hygiene_findings(
     fn walk_portion(po: &PortionUsage, used: &mut BTreeSet<String>) {
         for pf in &po.performs {
             if let Some(ty) = &pf.action_type {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for sub in &po.parts {
@@ -788,22 +785,22 @@ fn cross_view_and_hygiene_findings(
     fn walk_part_usage(u: &PartUsage, used: &mut BTreeSet<String>) {
         for pt in &u.ports {
             if !pt.type_name.is_empty() {
-                used.insert(simple_name(&pt.type_name).to_string());
+                used.insert(last(&pt.type_name).to_string());
             }
         }
         for it in &u.items {
             if !it.type_name.is_empty() {
-                used.insert(simple_name(&it.type_name).to_string());
+                used.insert(last(&it.type_name).to_string());
             }
         }
         for fl in &u.flows {
             if let Some(ty) = &fl.item_type {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for pf in &u.performs {
             if let Some(ty) = &pf.action_type {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for sub in &u.nested_parts {
@@ -817,22 +814,22 @@ fn cross_view_and_hygiene_findings(
     fn walk_part(p: &PartDef, used: &mut BTreeSet<String>) {
         for pf in &p.performs {
             if let Some(ty) = &pf.action_type {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for pt in &p.ports {
             if !pt.type_name.is_empty() {
-                used.insert(simple_name(&pt.type_name).to_string());
+                used.insert(last(&pt.type_name).to_string());
             }
         }
         for it in &p.items {
             if !it.type_name.is_empty() {
-                used.insert(simple_name(&it.type_name).to_string());
+                used.insert(last(&it.type_name).to_string());
             }
         }
         for fl in &p.flows {
             if let Some(ty) = &fl.item_type {
-                used.insert(simple_name(ty).to_string());
+                used.insert(last(ty).to_string());
             }
         }
         for st in &p.exhibit_states {
@@ -859,20 +856,20 @@ fn cross_view_and_hygiene_findings(
                 }
                 PackageMember::ActionDef(a) => {
                     for s in &a.specializes {
-                        used.insert(simple_name(s).to_string());
+                        used.insert(last(s).to_string());
                     }
                     for p in &a.params {
-                        used.insert(simple_name(&p.type_name).to_string());
+                        used.insert(last(&p.type_name).to_string());
                     }
                     for sub in &a.subactions {
                         record_action_usage(sub, used);
                     }
                     for ty in sysml_ir::performed_types(&a.body) {
-                        used.insert(simple_name(ty).to_string());
+                        used.insert(last(ty).to_string());
                     }
                     for st in &a.steps {
                         if let Some(ty) = &st.type_name {
-                            used.insert(simple_name(ty).to_string());
+                            used.insert(last(ty).to_string());
                         }
                     }
                 }
@@ -881,10 +878,10 @@ fn cross_view_and_hygiene_findings(
                         port_defs.push((pkg.name.clone(), p.name.clone()));
                     }
                     for s in &p.specializes {
-                        used.insert(simple_name(s).to_string());
+                        used.insert(last(s).to_string());
                     }
                     for it in &p.items {
-                        used.insert(simple_name(&it.type_name).to_string());
+                        used.insert(last(&it.type_name).to_string());
                     }
                 }
                 PackageMember::ItemDef(i) => {
@@ -892,12 +889,12 @@ fn cross_view_and_hygiene_findings(
                         item_defs.push((pkg.name.clone(), i.name.clone()));
                     }
                     for s in &i.specializes {
-                        used.insert(simple_name(s).to_string());
+                        used.insert(last(s).to_string());
                     }
                 }
                 PackageMember::InterfaceDef(i) => {
                     for e in &i.ends {
-                        used.insert(simple_name(&e.type_name).to_string());
+                        used.insert(last(&e.type_name).to_string());
                     }
                 }
                 PackageMember::PartDef(p) => walk_part(p, used),
@@ -914,7 +911,7 @@ fn cross_view_and_hygiene_findings(
                     }
                     for tr in &s.transitions {
                         if let Some(ev) = &tr.trigger {
-                            used.insert(simple_name(ev).to_string());
+                            used.insert(last(ev).to_string());
                         }
                     }
                     for child in &s.states {

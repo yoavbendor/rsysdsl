@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last_bare;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, Package, PackageMember, RequirementDef};
@@ -157,14 +158,6 @@ fn is_library_pkg(pkg: &Package) -> bool {
         || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
 }
 
-fn simple_name(raw: &str) -> &str {
-    raw.rsplit("::")
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_matches('\'')
-}
-
 struct ReqEntry<'a> {
     pkg_name: String,
     qpkg: String,
@@ -229,7 +222,7 @@ fn req_matches_ref(entry: &ReqEntry<'_>, raw: &str, case_insensitive: bool) -> b
         }
         false
     } else {
-        let simp = simple_name(trimmed);
+        let simp = last_bare(trimmed);
         eq(simp, &entry.def.name) || entry.def.short_name.as_deref().is_some_and(|s| eq(simp, s))
     }
 }
@@ -271,7 +264,7 @@ fn match_constraint_id_to_reqs(cid: &str, reqs: &[ReqEntry<'_>]) -> Vec<usize> {
         .filter(|&i| req_matches_ref(&reqs[i], req_part, true))
         .collect();
     if hits.is_empty() && req_part.contains("::") {
-        let simp = simple_name(req_part);
+        let simp = last_bare(req_part);
         hits = (0..reqs.len())
             .filter(|&i| req_matches_ref(&reqs[i], simp, true))
             .collect();
@@ -294,7 +287,7 @@ fn match_constraint_id_to_reqs(cid: &str, reqs: &[ReqEntry<'_>]) -> Vec<usize> {
 fn has_direct_refinement(a: &ReqEntry<'_>, b: &ReqEntry<'_>) -> bool {
     let refines_one_way = |src: &ReqEntry<'_>, dst: &ReqEntry<'_>| -> bool {
         let via_refine = src.def.refinements.iter().any(|rf| {
-            let client = simple_name(&rf.client);
+            let client = last_bare(&rf.client);
             let client_ok = rf.client.trim().is_empty()
                 || client == src.def.name
                 || src.def.short_name.as_deref() == Some(client);
@@ -340,6 +333,17 @@ fn relationship_rank(rel: &str) -> u8 {
 /// Analyze requirement co-dependence across structural bindings, budgets, states/safety,
 /// logic statements, `what-if` sensitivity drivers, and `refute` UNSAT cores.
 pub fn compute_codependence(
+    model_name: impl Into<String>,
+    model: &Model,
+    req_queries: &[String],
+    delta_pct: f64,
+) -> CodependenceReport {
+    sysml_ir::scope::analyze(model, |model| {
+        codependence(model_name, model, req_queries, delta_pct)
+    })
+}
+
+fn codependence(
     model_name: impl Into<String>,
     model: &Model,
     req_queries: &[String],

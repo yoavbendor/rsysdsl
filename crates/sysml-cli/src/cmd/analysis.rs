@@ -9,11 +9,10 @@ use sysml_emit::{
     render_refute_markdown, render_trade_study_markdown, render_what_if_markdown, BudgetLimits,
     KgExport, ModelAspect, ReconcileSeverity, RefuteLimits,
 };
-use sysml_lift::lift_sysml_units;
 
 use crate::{
-    load_files_or_builtin, load_model, print_json, product_line_cmd, read_units_with_std,
-    report_unclassified, resolve_builtin_model, trace_log, LintFormat,
+    lifted_model, load_files_or_builtin, load_model, print_json, product_line_cmd,
+    read_units_with_std, report_unclassified, resolve_builtin_model, trace_log, LintFormat,
 };
 
 pub(crate) fn cmd_elevate(
@@ -233,14 +232,13 @@ pub(crate) fn cmd_reconcile(
         }
     };
     let model = if !files.is_empty() {
-        let units = match read_units_with_std(files) {
-            Ok(u) => u,
+        match read_units_with_std(files).and_then(|units| lifted_model(&units)) {
+            Ok(m) => m,
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
-        };
-        lift_sysml_units(&units).model
+        }
     } else {
         match resolve_builtin_model(model_name) {
             Ok(m) => m,
@@ -277,14 +275,13 @@ pub(crate) fn cmd_budget(
     pretty: bool,
 ) -> ExitCode {
     let model = if !files.is_empty() {
-        let units = match read_units_with_std(files) {
-            Ok(u) => u,
+        match read_units_with_std(files).and_then(|units| lifted_model(&units)) {
+            Ok(m) => m,
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
-        };
-        lift_sysml_units(&units).model
+        }
     } else {
         match resolve_builtin_model(model_name) {
             Ok(m) => m,

@@ -5,9 +5,8 @@ use quote::quote;
 use syn::{Attribute, Field, Ident, Meta, Path};
 
 use crate::util::{
-    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, path_to_sysml_string,
-    quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel, specialized, strip_sysml_attrs,
-    KvArgs,
+    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, quote_opt_str,
+    quote_vec_str, reflect_cfg, snake_to_camel, specialized, strip_sysml_attrs, KvArgs, RefName,
 };
 
 /// A definition as its attributes describe it.
@@ -29,7 +28,7 @@ impl Def {
             .or_else(|| args.get_str("name"))
             .unwrap_or_else(|| ident.to_string());
         let bases = specialized(attrs)?;
-        let base_names: Vec<String> = bases.iter().map(path_to_sysml_string).collect();
+        let base_names: Vec<RefName> = bases.iter().map(RefName::of).collect();
         Ok(Self {
             reflect: reflect_cfg(has_no_std_mode(&args, attrs)),
             doc: quote_opt_str(&extract_doc(attrs)),

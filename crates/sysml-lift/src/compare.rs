@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use sysml_ir::*;
 
 use crate::lift::lift_sysml_units;
+use sysml_ir::scope::unique_names;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticGraph {
@@ -756,8 +757,11 @@ pub fn compare_sysml_roundtrip(
     let orig_lift = lift_sysml_units(original_units);
     let reemit_lift = lift_sysml_units(reemitted_units);
 
-    let og = extract_semantic_graph(&orig_lift.model);
-    let rg = extract_semantic_graph(&reemit_lift.model);
+    // By what the names mean: `Motor` in one text can be `Left::Motor` in the other.
+    let original = unique_names(&orig_lift.model).with_paths();
+    let reemitted = unique_names(&reemit_lift.model).with_paths();
+    let og = extract_semantic_graph(&original);
+    let rg = extract_semantic_graph(&reemitted);
 
     macro_rules! diffs {
         ($($set:ident)*) => { vec![$(diff_set(stringify!($set), &og.$set, &rg.$set)),*] };
@@ -772,7 +776,7 @@ pub fn compare_sysml_roundtrip(
         metadata_defs flow_defs safety
     );
     categories.insert(1, diff_imports(&og.imports, &rg.imports));
-    let (of, rf) = (fields(&orig_lift.model), fields(&reemit_lift.model));
+    let (of, rf) = (fields(&original), fields(&reemitted));
     categories.push(diff_set("fields", &of, &rf));
 
     let total_original_facts: usize = categories.iter().map(|c| c.original_count).sum();

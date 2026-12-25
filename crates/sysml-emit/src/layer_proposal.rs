@@ -84,6 +84,25 @@ pub fn find_products(
     explicit: &[String],
     variation: Option<&str>,
 ) -> Result<(Vec<String>, String), String> {
+    let scoped = sysml_ir::scope::unique_names(model);
+    let explicit = names_of(&scoped, explicit);
+    let variation = variation.map(|v| scoped.name_of(v));
+    let found = products_of(&scoped.model, &explicit, variation);
+    let (products, source) = found.map_err(|e| scoped.readable(&e))?;
+    let products = products.iter().map(|p| scoped.readable(p)).collect();
+    Ok((products, scoped.readable(&source)))
+}
+
+fn names_of(scoped: &sysml_ir::scope::Scoped, names: &[String]) -> Vec<String> {
+    let name = |n: &String| scoped.name_of(n).to_string();
+    names.iter().map(name).collect()
+}
+
+fn products_of(
+    model: &Model,
+    explicit: &[String],
+    variation: Option<&str>,
+) -> Result<(Vec<String>, String), String> {
     let idx = RoleIndex::new(model);
     if !explicit.is_empty() {
         if let Some(missing) = explicit.iter().find(|p| idx.get(p).is_none()) {
@@ -151,6 +170,11 @@ fn own_attributes(idx: &RoleIndex<'_>, product: &str) -> Vec<String> {
 
 /// The proposal for `products` (from [`find_products`]).
 pub fn propose_layers(model: &Model, products: &[String], source: &str) -> LayerProposal {
+    let products = names_of(&sysml_ir::scope::unique_names(model), products);
+    sysml_ir::scope::analyze(model, |model| layers(model, &products, source))
+}
+
+fn layers(model: &Model, products: &[String], source: &str) -> LayerProposal {
     let idx = RoleIndex::new(model);
     let per: BTreeMap<&String, BTreeMap<String, String>> =
         products.iter().map(|p| (p, usages(&idx, p))).collect();

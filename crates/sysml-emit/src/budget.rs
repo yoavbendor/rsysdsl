@@ -7,6 +7,7 @@
 //! silent pass.
 
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage};
@@ -571,7 +572,7 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
     fn collect_usage_types(u: &PartUsage, used: &mut BTreeSet<String>) {
         if !u.is_ref {
             for t in &u.type_names {
-                used.insert(t.rsplit("::").next().unwrap_or(t).to_string());
+                used.insert(last(t).to_string());
             }
         }
         for n in &u.nested_parts {
@@ -588,7 +589,7 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
                     }
                     for v in &p.variants {
                         let t = &v.type_name;
-                        used.insert(t.rsplit("::").next().unwrap_or(t).to_string());
+                        used.insert(last(t).to_string());
                     }
                 }
                 PackageMember::PartUsage(u) if !u.is_ref => {
@@ -609,7 +610,7 @@ fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
     let specialized: BTreeSet<String> = user_part_defs(model)
         .iter()
         .flat_map(|p| p.specializes.iter())
-        .map(|t| t.rsplit("::").next().unwrap_or(t).to_string())
+        .map(|t| last(t).to_string())
         .collect();
     let candidates: Vec<&PartDef> = concrete_user_parts(model)
         .into_iter()
@@ -700,6 +701,10 @@ pub(crate) fn root_names(model: &Model) -> Vec<String> {
 /// never reached from a root are listed as `uninstantiated` (not summed). Without any root the
 /// rollup falls back to one count per definition and every limited domain is `incomplete`.
 pub fn analyze_budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
+    sysml_ir::scope::analyze(model, |model| budgets(model, limits))
+}
+
+fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
     let idx = RoleIndex::new(model);
     let mut accs: [DomainAcc; 4] = Default::default();
     let mut time = DomainAcc::default();

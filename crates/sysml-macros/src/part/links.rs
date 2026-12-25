@@ -9,7 +9,9 @@ use syn::{Expr, Ident, Path, Type};
 use super::args::{AllocateArgs, BindArg, BindTarget, ConnectArgs, End, PerformArgs, ReqLinkArgs};
 use super::fields::FieldsOut;
 use super::Expanded;
-use crate::util::{path_to_sysml_string, quote_opt_str, snake_to_camel, KvArgs};
+use crate::util::{
+    element_name, path_to_sysml_string, quote_opt_str, snake_to_camel, KvArgs, RefName,
+};
 
 /// `#[sysml::perform(name: Action)]`.
 pub fn performs(ident: &Ident, list: &[PerformArgs]) -> Expanded {
@@ -20,7 +22,7 @@ pub fn performs(ident: &Ident, list: &[PerformArgs]) -> Expanded {
             .clone()
             .unwrap_or_else(|| snake_to_camel(&p.local_name.to_string()));
         let path = &p.action_path;
-        let action = path_to_sysml_string(path);
+        let action = RefName::of(path);
         out.model.push(quote! {
             ::sysml_dsl::ir::PerformAction {
                 name: ::std::option::Option::Some(::std::string::String::from(#name)),
@@ -62,9 +64,7 @@ pub fn satisfies(ident: &Ident, list: &[ReqLinkArgs]) -> syn::Result<Expanded> {
         let asserted = s.asserted;
         let name = match &s.raw_req_name {
             Some(raw) => quote!(::std::string::String::from(#raw)),
-            None => {
-                quote!(::std::string::String::from(<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
-            }
+            None => element_name(req, "SysmlRequirementCore"),
         };
         // A binding needs the typed form: its redefinitions resolve against the requirement def.
         let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty();
@@ -114,10 +114,11 @@ pub fn verifies(ident: &Ident, list: &[ReqLinkArgs]) -> Expanded {
     let mut out = Expanded::default();
     for v in list {
         let req = &v.req_path;
+        let name = element_name(req, "SysmlRequirementCore");
         let by = quote_opt_str(&v.by);
         out.model.push(quote! {
             ::sysml_dsl::ir::VerifyStmt {
-                requirement: ::std::string::String::from(<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME),
+                requirement: #name,
                 by: #by,
             }
         });
@@ -261,8 +262,9 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
             true => quote!(Interface),
             false => quote!(Connection),
         };
-        let interface = c.interface_path.as_ref().map(path_to_sysml_string);
-        let type_name = quote_opt_str(&interface.or_else(|| c.connection_type.clone()));
+        let interface = c.interface_path.as_ref().map(RefName::of);
+        let type_name =
+            quote_opt_str(&interface.or_else(|| c.connection_type.clone().map(RefName::from)));
         out.model.push(quote! {
             ::sysml_dsl::ir::ConnectionUsage {
                 kind: ::sysml_dsl::ir::ConnectionKind::#kind,
@@ -421,7 +423,7 @@ fn inline_state(name: &str, state: &Path) -> TokenStream {
 }
 
 fn typed_state(name: &str, state: &Path) -> TokenStream {
-    let type_name = path_to_sysml_string(state);
+    let type_name = RefName::of(state);
     quote! {
         ::sysml_dsl::ir::StateUsage {
             name: ::std::string::String::from(#name),

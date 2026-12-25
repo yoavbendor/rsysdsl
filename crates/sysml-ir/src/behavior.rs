@@ -288,12 +288,18 @@ fn qualify(expr: &str, hidden: &[&str], owner: &str) -> String {
     out
 }
 
-/// `action name : A { ... }` with these values for its parameters (for generated code).
+/// `action name : A { ... }` with these values for its parameters (for generated code);
+/// `type_name` is how the package refers to `A`.
 #[doc(hidden)]
-pub fn perform_node<A: SysmlAction>(owner: &str, name: &str, values: &[String]) -> ActionNode {
+pub fn perform_node<A: SysmlAction>(
+    type_name: String,
+    owner: &str,
+    name: &str,
+    values: &[String],
+) -> ActionNode {
     ActionNode::Perform {
         name: name.into(),
-        type_name: Some(A::SYSML_NAME.into()),
+        type_name: Some(type_name),
         arguments: bind::<A>(owner, values),
         body: Vec::new(),
     }
@@ -301,10 +307,15 @@ pub fn perform_node<A: SysmlAction>(owner: &str, name: &str, values: &[String]) 
 
 /// The same as an entry, do, exit or effect action.
 #[doc(hidden)]
-pub fn perform_usage<A: SysmlAction>(owner: &str, name: &str, values: &[String]) -> ActionUsage {
+pub fn perform_usage<A: SysmlAction>(
+    type_name: String,
+    owner: &str,
+    name: &str,
+    values: &[String],
+) -> ActionUsage {
     ActionUsage {
         name: name.into(),
-        type_name: Some(A::SYSML_NAME.into()),
+        type_name: Some(type_name),
         arguments: bind::<A>(owner, values),
         ..ActionUsage::default()
     }

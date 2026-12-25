@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::names::last;
 use crate::values::Feature;
 use crate::{
     AttributeUsage, Model, Multiplicity, PackageMember, PartDef, PartUsage, PortUsage,
@@ -28,10 +29,6 @@ pub struct Index<'a> {
     pub system_parts: Vec<&'a PartUsage>,
     /// Trees already built, by definition and nesting depth.
     trees: RefCell<HashMap<(String, usize), Rc<Feature>>>,
-}
-
-pub fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
 }
 
 impl<'a> Index<'a> {
@@ -89,7 +86,7 @@ impl<'a> Index<'a> {
     }
 
     fn specializes(&self, name: &str) -> Vec<String> {
-        match self.defs.get(simple(name)) {
+        match self.defs.get(last(name)) {
             Some(DefRef::Part(d)) => d.specializes.clone(),
             Some(DefRef::Attrs(_, s)) => s.to_vec(),
             None => Vec::new(),
@@ -98,7 +95,7 @@ impl<'a> Index<'a> {
 
     /// True when `ty` is `base` or specializes it (transitively).
     pub fn is_a(&self, ty: &str, base: &str) -> bool {
-        let mut stack = vec![simple(ty).to_string()];
+        let mut stack = vec![last(ty).to_string()];
         let mut seen = 0;
         while let Some(t) = stack.pop() {
             if t == base {
@@ -109,7 +106,7 @@ impl<'a> Index<'a> {
                 break;
             }
             for s in self.specializes(&t) {
-                stack.push(simple(&s).to_string());
+                stack.push(last(&s).to_string());
             }
         }
         false
@@ -121,7 +118,7 @@ impl<'a> Index<'a> {
     }
 
     fn def_tree_depth(&self, name: &str, depth: usize) -> Rc<Feature> {
-        let key = (simple(name).to_string(), depth);
+        let key = (last(name).to_string(), depth);
         if let Some(t) = self.trees.borrow().get(&key) {
             return t.clone();
         }
@@ -135,7 +132,7 @@ impl<'a> Index<'a> {
         if depth > 32 {
             return t;
         }
-        let Some(d) = self.defs.get(simple(name)) else {
+        let Some(d) = self.defs.get(last(name)) else {
             return t;
         };
         match d {
@@ -162,8 +159,8 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        t.ty = Some(simple(name).to_string());
-        if self.library.contains(simple(name)) {
+        t.ty = Some(last(name).to_string());
+        if self.library.contains(last(name)) {
             not_redefined(&mut t);
         }
         t
@@ -173,20 +170,20 @@ impl<'a> Index<'a> {
         let Some(key) = a
             .name
             .clone()
-            .or_else(|| a.redefines.first().map(|r| simple(r).to_string()))
+            .or_else(|| a.redefines.first().map(|r| last(r).to_string()))
         else {
             return;
         };
         let node = t.entry(&key);
         if let Some(ty) = &a.type_name {
-            if node.ty.as_deref() != Some(simple(ty)) {
+            if node.ty.as_deref() != Some(last(ty)) {
                 let base = self.def_tree_depth(ty, depth + 1);
                 node.overlay(&base);
-                node.ty = Some(simple(ty).to_string());
+                node.ty = Some(last(ty).to_string());
             }
         }
         if let Some(sub) = a.subsets.first() {
-            if let (Some(src), Some(name)) = (t.kids.get(simple(sub)).cloned(), &a.name) {
+            if let (Some(src), Some(name)) = (t.kids.get(last(sub)).cloned(), &a.name) {
                 let node = t.entry(name);
                 let mut merged = src;
                 merged.is_collection = false;
@@ -198,7 +195,7 @@ impl<'a> Index<'a> {
         let key = a
             .name
             .clone()
-            .or_else(|| a.redefines.first().map(|r| simple(r).to_string()))
+            .or_else(|| a.redefines.first().map(|r| last(r).to_string()))
             .unwrap();
         let node = t.kids.get_mut(&key).unwrap();
         if let Some(v) = &a.value {
@@ -207,7 +204,7 @@ impl<'a> Index<'a> {
             node.redefined |= !a.redefines.is_empty() && value != node.value;
             node.value = value;
         }
-        node.subsets = a.subsets.iter().map(|s| simple(s).to_string()).collect();
+        node.subsets = a.subsets.iter().map(|s| last(s).to_string()).collect();
         node.optional = is_optional(&a.multiplicity) && a.value.is_none();
         if a.multiplicity.as_ref().is_some_and(|m| m.upper != "1") {
             node.is_collection = true;
@@ -221,7 +218,7 @@ impl<'a> Index<'a> {
         let Some(key) = pu
             .name
             .clone()
-            .or_else(|| pu.redefines.first().map(|r| simple(r).to_string()))
+            .or_else(|| pu.redefines.first().map(|r| last(r).to_string()))
         else {
             return;
         };
@@ -229,14 +226,14 @@ impl<'a> Index<'a> {
         if let Some(ty) = pu.type_names.first() {
             let mut base = Feature::clone(&self.def_tree_depth(ty, depth + 1));
             base.overlay(&node);
-            base.ty = Some(simple(ty).to_string());
+            base.ty = Some(last(ty).to_string());
             base.order = node.order;
             node = base;
         }
-        if let Some(src) = pu.subsets.first().and_then(|s| t.kids.get(simple(s))) {
+        if let Some(src) = pu.subsets.first().and_then(|s| t.kids.get(last(s))) {
             node = subset(src, node);
         }
-        node.subsets = pu.subsets.iter().map(|s| simple(s).to_string()).collect();
+        node.subsets = pu.subsets.iter().map(|s| last(s).to_string()).collect();
         node.optional = is_optional(&pu.multiplicity);
         node.is_part = !pu.is_ref || node.is_part;
         if pu.multiplicity.as_ref().is_some_and(|m| m.upper != "1") {
@@ -261,7 +258,7 @@ impl<'a> Index<'a> {
     fn apply_port(&self, t: &mut Feature, p: &PortUsage, depth: usize) {
         let key = if p.name.is_empty() {
             match p.redefines.first() {
-                Some(r) => simple(r).to_string(),
+                Some(r) => last(r).to_string(),
                 None => return,
             }
         } else {
@@ -269,7 +266,7 @@ impl<'a> Index<'a> {
         };
         let mut node = take(t, &key, &p.redefines);
         if let Some(sub) = p.subsets.first() {
-            if let Some(src) = t.kids.get(simple(sub)) {
+            if let Some(src) = t.kids.get(last(sub)) {
                 node = subset(src, node);
             }
         }
@@ -279,7 +276,7 @@ impl<'a> Index<'a> {
             base.order = node.order;
             node = base;
         }
-        node.subsets = p.subsets.iter().map(|s| simple(s).to_string()).collect();
+        node.subsets = p.subsets.iter().map(|s| last(s).to_string()).collect();
         node.optional = is_optional(&p.multiplicity);
         node.is_port = true;
         if p.multiplicity.as_ref().is_some_and(|m| m.upper != "1") {
@@ -334,7 +331,7 @@ fn is_optional(m: &Option<Multiplicity>) -> bool {
 /// Removes the feature `key` from `t`, or the one it redefines under a new name.
 fn take(t: &mut Feature, key: &str, redefines: &[String]) -> Feature {
     let order = t.next_order();
-    let old = redefines.first().map(|r| simple(r)).filter(|r| *r != key);
+    let old = redefines.first().map(|r| last(r)).filter(|r| *r != key);
     match (t.kids.remove(key), old.and_then(|r| t.kids.remove(r))) {
         (Some(own), _) => own,
         (None, Some(mut renamed)) => {

@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;
+use sysml_ir::names::{last, last_bare, written};
 use sysml_ir::{
     AllocationUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, PlRole,
     RequirementDef, RequirementUsage, SatisfyStmt, StateDef, VerificationDef,
@@ -85,14 +86,6 @@ fn is_library_pkg(pkg: &Package) -> bool {
         || pkg.name == "ISO26262Metadata"
         || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
         || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
-}
-
-fn simple_name(raw: &str) -> &str {
-    raw.rsplit("::")
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_matches('\'')
 }
 
 struct IndexedModel<'a> {
@@ -234,7 +227,7 @@ impl<'a> TargetReq<'a> {
             }
             false
         } else {
-            let simp = simple_name(trimmed);
+            let simp = last_bare(trimmed);
             simp == self.def.name || self.def.short_name.as_deref() == Some(simp)
         }
     }
@@ -250,7 +243,7 @@ impl<'a> TargetReq<'a> {
         }
         let trimmed = raw.trim();
         if !trimmed.contains("::") {
-            let simp = simple_name(trimmed);
+            let simp = last_bare(trimmed);
             if let Some(ty) = local_usage_map
                 .get(simp)
                 .or_else(|| global_usage_map.get(simp))
@@ -271,10 +264,17 @@ fn find_target_reqs<'a>(idx: &'a IndexedModel<'a>, query: &str) -> Vec<TargetReq
             .short_name
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case(q) || s.eq_ignore_ascii_case(q_unquoted));
-        let name_match = rdef.name.eq_ignore_ascii_case(q);
-        let qname_match = format!("{qpkg}::{}", rdef.name).eq_ignore_ascii_case(q)
-            || format!("{pkg_name}::{}", rdef.name).eq_ignore_ascii_case(q);
-        if short_match || name_match || qname_match {
+        let matches = |name: &str| {
+            [
+                name.to_string(),
+                format!("{qpkg}::{name}"),
+                format!("{pkg_name}::{name}"),
+            ]
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(q))
+        };
+        let name_match = matches(&rdef.name) || matches(written(&rdef.name));
+        if short_match || name_match {
             out.push(TargetReq {
                 pkg_name,
                 qpkg,
@@ -299,7 +299,7 @@ fn child_usage_to_type(
             return;
         }
         for sp in &pd.specializes {
-            if let Some(parent) = part_defs_by_name.get(simple_name(sp)) {
+            if let Some(parent) = part_defs_by_name.get(last_bare(sp)) {
                 collect(parent, part_defs_by_name, visited, out);
             }
         }
@@ -307,9 +307,9 @@ fn child_usage_to_type(
             let uname = pu
                 .name
                 .as_deref()
-                .or_else(|| pu.redefines.first().map(|r| simple_name(r)));
+                .or_else(|| pu.redefines.first().map(|r| last_bare(r)));
             if let (Some(name), Some(ty)) = (uname, pu.type_names.first()) {
-                out.insert(name.to_string(), simple_name(ty).to_string());
+                out.insert(name.to_string(), last_bare(ty).to_string());
             }
         }
     }
@@ -328,7 +328,7 @@ fn resolve_part_path_to_def(
     if trimmed.is_empty() {
         return start_part.map(|p| p.name.clone());
     }
-    let direct = simple_name(trimmed);
+    let direct = last_bare(trimmed);
     if start_part.is_none() && part_defs_by_name.contains_key(direct) {
         return Some(direct.to_string());
     }
@@ -350,8 +350,8 @@ fn resolve_part_path_to_def(
         if let Some(ty) = cmap.get(seg) {
             last_resolved = Some(ty.clone());
             cur_def = part_defs_by_name.get(ty.as_str()).copied();
-        } else if part_defs_by_name.contains_key(simple_name(seg)) {
-            let ty = simple_name(seg).to_string();
+        } else if part_defs_by_name.contains_key(last_bare(seg)) {
+            let ty = last_bare(seg).to_string();
             last_resolved = Some(ty.clone());
             cur_def = part_defs_by_name.get(ty.as_str()).copied();
         } else {
@@ -485,7 +485,7 @@ fn walk_part_usage(
     let pu_type_def = pu
         .type_names
         .first()
-        .and_then(|t| part_defs_by_name.get(simple_name(t)).copied());
+        .and_then(|t| part_defs_by_name.get(last_bare(t)).copied());
     let pu_label = pu
         .name
         .clone()
@@ -566,7 +566,7 @@ fn specializes_any(
         }
         if let Some(d) = part_defs_by_name.get(&cur) {
             for sp in &d.specializes {
-                stack.push(simple_name(sp).to_string());
+                stack.push(last_bare(sp).to_string());
             }
         }
     }
@@ -580,7 +580,7 @@ fn endpoint_maps_to_impacted(
     impacted_part_defs: &BTreeSet<String>,
 ) -> bool {
     let trimmed = ep.trim();
-    if impacted_part_defs.contains(simple_name(trimmed)) {
+    if impacted_part_defs.contains(last_bare(trimmed)) {
         return true;
     }
     let mut segs = trimmed.split('.');
@@ -616,6 +616,14 @@ fn endpoint_maps_to_impacted(
 
 /// Compute deterministic requirement change-impact ("blast radius") analysis across `model`.
 pub fn compute_blast_radius(
+    model_name: impl Into<String>,
+    model: &Model,
+    req_query: &str,
+) -> BlastRadiusReport {
+    sysml_ir::scope::analyze(model, |model| blast_radius(model_name, model, req_query))
+}
+
+fn blast_radius(
     model_name: impl Into<String>,
     model: &Model,
     req_query: &str,
@@ -714,7 +722,7 @@ pub fn compute_blast_radius(
 
     // 2a. Refinements upstream & transitive downstream (cycle-safe)
     for rf in &target.def.refinements {
-        let client = simple_name(&rf.client);
+        let client = last_bare(&rf.client);
         if rf.client.trim().is_empty()
             || client == target.def.name
             || target.def.short_name.as_deref() == Some(client)
@@ -865,7 +873,7 @@ pub fn compute_blast_radius(
         .filter_map(|(_, pu)| {
             Some((
                 pu.name.as_ref()?.clone(),
-                simple_name(pu.type_names.first()?).to_string(),
+                last_bare(pu.type_names.first()?).to_string(),
             ))
         })
         .collect();
@@ -876,7 +884,7 @@ pub fn compute_blast_radius(
             .iter()
             .any(|t| t.matches_ref(&s.requirement, &pkg_map, &idx.global_usage_map))
         {
-            let pkg_short = qpkg.rsplit("::").next().unwrap_or(qpkg);
+            let pkg_short = last(qpkg);
             let label = s.by.clone().unwrap_or_else(|| pkg_short.to_string());
             let resolved_def = s.by.as_deref().and_then(|by| {
                 let root = by.split('.').next().unwrap_or(by).trim();
@@ -934,8 +942,8 @@ pub fn compute_blast_radius(
                 if let Some(act) = perf
                     .action_type
                     .as_deref()
-                    .map(simple_name)
-                    .or_else(|| perf.references.as_deref().map(simple_name))
+                    .map(last_bare)
+                    .or_else(|| perf.references.as_deref().map(last_bare))
                     .or(perf.name.as_deref())
                 {
                     allocated_actions.insert(act.to_string());
@@ -967,7 +975,7 @@ pub fn compute_blast_radius(
                     let conn_name = c
                         .name
                         .clone()
-                        .or_else(|| c.type_name.as_deref().map(|t| simple_name(t).to_string()))
+                        .or_else(|| c.type_name.as_deref().map(|t| last_bare(t).to_string()))
                         .unwrap_or_else(|| format!("{from_ep}->{to_ep}"));
                     connected_neighbors.insert(ConnectedNeighbor {
                         via_assembly: asm.name.clone(),
@@ -995,8 +1003,8 @@ pub fn compute_blast_radius(
                     let flow_name = f
                         .name
                         .clone()
-                        .or_else(|| f.item_type.as_deref().map(|t| simple_name(t).to_string()))
-                        .or_else(|| f.type_name.as_deref().map(|t| simple_name(t).to_string()))
+                        .or_else(|| f.item_type.as_deref().map(|t| last_bare(t).to_string()))
+                        .or_else(|| f.type_name.as_deref().map(|t| last_bare(t).to_string()))
                         .unwrap_or_else(|| format!("{from_ep}->{to_ep}"));
                     connected_neighbors.insert(ConnectedNeighbor {
                         via_assembly: asm.name.clone(),
@@ -1069,7 +1077,7 @@ pub fn compute_blast_radius(
     // 3c. Affected states
     let mut affected_states = BTreeSet::new();
     for (_, _, sd) in &idx.state_defs {
-        if let Some(st) = sd.subject_type.as_deref().map(simple_name) {
+        if let Some(st) = sd.subject_type.as_deref().map(last_bare) {
             if impacted_part_defs.contains(st) || owning_assemblies.contains(st) {
                 affected_states.insert(sd.name.clone());
             }
@@ -1081,7 +1089,7 @@ pub fn compute_blast_radius(
                 let sname = st
                     .type_name
                     .as_deref()
-                    .map(simple_name)
+                    .map(last_bare)
                     .unwrap_or(&st.name)
                     .to_string();
                 affected_states.insert(sname);
@@ -1148,11 +1156,11 @@ pub fn compute_blast_radius(
             }
             let root_pd = idx
                 .part_defs_by_name
-                .get(simple_name(&bb.part))
+                .get(last_bare(&bb.part))
                 .copied()
                 .or_else(|| {
                     pkg_part_usage_map
-                        .get(simple_name(&bb.part))
+                        .get(last_bare(&bb.part))
                         .and_then(|ty| idx.part_defs_by_name.get(ty.as_str()).copied())
                 });
             let Some(root_pd) = root_pd else {
@@ -1187,7 +1195,7 @@ pub fn compute_blast_radius(
                     }
                     if let Some(child_pd) = ep.type_name.as_deref().and_then(|t| {
                         idx.part_defs_by_name
-                            .get(simple_name(t))
+                            .get(last_bare(t))
                             .copied()
                             .or_else(|| role_idx.get(t))
                     }) {

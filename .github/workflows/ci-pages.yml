@@ -116,6 +116,7 @@ jobs:
         run: |
           python3 scripts/unused-public.py
           python3 scripts/long-functions.py
+          python3 scripts/one-name-rule.py
           python3 scripts/readme-counts.py
           cargo check --workspace --tests --message-format short 2>&1 | tee /tmp/check.log
           if grep -q "warning" /tmp/check.log; then exit 1; fi
@@ -249,7 +250,7 @@ jobs:
         run: |
           python3 scripts/build-network-live.py crates/sysml-net/sysml/NetSensorsRef.sysml -o _site/network-live.html
           python3 scripts/check-network-live.py _site/network-live.html
-          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 5900 -o _site/network-live-rolling.html
+          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 5000 -o _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html --serve target/release/rsysdsl
 

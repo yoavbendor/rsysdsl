@@ -26,7 +26,7 @@ use crate::util::{
     analyze_rust_type, build_auto_default_impl, comment_tokens, ensure_default_derives,
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 use args::{AllocateArgs, ConnectArgs, PerformRef};
 
@@ -245,7 +245,7 @@ fn part_def(
     let comments = comment_tokens(&item.attrs)?;
     let refinements = refinement_tokens(&item.attrs, sysml_name)?;
     let tbd = crate::tbd::tbd_vec_tokens(&item.attrs)?;
-    let bases: Vec<String> = attrs.specializes.iter().map(path_to_sysml_string).collect();
+    let bases: Vec<RefName> = attrs.specializes.iter().map(RefName::of).collect();
     let bases = quote_vec_str(&bases);
     let fields::FieldsOut {
         attributes,
@@ -371,7 +371,7 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
         .unwrap_or_else(|| item.ident.to_string());
 
     let base_path = kv.get_path("of");
-    let spec_names: Vec<String> = base_path.iter().map(path_to_sysml_string).collect();
+    let spec_names: Vec<RefName> = base_path.iter().map(RefName::of).collect();
 
     let mut variant_tokens = Vec::new();
     let mut variant_checks = Vec::new();

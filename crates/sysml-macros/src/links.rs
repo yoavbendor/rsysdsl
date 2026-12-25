@@ -12,22 +12,25 @@ use syn::punctuated::Punctuated;
 use syn::{Expr, ExprLit, Ident, Lit, LitStr, Member, Path, Token};
 
 use crate::part::expr_chain_to_sysml;
-use crate::util::{path_to_sysml_string, quote_opt_str, snake_to_camel};
+use crate::util::{path_to_sysml_string, quote_opt_str, snake_to_camel, RefName};
 
 /// `flow = Stream` (a Rust type) or `flow = "Stream"` (a name only).
 struct TypeRef {
     path: Option<Path>,
-    name: String,
+    name: RefName,
 }
 
 impl Parse for TypeRef {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         if input.peek(LitStr) {
             let name = input.parse::<LitStr>()?.value();
-            return Ok(Self { path: None, name });
+            return Ok(Self {
+                path: None,
+                name: name.into(),
+            });
         }
         let path: Path = input.parse()?;
-        let name = path_to_sysml_string(&path);
+        let name = RefName::of(&path);
         Ok(Self {
             path: Some(path),
             name,
