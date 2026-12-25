@@ -506,15 +506,8 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
             ast::ValueKind::Default => ValueKind::Default,
             ast::ValueKind::DefaultInitial => ValueKind::DefaultInitial,
         };
-        match &fv.expr.kind {
-            ast::ExprKind::Bracket { target, arg } if is_unit(arg) => {
-                let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
-                let unit_raw = print_expr_source(arg, Dialect::Sysml);
-                let unit_clean = clean_lifted_unit(&unit_raw);
-                (vk, Some(val_str.into()), Some(unit_clean))
-            }
-            _ => (vk, Some(formula(&fv.expr)), None),
-        }
+        let (value, unit) = value_and_unit(&fv.expr);
+        (vk, Some(value), unit)
     } else {
         (ValueKind::Bound, None, None)
     };
@@ -607,6 +600,27 @@ fn is_unit(e: &ast::Expr) -> bool {
         ast::ExprKind::Unary { operand, .. } => is_unit(operand),
         _ => false,
     }
+}
+
+/// `2.5 [kg]` as `2.5` and `kg`. SysML reads `-1 [ms]` as minus (1 ms); here it is -1 and `ms`.
+fn value_and_unit(e: &ast::Expr) -> (Formula, Option<String>) {
+    let (sign, quantity) = match &e.kind {
+        ast::ExprKind::Unary {
+            op: ast::UnaryOp::Minus,
+            operand,
+        } => ("-", &**operand),
+        _ => ("", e),
+    };
+    let ast::ExprKind::Bracket { target, arg } = &quantity.kind else {
+        return (formula(e), None);
+    };
+    let is_literal = matches!(target.kind, ast::ExprKind::Literal(_));
+    if !is_unit(arg) || !(sign.is_empty() || is_literal) {
+        return (formula(e), None);
+    }
+    let value = strip_one_group(print_expr_source(target, Dialect::Sysml));
+    let unit = clean_lifted_unit(&print_expr_source(arg, Dialect::Sysml));
+    (format!("{sign}{value}").into(), Some(unit))
 }
 
 pub(crate) fn clean_lifted_unit(raw: &str) -> String {

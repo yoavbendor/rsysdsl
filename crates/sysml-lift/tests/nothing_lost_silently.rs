@@ -220,3 +220,25 @@ fn what_is_lifted_is_written() {
         assert!(diff.fidelity_ok, "{fields:#?}\n{}", written[0].1);
     }
 }
+
+/// `-1 [ms]` is a number and its unit, as `1 [ms]` is. A sum is neither.
+#[test]
+fn a_negative_number_keeps_its_unit() {
+    for (value, expected) in [
+        ("1 [ms]", ("1", Some("ms"))),
+        ("-1 [ms]", ("-1", Some("ms"))),
+        ("-40.5 [degC]", ("-40.5", Some("degC"))),
+        ("(a + b) [ms]", ("a + b", Some("ms"))),
+        ("-(a + b) [ms]", ("-(a + b) [ms]", None)),
+        ("1 [ms] + 2 [s]", ("1 [ms] + 2 [s]", None)),
+    ] {
+        let text = format!("package P {{ part def D {{ attribute x = {value}; }} }}");
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+        let sysml_ir::PackageMember::PartDef(d) = &report.model.packages[0].members[0] else {
+            panic!("{:?}", report.model);
+        };
+        let x = &d.attributes[0];
+        let found = (x.value.as_deref().unwrap(), x.unit.as_deref());
+        assert_eq!(found, expected, "{value}");
+    }
+}
