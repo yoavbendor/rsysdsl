@@ -1,5 +1,3 @@
-// Two packages with the same names for definitions of every kind, as `sysml-dsl/tests/same_names_everywhere.rs`
-// writes them.
 package Left {
     private import ScalarValues::*;
 
@@ -128,6 +126,32 @@ package Left {
         } then on;
     }
 
+    verification def Listen {
+        doc /* Looks at the other fan. */
+        objective {
+            verify requirement : Right::Quiet;
+        }
+    }
+
+    action def SpinTwice {
+        in fan : Right::Fan;
+        doc /* Turns, then turns again. */
+        action again : Right::Spin;
+        first start;
+        then action 'first' : Right::Spin;
+        then done;
+    }
+
+    action def SpinFast :> Right::Spin {
+        doc /* Moves more air. */
+    }
+
+    connection def Pair {
+        doc /* Between two horns of the other kind. */
+        end part one : Right::Fan;
+        end part other : Fan;
+    }
+
     part def QuietFan :> Right::Fan {
         doc /* A kind of the other fan. */
         satisfy requirement : Right::Quiet;
@@ -144,6 +168,7 @@ package Left {
         item beep : Right::Beep;
         perform action spin : Right::Spin;
         interface wire : Right::Wire connect horn to ear;
+        flow of Right::Beep from horn.beep to ear.beep;
     }
 }
 

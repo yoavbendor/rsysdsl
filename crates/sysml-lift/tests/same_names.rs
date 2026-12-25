@@ -197,9 +197,9 @@ fn each_action_keeps_its_own_steps() {
 }
 
 /// Every kind of definition and every way to refer to one, through Rust that `rustc` compiles.
-#[test]
-fn definitions_of_every_kind_keep_their_meaning_in_rust() {
-    let mut model = model(include_str!("models/same_names.sysml"));
+/// SysML to Rust, compiled and run, and back to SysML.
+fn survives_rust(name: &str, source: &str) {
+    let mut model = model(source);
     model.packages.retain(|p| !p.name.starts_with("SysmlStd"));
     let options = sysml_lift::CodegenOptions {
         emit_main_emitter: true,
@@ -207,9 +207,21 @@ fn definitions_of_every_kind_keep_their_meaning_in_rust() {
     };
     let (rust, dropped) = sysml_lift::generate_rust_dsl_with_drops(&model, &options);
     assert!(dropped.is_empty(), "{dropped:#?}");
-    let unit = |text: String| [("fans.sysml".to_string(), text)];
+    let unit = |text: String| [(format!("{name}.sysml"), text)];
     let before = unit(sysml_emit::emit_model(&model));
-    let after = unit(common::run_generated("same_names_everywhere", &rust));
+    let after = unit(common::run_generated(name, &rust));
     let diff = sysml_lift::compare_sysml_roundtrip(&before, &after);
     assert!(diff.lossless, "{diff:#?}\n{}", after[0].1);
+}
+
+#[test]
+fn definitions_of_every_kind_keep_their_meaning_in_rust() {
+    let source = include_str!("models/same_names.sysml");
+    survives_rust("same_names_everywhere", source);
+}
+
+#[test]
+fn definitions_in_nested_packages_keep_their_meaning_in_rust() {
+    let source = include_str!("models/same_names_nested.sysml");
+    survives_rust("same_names_nested", source);
 }

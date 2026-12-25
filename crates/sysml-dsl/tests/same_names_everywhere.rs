@@ -160,6 +160,37 @@ pub mod left {
         On,
     }
 
+    /// Looks at the other fan.
+    #[sysml::verification]
+    #[sysml::verify(crate::right::Quiet)]
+    pub struct Listen {}
+
+    /// Turns, then turns again.
+    #[sysml::action]
+    #[sysml::step(first: crate::right::Spin)]
+    #[sysml::subaction(name = "again", action = crate::right::Spin)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct SpinTwice {
+        #[sysml::in_param]
+        pub fan: crate::right::Fan,
+    }
+
+    /// Moves more air.
+    #[sysml::action]
+    #[sysml::specializes(crate::right::Spin)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct SpinFast {}
+
+    /// Between two horns of the other kind.
+    #[sysml::connection]
+    #[derive(Debug, Clone, Default)]
+    pub struct Pair {
+        #[sysml::end]
+        pub one: crate::right::Fan,
+        #[sysml::end]
+        pub other: Fan,
+    }
+
     /// A kind of the other fan.
     #[sysml::part]
     #[sysml::specializes(crate::right::Fan)]
@@ -170,6 +201,7 @@ pub mod left {
     /// Fans of both packages.
     #[sysml::part]
     #[sysml::perform(spin: crate::right::Spin)]
+    #[sysml::flows(of = crate::right::Beep, from = horn.beep, to = ear.beep)]
     #[sysml::connect(interface = crate::right::Wire, name = "wire", from = horn, to = ear)]
     #[derive(Debug, Clone, Default)]
     pub struct Cabinet {
@@ -305,6 +337,13 @@ fn each_reference_means_what_the_rust_code_names() {
         "ref part target : Right::Fan;",
         "entry action stop : Right::Stop {",
         "accept payload : Right::Beep do action stop : Right::Stop {",
+        "verify requirement : Right::Quiet;",
+        "action 'first' : Right::Spin;",
+        "action again : Right::Spin;",
+        "in fan : Right::Fan;",
+        "action def SpinFast :> Right::Spin {",
+        "end part one : Right::Fan;",
+        "end part other : Fan;",
         "part def QuietFan :> Right::Fan {",
         "satisfy requirement : Right::Quiet;",
         "attribute mode : Right::Mode default Right::Mode::fast;",
@@ -316,9 +355,22 @@ fn each_reference_means_what_the_rust_code_names() {
         "item beep : Right::Beep;",
         "perform action spin : Right::Spin;",
         "interface wire : Right::Wire connect horn to ear;",
+        "flow of Right::Beep from horn.beep to ear.beep;",
     ] {
         assert!(text.contains(line), "`{line}` is not in\n{text}");
     }
+}
+
+/// `sysml-lift/tests/same_names.rs` takes the text through Rust and back.
+/// `UPDATE_FIXTURE=1 cargo test -p sysml-dsl --test same_names_everywhere` rewrites it.
+#[test]
+fn the_lifter_tests_have_this_text() {
+    let path = "../sysml-lift/tests/models/same_names.sysml";
+    if std::env::var_os("UPDATE_FIXTURE").is_some() {
+        std::fs::write(path, text()).expect("written");
+    }
+    let fixture = std::fs::read_to_string(path).expect("the fixture");
+    assert_eq!(fixture, text());
 }
 
 /// Nothing in it can mean two definitions, and a reader finds the same ones.
