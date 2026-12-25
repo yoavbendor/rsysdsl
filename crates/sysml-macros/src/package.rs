@@ -158,6 +158,11 @@ struct Reader {
     members: Vec<TokenStream>,
     /// Code that hands the package's requirements and calcs to the IR-agreement tests.
     probes: Vec<TokenStream>,
+    /// Its full path in the model.
+    path: String,
+    /// The names of its definitions, and the code that tells each type its path.
+    own: Vec<String>,
+    paths: Vec<Item>,
 }
 
 /// The error for an item that has no place in a model.
@@ -173,7 +178,7 @@ fn has(attrs: &[Attribute], name: &str) -> bool {
 }
 
 impl Reader {
-    fn new(kv: &KvArgs) -> syn::Result<Self> {
+    fn new(kv: &KvArgs, path: String) -> syn::Result<Self> {
         let layer = kv.get_str("layer").map(|name| {
             LAYERS.into_iter().find(|(layer, _)| *layer == name).ok_or_else(|| {
                 syn::Error::new(
@@ -188,7 +193,23 @@ impl Reader {
             imports: Vec::new(),
             members: Vec::new(),
             probes: Vec::new(),
+            path,
+            own: Vec::new(),
+            paths: Vec::new(),
         })
+    }
+
+    /// The Rust type `ty` is the definition `name` of this package.
+    fn define(&mut self, ty: &Ident, name: String) {
+        let path = format!("{}::{name}", self.path);
+        let reflect = reflect_cfg(self.is_no_std);
+        self.paths.push(syn::parse_quote! {
+            #reflect
+            impl ::sysml_dsl::ir::rust_names::Defined for #ty {
+                const PATH: &'static str = #path;
+            }
+        });
+        self.own.push(name);
     }
 
     fn read_imports(&mut self, attrs: &[Attribute]) -> syn::Result<()> {
@@ -283,6 +304,7 @@ impl Reader {
                 ": annotate with a `#[sysml::*]` macro or move outside the model package",
             );
         };
+        self.define(id, definition_name(attrs, id)?);
         self.members.push(member);
         Ok(())
     }
@@ -292,6 +314,7 @@ impl Reader {
         if attrs.iter().any(is_inline) {
             return Ok(()); // It is written where a part has it.
         }
+        self.define(id, definition_name(attrs, id)?);
         self.members.push(if has(attrs, "data") {
             quote!(#id::__sysml_members())
         } else if has(attrs, "state") {
@@ -310,7 +333,9 @@ impl Reader {
         Ok(())
     }
 
-    fn package(&mut self, m: &ItemMod) -> syn::Result<()> {
+    fn package(&mut self, m: &mut ItemMod) -> syn::Result<()> {
+        let path = &self.path;
+        m.attrs.push(syn::parse_quote!(#[sysml::inside(#path)]));
         let id = &m.ident;
         if !has(&m.attrs, "package") {
             return leak(
@@ -330,6 +355,8 @@ impl Reader {
         let id = &f.sig.ident;
         if has(&f.attrs, "calc") {
             let marker = format_ident!("__sysml_calc_marker_{id}");
+            let name = definition_name(&f.attrs, id)?;
+            self.define(&marker, name);
             self.mark_no_std(&mut f.attrs);
             if crate::calc::calc_probe_supported(f) {
                 self.probes
@@ -339,6 +366,9 @@ impl Reader {
                 .push(defined(&marker, "CalcDef", "SysmlCalc", "calc_def"));
         } else if has(&f.attrs, "action") {
             let marker = format_ident!("__sysml_action_marker_{id}");
+            let pascal = format_ident!("{}", snake_to_pascal(&id.to_string()));
+            let name = definition_name(&f.attrs, &pascal)?;
+            self.define(&marker, name);
             self.mark_no_std(&mut f.attrs);
             self.members
                 .push(defined(&marker, "ActionDef", "SysmlAction", "action_def"));
@@ -351,6 +381,24 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+/// The SysML name of a definition: `#[sysml::name = ".."]`, `name = ".."` in its own attribute, or
+/// the Rust one.
+fn definition_name(attrs: &[Attribute], id: &Ident) -> syn::Result<String> {
+    if let Some(name) = extract_sysml_name_override(attrs)? {
+        return Ok(name);
+    }
+    let of_sysml = |a: &&Attribute| {
+        a.path()
+            .segments
+            .first()
+            .is_some_and(|s| s.ident == "sysml")
+    };
+    let own = attrs.iter().find(of_sysml);
+    let args = own.and_then(|a| a.parse_args::<KvArgs>().ok());
+    let name = args.and_then(|kv| kv.get_str("name"));
+    Ok(name.unwrap_or_else(|| id.to_string()))
 }
 
 /// The member that a type defines through its trait: `PartDef(<Tank as SysmlPart>::part_def())`.
@@ -410,10 +458,14 @@ fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
 pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
     let comments = comment_tokens(&item.attrs)?;
-    let mut reader = Reader::new(&kv)?;
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| snake_to_pascal(&item.ident.to_string()));
+    // Written by the package around this one.
+    let outer = item.attrs.iter().find(|a| is_sysml_attr(a, "inside"));
+    let outer = outer.map(|a| a.parse_args::<LitStr>()).transpose()?;
+    let path = outer.map_or(String::new(), |o| o.value() + "::") + &sysml_name;
+    let mut reader = Reader::new(&kv, path)?;
     reader.read_imports(&item.attrs)?;
 
     let (mut source_errors, mut logic_errors) = (None, None);
@@ -432,6 +484,7 @@ pub fn expand_package(args: TokenStream, mut item: ItemMod) -> syn::Result<Token
             reader.item(sub)?;
         }
         reader.members.extend(links);
+        items.append(&mut reader.paths);
         items.extend(builders(&kv, &item.attrs, &sysml_name, &comments, &reader)?);
     }
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
@@ -454,23 +507,28 @@ fn builders(
         members,
         imports,
         probes,
+        path,
+        own,
         ..
     } = reader;
     let package = syn::parse2(quote! {
         /// Deterministically builds the `sysml_ir::Package` IR for this module.
         #rcfg
         pub fn sysml_package() -> ::sysml_dsl::ir::Package {
-            #[allow(unused_mut)]
-            let mut __members: ::std::vec::Vec<::sysml_dsl::ir::PackageMember> = ::std::vec::Vec::new();
-            #(::sysml_dsl::ir::PackageMembers::add_to(#members, &mut __members);)*
-            ::sysml_dsl::ir::Package {
-                name: ::std::string::String::from(#sysml_name),
-                is_library: #is_library,
-                doc: #doc,
-                comments: ::std::vec![#(#comments),*],
-                imports: ::std::vec![#(#imports),*],
-                members: __members,
-            }
+            ::sysml_dsl::ir::rust_names::build(#path, &[#(#own),*], || {
+                #[allow(unused_mut)]
+                let mut __members: ::std::vec::Vec<::sysml_dsl::ir::PackageMember> = ::std::vec::Vec::new();
+                #(::sysml_dsl::ir::PackageMembers::add_to(#members, &mut __members);)*
+                ::sysml_dsl::ir::Package {
+                    name: ::std::string::String::from(#sysml_name),
+                    is_library: #is_library,
+                    doc: #doc,
+                    comments: ::std::vec![#(#comments),*],
+                    imports: ::std::vec![#(#imports),*],
+                    members: __members,
+                    ..::std::default::Default::default()
+                }
+            })
         }
     })?;
     let compiled_probes = syn::parse2(quote! {

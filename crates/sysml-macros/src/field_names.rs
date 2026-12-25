@@ -10,7 +10,7 @@ use syn::{
 };
 
 use crate::units_check::field_units;
-use crate::util::{is_quantity_type, is_sysml_attr, snake_to_camel};
+use crate::util::{element_name, is_quantity_type, is_sysml_attr, snake_to_camel};
 
 /// `event` is a word of SysML: in an expression it is `'event'`.
 pub fn quoted(name: &str) -> String {
@@ -172,9 +172,10 @@ impl Roots {
             let mut ty = path.clone();
             ty.segments.pop();
             ty.segments.pop_punct();
+            let name = element_name(&ty, "SysmlEnumCore");
             quote!(.replace(#marked, &::std::format!(
                 "{}::{}",
-                <#ty as ::sysml_dsl::core_contracts::SysmlEnumCore>::SYSML_NAME,
+                #name,
                 #path.__sysml_literal(),
             )))
         });

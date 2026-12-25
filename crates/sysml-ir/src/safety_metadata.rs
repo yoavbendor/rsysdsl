@@ -55,5 +55,6 @@ pub fn iso26262_metadata_package() -> Package {
                 ], ..Default::default()
             }),
         ],
+        ..Package::default()
     }
 }

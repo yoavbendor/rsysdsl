@@ -11,10 +11,10 @@ use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::part::ReqLinkArgs;
 use crate::units_check::check_requirement_dims;
 use crate::util::{
-    analyze_rust_type, build_auto_default_impl, ensure_default_derives, extract_doc,
-    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, path_to_sysml_string,
-    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
-    strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, build_auto_default_impl, element_name, ensure_default_derives, extract_doc,
+    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, quote_opt_str,
+    quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs,
+    PathList, RefName,
 };
 
 /// The fields of a requirement, by their Rust names.
@@ -159,7 +159,7 @@ impl SafetyGoal {
 /// `#[sysml::subject(name = "vehicle", ty = Vehicle)]`.
 struct Subject {
     name: String,
-    type_name: String,
+    type_name: RefName,
     /// The type, when it is given in Rust.
     path: Option<Path>,
 }
@@ -169,9 +169,9 @@ impl Subject {
         let args: KvArgs = attr.parse_args()?;
         let name = args.get_str("name");
         let path = args.get_path("ty");
-        let type_name = path.as_ref().map(path_to_sysml_string);
+        let type_name = path.as_ref().map(RefName::of);
         Ok(type_name
-            .or_else(|| args.get_str("ty"))
+            .or_else(|| args.get_str("ty").map(RefName::from))
             .map(|type_name| Self {
                 name: name.unwrap_or_else(|| "subject".to_string()),
                 type_name,
@@ -378,7 +378,7 @@ fn requirement_def(
     let short_name = quote_opt_str(&short_name);
     let rationale = attrs.rationale.clone().or_else(|| kv.get_str("rationale"));
     let rationale = quote_opt_str(&rationale);
-    let bases: Vec<String> = attrs.specializes.iter().map(path_to_sysml_string).collect();
+    let bases: Vec<RefName> = attrs.specializes.iter().map(RefName::of).collect();
     let bases = quote_vec_str(&bases);
     let mut attributes = Vec::new();
     for field in &item.fields {
@@ -427,7 +427,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| lower_first(&item.ident.to_string()));
 
-    let mut subject: Option<(String, String)> = None;
+    let mut subject: Option<(String, RefName)> = None;
     let mut subject_check = quote!();
     let mut satisfies = Vec::new();
     let mut verifies = Vec::new();
@@ -437,11 +437,11 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
             let skv: KvArgs = attr.parse_args()?;
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
             if let Some(sp) = skv.get_path("ty") {
-                let stype = path_to_sysml_string(&sp);
+                let stype = RefName::of(&sp);
                 subject_check = quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#sp>(); }; };
                 subject = Some((sname, stype));
             } else if let Some(st) = skv.get_str("ty") {
-                subject = Some((sname, st));
+                subject = Some((sname, st.into()));
             }
         } else if is_sysml_attr(attr, "satisfy") {
             let s: ReqLinkArgs = attr.parse_args()?;
@@ -502,7 +502,7 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
         let req_expr = if let Some(raw) = &s.raw_req_name {
             quote!(::std::string::String::from(#raw))
         } else {
-            quote!(::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME))
+            element_name(rpath, "SysmlRequirementCore")
         };
         if let Some(b) = s.bindings.first() {
             return Err(syn::Error::new_spanned(
@@ -542,10 +542,11 @@ pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Res
     let mut ver_checks = Vec::new();
     for v in &verifies {
         let rpath = &v.req_path;
+        let name = element_name(rpath, "SysmlRequirementCore");
         let by_tok = quote_opt_str(&v.by);
         ver_tokens.push(quote! {
             ::sysml_dsl::ir::VerifyStmt {
-                requirement: ::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME),
+                requirement: #name,
                 by: #by_tok,
             }
         });
@@ -615,7 +616,7 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
         .unwrap_or_else(|| item.ident.to_string());
 
     let mut verifies = Vec::new();
-    let mut subject: Option<(String, String)> = None;
+    let mut subject: Option<(String, RefName)> = None;
     for attr in &item.attrs {
         if is_sysml_attr(attr, "verify") {
             let v: ReqLinkArgs = attr.parse_args()?;
@@ -625,9 +626,9 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
             let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
             let stype = skv
                 .get_path("ty")
-                .map(|p| path_to_sysml_string(&p))
-                .or_else(|| skv.get_str("ty"))
-                .unwrap_or_default();
+                .map(|p| RefName::of(&p))
+                .or_else(|| skv.get_str("ty").map(RefName::from))
+                .unwrap_or_else(|| "".into());
             subject = Some((sname, stype));
         }
     }
@@ -637,10 +638,11 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
     let mut ver_impls = Vec::new();
     for v in &verifies {
         let rpath = &v.req_path;
+        let name = element_name(rpath, "SysmlRequirementCore");
         let by_tok = quote_opt_str(&v.by);
         ver_tokens.push(quote! {
             ::sysml_dsl::ir::VerifyStmt {
-                requirement: ::std::string::String::from(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::SYSML_NAME),
+                requirement: #name,
                 by: #by_tok,
             }
         });

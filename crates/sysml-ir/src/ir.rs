@@ -12,7 +12,8 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(packages: Vec<Package>) -> Self {
+    pub fn new(mut packages: Vec<Package>) -> Self {
+        crate::rust_names::settle(&mut packages);
         Self { packages }
     }
 }
@@ -69,6 +70,10 @@ pub struct Package {
     pub comments: Vec<Comment>,
     pub imports: Vec<Import>,
     pub members: Vec<PackageMember>,
+    /// What short names mean in a package written in Rust, until it is part of a [`Model`]; see
+    /// [`crate::rust_names`].
+    #[serde(skip)]
+    pub meanings: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

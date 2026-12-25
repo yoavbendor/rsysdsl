@@ -15,6 +15,7 @@ pub mod names;
 pub mod probe;
 pub mod product_line;
 pub mod quantity;
+pub mod rust_names;
 mod safety_metadata;
 pub mod scope;
 mod scope_visit;

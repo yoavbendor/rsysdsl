@@ -35,7 +35,7 @@ pub mod left {
 pub mod right {
     use super::*;
 
-    /// Answer in time; nothing satisfies this one.
+    /// Answer in time.
     #[sysml::requirement(id = "R-1")]
     #[sysml::require_constraint(measured <= limit)]
     pub struct Timely {
@@ -54,20 +54,67 @@ pub mod right {
 }
 
 #[sysml::package(name = "Top")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+#[sysml::import("SysmlStdMechanics::*")]
 pub mod top {
     use super::*;
+    use crate::left::Motor as SmallMotor;
 
-    /// One small and one big motor.
+    /// Has a `Motor` and a `Timely` of its own.
+    #[sysml::package(name = "Inner")]
+    pub mod inner {
+        use super::*;
+
+        /// Neither small nor big.
+        #[sysml::part(specializes = "PhysicalComponent")]
+        #[sysml::satisfy(crate::right::Timely)]
+        pub struct Motor {
+            #[sysml::attr(redefines = "mass", default = 7.0, unit = "kg")]
+            pub mass: Quantity<f64>,
+        }
+
+        /// The big one, though this package has a `Motor`.
+        #[sysml::part]
+        pub struct Plant {
+            #[sysml::part]
+            pub big: crate::right::Motor,
+            #[sysml::part]
+            pub own: Motor,
+        }
+    }
+
+    /// One small and one big motor, and one of the package inside.
     #[sysml::part]
     pub struct Plant {
-        #[sysml::part(ty = "Left::Motor")]
-        pub small: crate::left::Motor,
-        #[sysml::part(ty = "Right::Motor")]
-        pub big: crate::right::Motor,
+        #[sysml::part]
+        pub small: SmallMotor,
+        #[sysml::part]
+        pub big: Option<crate::right::Motor>,
+        #[sysml::part]
+        pub inner: inner::Motor,
+    }
+
+    /// A kind of big motor.
+    #[sysml::part]
+    #[sysml::specializes(crate::right::Motor)]
+    pub struct BigMotor {}
+}
+
+/// Only names a type; what else the model has decides how.
+#[sysml::package(name = "Plain")]
+pub mod plain {
+    use super::*;
+
+    /// One motor.
+    #[sysml::part]
+    pub struct Plant {
+        #[sysml::part]
+        pub motor: crate::right::Motor,
     }
 }
 
-/// As [`top`], without the full names. The macro does not know the package of a type.
+/// As [`plain`], with a name that the author wrote and that can mean two definitions.
 #[sysml::package(name = "Unclear")]
 pub mod unclear {
     use super::*;
@@ -75,7 +122,7 @@ pub mod unclear {
     /// One motor.
     #[sysml::part]
     pub struct Plant {
-        #[sysml::part]
+        #[sysml::part(ty = "Motor")]
         pub motor: crate::left::Motor,
     }
 }
@@ -91,8 +138,30 @@ fn model() -> Model {
 #[test]
 fn the_text_names_each_motor_by_its_path() {
     let text = sysml_emit::emit_model(&model());
-    assert!(text.contains("part small : Left::Motor;"), "{text}");
-    assert!(text.contains("part big : Right::Motor;"), "{text}");
+    for line in [
+        "part small : Left::Motor;",
+        "part big[0..1] : Right::Motor;",
+        "part inner : Top::Inner::Motor;",
+        "part big : Right::Motor;",
+        "part own : Motor;",
+        "part def BigMotor :> Right::Motor",
+        "satisfy requirement : Right::Timely;",
+    ] {
+        assert!(text.contains(line), "`{line}` is not in\n{text}");
+    }
+}
+
+/// The path is written where it is needed, and only there.
+#[test]
+fn a_name_that_only_one_definition_has_stays_short() {
+    let plain = |others: Vec<Package>| {
+        let packages = others.into_iter().chain([plain::sysml_package()]);
+        sysml_emit::emit_model(&Model::new(packages.collect()))
+    };
+    let alone = plain(vec![right::sysml_package()]);
+    assert!(alone.contains("part motor : Motor;"), "{alone}");
+    let both = plain(vec![left::sysml_package(), right::sysml_package()]);
+    assert!(both.contains("part motor : Right::Motor;"), "{both}");
 }
 
 #[test]
@@ -103,7 +172,7 @@ fn only_the_satisfied_requirement_is_satisfied() {
         row.expect("a row").satisfied_by.clone()
     };
     assert_eq!(satisfied("L-1"), ["Left::Motor"]);
-    assert_eq!(satisfied("R-1"), Vec::<String>::new());
+    assert_eq!(satisfied("R-1"), ["Top::Inner::Motor"]);
 }
 
 #[test]

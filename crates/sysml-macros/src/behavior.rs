@@ -15,9 +15,9 @@ use syn::punctuated::Punctuated;
 use syn::{bracketed, Fields, Ident, Item, ItemStruct, LitStr, Path, Token};
 
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    path_to_sysml_string, quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg,
-    snake_to_camel, strip_sysml_attrs, KvArgs, PathList,
+    analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
+    is_sysml_attr, quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
+    strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 /// Step declaration `step_name: ActionType` inside `#[sysml::do_action(...)]` or `#[sysml::step(...)]`.
@@ -113,7 +113,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         }
     }
     let ref_tokens = refinement_tokens(&item.attrs, &sysml_name)?;
-    let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
+    let spec_names: Vec<RefName> = specializes_paths.iter().map(RefName::of).collect();
 
     let mut param_tokens = Vec::new();
     if let Fields::Named(fields) = &mut item.fields {
@@ -152,7 +152,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
     let mut step_checks = Vec::new();
     for s in &step_decls {
         let sname = s.name.to_string();
-        let stype = s.action_type.as_ref().map(path_to_sysml_string);
+        let stype = s.action_type.as_ref().map(RefName::of);
         let stype_tok = quote_opt_str(&stype);
         if let Some(p) = &s.action_type {
             step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
@@ -175,9 +175,10 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         }
         // The type's own name, which may differ from the Rust one.
         let ty = match &ty {
-            Some(p) => quote!(::std::option::Option::Some(::std::string::String::from(
-                <#p as ::sysml_dsl::core_contracts::SysmlActionCore>::SYSML_NAME
-            ))),
+            Some(p) => {
+                let name = element_name(p, "SysmlActionCore");
+                quote!(::std::option::Option::Some(#name))
+            }
             None => quote!(::std::option::Option::None),
         };
         let mult = crate::util::quote_opt_mult(
@@ -286,7 +287,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
             .iter()
             .map(|s| {
                 let sname = s.name.to_string();
-                let stype = s.action_type.as_ref().map(path_to_sysml_string);
+                let stype = s.action_type.as_ref().map(RefName::of);
                 let stype_tok = quote_opt_str(&stype);
                 if let Some(p) = &s.action_type {
                     action_checks
@@ -319,7 +320,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
         quote!(::std::option::Option::None)
     };
 
-    let spec_names: Vec<String> = specializes_paths.iter().map(path_to_sysml_string).collect();
+    let spec_names: Vec<RefName> = specializes_paths.iter().map(RefName::of).collect();
     let ident = &item.ident;
     let spec_impls = specializes_paths.iter().map(|base| {
         quote! {

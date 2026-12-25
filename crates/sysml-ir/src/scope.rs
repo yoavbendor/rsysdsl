@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::names::{last, path_as_name, segments};
+use crate::rust_names::Meanings;
 use crate::scope_visit::{visit, Place};
 use crate::{Import, ImportWildcard, Model, Package, PackageMember, PartDef, Visibility};
 
@@ -64,6 +65,47 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
         ambiguous,
         renamed,
     }
+}
+
+/// Writes the full path of each short name that `meanings` explains, in the packages where the
+/// rules of SysML do not find that definition and there is another one with the name.
+pub(crate) fn write_paths(model: &mut Model, meanings: &Meanings) {
+    let copy = model.clone();
+    let names = Names::new(&copy);
+    let mut by_name: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for (path, _) in names.definitions() {
+        by_name.entry(last(path)).or_default().push(path);
+    }
+    let mut unclear = Meanings::new();
+    for (package, own) in meanings {
+        for (name, path) in own {
+            let mut same = by_name.get(name.as_str()).into_iter().flatten();
+            let is_found = names.meaning(package, name) == Meaning::Is(path.clone());
+            if same.any(|p| *p != path) && !is_found {
+                let of_package = unclear.entry(package.clone()).or_default();
+                of_package.insert(name.clone(), path.clone());
+            }
+        }
+    }
+    if unclear.is_empty() {
+        return;
+    }
+    let path_of = |scope: &str, text: &str| -> Option<String> {
+        let mut scopes = std::iter::successors(Some(scope), |s| parent(s));
+        let package = scopes.find(|s| meanings.contains_key(*s))?;
+        let (name, rest) = text.split_at(text.find("::").unwrap_or(text.len()));
+        Some(unclear.get(package)?.get(name)?.clone() + rest)
+    };
+    visit(model, &mut |scope, place, text| match place {
+        Place::Definition => {}
+        Place::Reference => {
+            let (name, features) = text.split_at(text.find('.').unwrap_or(text.len()));
+            if let Some(path) = path_of(scope, name) {
+                *text = path + features;
+            }
+        }
+        Place::Expression => *text = map_names(text, |name| path_of(scope, name)),
+    });
 }
 
 /// Each path with a name for it that no other has.

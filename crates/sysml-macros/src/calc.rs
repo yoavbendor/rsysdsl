@@ -15,9 +15,9 @@ use syn::{Fields, FnArg, Item, ItemFn, ItemStruct, LocalInit, Meta, Pat, ReturnT
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
 use crate::field_names::{quoted, Roots};
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, quote_opt_mult, quote_opt_str, reflect_cfg, snake_to_camel,
-    strip_sysml_attrs, KvArgs,
+    analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
+    is_sysml_attr, parse_multiplicity_str, quote_opt_mult, quote_opt_str, reflect_cfg,
+    snake_to_camel, strip_sysml_attrs, KvArgs, RefName,
 };
 
 pub fn expand_calc(args: TokenStream, item: Item) -> syn::Result<TokenStream> {
@@ -89,9 +89,10 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
             let type_name = fkv
                 .get_str("ty")
                 .or_else(|| fkv.get_str("type"))
+                .map(RefName::from)
                 .unwrap_or_else(|| {
                     if subsets.is_some() {
-                        String::new()
+                        "".into()
                     } else {
                         rust_ty
                     }
@@ -268,7 +269,7 @@ fn imperative(stmt: &Stmt) -> syn::Error {
 }
 
 /// The rest of the signature: no `async`, no `unsafe`, and a return type.
-fn return_type(sig: &syn::Signature) -> syn::Result<String> {
+fn return_type(sig: &syn::Signature) -> syn::Result<RefName> {
     match &sig.output {
         ReturnType::Type(_, ty) => Ok(analyze_rust_type(ty).0),
         ReturnType::Default => Err(syn::Error::new_spanned(
@@ -436,9 +437,10 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
     let doc =
         format!("Changes `{field}` by [`{name}`] over `dt_s` seconds; the rest stays as it is.");
     let written = format!("feature.{}", quoted(&snake_to_camel(&field.to_string())));
+    let part_name = element_name(&part, "SysmlPartCore");
     let name_of = quote!(::std::option::Option::Some(::std::format!(
         "{}::{}",
-        <#part as ::sysml_dsl::core_contracts::SysmlPartCore>::SYSML_NAME,
+        #part_name,
         ::sysml_dsl::ir::with_field_names(#written, &[(
             "feature",
             <#part as ::sysml_dsl::core_contracts::FieldNames>::RENAMED,

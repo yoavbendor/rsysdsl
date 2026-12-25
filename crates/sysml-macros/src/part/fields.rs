@@ -8,8 +8,8 @@ use syn::{Field, Fields, Meta, Path, Type};
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, path_to_sysml_string, quote_opt_mult,
-    quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity,
+    normalize_redefines_name, parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str,
+    snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity, RefName,
 };
 
 /// What the fields need to know about their part.
@@ -278,7 +278,7 @@ impl Scope<'_> {
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
         let type_name = match args.has_flag("untyped") {
-            true => String::new(),
+            true => "".into(),
             false => {
                 let ty = inner_type(&entry.field.ty);
                 out.type_checks
@@ -325,17 +325,22 @@ impl Scope<'_> {
 /// C3: `#[sysml::part(variation = V)] pub f: Base` is a usage typed by the variation `V` (a
 /// product-line choice). The Rust field keeps the variation's common base so that ports and
 /// connect paths type-check; rustc checks `V :> Base`.
-fn part_types(entry: &Entry, args: &KvArgs, rust_type: String, out: &mut FieldsOut) -> Vec<String> {
+fn part_types(
+    entry: &Entry,
+    args: &KvArgs,
+    rust_type: RefName,
+    out: &mut FieldsOut,
+) -> Vec<RefName> {
     if let Some(variation) = args.get_path("variation") {
         let base = inner_type(&entry.field.ty);
         out.type_checks.push(quote! {
             ::sysml_dsl::core_contracts::assert_specializes::<#variation, #base>();
         });
-        return vec![path_to_sysml_string(&variation)];
+        return vec![RefName::of(&variation)];
     }
     match args.get_str("ty") {
         Some(given) if given.is_empty() => vec![],
-        Some(given) => given.split(',').map(|s| s.trim().to_string()).collect(),
+        Some(given) => given.split(',').map(|s| s.trim().into()).collect(),
         None => vec![rust_type],
     }
 }
@@ -348,7 +353,7 @@ fn item(entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
     let mult = quote_opt_mult(&rust_mult);
     let subsets = quote_vec_str(&args.get_all_str("subsets"));
     let type_name = match args.has_flag("untyped") {
-        true => String::new(),
+        true => "".into(),
         false => {
             if let Some(ty) = unwrap_container_type(&entry.field.ty) {
                 out.type_checks

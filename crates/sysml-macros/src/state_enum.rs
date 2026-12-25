@@ -16,8 +16,7 @@ use crate::field_names::Roots;
 use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::util::{
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first,
-    path_to_sysml_string, quote_opt_str, quote_vec_str, reflect_cfg, specialized,
-    strip_sysml_attrs, KvArgs,
+    quote_opt_str, quote_vec_str, reflect_cfg, specialized, strip_sysml_attrs, KvArgs, RefName,
 };
 use args::{EffectSpec, GuardSpec, TransitionArgs};
 
@@ -228,7 +227,7 @@ impl Machine {
             out.checks
                 .push(quote! { ::sysml_dsl::core_contracts::assert_state_core::<#ty>(); });
         }
-        let type_name = quote_opt_str(&state_type.as_ref().map(path_to_sysml_string));
+        let type_name = quote_opt_str(&state_type.as_ref().map(RefName::of));
         out.states.push(quote! {
             ::sysml_dsl::ir::StateUsage {
                 name: ::std::string::String::from(#name),
@@ -315,7 +314,7 @@ impl Machine {
         // `payload` is what guards and effects call the event.
         let reads_event = guard_rust.is_some() || effect.rust.is_some();
         let payload_name = (reads_event && t.trigger.is_some()).then(|| "payload".to_string());
-        let trigger_name = t.trigger.as_ref().map(path_to_sysml_string);
+        let trigger_name = t.trigger.as_ref().map(crate::util::path_to_sysml_string);
         self.push_model(
             from,
             t,
@@ -363,7 +362,7 @@ impl Machine {
     ) -> syn::Result<()> {
         let name = quote_opt_str(&t.name);
         let (source, target) = (self.name_of(from), self.name_of(&t.to));
-        let trigger = quote_opt_str(&t.trigger.as_ref().map(path_to_sysml_string));
+        let trigger = quote_opt_str(&t.trigger.as_ref().map(RefName::of));
         let payload_name = quote_opt_str(payload_name);
         let doc = quote_opt_str(&t.doc);
         let tbd = match &t.tbd {
@@ -488,9 +487,9 @@ impl Machine {
         tbd: TokenStream,
     ) -> TokenStream {
         let (ident, sysml_name) = (&self.ident, &self.sysml_name);
-        let bases: Vec<String> = bases.iter().map(path_to_sysml_string).collect();
+        let bases: Vec<RefName> = bases.iter().map(RefName::of).collect();
         let bases = quote_vec_str(&bases);
-        let subject = quote_opt_str(&self.subject.as_ref().map(path_to_sysml_string));
+        let subject = quote_opt_str(&self.subject.as_ref().map(RefName::of));
         let (states, transitions) = (&out.states, &out.transitions);
         quote! {
             impl ::sysml_dsl::ir::SysmlState for #ident {

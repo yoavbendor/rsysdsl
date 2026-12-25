@@ -210,6 +210,7 @@ pub fn units_metadata_package() -> Package {
             }],
             ..Default::default()
         })],
+        ..Package::default()
     }
 }
 
@@ -2159,6 +2160,7 @@ pub fn tbd_metadata_package() -> Package {
             ),
             attributes: vec![attr("category"), attr("reason"), attr("owner"), attr("resolveBy")], ..Default::default()
         })],
+        ..Package::default()
     }
 }
 
@@ -2231,6 +2233,7 @@ pub fn budget_metadata_package() -> Package {
             }],
             ..Default::default()
         })],
+        ..Package::default()
     }
 }
 
@@ -2258,6 +2261,7 @@ fn custom_unit_metadata_package(units: &std::collections::BTreeSet<String>) -> P
         comments: Vec::new(),
         imports: vec![Import::private_star("MeasurementReferences")],
         members,
+        ..Package::default()
     }
 }
 

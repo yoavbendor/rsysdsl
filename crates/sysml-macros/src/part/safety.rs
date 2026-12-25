@@ -1,5 +1,6 @@
 //! ISO 26262 attributes of a part: failure modes and ASIL decomposition.
 
+use crate::util::element_name;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Path};
@@ -69,12 +70,13 @@ pub fn asil_decomposition(attr: &Attribute) -> syn::Result<(TokenStream, TokenSt
     let left_asil = path("left_asil", "AsilB")?;
     let right = path("right", "RightPart")?;
     let right_asil = path("right_asil", "AsilB")?;
+    let [left_name, right_name] = [&left, &right].map(|p| element_name(p, "SysmlPartCore"));
     let entry = quote! {
         ::sysml_dsl::ir::AsilDecompositionMeta {
             goal: ::std::string::String::from(<#goal as ::sysml_dsl::core_contracts::SysmlRequirementCore>::REQ_ID),
-            left_part: ::std::string::String::from(<#left as ::sysml_dsl::core_contracts::SysmlPartCore>::SYSML_NAME),
+            left_part: #left_name,
             left_asil: ::std::string::String::from(<#left_asil as ::sysml_dsl::core_contracts::AsilLevel>::LABEL),
-            right_part: ::std::string::String::from(<#right as ::sysml_dsl::core_contracts::SysmlPartCore>::SYSML_NAME),
+            right_part: #right_name,
             right_asil: ::std::string::String::from(<#right_asil as ::sysml_dsl::core_contracts::AsilLevel>::LABEL),
         }
     };

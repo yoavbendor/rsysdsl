@@ -133,6 +133,7 @@ pub fn product_line_metadata_package() -> Package {
             ],
             ..Default::default()
         })],
+        ..Package::default()
     }
 }
 

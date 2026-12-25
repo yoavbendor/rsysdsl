@@ -15,7 +15,7 @@ use crate::field_names::{quoted, Roots};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode,
     path_to_sysml_string, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal,
-    strip_sysml_attrs, KvArgs,
+    strip_sysml_attrs, KvArgs, RefName,
 };
 
 const ALLOWED: &str = "an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`";
@@ -121,16 +121,16 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
 
 /// `&mut T` is `inout`, anything else `in`. A queue (`&mut impl Receives<T>`) is just something
 /// that things are sent to.
-fn param_type(ty: &Type) -> syn::Result<(proc_macro2::Ident, String)> {
+fn param_type(ty: &Type) -> syn::Result<(proc_macro2::Ident, RefName)> {
     let (direction, inner) = match ty {
         Type::Reference(r) if r.mutability.is_some() => ("InOut", &*r.elem),
         Type::Reference(r) => ("In", &*r.elem),
         other => ("In", other),
     };
     let name = match inner {
-        Type::ImplTrait(_) => "Occurrences::Occurrence".to_string(),
+        Type::ImplTrait(_) => "Occurrences::Occurrence".into(),
         Type::Paren(p) if matches!(&*p.elem, Type::ImplTrait(_)) => {
-            "Occurrences::Occurrence".to_string()
+            "Occurrences::Occurrence".into()
         }
         _ => match analyze_rust_type(inner) {
             (name, false, None) => name,

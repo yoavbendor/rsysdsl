@@ -23,7 +23,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, ItemStruct, LitStr, Path, Token};
 
-use crate::util::{camel_to_snake, is_sysml_attr, path_to_sysml_string, snake_to_camel};
+use crate::util::{camel_to_snake, is_sysml_attr, path_to_sysml_string, snake_to_camel, RefName};
 
 /// Which product-line attribute is being expanded.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,10 +172,10 @@ fn mark_tokens(
     requires: &[Path],
     excludes: &[Path],
 ) -> TokenStream {
-    let names = |v: &[Path]| -> Vec<String> { v.iter().map(path_to_sysml_string).collect() };
+    let names = |v: &[Path]| -> Vec<RefName> { v.iter().map(RefName::of).collect() };
     let vo = match variant_of {
         Some(p) => {
-            let s = path_to_sysml_string(p);
+            let s = RefName::of(p);
             quote!(::std::option::Option::Some(::std::string::String::from(#s)))
         }
         None => quote!(::std::option::Option::None),
