@@ -435,6 +435,13 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
         let _ = write!(out, "{}", mult.render());
         need_space = true;
     }
+    if a.is_ordered {
+        if need_space {
+            out.push(' ');
+        }
+        let _ = write!(out, "ordered");
+        need_space = true;
+    }
     if a.is_nonunique {
         if need_space {
             out.push(' ');
@@ -782,8 +789,12 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
                 .map(|n| format!("{} ::> ", escape_sysml_name(n)));
             name.collect::<String>() + &format_ref(target)
         };
-        let (from, to) = (end(&c.from_end, from), end(&c.to_end, to));
-        let _ = write!(out, " connect {from} to {to}");
+        let mut ends = vec![end(&c.from_end, from), end(&c.to_end, to)];
+        ends.extend(c.more_ends.iter().map(|e| end(&e.name, &e.target)));
+        let _ = match ends.as_slice() {
+            [from, to] => write!(out, " connect {from} to {to}"),
+            ends => write!(out, " connect ({})", ends.join(", ")),
+        };
     }
     emit_attr_body(&c.doc, &c.tbd, &c.attributes, level, out);
 }

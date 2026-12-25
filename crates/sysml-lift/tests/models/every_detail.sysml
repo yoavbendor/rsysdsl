@@ -39,6 +39,8 @@ package Probe {
         interface connect one.other to two.other { doc /* plain */ }
         connection d4 : Drive { end two ::> one; end one ::> two; }
         connection d5 : Drive connect one ::> one to two;
+        connection : Drive { end one ::> one; end two ::> two; end 'third one' ::> one.other; }
+        connection connect (one, two, two.other);
         connection d2 : Drive[2] connect one to two;
         perform action begin : Start;
         satisfy requirement heavy : MaxMass;

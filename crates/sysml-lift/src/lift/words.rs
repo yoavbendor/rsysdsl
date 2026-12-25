@@ -4,40 +4,50 @@
 use super::*;
 use ast::{DefKind, FeatureSpecialization, MemberKind, UsageKind, Visibility};
 
+/// What holds the members.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Holder {
+    /// The members are parameters: their direction is read.
+    Behavior,
+    /// Whether a member is a `ref` is read.
+    ConnectionDef,
+    Other,
+}
+
 impl LifterCtx {
-    /// `in_behavior`: the members are parameters, whose direction is always read.
-    pub(super) fn report_words(&mut self, at: Place, members: &[ast::Member], in_behavior: bool) {
+    pub(super) fn report_words(&mut self, at: Place, members: &[ast::Member], holder: Holder) {
         for m in members {
-            let mut lost = lost_words(m, in_behavior);
+            let mut lost = lost_words(m, holder);
             lost.extend(lost_visibility(m));
             for word in lost {
                 let detail = format!("the element is read without its `{word}`");
                 self.not_lifted(at, m, "word", detail);
             }
-            let (body, is_behavior) = match &m.kind {
-                MemberKind::Usage(u) => (&u.body, is_behavior_usage(u.kind)),
-                MemberKind::Definition(d) => (&d.body, is_behavior_def(d.kind)),
+            let (body, holder) = match &m.kind {
+                MemberKind::Usage(u) => (&u.body, usage_holder(u.kind)),
+                MemberKind::Definition(d) => (&d.body, def_holder(d.kind)),
                 _ => continue,
             };
-            self.report_words(at, body.as_deref().unwrap_or_default(), is_behavior);
+            self.report_words(at, body.as_deref().unwrap_or_default(), holder);
         }
     }
 }
 
-fn is_behavior_def(kind: DefKind) -> bool {
+fn def_holder(kind: DefKind) -> Holder {
     use DefKind::*;
-    matches!(
-        kind,
-        Action | State | Calc | Constraint | Analysis | Verification | Case
-    )
+    match kind {
+        Action | State | Calc | Constraint | Analysis | Verification | Case => Holder::Behavior,
+        Connection => Holder::ConnectionDef,
+        _ => Holder::Other,
+    }
 }
 
-fn is_behavior_usage(kind: UsageKind) -> bool {
+fn usage_holder(kind: UsageKind) -> Holder {
     use UsageKind::*;
-    matches!(
-        kind,
-        Action | Perform | State | Exhibit | Calc | Constraint | Analysis
-    )
+    match kind {
+        Action | Perform | State | Exhibit | Calc | Constraint | Analysis => Holder::Behavior,
+        _ => Holder::Other,
+    }
 }
 
 fn lost_visibility(m: &ast::Member) -> Option<&'static str> {
@@ -53,9 +63,9 @@ fn lost_visibility(m: &ast::Member) -> Option<&'static str> {
     }
 }
 
-fn lost_words(m: &ast::Member, in_behavior: bool) -> Vec<&'static str> {
+fn lost_words(m: &ast::Member, holder: Holder) -> Vec<&'static str> {
     match &m.kind {
-        MemberKind::Usage(u) => usage_words(u, in_behavior),
+        MemberKind::Usage(u) => usage_words(u, holder),
         MemberKind::Definition(d) => definition_words(d),
         MemberKind::Import(i) => Vec::from_iter(i.is_import_all.then_some("all")),
         MemberKind::Doc(d) => Vec::from_iter(d.locale.is_some().then_some("locale")),
@@ -71,7 +81,7 @@ fn lost_words(m: &ast::Member, in_behavior: bool) -> Vec<&'static str> {
 fn definition_words(d: &ast::Definition) -> Vec<&'static str> {
     use DefKind::*;
     let keeps_abstract = !matches!(d.kind, Calc | Analysis | Verification);
-    let keeps_short_name = matches!(d.kind, Requirement | Metadata);
+    let keeps_short_name = matches!(d.kind, Requirement | Metadata | Calc);
     let lost = [
         (d.prefix.is_abstract && !keeps_abstract, "abstract"),
         (d.prefix.is_individual && d.kind != Part, "individual"),
@@ -83,12 +93,14 @@ fn definition_words(d: &ast::Definition) -> Vec<&'static str> {
     only_lost(lost)
 }
 
-fn usage_words(u: &ast::Usage, in_behavior: bool) -> Vec<&'static str> {
+fn usage_words(u: &ast::Usage, holder: Holder) -> Vec<&'static str> {
     use UsageKind::*;
     let (prefix, declaration) = (&u.prefix, &u.declaration);
     let is_part = matches!(u.kind, Part | Ref);
     let is_link = matches!(u.kind, Connection | Interface | Flow);
-    let has_direction = prefix.direction.is_some() && !in_behavior;
+    let has_direction = prefix.direction.is_some() && holder != Holder::Behavior;
+    let keeps_ref = is_part || prefix.is_end || holder == Holder::ConnectionDef;
+    let keeps_short_name = is_attribute(u) || matches!(u.kind, Requirement | Calc);
     let crosses = |s: &FeatureSpecialization| matches!(s, FeatureSpecialization::Crosses(_));
     let ends = match &u.detail {
         ast::UsageDetail::Connector { ends } => ends.as_slice(),
@@ -99,15 +111,18 @@ fn usage_words(u: &ast::Usage, in_behavior: bool) -> Vec<&'static str> {
         (prefix.is_derived, "derived"),
         (prefix.is_constant, "constant"),
         (prefix.is_individual && !is_part, "individual"),
-        (prefix.is_ref && !is_part && !prefix.is_end, "ref"),
+        (prefix.is_ref && !keeps_ref, "ref"),
         (has_direction && (is_part || u.kind == Port), "in/out"),
-        (declaration.is_ordered && !is_part, "ordered"),
+        (
+            declaration.is_ordered && !is_part && !is_attribute(u),
+            "ordered",
+        ),
         (
             declaration.is_nonunique && !is_attribute(u) && !is_link,
             "nonunique",
         ),
         (
-            declaration.id.short_name.is_some() && !(is_attribute(u) || u.kind == Requirement),
+            declaration.id.short_name.is_some() && !keeps_short_name,
             "<shortName>",
         ),
         (declaration.specializations.iter().any(crosses), "crosses"),

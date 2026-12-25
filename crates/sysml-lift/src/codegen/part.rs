@@ -241,12 +241,30 @@ impl Writer<'_, '_> {
             args.extend(c.subsets.iter().map(|s| text("subsets", s)));
             match (&c.from, &c.to) {
                 (Some(from), Some(to)) => {
-                    args.push(format!("from = {}", self.end(from)));
-                    args.push(format!("to = {}", self.end(to)));
+                    let is_typed = c.type_name.is_some() || !c.tbd.is_empty();
+                    let is_checked =
+                        is_typed || self.features.are_like_ports(self.part, [from, to]);
+                    let end = |path: &str| match is_checked {
+                        true => self.end(path),
+                        false => structure::quoted(path),
+                    };
+                    args.push(format!("from = {}", end(from)));
+                    args.push(format!("to = {}", end(to)));
                     args.push(text("from_sysml", from));
                     args.push(text("to_sysml", to));
                     args.extend(c.from_end.iter().map(|n| text("from_end", n)));
                     args.extend(c.to_end.iter().map(|n| text("to_end", n)));
+                    args.extend(c.more_ends.iter().map(|e| {
+                        let name = e
+                            .name
+                            .iter()
+                            .map(|n| format!("{} = ", structure::quoted(n)));
+                        format!(
+                            "end({}{})",
+                            name.collect::<String>(),
+                            structure::quoted(&e.target)
+                        )
+                    }));
                 }
                 _ => args.push("no_ends".to_string()),
             }

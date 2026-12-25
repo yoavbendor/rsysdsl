@@ -246,7 +246,11 @@ impl LifterCtx {
             is_library: pkg.is_library,
             ..Default::default()
         };
-        self.report_words(at, pkg.body.as_deref().unwrap_or_default(), false);
+        self.report_words(
+            at,
+            pkg.body.as_deref().unwrap_or_default(),
+            words::Holder::Other,
+        );
         for m in pkg.body.iter().flatten() {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
@@ -491,6 +495,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         is_private: false,
         direction: u.prefix.direction.map(lift_direction),
         is_nonunique: u.declaration.is_nonunique,
+        is_ordered: u.declaration.is_ordered,
         type_name: ty,
         subsets: all_subsets(&u.declaration),
         redefines: all_redefines(&u.declaration),
@@ -693,6 +698,9 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
     ConnectionUsage {
         from_end: from_end.flatten(),
         to_end: to_end.flatten(),
+        more_ends: ends
+            .map(|(name, target)| ConnectionEnd { name, target })
+            .collect(),
         kind,
         is_abstract: u.prefix.is_abstract,
         name: name_of(&u.declaration.id),

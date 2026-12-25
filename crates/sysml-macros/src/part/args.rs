@@ -223,6 +223,8 @@ pub struct ConnectArgs {
     /// `from_end = "cause"`: which end of the definition `from` is.
     pub from_end: Option<String>,
     pub to_end: Option<String>,
+    /// `end(goal2 = flag)`: the third end and those after it, by name when it has one.
+    pub more_ends: Vec<(Option<String>, Expr)>,
     /// `untyped = "interface"`: an `interface` without a definition.
     pub untyped_interface: bool,
     /// `tbd = "reason"`: without `interface = ...` an untyped placeholder channel (port
@@ -277,6 +279,8 @@ impl Parse for ConnectArgs {
                 out.is_nonunique = true;
             } else if key == "no_ends" {
                 no_ends = true;
+            } else if key == "end" {
+                out.more_ends.push(one_more_end(input)?);
             } else if !out.body.read(&key, input)? {
                 input.parse::<Token![=]>()?;
                 match key.to_string().as_str() {
@@ -301,6 +305,21 @@ impl Parse for ConnectArgs {
         }
         Ok(out)
     }
+}
+
+/// `(goal2 = flag)`, `("goal 2" = "flag")` or `(flag)`
+fn one_more_end(input: ParseStream) -> syn::Result<(Option<String>, Expr)> {
+    let content;
+    syn::parenthesized!(content in input);
+    let mut name = None;
+    if content.peek2(Token![=]) {
+        name = Some(match content.peek(LitStr) {
+            true => text(&content)?,
+            false => content.call(Ident::parse_any)?.unraw().to_string(),
+        });
+        content.parse::<Token![=]>()?;
+    }
+    Ok((name, content.parse()?))
 }
 
 impl ConnectArgs {

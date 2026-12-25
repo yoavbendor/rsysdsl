@@ -434,6 +434,8 @@ pub struct AttributeUsage {
     pub direction: Option<Direction>,
     #[serde(default)]
     pub is_nonunique: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ordered: bool,
     pub type_name: Option<String>,
     pub subsets: Vec<String>,
     pub redefines: Vec<String>,
@@ -823,6 +825,9 @@ pub struct ConnectionUsage {
     pub from_end: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_end: Option<String>,
+    /// The third end and those after it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_ends: Vec<ConnectionEnd>,
     pub doc: Option<String>,
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -830,6 +835,22 @@ pub struct ConnectionUsage {
     /// Body attribute usages / redefinitions (`{ attribute :>> propagationDelay = 2.5E-8 [s]; }`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<AttributeUsage>,
+}
+
+/// `goal ::> goToMoon`: an end of the definition of the connection, and what it is here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionEnd {
+    pub name: Option<String>,
+    pub target: String,
+}
+
+impl ConnectionUsage {
+    /// What it connects, two by two: the first end with each of the others.
+    pub fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        let others = self.to.as_deref().into_iter();
+        let others = others.chain(self.more_ends.iter().map(|e| e.target.as_str()));
+        others.filter_map(|other| Some((self.from.as_deref()?, other)))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

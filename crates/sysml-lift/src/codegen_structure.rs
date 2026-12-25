@@ -362,6 +362,17 @@ impl<'a> Features<'a> {
             .map_or_else(|| quoted(path), |r| r.path)
     }
 
+    /// Rust takes a connection without a definition only between ports of one type. Of an end that
+    /// is not a field nothing is known.
+    pub fn are_like_ports(&self, owner: &PartDef, ends: [&str; 2]) -> bool {
+        let [one, other] = ends.map(|end| self.resolve(owner, end));
+        let (Some(one), Some(other)) = (one, other) else {
+            return true;
+        };
+        let [one, other] = [one.ty, other.ty].map(|ty| self.types.key(&ty).to_string());
+        one == other && self.ports.has(&one)
+    }
+
     /// Whether the port definition `ty`, or one that it specializes, has the attribute.
     pub fn port_has(&self, ty: &str, name: &str) -> bool {
         self.has_attribute(ty, name, 0, &|key| {
@@ -489,7 +500,7 @@ impl<'a> Features<'a> {
     }
 }
 
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     format!("\"{}\"", escape_rust_str(s))
 }
 

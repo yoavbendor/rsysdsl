@@ -734,12 +734,12 @@ impl SnapshotBuilder {
             .clone()
             .or_else(|| c.type_name.as_deref().map(|t| last(t).to_string()))
             .unwrap_or_else(|| "connect".to_string());
-        if let (Some(from), Some(to)) = (&c.from, &c.to) {
+        for (from, to) in c.pairs() {
             let rel_kind = match c.kind {
                 ConnectionKind::Interface => "interface",
                 ConnectionKind::Connection => "connection",
             };
-            self.push_rel(rel_kind, from, to, Some(label));
+            self.push_rel(rel_kind, from, to, Some(label.clone()));
         }
     }
 

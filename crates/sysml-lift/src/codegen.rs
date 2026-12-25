@@ -1599,6 +1599,9 @@ fn attr_opts(a: &AttributeUsage) -> Vec<String> {
     if a.is_nonunique {
         opts.push("nonunique".to_string());
     }
+    if a.is_ordered {
+        opts.push("ordered".to_string());
+    }
     if let Some(m) = &a.multiplicity {
         opts.push(format!("mult = \"{}\"", m.render()));
     }

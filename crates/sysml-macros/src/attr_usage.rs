@@ -82,6 +82,7 @@ fn usage(
     let short_name = quote_opt_str(&args.get_str("short_name"));
     let (private, nonunique) = (args.has_flag("private"), args.has_flag("nonunique"));
     let (keywordless, evidence) = (args.has_flag("keywordless"), args.has_flag("evidence"));
+    let ordered = args.has_flag("ordered");
     let aggregate = args.has_flag("budget_aggregate");
     let direction = quote_opt_direction(args, attr.span)?;
     let Typing {
@@ -98,6 +99,7 @@ fn usage(
             is_private: #private,
             direction: #direction,
             is_nonunique: #nonunique,
+            is_ordered: #ordered,
             type_name: #type_name,
             subsets: #subsets,
             redefines: #redefines,

@@ -291,12 +291,15 @@ pub struct Reach<'a> {
 impl Reach<'_> {
     /// The Rust expression that reads an end from `s`, and its SysML path.
     fn resolve(&self, end: &End) -> (TokenStream, String) {
-        let inherited = inherited_access(&end.expr, self.aliases, &self.fields.names)
-            .or_else(|| product_core_access(&end.expr, &self.fields.types));
-        let (access, path) = inherited.unwrap_or_else(|| own_access(&end.expr));
-        let span = end.expr.span();
-        let access = quote_spanned!(span=> &#access);
+        let (access, path) = self.resolve_expr(&end.expr);
         (access, end.sysml.clone().unwrap_or(path))
+    }
+
+    fn resolve_expr(&self, end: &Expr) -> (TokenStream, String) {
+        let inherited = inherited_access(end, self.aliases, &self.fields.names)
+            .or_else(|| product_core_access(end, &self.fields.types));
+        let (access, path) = inherited.unwrap_or_else(|| own_access(end));
+        (quote_spanned!(end.span()=> &#access), path)
     }
 }
 
@@ -328,6 +331,19 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
         let mult = quote_opt_mult(&c.mult.as_deref().map(parse_multiplicity_str));
         let (subsets, doc) = (quote_vec_str(&c.subsets), quote_opt_str(&c.doc));
         let (from_end, to_end) = (quote_opt_str(&c.from_end), quote_opt_str(&c.to_end));
+        let more_ends = c.more_ends.iter().map(|(name, target)| {
+            let (access, path) = reach.resolve_expr(target);
+            if !is_text(target) {
+                let check = quote!(const _: fn(&#ident) = |s| { let _ = s; let _ = #access; };);
+                out.checks.push(check);
+            }
+            let name = quote_opt_str(name);
+            quote!(::sysml_dsl::ir::ConnectionEnd {
+                name: #name,
+                target: ::std::string::String::from(#path),
+            })
+        });
+        let more_ends = Vec::from_iter(more_ends);
         let attributes = c.body.attributes()?;
         out.model.push(quote! {
             ::sysml_dsl::ir::ConnectionUsage {
@@ -342,6 +358,7 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
                 to: #to,
                 from_end: #from_end,
                 to_end: #to_end,
+                more_ends: ::std::vec![#(#more_ends),*],
                 doc: #doc,
                 tbd: #tbd,
                 attributes: #attributes,
