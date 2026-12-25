@@ -12,3 +12,15 @@ pub mod multi_ecu_adas_logger;
 pub mod multicast_fanout;
 #[path = "../models/tcam_two_switch.rs"]
 pub mod tcam_two_switch;
+
+/// Every model with its name.
+pub fn all() -> [(&'static str, sysml_net::net::Network); 6] {
+    [
+        ("ecu_logger_mipi", ecu_logger_mipi::model()),
+        ("harmonic_burst_lab", harmonic_burst_lab::model()),
+        ("managed_switch", managed_switch::managed_switch()),
+        ("multi_ecu_adas_logger", multi_ecu_adas_logger::model()),
+        ("multicast_fanout", multicast_fanout::multicast_fanout()),
+        ("tcam_two_switch", tcam_two_switch::tcam_two_switch()),
+    ]
+}
