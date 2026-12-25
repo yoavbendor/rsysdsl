@@ -279,9 +279,8 @@ fn part_def(
         ..
     } = attrs;
     let asil_decompositions = &attrs.asil_decompositions.model;
-    let fill_values = kv
-        .has_flag("values")
-        .then(|| crate::values::fill_part(ident));
+    let has_values = kv.has_flag("values");
+    let fill_values = has_values.then(|| crate::values::fill_part(ident));
     Ok(quote! {
         #rcfg
         impl ::sysml_dsl::ir::SysmlPart for #ident {
@@ -446,34 +445,12 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
             fn part_def() -> ::sysml_dsl::ir::PartDef {
                 ::sysml_dsl::ir::PartDef {
                     name: ::std::string::String::from(#sysml_name),
-                    is_abstract: false,
-                    is_individual: false,
                     is_variation: true,
                     doc: #doc_tok,
-                    comments: ::std::vec![],
                     specializes: #spec_tok,
-                    attributes: ::std::vec![],
-                    parts: ::std::vec![],
                     variants: ::std::vec![#(#variant_tokens),*],
-                    ports: ::std::vec![],
-                    items: ::std::vec![],
-                    performs: ::std::vec![],
-                    connections: ::std::vec![],
-                    allocations: ::std::vec![],
-                    exhibit_states: ::std::vec![],
-                    requirements: ::std::vec![],
-                    satisfies: ::std::vec![],
-                    verifies: ::std::vec![],
-                    refinements: ::std::vec![],
-                    fmea: ::std::vec![],
-                    metadata: ::std::vec![],
-                    asil_decompositions: ::std::vec![],
                     tbd: #def_tbd_tok,
-                    attribute_defs: ::std::vec![],
-                    enum_defs: ::std::vec![],
-                    flows: ::std::vec![],
-                    bindings: ::std::vec![],
-                    pl: ::std::option::Option::None,
+                    ..::std::default::Default::default()
                 }
             }
         }

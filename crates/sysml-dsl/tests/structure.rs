@@ -187,12 +187,23 @@ mod rover {
     #[sysml::perform(blink, steps = Blink)]
     #[sysml::perform(start, steps = count_down)]
     #[sysml::connect(name = "axle", connection = Axle, from = left, to = right, doc = "Stiff.")]
+    #[sysml::connect(connection = Axle, from = left, to = right, end(third = spare), from_end = "one", to_end = "other")]
     #[sysml::connect(name = "belts", connection = Axle, abstract, no_ends, mult = "[0..*]")]
     pub struct Chassis {
         #[sysml::part]
         pub left: Wheel,
         #[sysml::part]
         pub right: Wheel,
+        #[sysml::part]
+        pub spare: Wheel,
+        #[sysml::item(direction = "out", mult = "2")]
+        pub dust: Vec<Dust>,
+    }
+
+    #[sysml::item]
+    pub struct Dust {
+        #[sysml::attr(direction = "in", ordered, mult = "3", unit = "m")]
+        pub size: f64,
     }
 
     #[sysml::view(def)]
@@ -218,6 +229,9 @@ fn details_of_usages_are_written_as_sysml() {
         "then while n > 0.0 { assign n := n - 1.0; }",
         "connection axle : Axle connect left to right { doc /* Stiff. */ }",
         "abstract connection belts[0..*] : Axle;",
+        "connection : Axle connect (one ::> left, other ::> right, third ::> spare);",
+        "out item dust[2] : Dust;",
+        "in attribute size : Real[3] ordered {",
         "view def Table;",
         "view wheels : Table;",
     ] {

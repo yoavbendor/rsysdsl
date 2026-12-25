@@ -324,20 +324,14 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#path>(); }; }
     });
     let safety_goal = attrs.safety_goal.as_ref().map(|g| g.implement(&ident));
-    let names: Vec<String> = fields
-        .names
-        .clone()
-        .into_iter()
-        .flat_map(<[_; 2]>::from)
-        .collect();
+    let names = fields.names.clone().into_iter();
+    let names: Vec<String> = names.flat_map(<[_; 2]>::from).collect();
     let has_field = crate::def::has_field_fn(&ident, &names, bases, false);
     let evaluable = evaluable(&ident, &sysml_name, &fields, &attrs, &rcfg);
     let model = requirement_def(&kv, &item, &sysml_name, short_name, doc, &attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    if let Fields::Named(fields) = &mut item.fields {
-        for field in &mut fields.named {
-            field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
-        }
+    for field in &mut item.fields {
+        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
     }
     Ok(quote! {
         #item
@@ -390,9 +384,7 @@ fn requirement_def(
     for field in &item.fields {
         if is_requirement(field) {
             nested.add(crate::requirement_usage::field(field)?);
-            continue;
-        }
-        if let Some(name) = &field.ident {
+        } else if let Some(name) = &field.ident {
             let usage = build_attr_usage_tokens(&name.to_string(), &field.ty, &field.attrs)?;
             attributes.push(usage);
         }
@@ -405,7 +397,6 @@ fn requirement_def(
     let tbd = attrs.tbd(&item.attrs)?;
     let (nested, checks) = (nested.model, nested.checks);
     Ok(quote! {
-        const _: fn() = || { #(#checks)* };
         impl ::sysml_dsl::ir::SysmlRequirement for #ident {
             fn requirement_def() -> ::sysml_dsl::ir::RequirementDef {
                 ::sysml_dsl::ir::RequirementDef {
@@ -426,6 +417,7 @@ fn requirement_def(
                 }
             }
         }
+        const _: fn() = || { #(#checks)* };
     })
 }
 

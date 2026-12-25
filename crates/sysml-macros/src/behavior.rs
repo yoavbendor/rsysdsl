@@ -257,7 +257,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
-    let doc = extract_doc(&item.attrs);
+    let doc_tok = quote_opt_str(&extract_doc(&item.attrs));
     let tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     let is_abstract = kv.has_flag("abstract");
     let sysml_name = extract_sysml_name_override(&item.attrs)?
@@ -288,8 +288,8 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                 let stype_tok = quote_opt_str(&stype);
                 let is_unordered = s.is_unordered;
                 if let Some(p) = &s.action_type {
-                    action_checks
-                        .push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
+                    let check = quote!(::sysml_dsl::core_contracts::assert_action_core::<#p>(););
+                    action_checks.push(check);
                 }
                 quote! {
                     ::sysml_dsl::ir::ActionStep {
@@ -328,7 +328,6 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     });
 
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
 
     Ok(quote! {

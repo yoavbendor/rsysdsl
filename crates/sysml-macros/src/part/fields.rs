@@ -186,11 +186,8 @@ impl Scope<'_> {
 
     fn part(&self, entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
         let args = entry.args("part")?;
-        let name = match args.has_flag("anonymous") {
-            true => None,
-            false => Some(entry.name(&args)?),
-        };
-        let name = quote_opt_str(&name);
+        let has_name = !args.has_flag("anonymous");
+        let name = quote_opt_str(&has_name.then(|| entry.name(&args)).transpose()?);
         let doc = &entry.doc;
         let (rust_type, _, rust_mult) = analyze_rust_type(&entry.field.ty);
         let types = quote_vec_str(&part_types(entry, &args, rust_type, out));

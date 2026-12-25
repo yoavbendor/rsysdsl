@@ -47,7 +47,7 @@ pub fn in_place(name: &Ident, args: &KvArgs) -> syn::Result<TokenStream> {
     let ty = args.get_str("ty").unwrap_or_default();
     let attr = Attr {
         field: &field,
-        ty: &match is_number(ty.rsplit("::").next().unwrap_or_default()) {
+        ty: &match is_number(ty.trim_start_matches("ScalarValues::")) {
             true => syn::parse_quote!(f64),
             false => syn::parse_quote!(()),
         },

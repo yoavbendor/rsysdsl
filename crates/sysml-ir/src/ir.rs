@@ -837,7 +837,7 @@ pub struct ConnectionUsage {
     pub attributes: Vec<AttributeUsage>,
 }
 
-/// `goal ::> goToMoon`: an end of the definition of the connection, and what it is here.
+/// `goal ::> reachOrbit`: an end of the definition of the connection, and what it is here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionEnd {
     pub name: Option<String>,

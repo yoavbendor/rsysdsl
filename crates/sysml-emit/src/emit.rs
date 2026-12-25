@@ -387,93 +387,51 @@ fn emit_attribute_def(a: &AttributeDef, level: usize, out: &mut String) {
     }
 }
 
+fn joined_refs(sign: &str, names: &[String]) -> Option<String> {
+    let names: Vec<_> = names.iter().map(|n| format_ref(n)).collect();
+    (!names.is_empty()).then(|| format!("{sign} {}", names.join(", ")))
+}
+
+fn write_refs(sign: &str, names: &[String], out: &mut String) {
+    if let Some(refs) = joined_refs(sign, names) {
+        let _ = write!(out, " {refs}");
+    }
+}
+
+/// `attribute <short> name : Type[2] ordered :> general`
+fn attribute_declaration(a: &AttributeUsage) -> String {
+    let mult = a.multiplicity.as_ref().map(|m| m.render());
+    let ty = a.type_name.as_ref().map(|t| {
+        let mult = mult.as_deref().unwrap_or_default();
+        format!(": {}{mult}", escape_qualified(t))
+    });
+    let words = [
+        a.short_name
+            .as_ref()
+            .map(|s| format!("<{}>", escape_sysml_name(s))),
+        a.name.as_ref().map(|n| escape_sysml_name(n).to_string()),
+        ty.or(mult),
+        a.is_ordered.then(|| "ordered".to_string()),
+        a.is_nonunique.then(|| "nonunique".to_string()),
+        joined_refs(":>", &a.subsets),
+        joined_refs(":>>", &a.redefines),
+    ];
+    let mut words: Vec<String> = words.into_iter().flatten().collect();
+    // Nothing is known about it: without the keyword there would be a `;` alone, which is not SysML.
+    let is_blank = words.is_empty() && a.value.is_none();
+    if !a.is_keywordless || is_blank {
+        words.insert(0, "attribute".to_string());
+    }
+    words.join(" ")
+}
+
 fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let priv_kw = if a.is_private { "private " } else { "" };
     let direction = a.direction.map(|d| format!("{} ", d.keyword()));
     let direction = direction.unwrap_or_default();
-    let mut need_space = false;
-    // Nothing is known about it: without the keyword there would be a `;` alone, which is not SysML.
-    let is_blank = a.short_name.is_none()
-        && a.name.is_none()
-        && a.type_name.is_none()
-        && a.multiplicity.is_none()
-        && a.subsets.is_empty()
-        && a.redefines.is_empty()
-        && a.value.is_none();
-    if a.is_keywordless && !is_blank {
-        let _ = write!(out, "{ind}{priv_kw}{direction}");
-    } else {
-        let _ = write!(out, "{ind}{priv_kw}{direction}attribute");
-        need_space = true;
-    }
-    if let Some(short) = &a.short_name {
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, "<{}>", escape_sysml_name(short));
-        need_space = true;
-    }
-    if let Some(name) = &a.name {
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, "{}", escape_sysml_name(name));
-        need_space = true;
-    }
-    if let Some(ty) = &a.type_name {
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, ": {}", escape_qualified(ty));
-        need_space = true;
-    }
-    if let Some(mult) = &a.multiplicity {
-        if need_space && a.type_name.is_none() {
-            out.push(' ');
-        }
-        let _ = write!(out, "{}", mult.render());
-        need_space = true;
-    }
-    if a.is_ordered {
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, "ordered");
-        need_space = true;
-    }
-    if a.is_nonunique {
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, "nonunique");
-        need_space = true;
-    }
-    if !a.subsets.is_empty() {
-        let joined = a
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, ":> {joined}");
-        need_space = true;
-    }
-    if !a.redefines.is_empty() {
-        let joined = a
-            .redefines
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if need_space {
-            out.push(' ');
-        }
-        let _ = write!(out, ":>> {joined}");
-    }
+    let declaration = attribute_declaration(a);
+    let _ = write!(out, "{ind}{priv_kw}{direction}{declaration}");
     if let Some(val) = &a.value {
         let op = match a.value_kind {
             ValueKind::Bound => " = ",
@@ -481,15 +439,16 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
             ValueKind::Default => " default ",
             ValueKind::DefaultInitial => " default := ",
         };
-        match &a.unit {
-            Some(unit) => {
-                let _ = write!(out, "{op}{} {}", unit_operand(val), format_unit(unit));
-            }
-            None => {
-                let _ = write!(out, "{op}{val}");
-            }
-        }
+        let _ = match &a.unit {
+            Some(unit) => write!(out, "{op}{} {}", unit_operand(val), format_unit(unit)),
+            None => write!(out, "{op}{val}"),
+        };
     }
+    emit_attribute_body(a, level, out);
+}
+
+fn emit_attribute_body(a: &AttributeUsage, level: usize, out: &mut String) {
+    let ind = indent(level);
     let doc = if a.is_evidence {
         let base = "measured value supplied by a verification case; any model value is a placeholder, not evidence";
         Some(match &a.doc {
@@ -605,15 +564,7 @@ fn emit_directed_item(it: &DirectedItem, level: usize, out: &mut String) {
             .join(", ");
         let _ = write!(out, " :>> {joined}");
     }
-    if !it.subsets.is_empty() {
-        let joined = it
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :> {joined}");
-    }
+    write_refs(":>", &it.subsets, out);
     if it.doc.is_some() {
         let _ = writeln!(out, " {{");
         emit_doc(&it.doc, level + 1, out);
@@ -773,15 +724,7 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
     if let Some(ty) = &c.type_name {
         let _ = write!(out, " : {}", escape_qualified(ty));
     }
-    if !c.subsets.is_empty() {
-        let joined = c
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :> {joined}");
-    }
+    write_refs(":>", &c.subsets, out);
     if let (Some(from), Some(to)) = (&c.from, &c.to) {
         let end = |name: &Option<String>, target: &str| {
             let name = name
@@ -840,24 +783,8 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
             .join(", ");
         let _ = write!(out, " : {joined}");
     }
-    if !p.subsets.is_empty() {
-        let joined = p
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :> {joined}");
-    }
-    if !p.redefines.is_empty() {
-        let joined = p
-            .redefines
-            .iter()
-            .map(|r| format_ref(r))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :>> {joined}");
-    }
+    write_refs(":>", &p.subsets, out);
+    write_refs(":>>", &p.redefines, out);
     if let Some(def) = &p.default_value {
         if p.value_is_bound {
             let _ = write!(out, " = {def}");
@@ -1038,15 +965,7 @@ fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
             escape_sysml_name(&p.name)
         );
     }
-    if !p.subsets.is_empty() {
-        let joined = p
-            .subsets
-            .iter()
-            .map(|s| format_ref(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :> {joined}");
-    }
+    write_refs(":>", &p.subsets, out);
     if !p.type_names.is_empty() {
         let joined = p
             .type_names
@@ -1091,11 +1010,8 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
     let abs = if p.is_abstract { "abstract " } else { "" };
     let var = if p.is_variation { "variation " } else { "" };
     let ind_kw = if p.is_individual { "individual " } else { "" };
-    let _ = write!(
-        out,
-        "{ind}{abs}{var}{ind_kw}part def {}",
-        escape_sysml_name(&p.name)
-    );
+    let name = escape_sysml_name(&p.name);
+    let _ = write!(out, "{ind}{abs}{var}{ind_kw}part def {name}");
     emit_specializes(&p.specializes, out);
 
     let has_body = p.doc.is_some()

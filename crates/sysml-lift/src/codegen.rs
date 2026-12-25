@@ -1582,69 +1582,48 @@ fn mark_due(m: &TbdMark) -> Vec<String> {
     owner.chain([by]).collect()
 }
 
-fn attr_opts(a: &AttributeUsage) -> Vec<String> {
+/// The arguments of `#[sysml::attr(..)]` for what stands before the value.
+fn declaration_opts(a: &AttributeUsage) -> Vec<String> {
+    let flag = |is_set: bool, name: &str| is_set.then(|| name.to_string());
+    let has_general = !a.redefines.is_empty();
     let mut opts = Vec::new();
-    if a.is_keywordless {
-        opts.push("keywordless".to_string());
-    }
-    if let Some(short) = &a.short_name {
-        opts.push(format!("short_name = \"{}\"", escape_rust_str(short)));
-    }
-    if a.is_private {
-        opts.push("private".to_string());
-    }
-    if let Some(d) = a.direction {
-        opts.push(text("direction", d.keyword()));
-    }
-    if a.is_nonunique {
-        opts.push("nonunique".to_string());
-    }
-    if a.is_ordered {
-        opts.push("ordered".to_string());
-    }
-    if let Some(m) = &a.multiplicity {
-        opts.push(format!("mult = \"{}\"", m.render()));
-    }
-    if let Some(n) = &a.name {
-        opts.push(format!("name = \"{}\"", escape_rust_str(n)));
-        if !a.redefines.is_empty() {
-            opts.push("keep_name = \"true\"".to_string());
-        }
-    } else if !a.redefines.is_empty() {
-        opts.push("anonymous".to_string());
-    }
-    if let Some(ty) = &a.type_name {
-        opts.push(format!("ty = \"{}\"", escape_rust_str(ty)));
-    }
-    for sub in &a.subsets {
-        opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
-    }
-    for red in &a.redefines {
-        opts.push(format!("redefines = \"{}\"", escape_rust_str(red)));
-    }
+    opts.extend(flag(a.is_keywordless, "keywordless"));
+    opts.extend(a.short_name.iter().map(|s| text("short_name", s)));
+    opts.extend(flag(a.is_private, "private"));
+    opts.extend(a.direction.map(|d| text("direction", d.keyword())));
+    opts.extend(flag(a.is_nonunique, "nonunique"));
+    opts.extend(flag(a.is_ordered, "ordered"));
+    opts.extend(a.multiplicity.iter().map(|m| text("mult", &m.render())));
+    opts.extend(a.name.iter().map(|n| text("name", n)));
+    opts.extend(flag(
+        a.name.is_some() && has_general,
+        "keep_name = \"true\"",
+    ));
+    opts.extend(flag(a.name.is_none() && has_general, "anonymous"));
+    opts.extend(a.type_name.iter().map(|t| text("ty", t)));
+    opts.extend(a.subsets.iter().map(|s| text("subsets", s)));
+    opts.extend(a.redefines.iter().map(|r| text("redefines", r)));
+    opts
+}
+
+fn attr_opts(a: &AttributeUsage) -> Vec<String> {
+    let mut opts = declaration_opts(a);
     if let Some(val) = &a.value {
-        match a.value_kind {
-            ValueKind::Default => opts.push(format!("default = \"{}\"", escape_rust_str(val))),
-            ValueKind::Initial => {
-                opts.push("value_kind = \"initial\"".to_string());
-                opts.push(format!("value = \"{}\"", escape_rust_str(val)));
-            }
-            ValueKind::DefaultInitial => {
-                opts.push("value_kind = \"default_initial\"".to_string());
-                opts.push(format!("value = \"{}\"", escape_rust_str(val)));
-            }
-            ValueKind::Bound => opts.push(format!("value = \"{}\"", escape_rust_str(val))),
-        }
+        let kind = match a.value_kind {
+            ValueKind::Default | ValueKind::Bound => None,
+            ValueKind::Initial => Some("initial"),
+            ValueKind::DefaultInitial => Some("default_initial"),
+        };
+        opts.extend(kind.map(|k| text("value_kind", k)));
+        let key = match a.value_kind {
+            ValueKind::Default => "default",
+            _ => "value",
+        };
+        opts.push(text(key, val));
     }
-    if a.is_evidence {
-        opts.push("evidence".to_string());
-    }
-    if let Some(role) = a.budget_role {
-        opts.push(format!("budget = \"{}\"", role.as_str()));
-    }
-    if a.budget_aggregate {
-        opts.push("budget_aggregate".to_string());
-    }
+    opts.extend(a.is_evidence.then(|| "evidence".to_string()));
+    opts.extend(a.budget_role.map(|role| text("budget", role.as_str())));
+    opts.extend(a.budget_aggregate.then(|| "budget_aggregate".to_string()));
     let mark = |k: TbdKind| a.tbd.iter().find(|m| m.kind == k);
     if let Some(unit) = &a.unit {
         opts.push(format!("unit = \"{}\"", escape_rust_str(unit)));

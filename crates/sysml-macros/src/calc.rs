@@ -10,7 +10,7 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::BTreeMap;
-use syn::{Fields, FnArg, Item, ItemFn, ItemStruct, LocalInit, Meta, Pat, ReturnType, Stmt};
+use syn::{Fields, FnArg, Item, ItemFn, ItemStruct, LocalInit, Pat, ReturnType, Stmt};
 
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
 use crate::field_names::{quoted, Roots};
@@ -73,14 +73,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
     if let Fields::Named(fields) = &mut st.fields {
         for field in &mut fields.named {
             let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let mut fkv = KvArgs::default();
-            for attr in &field.attrs {
-                if is_sysml_attr(attr, "in_param") {
-                    if let Meta::List(_) = &attr.meta {
-                        fkv = attr.parse_args()?;
-                    }
-                }
-            }
+            let fkv = crate::def::args_of(&field.attrs, &["in_param"])?;
             let pname = extract_sysml_name_override(&field.attrs)?
                 .or_else(|| fkv.get_str("name"))
                 .unwrap_or_else(|| snake_to_camel(&fname_rust));

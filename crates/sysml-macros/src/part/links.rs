@@ -309,6 +309,25 @@ fn own_access(expr: &Expr) -> (TokenStream, String) {
     (access, expr_chain_to_sysml(expr))
 }
 
+/// `end(three = c)` of a connection, and the check that `c` is there.
+fn more_end(
+    owner: &Ident,
+    (name, target): &(Option<String>, Expr),
+    reach: &Reach,
+) -> (TokenStream, TokenStream) {
+    let (access, path) = reach.resolve_expr(target);
+    let name = quote_opt_str(name);
+    let end = quote!(::sysml_dsl::ir::ConnectionEnd {
+        name: #name,
+        target: ::std::string::String::from(#path),
+    });
+    let check = match is_text(target) {
+        true => quote!(),
+        false => quote!(const _: fn(&#owner) = |s| { let _ = #access; };),
+    };
+    (end, check)
+}
+
 /// `#[sysml::connect(from = a.p1, to = b.p2)]`, with or without an interface.
 pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Result<Expanded> {
     let mut out = Expanded::default();
@@ -331,19 +350,9 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
         let mult = quote_opt_mult(&c.mult.as_deref().map(parse_multiplicity_str));
         let (subsets, doc) = (quote_vec_str(&c.subsets), quote_opt_str(&c.doc));
         let (from_end, to_end) = (quote_opt_str(&c.from_end), quote_opt_str(&c.to_end));
-        let more_ends = c.more_ends.iter().map(|(name, target)| {
-            let (access, path) = reach.resolve_expr(target);
-            if !is_text(target) {
-                let check = quote!(const _: fn(&#ident) = |s| { let _ = s; let _ = #access; };);
-                out.checks.push(check);
-            }
-            let name = quote_opt_str(name);
-            quote!(::sysml_dsl::ir::ConnectionEnd {
-                name: #name,
-                target: ::std::string::String::from(#path),
-            })
-        });
-        let more_ends = Vec::from_iter(more_ends);
+        let more_ends = c.more_ends.iter().map(|end| more_end(ident, end, reach));
+        let (more_ends, checks): (Vec<_>, Vec<_>) = more_ends.unzip();
+        out.checks.extend(checks);
         let attributes = c.body.attributes()?;
         out.model.push(quote! {
             ::sysml_dsl::ir::ConnectionUsage {

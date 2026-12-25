@@ -150,9 +150,7 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
             specializations(&qp, &p.specializes, g);
         }
         PackageMember::InterfaceDef(i) => record_interface_def(qpkg, i, g),
-        PackageMember::ItemDef(i) => {
-            g.item_defs.insert(format!("{qpkg}::{}", i.name));
-        }
+        PackageMember::ItemDef(i) => drop(g.item_defs.insert(format!("{qpkg}::{}", i.name))),
         PackageMember::EnumDef(e) => {
             g.enum_defs
                 .insert(format!("{qpkg}::{}({})", e.name, e.variants.join(",")));

@@ -369,8 +369,12 @@ impl<'a> Features<'a> {
         let (Some(one), Some(other)) = (one, other) else {
             return true;
         };
-        let [one, other] = [one.ty, other.ty].map(|ty| self.types.key(&ty).to_string());
-        one == other && self.ports.has(&one)
+        // The type of a port, as `Self::step` gives it.
+        let port = |ty: &str| Some(self.types.key(ty.strip_prefix("port ")?).to_string());
+        match (port(&one.ty), port(&other.ty)) {
+            (Some(one), Some(other)) => one == other || one.is_empty() || other.is_empty(),
+            _ => false,
+        }
     }
 
     /// Whether the port definition `ty`, or one that it specializes, has the attribute.

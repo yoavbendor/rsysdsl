@@ -5,6 +5,7 @@
 //! package, element path, kind, and source line — never silently dropped.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use sysml_ir::names::last;
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
@@ -106,6 +107,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                 .push(format!("{file_name}:{line}:{col}: {}", d.message));
         }
 
+        ctx.not_read.clear();
         for member in &parsed.unit.members {
             match &member.kind {
                 ast::MemberKind::Package(pkg)
@@ -152,6 +154,8 @@ struct LifterCtx {
     inner: Vec<PackageMember>,
     /// Was there a part definition with definitions inside?
     has_inner: bool,
+    /// Where the members start that are on the list, by their offset in the file.
+    not_read: BTreeSet<u32>,
 }
 
 /// Where the lifter is, for the list of what it could not lift.
@@ -196,6 +200,7 @@ impl LifterCtx {
         kind: impl Into<String>,
         detail: impl Into<String>,
     ) {
+        self.not_read.insert(m.span.start);
         self.record(at, m.span.start, kind, detail);
     }
 
@@ -246,11 +251,6 @@ impl LifterCtx {
             is_library: pkg.is_library,
             ..Default::default()
         };
-        self.report_words(
-            at,
-            pkg.body.as_deref().unwrap_or_default(),
-            words::Holder::Other,
-        );
         for m in pkg.body.iter().flatten() {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
@@ -270,6 +270,11 @@ impl LifterCtx {
                 _ => self.unsupported_member(at, m, "package"),
             }
         }
+        self.report_words(
+            at,
+            pkg.body.as_deref().unwrap_or_default(),
+            words::Holder::Other,
+        );
         out
     }
 }

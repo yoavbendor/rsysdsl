@@ -265,3 +265,29 @@ fn connection_definitions() {
     }
     check_units("connection-def", &units, &[]);
 }
+
+/// Between ports of one type, `~` or not, the ends are paths that `rustc` checks; elsewhere text.
+#[test]
+fn connected_ports_stay_checked() {
+    let text = "package M {
+        port def Power;
+        part def Cell { port out1 : Power; }
+        part def Motor { port in1 : ~Power; }
+        part def Car {
+            part cell : Cell;
+            part motor : Motor;
+            connection connect cell.out1 to motor.in1;
+            connection connect cell to motor;
+        }
+    }";
+    let units = [("m.sysml".to_string(), text.to_string())];
+    let model = lift_sysml_units(&units).model;
+    let (rust, _) = generate_rust_dsl_with_drops(&model, &CodegenOptions::default());
+    for ends in [
+        "from = cell.out1, to = motor.in1",
+        "from = \"cell\", to = \"motor\"",
+    ] {
+        assert!(rust.contains(ends), "`{ends}` is not in\n{rust}");
+    }
+    check_units("connected-ports", &units, &[]);
+}

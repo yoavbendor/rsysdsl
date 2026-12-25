@@ -244,6 +244,27 @@ pub(super) fn verify_args(
 }
 
 /// `#[sysml::requirement]`: a definition.
+/// The attributes for the subject, the constraints and the like, a line each.
+fn statements(r: &RequirementDef, types: &Types) -> String {
+    let quoted = structure::quoted;
+    let subject = |s: &SubjectDecl| {
+        let name = quoted(&s.name);
+        format!("subject(name = {name}, ty = {})", types.rust(&s.type_name))
+    };
+    let refines = |rf: &RefinementDependency| {
+        let (client, supplier) = (quoted(&rf.client), quoted(&rf.supplier));
+        format!("refines(client = {client}, supplier = {supplier})")
+    };
+    let (rationale, assumed) = (r.rationale.iter(), r.assume_constraints.iter());
+    let all = rationale
+        .map(|text| format!("rationale({})", quoted(text)))
+        .chain(r.subject.iter().map(subject))
+        .chain(assumed.map(|c| format!("assume_constraint({})", quoted(c))))
+        .chain((r.require_constraints.iter()).map(|c| format!("require_constraint({})", quoted(c))))
+        .chain(r.refinements.iter().map(refines));
+    all.map(|line| format!("    #[sysml::{line}]\n")).collect()
+}
+
 pub(super) fn requirement_def(r: &RequirementDef, cx: &mut Context<'_, '_>, out: &mut String) {
     let enums = &cx.features.enums;
     let rname = to_pascal_ident(&r.name);
@@ -276,39 +297,7 @@ pub(super) fn requirement_def(r: &RequirementDef, cx: &mut Context<'_, '_>, out:
         ),
         None => {}
     }
-    if let Some(rat) = &r.rationale {
-        let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
-    }
-    if let Some(subj) = &r.subject {
-        let st = enums.types.rust(&subj.type_name);
-        let _ = writeln!(
-            out,
-            "    #[sysml::subject(name = \"{}\", ty = {st})]",
-            escape_rust_str(&subj.name)
-        );
-    }
-    for c in &r.assume_constraints {
-        let _ = writeln!(
-            out,
-            "    #[sysml::assume_constraint(\"{}\")]",
-            escape_rust_str(c)
-        );
-    }
-    for c in &r.require_constraints {
-        let _ = writeln!(
-            out,
-            "    #[sysml::require_constraint(\"{}\")]",
-            escape_rust_str(c)
-        );
-    }
-    for rf in &r.refinements {
-        let _ = writeln!(
-            out,
-            "    #[sysml::refines(client = \"{}\", supplier = \"{}\")]",
-            escape_rust_str(&rf.client),
-            escape_rust_str(&rf.supplier)
-        );
-    }
+    out.push_str(&statements(r, enums.types));
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if r.attributes.is_empty() && r.nested_requirements.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};\n");

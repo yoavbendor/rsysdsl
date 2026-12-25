@@ -74,6 +74,36 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     })
 }
 
+/// The attributes that the fields are, and every name that a field goes by.
+fn attribute_fields(item: &mut ItemStruct) -> syn::Result<(Vec<TokenStream>, Vec<String>)> {
+    let mut attributes = Vec::new();
+    let mut names = Vec::new();
+    for field in &mut item.fields {
+        let (rust_name, sysml_name) = field_names(field)?;
+        names.extend([rust_name.clone(), sysml_name]);
+        names.extend(field.attrs.iter().find_map(crate::field_names::name_in));
+        attributes.push(build_attr_usage_tokens(
+            &rust_name,
+            &field.ty,
+            &field.attrs,
+        )?);
+        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+    }
+    Ok((attributes, names))
+}
+
+/// The names in `specializes = ".."`, then the types in `#[sysml::specializes(..)]`, and these types.
+fn written_bases(kv: &KvArgs, attrs: &[Attribute]) -> syn::Result<(Vec<RefName>, Vec<syn::Path>)> {
+    let names = kv.get_all_str("specializes").into_iter();
+    let mut names = Vec::from_iter(names.map(RefName::from));
+    let mut types = Vec::new();
+    for attr in attrs.iter().filter(|a| is_sysml_attr(a, "specializes")) {
+        types.extend(attr.parse_args::<PathList>()?.paths);
+    }
+    names.extend(types.iter().map(RefName::of));
+    Ok((names, types))
+}
+
 /// A definition with attributes only: `attribute def`, `flow def` or `metadata def`.
 pub fn expand_features(
     kind: &str,
@@ -87,37 +117,11 @@ pub fn expand_features(
     let name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
-    let mut bases = Vec::from_iter(kv.get_all_str("specializes").into_iter().map(RefName::from));
-    let has_unseen_base = !bases.is_empty();
-    let mut base_types = Vec::new();
-    let mut base_checks = Vec::new();
-    for attr in item
-        .attrs
-        .iter()
-        .filter(|a| is_sysml_attr(a, "specializes"))
-    {
-        for base in attr.parse_args::<PathList>()?.paths {
-            bases.push(RefName::of(&base));
-            base_checks.push(quote!(const _: fn(&#base) = |_| {};));
-            base_types.push(base);
-        }
-    }
+    let (bases, base_types) = written_bases(&kv, &item.attrs)?;
+    let has_unseen_base = bases.len() > base_types.len();
     let bases = quote_vec_str(&bases);
     let auto_default = crate::util::build_auto_default_impl(&item)?;
-    let mut attributes = Vec::new();
-    let mut names = Vec::new();
-    for field in &mut item.fields {
-        let (rust_name, sysml_name) = field_names(field)?;
-        names.extend([rust_name, sysml_name]);
-        names.extend(field.attrs.iter().find_map(crate::field_names::name_in));
-        let fname = field
-            .ident
-            .as_ref()
-            .map(|i| i.to_string())
-            .unwrap_or_default();
-        attributes.push(build_attr_usage_tokens(&fname, &field.ty, &field.attrs)?);
-        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
-    }
+    let (attributes, names) = attribute_fields(&mut item)?;
     crate::tbd::reject_tbd(&item.attrs, kind)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     ensure_default_derives(&mut item, auto_default.is_empty());
@@ -156,30 +160,29 @@ pub fn expand_features(
             }
         }
         #nested
-        #(#base_checks)*
+        #(const _: fn(&#base_types) = |_| {};)*
     })
+}
+
+fn check_view(def: &Def, item: &ItemStruct) -> syn::Result<()> {
+    if !item.fields.is_empty() {
+        let text = "a view has no fields: write `pub struct Name;`";
+        return Err(syn::Error::new_spanned(&item.fields, text));
+    }
+    let what = "#[sysml::view(...)]";
+    let flags = ["no_std", "def", "abstract"];
+    (def.args).reject_unknown_keys(item.ident.span(), what, &flags, &["name", "ty"], &["ty"])?;
+    if !def.args.has_flag("def") && (def.is_abstract || !def.bases.is_empty()) {
+        let text = "only a view definition is `abstract` or `specializes`: `#[sysml::view(def)]`";
+        return Err(syn::Error::new_spanned(&item.ident, text));
+    }
+    crate::tbd::reject_tbd(&item.attrs, "view")
 }
 
 /// `view name : Type;`, or `view def Name :> Base;` with `#[sysml::view(def)]`.
 pub fn expand_view(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let def = Def::read(args, &item.attrs, &item.ident)?;
-    if !item.fields.is_empty() {
-        let text = "a view has no fields: write `pub struct Name;`";
-        return Err(syn::Error::new_spanned(&item.fields, text));
-    }
-    def.args.reject_unknown_keys(
-        item.ident.span(),
-        "#[sysml::view(...)]",
-        &["no_std", "def", "abstract"],
-        &["name", "ty"],
-        &["ty"],
-    )?;
-    crate::tbd::reject_tbd(&item.attrs, "view")?;
-    let is_def = def.args.has_flag("def");
-    if !is_def && (def.is_abstract || !def.bases.is_empty()) {
-        let text = "only a view definition is `abstract` or `specializes`: `#[sysml::view(def)]`";
-        return Err(syn::Error::new_spanned(&item.ident, text));
-    }
+    check_view(&def, &item)?;
     strip(&mut item.attrs);
     let ident = &item.ident;
     let type_name = quote_opt_str(&def.args.get_type("ty"));
@@ -191,7 +194,7 @@ pub fn expand_view(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         base_names,
         ..
     } = &def;
-    if is_def {
+    if def.args.has_flag("def") {
         return Ok(quote! {
             #item
             #reflect
@@ -561,6 +564,28 @@ fn port_def(
     }
 }
 
+fn connection_end(field: &Field, name: &str) -> syn::Result<TokenStream> {
+    let args = args_of(&field.attrs, &["end", "part", "requirement_ref"])?;
+    let is_end = field.attrs.iter().any(|a| is_sysml_attr(a, "end"));
+    let is_ref = args.has_flag("ref");
+    let kind = args.get_str("kind").unwrap_or_else(|| "part".to_string());
+    let subsets = quote_vec_str(&args.get_all_str("subsets"));
+    let (type_name, _, rust_mult) = analyze_rust_type(&field.ty);
+    let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
+    let mult = quote_opt_mult(&mult.or(rust_mult));
+    Ok(quote! {
+        ::sysml_dsl::ir::ConnectionEndDecl {
+            is_end: #is_end,
+            is_ref: #is_ref,
+            kind_keyword: ::std::string::String::from(#kind),
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+            multiplicity: #mult,
+            subsets: #subsets,
+        }
+    })
+}
+
 pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let def = Def::read(args, &item.attrs, &item.ident)?;
     let default_impl = crate::util::build_auto_default_impl(&item)?;
@@ -574,25 +599,7 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
             strip(&mut field.attrs);
             continue;
         }
-        let args = args_of(&field.attrs, &["end", "part", "requirement_ref"])?;
-        let is_end = field.attrs.iter().any(|a| is_sysml_attr(a, "end"));
-        let is_ref = args.has_flag("ref");
-        let kind = args.get_str("kind").unwrap_or_else(|| "part".to_string());
-        let subsets = quote_vec_str(&args.get_all_str("subsets"));
-        let (type_name, _, rust_mult) = analyze_rust_type(&field.ty);
-        let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
-        let mult = quote_opt_mult(&mult.or(rust_mult));
-        ends.push(quote! {
-            ::sysml_dsl::ir::ConnectionEndDecl {
-                is_end: #is_end,
-                is_ref: #is_ref,
-                kind_keyword: ::std::string::String::from(#kind),
-                name: ::std::string::String::from(#name),
-                type_name: ::std::string::String::from(#type_name),
-                multiplicity: #mult,
-                subsets: #subsets,
-            }
-        });
+        ends.push(connection_end(field, &name)?);
         strip(&mut field.attrs);
     }
 

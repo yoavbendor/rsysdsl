@@ -15,13 +15,17 @@ pub(super) enum Holder {
 }
 
 impl LifterCtx {
+    /// To be called when the members are read: one that is on the list already is left out.
     pub(super) fn report_words(&mut self, at: Place, members: &[ast::Member], holder: Holder) {
         for m in members {
+            if self.not_read.contains(&m.span.start) {
+                continue;
+            }
             let mut lost = lost_words(m, holder);
             lost.extend(lost_visibility(m));
             for word in lost {
                 let detail = format!("the element is read without its `{word}`");
-                self.not_lifted(at, m, "word", detail);
+                self.record(at, m.span.start, "word", detail);
             }
             let (body, holder) = match &m.kind {
                 MemberKind::Usage(u) => (&u.body, usage_holder(u.kind)),
