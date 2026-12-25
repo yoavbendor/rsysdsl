@@ -129,7 +129,10 @@ impl<'a> Behaviors<'a> {
         for m in &package.members {
             match m {
                 PackageMember::ActionDef(a) => {
-                    let _ = self.action(a);
+                    // One without steps is a function only when something calls it.
+                    if !a.body.is_empty() {
+                        let _ = self.action(a);
+                    }
                     self.convert_steps(a.subactions.iter());
                 }
                 PackageMember::StateDef(s) => {
@@ -156,6 +159,12 @@ impl<'a> Behaviors<'a> {
         for part in parts {
             self.convert_performed(&part.performs, &part.nested_parts);
         }
+    }
+
+    /// Has the action steps, or does a behavior call it, so that it has to be a function?
+    pub(crate) fn runs(&self, action: &ActionDef) -> bool {
+        let converted = self.done.borrow();
+        !action.body.is_empty() || converted.contains_key(&std::ptr::from_ref(action))
     }
 
     /// Is the calc called by a behavior, so that it has to be a function?
@@ -208,11 +217,11 @@ impl<'a> Behaviors<'a> {
     }
 
     fn function_of(&self, a: &ActionDef, attribute: &str) -> Res<String> {
-        if a.body.is_empty() {
-            return Err("it has no steps".into());
-        }
         if a.is_abstract || !a.specializes.is_empty() || !a.refinements.is_empty() {
             return Err("an action function cannot specialize or refine".into());
+        }
+        if a.body.is_empty() && !(a.subactions.is_empty() && a.steps.is_empty()) {
+            return Err("its parts have no order".into());
         }
         let name = rust_name(&lower_first(&a.name))?;
         let mut code = Code::new(self, &a.name);

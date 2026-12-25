@@ -249,6 +249,13 @@ pub fn unwrap_container_type(ty: &Type) -> Option<Type> {
     }
 }
 
+/// The multiplicity given as an argument, or else that of the Rust type.
+pub fn multiplicity(args: &KvArgs, rust: Option<Multiplicity>) -> Option<Multiplicity> {
+    args.get_str("mult")
+        .map(|m| parse_multiplicity_str(&m))
+        .or(rust)
+}
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
 pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
@@ -658,6 +665,21 @@ pub fn parse_multiplicity_str(s: &str) -> Multiplicity {
 }
 
 /// Quote an `Option<Multiplicity>` as `Option<sysml_ir::Multiplicity>`.
+/// `direction = "in"` of an attribute or an item.
+pub fn quote_opt_direction(args: &KvArgs, at: proc_macro2::Span) -> syn::Result<TokenStream> {
+    let direction = match args.get_str("direction").as_deref() {
+        None => return Ok(quote!(::std::option::Option::None)),
+        Some("in") => quote!(In),
+        Some("out") => quote!(Out),
+        Some("inout") => quote!(InOut),
+        Some(_) => {
+            let text = "`direction` is \"in\", \"out\" or \"inout\"";
+            return Err(syn::Error::new(at, text));
+        }
+    };
+    Ok(quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::#direction)))
+}
+
 pub fn quote_opt_mult(opt: &Option<Multiplicity>) -> TokenStream {
     match opt {
         Some((lower, upper)) => {

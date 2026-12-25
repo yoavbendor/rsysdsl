@@ -1,7 +1,7 @@
 //! Action bodies as SysML v2 text.
 
 use std::fmt::Write;
-use sysml_ir::{ActionNode, ActionStep, ActionUsage, Argument, BodyStep, Direction, Formula};
+use sysml_ir::{ActionNode, ActionStep, ActionUsage, Argument, BodyStep, Formula};
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
@@ -19,11 +19,7 @@ pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {
 /// `in x = value;` for each parameter that is bound.
 pub(crate) fn emit_arguments(arguments: &[Argument], level: usize, out: &mut String) {
     for a in arguments {
-        let dir = match a.direction {
-            Direction::In => "in",
-            Direction::Out => "out",
-            Direction::InOut => "inout",
-        };
+        let dir = a.direction.keyword();
         let name = escape_sysml_name(&a.name);
         let _ = writeln!(out, "{}{dir} {name} = {};", indent(level), a.value);
     }

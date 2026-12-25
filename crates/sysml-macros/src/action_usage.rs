@@ -10,7 +10,6 @@ use syn::{Ident, LitStr, Path, Token};
 use crate::in_place::Setting;
 use crate::util::{
     element_name, parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str,
-    snake_to_camel,
 };
 
 const KEYS: &str = "the use of an action has `name`, `action`, `redefines`, `subsets`, `mult`, `doc`, `steps` and `with(parameter = value)`";
@@ -93,8 +92,7 @@ impl UsageArgs {
         let (redefines, subsets) = (quote_vec_str(&self.redefines), quote_vec_str(&self.subsets));
         let arguments = self.with.iter().map(|(direction, bound)| {
             let direction = format_ident!("{direction}");
-            let name = snake_to_camel(&bound.field.to_string());
-            let value = bound.formula();
+            let (name, value) = bound.name_and_formula();
             quote!(::sysml_dsl::ir::Argument {
                 direction: ::sysml_dsl::ir::Direction::#direction,
                 name: ::std::string::String::from(#name),

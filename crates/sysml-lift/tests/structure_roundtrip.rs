@@ -227,6 +227,22 @@ fn every_detail() {
     check_file("details", "sysml-lift/tests/models/every_detail.sysml");
 }
 
+#[test]
+fn every_definition() {
+    check_file(
+        "everything",
+        "sysml-lift/tests/models/every_definition.sysml",
+    );
+}
+
+#[test]
+fn requirement_usages() {
+    check_file(
+        "requirement-usages",
+        "sysml-lift/tests/models/requirement_usages.sysml",
+    );
+}
+
 /// The ends of a connection definition, what is not an end, and what it specializes.
 #[test]
 fn connection_definitions() {

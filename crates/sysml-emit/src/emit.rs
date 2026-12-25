@@ -390,6 +390,8 @@ fn emit_attribute_def(a: &AttributeDef, level: usize, out: &mut String) {
 fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let priv_kw = if a.is_private { "private " } else { "" };
+    let direction = a.direction.map(|d| format!("{} ", d.keyword()));
+    let direction = direction.unwrap_or_default();
     let mut need_space = false;
     // Nothing is known about it: without the keyword there would be a `;` alone, which is not SysML.
     let is_blank = a.short_name.is_none()
@@ -400,9 +402,9 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
         && a.redefines.is_empty()
         && a.value.is_none();
     if a.is_keywordless && !is_blank {
-        let _ = write!(out, "{ind}{priv_kw}");
+        let _ = write!(out, "{ind}{priv_kw}{direction}");
     } else {
-        let _ = write!(out, "{ind}{priv_kw}attribute");
+        let _ = write!(out, "{ind}{priv_kw}{direction}attribute");
         need_space = true;
     }
     if let Some(short) = &a.short_name {
@@ -566,12 +568,8 @@ fn emit_enum_def(e: &EnumDef, level: usize, out: &mut String) {
 
 fn emit_directed_item(it: &DirectedItem, level: usize, out: &mut String) {
     let ind = indent(level);
-    let dir = match it.direction {
-        Some(Direction::In) => "in ",
-        Some(Direction::Out) => "out ",
-        Some(Direction::InOut) => "inout ",
-        None => "",
-    };
+    let dir = it.direction.map(|d| format!("{} ", d.keyword()));
+    let dir = dir.unwrap_or_default();
     let mult = it
         .multiplicity
         .as_ref()
@@ -778,7 +776,14 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
         let _ = write!(out, " :> {joined}");
     }
     if let (Some(from), Some(to)) = (&c.from, &c.to) {
-        let _ = write!(out, " connect {} to {}", format_ref(from), format_ref(to));
+        let end = |name: &Option<String>, target: &str| {
+            let name = name
+                .iter()
+                .map(|n| format!("{} ::> ", escape_sysml_name(n)));
+            name.collect::<String>() + &format_ref(target)
+        };
+        let (from, to) = (end(&c.from_end, from), end(&c.to_end, to));
+        let _ = write!(out, " connect {from} to {to}");
     }
     emit_attr_body(&c.doc, &c.tbd, &c.attributes, level, out);
 }
@@ -947,18 +952,13 @@ fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
 }
 
 fn emit_allocation(alloc: &AllocationUsage, level: usize, out: &mut String) {
-    let from_s = format_ref(&alloc.from);
-    let to_s = format_ref(&alloc.to);
-    if let Some(name) = &alloc.name {
-        let _ = writeln!(
-            out,
-            "{}allocation {} allocate {from_s} to {to_s};",
-            indent(level),
-            escape_sysml_name(name)
-        );
-    } else {
-        let _ = writeln!(out, "{}allocate {from_s} to {to_s};", indent(level));
-    }
+    let ind = indent(level);
+    let name = alloc.name.iter();
+    let name = name.map(|n| format!("allocation {} ", escape_sysml_name(n)));
+    let name: String = name.collect();
+    let (from, to) = (format_ref(&alloc.from), format_ref(&alloc.to));
+    let _ = write!(out, "{ind}{name}allocate {from} to {to}");
+    emit_doc_body(&alloc.doc, level, out);
 }
 
 fn emit_flow_def(f: &FlowDef, level: usize, out: &mut String) {
@@ -1001,11 +1001,14 @@ fn emit_attr_body(
 
 fn emit_binding_usage(b: &BindingUsage, level: usize, out: &mut String) {
     let ind = indent(level);
-    let _ = write!(out, "{ind}bind");
-    if let Some(name) = &b.name {
-        let _ = write!(out, " {}", escape_sysml_name(name));
-    }
-    let _ = writeln!(out, " {} = {};", format_ref(&b.lhs), format_ref(&b.rhs));
+    let name = b.name.iter();
+    let name = name.map(|n| format!("binding {} ", escape_sysml_name(n)));
+    let (one, other) = (format_ref(&b.lhs), format_ref(&b.rhs));
+    let _ = writeln!(
+        out,
+        "{ind}{}bind {one} = {other};",
+        name.collect::<String>()
+    );
 }
 
 fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
@@ -1278,11 +1281,7 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
     }
     let _ = writeln!(out, " {{");
     for p in &a.params {
-        let dir = match p.direction {
-            Direction::In => "in",
-            Direction::Out => "out",
-            Direction::InOut => "inout",
-        };
+        let dir = p.direction.keyword();
         let _ = writeln!(
             out,
             "{}{dir} {} : {};",
@@ -1653,10 +1652,11 @@ fn emit_satisfy(s: &SatisfyStmt, owner: Option<&str>, level: usize, out: &mut St
     let _ = writeln!(out, "{ind}}}");
 }
 
-/// A plain feature path is name-escaped; a lifted expression is kept verbatim.
+/// A plain feature path is name-escaped; a number or another expression is kept verbatim.
 fn bound_value(value: &Formula, owner: Option<&str>) -> Formula {
-    let is_path = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-    let mut value = match value.chars().all(is_path) {
+    let in_path = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let is_path = value.chars().all(in_path) && value.parse::<f64>().is_err();
+    let mut value = match is_path {
         true => Formula::from(format_ref(value)),
         false => Formula::from(value.trim()),
     };

@@ -9,7 +9,7 @@ use syn::{Expr, Ident, LitStr, Path, Token};
 use crate::action_usage::UsageArgs;
 use crate::in_place::InPlace;
 use crate::links::TypeRef;
-use crate::util::KvArgs;
+use crate::util::WithBody;
 
 /// `#[sysml::perform(burn: ExecuteBurn, name = "descentBurn")]`, `#[sysml::perform(burn)]` without
 /// a type, or `#[sysml::perform("Crew::land")]`: an action that is declared somewhere else.
@@ -129,6 +129,8 @@ pub struct ReqLinkArgs {
     /// `heavy` of `satisfy requirement heavy : MaxMass;`.
     pub name: Option<String>,
     pub bindings: Vec<BindArg>,
+    /// `set(limit = 4.0)` of `satisfy`: values for the requirement's attributes.
+    pub values: InPlace,
 }
 
 /// Split a `bind(...)` group (and its separating comma) out of an argument token stream.
@@ -183,33 +185,13 @@ impl Parse for ReqLinkCore {
         // Support shorthand `#[sysml::satisfy(MyReq)]` or key-value `#[sysml::satisfy(req = MyReq, ...)]`
         let lookahead = input.fork();
         let is_kv = lookahead.parse::<Ident>().is_ok() && lookahead.peek(Token![=]);
+        let mut path = None;
         if !is_kv {
-            let req_path: Path = input.parse()?;
-            let mut expected_id = None;
-            let mut by = None;
-            let mut asserted = false;
-            let (mut raw_req_name, mut name) = (None, None);
-            if input.peek(Token![,]) {
-                let _comma: Token![,] = input.parse()?;
-                let kv: KvArgs = input.parse()?;
-                expected_id = kv.get_str("id");
-                by = kv.get_str("by");
-                asserted = kv.has_flag("assert");
-                raw_req_name = kv.get_str("requirement");
-                name = kv.get_str("name");
-            }
-            return Ok(Self(ReqLinkArgs {
-                req_path,
-                expected_id,
-                by,
-                asserted,
-                raw_req_name,
-                name,
-                bindings: Vec::new(),
-            }));
+            path = Some(input.parse::<Path>()?);
+            input.parse::<Option<Token![,]>>()?;
         }
-        let kv: KvArgs = input.parse()?;
-        let req_path = kv.get_path("req").ok_or_else(|| {
+        let kv = input.parse::<WithBody>()?.0;
+        let req_path = path.or_else(|| kv.get_path("req")).ok_or_else(|| {
             syn::Error::new(
                 input.span(),
                 "expected `req = RequirementType` in #[sysml::satisfy(...)] / #[sysml::verify(...)]",
@@ -223,6 +205,7 @@ impl Parse for ReqLinkCore {
             raw_req_name: kv.get_str("requirement"),
             name: kv.get_str("name"),
             bindings: Vec::new(),
+            values: kv.body,
         }))
     }
 }
@@ -237,6 +220,9 @@ pub struct ConnectArgs {
     /// Both ends; none with `no_ends`, for a connection that leaves them open
     /// (`abstract connection links : Link[0..*];`).
     pub ends: Option<(End, End)>,
+    /// `from_end = "cause"`: which end of the definition `from` is.
+    pub from_end: Option<String>,
+    pub to_end: Option<String>,
     /// `untyped = "interface"`: an `interface` without a definition.
     pub untyped_interface: bool,
     /// `tbd = "reason"`: without `interface = ...` an untyped placeholder channel (port
@@ -341,6 +327,8 @@ impl ConnectArgs {
             "interface" => self.interface_path = Some(input.parse::<Path>()?),
             "connection" => self.connection = Some(input.parse()?),
             "name" => self.name = Some(text(input)?),
+            "from_end" => self.from_end = Some(text(input)?),
+            "to_end" => self.to_end = Some(text(input)?),
             "mult" => self.mult = Some(text(input)?),
             "subsets" => self.subsets.push(text(input)?),
             "doc" => self.doc = Some(text(input)?),
@@ -359,13 +347,14 @@ impl ConnectArgs {
 /// `#[sysml::allocate(name = "ctrlToMcu", from = logical_ctrl, to = mcu_hw)]`.
 pub struct AllocateArgs {
     pub name: Option<String>,
+    pub doc: Option<String>,
     pub from: End,
     pub to: End,
 }
 
 impl Parse for AllocateArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut name = None;
+        let (mut name, mut doc) = (None, None);
         let (mut from, mut to, mut from_sysml, mut to_sysml) = (None, None, None, None);
 
         while !input.is_empty() {
@@ -373,6 +362,7 @@ impl Parse for AllocateArgs {
             let _eq: Token![=] = input.parse()?;
             match key.to_string().as_str() {
                 "name" => name = Some(text(input)?),
+                "doc" => doc = Some(text(input)?),
                 "from" => from = Some(input.parse::<Expr>()?),
                 "to" => to = Some(input.parse::<Expr>()?),
                 "from_sysml" => from_sysml = Some(text(input)?),
@@ -387,6 +377,7 @@ impl Parse for AllocateArgs {
 
         Ok(Self {
             name,
+            doc,
             from: End::new(
                 from,
                 from_sysml,

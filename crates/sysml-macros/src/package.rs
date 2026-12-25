@@ -16,8 +16,9 @@ use quote::{format_ident, quote};
 use syn::{Attribute, Ident, Item, ItemConst, ItemEnum, ItemFn, ItemMod, ItemStruct, LitStr};
 
 use crate::util::{
-    comment_tokens, extract_doc, extract_sysml_name_override, is_sysml_attr, quote_opt_str,
-    reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs, KvArgs,
+    comment_tokens, extract_doc, extract_sysml_name_override, is_sysml_attr, lower_first,
+    quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs, KvArgs,
+    WithBody,
 };
 
 /// `"Lib::*"`, `"Lib::**"` or `"Lib::Name"`, with `public` or `protected` before it if the
@@ -298,7 +299,11 @@ impl Reader {
                 ": annotate with a `#[sysml::*]` macro or move outside the model package",
             );
         };
-        self.define(id, definition_name(attrs, id.to_string())?);
+        let rust = match has(attrs, "specification") {
+            true => lower_first(&id.to_string()),
+            false => id.to_string(),
+        };
+        self.define(id, definition_name(attrs, rust)?);
         self.members.push(member);
         Ok(())
     }
@@ -393,8 +398,8 @@ fn definition_name(attrs: &[Attribute], rust: String) -> syn::Result<String> {
             .is_some_and(|s| s.ident == "sysml")
     };
     let own = attrs.iter().find(of_sysml);
-    let args = own.and_then(|a| a.parse_args::<KvArgs>().ok());
-    let name = args.and_then(|kv| kv.get_str("name"));
+    let args = own.and_then(|a| a.parse_args::<WithBody>().ok());
+    let name = args.and_then(|args| args.0.get_str("name"));
     Ok(name.unwrap_or(rust))
 }
 
@@ -565,6 +570,7 @@ fn is_inline(attr: &syn::Attribute) -> bool {
         "attribute_def",
         "data",
         "action",
+        "specification",
     ]
     .iter()
     .any(|n| is_sysml_attr(attr, n))
@@ -576,8 +582,8 @@ fn is_inline(attr: &syn::Attribute) -> bool {
 fn has_flag(attr: &syn::Attribute, flag: &str) -> bool {
     matches!(&attr.meta, syn::Meta::List(_))
         && attr
-            .parse_args::<KvArgs>()
-            .is_ok_and(|kv| kv.has_flag(flag))
+            .parse_args::<WithBody>()
+            .is_ok_and(|args| args.0.has_flag(flag))
 }
 
 /// `#[sysml::attribute_def]`, `flow_def` or `metadata_def`: the package member they are.
@@ -599,28 +605,31 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
         } else if is_sysml_attr(attr, "allocate") {
             let kv: KvArgs = attr.parse_args()?;
             let name = quote_opt_str(&kv.get_str("name"));
+            let doc = quote_opt_str(&kv.get_str("doc"));
             let (from, to) = (required(attr, &kv, "from")?, required(attr, &kv, "to")?);
             members.push(quote!(::sysml_dsl::ir::PackageMember::Allocation(
                 ::sysml_dsl::ir::AllocationUsage {
                     name: #name,
                     from: ::std::string::String::from(#from),
                     to: ::std::string::String::from(#to),
-                    doc: ::std::option::Option::None,
+                    doc: #doc,
                 }
             )));
         } else if is_sysml_attr(attr, "satisfy") {
-            let kv: KvArgs = attr.parse_args()?;
+            let kv = attr.parse_args::<WithBody>()?.0;
+            let bound = kv.body.requirement_bindings();
+            let is_typed = kv.has_flag("typed");
             let requirement = required(attr, &kv, "requirement")?;
             let (by, asserted) = (quote_opt_str(&kv.get_str("by")), kv.has_flag("assert"));
             let name = quote_opt_str(&kv.get_str("name"));
             members.push(quote!(::sysml_dsl::ir::PackageMember::Satisfy(
                 ::sysml_dsl::ir::SatisfyStmt {
                     asserted: #asserted,
-                    is_typed: false,
+                    is_typed: #is_typed,
                     name: #name,
                     requirement: ::std::string::String::from(#requirement),
                     by: #by,
-                    bindings: ::std::vec![],
+                    bindings: ::std::vec![#(#bound),*],
                 }
             )));
         }

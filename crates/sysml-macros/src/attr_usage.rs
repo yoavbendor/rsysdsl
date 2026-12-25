@@ -9,8 +9,8 @@ use syn::{Attribute, Ident, Path, Type};
 use crate::def::{args_with_body, redefined};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
-    quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
+    normalize_redefines_name, parse_multiplicity_str, quote_opt_direction, quote_opt_formula,
+    quote_opt_mult, quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
 };
 
 /// One field with its `#[sysml::attr]`.
@@ -83,6 +83,7 @@ fn usage(
     let (private, nonunique) = (args.has_flag("private"), args.has_flag("nonunique"));
     let (keywordless, evidence) = (args.has_flag("keywordless"), args.has_flag("evidence"));
     let aggregate = args.has_flag("budget_aggregate");
+    let direction = quote_opt_direction(args, attr.span)?;
     let Typing {
         name,
         type_name,
@@ -95,6 +96,7 @@ fn usage(
             short_name: #short_name,
             name: #name,
             is_private: #private,
+            direction: #direction,
             is_nonunique: #nonunique,
             type_name: #type_name,
             subsets: #subsets,

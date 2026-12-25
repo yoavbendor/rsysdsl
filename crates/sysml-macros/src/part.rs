@@ -20,21 +20,29 @@ use quote::quote;
 use syn::{Fields, Ident, ItemStruct, LitStr, Path};
 
 pub use args::{PerformArgs, Performed, ReqLinkArgs};
-pub(crate) use links::expr_chain_to_sysml;
+pub(crate) use links::{expr_chain_to_sysml, satisfy, verifies, verify};
 
 use crate::util::{
     analyze_rust_type, build_auto_default_impl, comment_tokens, ensure_default_derives,
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
+    parse_multiplicity_str, path_to_sysml_string, quote_opt_formula, quote_opt_mult, quote_opt_str,
+    quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs,
+    PathList, RefName,
 };
 use args::{AllocateArgs, ConnectArgs};
 
 /// What an attribute turns into: pieces of the model, and checks for `rustc`.
 #[derive(Default)]
-struct Expanded {
-    model: Vec<TokenStream>,
-    checks: Vec<TokenStream>,
+pub struct Expanded {
+    pub model: Vec<TokenStream>,
+    pub checks: Vec<TokenStream>,
+}
+
+impl Expanded {
+    pub fn add(&mut self, more: Self) {
+        self.model.extend(more.model);
+        self.checks.extend(more.checks);
+    }
 }
 
 /// The `#[sysml::...]` attributes on the struct of a part.
@@ -515,7 +523,7 @@ fn as_usage(
     let subsets = quote_vec_str(&kv.get_all_str("subsets"));
     let redefines = quote_vec_str(&kv.get_all_str("redefines"));
     let mult = quote_opt_mult(&kv.get_str("mult").map(|m| parse_multiplicity_str(&m)));
-    let value = quote_opt_str(&kv.get_str("default"));
+    let value = quote_opt_formula(&kv.get_str("default"));
     let (is_ref, is_bare_ref) = (kv.has_flag("ref"), kv.has_flag("bare_ref"));
     let (is_ordered, bound) = (kv.has_flag("ordered"), kv.has_flag("bound"));
     let anonymous = kv

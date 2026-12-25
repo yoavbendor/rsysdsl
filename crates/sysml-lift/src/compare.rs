@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::*;
 
 use crate::lift::lift_sysml_units;
@@ -680,8 +680,15 @@ fn walk(path: &str, value: &Value, out: &mut BTreeSet<String>) {
             }
         }
         Value::Array(list) => {
-            for (i, v) in list.iter().enumerate() {
-                let key = name_of(v).map_or(i.to_string(), str::to_string);
+            let mut nameless = BTreeMap::new();
+            for v in list {
+                // One without a name is known by its place among the others of its kind.
+                let key = name_of(v).map(str::to_string).unwrap_or_else(|| {
+                    let kind = v.get("kind").and_then(Value::as_str).unwrap_or_default();
+                    let n: &mut usize = nameless.entry(kind).or_default();
+                    *n += 1;
+                    format!("{kind}{}", *n - 1)
+                });
                 walk(&format!("{path}[{key}]"), v, out);
             }
         }

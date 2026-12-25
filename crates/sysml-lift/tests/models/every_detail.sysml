@@ -37,6 +37,8 @@ package Probe {
         connection d1 : Drive connect one to two { doc /* Mechanical. */ :>> ratio = 4.0; }
         interface c1 : Cable connect one.eth to two.back { attribute :>> delay = 2.0; :>> delay = 3.0; attribute extra : Real = 1.0; }
         interface connect one.other to two.other { doc /* plain */ }
+        connection d4 : Drive { end two ::> one; end one ::> two; }
+        connection d5 : Drive connect one ::> one to two;
         connection d2 : Drive[2] connect one to two;
         perform action begin : Start;
         satisfy requirement heavy : MaxMass;

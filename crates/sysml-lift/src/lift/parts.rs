@@ -79,10 +79,19 @@ impl LifterCtx {
         }
     }
 
-    pub(super) fn attribute(&mut self, at: Place, u: &ast::Usage) -> AttributeUsage {
+    /// `m` is the member that holds `u`.
+    pub(super) fn attribute(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> AttributeUsage {
         self.stats.attributes += 1;
         self.check_attributes(at, "attribute", u, is_attribute_metadata);
-        lift_attribute_usage(u)
+        AttributeUsage {
+            is_private: m.visibility == Some(ast::Visibility::Private),
+            ..lift_attribute_usage(u)
+        }
     }
 
     pub(super) fn item(
@@ -106,9 +115,14 @@ impl LifterCtx {
         u: &ast::Usage,
     ) -> ConnectionUsage {
         self.stats.connections += 1;
-        self.check_attributes(at, "connection", u, is_tbd_metadata);
-        if matches!(&u.detail, ast::UsageDetail::Connector { ends } if ends.len() > 2) {
-            let detail = "connection with more than two ends: only the first two are kept";
+        let is_read = |u: &ast::Usage| is_tbd_metadata(u) || end_target(u).is_some();
+        self.check_attributes(at, "connection", u, is_read);
+        let detail = match connection_ends(u).len() {
+            0 | 2 => None,
+            1 => Some("connection with one end, which is not kept"),
+            _ => Some("connection with more than two ends: only the first two are kept"),
+        };
+        if let Some(detail) = detail {
             self.not_lifted(at, m, member_kind_label(&m.kind), detail);
         }
         lift_connection_usage(u)
@@ -125,7 +139,7 @@ impl LifterCtx {
         m: &ast::Member,
         u: &ast::Usage,
     ) -> Option<AllocationUsage> {
-        self.check_body(at, "allocation", u, |_| false);
+        self.check_body(at, "allocation", u, is_doc);
         let allocation = lift_allocation(u);
         if allocation.is_none() {
             let detail = "allocation without `allocate X to Y`";

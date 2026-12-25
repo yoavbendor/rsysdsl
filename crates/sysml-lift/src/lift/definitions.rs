@@ -123,8 +123,8 @@ impl LifterCtx {
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Item => {
                     out.items.extend(self.item(at, m, u));
                 }
-                ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(at, u));
+                ast::MemberKind::Usage(u) if is_attribute(u) => {
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if is_tbd_metadata(u) => {
                     out.tbd.extend(extract_tbd_mark(u));
@@ -148,8 +148,8 @@ impl LifterCtx {
         for m in members(&def.body) {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(at, u));
+                ast::MemberKind::Usage(u) if is_attribute(u) => {
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if u.prefix.is_end => {
                     self.check_body(at, "end", u, |_| false);
@@ -186,7 +186,7 @@ impl LifterCtx {
                         self.check_body(at, "end", u, |_| false);
                         out.ends.push(connection_end(u, keyword));
                     }
-                    None if is_attribute(u) => out.attributes.push(self.attribute(at, u)),
+                    None if is_attribute(u) => out.attributes.push(self.attribute(at, m, u)),
                     None => self.unsupported_member(at, m, "connection def"),
                 },
                 _ => self.unsupported_member(at, m, "connection def"),
@@ -206,8 +206,8 @@ impl LifterCtx {
         for m in members(&def.body) {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Attribute => {
-                    out.attributes.push(self.attribute(at, u));
+                ast::MemberKind::Usage(u) if is_attribute(u) => {
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if is_tbd_metadata(u) => {
                     out.tbd.extend(extract_tbd_mark(u));
@@ -252,8 +252,7 @@ impl LifterCtx {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    let mut attribute = self.attribute(at, u);
-                    attribute.is_private = m.visibility == Some(ast::Visibility::Private);
+                    let attribute = self.attribute(at, m, u);
                     out.attributes.push(attribute);
                 }
                 _ => self.unsupported_member(at, m, "attribute def"),
@@ -382,7 +381,7 @@ impl LifterCtx {
                     constraints.extend(self.constraint(at, m, usage));
                 }
                 ast::MemberKind::Usage(u) => match u.kind {
-                    ast::UsageKind::Attribute => out.attributes.push(self.attribute(at, u)),
+                    ast::UsageKind::Attribute => out.attributes.push(self.attribute(at, m, u)),
                     ast::UsageKind::Requirement => {
                         out.nested_requirements.push(self.requirement_usage(at, u));
                     }
@@ -454,7 +453,7 @@ impl LifterCtx {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    out.attributes.push(self.attribute(at, u));
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 _ => self.unsupported_member(at, m, "flow def"),
             }

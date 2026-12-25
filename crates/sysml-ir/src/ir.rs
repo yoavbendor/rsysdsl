@@ -365,6 +365,17 @@ pub enum Direction {
     InOut,
 }
 
+impl Direction {
+    /// As SysML writes it.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::In => "in",
+            Self::Out => "out",
+            Self::InOut => "inout",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueKind {
@@ -418,6 +429,9 @@ pub struct AttributeUsage {
     pub name: Option<String>,
     #[serde(default)]
     pub is_private: bool,
+    /// `in` of `in attribute torque : Real;` in a port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
     #[serde(default)]
     pub is_nonunique: bool,
     pub type_name: Option<String>,
@@ -804,6 +818,11 @@ pub struct ConnectionUsage {
     pub subsets: Vec<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// `cause` of `connect cause ::> a to effect ::> b`: which end of its definition `from` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_end: Option<String>,
     pub doc: Option<String>,
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

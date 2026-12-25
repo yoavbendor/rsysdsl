@@ -51,6 +51,7 @@ mod part;
 mod port;
 mod product_line;
 mod requirement;
+mod requirement_usage;
 mod state_enum;
 mod tbd;
 mod units_check;
@@ -276,7 +277,7 @@ pub fn requirement(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn specification(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    requirement::expand_specification(args.into(), item)
+    requirement_usage::expand_specification(args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

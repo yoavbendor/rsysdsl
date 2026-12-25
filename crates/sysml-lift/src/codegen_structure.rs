@@ -22,6 +22,8 @@ pub(crate) struct PartForm {
     pub bodies: BTreeMap<usize, String>,
     /// The action with the steps of each performed action that has some written in place.
     pub steps: BTreeMap<usize, String>,
+    /// The struct with the body of each requirement that has more than attributes.
+    pub requirements: BTreeMap<usize, String>,
     /// Further `#[sysml::..]` lines.
     pub lines: Vec<String>,
 }
@@ -99,6 +101,7 @@ pub(crate) struct Features<'a> {
     ports: ByName<&'a PortDef>,
     interfaces: ByName<&'a InterfaceDef>,
     metadata: ByName<&'a MetadataDef>,
+    requirements: ByName<&'a RequirementDef>,
     pub safety: Safety<'a>,
 }
 
@@ -191,6 +194,7 @@ impl<'a> Features<'a> {
             ports: ByName::default(),
             interfaces: ByName::default(),
             metadata: ByName::default(),
+            requirements: ByName::default(),
             safety: Safety::new(model, types),
         };
         model.packages.iter().for_each(|p| all.add(p, ""));
@@ -206,6 +210,7 @@ impl<'a> Features<'a> {
                 PackageMember::PortDef(p) => self.ports.insert(key(&p.name), p),
                 PackageMember::InterfaceDef(d) => self.interfaces.insert(key(&d.name), d),
                 PackageMember::MetadataDef(d) => self.metadata.insert(key(&d.name), d),
+                PackageMember::RequirementDef(d) => self.requirements.insert(key(&d.name), d),
                 PackageMember::Package(sub) => self.add(sub, &scope),
                 _ => {}
             }
@@ -372,6 +377,17 @@ impl<'a> Features<'a> {
         })
     }
 
+    pub fn requirement_has(&self, ty: &str, name: &str) -> bool {
+        self.has_attribute(ty, name, 0, &|key| {
+            let def = self.requirements.get(key)?;
+            Some((&def.attributes, &def.specializes))
+        })
+    }
+
+    pub fn is_requirement_def(&self, ty: &str) -> bool {
+        self.requirements.has(self.types.key(ty))
+    }
+
     /// The type of metadata as Rust knows it: a definition of the model that has all the `values`.
     pub fn metadata(&self, m: &MetadataUsage) -> Option<String> {
         let find = |key: &str| {
@@ -435,6 +451,7 @@ impl<'a> Features<'a> {
     /// `#[sysml::allocate(..)]`
     pub fn allocate(&self, owner: &PartDef, a: &AllocationUsage) -> String {
         let name = a.name.iter().map(|n| format!("name = {}, ", quoted(n)));
+        let doc = a.doc.iter().map(|d| format!(", doc = {}", quoted(d)));
         let ends = [("from", &a.from), ("to", &a.to)].map(|(key, path)| {
             let end = self.end(owner, path);
             match end.starts_with('"') {
@@ -443,9 +460,10 @@ impl<'a> Features<'a> {
             }
         });
         format!(
-            "#[sysml::allocate({}{})]",
+            "#[sysml::allocate({}{}{})]",
             name.collect::<String>(),
-            ends.join(", ")
+            ends.join(", "),
+            doc.collect::<String>()
         )
     }
 

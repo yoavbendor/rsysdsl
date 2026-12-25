@@ -96,7 +96,7 @@ impl LifterCtx {
                     ..self.analysis(at, &u.body)
                 })
             }
-            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(at, u)),
+            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(at, m, u)),
             ast::UsageKind::Calc => {
                 self.stats.calc_defs += 1;
                 let short_name = short_name_of(&u.declaration.id);
@@ -137,11 +137,11 @@ impl LifterCtx {
         let before = std::mem::replace(last, LastMember::Other);
         match u.kind {
             ast::UsageKind::Attribute | ast::UsageKind::Enum => {
-                to.attributes.push(self.attribute(at, u));
+                to.attributes.push(self.attribute(at, m, u));
             }
             ast::UsageKind::Default => {
                 if !to.add_subsets(u, before) {
-                    to.attributes.push(self.attribute(at, u));
+                    to.attributes.push(self.attribute(at, m, u));
                 }
             }
             ast::UsageKind::Part | ast::UsageKind::Ref => {
@@ -361,7 +361,7 @@ impl LifterCtx {
             return;
         }
         match u.kind {
-            _ if is_attribute(u) => out.attributes.push(self.attribute(at, u)),
+            _ if is_attribute(u) => out.attributes.push(self.attribute(at, m, u)),
             ast::UsageKind::Part => {
                 self.stats.part_usages += 1;
                 out.parts.push(self.part_usage(at, u));
@@ -457,7 +457,7 @@ impl LifterCtx {
                     out.satisfies.push(self.satisfy(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    out.attributes.push(self.attribute(at, u));
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 _ => self.unsupported_member(at, m, "requirement usage"),
             }

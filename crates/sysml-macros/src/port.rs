@@ -15,7 +15,7 @@ use crate::util::{
     analyze_rust_type, ensure_default_derives, extract_doc, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, normalize_redefines_name, parse_multiplicity_str,
     quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel, strip_sysml_attrs,
-    KvArgs, PathList, RefName,
+    unwrap_container_type, KvArgs, PathList, RefName,
 };
 
 pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -340,6 +340,39 @@ const DIRECTIONS: [(&str, [&str; 3]); 3] = [
     ("InOut", ["inout_item", "inout_param", "inout"]),
 ];
 
+/// An `item` in a port or a part. `redefines` are SysML names.
+pub fn item_usage(
+    field: &Field,
+    name: &str,
+    args: &KvArgs,
+    direction: &TokenStream,
+    redefines: &[String],
+) -> TokenStream {
+    let (rust_type, _, rust_mult) = analyze_rust_type(&field.ty);
+    let type_name = match args.has_flag("untyped") {
+        true => "".into(),
+        false => rust_type,
+    };
+    let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
+    let mult = quote_opt_mult(&mult.or(rust_mult));
+    let (subsets, redefines) = (
+        quote_vec_str(&args.get_all_str("subsets")),
+        quote_vec_str(redefines),
+    );
+    let doc = quote_opt_str(&extract_doc(&field.attrs));
+    quote! {
+        ::sysml_dsl::ir::DirectedItem {
+            direction: #direction,
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+            multiplicity: #mult,
+            subsets: #subsets,
+            redefines: #redefines,
+            doc: #doc,
+        }
+    }
+}
+
 /// The `Direction` variant a field's attributes name.
 fn direction(attrs: &[Attribute]) -> Option<&'static str> {
     let named = |kinds: &[&str]| {
@@ -378,11 +411,15 @@ impl PortFields {
 
     fn item(&mut self, field: &Field, name: &str, def: &Def) -> syn::Result<()> {
         // `#[sysml::out_item(redefines)]` / `#[sysml::out_item(redefines = "reading")]`
-        let kinds = DIRECTIONS.map(|(_, kinds)| kinds).concat();
-        let redefines: Vec<String> = redefined(&args_of(&field.attrs, &kinds)?, name)
-            .into_iter()
-            .map(normalize_redefines_name)
-            .collect();
+        let mut kinds = DIRECTIONS.map(|(_, kinds)| kinds).concat();
+        kinds.push("item");
+        let args = args_of(&field.attrs, &kinds)?;
+        let sysml_name = |given: String| match given == name {
+            true => given,
+            false => normalize_redefines_name(given),
+        };
+        let redefines = redefined(&args, name).into_iter();
+        let redefines: Vec<String> = redefines.map(sysml_name).collect();
         if !redefines.is_empty() && def.bases.is_empty() {
             return Err(syn::Error::new_spanned(
                 &field.ident,
@@ -398,26 +435,16 @@ impl PortFields {
             Some(d) => quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::#d)),
             None => quote!(::std::option::Option::None),
         };
-        let ty = &field.ty;
-        if !self.carried.contains(ty) {
-            self.carried.push(ty.clone());
-        }
-        self.checks
-            .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
-        let (type_name, _, multiplicity) = analyze_rust_type(ty);
-        let multiplicity = quote_opt_mult(&multiplicity);
-        let redefines = quote_vec_str(&redefines);
-        self.items.push(quote! {
-            ::sysml_dsl::ir::DirectedItem {
-                direction: #direction,
-                name: ::std::string::String::from(#name),
-                type_name: ::std::string::String::from(#type_name),
-                multiplicity: #multiplicity,
-                subsets: ::std::vec![],
-                redefines: #redefines,
-                doc: ::std::option::Option::None,
+        if !args.has_flag("untyped") {
+            let ty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
+            self.checks
+                .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
+            if !self.carried.contains(&ty) {
+                self.carried.push(ty);
             }
-        });
+        }
+        self.items
+            .push(item_usage(field, name, &args, &direction, &redefines));
         Ok(())
     }
 }

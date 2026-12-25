@@ -109,6 +109,18 @@ impl InPlace {
         })
     }
 
+    /// The entries of `set(..)` in a `satisfy`: what they give the attributes of the requirement.
+    pub fn requirement_bindings(&self) -> impl Iterator<Item = TokenStream> + '_ {
+        self.settings().map(|setting| {
+            let (name, value) = setting.name_and_formula();
+            quote!(::sysml_dsl::ir::RequirementBinding {
+                attribute: ::std::string::String::from(#name),
+                value: ::std::option::Option::Some(::sysml_dsl::ir::Formula::from(#value)),
+                total: ::std::option::Option::None,
+            })
+        })
+    }
+
     /// Every attribute in `set(..)` must be one of `ty`, or of what `ty` specializes.
     /// `can_add`: an attribute of its own is possible there.
     pub fn check(&self, ty: &impl ToTokens, can_add: bool) -> TokenStream {
@@ -129,16 +141,21 @@ impl InPlace {
 }
 
 impl Setting {
-    /// The value with its unit, as one formula.
-    pub fn formula(&self) -> String {
-        match &self.unit {
+    /// The name in SysML and the value with its unit, as one formula.
+    pub fn name_and_formula(&self) -> (String, String) {
+        let value = match &self.unit {
             Some(unit) => format!("{} [{unit}]", self.value),
             None => self.value.clone(),
-        }
+        };
+        (self.name(), value)
+    }
+
+    fn name(&self) -> String {
+        snake_to_camel(&self.field.unraw().to_string())
     }
 
     fn attribute(&self) -> TokenStream {
-        let field = snake_to_camel(&self.field.unraw().to_string());
+        let field = self.name();
         let (value, unit) = (&self.value, quote_opt_str(&self.unit));
         quote!(::sysml_dsl::ir::AttributeUsage {
             is_keywordless: true,

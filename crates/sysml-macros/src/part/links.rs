@@ -3,7 +3,6 @@
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
-use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Expr, Ident, Path, Token, Type};
@@ -84,46 +83,75 @@ fn id_check(req: &Path, expected: &Option<String>, attribute: &str) -> TokenStre
     }
 }
 
-/// `#[sysml::satisfy(Requirement, bind(...))]`.
+/// `#[sysml::satisfy(Requirement, bind(...))]` of a part or a specification: the model, and the
+/// checks of the requirement.
+pub fn satisfy(owner: &Ident, s: &ReqLinkArgs) -> syn::Result<Expanded> {
+    let req = &s.req_path;
+    let by = quote_opt_str(&s.by);
+    let asserted = s.asserted;
+    let own_name = quote_opt_str(&s.name);
+    let name = match &s.raw_req_name {
+        Some(raw) => quote!(::std::string::String::from(#raw)),
+        None => element_name(req, "SysmlRequirementCore"),
+    };
+    // A binding needs the typed form: its redefinitions resolve against the requirement def.
+    // A requirement that is itself a usage is no type.
+    let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty() || s.name.is_some();
+    let bindings = binds(owner, req, &s.bindings)?;
+    let mut bound = bindings.model;
+    bound.extend(s.values.requirement_bindings());
+    let model = quote! {
+        ::sysml_dsl::ir::SatisfyStmt {
+            asserted: #asserted,
+            is_typed: #is_typed
+                && !<#req as ::sysml_dsl::core_contracts::SysmlRequirementCore>::IS_USAGE,
+            name: #own_name,
+            requirement: #name,
+            by: #by,
+            bindings: ::std::vec![#(#bound),*],
+        }
+    };
+    let mut checks = bindings.checks;
+    checks.push(requirement_check(s, "satisfy"));
+    checks.push(s.values.check(req, false));
+    Ok(Expanded {
+        model: vec![model],
+        checks,
+    })
+}
+
+/// What a part satisfies.
 pub fn satisfies(ident: &Ident, list: &[ReqLinkArgs]) -> syn::Result<Expanded> {
     let mut out = Expanded::default();
     for s in list {
-        let req = &s.req_path;
-        let by = quote_opt_str(&s.by);
-        let asserted = s.asserted;
-        let own_name = quote_opt_str(&s.name);
-        let name = match &s.raw_req_name {
-            Some(raw) => quote!(::std::string::String::from(#raw)),
-            None => element_name(req, "SysmlRequirementCore"),
-        };
-        // A binding needs the typed form: its redefinitions resolve against the requirement def.
-        let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty() || s.name.is_some();
-        let bindings = binds(ident, req, &s.bindings)?;
-        let bound = bindings.model;
-        out.model.push(quote! {
-            ::sysml_dsl::ir::SatisfyStmt {
-                asserted: #asserted,
-                is_typed: #is_typed,
-                name: #own_name,
-                requirement: #name,
-                by: #by,
-                bindings: ::std::vec![#(#bound),*],
-            }
-        });
-        out.checks.extend(bindings.checks);
-        let id_check = id_check(req, &s.expected_id, "satisfy");
-        let subject_check = match s.raw_req_name.is_none() && s.by.is_none() {
-            true => subject_check(ident, req),
-            false => quote!(),
-        };
-        out.checks.push(quote! {
-            impl ::sysml_dsl::core_contracts::Satisfies<#req> for #ident {}
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#req>(); };
-            #id_check
-            #subject_check
-        });
+        out.add(satisfy(ident, s)?);
+        if s.raw_req_name.is_none() && s.by.is_none() {
+            out.checks.push(subject_check(ident, &s.req_path));
+        }
     }
+    out.checks.extend(markers(ident, list, "Satisfies"));
     Ok(out)
+}
+
+/// `impl Satisfies<Requirement> for Part {}`, once for each requirement.
+fn markers(ident: &Ident, list: &[ReqLinkArgs], name: &str) -> Vec<TokenStream> {
+    let name = quote::format_ident!("{name}");
+    let mut seen = std::collections::BTreeSet::new();
+    let paths = list.iter().map(|s| &s.req_path);
+    let paths = paths.filter(|req| seen.insert(quote!(#req).to_string()));
+    paths
+        .map(|req| quote!(impl ::sysml_dsl::core_contracts::#name<#req> for #ident {}))
+        .collect()
+}
+
+/// The path is a requirement, with the `id` that is written.
+fn requirement_check(link: &ReqLinkArgs, attribute: &str) -> TokenStream {
+    let req = &link.req_path;
+    let id_check = id_check(req, &link.expected_id, attribute);
+    quote! {
+        const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#req>(); };
+        #id_check
+    }
 }
 
 /// The part must be what the requirement is about.
@@ -139,26 +167,25 @@ fn subject_check(ident: &Ident, req: &Path) -> TokenStream {
     }
 }
 
-/// `#[sysml::verify(Requirement)]`.
+/// `#[sysml::verify(Requirement)]` of a part, a specification or a verification.
+pub fn verify(v: &ReqLinkArgs) -> Expanded {
+    let by = quote_opt_str(&v.by);
+    let name = match &v.raw_req_name {
+        Some(raw) => quote!(::std::string::String::from(#raw)),
+        None => element_name(&v.req_path, "SysmlRequirementCore"),
+    };
+    let model = quote!(::sysml_dsl::ir::VerifyStmt { requirement: #name, by: #by });
+    Expanded {
+        model: vec![model],
+        checks: vec![requirement_check(v, "verify")],
+    }
+}
+
+/// What a part or a verification verifies.
 pub fn verifies(ident: &Ident, list: &[ReqLinkArgs]) -> Expanded {
     let mut out = Expanded::default();
-    for v in list {
-        let req = &v.req_path;
-        let name = element_name(req, "SysmlRequirementCore");
-        let by = quote_opt_str(&v.by);
-        out.model.push(quote! {
-            ::sysml_dsl::ir::VerifyStmt {
-                requirement: #name,
-                by: #by,
-            }
-        });
-        let id_check = id_check(req, &v.expected_id, "verify");
-        out.checks.push(quote! {
-            impl ::sysml_dsl::core_contracts::Verifies<#req> for #ident {}
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#req>(); };
-            #id_check
-        });
-    }
+    list.iter().for_each(|v| out.add(verify(v)));
+    out.checks.extend(markers(ident, list, "Verifies"));
     out
 }
 
@@ -300,6 +327,7 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
         let (is_abstract, is_nonunique) = (c.is_abstract, c.is_nonunique);
         let mult = quote_opt_mult(&c.mult.as_deref().map(parse_multiplicity_str));
         let (subsets, doc) = (quote_vec_str(&c.subsets), quote_opt_str(&c.doc));
+        let (from_end, to_end) = (quote_opt_str(&c.from_end), quote_opt_str(&c.to_end));
         let attributes = c.body.attributes()?;
         out.model.push(quote! {
             ::sysml_dsl::ir::ConnectionUsage {
@@ -312,6 +340,8 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
                 subsets: #subsets,
                 from: #from,
                 to: #to,
+                from_end: #from_end,
+                to_end: #to_end,
                 doc: #doc,
                 tbd: #tbd,
                 attributes: #attributes,
@@ -384,12 +414,13 @@ pub fn allocates(ident: &Ident, list: &[AllocateArgs]) -> Expanded {
         let (to_access, to) = own_access(&a.to.expr);
         let from = a.from.sysml.as_ref().unwrap_or(&from);
         let to = a.to.sysml.as_ref().unwrap_or(&to);
+        let doc = quote_opt_str(&a.doc);
         out.model.push(quote! {
             ::sysml_dsl::ir::AllocationUsage {
                 name: #name,
                 from: ::std::string::String::from(#from),
                 to: ::std::string::String::from(#to),
-                doc: ::std::option::Option::None,
+                doc: #doc,
             }
         });
         if !is_text(&a.from.expr) && !is_text(&a.to.expr) {
@@ -410,6 +441,7 @@ pub struct Exhibit {
     pub state: Path,
     /// `inline`: the states are written in the usage, with no state definition.
     pub inline: bool,
+    doc: Option<String>,
 }
 
 impl Exhibit {
@@ -426,6 +458,7 @@ impl Exhibit {
             name: name.unwrap_or_else(|| "stateMachine".to_string()),
             state,
             inline: args.has_flag("inline"),
+            doc: args.get_str("doc"),
         })
     }
 }
@@ -436,6 +469,7 @@ pub fn exhibits(list: &[Exhibit]) -> Expanded {
         name,
         state,
         inline,
+        doc,
     } in list
     {
         out.checks.push(quote! {
@@ -443,7 +477,7 @@ pub fn exhibits(list: &[Exhibit]) -> Expanded {
         });
         out.model.push(match inline {
             true => inline_state(name, state),
-            false => typed_state(name, state),
+            false => typed_state(name, state, doc),
         });
     }
     out
@@ -471,20 +505,15 @@ fn inline_state(name: &str, state: &Path) -> TokenStream {
     }
 }
 
-fn typed_state(name: &str, state: &Path) -> TokenStream {
+fn typed_state(name: &str, state: &Path, doc: &Option<String>) -> TokenStream {
     let type_name = RefName::of(state);
+    let doc = quote_opt_str(doc);
     quote! {
         ::sysml_dsl::ir::StateUsage {
             name: ::std::string::String::from(#name),
             type_name: ::std::option::Option::Some(::std::string::String::from(#type_name)),
             is_exhibit: true,
-            doc: ::std::option::Option::None,
-            entry_action: ::std::option::Option::None,
-            do_action: ::std::option::Option::None,
-            exit_action: ::std::option::Option::None,
-            states: ::std::vec![],
-            transitions: ::std::vec![],
-            tbd: ::std::vec![],
+            doc: #doc,
             ..::std::default::Default::default()
         }
     }
@@ -626,7 +655,7 @@ impl Metadata {
     pub fn expand(&self) -> (TokenStream, TokenStream) {
         let name = &self.kind.name;
         let values = self.values.settings().map(|s| {
-            let (field, value) = (snake_to_camel(&s.field.unraw().to_string()), s.formula());
+            let (field, value) = s.name_and_formula();
             quote!((::std::string::String::from(#field), ::sysml_dsl::ir::Formula::from(#value)))
         });
         let usage = quote!(::sysml_dsl::ir::MetadataUsage {

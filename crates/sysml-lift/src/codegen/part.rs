@@ -13,6 +13,12 @@ fn own_name(u: &PartUsage) -> &str {
     u.name.as_deref().or(redefined).unwrap_or("part")
 }
 
+/// What the type of an item does not say.
+pub(super) fn item_details(item: &DirectedItem) -> impl Iterator<Item = String> + '_ {
+    let mult = item.multiplicity.iter().map(|m| text("mult", &m.render()));
+    mult.chain(item.subsets.iter().map(|s| text("subsets", s)))
+}
+
 fn vec_if(many: bool, ty: String) -> String {
     match many {
         true => format!("Vec<{ty}>"),
@@ -147,23 +153,16 @@ impl Writer<'_, '_> {
 
     /// The requirements that the part satisfies and verifies.
     fn requirements(&mut self) {
+        let nested = Nested {
+            list: &self.part.requirements,
+            bodies: &self.form.requirements,
+        };
         for s in &self.part.satisfies {
-            let requirement = self.type_as(DefCategory::Requirement, &s.requirement);
-            let mut args = vec![format!("req = {requirement}")];
-            args.extend(s.name.iter().map(|n| text("name", n)));
-            args.extend(s.by.iter().map(|by| text("by", by)));
-            args.extend(s.asserted.then(|| "assert".to_string()));
-            if !s.bindings.is_empty() {
-                let bindings = s.bindings.iter().map(structure::requirement_binding);
-                let bindings: Vec<String> = bindings.collect();
-                args.push(format!("bind({})", bindings.join(", ")));
-            }
+            let args = satisfy_args(s, Some(self.part), &nested, self.features, self.global_defs);
             self.attribute("satisfy", &args);
         }
         for v in &self.part.verifies {
-            let requirement = self.type_as(DefCategory::Requirement, &v.requirement);
-            let mut args = vec![format!("req = {requirement}")];
-            args.extend(v.by.iter().map(|by| text("by", by)));
+            let args = verify_args(v, &nested, self.features, self.global_defs);
             self.attribute("verify", &args);
         }
     }
@@ -173,7 +172,9 @@ impl Writer<'_, '_> {
             let name = text("name", &state.name);
             if let Some(ty) = &state.type_name {
                 let ty = self.type_as(DefCategory::State, ty);
-                self.attribute("exhibit", &[name, format!("state = {ty}")]);
+                let doc = state.doc.iter().map(|d| text("doc", d));
+                let args = [name, format!("state = {ty}")].into_iter().chain(doc);
+                self.attribute("exhibit", &Vec::from_iter(args));
             } else if let Some((_, ty)) = inline_states.iter().find(|(n, _)| *n == state.name) {
                 let args = [name, format!("state = {ty}"), "inline".to_string()];
                 self.attribute("exhibit", &args);
@@ -244,6 +245,8 @@ impl Writer<'_, '_> {
                     args.push(format!("to = {}", self.end(to)));
                     args.push(text("from_sysml", from));
                     args.push(text("to_sysml", to));
+                    args.extend(c.from_end.iter().map(|n| text("from_end", n)));
+                    args.extend(c.to_end.iter().map(|n| text("to_end", n)));
                 }
                 _ => args.push("no_ends".to_string()),
             }
@@ -290,8 +293,10 @@ impl Writer<'_, '_> {
         for item in &p.items {
             self.item_field(item);
         }
-        for requirement in &p.requirements {
-            self.requirement_field(requirement);
+        for (i, r) in p.requirements.iter().enumerate() {
+            let known = (self.features, self.global_defs);
+            let body = self.form.requirements.get(&i);
+            requirement_field(r, body, &mut self.used, known, self.out);
         }
         self.line("}\n");
     }
@@ -408,21 +413,10 @@ impl Writer<'_, '_> {
         } else {
             rust_type_for_sysml(&item.type_name, self.global_defs)
         };
-        args.extend(item.subsets.iter().map(|s| text("subsets", s)));
+        args.extend(item.direction.map(|d| text("direction", d.keyword())));
+        args.extend(item.redefines.iter().map(|r| text("redefines", r)));
+        args.extend(item_details(item));
         let ty = vec_if(item.multiplicity.is_some(), ty);
         self.field("item", &args, (&item.name, ty), &item.doc, &[]);
-    }
-
-    fn requirement_field(&mut self, r: &RequirementUsage) {
-        let mut args = vec![text("name", &r.name)];
-        args.extend(r.multiplicity.iter().map(|m| text("mult", &m.render())));
-        args.extend(r.subsets.iter().map(|s| text("subsets", s)));
-        let ty = r.type_name.as_deref();
-        let ty = ty.map(|t| self.type_as(DefCategory::Requirement, t));
-        let ty = vec_if(
-            r.multiplicity.is_some(),
-            ty.unwrap_or_else(|| "()".to_string()),
-        );
-        self.field("requirement_ref", &args, (&r.name, ty), &r.doc, &[]);
     }
 }

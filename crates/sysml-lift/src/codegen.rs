@@ -10,6 +10,7 @@ mod action;
 mod in_place;
 mod package;
 mod part;
+mod requirement;
 
 use crate::codegen_behavior::{rust_name, Behaviors};
 use crate::codegen_safety as safety;
@@ -20,6 +21,10 @@ use in_place::attribute_gap;
 pub(crate) use in_place::in_place;
 use package::emit_rust_package;
 use part::emit_rust_part_def;
+use requirement::{
+    report_satisfy_gaps, requirement_bodies, requirement_def, requirement_field, satisfy_args,
+    set_values, specification, verification, verify_args, Nested,
+};
 
 /// SysML name -> (Rust module path, Rust name, category) of every definition.
 type GlobalDefs = BTreeMap<String, (String, String, DefCategory)>;
@@ -312,9 +317,9 @@ fn part_refs(p: &PartDef, check: &mut dyn FnMut(&str, DefCategory)) {
     for t in p.performs.iter().filter_map(|x| x.action_type.as_ref()) {
         check(t, DefCategory::Action);
     }
-    for t in p.requirements.iter().filter_map(|r| r.type_name.as_ref()) {
-        check(t, DefCategory::Requirement);
-    }
+    p.requirements
+        .iter()
+        .for_each(|r| requirement_refs(r, check));
     for t in p
         .exhibit_states
         .iter()
@@ -366,12 +371,11 @@ fn member_refs(m: &PackageMember, check: &mut dyn FnMut(&str, DefCategory)) {
         PackageMember::RequirementDef(r) => {
             each(&r.specializes, Requirement);
             r.subject.iter().for_each(|s| check(&s.type_name, Part));
+            let nested = r.nested_requirements.iter();
+            nested.for_each(|n| requirement_refs(n, check));
         }
         PackageMember::RequirementUsage(r) => {
-            r.subject.iter().for_each(|s| check(&s.type_name, Part));
-            let nested = r.nested_requirements.iter();
-            let types = nested.filter_map(|n| n.type_name.as_ref());
-            types.for_each(|t| check(t, Requirement));
+            requirement_refs(r, check);
         }
         PackageMember::VerificationDef(v) => {
             v.subject.iter().for_each(|s| check(&s.type_name, Part));
@@ -381,6 +385,19 @@ fn member_refs(m: &PackageMember, check: &mut dyn FnMut(&str, DefCategory)) {
         }
         _ => {}
     }
+}
+
+/// The definitions that a requirement and those in it refer to.
+fn requirement_refs(r: &RequirementUsage, check: &mut dyn FnMut(&str, DefCategory)) {
+    r.type_name
+        .iter()
+        .for_each(|t| check(t, DefCategory::Requirement));
+    r.subject
+        .iter()
+        .for_each(|s| check(&s.type_name, DefCategory::Part));
+    r.nested_requirements
+        .iter()
+        .for_each(|n| requirement_refs(n, check));
 }
 
 fn collect_external_refs(
@@ -441,6 +458,7 @@ fn index_package_defs(
                     PackageMember::ActionDef(a) => Some((&a.name, DefCategory::Action)),
                     PackageMember::StateDef(s) => Some((&s.name, DefCategory::State)),
                     PackageMember::RequirementDef(r) => Some((&r.name, DefCategory::Requirement)),
+                    PackageMember::RequirementUsage(r) => Some((&r.name, DefCategory::Requirement)),
                     _ => None,
                 };
                 if let Some((sysml_name, cat)) = entry {
@@ -472,11 +490,14 @@ fn emit_package_links(pkg: &Package, features: &Features<'_>, out: &mut String) 
                 args.push(format!("requirement = {}", text(&s.requirement)));
                 args.extend(s.by.iter().map(|b| format!("by = {}", text(b))));
                 args.extend(s.asserted.then(|| "assert".to_string()));
+                args.extend(s.is_typed.then(|| "typed".to_string()));
+                args.extend(set_values(&s.bindings));
                 "satisfy"
             }
             PackageMember::Allocation(a) => {
                 args.extend(a.name.iter().map(|n| format!("name = {}", text(n))));
                 args.push(format!("from = {}, to = {}", text(&a.from), text(&a.to)));
+                args.extend(a.doc.iter().map(|d| format!("doc = {}", text(d))));
                 "allocate"
             }
             PackageMember::FlowUsage(f) => {
@@ -494,7 +515,7 @@ fn emit_package_links(pkg: &Package, features: &Features<'_>, out: &mut String) 
 fn emit_action(a: &ActionDef, pkg: &Package, cx: &mut Context<'_, '_>, out: &mut String) {
     let declared = declared_subactions(a);
     let mut a = a;
-    if !a.body.is_empty() {
+    if cx.behaviors.runs(a) {
         match (cx.behaviors.action(a), &declared) {
             (Ok(function), _) => return out.push_str(&function),
             (Err(_), Some(same)) => a = same,
@@ -606,26 +627,6 @@ fn emit_inline_states(
         }
     }
     types
-}
-
-fn emit_rust_verification_def(vd: &VerificationDef, global_defs: &GlobalDefs, out: &mut String) {
-    let rname = to_pascal_ident(&vd.name);
-    emit_doc_comments(&vd.doc, "    ", out);
-    let _ = writeln!(out, "    #[sysml::verification]");
-    if rname != vd.name {
-        let _ = writeln!(
-            out,
-            "    #[sysml::name = \"{}\"]",
-            escape_rust_str(&vd.name)
-        );
-    }
-    for v in &vd.verifies {
-        let rty = rust_type_as(DefCategory::Requirement, &v.requirement, global_defs);
-        let _ = writeln!(out, "    #[sysml::verify(req = {rty})]");
-    }
-    let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    let _ = writeln!(out, "    pub struct {rname};");
-    out.push('\n');
 }
 
 /// The key of a definition whose name something of another kind already has.
@@ -742,6 +743,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
         .unwrap_or_else(|| to_pascal_ident(&p.name));
     let inline = emit_inline_states(p, cx.behaviors, cx.dropped, out);
     form.steps = emit_performed_steps(p, &owner, cx, out);
+    form.requirements = requirement_bodies(&p.requirements, &owner, cx, out);
     let mut nested = Vec::new();
     for ad in &p.attribute_defs {
         let name = structure::free_name(to_pascal_ident(&ad.name), &mut cx.taken);
@@ -787,6 +789,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
     }
     report_gaps(p, cx.dropped, out);
     report_metadata_gaps(p, cx.dropped, out);
+    report_satisfy_gaps(&p.satisfies, &p.name, true, cx.dropped, out);
     emit_rust_part_def(p, &inline, &form, cx.features, cx.global_defs, out);
 }
 
@@ -1056,25 +1059,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
         let mut used = BTreeSet::new();
         for it in &p.items {
             let fname = unique_ident(&to_snake_ident(&it.name), &mut used);
-            match it.direction {
-                Some(Direction::In) => {
-                    let _ = writeln!(out, "        #[sysml::in_item]");
-                }
-                Some(Direction::Out) => {
-                    let _ = writeln!(out, "        #[sysml::out]");
-                }
-                Some(Direction::InOut) => {
-                    let _ = writeln!(out, "        #[sysml::inout]");
-                }
-                None => {}
-            }
-            let _ = writeln!(
-                out,
-                "        #[sysml::name = \"{}\"]",
-                escape_rust_str(&it.name)
-            );
-            let rty = enums.types.rust(&it.type_name);
-            let _ = writeln!(out, "        pub {fname}: {rty},");
+            port_item(it, &fname, enums, out);
         }
         for a in &p.attributes {
             emit_rust_attr_field(a, enums, &mut used, out);
@@ -1082,6 +1067,35 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
         let _ = writeln!(out, "    }}");
     }
     out.push('\n');
+}
+
+fn port_item(item: &DirectedItem, field: &str, enums: &Enums<'_>, out: &mut String) {
+    let kind = match item.direction {
+        Some(Direction::In) => "in_item",
+        Some(Direction::Out) => "out",
+        Some(Direction::InOut) => "inout",
+        None => "item",
+    };
+    let is_untyped = item.type_name.is_empty();
+    let mut args = Vec::from_iter(is_untyped.then(|| "untyped".to_string()));
+    args.extend(item.redefines.iter().map(|r| match *r == item.name {
+        true => "redefines".to_string(),
+        false => text("redefines", r),
+    }));
+    args.extend(part::item_details(item));
+    let args = match args.is_empty() {
+        true => String::new(),
+        false => format!("({})", args.join(", ")),
+    };
+    let ty = match is_untyped {
+        true => "()".to_string(),
+        false => enums.types.rust(&item.type_name),
+    };
+    emit_doc_comments(&item.doc, "        ", out);
+    let name = escape_rust_str(&item.name);
+    let _ = writeln!(out, "        #[sysml::{kind}{args}]");
+    let _ = writeln!(out, "        #[sysml::name = \"{name}\"]");
+    let _ = writeln!(out, "        pub {field}: {ty},");
 }
 
 fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String) {
@@ -1104,7 +1118,10 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
     let mut used = BTreeSet::new();
     for end in &i.ends {
         let fname = unique_ident(&to_snake_ident(&end.name), &mut used);
-        let _ = writeln!(out, "        #[sysml::end]");
+        let mult = end.multiplicity.iter();
+        let mult = mult.map(|m| format!("({})", text("mult", &m.render())));
+        let mult = mult.collect::<String>();
+        let _ = writeln!(out, "        #[sysml::end{mult}]");
         let _ = writeln!(
             out,
             "        #[sysml::name = \"{}\"]",
@@ -1267,166 +1284,6 @@ fn emit_rust_state_def(s: &StateDef, types: &Types, out: &mut String) {
     }
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     let _ = writeln!(out, "    pub struct {rname};");
-    out.push('\n');
-}
-
-fn emit_rust_requirement_def(
-    r: &RequirementDef,
-    enums: &Enums<'_>,
-    dropped: &mut Vec<RustDropped>,
-    out: &mut String,
-) {
-    let rname = to_pascal_ident(&r.name);
-    emit_doc_comments(&r.doc, "    ", out);
-    let mut args = Vec::new();
-    if r.is_abstract {
-        args.push("abstract".to_string());
-    }
-    if let Some(short) = &r.short_name {
-        args.push(format!("id = \"{}\"", escape_rust_str(short)));
-    }
-    if args.is_empty() {
-        let _ = writeln!(out, "    #[sysml::requirement]");
-    } else {
-        let _ = writeln!(out, "    #[sysml::requirement({})]", args.join(", "));
-    }
-    emit_rust_tbd_attrs(&r.tbd, "    ", out);
-    if rname != r.name {
-        let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&r.name));
-    }
-    emit_rust_specializes(&r.specializes, enums.types, out);
-    match r.safety_goal.as_ref().map(safety::goal) {
-        Some(Ok(line)) => drop(writeln!(out, "    {line}")),
-        Some(Err(why)) => drop_construct(
-            ("safety_metadata", "SafetyGoal", &r.name),
-            Some(why),
-            dropped,
-            out,
-        ),
-        None => {}
-    }
-    if let Some(rat) = &r.rationale {
-        let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
-    }
-    if let Some(subj) = &r.subject {
-        let st = enums.types.rust(&subj.type_name);
-        let _ = writeln!(
-            out,
-            "    #[sysml::subject(name = \"{}\", ty = {st})]",
-            escape_rust_str(&subj.name)
-        );
-    }
-    for c in &r.assume_constraints {
-        let _ = writeln!(
-            out,
-            "    #[sysml::assume_constraint(\"{}\")]",
-            escape_rust_str(c)
-        );
-    }
-    for c in &r.require_constraints {
-        let _ = writeln!(
-            out,
-            "    #[sysml::require_constraint(\"{}\")]",
-            escape_rust_str(c)
-        );
-    }
-    for rf in &r.refinements {
-        let _ = writeln!(
-            out,
-            "    #[sysml::refines(client = \"{}\", supplier = \"{}\")]",
-            escape_rust_str(&rf.client),
-            escape_rust_str(&rf.supplier)
-        );
-    }
-    let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    if r.attributes.is_empty() {
-        let _ = writeln!(out, "    pub struct {rname};");
-    } else {
-        let _ = writeln!(out, "    pub struct {rname} {{");
-        let mut used = BTreeSet::new();
-        for a in &r.attributes {
-            emit_rust_attr_field(a, enums, &mut used, out);
-        }
-        let _ = writeln!(out, "    }}");
-    }
-    out.push('\n');
-}
-
-fn emit_rust_specification(ru: &RequirementUsage, global_defs: &GlobalDefs, out: &mut String) {
-    let rname = to_pascal_ident(&ru.name);
-    emit_doc_comments(&ru.doc, "    ", out);
-    let _ = writeln!(
-        out,
-        "    #[sysml::specification(name = \"{}\")]",
-        escape_rust_str(&ru.name)
-    );
-    if let Some(subj) = &ru.subject {
-        let of = |name: &str| global_defs.get(name);
-        let def = of(&subj.type_name).or_else(|| of(last(&subj.type_name)));
-        let is_part = def.is_none_or(|d| d.2 == DefCategory::Part);
-        let st = match is_part {
-            true => rust_type_for_sysml(&subj.type_name, global_defs),
-            false => format!("\"{}\"", escape_rust_str(&subj.type_name)),
-        };
-        let _ = writeln!(
-            out,
-            "    #[sysml::subject(name = \"{}\", ty = {st})]",
-            escape_rust_str(&subj.name)
-        );
-    }
-    // Map nested requirement usage names -> their ReqDef types so `satisfy 'clr-R050' by ...`
-    // can compile-time check against the actual RequirementDef struct!
-    let mut nested_req_types: BTreeMap<String, String> = BTreeMap::new();
-    for n in &ru.nested_requirements {
-        if let Some(ty) = &n.type_name {
-            nested_req_types.insert(
-                n.name.clone(),
-                rust_type_as(DefCategory::Requirement, ty, global_defs),
-            );
-        }
-    }
-    for sat in &ru.satisfies {
-        let req_ty = nested_req_types
-            .get(&sat.requirement)
-            .cloned()
-            .unwrap_or_else(|| {
-                rust_type_as(DefCategory::Requirement, &sat.requirement, global_defs)
-            });
-        let mut parts = vec![
-            format!("req = {req_ty}"),
-            format!("requirement = \"{}\"", escape_rust_str(&sat.requirement)),
-        ];
-        parts.extend(sat.name.iter().map(|n| text("name", n)));
-        if let Some(by) = &sat.by {
-            parts.push(format!("by = \"{}\"", escape_rust_str(by)));
-        }
-        if sat.asserted {
-            parts.push("assert".to_string());
-        }
-        let _ = writeln!(out, "    #[sysml::satisfy({})]", parts.join(", "));
-    }
-    let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    if ru.nested_requirements.is_empty() {
-        let _ = writeln!(out, "    pub struct {rname};");
-    } else {
-        let _ = writeln!(out, "    pub struct {rname} {{");
-        let mut used = BTreeSet::new();
-        for n in &ru.nested_requirements {
-            let fname = unique_ident(&to_snake_ident(&n.name), &mut used);
-            let rty = n
-                .type_name
-                .as_deref()
-                .map(|t| rust_type_as(DefCategory::Requirement, t, global_defs))
-                .unwrap_or_else(|| "()".to_string());
-            let _ = writeln!(
-                out,
-                "        #[sysml::requirement_ref(name = \"{}\")]",
-                escape_rust_str(&n.name)
-            );
-            let _ = writeln!(out, "        pub {fname}: {rty},");
-        }
-        let _ = writeln!(out, "    }}");
-    }
     out.push('\n');
 }
 
@@ -1735,6 +1592,9 @@ fn attr_opts(a: &AttributeUsage) -> Vec<String> {
     }
     if a.is_private {
         opts.push("private".to_string());
+    }
+    if let Some(d) = a.direction {
+        opts.push(text("direction", d.keyword()));
     }
     if a.is_nonunique {
         opts.push("nonunique".to_string());

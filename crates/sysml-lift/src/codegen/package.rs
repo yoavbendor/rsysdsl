@@ -148,9 +148,11 @@ fn member(
         PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, cx.types, enums, out),
         PackageMember::ActionDef(d) => emit_action(d, pkg, cx, out),
         PackageMember::StateDef(d) => emit_state(d, pkg, cx.behaviors, cx.dropped, out),
-        PackageMember::RequirementDef(d) => emit_rust_requirement_def(d, enums, cx.dropped, out),
-        PackageMember::RequirementUsage(u) => emit_rust_specification(u, defs, out),
-        PackageMember::VerificationDef(d) => emit_rust_verification_def(d, defs, out),
+        PackageMember::RequirementDef(d) => requirement_def(d, cx, out),
+        PackageMember::RequirementUsage(u) => {
+            specification(u, &to_pascal_ident(&u.name), None, cx, out);
+        }
+        PackageMember::VerificationDef(d) => verification(d, cx.features, defs, out),
         PackageMember::AttributeDef(d) => {
             emit_features_def(
                 "attribute_def",

@@ -15,6 +15,7 @@ use sysmlv2_syntax::span::LineIndex;
 mod definitions;
 mod parts;
 mod usages;
+mod words;
 
 use crate::behavior::{lift_action_usage, lift_steps, lift_transition, split_parts, Dropped};
 
@@ -245,6 +246,7 @@ impl LifterCtx {
             is_library: pkg.is_library,
             ..Default::default()
         };
+        self.report_words(at, pkg.body.as_deref().unwrap_or_default(), false);
         for m in pkg.body.iter().flatten() {
             match &m.kind {
                 ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
@@ -294,7 +296,8 @@ fn value_of(u: &ast::Usage) -> Option<Formula> {
 
 /// `attribute x`, or the same without the word: `:>> x = 3;`.
 fn is_attribute(u: &ast::Usage) -> bool {
-    matches!(u.kind, ast::UsageKind::Attribute | ast::UsageKind::Default)
+    let is_kind = matches!(u.kind, ast::UsageKind::Attribute | ast::UsageKind::Default);
+    is_kind && !u.prefix.is_end
 }
 
 /// The `b` of `then b;`.
@@ -486,6 +489,7 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         short_name: short_name_of(&u.declaration.id),
         name: name_of(&u.declaration.id),
         is_private: false,
+        direction: u.prefix.direction.map(lift_direction),
         is_nonunique: u.declaration.is_nonunique,
         type_name: ty,
         subsets: all_subsets(&u.declaration),
@@ -647,6 +651,34 @@ fn lift_perform_action(u: &ast::Usage, dropped: &mut Dropped) -> PerformAction {
     }
 }
 
+/// The ends of a connection as `(name, target)`: of `connect cause ::> a to b`, or in its body
+/// (`end cause ::> a;`).
+fn connection_ends(u: &ast::Usage) -> Vec<(Option<String>, String)> {
+    if let ast::UsageDetail::Connector { ends } = &u.detail {
+        let end = |e: &ast::ConnectorEnd| {
+            let name = e.name.as_ref().map(|n| n.value.clone());
+            (name, target_ref_to_string(&e.target))
+        };
+        return ends.iter().map(end).collect();
+    }
+    let ends = u.body.iter().flatten().filter_map(|m| match &m.kind {
+        ast::MemberKind::Usage(end) => Some((name_of(&end.declaration.id), end_target(end)?)),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// `a` of `end cause ::> a;`
+fn end_target(u: &ast::Usage) -> Option<String> {
+    let is_end = u.prefix.is_end && u.kind == ast::UsageKind::Default && u.body.is_none();
+    match u.declaration.specializations.as_slice() {
+        [ast::FeatureSpecialization::References(target)] if is_end => {
+            Some(target_ref_to_string(target))
+        }
+        _ => None,
+    }
+}
+
 fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
     let kind = if u.kind == ast::UsageKind::Interface {
         ConnectionKind::Interface
@@ -654,15 +686,13 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         ConnectionKind::Connection
     };
     let (ty, _) = first_typed_by(&u.declaration);
-    let (from, to) = match &u.detail {
-        ast::UsageDetail::Connector { ends } if ends.len() >= 2 => (
-            Some(target_ref_to_string(&ends[0].target)),
-            Some(target_ref_to_string(&ends[1].target)),
-        ),
-        _ => (None, None),
-    };
+    let mut ends = connection_ends(u).into_iter();
+    let (from_end, from) = ends.next().unzip();
+    let (to_end, to) = ends.next().unzip();
     let (doc, attributes) = lift_body_attributes(u);
     ConnectionUsage {
+        from_end: from_end.flatten(),
+        to_end: to_end.flatten(),
         kind,
         is_abstract: u.prefix.is_abstract,
         name: name_of(&u.declaration.id),
@@ -785,7 +815,7 @@ fn lift_allocation(u: &ast::Usage) -> Option<AllocationUsage> {
                 name: name_of(&u.declaration.id),
                 from: target_ref_to_string(&ends[0].target),
                 to: target_ref_to_string(&ends[1].target),
-                doc: None,
+                doc: body_doc(u),
             });
         }
     }
