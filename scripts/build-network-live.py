@@ -30,6 +30,9 @@ def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | N
     env = os.environ.copy()
     env.pop("RSYSDSL_LIVE_MODEL", None)
     env.pop("RSYSDSL_LIVE_MODELS", None)
+    # Function names are a fifth of the module, and only a stack trace shows them. A panic still says
+    # its message, file and line.
+    env["CARGO_PROFILE_RELEASE_STRIP"] = "symbols"
     if model_list is not None:
         env["RSYSDSL_LIVE_MODELS"] = str(model_list.resolve())
     elif model_rs is not None:
