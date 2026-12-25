@@ -161,7 +161,25 @@ pub struct LintReport {
 
 /// Lint a `sysml_ir::Model` for hierarchy, reuse, and physical-modeling smells.
 pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
-    sysml_ir::scope::analyze(model, |model| lint(model_name, model))
+    let ambiguous = sysml_ir::scope::unique_names(model).ambiguous;
+    let mut report = sysml_ir::scope::analyze(model, |model| lint(model_name, model));
+    report.summary.error_count += ambiguous.len();
+    report.clean &= ambiguous.is_empty();
+    report
+        .findings
+        .extend(ambiguous.into_iter().map(ambiguous_name));
+    report
+}
+
+fn ambiguous_name(message: String) -> LintFinding {
+    LintFinding {
+        code: "ambiguous_name".into(),
+        severity: LintSeverity::Error,
+        package: String::new(),
+        element: message.split('`').nth(1).unwrap_or_default().into(),
+        message,
+        suggestion: "write the full name; in Rust: `#[sysml::part(ty = \"Pkg::Name\")]`".into(),
+    }
 }
 
 fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {

@@ -85,3 +85,71 @@ fn a_name_that_can_mean_two_definitions_is_an_error_with_both_paths() {
                     write the full name";
     assert_eq!(errors, [expected]);
 }
+
+/// Two packages with a `Motor`, and the package `Top` with `members`.
+fn with_top(members: &str) -> sysml_lift::LiftReport {
+    let source = format!(
+        "package Left {{ part def Motor {{ doc /* Small. */ }} }}
+         package Right {{ part def Motor {{ doc /* Big. */ }} part def Pump; }}
+         package Top {{ {members} }}"
+    );
+    lift(&[&source])
+}
+
+/// The type of the part `m` of `Top::Plant`, as the analyses see it.
+fn type_of_m(members: &str) -> String {
+    let report = with_top(members);
+    assert_eq!(report.parse_errors, Vec::<String>::new(), "{members}");
+    let scoped = sysml_ir::scope::unique_names(&report.model);
+    let top = scoped.model.packages.iter().find(|p| p.name == "Top");
+    let is_plant = |m: &sysml_ir::PackageMember| match m {
+        sysml_ir::PackageMember::PartDef(d) if d.name == "Plant" => {
+            Some(d.parts[0].type_names[0].clone())
+        }
+        _ => None,
+    };
+    let found = top.expect("Top").members.iter().find_map(is_plant);
+    scoped.readable(&found.expect("Plant"))
+}
+
+#[test]
+fn a_short_name_means_what_sysml_says() {
+    let plant = "part def Plant { part m : Motor; }";
+    let one = |imports: &str| type_of_m(&format!("{imports} {plant}"));
+    assert_eq!(one("private import Left::*;"), "Left::Motor");
+    assert_eq!(one("private import Right::Motor;"), "Right::Motor");
+    assert_eq!(one("private import Right::**;"), "Right::Motor");
+    // Its own package comes before an import.
+    assert_eq!(one("private import Left::*; part def Motor;"), "Top::Motor");
+}
+
+#[test]
+fn a_name_from_no_import_is_an_error_only_when_several_have_it() {
+    let errors = |m: &str| with_top(m).parse_errors;
+    let motor = errors("part def Plant { part m : Motor; }");
+    assert_eq!(motor.len(), 1, "{motor:?}");
+    assert!(motor[0].contains("`Left::Motor` or `Right::Motor`"));
+    assert!(errors("part def Plant { part m : Pump; }").is_empty());
+}
+
+#[test]
+fn an_analysis_of_a_prepared_model_changes_nothing_more() {
+    let m = model(TWO_MOTORS);
+    let once = sysml_ir::scope::unique_names(&m).model.into_owned();
+    let twice = sysml_ir::scope::unique_names(&once);
+    assert_eq!(*twice.model, once);
+}
+
+#[test]
+fn a_requirement_is_found_by_short_name_name_or_path() {
+    let m = model(TWO_MOTORS);
+    let find = |query: &str| sysml_emit::blast_radius::compute_blast_radius("m", &m, query);
+    for query in ["L-1", "Left::Timely"] {
+        let found = find(query);
+        assert_eq!(found.satisfied_by, ["Left::Motor"], "{query}");
+        assert_eq!(found.req_name.as_deref(), Some("Left::Timely"));
+    }
+    assert_eq!(find("Right::Timely").satisfied_by, Vec::<String>::new());
+    let both = find("Timely").ambiguous_matches;
+    assert_eq!(both, ["Left::Timely", "Right::Timely"]);
+}

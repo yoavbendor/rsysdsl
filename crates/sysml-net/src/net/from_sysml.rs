@@ -36,6 +36,9 @@ impl Network {
     /// Reads the system part of `model`.
     pub fn from_sysml(model: &Model, opts: &ElaborateOptions) -> Result<FromSysml, String> {
         let scoped = unique_names(model);
+        if !scoped.ambiguous.is_empty() {
+            return Err(scoped.ambiguous.join("\n"));
+        }
         let ix = Index::new(&scoped.model);
         // A variant (`part storm :> baseline8 { … }`) is its base system plus its own members.
         let root = resolve_variant(&ix, find_root(&ix, opts.root.as_deref())?, 0)?;

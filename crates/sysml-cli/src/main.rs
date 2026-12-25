@@ -1543,12 +1543,20 @@ pub(crate) fn load_files_or_builtin(
     model_name: &str,
 ) -> Result<sysml_ir::Model, String> {
     let model = if !files.is_empty() {
-        let units = read_units_with_std(files)?;
-        lift_sysml_units(&units).model
+        lifted_model(&read_units_with_std(files)?)?
     } else {
         resolve_builtin_model(model_name)?
     };
     product_line_cmd::apply_product(model)
+}
+
+/// The model in `units`, unless a part of them cannot be read.
+pub(crate) fn lifted_model(units: &[(String, String)]) -> Result<sysml_ir::Model, String> {
+    let lifted = lift_sysml_units(units);
+    match lifted.parse_errors.is_empty() {
+        true => Ok(lifted.model),
+        false => Err(lifted.parse_errors.join("\nerror: ")),
+    }
 }
 
 pub(crate) fn resolve_builtin_model(model_name: &str) -> Result<sysml_ir::Model, String> {
