@@ -122,6 +122,7 @@ mod tests {
         assert_eq!((load.value, load.unit), (0.3, "kg"));
         assert_eq!(InUnit::<true>::of(2.0, between("s", "min")), 120.0);
         assert!(InUnit::<true>::equal(&0.3, &300.0, by));
+        assert!(!InUnit::<true>::equal(&300.0, &300.0, by));
     }
 
     #[test]
@@ -129,6 +130,8 @@ mod tests {
         for (to, from) in [
             ("kg", "kg"),
             ("W", "J/s"),
+            // Their factors differ in the last digit.
+            ("mL", "cm^3"),
             ("°C", "°C"),
             ("", "kg"),
             ("kg", ""),
