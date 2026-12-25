@@ -7,18 +7,23 @@
 //! or      := and (('or' | '|') and)*
 //! and     := eq (('and' | '&') eq)*
 //! eq      := rel (('==' | '!=') rel)*
-//! rel     := add (('<' | '<=' | '>' | '>=') add)?
+//! rel     := range (('<' | '<=' | '>' | '>=') range)?
+//! range   := add ('..' add)?
 //! add     := mul (('+' | '-') mul)*
 //! mul     := unary (('*' | '/') unary)*
 //! unary   := ('-' | '+' | 'not' | '!') unary | postfix
 //! postfix := primary ('[' unit ']')?
 //! primary := number | 'true' | 'false' | string | '(' expr ')' | expr-starting-with-'if'
 //!          | name ('.' name)*  | name '(' (expr (',' expr)*)? ')'
-//! name    := identifier | 'quoted name'
+//!          | 'new' name '(' (name '=' expr (',' name '=' expr)*)? ')'
+//! name    := simple ('::' simple)*
+//! simple  := identifier | 'quoted name'
 //! ```
 //!
 //! `if c ? a else b` is what the transpiler emits for a Rust `if c { a } else { b }`;
 //! `if c then a else b` is accepted as well.
+
+use crate::names::unquoted;
 
 /// Binary operators of the subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +64,10 @@ impl BinOp {
 /// Parsed expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
-    /// Numeric literal; `int` when written without `.` or exponent.
     Num {
         value: f64,
-        int: bool,
+        /// As written: `170.0`, `3.5E-2`.
+        text: String,
     },
     Bool(bool),
     Str(String),
@@ -76,6 +81,10 @@ pub enum Expr {
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Call of a `calc def` present in the IR.
     Call(String, Vec<Expr>),
+    /// `1..n`: what a `for` counts over.
+    Range(Box<Expr>, Box<Expr>),
+    /// `new Beep(volume = 1.0)`: an item to send.
+    New(String, Vec<(String, Expr)>),
 }
 
 /// A syntax error, with the byte offset where it was detected.
@@ -93,12 +102,39 @@ impl std::fmt::Display for ParseError {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
-    Num(f64, bool),
+    Num(f64, String),
     Str(String),
     Name(String),
     /// Keyword or operator.
     Sym(&'static str),
     Unit(String),
+}
+
+/// Words that are not names.
+pub(crate) const KEYWORDS: [&str; 9] = [
+    "and", "or", "not", "if", "then", "else", "true", "false", "new",
+];
+
+/// The length of the name at the start of `text`: `load`, `Left::Motor`, `'LM-5'`. 0 if none.
+pub(crate) fn name_len(text: &str) -> usize {
+    let starts = |c: char| c == '\'' || c == '_' || c.is_alphabetic();
+    let mut end = 0;
+    while text[end..].starts_with(starts) {
+        end += match text[end..].strip_prefix('\'') {
+            Some(rest) => rest.find('\'').map_or(text.len() - end, |i| i + 2),
+            None => word_len(&text[end..]),
+        };
+        match text[end..].strip_prefix("::") {
+            Some(rest) if rest.starts_with(starts) => end += 2,
+            _ => break,
+        }
+    }
+    end
+}
+
+pub(crate) fn word_len(text: &str) -> usize {
+    let part = |c: char| c == '_' || c.is_alphanumeric();
+    text.find(|c| !part(c)).unwrap_or(text.len())
 }
 
 fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
@@ -117,12 +153,10 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
         }
         let start = i;
         if c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
-            let mut int = true;
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
             }
             if i < b.len() && b[i] == b'.' && !(i + 1 < b.len() && b[i + 1] == b'.') {
-                int = false;
                 i += 1;
                 while i < b.len() && b[i].is_ascii_digit() {
                     i += 1;
@@ -134,7 +168,6 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
                     j += 1;
                 }
                 if j < b.len() && b[j].is_ascii_digit() {
-                    int = false;
                     i = j;
                     while i < b.len() && b[i].is_ascii_digit() {
                         i += 1;
@@ -143,51 +176,35 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             }
             let text = &src[start..i];
             let v: f64 = text.parse().map_err(|_| err(start, "bad number"))?;
-            out.push((start, Tok::Num(v, int)));
+            out.push((start, Tok::Num(v, text.to_string())));
             continue;
         }
-        if c.is_ascii_alphabetic() || c == b'_' {
-            // `RealFunctions::max` is one name.
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b':')) {
-                i += 1;
-            }
-            let word = &src[start..i];
-            let tok = match word {
-                "and" => Tok::Sym("and"),
-                "or" => Tok::Sym("or"),
-                "not" => Tok::Sym("not"),
-                "if" => Tok::Sym("if"),
-                "then" => Tok::Sym("then"),
-                "else" => Tok::Sym("else"),
-                "true" => Tok::Sym("true"),
-                "false" => Tok::Sym("false"),
-                _ => Tok::Name(word.to_string()),
-            };
-            out.push((start, tok));
-            continue;
-        }
-        if c == b'\'' {
-            i += 1;
-            let s0 = i;
-            while i < b.len() && b[i] != b'\'' {
-                i += 1;
-            }
-            if i >= b.len() {
+        let name = &src[i..i + name_len(&src[i..])];
+        if !name.is_empty() {
+            i += name.len();
+            if name.matches('\'').count() % 2 == 1 {
                 return Err(err(start, "unterminated quoted name"));
             }
-            out.push((start, Tok::Name(src[s0..i].to_string())));
-            i += 1;
+            let tok = match KEYWORDS.iter().find(|k| **k == name) {
+                Some(keyword) => Tok::Sym(keyword),
+                None => Tok::Name(unquoted(name)),
+            };
+            out.push((start, tok));
             continue;
         }
         if c == b'"' {
             i += 1;
             let mut s = String::new();
-            while i < b.len() && b[i] != b'"' {
-                if b[i] == b'\\' && i + 1 < b.len() {
-                    i += 1;
+            let mut chars = src[i..].chars().peekable();
+            while let Some(c) = chars.next_if(|c| *c != '"') {
+                i += c.len_utf8();
+                match chars.next_if(|_| c == '\\') {
+                    None => s.push(c),
+                    Some(c) => {
+                        i += c.len_utf8();
+                        s.push(c);
+                    }
                 }
-                s.push(b[i] as char);
-                i += 1;
             }
             if i >= b.len() {
                 return Err(err(start, "unterminated string"));
@@ -210,6 +227,7 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
             ">=" => ">=",
             "==" => "==",
             "!=" => "!=",
+            ".." => "..",
             "&&" => "and",
             "||" => "or",
             _ => match c {
@@ -219,6 +237,7 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
                 b'/' => "/",
                 b'<' => "<",
                 b'>' => ">",
+                b'=' => "=",
                 b'(' => "(",
                 b')' => ")",
                 b',' => ",",
@@ -227,10 +246,18 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
                 b'!' => "not",
                 b'&' => "and",
                 b'|' => "or",
-                _ => return Err(err(start, &format!("unexpected character `{}`", c as char))),
+                _ => {
+                    return Err(err(
+                        start,
+                        &format!(
+                            "unexpected character `{}`",
+                            src[i..].chars().next().unwrap_or(' ')
+                        ),
+                    ))
+                }
             },
         };
-        i += if matches!(two, "<=" | ">=" | "==" | "!=" | "&&" | "||") {
+        i += if matches!(two, "<=" | ">=" | "==" | "!=" | ".." | "&&" | "||") {
             2
         } else {
             1
@@ -329,7 +356,7 @@ impl Parser {
     }
 
     fn rel(&mut self) -> Result<Expr, ParseError> {
-        let l = self.add()?;
+        let l = self.range()?;
         let op = if self.eat("<=") {
             BinOp::Le
         } else if self.eat(">=") {
@@ -341,8 +368,16 @@ impl Parser {
         } else {
             return Ok(l);
         };
-        let r = self.add()?;
+        let r = self.range()?;
         Ok(Expr::Bin(op, Box::new(l), Box::new(r)))
+    }
+
+    fn range(&mut self) -> Result<Expr, ParseError> {
+        let from = self.add()?;
+        if !self.eat("..") {
+            return Ok(from);
+        }
+        Ok(Expr::Range(Box::new(from), Box::new(self.add()?)))
     }
 
     fn add(&mut self) -> Result<Expr, ParseError> {
@@ -402,6 +437,10 @@ impl Parser {
             self.expect(")")?;
             return Ok(e);
         }
+        if self.eat("new") {
+            let item = self.name("after `new`")?;
+            return Ok(Expr::New(item, self.arguments(Self::named_value)?));
+        }
         if self.eat("true") {
             return Ok(Expr::Bool(true));
         }
@@ -409,9 +448,9 @@ impl Parser {
             return Ok(Expr::Bool(false));
         }
         match self.peek().cloned() {
-            Some(Tok::Num(v, int)) => {
+            Some(Tok::Num(value, text)) => {
                 self.pos += 1;
-                Ok(Expr::Num { value: v, int })
+                Ok(Expr::Num { value, text })
             }
             Some(Tok::Str(s)) => {
                 self.pos += 1;
@@ -419,33 +458,47 @@ impl Parser {
             }
             Some(Tok::Name(n)) => {
                 self.pos += 1;
-                if self.eat("(") {
-                    let mut args = Vec::new();
-                    if !self.eat(")") {
-                        loop {
-                            args.push(self.expr()?);
-                            if self.eat(")") {
-                                break;
-                            }
-                            self.expect(",")?;
-                        }
-                    }
-                    return Ok(Expr::Call(n, args));
+                if self.is("(") {
+                    return Ok(Expr::Call(n, self.arguments(Self::expr)?));
                 }
                 let mut path = vec![n];
                 while self.eat(".") {
-                    match self.peek().cloned() {
-                        Some(Tok::Name(m)) => {
-                            self.pos += 1;
-                            path.push(m);
-                        }
-                        _ => return Err(self.error("expected a name after `.`")),
-                    }
+                    path.push(self.name("after `.`")?);
                 }
                 Ok(Expr::Ref(path))
             }
             _ => Err(self.error("expected an operand")),
         }
+    }
+
+    fn name(&mut self, place: &str) -> Result<String, ParseError> {
+        let Some(Tok::Name(name)) = self.peek().cloned() else {
+            return Err(self.error(&format!("expected a name {place}")));
+        };
+        self.pos += 1;
+        Ok(name)
+    }
+
+    /// What is in `(…, …)`.
+    fn arguments<T>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<Vec<T>, ParseError> {
+        let mut args = Vec::new();
+        self.expect("(")?;
+        while !self.eat(")") {
+            if !args.is_empty() {
+                self.expect(",")?;
+            }
+            args.push(one(self)?);
+        }
+        Ok(args)
+    }
+
+    fn named_value(&mut self) -> Result<(String, Expr), ParseError> {
+        let name = self.name("before `=`")?;
+        self.expect("=")?;
+        Ok((name, self.expr()?))
     }
 }
 
@@ -467,13 +520,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, ParseError> {
 /// Render an expression back to SysML text (diagnostics; parenthesised where needed).
 pub fn render(e: &Expr) -> String {
     match e {
-        Expr::Num { value, int } => {
-            if *int {
-                format!("{value:.0}")
-            } else {
-                format!("{value}")
-            }
-        }
+        Expr::Num { value, .. } => value.to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
         Expr::Ref(p) => p.join("."),
@@ -486,5 +533,11 @@ pub fn render(e: &Expr) -> String {
             "{n}({})",
             a.iter().map(render).collect::<Vec<_>>().join(", ")
         ),
+        Expr::Range(a, b) => format!("{}..{}", render(a), render(b)),
+        Expr::New(item, values) => {
+            let value = |(name, e): &(String, Expr)| format!("{name} = {}", render(e));
+            let values: Vec<String> = values.iter().map(value).collect();
+            format!("new {item}({})", values.join(", "))
+        }
     }
 }

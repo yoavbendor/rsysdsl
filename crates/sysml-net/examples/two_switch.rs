@@ -39,7 +39,7 @@ fn part(name: &str, kind: &str) -> PartUsage {
 fn setting(name: &str, value: impl ToString, unit: Option<&str>) -> AttributeUsage {
     AttributeUsage {
         redefines: vec![name.into()],
-        value: Some(value.to_string()),
+        value: Some(value.to_string().into()),
         unit: unit.map(str::to_owned),
         is_keywordless: true,
         ..Default::default()

@@ -61,7 +61,7 @@
 //! - `unperformed_action` (info): a concrete `action def` is never referenced by any `perform`
 //!   statement or state-machine entry/do/exit/effect action.
 //! - `unused_calc` (info): a `calc def` is never called by any constraint, guard, attribute
-//!   expression, or other calculation.
+//!   expression, action or other calculation.
 
 use crate::finding::LintFinding;
 use serde::{Deserialize, Serialize};
@@ -69,9 +69,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::names::last;
 use sysml_ir::{
-    ActionDef, ActionUsage, AttributeUsage, CalcDef, InterfaceDef, Model, Package, PackageMember,
-    PartDef, PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt,
-    Severity, StateDef, StateUsage, TbdKind, VerifyStmt,
+    ActionDef, ActionUsage, Formula, InterfaceDef, Model, Package, PackageMember, PartDef,
+    PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt, Severity,
+    StateDef, StateUsage, TbdKind, VerifyStmt,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -605,14 +605,6 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
     out
 }
 
-fn is_library_pkg(pkg: &Package) -> bool {
-    pkg.is_library
-        || pkg.name.starts_with("SysmlStd")
-        || pkg.name == "ISO26262Metadata"
-        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
-        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
-}
-
 fn collect_pkg<'a>(
     pkg: &'a Package,
     total_packages: &mut usize,
@@ -621,7 +613,7 @@ fn collect_pkg<'a>(
     ports: &mut Vec<(String, bool, &'a PortDef)>,
 ) {
     *total_packages += 1;
-    let is_lib = is_library_pkg(pkg);
+    let is_lib = pkg.comes_with_the_tool();
     for m in &pkg.members {
         match m {
             PackageMember::Package(sub) => {
@@ -636,7 +628,7 @@ fn collect_pkg<'a>(
 }
 
 fn collect_state_defs<'a>(pkg: &'a Package, out: &mut Vec<(String, &'a StateDef)>) {
-    if is_library_pkg(pkg) {
+    if pkg.comes_with_the_tool() {
         return;
     }
     for m in &pkg.members {
@@ -1628,7 +1620,7 @@ fn collect_nonlib_reqs<'a>(
     satisfies: &mut Vec<(String, &'a SatisfyStmt)>,
     verifies: &mut Vec<(String, &'a VerifyStmt)>,
 ) {
-    if is_library_pkg(pkg) {
+    if pkg.comes_with_the_tool() {
         return;
     }
     let pkg_name = pkg.name.clone();
@@ -2088,7 +2080,7 @@ fn missing_safe_state_findings(
         req_usages: &mut Vec<(String, &'a RequirementUsage)>,
         satisfy_sites: &mut Vec<SatisfySite<'a>>,
     ) {
-        if is_library_pkg(pkg) {
+        if pkg.comes_with_the_tool() {
             return;
         }
         let pkg_name = &pkg.name;
@@ -2379,20 +2371,6 @@ fn missing_safe_state_findings(
     findings
 }
 
-fn push_ident_tokens(text: &str, out: &mut BTreeSet<String>) {
-    let mut start: Option<usize> = None;
-    for (idx, ch) in text.char_indices() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            start.get_or_insert(idx);
-        } else if let Some(s) = start.take() {
-            out.insert(text[s..idx].to_string());
-        }
-    }
-    if let Some(s) = start {
-        out.insert(text[s..].to_string());
-    }
-}
-
 /// `unperformed_action`: concrete non-library `ActionDef`s never referenced by a `PerformStmt`
 /// or by a state machine's entry/do/exit/effect action.
 fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
@@ -2435,7 +2413,6 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         for tr in &su.transitions {
             if let Some(eff) = &tr.effect {
                 performed.insert(last(eff).to_string());
-                push_ident_tokens(eff, performed);
             }
             if let Some(eff) = &tr.effect_action {
                 record_action_usage(eff, performed);
@@ -2472,7 +2449,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         action_defs: &mut Vec<(String, &'a ActionDef)>,
         performed: &mut BTreeSet<String>,
     ) {
-        if is_library_pkg(pkg) {
+        if pkg.comes_with_the_tool() {
             return;
         }
         for m in &pkg.members {
@@ -2517,7 +2494,6 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                     for tr in &sd.transitions {
                         if let Some(eff) = &tr.effect {
                             performed.insert(last(eff).to_string());
-                            push_ident_tokens(eff, performed);
                         }
                         if let Some(eff) = &tr.effect_action {
                             record_action_usage(eff, performed);
@@ -2557,241 +2533,38 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         .collect()
 }
 
-fn expr_calls_calc(expr: &str, ident: &str) -> bool {
-    let bytes = expr.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'"' {
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if c.is_ascii_alphabetic() || c == b'_' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            if &expr[start..i] == ident {
-                let mut j = i;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'(') {
-                    return true;
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
-    false
-}
-
-/// `unused_calc`: non-library `CalcDef`s never called (`ident(...)`) by any
-/// constraint, transition guard, attribute value expression, or another `CalcDef`.
+/// `unused_calc`: a calculation that no formula of the model calls, except its own.
 fn unused_calc_findings(model: &Model) -> Vec<LintFinding> {
-    fn push_attrs<'a>(attrs: &'a [AttributeUsage], out: &mut Vec<&'a str>) {
-        for a in attrs {
-            if let Some(v) = a.value.as_deref().filter(|s| !s.trim().is_empty()) {
-                out.push(v);
-            }
-            push_attrs(&a.nested_attributes, out);
-        }
-    }
-    fn walk_req_usage<'a>(ru: &'a RequirementUsage, out: &mut Vec<&'a str>) {
-        push_attrs(&ru.attributes, out);
-        for nested in &ru.nested_requirements {
-            walk_req_usage(nested, out);
-        }
-    }
-    fn walk_state_usage<'a>(su: &'a StateUsage, out: &mut Vec<&'a str>) {
-        for tr in &su.transitions {
-            if let Some(g) = tr.guard.as_deref() {
-                out.push(g);
-            }
-        }
-        for child in &su.states {
-            walk_state_usage(child, out);
-        }
-    }
-    fn walk_portion<'a>(po: &'a PortionUsage, out: &mut Vec<&'a str>) {
-        for c in &po.assert_constraints {
-            out.push(c);
-        }
-        push_attrs(&po.attributes, out);
-        for sub in &po.parts {
-            walk_part_usage(sub, out);
-        }
-        for child in &po.portions {
-            walk_portion(child, out);
-        }
-    }
-    fn walk_part_usage<'a>(u: &'a PartUsage, out: &mut Vec<&'a str>) {
-        push_attrs(&u.attributes, out);
-        for pt in &u.ports {
-            push_attrs(&pt.attributes, out);
-        }
-        for c in &u.connections {
-            push_attrs(&c.attributes, out);
-        }
-        for fl in &u.flows {
-            push_attrs(&fl.attributes, out);
-        }
-        for ru in &u.requirements {
-            walk_req_usage(ru, out);
-        }
-        for sub in &u.nested_parts {
-            walk_part_usage(sub, out);
-        }
-        for po in &u.portions {
-            walk_portion(po, out);
-        }
-    }
-    fn walk_pkg<'a>(
-        pkg: &'a Package,
-        calcs: &mut Vec<(String, &'a CalcDef)>,
-        non_calc_exprs: &mut Vec<&'a str>,
-        calc_exprs: &mut Vec<(Option<usize>, &'a str)>,
-    ) {
-        if is_library_pkg(pkg) {
+    fn walk<'a>(package: &'a Package, calcs: &mut Vec<(&'a str, &'a str)>) {
+        if package.comes_with_the_tool() {
             return;
         }
-        for m in &pkg.members {
+        for m in &package.members {
             match m {
-                PackageMember::Package(sub) => {
-                    walk_pkg(sub, calcs, non_calc_exprs, calc_exprs);
-                }
-                PackageMember::CalcDef(c) => {
-                    let idx = calcs.len();
-                    calcs.push((pkg.name.clone(), c));
-                    for loc in &c.locals {
-                        calc_exprs.push((Some(idx), loc.expr.as_str()));
-                    }
-                    if !c.result_expr.trim().is_empty() {
-                        calc_exprs.push((Some(idx), c.result_expr.as_str()));
-                    }
-                }
-                PackageMember::CalcUsage(c) => {
-                    for loc in &c.locals {
-                        calc_exprs.push((None, loc.expr.as_str()));
-                    }
-                    if !c.result_expr.trim().is_empty() {
-                        calc_exprs.push((None, c.result_expr.as_str()));
-                    }
-                }
-                PackageMember::RequirementDef(r) => {
-                    for c in &r.require_constraints {
-                        non_calc_exprs.push(c);
-                    }
-                    for c in &r.assume_constraints {
-                        non_calc_exprs.push(c);
-                    }
-                    push_attrs(&r.attributes, non_calc_exprs);
-                    for ru in &r.nested_requirements {
-                        walk_req_usage(ru, non_calc_exprs);
-                    }
-                }
-                PackageMember::RequirementUsage(ru) => walk_req_usage(ru, non_calc_exprs),
-                PackageMember::StateDef(sd) => {
-                    for tr in &sd.transitions {
-                        if let Some(g) = tr.guard.as_deref() {
-                            non_calc_exprs.push(g);
-                        }
-                    }
-                    for child in &sd.states {
-                        walk_state_usage(child, non_calc_exprs);
-                    }
-                }
-                PackageMember::PartDef(p) => {
-                    push_attrs(&p.attributes, non_calc_exprs);
-                    for ad in &p.attribute_defs {
-                        push_attrs(&ad.attributes, non_calc_exprs);
-                    }
-                    for pt in &p.ports {
-                        push_attrs(&pt.attributes, non_calc_exprs);
-                    }
-                    for c in &p.connections {
-                        push_attrs(&c.attributes, non_calc_exprs);
-                    }
-                    for fl in &p.flows {
-                        push_attrs(&fl.attributes, non_calc_exprs);
-                    }
-                    for ru in &p.requirements {
-                        walk_req_usage(ru, non_calc_exprs);
-                    }
-                    for st in &p.exhibit_states {
-                        walk_state_usage(st, non_calc_exprs);
-                    }
-                    for u in &p.parts {
-                        walk_part_usage(u, non_calc_exprs);
-                    }
-                }
-                PackageMember::PartUsage(u) => walk_part_usage(u, non_calc_exprs),
-                PackageMember::PortDef(p) => push_attrs(&p.attributes, non_calc_exprs),
-                PackageMember::ItemDef(i) => push_attrs(&i.attributes, non_calc_exprs),
-                PackageMember::InterfaceDef(i) => push_attrs(&i.attributes, non_calc_exprs),
-                PackageMember::AttributeDef(a) => push_attrs(&a.attributes, non_calc_exprs),
-                PackageMember::AttributeUsage(a) => {
-                    push_attrs(std::slice::from_ref(a), non_calc_exprs);
-                }
-                PackageMember::FlowDef(f) => push_attrs(&f.attributes, non_calc_exprs),
-                PackageMember::FlowUsage(f) => push_attrs(&f.attributes, non_calc_exprs),
-                PackageMember::MetadataDef(md) => push_attrs(&md.attributes, non_calc_exprs),
-                PackageMember::AnalysisDef(a) => {
-                    for c in &a.assert_constraints {
-                        non_calc_exprs.push(c);
-                    }
-                    for p in &a.params {
-                        if let Some(v) = p.value.as_deref() {
-                            non_calc_exprs.push(v);
-                        }
-                    }
-                }
-                PackageMember::AnalysisUsage(a) => {
-                    for c in &a.assert_constraints {
-                        non_calc_exprs.push(c);
-                    }
-                    for p in &a.params {
-                        if let Some(v) = p.value.as_deref() {
-                            non_calc_exprs.push(v);
-                        }
-                    }
-                }
+                PackageMember::Package(p) => walk(p, calcs),
+                PackageMember::CalcDef(c) => calcs.push((&package.name, &c.name)),
                 _ => {}
             }
         }
     }
-
     let mut calcs = Vec::new();
-    let mut non_calc_exprs = Vec::new();
-    let mut calc_exprs = Vec::new();
-    for pkg in &model.packages {
-        walk_pkg(pkg, &mut calcs, &mut non_calc_exprs, &mut calc_exprs);
-    }
+    model.packages.iter().for_each(|p| walk(p, &mut calcs));
+    let own = model.packages.iter().filter(|p| !p.comes_with_the_tool());
+    let formulas: Vec<_> = own.flat_map(Package::formulas).collect();
 
     let mut findings = Vec::new();
-    for (idx, (pkg_name, c)) in calcs.into_iter().enumerate() {
-        let used = non_calc_exprs.iter().any(|e| expr_calls_calc(e, &c.name))
-            || calc_exprs
-                .iter()
-                .any(|(owner, e)| *owner != Some(idx) && expr_calls_calc(e, &c.name));
-        if !used {
+    for (package, name) in calcs {
+        // A call in the calculation itself is not a use.
+        let used = |(at, f): &(String, Formula)| last(at) != name && f.calls(name);
+        if !formulas.iter().any(used) {
             findings.push(LintFinding {
                 code: "unused_calc".to_string(),
                 severity: Severity::Info,
-                package: pkg_name,
-                element: c.name.clone(),
+                package: package.to_string(),
+                element: name.to_string(),
                 message: format!(
-                    "`calc def {}` is never called by any constraint, guard, attribute expression, or other calculation.",
-                    c.name
+                    "`calc def {}` is never called by any constraint, guard, attribute expression, action or other calculation.",
+                    name
                 ),
                 suggestion:
                     "Call it from a `#[sysml::require_constraint]`, `#[sysml::transition(guard = ...)]`, or remove the unused calculation."
@@ -4003,6 +3776,39 @@ mod tests {
             "{:#?}",
             rep.findings
         );
+    }
+
+    #[test]
+    fn a_calc_that_only_an_action_calls_is_used() {
+        use sysml_ir::{ActionNode, BodyStep, CalcDef};
+        let calc = |name: &str, result: &str| {
+            PackageMember::CalcDef(CalcDef {
+                name: name.into(),
+                result_expr: result.into(),
+                ..Default::default()
+            })
+        };
+        let step = ActionNode::Assign {
+            target: "level".into(),
+            value: "half(level)".into(),
+        };
+        let action = PackageMember::ActionDef(ActionDef {
+            name: "Drain".into(),
+            body: vec![BodyStep {
+                is_then: false,
+                node: step,
+            }],
+            ..Default::default()
+        });
+        let model = Model::new(vec![Package {
+            name: "M".into(),
+            members: vec![calc("half", "x / 2"), calc("itself", "itself(x)"), action],
+            ..Default::default()
+        }]);
+        let report = lint_model("m", &model);
+        let unused = report.findings.iter().filter(|f| f.code == "unused_calc");
+        let unused: Vec<&str> = unused.map(|f| f.element.as_str()).collect();
+        assert_eq!(unused, ["itself"]);
     }
 
     #[test]

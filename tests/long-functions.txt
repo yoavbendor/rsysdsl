@@ -17,8 +17,8 @@ sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 98
 sysml-analyze/src/design_space.rs DesignSpace::new 196
 sysml-analyze/src/design_space.rs resolve_range 80
 sysml-analyze/src/expr_eval.rs Evaluator::binary 97
-sysml-analyze/src/expr_eval.rs Evaluator::eval 91
-sysml-analyze/src/expr_eval.rs check 189
+sysml-analyze/src/expr_eval.rs Evaluator::eval 90
+sysml-analyze/src/expr_eval.rs check 188
 sysml-analyze/src/ir_validate.rs validate 81
 sysml-analyze/src/layer_proposal.rs layers 77
 sysml-analyze/src/lint.rs attribute_reuse_findings 171
@@ -32,10 +32,9 @@ sysml-analyze/src/lint.rs readability_findings 125
 sysml-analyze/src/lint.rs render_lint_markdown 73
 sysml-analyze/src/lint.rs requirement_coherence_findings 156
 sysml-analyze/src/lint.rs state_machine_findings 94
-sysml-analyze/src/lint.rs unperformed_action_findings 159
-sysml-analyze/src/lint.rs unused_calc_findings 202
+sysml-analyze/src/lint.rs unperformed_action_findings 157
 sysml-analyze/src/lint.rs walk_part_usage_meta 62
-sysml-analyze/src/lint.rs walk_pkg 114
+sysml-analyze/src/lint.rs walk_pkg 63
 sysml-analyze/src/lint.rs walk_pkg_meta 90
 sysml-analyze/src/logic_lines.rs extract_logic_symbols 61
 sysml-analyze/src/product_line.rs matrix 63
@@ -86,7 +85,7 @@ sysml-emit/src/emit.rs emit_portion_usage 63
 sysml-emit/src/emit.rs emit_requirement_def 79
 sysml-emit/src/emit.rs emit_satisfy 64
 sysml-emit/src/emit_cli.rs run 74
-sysml-ir/src/expr.rs lex 137
+sysml-ir/src/expr.rs lex 129
 sysml-ir/src/products.rs drop_dependents 72
 sysml-ir/src/products.rs slice 72
 sysml-lift/src/behavior.rs lift_node 88
@@ -96,7 +95,7 @@ sysml-lift/src/codegen.rs emit_rust_calc_def 62
 sysml-lift/src/codegen.rs emit_rust_requirement_def 81
 sysml-lift/src/codegen.rs emit_rust_specification 74
 sysml-lift/src/codegen.rs rust_pl_attr 65
-sysml-lift/src/codegen_behavior.rs Code::step 104
+sysml-lift/src/codegen_behavior.rs Code::step 98
 sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
 sysml-macros/src/action_fn.rs expand 82

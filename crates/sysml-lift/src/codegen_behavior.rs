@@ -6,17 +6,16 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::{last, owner_and_name};
+use sysml_ir::expr::{render, BinOp, Expr};
+use sysml_ir::names::{last, owner_and_name, segments};
 use sysml_ir::*;
-use sysmlv2_syntax::ast::{self, BinaryOp, Expr, ExprKind, Literal, TargetRef, UnaryOp};
-use sysmlv2_syntax::parser::parse_source;
 
 use crate::codegen::{
     emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident,
     to_snake_ident,
 };
 use crate::codegen_structure::{ByName, Enums};
-use crate::lift::{clean_lifted_unit, is_unit};
+use crate::lift::clean_lifted_unit;
 use crate::types::{join, Types};
 
 type Res<T> = Result<T, String>;
@@ -208,7 +207,7 @@ impl<'a> Behaviors<'a> {
                     ..
                 } if t == to => {
                     let (item, _) = constructor(p)?;
-                    found.insert(self.types.key(&item).to_string());
+                    found.insert(self.types.key(item).to_string());
                 }
                 ActionNode::If {
                     then_body,
@@ -265,12 +264,12 @@ impl<'a> Behaviors<'a> {
             });
         }
         for l in &c.locals {
-            let (value, ty) = code.expr_text(&l.expr)?;
+            let (value, ty) = code.formula(&l.expr)?;
             let rust = code.declare(&l.name, ty)?;
             let _ = writeln!(code.out, "        let {rust} = {value};");
         }
         let returns = number_type(&c.return_type)?;
-        let (value, ty) = code.expr_text(&c.result_expr)?;
+        let (value, ty) = code.formula(&c.result_expr)?;
         let value = coerce(value, &ty, &returns)?;
         let mut out = String::new();
         emit_doc_comments(&c.doc, "    ", &mut out);
@@ -449,11 +448,11 @@ impl<'a> Behaviors<'a> {
             Some(TimedTrigger {
                 kind: TriggerKind::When,
                 expr,
-            }) => args.push(format!("when = {}", scope.expr_text(expr)?.0)),
+            }) => args.push(format!("when = {}", scope.formula(expr)?.0)),
             Some(at) => return Err(format!("`{at}` waits for a time of day")),
         }
         if let Some(g) = &t.guard {
-            args.push(format!("guard = {}", scope.expr_text(g)?.0));
+            args.push(format!("guard = {}", scope.formula(g)?.0));
         }
         if let Some(e) = &t.effect {
             args.push(format!("effect = \"{}\"", escape_rust_str(e)));
@@ -597,7 +596,7 @@ impl<'b> Code<'b> {
                 type_name,
                 value: Some(value),
             } => {
-                let (mut value, mut ty) = self.expr_text(value)?;
+                let (mut value, mut ty) = self.formula(value)?;
                 let mut annotation = String::new();
                 if let Some(t) = type_name {
                     let declared = self.all.value_type(t)?;
@@ -613,8 +612,8 @@ impl<'b> Code<'b> {
                 );
             }
             ActionNode::Assign { target, value } => {
-                let (target, want) = self.expr_text(target)?;
-                let value = self.value(&parse_expr(value)?, &want)?;
+                let (target, want) = self.formula(target)?;
+                let value = self.value(tree(value)?, &want)?;
                 self.line(level, &format!("{target} = {value};"));
             }
             ActionNode::If {
@@ -646,13 +645,7 @@ impl<'b> Code<'b> {
                 sequence,
                 body,
             } => {
-                let range = parse_expr(sequence)?;
-                let ExprKind::Binary {
-                    op: BinaryOp::Range,
-                    lhs,
-                    rhs,
-                } = &range.kind
-                else {
+                let Expr::Range(lhs, rhs) = tree(sequence)? else {
                     return Err(format!("`{sequence}` is not a range"));
                 };
                 let ((from, a), (to, b)) = (self.expr(lhs)?, self.expr(rhs)?);
@@ -672,7 +665,7 @@ impl<'b> Code<'b> {
                 to: Some(to),
             } => {
                 let item = self.new_item(p)?;
-                let (to, ty) = self.expr_text(to)?;
+                let (to, ty) = self.formula(to)?;
                 if ty != Ty::Receiver {
                     return Err(format!("`{to}` is not a parameter to send to"));
                 }
@@ -695,10 +688,10 @@ impl<'b> Code<'b> {
         Ok(())
     }
 
-    fn condition(&self, text: &str) -> Res<String> {
-        match self.expr_text(text)? {
+    fn condition(&self, condition: &Formula) -> Res<String> {
+        match self.formula(condition)? {
             (c, Ty::Bool) => Ok(c),
-            _ => Err(format!("`{text}` is not a condition")),
+            _ => Err(format!("`{condition}` is not a condition")),
         }
     }
 
@@ -726,7 +719,7 @@ impl<'b> Code<'b> {
             let Some(arg) = arguments.iter().find(|a| a.name == p.name) else {
                 return Err(format!("`{def}` gets no `{}`", p.name));
             };
-            let (value, ty) = self.expr_text(&arg.value)?;
+            let (value, ty) = self.formula(&arg.value)?;
             args.push(match (&ty, self.all.value_type(&p.type_name)) {
                 (Ty::Receiver, _) => format!("&mut *{value}"),
                 (Ty::Def(_), _) if !value.contains('.') => value,
@@ -740,17 +733,17 @@ impl<'b> Code<'b> {
     }
 
     /// `new Beep(volume = x)` -> `Beep { volume: x }`.
-    fn new_item(&self, payload: &str) -> Res<String> {
+    fn new_item(&self, payload: &Formula) -> Res<String> {
         let (item, args) = constructor(payload)?;
-        let ty = self.all.types.rust(&item);
-        let Some(attributes) = self.all.attributes.get(self.all.types.key(&item)) else {
+        let ty = self.all.types.rust(item);
+        let Some(attributes) = self.all.attributes.get(self.all.types.key(item)) else {
             return Err(format!("`{item}` is not an item of the model"));
         };
         if attributes.len() != args.len() {
             return Err(format!("`{payload}` does not set every value"));
         }
         let mut fields = Vec::new();
-        for (name, value) in &args {
+        for (name, value) in args {
             let field = attributes.iter().find(|a| a.name.as_ref() == Some(name));
             let field = field.ok_or(format!("`{item}` has no `{name}`"))?;
             let want = self.all.attribute_type(field)?;
@@ -767,29 +760,26 @@ impl<'b> Code<'b> {
     }
 
     /// The time of `accept after`.
-    fn seconds(&self, text: &str) -> Res<String> {
-        let e = parse_expr(text)?;
-        let (value, unit) = match &e.kind {
-            ExprKind::Bracket { target, arg } => (&**target, Some(arg)),
-            _ => (&e, None),
+    fn seconds(&self, time: &Formula) -> Res<String> {
+        let (value, unit) = match tree(time)? {
+            Expr::WithUnit(value, unit) => (&**value, Some(last(unit))),
+            e => (e, None),
         };
-        match (unit.map(|u| &u.kind), self.expr(value)?) {
-            (Some(ExprKind::Ref(u)), (v, Ty::Real)) if last_segment(u) == "s" => Ok(v),
-            (Some(ExprKind::Ref(u)), (v, Ty::Int)) if last_segment(u) == "s" => {
-                Ok(match v.parse::<u64>() {
-                    Ok(_) => format!("{v}.0"),
-                    Err(_) => return Err(format!("`{text}` is not a real number of seconds")),
-                })
-            }
+        match (unit, self.expr(value)?) {
+            (Some("s"), (v, Ty::Real)) => Ok(v),
+            (Some("s"), (v, Ty::Int)) => Ok(match v.parse::<u64>() {
+                Ok(_) => format!("{v}.0"),
+                Err(_) => return Err(format!("`{time}` is not a real number of seconds")),
+            }),
             (None, (v, Ty::Quantity)) => Ok(v),
-            _ => Err(format!("`{text}` is not a time in seconds")),
+            _ => Err(format!("`{time}` is not a time in seconds")),
         }
     }
 
     // ---- expressions ----
 
-    fn expr_text(&self, text: &str) -> Res<(String, Ty)> {
-        self.expr(&parse_expr(text)?)
+    fn formula(&self, formula: &Formula) -> Res<(String, Ty)> {
+        self.expr(tree(formula)?)
     }
 
     /// The expression as a value of the type `want`.
@@ -805,35 +795,22 @@ impl<'b> Code<'b> {
 
     /// A quantity: written out, a value of the model, or a sum of such.
     fn quantity(&self, e: &Expr) -> Res<String> {
-        let sum = match &e.kind {
-            ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::Add => Some(('+', lhs, rhs)),
-                BinaryOp::Sub => Some(('-', lhs, rhs)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some((symbol, lhs, rhs)) = sum {
+        if let Expr::Bin(op @ (BinOp::Add | BinOp::Sub), lhs, rhs) = e {
             let (a, mut b) = (self.quantity(lhs)?, self.quantity(rhs)?);
-            if matches!(rhs.kind, ExprKind::Binary { .. }) {
+            if matches!(**rhs, Expr::Bin(..)) {
                 b = format!("({b})");
             }
-            return Ok(format!("{a} {symbol} {b}"));
+            return Ok(format!("{a} {} {b}", op.symbol()));
         }
         let (value, ty) = self.expr(e)?;
         coerce(value, &ty, &Ty::Quantity)
-            .map_err(|_| format!("`{}` has no unit, and one is needed", print(e)))
+            .map_err(|_| format!("`{}` has no unit, and one is needed", render(e)))
     }
 
     /// `number [unit]`.
-    fn with_unit(&self, target: &Expr, unit: &Expr) -> Res<(String, Ty)> {
-        // The parentheses of `(a * b) [s]` are those of the call.
-        let number = match &target.kind {
-            ExprKind::Sequence(items) if items.len() == 1 => &items[0],
-            _ => target,
-        };
+    fn with_unit(&self, number: &Expr, unit: &str) -> Res<(String, Ty)> {
         let value = self.value(number, &Ty::Real)?;
-        let unit = clean_lifted_unit(&print(unit));
+        let unit = clean_lifted_unit(unit);
         if !is_checked_si_unit(&unit) {
             return Err(format!("`{unit}` is not a unit that the Rust form knows"));
         }
@@ -841,63 +818,52 @@ impl<'b> Code<'b> {
     }
 
     fn expr(&self, e: &Expr) -> Res<(String, Ty)> {
-        let no = || Err(format!("no Rust form for `{}`", print(e)));
-        match &e.kind {
-            ExprKind::Literal(Literal::Bool(b)) => Ok((b.to_string(), Ty::Bool)),
-            ExprKind::Literal(Literal::Integer(i)) => Ok((i.clone(), Ty::Int)),
-            ExprKind::Literal(Literal::Real(r)) => {
-                let zero = if r.starts_with('.') { "0" } else { "" };
-                Ok((format!("{zero}{r}"), Ty::Real))
+        let no = || Err(format!("no Rust form for `{}`", render(e)));
+        match e {
+            Expr::Bool(b) => Ok((b.to_string(), Ty::Bool)),
+            Expr::Num { text, .. } => {
+                let is_whole = text.bytes().all(|b| b.is_ascii_digit());
+                let zero = if text.starts_with('.') { "0" } else { "" };
+                Ok((
+                    format!("{zero}{text}"),
+                    if is_whole { Ty::Int } else { Ty::Real },
+                ))
             }
-            ExprKind::Ref(q) => self.name(q),
-            ExprKind::ChainStep { target, member } => {
-                let members = match member {
-                    TargetRef::Name(q) => vec![q],
-                    TargetRef::Chain(c) => c.iter().collect(),
-                };
-                let mut at = self.expr(target)?;
-                for m in members {
-                    at = self.member(at, last_segment(m))?;
+            Expr::Ref(path) => {
+                let mut at = self.name(&path[0])?;
+                for member in &path[1..] {
+                    at = self.member(at, last(member))?;
                 }
                 Ok(at)
             }
-            ExprKind::Bracket { target, arg } if is_unit(arg) => self.with_unit(target, arg),
-            ExprKind::Sequence(items) if items.len() == 1 => {
-                let (v, ty) = self.expr(&items[0])?;
-                Ok((format!("({v})"), ty))
-            }
-            ExprKind::Conditional {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                let (c, Ty::Bool) = self.expr(cond)? else {
+            Expr::WithUnit(number, unit) => self.with_unit(number, unit),
+            Expr::If(condition, then, other) => {
+                let (c, Ty::Bool) = self.expr(condition)? else {
                     return no();
                 };
-                let (a, b) = (self.expr(then_branch)?, self.expr(else_branch)?);
-                let (a, b, ty) = same_type(a, b)?;
+                let (a, b, ty) = same_type(self.expr(then)?, self.expr(other)?)?;
                 Ok((format!("if {c} {{ {a} }} else {{ {b} }}"), ty))
             }
-            ExprKind::Unary { op, operand } => match (op, self.operand(operand, 9)?) {
-                (UnaryOp::Not, (v, Ty::Bool)) => Ok((format!("!{v}"), Ty::Bool)),
-                (UnaryOp::Minus, (v, ty @ (Ty::Real | Ty::Int))) => Ok((format!("-{v}"), ty)),
+            Expr::Not(x) => match self.operand(x, 9)? {
+                (v, Ty::Bool) => Ok((format!("!{v}"), Ty::Bool)),
                 _ => no(),
             },
-            ExprKind::Binary { op, lhs, rhs } => {
+            Expr::Neg(x) => match self.operand(x, 9)? {
+                (v, ty @ (Ty::Real | Ty::Int)) => Ok((format!("-{v}"), ty)),
+                _ => no(),
+            },
+            Expr::Bin(op, lhs, rhs) => {
                 let binding = precedence(*op);
                 // `a < b == c` is not Rust.
                 let left = if binding == 3 { 4 } else { binding };
                 let (a, b) = (self.operand(lhs, left)?, self.operand(rhs, binding + 1)?);
-                self.binary(*op, a, b).unwrap_or_else(no)
+                self.binary(*op, a, b)
             }
-            ExprKind::Invocation { ty, args } => {
-                let TargetRef::Name(q) = &**ty else {
-                    return no();
-                };
-                let values = args.iter().map(|a| self.expr(&a.value));
-                self.invocation(q, values.collect::<Res<Vec<_>>>()?)
+            Expr::Call(name, args) => {
+                let values = args.iter().map(|a| self.expr(a));
+                self.invocation(name, values.collect::<Res<Vec<_>>>()?)
             }
-            _ => no(),
+            Expr::Str(_) | Expr::Range(..) | Expr::New(..) => no(),
         }
     }
 
@@ -905,72 +871,61 @@ impl<'b> Code<'b> {
     /// source are not in its syntax tree.
     fn operand(&self, e: &Expr, binding: u8) -> Res<(String, Ty)> {
         let (value, ty) = self.expr(e)?;
-        let loose = match &e.kind {
-            ExprKind::Binary { op, .. } => precedence(*op) < binding,
-            ExprKind::Conditional { .. } => true,
+        let loose = match e {
+            Expr::Bin(op, ..) => precedence(*op) < binding,
+            Expr::If(..) => true,
             _ => false,
         };
         Ok((if loose { format!("({value})") } else { value }, ty))
     }
 
-    fn binary(&self, op: BinaryOp, a: (String, Ty), b: (String, Ty)) -> Option<Res<(String, Ty)>> {
+    fn binary(&self, op: BinOp, a: (String, Ty), b: (String, Ty)) -> Res<(String, Ty)> {
         let symbol = match op {
-            BinaryOp::CondOr | BinaryOp::OrBar => "||",
-            BinaryOp::CondAnd | BinaryOp::AndAmp => "&&",
-            BinaryOp::Eq => "==",
-            BinaryOp::NotEq => "!=",
-            BinaryOp::Lt => "<",
-            BinaryOp::Gt => ">",
-            BinaryOp::LtEq => "<=",
-            BinaryOp::GtEq => ">=",
-            BinaryOp::Add => "+",
-            BinaryOp::Sub => "-",
-            BinaryOp::Mul => "*",
-            BinaryOp::Div => "/",
-            _ => return None,
+            BinOp::Or => "||",
+            BinOp::And => "&&",
+            _ => op.symbol(),
         };
         let gives_bool = !matches!(symbol, "+" | "-" | "*" | "/");
         if matches!(symbol, "||" | "&&") {
-            return Some(match (&a.1, &b.1) {
+            return match (&a.1, &b.1) {
                 (Ty::Bool, Ty::Bool) => Ok((format!("{} {symbol} {}", a.0, b.0), Ty::Bool)),
                 _ => Err(format!("`{}` or `{}` is not a condition", a.0, b.0)),
-            });
+            };
         }
         if self.in_guard && !matches!(symbol, "==" | "!=") {
             // The generated code converts every number itself.
             let ty = if gives_bool { Ty::Bool } else { Ty::Real };
-            return Some(Ok((format!("{} {symbol} {}", a.0, b.0), ty)));
+            return Ok((format!("{} {symbol} {}", a.0, b.0), ty));
         }
         if gives_bool && (&a.1, &b.1) == (&Ty::Quantity, &Ty::Quantity) {
-            return Some(Ok((format!("{} {symbol} {}", a.0, b.0), Ty::Bool)));
+            return Ok((format!("{} {symbol} {}", a.0, b.0), Ty::Bool));
         }
-        Some(same_type(a, b).and_then(|(a, b, ty)| {
-            if symbol == "/" && ty == Ty::Int {
-                // Rust would cut the result off.
-                return Err(format!("`{a} / {b}` divides integers"));
-            }
-            let is_enum = matches!(ty, Ty::Enum(_));
-            if matches!(ty, Ty::Def(_) | Ty::Receiver)
-                || (is_enum && !matches!(symbol, "==" | "!="))
-                || (ty == Ty::Bool && !gives_bool)
-            {
-                return Err(format!("`{a} {symbol} {b}` is not about numbers"));
-            }
-            // A cast before `<` would read as the start of type arguments.
-            let a = if symbol.starts_with('<') && a.ends_with("as f64") {
-                format!("({a})")
-            } else {
-                a
-            };
-            Ok((
-                format!("{a} {symbol} {b}"),
-                if gives_bool { Ty::Bool } else { ty },
-            ))
-        }))
+        let (a, b, ty) = same_type(a, b)?;
+        if symbol == "/" && ty == Ty::Int {
+            // Rust would cut the result off.
+            return Err(format!("`{a} / {b}` divides integers"));
+        }
+        let is_enum = matches!(ty, Ty::Enum(_));
+        if matches!(ty, Ty::Def(_) | Ty::Receiver)
+            || (is_enum && !matches!(symbol, "==" | "!="))
+            || (ty == Ty::Bool && !gives_bool)
+        {
+            return Err(format!("`{a} {symbol} {b}` is not about numbers"));
+        }
+        // A cast before `<` would read as the start of type arguments.
+        let a = if symbol.starts_with('<') && a.ends_with("as f64") {
+            format!("({a})")
+        } else {
+            a
+        };
+        Ok((
+            format!("{a} {symbol} {b}"),
+            if gives_bool { Ty::Bool } else { ty },
+        ))
     }
 
-    fn name(&self, q: &ast::QualifiedName) -> Res<(String, Ty)> {
-        let path: Vec<&str> = q.segments.iter().map(|s| s.value.as_str()).collect();
+    fn name(&self, name: &str) -> Res<(String, Ty)> {
+        let path = segments(name);
         if let [ty @ .., literal] = &path[..] {
             let ty = ty.join("::");
             if let Some(value) = self.all.enums.value(&ty, literal) {
@@ -984,7 +939,7 @@ impl<'b> Code<'b> {
         };
         found
             .cloned()
-            .ok_or_else(|| format!("`{}` is not a parameter or a local", path.join("::")))
+            .ok_or_else(|| format!("`{name}` is not a parameter or a local"))
     }
 
     fn member(&self, (base, ty): (String, Ty), name: &str) -> Res<(String, Ty)> {
@@ -1006,8 +961,8 @@ impl<'b> Code<'b> {
         }
     }
 
-    fn invocation(&self, q: &ast::QualifiedName, args: Vec<(String, Ty)>) -> Res<(String, Ty)> {
-        let name = last_segment(q);
+    fn invocation(&self, path: &str, args: Vec<(String, Ty)>) -> Res<(String, Ty)> {
+        let name = last(path);
         if let ("min" | "max", [a, b]) = (name, &args[..]) {
             let (a, b, ty) = same_type(a.clone(), b.clone())?;
             // `1.0.min(x)` has no type for Rust.
@@ -1019,8 +974,7 @@ impl<'b> Code<'b> {
             let a = if a.contains(' ') { format!("({a})") } else { a };
             return Ok((format!("{a}.{name}({b})"), ty));
         }
-        let path = path_text(q);
-        let key = self.all.types.key(&path);
+        let key = self.all.types.key(path);
         let Some(calc) = self.all.calcs.get(key) else {
             return Err(format!("`{name}` is not a calculation of the model"));
         };
@@ -1048,14 +1002,13 @@ impl<'b> Code<'b> {
 // ---- types and names ----
 
 /// How strongly an operator binds; higher is stronger.
-fn precedence(op: BinaryOp) -> u8 {
+fn precedence(op: BinOp) -> u8 {
     match op {
-        BinaryOp::CondOr | BinaryOp::OrBar => 1,
-        BinaryOp::CondAnd | BinaryOp::AndAmp => 2,
-        BinaryOp::Eq | BinaryOp::NotEq => 3,
-        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::LtEq | BinaryOp::GtEq => 3,
-        BinaryOp::Add | BinaryOp::Sub => 6,
-        _ => 7,
+        BinOp::Or => 1,
+        BinOp::And => 2,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 3,
+        BinOp::Add | BinOp::Sub => 6,
+        BinOp::Mul | BinOp::Div => 7,
     }
 }
 
@@ -1124,15 +1077,6 @@ fn lower_first(s: &str) -> String {
     first.into_iter().chain(c).collect()
 }
 
-fn path_text(q: &ast::QualifiedName) -> String {
-    let names: Vec<&str> = q.segments.iter().map(|s| s.value.as_str()).collect();
-    names.join("::")
-}
-
-fn last_segment(q: &ast::QualifiedName) -> &str {
-    q.segments.last().map_or("", |s| &s.value)
-}
-
 fn kind(node: &ActionNode) -> &'static str {
     match node {
         ActionNode::First(_) | ActionNode::Succession { .. } => "an order given by `first`",
@@ -1171,39 +1115,15 @@ fn assigned_roots(body: &[BodyStep]) -> BTreeSet<String> {
     roots
 }
 
-// ---- the text of an expression ----
-
-fn parse_expr(text: &str) -> Res<Expr> {
-    let parsed = parse_source(&format!("attribute x = {text};"));
-    let member = parsed.unit.members.into_iter().next();
-    match member.map(|m| m.kind) {
-        Some(ast::MemberKind::Usage(u)) if parsed.diagnostics.is_empty() => u
-            .value
-            .map(|v| v.expr)
-            .ok_or_else(|| format!("`{text}` is empty")),
-        _ => Err(format!("`{text}` is not an expression")),
-    }
-}
-
-fn print(e: &Expr) -> String {
-    sysmlv2_syntax::print::print_expr_source(e, ast::Dialect::Sysml)
+fn tree(formula: &Formula) -> Res<&Expr> {
+    let no = |_| format!("`{formula}` is not an expression that Rust can have");
+    formula.tree().map_err(no)
 }
 
 /// `new Beep(volume = 1.0)` -> `Beep` and its named values.
-fn constructor(text: &str) -> Res<(String, Vec<(String, Expr)>)> {
-    let ExprKind::Constructor { ty, args } = parse_expr(text)?.kind else {
-        return Err(format!("`{text}` does not make an item with `new`"));
-    };
-    let TargetRef::Name(q) = &*ty else {
-        return Err(format!("`{text}` has no simple type"));
-    };
-    let mut values = Vec::new();
-    for a in args {
-        let name = a.name.as_ref().map(last_segment).map(str::to_string);
-        values.push((
-            name.ok_or(format!("a value in `{text}` has no name"))?,
-            a.value,
-        ));
+fn constructor(payload: &Formula) -> Res<(&str, &[(String, Expr)])> {
+    match payload.tree() {
+        Ok(Expr::New(item, values)) => Ok((item, values)),
+        _ => Err(format!("`{payload}` does not make an item with `new`")),
     }
-    Ok((path_text(q), values))
 }

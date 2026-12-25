@@ -184,7 +184,7 @@ fn bind_path(ident: &Ident, req: &Path, field: &Ident, segs: &[Ident], out: &mut
     out.model.push(quote! {
         ::sysml_dsl::ir::RequirementBinding {
             attribute: ::std::string::String::from(#req_entry.1),
-            value: ::std::option::Option::Some([#(#name_parts),*].join(".")),
+            value: ::std::option::Option::Some([#(#name_parts),*].join(".").into()),
             total: ::std::option::Option::None,
         }
     });

@@ -14,8 +14,8 @@ use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
 use crate::field_names::{item_name, quoted, Roots};
 use crate::util::{
     analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
-    quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs, KvArgs,
-    RefName,
+    quote_formula, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs,
+    KvArgs, RefName,
 };
 
 const ALLOWED: &str = "an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`";
@@ -184,7 +184,7 @@ impl Body {
     }
 
     fn assign(&self, target: &str, value: &str) -> TokenStream {
-        let (target, value) = (self.roots.text(target), self.roots.text(value));
+        let (target, value) = (self.roots.formula(target), self.roots.formula(value));
         quote!(::sysml_dsl::ir::ActionNode::Assign { target: #target, value: #value })
     }
 
@@ -220,7 +220,7 @@ impl Body {
             return Err(not_a_step(local.span()));
         }
         let value = self.expr(&init.expr)?;
-        let value = self.roots.text(&value);
+        let value = self.roots.formula(&value);
         let name = self.declare(&pat.ident.to_string());
         let ty = quote_opt_str(&ty);
         Ok(quote! {
@@ -254,7 +254,7 @@ impl Body {
                 Ok(self.assign(&target, &format!("{target} {op} {value}")))
             }
             Expr::If(i) => {
-                let condition = self.text(&i.cond)?;
+                let condition = quote_formula(self.text(&i.cond)?);
                 let then_body = self.block(&i.then_branch)?;
                 let else_body = match i.else_branch.as_ref().map(|(_, e)| &**e) {
                     None => quote!(::std::option::Option::None),
@@ -278,7 +278,7 @@ impl Body {
                 })
             }
             Expr::While(w) if w.label.is_none() => {
-                let condition = self.text(&w.cond)?;
+                let condition = quote_formula(self.text(&w.cond)?);
                 let body = self.block(&w.body)?;
                 Ok(quote! {
                     ::sysml_dsl::ir::ActionNode::While {
@@ -290,9 +290,9 @@ impl Body {
             }
             Expr::ForLoop(f) if f.label.is_none() => self.for_loop(f),
             Expr::MethodCall(m) if m.method == "send" && m.args.len() == 1 => {
-                let to = self.text(&m.receiver)?;
+                let to = quote_formula(self.text(&m.receiver)?);
                 let payload = self.item(&m.args[0])?;
-                let payload = self.roots.text(&payload);
+                let payload = self.roots.formula(&payload);
                 Ok(quote! {
                     ::sysml_dsl::ir::ActionNode::Send {
                         payload: ::std::option::Option::Some(#payload),
@@ -334,7 +334,7 @@ impl Body {
             // SysML ranges include their end.
             to = format!("({to} - 1)");
         }
-        let sequence = self.roots.text(&format!("{from} .. {to}"));
+        let sequence = self.roots.formula(&format!("{from} .. {to}"));
         let outer = self.names.clone();
         let var = self.declare(&var);
         let body = self.block(&f.body)?;

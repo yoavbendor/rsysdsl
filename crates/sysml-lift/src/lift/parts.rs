@@ -165,7 +165,7 @@ impl LifterCtx {
         at: Place,
         m: &ast::Member,
         u: &ast::Usage,
-    ) -> Option<String> {
+    ) -> Option<Formula> {
         let is_read = |m: &&ast::Member| constraint_expr(m).is_some();
         let read = u.body.iter().flatten().find(is_read);
         let Some(read) = read else {

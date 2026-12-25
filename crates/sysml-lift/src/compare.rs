@@ -418,7 +418,7 @@ fn bindings(owner: &str, links: &[BindingUsage], g: &mut SemanticGraph) {
     }));
 }
 
-fn constraints(owner: &str, texts: &[String], g: &mut SemanticGraph) {
+fn constraints(owner: &str, texts: &[Formula], g: &mut SemanticGraph) {
     let facts = texts.iter().map(|c| format!("{owner}: {}", norm_ws(c)));
     g.constraints.extend(facts);
 }

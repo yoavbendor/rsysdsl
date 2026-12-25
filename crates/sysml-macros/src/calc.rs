@@ -54,7 +54,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
             local_tokens.push(quote! {
                 ::sysml_dsl::ir::CalcLocal {
                     name: ::std::string::String::from(#lname),
-                    expr: ::std::string::String::from(#lexpr),
+                    expr: ::sysml_dsl::ir::Formula::from(#lexpr),
                 }
             });
         } else if is_sysml_attr(attr, "return_expr") {
@@ -138,7 +138,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: #ret_sub_tok,
-                    result_expr: ::std::string::String::from(#result_expr),
+                    result_expr: ::sysml_dsl::ir::Formula::from(#result_expr),
                     rate_of: #rate_of,
                 }
             }
@@ -241,7 +241,7 @@ impl CalcBody {
         self.locals.push(quote! {
             ::sysml_dsl::ir::CalcLocal {
                 name: ::std::string::String::from(#name),
-                expr: #expr,
+                expr: ::sysml_dsl::ir::Formula::from(#expr),
             }
         });
         Ok(())
@@ -363,7 +363,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: ::std::option::Option::None,
-                    result_expr: #result,
+                    result_expr: ::sysml_dsl::ir::Formula::from(#result),
                     rate_of: #rate_of,
                 }
             }

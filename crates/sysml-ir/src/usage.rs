@@ -113,7 +113,7 @@ impl PortionUsage {
             type_names: u.type_names,
             subsets: u.subsets,
             doc: u.doc,
-            assert_constraints: conditions,
+            assert_constraints: conditions.into_iter().map(Into::into).collect(),
             attributes: u.attributes,
             parts: u.nested_parts,
             performs: u.performs,

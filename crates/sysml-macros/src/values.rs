@@ -888,7 +888,7 @@ pub fn expand_choice(a: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStr
                     type_name: ::std::option::Option::Some(#kind_name.into()),
                     value_kind: ::sysml_dsl::ir::ValueKind::Default,
                     value: ::std::option::Option::Some(::std::format!("{}::{}", #kind_name,
-                        <Self as ::std::default::Default>::default().kind_literal())),
+                        <Self as ::std::default::Default>::default().kind_literal()).into()),
                     ..::std::default::Default::default()
                 });
                 #(#declares)*

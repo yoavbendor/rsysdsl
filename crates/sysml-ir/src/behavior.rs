@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use sysml_core::UnitOfField;
 
-use crate::{ActionUsage, Direction, SysmlAction};
+use crate::{ActionUsage, Direction, Formula, SysmlAction};
 
 /// `accept after 1.0 [s]`, `accept at t0`, `accept when temp > 30.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,11 +33,11 @@ impl TriggerKind {
 pub struct TimedTrigger {
     pub kind: TriggerKind,
     /// The SysML expression, unit included.
-    pub expr: String,
+    pub expr: Formula,
 }
 
 impl TimedTrigger {
-    pub fn new(kind: TriggerKind, expr: impl Into<String>) -> Self {
+    pub fn new(kind: TriggerKind, expr: impl Into<Formula>) -> Self {
         Self {
             kind,
             expr: expr.into(),
@@ -84,7 +84,7 @@ pub enum ActionNode {
     },
     /// `if condition then target;` between actions; `else target;` without a condition.
     Guarded {
-        condition: Option<String>,
+        condition: Option<Formula>,
         target: String,
     },
     /// `fork`, `join`, `merge` and `decide` nodes.
@@ -93,40 +93,40 @@ pub enum ActionNode {
     Local {
         name: String,
         type_name: Option<String>,
-        value: Option<String>,
+        value: Option<Formula>,
     },
     /// `assign target := value;`
-    Assign { target: String, value: String },
+    Assign { target: Formula, value: Formula },
     /// `if condition { ... } else { ... }`
     If {
-        condition: String,
+        condition: Formula,
         then_body: Vec<BodyStep>,
         else_body: Option<Vec<BodyStep>>,
     },
     /// `while condition { ... } until condition;` (`loop` without `condition`)
     While {
-        condition: Option<String>,
+        condition: Option<Formula>,
         body: Vec<BodyStep>,
-        until: Option<String>,
+        until: Option<Formula>,
     },
     /// `for var in sequence { ... }`
     For {
         var: String,
-        sequence: String,
+        sequence: Formula,
         body: Vec<BodyStep>,
     },
     /// `send payload via port to target;`
     Send {
-        payload: Option<String>,
-        via: Option<String>,
-        to: Option<String>,
+        payload: Option<Formula>,
+        via: Option<Formula>,
+        to: Option<Formula>,
     },
     /// `accept name : Item;`, `accept after 1.0 [s];`
     Accept {
         name: Option<String>,
         item_type: Option<String>,
         trigger: Option<TimedTrigger>,
-        via: Option<String>,
+        via: Option<Formula>,
     },
     /// `action name : Type { in x = value; }`
     Perform {
@@ -144,7 +144,7 @@ pub enum ActionNode {
 pub struct Argument {
     pub direction: Direction,
     pub name: String,
-    pub value: String,
+    pub value: Formula,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,46 +202,28 @@ type Renamed = &'static [(&'static str, &'static str)];
 /// `target.bootTime` (for generated code).
 #[doc(hidden)]
 pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
-    let mut out = text.to_string();
-    for (root, renamed) in roots {
-        for (written, name) in *renamed {
-            out = replace_path(
-                &out,
-                &format!("{root}.{written}"),
-                &format!("{root}.{name}"),
-            );
-        }
-    }
-    out
+    let mut out = Formula::from(text);
+    out.rename(|n| {
+        let fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
+        let mut names = fields.flat_map(|(_, renamed)| *renamed);
+        let name = names.find(|(written, _)| *written == n.text);
+        name.map(|(_, name)| name.to_string())
+    });
+    out.to_string()
 }
 
 /// The text of `accept after`: a number needs its unit there, a quantity has it.
 #[doc(hidden)]
 pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) -> String {
-    let is_quantity = roots.iter().any(|(root, fields)| {
-        let quantities = fields.iter().filter(|f| f.is_quantity);
-        let mut paths = quantities.map(|f| format!("{root}.{}", f.sysml));
-        paths.any(|p| replace_path(&text, &p, "") != text)
+    let text = Formula::from(text);
+    let is_quantity = text.names().iter().any(|n| {
+        let mut fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
+        fields.any(|(_, f)| f.iter().any(|f| f.is_quantity && f.sysml == n.text))
     });
     match is_quantity {
-        true => text,
-        false => text + unit,
+        true => text.to_string(),
+        false => text.to_string() + unit,
     }
-}
-
-/// Replaces `path` where it is not a part of a longer one.
-fn replace_path(text: &str, path: &str, with: &str) -> String {
-    let is_name = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(path) {
-        let (before, after) = (&rest[..at], &rest[at + path.len()..]);
-        let whole = !before.ends_with(|c| is_name(c) || c == '.') && !after.starts_with(is_name);
-        out.push_str(before);
-        out.push_str(if whole { with } else { path });
-        rest = after;
-    }
-    out + rest
 }
 
 /// The arguments of a call of the action `A` in `owner`, in the order of its parameters.
@@ -258,34 +240,14 @@ fn bind<A: SysmlAction>(owner: &str, values: &[String]) -> Vec<Argument> {
 
 /// `oven.power` -> `Finish::oven.power` when the usage declares an `oven` itself: `inout oven =
 /// oven` would refer to the new one.
-fn qualify(expr: &str, hidden: &[&str], owner: &str) -> String {
-    let mut out = String::with_capacity(expr.len());
-    let mut rest = expr;
-    let mut in_string = false;
-    while let Some(c) = rest.chars().next() {
-        let is_name = |c: char| c.is_alphanumeric() || c == '_';
-        // `'event'`, a name that needs quotes
-        let end_quote = rest.strip_prefix('\'').and_then(|r| r.find('\''));
-        let word = match end_quote {
-            Some(end) if !in_string => end + 2,
-            _ => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
-        };
-        if word == 0 || in_string {
-            in_string ^= c == '"';
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-            continue;
-        }
-        let (name, after) = rest.split_at(word);
-        let is_root = !out.ends_with(['.', ':']) && !after.starts_with('(');
-        if is_root && hidden.contains(&name.trim_matches('\'')) {
-            out.push_str(owner);
-            out.push_str("::");
-        }
-        out.push_str(name);
-        rest = after;
-    }
-    out
+fn qualify(value: &str, hidden: &[&str], owner: &str) -> Formula {
+    let mut value = Formula::from(value);
+    value.rename(|n| {
+        let is_hidden = hidden.contains(&n.text.trim_matches('\''));
+        let is_root = n.owner.is_none() && !n.is_called;
+        (is_root && is_hidden).then(|| format!("{owner}::{}", n.text))
+    });
+    value
 }
 
 /// `action name : A { ... }` with these values for its parameters (for generated code);
