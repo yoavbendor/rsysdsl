@@ -97,41 +97,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
     let mut packages = Vec::new();
 
     for (file_name, src) in units {
-        ctx.stats.files += 1;
-        let lines = LineIndex::new(src);
-        let parsed = parse_source(src);
-        for d in &parsed.diagnostics {
-            let lc = lines.line_col(d.span.start);
-            let (line, col) = (lc.line as usize, lc.col as usize);
-            ctx.parse_errors
-                .push(format!("{file_name}:{line}:{col}: {}", d.message));
-        }
-
-        ctx.not_read.clear();
-        let mut header = Vec::new();
-        for member in &parsed.unit.members {
-            match &member.kind {
-                ast::MemberKind::Package(pkg)
-                    if name_of(&pkg.id).is_some_and(|n| EMITTED.contains(&n.as_str())) => {}
-                ast::MemberKind::Package(pkg) => {
-                    let mut package = ctx.lift_package(file_name, &lines, pkg);
-                    package.comments.splice(0..0, header.drain(..));
-                    packages.push(package);
-                }
-                // A model has no files: it goes into the package that follows.
-                ast::MemberKind::Comment(c) => header.push(ctx.comment(c)),
-                other => {
-                    let root = Place {
-                        file: file_name,
-                        package: "<root>",
-                        owner: "<root>",
-                        lines: &lines,
-                    };
-                    let kind = member_kind_label(other);
-                    ctx.not_lifted(root, member, kind, "top-level non-package member");
-                }
-            }
-        }
+        packages.extend(ctx.lift_file(file_name, src));
     }
 
     ctx.stats.unsupported_count = ctx.unsupported.len();
@@ -179,6 +145,57 @@ impl<'a> Place<'a> {
 }
 
 impl LifterCtx {
+    fn lift_file(&mut self, file: &str, src: &str) -> Vec<Package> {
+        let mut packages = Vec::new();
+        self.stats.files += 1;
+        let lines = LineIndex::new(src);
+        let parsed = parse_source(src);
+        for d in &parsed.diagnostics {
+            let lc = lines.line_col(d.span.start);
+            let (line, col) = (lc.line as usize, lc.col as usize);
+            self.parse_errors
+                .push(format!("{file}:{line}:{col}: {}", d.message));
+        }
+
+        self.not_read.clear();
+        let root = Place {
+            file,
+            package: "<root>",
+            owner: "<root>",
+            lines: &lines,
+        };
+        // The comments outside the packages. A model has no files, so they go into the package that
+        // follows, or else into the last one.
+        let mut loose = Vec::new();
+        for member in &parsed.unit.members {
+            match &member.kind {
+                ast::MemberKind::Package(pkg)
+                    if name_of(&pkg.id).is_some_and(|n| EMITTED.contains(&n.as_str())) => {}
+                ast::MemberKind::Package(pkg) => {
+                    let mut package = self.lift_package(file, &lines, pkg);
+                    let before = loose.drain(..).map(|(_, comment)| comment);
+                    package.comments.splice(0..0, before);
+                    packages.push(package);
+                }
+                ast::MemberKind::Comment(c) => loose.push((member, self.comment(c))),
+                other => {
+                    let kind = member_kind_label(other);
+                    self.not_lifted(root, member, kind, "top-level non-package member");
+                }
+            }
+        }
+        match packages.last_mut() {
+            Some(last) => last.comments.extend(loose.into_iter().map(|(_, c)| c)),
+            None => {
+                let why = "a comment in a file without a package";
+                for (member, _) in loose {
+                    self.not_lifted(root, member, "comment", why);
+                }
+            }
+        }
+        packages
+    }
+
     /// Lists something the model has no place for, at the offset `start` in the source.
     fn record(
         &mut self,
