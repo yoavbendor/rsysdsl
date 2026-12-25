@@ -25,7 +25,6 @@ sysml-analyze/src/lint.rs attribute_reuse_findings 171
 sysml-analyze/src/lint.rs collect_nonlib_reqs 106
 sysml-analyze/src/lint.rs count_attribute_findings 64
 sysml-analyze/src/lint.rs lint 325
-sysml-analyze/src/lint.rs missing_safe_state_findings 438
 sysml-analyze/src/lint.rs orphan_part_findings 74
 sysml-analyze/src/lint.rs part_reuse_findings 143
 sysml-analyze/src/lint.rs readability_findings 125
@@ -33,9 +32,7 @@ sysml-analyze/src/lint.rs render_lint_markdown 73
 sysml-analyze/src/lint.rs requirement_coherence_findings 156
 sysml-analyze/src/lint.rs state_machine_findings 94
 sysml-analyze/src/lint.rs unperformed_action_findings 157
-sysml-analyze/src/lint.rs walk_part_usage_meta 62
 sysml-analyze/src/lint.rs walk_pkg 63
-sysml-analyze/src/lint.rs walk_pkg_meta 90
 sysml-analyze/src/logic_lines.rs extract_logic_symbols 61
 sysml-analyze/src/product_line.rs matrix 63
 sysml-analyze/src/product_line.rs product_matrix_markdown 69
@@ -178,7 +175,7 @@ sysml-net/src/wire.rs ptp_message 64
 sysml-sim/src/bfs.rs BfsReport::to_verification_report 68
 sysml-sim/src/bfs.rs check_bfs 153
 sysml-sim/src/bfs.rs check_dfid 185
-sysml-sim/src/bfs.rs check_one_state_def 93
+sysml-sim/src/bfs.rs check_one_state_def 89
 sysml-sim/src/bfs.rs dfs 74
 sysml-sim/src/bfs.rs reconstruct_traces 73
 sysml-sim/src/des.rs run_des 135

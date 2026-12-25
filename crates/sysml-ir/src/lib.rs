@@ -20,6 +20,7 @@ pub mod product_line;
 pub mod products;
 pub mod quantity;
 pub mod rust_names;
+pub mod safety_goals;
 mod safety_metadata;
 pub mod scope;
 mod scope_visit;
