@@ -16,6 +16,7 @@ use sysml_emit::emit_model;
 use super::CliAspect;
 use crate::output::{exit, show, write_file, Format, Outcome};
 use crate::source::{ProductSource, Source};
+use crate::tool::Tool;
 
 /// The design space that `trade-study`, `what-if` and `refute` search.
 #[derive(clap::Args)]
@@ -60,9 +61,15 @@ pub(crate) struct ElevateArgs {
     format: Format,
 }
 
-pub(crate) fn cmd_elevate(a: ElevateArgs, pretty: bool) -> Outcome {
-    let report = elevate_model(&a.source.load()?.model);
-    show(&report, a.format, render_elevate_markdown, None, pretty)?;
+pub(crate) fn cmd_elevate(a: ElevateArgs, tool: &Tool) -> Outcome {
+    let report = elevate_model(&a.source.load(tool)?.model);
+    show(
+        &report,
+        a.format,
+        render_elevate_markdown,
+        None,
+        tool.pretty,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -80,9 +87,9 @@ pub(crate) struct SliceArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_slice(a: SliceArgs) -> Outcome {
+pub(crate) fn cmd_slice(a: SliceArgs, tool: &Tool) -> Outcome {
     let aspect = a.aspect.into();
-    let model = a.source.load()?.model;
+    let model = a.source.load(tool)?.model;
     let (sliced, unclassified) = sysml_analyze::slice_model_report(&model, aspect);
     super::report_unclassified(&unclassified);
     let sysml = emit_model(&sliced);
@@ -125,7 +132,7 @@ pub(crate) struct RefuteArgs {
     space: Space,
 }
 
-pub(crate) fn cmd_refute(a: RefuteArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_refute(a: RefuteArgs, tool: &Tool) -> Outcome {
     let opts = sysml_analyze::RefuteOptions {
         limits: RefuteLimits {
             max_mass_kg: a.max_mass_kg,
@@ -136,8 +143,8 @@ pub(crate) fn cmd_refute(a: RefuteArgs, pretty: bool) -> Outcome {
         contexts: a.space.contexts,
         grid: a.space.grid,
     };
-    let report = sysml_analyze::refute_with(&a.source.load()?, &opts)?;
-    show(&report, a.format, render_refute_markdown, None, pretty)?;
+    let report = sysml_analyze::refute_with(&a.source.load(tool)?, &opts)?;
+    show(&report, a.format, render_refute_markdown, None, tool.pretty)?;
     Ok(exit(!a.strict || report.status != Verdict::Fail))
 }
 
@@ -166,7 +173,7 @@ pub(crate) struct TradeStudyArgs {
     space: Space,
 }
 
-pub(crate) fn cmd_trade_study(a: TradeStudyArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_trade_study(a: TradeStudyArgs, tool: &Tool) -> Outcome {
     let limits = BudgetLimits {
         max_mass_kg: a.max_mass_kg,
         max_power_w: a.max_power_w,
@@ -174,8 +181,14 @@ pub(crate) fn cmd_trade_study(a: TradeStudyArgs, pretty: bool) -> Outcome {
         ..Default::default()
     };
     let opts = a.space.options(limits)?;
-    let report = sysml_analyze::run_trade_study_with(&a.source.load()?, &opts)?;
-    show(&report, a.format, render_trade_study_markdown, None, pretty)?;
+    let report = sysml_analyze::run_trade_study_with(&a.source.load(tool)?, &opts)?;
+    show(
+        &report,
+        a.format,
+        render_trade_study_markdown,
+        None,
+        tool.pretty,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -196,10 +209,16 @@ pub(crate) struct WhatIfArgs {
     space: Space,
 }
 
-pub(crate) fn cmd_what_if(a: WhatIfArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_what_if(a: WhatIfArgs, tool: &Tool) -> Outcome {
     let opts = a.space.options(BudgetLimits::default())?;
-    let report = sysml_analyze::run_what_if_with(&a.source.load()?, a.delta_pct, &opts)?;
-    show(&report, a.format, render_what_if_markdown, None, pretty)?;
+    let report = sysml_analyze::run_what_if_with(&a.source.load(tool)?, a.delta_pct, &opts)?;
+    show(
+        &report,
+        a.format,
+        render_what_if_markdown,
+        None,
+        tool.pretty,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -238,7 +257,7 @@ pub(crate) struct BudgetArgs {
     strict: bool,
 }
 
-pub(crate) fn cmd_budget(a: BudgetArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_budget(a: BudgetArgs, tool: &Tool) -> Outcome {
     let limits = BudgetLimits {
         max_latency_ms: a.max_latency_ms,
         min_fps: a.min_fps,
@@ -246,8 +265,8 @@ pub(crate) fn cmd_budget(a: BudgetArgs, pretty: bool) -> Outcome {
         max_mass_kg: a.max_mass_kg,
         max_cost_usd: a.max_cost_usd,
     };
-    let report = analyze_budgets(&a.source.load()?, &limits);
-    show(&report, a.format, render_budget_markdown, None, pretty)?;
+    let report = analyze_budgets(&a.source.load(tool)?, &limits);
+    show(&report, a.format, render_budget_markdown, None, tool.pretty)?;
     // Without a limit nothing is checked: that is no pass, but no error of the model either.
     Ok(exit(!a.strict || !report.status.is_problem()))
 }
@@ -279,7 +298,7 @@ pub(crate) struct ReconcileArgs {
     min_entity_coverage: f64,
 }
 
-pub(crate) fn cmd_reconcile(a: ReconcileArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_reconcile(a: ReconcileArgs, tool: &Tool) -> Outcome {
     if !(0.0..=100.0).contains(&a.min_entity_coverage) {
         return Err("--min-entity-coverage must be between 0 and 100".into());
     }
@@ -289,12 +308,18 @@ pub(crate) fn cmd_reconcile(a: ReconcileArgs, pretty: bool) -> Outcome {
     let kg: KgExport =
         serde_json::from_str(&kg).map_err(|e| format!("invalid KG JSON '{kg_file}': {e}"))?;
     let report = sysml_analyze::reconcile_model_with_min_coverage(
-        &a.source.load()?.model,
+        &a.source.load(tool)?.model,
         &kg,
         a.corpus_dir.as_deref(),
         a.min_entity_coverage,
     );
-    show(&report, a.format, render_reconcile_markdown, None, pretty)?;
+    show(
+        &report,
+        a.format,
+        render_reconcile_markdown,
+        None,
+        tool.pretty,
+    )?;
     let warned = |f: &sysml_analyze::ReconcileFinding| f.severity == Severity::Warning;
     Ok(exit(
         report.ok && !(a.strict && report.findings.iter().any(warned)),
@@ -319,15 +344,15 @@ pub(crate) struct BlastRadiusArgs {
     strict: bool,
 }
 
-pub(crate) fn cmd_blast_radius(a: BlastRadiusArgs, pretty: bool) -> Outcome {
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_blast_radius(a: BlastRadiusArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let report = compute_blast_radius(loaded.label, &loaded.model, &a.req);
     show(
         &report,
         a.format,
         render_blast_radius_markdown,
         None,
-        pretty,
+        tool.pretty,
     )?;
     let (req, model) = (&a.req, &report.model);
     if !report.found {
@@ -358,18 +383,18 @@ pub(crate) struct CodependenceArgs {
     format: Format,
 }
 
-pub(crate) fn cmd_codependence(a: CodependenceArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_codependence(a: CodependenceArgs, tool: &Tool) -> Outcome {
     if !a.delta_pct.is_finite() || a.delta_pct < 0.0 {
         return Err("--delta-pct must be a finite non-negative number".into());
     }
-    let loaded = a.source.load()?;
+    let loaded = a.source.load(tool)?;
     let report = compute_codependence(loaded.label, &loaded.model, &a.reqs, a.delta_pct);
     show(
         &report,
         a.format,
         render_codependence_markdown,
         None,
-        pretty,
+        tool.pretty,
     )?;
     if !report.missing_requirements.is_empty() {
         let missing = report.missing_requirements.join(", ");

@@ -28,7 +28,8 @@ fn trace_level_3_captures_cmd_start_output_and_cmd_end() {
     let td = tempfile::tempdir().unwrap();
     let log_path = td.path().join("session_trace.jsonl");
     let out = Command::new(rsysdsl_bin())
-        .args(["verify", "--list"])
+        .args(["emit", "tests/fixtures/lamp.sysml"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("RSYSDSL_TRACE", "3")
         .env("RSYSDSL_TRACE_LOG", &log_path)
         .output()
@@ -43,10 +44,10 @@ fn trace_level_3_captures_cmd_start_output_and_cmd_end() {
     let events: Vec<&str> = recs.iter().map(|r| r["event"].as_str().unwrap()).collect();
     assert_eq!(events, vec!["cmd_start", "cmd.output", "cmd_end"]);
     assert_eq!(recs[0]["tool"], "rsysdsl");
-    assert_eq!(recs[0]["cmd"], "verify");
+    assert_eq!(recs[0]["cmd"], "emit");
     assert_eq!(recs[2]["exit_code"], 0);
     assert!(recs[2]["argv"].is_array());
-    assert!(recs[1]["output"].as_str().unwrap().contains("nominal"));
+    assert!(recs[1]["output"].as_str().unwrap().contains("Lamp"));
 }
 
 #[test]

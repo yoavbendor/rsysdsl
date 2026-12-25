@@ -49,7 +49,23 @@ nobody reviews it. rsysdsl separates:
 | [`sysml-sim`](../crates/sysml-sim) | Scenario runner, discrete events and exhaustive state search. |
 | [`sysml-net`](../crates/sysml-net) | Networks: vocabulary, checks, simulator, browser page. |
 | [`sysml-net-check`](../crates/sysml-net-check) | The network checks at compile time. |
-| [`sysml-cli`](../crates/sysml-cli) | The `rsysdsl` command. |
+| [`sysml-cli`](../crates/sysml-cli) | The `rsysdsl` command, and `run` for a program with models of its own. |
+
+## The command, and models built into it
+
+`rsysdsl` reads files and builds model crates; it has no model of its own. Simulations are Rust code, so
+`verify`, `sim-view` and `model-check` need a program that contains them. Such a program is a few lines:
+
+```rust
+fn main() -> std::process::ExitCode {
+    let pump = sysml_cli::BuiltInModel::new("pump", "Water pump", pump_model::build_model)
+        .scenarios(pump_sim::scenarios());
+    sysml_cli::run("pump-tool", vec![pump])
+}
+```
+
+It has every command of `rsysdsl`, and `--model pump` where `rsysdsl` takes files. The examples are built
+into one like it, `rsysdsl-examples` ([`examples/showcase`](../examples/showcase)).
 
 ## What the tests prove
 

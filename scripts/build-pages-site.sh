@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# RSYSDSL_BIN: an rsysdsl-examples that is already built.
+
 OUT_DIR="${1:-_site}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -26,18 +28,18 @@ if [[ -n "${RSYSDSL_BIN:-}" ]]; then
   fi
 else
   if [[ "$PROFILE" == "release" ]]; then
-    cargo build --release -p sysml-cli -p starter-model >&2
-    RSYSDSL="$ROOT_DIR/target/release/rsysdsl"
+    cargo build --release -p sysml-cli -p showcase -p starter-model >&2
+    RSYSDSL="$ROOT_DIR/target/release/rsysdsl-examples"
     STARTER_EMIT="$ROOT_DIR/target/release/emit"
   else
-    cargo build -p sysml-cli -p starter-model >&2
-    RSYSDSL="$ROOT_DIR/target/debug/rsysdsl"
+    cargo build -p sysml-cli -p showcase -p starter-model >&2
+    RSYSDSL="$ROOT_DIR/target/debug/rsysdsl-examples"
     STARTER_EMIT="$ROOT_DIR/target/debug/emit"
   fi
 fi
 
 if [[ ! -x "$RSYSDSL" ]]; then
-  echo "error: rsysdsl binary not executable at '$RSYSDSL'" >&2
+  echo "error: rsysdsl-examples binary not executable at '$RSYSDSL'" >&2
   exit 2
 fi
 if [[ ! -x "$STARTER_EMIT" ]]; then

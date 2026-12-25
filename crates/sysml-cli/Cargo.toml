@@ -18,22 +18,8 @@ sysml-analyze = { workspace = true }
 sysml-view = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-std = { workspace = true }
-apollo11-model = { workspace = true }
-apollo11-sim = { workspace = true }
 sysml-sim = { workspace = true }
 sysml-net = { workspace = true }
-networked-sensors = { workspace = true }
-showcase = { workspace = true }
-embedded-flight-controller = { workspace = true }
-microwave = { workspace = true }
-microwave-sim = { workspace = true }
-dishwasher = { workspace = true }
-dishwasher-sim = { workspace = true }
-power-tools-family = { workspace = true }
-power-tools-line = { workspace = true }
-power-tools-family-sim = { workspace = true }
-ptp-switch = { workspace = true }
-ptp-switch-sim = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -45,7 +31,3 @@ parquet = ["sysml-net/parquet"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
-bicycle = { workspace = true }
-earth-water-cycle = { workspace = true }
-solar-system = { workspace = true }
-starter-model = { workspace = true }

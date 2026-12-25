@@ -1,73 +1,62 @@
-//! The showcase: every example model that ships with a live simulation page.
+//! The showcase: every example, built into one program, `rsysdsl-examples`.
 //!
-//! `rsysdsl verify` and `rsysdsl sim-view` read [`models`] and [`registry`]. Adding a model
-//! means one entry in [`models`] (Rust has no runtime discovery); its scenarios, trace and
-//! block diagram then come from its sim crate and its SysML model, with no other code.
+//! It has the commands of `rsysdsl`, and knows the examples by name:
+//! `rsysdsl-examples budget --model dishwasher`, `rsysdsl-examples verify --scenario all`.
+//! A new example is one entry in [`models`]. A project does the same for its own simulations.
 
+use sysml_cli::BuiltInModel;
 use sysml_ir::Model;
-use sysml_sim::{RegisteredScenario, Registry};
 
-/// One showcase model: its page name and the functions that build it.
-pub struct ShowcaseModel {
-    /// CLI name (`rsysdsl sim-view --model <name>`) and page file stem (`<name>.html`).
-    pub name: &'static str,
-    /// Page title.
-    pub title: &'static str,
-    /// The SysML model as IR.
-    pub ir: fn() -> Model,
-    /// The simulation scenarios of this model.
-    pub scenarios: fn() -> Vec<RegisteredScenario>,
+fn flight_controller() -> Model {
+    Model::new(vec![
+        sysml_ir::iso26262_metadata_package(),
+        embedded_flight_controller::flight_controller::sysml_package(),
+    ])
 }
 
-/// Every showcase model, in page order.
-pub fn models() -> Vec<ShowcaseModel> {
+/// Every example, in the order of the pages.
+pub fn models() -> Vec<BuiltInModel> {
+    let model = BuiltInModel::new;
     vec![
-        ShowcaseModel {
-            name: "apollo11-model",
-            title: "Apollo 11 powered descent",
-            ir: apollo11_model::build_apollo11_model,
-            scenarios: apollo11_sim::scenarios,
-        },
-        ShowcaseModel {
-            name: "microwave",
-            title: "Microwave oven",
-            ir: microwave::build_model,
-            scenarios: microwave_sim::scenarios,
-        },
-        ShowcaseModel {
-            name: "dishwasher",
-            title: "Dishwasher",
-            ir: dishwasher::build_model,
-            scenarios: dishwasher_sim::scenarios,
-        },
-        ShowcaseModel {
-            name: "power-tools-family",
-            title: "Power tools family",
-            ir: power_tools_family::build_model,
-            scenarios: power_tools_family_sim::scenarios,
-        },
-        ShowcaseModel {
-            name: "ptp-switch",
-            title: "PTP switch",
-            ir: ptp_switch::build_model,
-            scenarios: ptp_switch_sim::scenarios,
-        },
-        ShowcaseModel {
-            name: "networked-sensors",
-            title: "Networked sensors (gPTP and TSN)",
-            ir: networked_sensors::model,
-            scenarios: networked_sensors::scenarios,
-        },
+        model(
+            "apollo11-model",
+            "Apollo 11 powered descent",
+            apollo11_model::build_apollo11_model,
+        )
+        .scenarios(apollo11_sim::scenarios())
+        .verification(apollo11_sim::run_nominal_verification),
+        model("microwave", "Microwave oven", microwave::build_model)
+            .scenarios(microwave_sim::scenarios())
+            .searches(microwave_sim::bfs_checks()),
+        model("dishwasher", "Dishwasher", dishwasher::build_model)
+            .scenarios(dishwasher_sim::scenarios()),
+        model(
+            "power-tools-family",
+            "Power tools family",
+            power_tools_family::build_model,
+        )
+        .scenarios(power_tools_family_sim::scenarios()),
+        model("ptp-switch", "PTP switch", ptp_switch::build_model)
+            .scenarios(ptp_switch_sim::scenarios())
+            .searches(ptp_switch_sim::bfs_checks())
+            .verification(ptp_switch_sim::verification_report),
+        model(
+            "networked-sensors",
+            "Networked sensors (gPTP and TSN)",
+            networked_sensors::model,
+        )
+        .scenarios(networked_sensors::scenarios()),
+        model(
+            "power-tools-line",
+            "Power tools as a product line",
+            power_tools_line::build_model,
+        ),
+        model(
+            "embedded-flight-controller",
+            "Flight controller",
+            flight_controller,
+        ),
     ]
-}
-
-/// Every registered scenario of every showcase model, for `rsysdsl verify`.
-pub fn registry() -> Registry {
-    let mut registry = Registry::new();
-    for m in models() {
-        registry.extend((m.scenarios)());
-    }
-    registry
 }
 
 #[cfg(test)]
@@ -76,11 +65,9 @@ mod tests {
     use sysml_sim::live::{collect, write_page, Diagram};
 
     #[test]
-    fn every_model_has_scenarios_for_its_own_sim_model() {
+    fn the_scenarios_of_a_model_are_about_one_model() {
         for m in models() {
-            let scenarios = (m.scenarios)();
-            assert!(!scenarios.is_empty(), "{} has no scenarios", m.name);
-            let sim_models: Vec<&str> = scenarios.iter().map(|s| s.model).collect();
+            let sim_models: Vec<&str> = m.scenarios.iter().map(|s| s.model).collect();
             assert!(
                 sim_models.iter().all(|s| *s == sim_models[0]),
                 "{} mixes sim models: {sim_models:?}",
@@ -96,7 +83,10 @@ mod tests {
         let before = names.len();
         names.dedup();
         assert_eq!(before, names.len());
-        let mut scenario_names: Vec<&str> = registry().iter().map(|s| s.name).collect();
+        let mut scenario_names: Vec<&str> = models()
+            .iter()
+            .flat_map(|m| m.scenarios.iter().map(|s| s.name))
+            .collect();
         scenario_names.sort_unstable();
         let before = scenario_names.len();
         scenario_names.dedup();
@@ -106,8 +96,8 @@ mod tests {
     #[test]
     fn every_scenario_runs_and_its_diagram_comes_from_the_model() {
         for m in models() {
-            let ir = (m.ir)();
-            for live in collect((m.scenarios)(), &ir) {
+            let ir = (m.model)();
+            for live in collect(m.scenarios.clone(), &ir) {
                 assert!(
                     !live.run.trace.signals.is_empty(),
                     "{}: no signals",
@@ -121,10 +111,10 @@ mod tests {
     #[test]
     fn every_page_is_complete_and_has_no_placeholders() {
         let dir = tempfile::tempdir().expect("temp dir");
-        for m in models() {
-            let ir = (m.ir)();
-            let path =
-                write_page(m.name, m.title, (m.scenarios)(), &ir, dir.path()).expect("page writes");
+        for m in models().into_iter().filter(|m| !m.scenarios.is_empty()) {
+            let ir = (m.model)();
+            let path = write_page(m.name, m.title, m.scenarios.clone(), &ir, dir.path())
+                .expect("page writes");
             let html = std::fs::read_to_string(&path).expect("page reads");
             assert!(
                 !html.contains("__TITLE__"),
@@ -144,8 +134,8 @@ mod tests {
     fn diagram_has_one_flow_per_connection_in_the_model() {
         // The diagram's flows come from the model's connections only: no hand-drawn edges.
         for m in models() {
-            let ir = (m.ir)();
-            let Some(live) = collect((m.scenarios)(), &ir).into_iter().next() else {
+            let ir = (m.model)();
+            let Some(live) = collect(m.scenarios.clone(), &ir).into_iter().next() else {
                 continue;
             };
             let d: &Diagram = &live.diagram;

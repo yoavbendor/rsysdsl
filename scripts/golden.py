@@ -53,16 +53,16 @@ TOLERANCE = 0.03
 
 
 def build() -> tuple:
-    """Build the CLI and the examples' own `emit` binaries; every example names its binary alike."""
+    """Build `rsysdsl`, `rsysdsl-examples` and the examples' own `emit` binaries; every example names its binary alike."""
     release = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
-    subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "sysml-cli"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "sysml-cli", "-p", "showcase"], cwd=ROOT, check=True)
     own = {}
     (release / "emitted").mkdir(exist_ok=True)
     for model in OWN_EMIT:
         subprocess.run(["cargo", "build", "--quiet", "--release", "-p", model, "--bin", "emit"], cwd=ROOT, check=True)
         own[model] = release / "emitted" / model
         shutil.copy2(release / "emit", own[model])
-    return release / "rsysdsl", own
+    return release, own
 
 
 def run(command: list, **kw) -> str:
@@ -101,15 +101,15 @@ def record_network(tool: Path, tmp: Path) -> dict:
     }
 
 
-def record(tool: Path, own_emit: dict) -> dict:
+def record(release: Path, own_emit: dict) -> dict:
     """Every output by its path in `golden/`; a leading `#` marks one kept as a hash."""
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
-        tmp = Path(folder)
-        models = [(m, lambda m=m: run([tool, "emit", "--model", m, "--raw"])) for m in BUILT_IN]
+        tmp, tool, examples = Path(folder), release / "rsysdsl", release / "rsysdsl-examples"
+        models = [(m, lambda m=m: run([examples, "emit", "--model", m, "--raw"])) for m in BUILT_IN]
         models += [(m, lambda m=m: run([own_emit[m]])) for m in OWN_EMIT]
         jobs = [pool.submit(lambda n=n, e=e: record_model(tool, n, e(), tmp)) for n, e in models]
         jobs.append(pool.submit(record_network, tool, tmp))
-        jobs.append(pool.submit(lambda: {"scenarios.json": run([tool, "--pretty", "verify", "--scenario", "all"])}))
+        jobs.append(pool.submit(lambda: {"scenarios.json": run([examples, "--pretty", "verify", "--scenario", "all"])}))
         out = {}
         for job in jobs:
             out |= job.result()
@@ -181,8 +181,9 @@ def main() -> int:
     ap.add_argument("--instructions", action="store_true", help="also count instructions")
     args = ap.parse_args()
 
-    tool, own_emit = build()
-    new = record(tool, own_emit)
+    release, own_emit = build()
+    tool = release / "rsysdsl"
+    new = record(release, own_emit)
     if args.write:
         for old in [p for p in GOLDEN.rglob("*") if p.is_file() and p.name != "instructions.json"]:
             old.unlink()

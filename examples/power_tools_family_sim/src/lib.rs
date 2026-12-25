@@ -15,7 +15,7 @@
 
 use serde_json::json;
 use sysml_dsl::prelude::Machine;
-use sysml_ir::{Quantity, Verdict, VerificationReport, VerificationVerdict};
+use sysml_ir::Quantity;
 use sysml_sim::{
     rk4_step, Crossing, Fault, Monitor, RegisteredScenario, Scenario, ScenarioOutcome, ZeroCrossing,
 };
@@ -372,41 +372,6 @@ pub fn scenarios() -> Vec<RegisteredScenario> {
             run: || run_scenario(OVERHEAT_SCENARIO, ToolSimConfig::overheat_fault()),
         },
     ]
-}
-
-pub fn verification_report() -> VerificationReport {
-    let mut merged: Vec<(
-        VerificationVerdict,
-        Vec<String>,
-        serde_json::Map<String, serde_json::Value>,
-    )> = Vec::new();
-    for s in scenarios().into_iter().filter(|s| s.expect_pass) {
-        for v in (s.run)().report.verdicts {
-            let idx = match merged.iter().position(|(m, _, _)| m.req_id == v.req_id) {
-                Some(i) => i,
-                None => {
-                    merged.push((v.clone(), Vec::new(), serde_json::Map::new()));
-                    merged.len() - 1
-                }
-            };
-            let (m, names, evidence) = &mut merged[idx];
-            if v.status == Verdict::Fail {
-                m.status = Verdict::Fail;
-                m.message = v.message.clone();
-            }
-            names.push(v.scenario.clone());
-            evidence.insert(v.scenario.clone(), v.evidence);
-        }
-    }
-    let verdicts = merged
-        .into_iter()
-        .map(|(mut v, names, evidence)| {
-            v.scenario = names.join(", ");
-            v.evidence = serde_json::Value::Object(evidence);
-            v
-        })
-        .collect();
-    VerificationReport::from_verdicts(MODEL_NAME, verdicts)
 }
 
 #[cfg(test)]

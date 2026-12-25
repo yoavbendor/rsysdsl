@@ -1,16 +1,7 @@
 //! Regression tests for the budget / refute / trade-study operators against the
 //! Haiku trial-3 fixtures in `tests/fixtures/haiku_t3/`.
 //!
-//! These tests are written against this JSON contract:
-//! - `budget`: each domain has `status` (`pass | fail | incomplete | not_applicable`) and
-//!   `untracked` (`[{element, attribute, unit, value}]`); top-level `ok` is false
-//!   unless every limited domain is `pass`, and false when every domain is `not_applicable`;
-//!   `--strict` exits 1 when `ok` is false.
-//! - `refute`: top-level `status` (`feasible | refuted | not_applicable`);
-//!   `feasible` is `null` when `not_applicable`.
-//! - `trade-study`: top-level `status` (`ok | not_applicable`).
-//!
-//! Many of these fail on the current code by design (no-false-pass regressions).
+//! What must never come back: a pass for something that was not checked.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -249,25 +240,6 @@ fn trade_study_without_variations_is_not_applicable() {
     );
 }
 
-// (g) Guard against over-correction: the built-in dishwasher is within a
-// very large power budget and must still pass.
-#[test]
-fn budget_on_builtin_dishwasher_still_passes() {
-    let (_code, val, _stderr) = run_json(&[
-        "budget",
-        "--model",
-        "dishwasher",
-        "--max-power-w",
-        "1000000",
-    ]);
-    assert_eq!(
-        val["ok"],
-        true,
-        "built-in dishwasher must still pass a 1 MW budget (ok = true)\n{}",
-        pretty(&val)
-    );
-}
-
 // (h) C1.6: budget rolls up over part usages. One fan definition used twice plus a `[2]`
 // heater bank totals 2 x 170 W + 2 x 50 W = 440 W (it used to count each definition once:
 // 220 W, a silent under-count that passed a 400 W limit).
@@ -373,15 +345,6 @@ fn audit_reports_three_valued_requirement_evaluations() {
     assert!(hrv3["constraints"][0]["reasons"]
         .to_string()
         .contains("tbd_value"));
-
-    let (_code, val, _stderr) = run_json(&["audit", "--model", "dishwasher"]);
-    let evals = val["requirement_evaluations"].as_array().unwrap();
-    assert_eq!(evals.len(), 4);
-    assert!(
-        evals.iter().all(|e| e["verdict"] == "pass"),
-        "{}",
-        pretty(&val["requirement_evaluations"])
-    );
 }
 
 // C3.0b (owner decision): `audit --strict` fails on an `error` requirement evaluation only.

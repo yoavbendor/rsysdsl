@@ -10,6 +10,7 @@ use sysml_ir::products::PlIndex;
 
 use crate::output::{exit, show, show_table, Format, Outcome, TableFormat};
 use crate::source::Source;
+use crate::tool::Tool;
 
 #[derive(clap::Args)]
 pub(crate) struct ProductMatrixArgs {
@@ -25,10 +26,10 @@ pub(crate) struct ProductMatrixArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_product_matrix(a: ProductMatrixArgs, pretty: bool) -> Outcome {
-    let matrix = product_matrix(&a.source.load()?.model);
+pub(crate) fn cmd_product_matrix(a: ProductMatrixArgs, tool: &Tool) -> Outcome {
+    let matrix = product_matrix(&a.source.load(tool)?.model);
     let texts = (product_matrix_markdown as _, product_matrix_csv as _);
-    show_table(&matrix, a.format, texts, a.output.as_deref(), pretty)?;
+    show_table(&matrix, a.format, texts, a.output.as_deref(), tool.pretty)?;
     if matrix.products.is_empty() {
         eprintln!("note: no product-line roles in this model (see PATTERNS.md Pattern 11)");
         return Ok(exit(false));
@@ -56,13 +57,19 @@ pub(crate) struct LayerArgs {
 
 /// A layering proposal (core, module variants, product feature candidates, product attributes) for
 /// a model whose products are still mixed in one place.
-pub(crate) fn cmd_layer(a: LayerArgs, pretty: bool) -> Outcome {
-    let model = a.source.load()?.model;
+pub(crate) fn cmd_layer(a: LayerArgs, tool: &Tool) -> Outcome {
+    let model = a.source.load(tool)?.model;
     if PlIndex::new(&model).is_product_line() {
         eprintln!("note: this model is already layered: see `rsysdsl product-matrix`");
     }
     let (products, source) = find_products(&model, &a.products, a.variation.as_deref())?;
     let proposal = propose_layers(&model, &products, &source);
-    show(&proposal, a.format, layer_proposal_markdown, None, pretty)?;
+    show(
+        &proposal,
+        a.format,
+        layer_proposal_markdown,
+        None,
+        tool.pretty,
+    )?;
     Ok(ExitCode::SUCCESS)
 }

@@ -1022,30 +1022,6 @@ impl RegisteredBfsCheck {
     }
 }
 
-/// Collection of registered executable discrete model checks.
-#[derive(Default)]
-pub struct BfsRegistry {
-    checks: Vec<RegisteredBfsCheck>,
-}
-
-impl BfsRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn extend(&mut self, checks: impl IntoIterator<Item = RegisteredBfsCheck>) {
-        self.checks.extend(checks);
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &RegisteredBfsCheck> {
-        self.checks.iter()
-    }
-
-    pub fn find(&self, query: &str) -> Option<&RegisteredBfsCheck> {
-        self.checks.iter().find(|c| c.matches(query))
-    }
-}
-
 // =============================================================================
 // IR-level StateDef Reachability & Deadlock Checker (works on any `.sysml`)
 // =============================================================================
@@ -1954,15 +1930,13 @@ mod tests {
             expect_status,
             run,
         };
-        let mut all = BfsRegistry::new();
-        all.extend([
+        let all = [
             check("fine", &["f"], Verdict::Pass),
             check("broken", &["b"], Verdict::Fail),
-        ]);
-        assert_eq!(all.iter().count(), 2);
-        assert!(all.find("x").is_none());
+        ];
+        assert!(!all.iter().any(|c| c.matches("x")));
         let met = |query| {
-            let found = all.find(query).unwrap();
+            let found = all.iter().find(|c| c.matches(query)).unwrap();
             (
                 found.name,
                 found.meets_expectation(&(found.run)(BfsConfig::default(), None)),

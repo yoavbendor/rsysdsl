@@ -16,6 +16,7 @@ use sysml_lift::lift_sysml_units;
 use super::CliPhase;
 use crate::output::{exit, print_json, show, show_table, write_file, Format, Outcome, TableFormat};
 use crate::source::{read_units_with_std, Source};
+use crate::tool::Tool;
 
 /// The folder of the OMG standard library, if a command shall resolve names in it.
 fn library(stdlib: bool, lib: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
@@ -46,8 +47,8 @@ pub(crate) struct SafetyReportArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_safety_report(a: SafetyReportArgs, pretty: bool) -> Outcome {
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_safety_report(a: SafetyReportArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let report = build_safety_report(loaded.label, &loaded.model);
     let output = a.output.as_deref();
     show(
@@ -55,7 +56,7 @@ pub(crate) fn cmd_safety_report(a: SafetyReportArgs, pretty: bool) -> Outcome {
         a.format,
         render_safety_report_markdown,
         output,
-        pretty,
+        tool.pretty,
     )?;
     Ok(ExitCode::SUCCESS)
 }
@@ -87,19 +88,19 @@ pub(crate) struct TbdArgs {
     write_baseline: bool,
 }
 
-pub(crate) fn cmd_tbd(a: TbdArgs, pretty: bool) -> Outcome {
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_tbd(a: TbdArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let ledger = tbd_ledger_report(loaded.label, &loaded.model);
     match &a.baseline {
-        Some(file) if a.write_baseline => write_tbd_baseline(&ledger, file, pretty),
-        Some(file) if a.check => check_tbd_baseline(&ledger, file, pretty),
+        Some(file) if a.write_baseline => write_tbd_baseline(&ledger, file, tool.pretty),
+        Some(file) if a.check => check_tbd_baseline(&ledger, file, tool.pretty),
         _ => {
             show(
                 &ledger,
                 a.format,
                 render_tbd_markdown,
                 a.output.as_deref(),
-                pretty,
+                tool.pretty,
             )?;
             Ok(ExitCode::SUCCESS)
         }
@@ -167,15 +168,15 @@ pub(crate) struct LintArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_lint(a: LintArgs, pretty: bool) -> Outcome {
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_lint(a: LintArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let report = lint_model(loaded.label, &loaded.model);
     show(
         &report,
         a.format,
         render_lint_markdown,
         a.output.as_deref(),
-        pretty,
+        tool.pretty,
     )?;
     let (errors, warnings) = (report.summary.error_count, report.summary.warning_count);
     if errors > 0 {
@@ -229,8 +230,8 @@ pub(crate) struct ReviewArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_review(a: ReviewArgs, pretty: bool) -> Outcome {
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_review(a: ReviewArgs, tool: &Tool) -> Outcome {
+    let loaded = a.source.load(tool)?;
     let opts = ReviewOptions {
         stdlib_path: a.lib,
         load_stdlib: !a.no_stdlib,
@@ -247,7 +248,7 @@ pub(crate) fn cmd_review(a: ReviewArgs, pretty: bool) -> Outcome {
         a.format,
         render_review_markdown,
         a.output.as_deref(),
-        pretty,
+        tool.pretty,
     )?;
     if !report.ok {
         let s = &report.summary;
@@ -285,9 +286,9 @@ pub(crate) struct AuditArgs {
     maturity: CliPhase,
 }
 
-pub(crate) fn cmd_audit(a: AuditArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_audit(a: AuditArgs, tool: &Tool) -> Outcome {
     let lib = library(a.stdlib, a.lib)?;
-    let verification = a.verify.then(|| a.source.verification()).transpose()?;
+    let verification = a.verify.then(|| a.source.verification(tool)).transpose()?;
     // A file that cannot be read in full is a finding of the audit.
     let mut report = match a.source.units()? {
         Some(units) => {
@@ -295,14 +296,14 @@ pub(crate) fn cmd_audit(a: AuditArgs, pretty: bool) -> Outcome {
             audit_units_with_lib(&units, &model, None, lib.as_deref(), a.strict)
         }
         None => {
-            let loaded = a.source.load()?;
+            let loaded = a.source.load(tool)?;
             let (name, results) = (&loaded.label, verification.as_ref());
             audit_model_with_lib(name, &loaded.model, results, lib.as_deref(), a.strict)
         }
     };
     sysml_analyze::apply_maturity(&mut report, a.maturity.into(), a.strict);
     tell_audit(&report);
-    print_json(&report, pretty);
+    print_json(&report, tool.pretty);
     if !report.ok {
         if !report.overdue_tbds.is_empty() && a.strict {
             let (count, phase) = (report.overdue_tbds.len(), report.maturity.as_str());
@@ -357,15 +358,15 @@ pub(crate) struct TraceMatrixArgs {
     output: Option<PathBuf>,
 }
 
-pub(crate) fn cmd_trace_matrix(a: TraceMatrixArgs, pretty: bool) -> Outcome {
-    let verification = a.verify.then(|| a.source.verification()).transpose()?;
-    let loaded = a.source.load()?;
+pub(crate) fn cmd_trace_matrix(a: TraceMatrixArgs, tool: &Tool) -> Outcome {
+    let verification = a.verify.then(|| a.source.verification(tool)).transpose()?;
+    let loaded = a.source.load(tool)?;
     let matrix = build_trace_matrix(loaded.label, &loaded.model, verification.as_ref());
     let texts = (
         render_trace_matrix_markdown as _,
         render_trace_matrix_csv as _,
     );
-    show_table(&matrix, a.format, texts, a.output.as_deref(), pretty)?;
+    show_table(&matrix, a.format, texts, a.output.as_deref(), tool.pretty)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -388,11 +389,11 @@ pub(crate) struct ValidateArgs {
     strict: bool,
 }
 
-pub(crate) fn cmd_validate(a: ValidateArgs, pretty: bool) -> Outcome {
+pub(crate) fn cmd_validate(a: ValidateArgs, tool: &Tool) -> Outcome {
     let units = read_units_with_std(&a.files)?;
     let lib = library(a.stdlib, a.lib)?;
     let report = validate_sysml_units_with_lib(&units, lib.as_deref());
-    print_json(&report, pretty);
+    print_json(&report, tool.pretty);
     let (errors, warnings) = (report.error_count, report.warning_count);
     if !report.valid {
         eprintln!("error: validation failed with {errors} error(s)");

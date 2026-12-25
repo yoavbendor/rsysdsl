@@ -258,7 +258,7 @@
         title: "No Clock: Is Any Variant Feasible At All?",
         repo: "examples/power_tools_family · rsysdsl refute",
         story: "Before simulating anything, the model's own requirement constraints are evaluated over every point of the design space. Six battery × tool variants, a runtime requirement and a mass limit: no time-stepping is needed to see that no variant meets both.",
-        cmd: "rsysdsl refute --model power-tools-family --max-mass-kg 2.20 --format markdown",
+        cmd: "rsysdsl-examples refute --model power-tools-family --max-mass-kg 2.20 --format markdown",
         out:
 `Status: REFUTED (UNSAT — No Feasible Design) (6 design points searched)
 Minimal Unsatisfiable Core:
@@ -286,9 +286,9 @@ pub struct ToolConfiguration {
       {
         engine: 1, time: "Time: continuous, RK4 at dt = 1 ms", cost: "milliseconds",
         title: "Continuous Physics Coupled to the Model's Own State Machine",
-        repo: "examples/microwave_sim · rsysdsl verify --scenario mw-door-open",
+        repo: "examples/microwave_sim · rsysdsl-examples verify --scenario mw-door-open",
         story: "A 120 s reheat at 900 W. At t = 45 s the door opens. The plant (food and magnetron temperatures, RF power) is integrated with RK4 while the model's compiled state machine reacts to interlock events. MW-004 requires RF cut-off within the 20 ms FTTI.",
-        cmd: "rsysdsl verify --scenario mw-door-open",
+        cmd: "rsysdsl-examples verify --scenario mw-door-open",
         out:
 `MW-001 pass  Magnetron RF output stayed >= 800 W while cooking
 MW-004 pass  door_opened_s: 45.0  cutoff_complete_s: 45.013
@@ -314,9 +314,9 @@ pub enum MicrowaveState {
       {
         engine: 1, time: "Time: continuous, RK4 at dt = 1 ms", cost: "milliseconds",
         title: "FMEA Fault Injection: Same Run, Both Interlocks Welded Closed",
-        repo: "examples/microwave_sim · rsysdsl verify --scenario mw-broken-interlock",
+        repo: "examples/microwave_sim · rsysdsl-examples verify --scenario mw-broken-interlock",
         story: "The failure modes declared with #[sysml::fmea] become injectable faults. With both door interlocks ContactsWeldedClosed, nothing reports the open door, so RF stays on. The scenario is expected to fail: it proves the monitor catches the violation.",
-        cmd: "rsysdsl verify --scenario mw-broken-interlock",
+        cmd: "rsysdsl-examples verify --scenario mw-broken-interlock",
         out:
 `MW-004 fail  HV/RF not cut off within the 20 ms limit after door opening
   injected_fmea:
@@ -327,7 +327,7 @@ pub enum MicrowaveState {
   final_rf_power_w: 900.0`,
         how: "Each scenario selects FMEA failure modes from the model and applies their effects to the plant inputs. The same requirement monitors run unchanged, and the scenario declares whether it expects a pass or a fail, so a monitor that never fires is itself a test failure.",
         analogy: "C++: fault-injection hooks in a SIL harness, one test per FMEA row. Python: parametrized pytest over failure modes, asserting the safety monitor trips.",
-        modelLabel: "Scenario list (rsysdsl verify --list, excerpt)",
+        modelLabel: "Scenario list (rsysdsl-examples verify --list, excerpt)",
         model:
 `microwave_door_open_primary_interlock_welded   expect_pass: true
 microwave_door_open_both_interlocks_welded     expect_pass: false
@@ -338,9 +338,9 @@ dishwasher_flood_fault                         expect_pass: true`,
       {
         engine: 2, time: "Time: abstract ticks, every ordering", cost: "0.53 ms",
         title: "Exhaustive State Space: Every Ordering of Faults and Events",
-        repo: "crates/sysml-sim/src/bfs.rs · rsysdsl model-check",
+        repo: "crates/sysml-sim/src/bfs.rs · rsysdsl-examples model-check",
         story: "Instead of one timeline, breadth-first search explores every reachable combination of mode, door, HV relay and interlock faults. It either proves the invariant over all of them or returns the shortest trace that breaks it.",
-        cmd: "rsysdsl model-check --check all",
+        cmd: "rsysdsl-examples model-check --check all",
         out:
 `microwave-dual-fault: status violations
   distinct_states: 88  generated_states: 377
@@ -361,9 +361,9 @@ dishwasher_flood_fault                         expect_pass: true`,
       {
         engine: 3, time: "Time: integer nanoseconds", cost: "~0.5 s",
         title: "Nanosecond Packet DES: One Switch, One QoS Setting",
-        repo: "examples/ptp_switch_sim/src/des_ptp.rs · rsysdsl verify --scenario ptp-qos-fail",
+        repo: "examples/ptp_switch_sim/src/des_ptp.rs · rsysdsl-examples verify --scenario ptp-qos-fail",
         story: "A 100 Mbps egress carries about 142 Mbps of traffic next to gPTP Sync frames. With untagged traffic in queue 1 (best effort), gPTP frames are dropped and the sink clock drifts far past its 150 µs limit. Queue 0 keeps it at 115.9 µs with no drops.",
-        cmd: "rsysdsl verify --scenario ptp-qos-fail",
+        cmd: "rsysdsl-examples verify --scenario ptp-qos-fail",
         out:
 `PTP-002 fail  sink_peak_offset_us: 1109.94  (limit 150)
               q1_max_sojourn_us: 2678.169  q1_dropped: 105934

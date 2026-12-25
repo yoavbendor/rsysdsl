@@ -518,9 +518,9 @@ Minimum Relaxations to Restore Feasibility:
         cppHow: "Like running a mini constraint / Pareto solver over every `std::variant` product-line configuration before hardware prototyping.",
         pyHow: "Like `itertools.product` + SciPy Pareto / MILP feasibility analysis built natively into the modeling CLI.",
         mechCode:
-`rsysdsl budget      --model dishwasher --max-power-w 2200 --strict
-rsysdsl trade-study --model power-tools-family --format markdown
-rsysdsl refute      --model power-tools-family --max-mass-kg 2.20 --strict`,
+`rsysdsl-examples budget      --model dishwasher --max-power-w 2200 --strict
+rsysdsl-examples trade-study --model power-tools-family --format markdown
+rsysdsl-examples refute      --model power-tools-family --max-mass-kg 2.20 --strict`,
         whyStage: "Every individual struct is 100% valid SysML and valid Rust — the contradiction only exists in the intersection of physics budgets + variant choices + bound requirements."
       },
       {
@@ -583,7 +583,7 @@ pub struct PtpBestEffortSwitch {
 // gptp_spike: sw=13.00 us, c1=32.50 us, c2=56.88 us (exact match!)
 // qos_test:   untagged_class=0 -> 115.90 us, 0 drops (PASS)
 //             untagged_class=1 -> 1109.94 us, 90 drops (FAIL)
-rsysdsl verify --scenario ptp_qos_protected`,
+rsysdsl-examples verify --scenario ptp_qos_protected`,
         whyStage: "Fixed-step ODEs (`dt = 1 ms`) wash out microsecond packet serialization and egress queue bursts, while stepping at `dt = 10 ns` for 20 s would take 2 billion steps. Only an event-driven nanosecond DES resolves both scales in < 1 second."
       },
       {
@@ -611,9 +611,9 @@ let gm2_can_promote = if self.enforce_tiebreak {
         cppHow: "Like embedding a warpspec / SPIN / TLA+ explicit-state model checker directly into your C++ test suite using lock-free atomic hash tables and bit-packed `uint64_t` state words.",
         pyHow: "Like a parallelized `collections.deque` BFS over immutable `namedtuple` states that checks every invariant and deadlock across every possible event ordering — at ~100k+ states/sec.",
         mechCode:
-`rsysdsl model-check --check ptp-bmca-nominal       # proves PTP-004 across all states
-rsysdsl model-check --check ptp-bmca-split-brain   # shortest split-brain trace
-rsysdsl model-check --check all                    # runs microwave + ptp-switch BFS`,
+`rsysdsl-examples model-check --check ptp-bmca-nominal       # proves PTP-004 across all states
+rsysdsl-examples model-check --check ptp-bmca-split-brain   # shortest split-brain trace
+rsysdsl-examples model-check --check all                    # runs microwave + ptp-switch BFS`,
         whyStage: "Even 100 simulation scenarios only sample 100 timelines. Only exhaustive state-space exploration proves that NO sequence of faults and recoveries can ever violate a safety invariant or deadlock."
       }
     ];
