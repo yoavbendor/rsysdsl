@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last;
 use sysml_ir::{Model, Package, PackageMember};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +70,10 @@ pub struct SafetyReport {
 }
 
 pub fn build_safety_report(model_name: impl Into<String>, model: &Model) -> SafetyReport {
+    sysml_ir::scope::analyze(model, |model| safety_report(model_name, model))
+}
+
+fn safety_report(model_name: impl Into<String>, model: &Model) -> SafetyReport {
     let mut goals: Vec<SafetyGoalSummary> = Vec::new();
     let mut decomps: Vec<AsilDecompositionSummary> = Vec::new();
     let mut fmea_entries: Vec<FmeaSummary> = Vec::new();
@@ -339,11 +344,8 @@ fn collect_pkg(
             }
             PackageMember::PartDef(p) => {
                 for sat in &p.satisfies {
-                    let key = sat
-                        .requirement
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or(&sat.requirement)
+                    let key = last(&sat.requirement)
+                        .to_string()
                         .trim_matches('\'')
                         .to_string();
                     satisfied_by_map

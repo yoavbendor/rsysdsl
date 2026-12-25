@@ -5,6 +5,7 @@
 //! package, element path, kind, and source line — never silently dropped.
 
 use serde::{Deserialize, Serialize};
+use sysml_ir::names::last;
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::parser::parse_source;
@@ -131,8 +132,11 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
     }
 
     ctx.stats.unsupported_count = ctx.unsupported.len();
+    let model = Model { packages };
+    let ambiguous = sysml_ir::scope::unique_names(&model).ambiguous;
+    ctx.parse_errors.extend(ambiguous);
     LiftReport {
-        model: Model { packages },
+        model,
         parse_errors: ctx.parse_errors,
         unsupported: ctx.unsupported,
         stats: ctx.stats,
@@ -500,7 +504,7 @@ fn body_unit_meta(u: &ast::Usage) -> Option<String> {
     body.iter().find_map(|m| match &m.kind {
         ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
             let (ty, _) = first_typed_by(&sub.declaration);
-            let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+            let simple = ty.as_deref().map(last)?;
             if simple != sysml_ir::UNIT_DEF {
                 return None;
             }
@@ -520,7 +524,7 @@ fn body_budget_aggregate(u: &ast::Usage) -> bool {
     u.body.iter().flatten().any(|m| match &m.kind {
         ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
             let (ty, _) = first_typed_by(&sub.declaration);
-            ty.as_deref().and_then(|t| t.rsplit("::").next()) == Some(sysml_ir::BUDGET_ROLE_DEF)
+            ty.as_deref().map(last) == Some(sysml_ir::BUDGET_ROLE_DEF)
                 && extract_metadata_fields(sub)
                     .get("aggregate")
                     .map(|v| v.trim())
@@ -536,7 +540,7 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
     body.iter().find_map(|m| match &m.kind {
         ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
             let (ty, _) = first_typed_by(&sub.declaration);
-            let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+            let simple = ty.as_deref().map(last)?;
             if simple != def_name {
                 return None;
             }
@@ -891,7 +895,7 @@ fn constraint_expr(m: &ast::Member) -> Option<String> {
 fn rate_of(u: &ast::Usage) -> Option<String> {
     let (ty, _) = first_typed_by(&u.declaration);
     let is_law = u.kind == ast::UsageKind::Metadata
-        && ty?.rsplit("::").next() == Some(sysml_ir::RATE_OF_DEF);
+        && ty.as_deref().map(last) == Some(sysml_ir::RATE_OF_DEF);
     is_law.then(|| extract_metadata_fields(u).remove("feature"))?
 }
 
@@ -902,7 +906,7 @@ fn is_tbd_metadata(u: &ast::Usage) -> bool {
     }
     let (ty, _) = first_typed_by(&u.declaration);
     ty.as_deref()
-        .and_then(|t| t.rsplit("::").next())
+        .map(last)
         .is_some_and(|simple| simple == TBD_METADATA_DEF)
 }
 
@@ -932,7 +936,7 @@ fn extract_pl_mark(u: &ast::Usage) -> Option<sysml_ir::PlMark> {
         return None;
     }
     let (ty, _) = first_typed_by(&u.declaration);
-    let simple = ty.as_deref().and_then(|t| t.rsplit("::").next())?;
+    let simple = ty.as_deref().map(last)?;
     if simple != sysml_ir::PL_ELEMENT_DEF {
         return None;
     }
@@ -999,7 +1003,7 @@ fn extract_metadata_fields(u: &ast::Usage) -> std::collections::BTreeMap<String,
 
 fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
     let (ty, _) = first_typed_by(&u.declaration);
-    let simple = ty.as_deref()?.rsplit("::").next()?;
+    let simple = last(ty.as_deref()?);
     if simple != "SafetyGoal" {
         return None;
     }
@@ -1013,7 +1017,7 @@ fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
 
 fn extract_fmea_meta(u: &ast::Usage) -> Option<FmeaEntry> {
     let (ty, _) = first_typed_by(&u.declaration);
-    let simple = ty.as_deref()?.rsplit("::").next()?;
+    let simple = last(ty.as_deref()?);
     if simple != "FMEA" {
         return None;
     }
@@ -1039,7 +1043,7 @@ fn extract_fmea_meta(u: &ast::Usage) -> Option<FmeaEntry> {
 
 fn extract_asil_decomp_meta(u: &ast::Usage) -> Option<AsilDecompositionMeta> {
     let (ty, _) = first_typed_by(&u.declaration);
-    let simple = ty.as_deref()?.rsplit("::").next()?;
+    let simple = last(ty.as_deref()?);
     if simple != "AsilDecomposition" {
         return None;
     }

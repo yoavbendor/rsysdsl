@@ -261,6 +261,10 @@ pub(crate) fn evaluate_space<'m>(
 
 /// Decide feasibility of `model`'s bound requirements (+ CLI limits) over its design space.
 pub fn refute_with(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
+    sysml_ir::scope::analyze(model, |model| refute(model, opts))
+}
+
+fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
     let sopts = SpaceOptions {
         ranges: opts.ranges.clone(),
         contexts: opts.contexts.clone(),

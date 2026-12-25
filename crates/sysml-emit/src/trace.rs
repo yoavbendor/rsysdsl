@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last_bare;
 use sysml_ir::{
     Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, VerificationReport,
     VerificationStatus,
@@ -84,6 +85,14 @@ pub struct TraceMatrix {
 /// Build an ASPICE bidirectional traceability matrix from any `sysml_ir::Model`
 /// and optional executable `VerificationReport`.
 pub fn build_trace_matrix(
+    model_name: impl Into<String>,
+    model: &Model,
+    verification: Option<&VerificationReport>,
+) -> TraceMatrix {
+    sysml_ir::scope::analyze(model, |model| trace_matrix(model_name, model, verification))
+}
+
+fn trace_matrix(
     model_name: impl Into<String>,
     model: &Model,
     verification: Option<&VerificationReport>,
@@ -466,7 +475,7 @@ fn index_pkg<'a>(
     for member in &pkg.members {
         if let PackageMember::RequirementUsage(ru) = member {
             if let Some(ty) = &ru.type_name {
-                pkg_usage_to_def.insert(ru.name.clone(), simple_name(ty));
+                pkg_usage_to_def.insert(ru.name.clone(), last_bare(ty).to_string());
             }
         }
     }
@@ -491,7 +500,7 @@ fn index_pkg<'a>(
                 for s in &p.satisfies {
                     let target = s.by.clone().unwrap_or_else(|| p.name.clone());
                     req_satisfiers
-                        .entry(simple_name(&s.requirement))
+                        .entry(last_bare(&s.requirement).to_string())
                         .or_default()
                         .insert(target);
                 }
@@ -504,7 +513,7 @@ fn index_pkg<'a>(
             }
             PackageMember::Satisfy(s) => {
                 let target = s.by.clone().unwrap_or_else(|| pkg.name.clone());
-                let key = simple_name(&s.requirement);
+                let key = last_bare(&s.requirement).to_string();
                 let def_key = pkg_usage_to_def.get(&key).cloned().unwrap_or(key);
                 req_satisfiers.entry(def_key).or_default().insert(target);
             }
@@ -526,12 +535,12 @@ fn index_req_usage(ru: &RequirementUsage, req_satisfiers: &mut BTreeMap<String, 
     let mut usage_to_def: BTreeMap<String, String> = BTreeMap::new();
     for nested in &ru.nested_requirements {
         if let Some(ty) = &nested.type_name {
-            usage_to_def.insert(nested.name.clone(), simple_name(ty));
+            usage_to_def.insert(nested.name.clone(), last_bare(ty).to_string());
         }
         index_req_usage(nested, req_satisfiers);
     }
     for s in &ru.satisfies {
-        let key = simple_name(&s.requirement);
+        let key = last_bare(&s.requirement).to_string();
         let def_key = usage_to_def.get(&key).cloned().unwrap_or(key);
         let target = s.by.clone().unwrap_or_else(|| ru.name.clone());
         req_satisfiers.entry(def_key).or_default().insert(target);
@@ -557,7 +566,7 @@ fn collect_performs_recursive(
     visited: &mut BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
-    let simple = simple_name(name);
+    let simple = last_bare(name).to_string();
     if !visited.insert(simple.clone()) {
         return;
     }
@@ -566,7 +575,7 @@ fn collect_performs_recursive(
     };
     for perf in &pd.performs {
         if let Some(ty) = &perf.action_type {
-            out.insert(simple_name(ty));
+            out.insert(last_bare(ty).to_string());
         } else if let Some(n) = &perf.name {
             out.insert(n.clone());
         }
@@ -574,15 +583,6 @@ fn collect_performs_recursive(
     for base in &pd.specializes {
         collect_performs_recursive(base, part_defs, visited, out);
     }
-}
-
-fn simple_name(raw: &str) -> String {
-    raw.rsplit("::")
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .trim_matches('\'')
-        .to_string()
 }
 
 fn upper_first(s: &str) -> String {

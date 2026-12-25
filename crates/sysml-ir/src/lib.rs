@@ -16,6 +16,8 @@ pub mod probe;
 pub mod product_line;
 pub mod quantity;
 mod safety_metadata;
+pub mod scope;
+mod scope_visit;
 pub mod traits;
 pub mod usage;
 pub mod values;

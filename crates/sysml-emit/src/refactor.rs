@@ -7,6 +7,7 @@
 //!   `rsysdsl view --aspect <domain>` diagrams and reviews.
 
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef};
@@ -62,6 +63,10 @@ impl ModelAspect {
 /// Analyze `model` for sibling `PartDef`s sharing >= 2 attributes/ports that do not yet
 /// share a common non-library parent, and propose abstract bases (`#[sysml::part(abstract)]`).
 pub fn elevate_model(model: &Model) -> ElevateReport {
+    sysml_ir::scope::analyze(model, elevate)
+}
+
+fn elevate(model: &Model) -> ElevateReport {
     let mut std_bases: Vec<(String, BTreeSet<String>)> = Vec::new();
     let mut parts: Vec<&PartDef> = Vec::new();
 
@@ -312,15 +317,6 @@ struct TypeIndex<'a> {
     std_part_names: BTreeSet<String>,
 }
 
-fn simple(n: &str) -> &str {
-    n.trim()
-        .trim_start_matches('~')
-        .rsplit("::")
-        .next()
-        .unwrap_or(n)
-        .trim()
-}
-
 impl<'a> TypeIndex<'a> {
     fn new(model: &'a Model) -> Self {
         fn walk<'a>(pkg: &'a Package, std: bool, ix: &mut TypeIndex<'a>) {
@@ -360,7 +356,7 @@ impl<'a> TypeIndex<'a> {
     }
 
     fn item_aspects(&self, ty: &str, depth: usize, out: &mut BTreeSet<ModelAspect>) {
-        let name = simple(ty);
+        let name = last(ty);
         match self.items.get(name) {
             Some((true, _)) | None => {
                 if let Some(a) = std_item_aspect(name) {
@@ -381,7 +377,7 @@ impl<'a> TypeIndex<'a> {
     }
 
     fn port_aspects(&self, ty: &str, depth: usize, out: &mut BTreeSet<ModelAspect>) {
-        let Some((_, def)) = self.ports.get(simple(ty)) else {
+        let Some((_, def)) = self.ports.get(last(ty)) else {
             return;
         };
         for it in &def.items {
@@ -405,7 +401,7 @@ impl<'a> TypeIndex<'a> {
         }
         if depth < 16 {
             for parent in &def.specializes {
-                if let Some((_, p)) = self.interfaces.get(simple(parent)) {
+                if let Some((_, p)) = self.interfaces.get(last(parent)) {
                     out.extend(self.interface_aspects(p, depth + 1));
                 }
             }
@@ -459,6 +455,10 @@ impl<'a> TypeIndex<'a> {
 /// Classify every user part, requirement and interface definition structurally (see
 /// [`AspectClassification`]).
 pub fn classify_model(model: &Model) -> AspectClassification {
+    sysml_ir::scope::analyze(model, classify)
+}
+
+fn classify(model: &Model) -> AspectClassification {
     let mut ix = TypeIndex::new(model);
     ix.std_part_names = model
         .packages
@@ -492,13 +492,13 @@ pub fn classify_model(model: &Model) -> AspectClassification {
                     let mut asp = ix.part_aspects(p);
                     if p.satisfies
                         .iter()
-                        .any(|s| safety_reqs.contains(simple(&s.requirement)))
+                        .any(|s| safety_reqs.contains(last(&s.requirement)))
                     {
                         asp.insert(ModelAspect::Safety);
                     }
                     for s in &p.satisfies {
                         satisfied_by
-                            .entry(simple(&s.requirement).to_string())
+                            .entry(last(&s.requirement).to_string())
                             .or_default()
                             .extend(asp.iter().copied());
                     }
@@ -553,6 +553,13 @@ pub fn slice_model(model: &Model, aspect: ModelAspect) -> Model {
 
 /// [`slice_model`] plus the elements that could not be classified into any aspect.
 pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<String>) {
+    let scoped = sysml_ir::scope::unique_names(model);
+    let (sliced, unclassified) = slice(&scoped.model, aspect);
+    let readable = unclassified.iter().map(|n| scoped.readable(n)).collect();
+    (scoped.as_written(sliced), readable)
+}
+
+fn slice(model: &Model, aspect: ModelAspect) -> (Model, Vec<String>) {
     let cls = classify_model(model);
     let has = |m: &BTreeMap<String, BTreeSet<ModelAspect>>, n: &str| {
         m.get(n).is_some_and(|s| s.contains(&aspect))
@@ -578,7 +585,7 @@ pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<Str
                         && p.parts.iter().any(|c| {
                             c.type_names
                                 .iter()
-                                .any(|t| kept_part_types.contains(simple(t)))
+                                .any(|t| kept_part_types.contains(last(t)))
                         })
                     {
                         kept_part_types.insert(p.name.clone());
@@ -609,7 +616,7 @@ pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<Str
                         sp.parts.retain(|c| {
                             c.type_names
                                 .iter()
-                                .any(|t| kept_part_types.contains(simple(t)))
+                                .any(|t| kept_part_types.contains(last(t)))
                         });
                         let kept_fields: BTreeSet<&str> =
                             sp.parts.iter().filter_map(|c| c.name.as_deref()).collect();

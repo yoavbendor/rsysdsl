@@ -7,6 +7,7 @@
 //! resolve fine), so the emitter qualifies such references (`satisfy OtherPkg::Req;`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::last;
 use sysml_ir::{
     AttributeUsage, Import, ImportWildcard, Model, Package, PackageMember, PartDef, PartUsage,
     PortionUsage, RequirementUsage, SatisfyStmt, TbdKind, VerifyStmt, CUSTOM_UNIT_METADATA_PACKAGE,
@@ -404,11 +405,7 @@ fn visible_names(
         match wildcard {
             ImportWildcard::None => {
                 // `import Pkg::Req;` makes `Req` visible.
-                if let Some((_, last)) = target.rsplit_once("::") {
-                    vis.insert(last.to_string());
-                } else {
-                    vis.insert(target.to_string());
-                }
+                vis.insert(last(target).to_string());
             }
             ImportWildcard::Star => {
                 for c in &candidates {

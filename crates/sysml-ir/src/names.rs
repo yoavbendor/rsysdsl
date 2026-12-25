@@ -51,3 +51,55 @@ pub fn unescape_path(path: &str) -> String {
     }
     out
 }
+
+/// The names of the qualified name `A::'b::c'::d`: `::` inside quotes does not separate.
+pub fn segments(name: &str) -> Vec<&str> {
+    let (mut out, mut start, mut quoted) = (Vec::new(), 0, false);
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'\'' => quoted = !quoted,
+            b':' if !quoted && bytes.get(i + 1) == Some(&b':') => {
+                out.push(name[start..i].trim());
+                i += 1;
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(name[start..].trim());
+    out
+}
+
+/// The last name of a qualified name, a port type without its `~`: `motor` of `Car::motor`. Two
+/// definitions can share it, so a lookup by it is right only in a model that went through
+/// [`crate::scope::unique_names`].
+pub fn last(name: &str) -> &str {
+    let name = name.trim().trim_start_matches('~');
+    segments(name).pop().unwrap_or(name)
+}
+
+/// [`last`] without quotes, for names that some models quote and others do not.
+pub fn last_bare(name: &str) -> &str {
+    last(name).trim_matches('\'')
+}
+
+/// What stands for `::` in a definition name that is a path: the path must be one plain name for
+/// everything that reads names.
+const SEPARATOR: &str = "__sub__";
+
+/// The path `Left::Motor` as one name.
+pub(crate) fn path_as_name(path: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    let names = path.split("::").map(|n| n.chars().map(plain).collect());
+    names.collect::<Vec<String>>().join(SEPARATOR)
+}
+
+/// The name that a definition has in SysML: without the path that
+/// [`crate::scope::unique_names`] gave it.
+pub fn written(name: &str) -> &str {
+    name.rsplit(SEPARATOR).next().unwrap_or(name)
+}

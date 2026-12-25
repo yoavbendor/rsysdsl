@@ -66,6 +66,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last;
 use sysml_ir::{
     ActionDef, ActionUsage, AttributeUsage, CalcDef, InterfaceDef, Model, Package, PackageMember,
     PartDef, PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt,
@@ -160,6 +161,10 @@ pub struct LintReport {
 
 /// Lint a `sysml_ir::Model` for hierarchy, reuse, and physical-modeling smells.
 pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
+    sysml_ir::scope::analyze(model, |model| lint(model_name, model))
+}
+
+fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
     let mut parts: Vec<(String, bool, &PartDef)> = Vec::new();
     let mut interfaces: Vec<(String, bool, &InterfaceDef)> = Vec::new();
     let mut ports: Vec<(String, bool, &PortDef)> = Vec::new();
@@ -198,7 +203,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
             part_has_children.insert(p.name.clone());
         }
         for sup in &p.specializes {
-            let simple = simple_name(sup).to_string();
+            let simple = last(sup).to_string();
             specialized_targets.insert(simple.clone());
             part_parents.entry(p.name.clone()).or_default().push(simple);
             summary.specializations += 1;
@@ -219,7 +224,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
             summary.classified_interfaces += 1;
         }
         for sup in &iface.specializes {
-            specialized_targets.insert(simple_name(sup).to_string());
+            specialized_targets.insert(last(sup).to_string());
             summary.specializations += 1;
         }
         for a in &iface.attributes {
@@ -232,7 +237,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
             summary.abstract_bases += 1;
         }
         for sup in &port.specializes {
-            specialized_targets.insert(simple_name(sup).to_string());
+            specialized_targets.insert(last(sup).to_string());
             summary.specializations += 1;
         }
     }
@@ -382,7 +387,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
                 || sub
                     .type_names
                     .iter()
-                    .any(|ty| part_has_children.contains(simple_name(ty)))
+                    .any(|ty| part_has_children.contains(last(ty)))
         });
         if !has_nested_subsystems {
             findings.push(LintFinding {
@@ -412,7 +417,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
             let is_real = attr
                 .type_name
                 .as_deref()
-                .map(|t| simple_name(t) == "Real")
+                .map(|t| last(t) == "Real")
                 .unwrap_or(false);
             let has_numeric_val = attr
                 .value
@@ -779,10 +784,7 @@ fn collect_defs<'a>(pkg: &'a Package, out: &mut BTreeMap<String, DefInfo<'a>>) {
             package: pkg.name.clone(),
             is_std,
             is_abstract,
-            specializes: specializes
-                .iter()
-                .map(|s| simple_name(s).to_string())
-                .collect(),
+            specializes: specializes.iter().map(|s| last(s).to_string()).collect(),
             attributes: attributes.as_slice(),
         });
     }
@@ -812,7 +814,7 @@ fn inherited_std_defaults(model: &Model) -> Vec<LintFinding> {
             let Some(info) = defs.get(&cur) else { continue };
             for a in info.attributes {
                 let mut names: Vec<String> = a.name.iter().cloned().collect();
-                names.extend(a.redefines.iter().map(|r| simple_name(r).to_string()));
+                names.extend(a.redefines.iter().map(|r| last(r).to_string()));
                 let Some(primary) = names.first().cloned() else {
                     continue;
                 };
@@ -922,7 +924,7 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
             let usage = p.parts.iter().find(|u| {
                 u.multiplicity.is_none()
                     && std::iter::once(u.name.clone().unwrap_or_default())
-                        .chain(u.type_names.iter().map(|t| simple_name(t).to_string()))
+                        .chain(u.type_names.iter().map(|t| last(t).to_string()))
                         .any(|n| {
                             let ut: Vec<String> =
                                 name_tokens(&n).iter().map(|t| singular(t)).collect();
@@ -939,12 +941,12 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
                 message: format!(
                     "`{}` stores `{aname}` as a number beside the single part usage `{uname}`: the model shows one `{}` where the system has several.",
                     p.name,
-                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("part")
+                    u.type_names.first().map(|t| last(t)).unwrap_or("part")
                 ),
                 suggestion: format!(
                     "Put the count on the usage as a multiplicity and drop the attribute: `#[sysml::part] pub {}: [{}; <n>]` (array length sets `[<n>]` automatically; add `mult = \"<min>..<max>\"` only for a range), with the `/// Source:` line of the count above it.",
                     to_snake(&uname),
-                    u.type_names.first().map(|t| simple_name(t)).unwrap_or("Part")
+                    u.type_names.first().map(|t| last(t)).unwrap_or("Part")
                 ),
             });
         }
@@ -978,7 +980,7 @@ fn attribute_reuse_findings(
                     if let Some(n) = &a.name {
                         names.insert(n.clone());
                     }
-                    names.extend(a.redefines.iter().map(|r| simple_name(r).to_string()));
+                    names.extend(a.redefines.iter().map(|r| last(r).to_string()));
                 }
             }
         }
@@ -998,7 +1000,7 @@ fn attribute_reuse_findings(
         let redefined_here: BTreeSet<String> = p
             .attributes
             .iter()
-            .flat_map(|a| a.redefines.iter().map(|r| simple_name(r).to_string()))
+            .flat_map(|a| a.redefines.iter().map(|r| last(r).to_string()))
             .collect();
         let mut inherited: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
         for a in anc.iter().filter(|a| is_model(a)) {
@@ -1182,8 +1184,8 @@ fn part_reuse_findings(
                 continue;
             }
             for t in &u.type_names {
-                out.entry(simple_name(t).to_string())
-                    .or_insert_with(|| u.name.clone().unwrap_or_else(|| to_snake(simple_name(t))));
+                out.entry(last(t).to_string())
+                    .or_insert_with(|| u.name.clone().unwrap_or_else(|| to_snake(last(t))));
             }
         }
         out
@@ -1325,7 +1327,7 @@ fn readability_findings(
         if let Some(p) = by_name.get(cur) {
             for u in &p.parts {
                 for t in &u.type_names {
-                    let s = simple_name(t);
+                    let s = last(t);
                     if by_name.contains_key(s) && shared_defs.insert(s) {
                         work.push(s);
                     }
@@ -1363,7 +1365,7 @@ fn readability_findings(
             .parts
             .iter()
             .flat_map(|u| u.type_names.iter())
-            .map(|t| depth(simple_name(t), by_name, stack))
+            .map(|t| depth(last(t), by_name, stack))
             .max()
             .unwrap_or(0);
         stack.pop();
@@ -1429,7 +1431,7 @@ fn orphan_part_findings(
     let mut used: BTreeSet<String> = BTreeSet::new();
     fn collect_usage_types(u: &sysml_ir::PartUsage, used: &mut BTreeSet<String>) {
         for t in &u.type_names {
-            used.insert(simple_name(t).to_string());
+            used.insert(last(t).to_string());
         }
         for sub in &u.nested_parts {
             collect_usage_types(sub, used);
@@ -1449,7 +1451,7 @@ fn orphan_part_findings(
                         collect_usage_types(u, used);
                     }
                     for v in &p.variants {
-                        used.insert(simple_name(&v.type_name).to_string());
+                        used.insert(last(&v.type_name).to_string());
                     }
                 }
                 PackageMember::PartUsage(u) => collect_usage_types(u, used),
@@ -1464,7 +1466,7 @@ fn orphan_part_findings(
     }
     for parents in part_parents.values() {
         for p in parents {
-            used.insert(simple_name(p).to_string());
+            used.insert(last(p).to_string());
         }
     }
     let orphans: Vec<(&str, &str)> = parts
@@ -1581,10 +1583,6 @@ fn shares_ancestor(a: &str, b: &str, parents: &BTreeMap<String, Vec<String>>) ->
     let anc_a = ancestors(a, parents);
     let anc_b = ancestors(b, parents);
     anc_a.contains(b) || anc_b.contains(a) || !anc_a.is_disjoint(&anc_b)
-}
-
-fn simple_name(raw: &str) -> &str {
-    raw.trim().rsplit("::").next().unwrap_or(raw).trim()
 }
 
 fn is_dimensionless_name(name: &str) -> bool {
@@ -1748,7 +1746,7 @@ fn req_matches(
         || rdef
             .short_name
             .as_deref()
-            .map(simple_name)
+            .map(last)
             .is_some_and(|s| !s.is_empty() && unqualified.contains(s))
 }
 
@@ -1809,7 +1807,7 @@ fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
             if key.contains("::") {
                 q.insert(key.to_string());
             } else {
-                u.insert(simple_name(key).to_string());
+                u.insert(last(key).to_string());
             }
         };
         insert_key(&norm, qualified, unqualified);
@@ -1946,7 +1944,7 @@ fn missing_safe_state_findings(
     for (_, sd) in state_defs {
         collect_states(&sd.states, &mut defined_states);
         state_defs_by_name
-            .entry(simple_name(&sd.name).to_string())
+            .entry(last(&sd.name).to_string())
             .or_default()
             .push(*sd);
     }
@@ -2013,7 +2011,7 @@ fn missing_safe_state_findings(
     ) {
         let mut tys = Vec::new();
         for ty in &u.type_names {
-            let s = simple_name(ty).to_string();
+            let s = last(ty).to_string();
             if !s.is_empty() {
                 if let Some(owner) = owner_part {
                     owners_of
@@ -2119,7 +2117,7 @@ fn missing_safe_state_findings(
                     part_defs.push((pkg_name.clone(), p));
                     for sup in &p.specializes {
                         subtypes_of
-                            .entry(simple_name(sup).to_string())
+                            .entry(last(sup).to_string())
                             .or_default()
                             .insert(p.name.clone());
                     }
@@ -2195,7 +2193,7 @@ fn missing_safe_state_findings(
     let mut part_to_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (_, sd) in state_defs {
         if let Some(subj) = &sd.subject_type {
-            let pname = simple_name(subj).to_string();
+            let pname = last(subj).to_string();
             if !pname.is_empty() {
                 collect_states(&sd.states, part_to_states.entry(pname).or_default());
             }
@@ -2206,13 +2204,13 @@ fn missing_safe_state_findings(
             let entry = part_to_states.entry(p.name.clone()).or_default();
             collect_states(&ex.states, entry);
             if let Some(ty) = &ex.type_name {
-                if let Some(sds) = state_defs_by_name.get(simple_name(ty)) {
+                if let Some(sds) = state_defs_by_name.get(last(ty)) {
                     for sd in sds {
                         collect_states(&sd.states, entry);
                     }
                 }
             } else if ex.states.is_empty() {
-                if let Some(sds) = state_defs_by_name.get(simple_name(&ex.name)) {
+                if let Some(sds) = state_defs_by_name.get(last(&ex.name)) {
                     for sd in sds {
                         collect_states(&sd.states, entry);
                     }
@@ -2261,12 +2259,12 @@ fn missing_safe_state_findings(
         }
         parts.extend(site.usage_types);
         if let Some(by_ref) = &site.stmt.by {
-            let by_simple = simple_name(by_ref);
+            let by_simple = last(by_ref);
             if part_def_names.contains(by_simple) {
                 parts.insert(by_simple.to_string());
             }
             let seg = by_ref.rsplit('.').next().unwrap_or(by_ref).trim();
-            let seg_simple = simple_name(seg);
+            let seg_simple = last(seg);
             if part_def_names.contains(seg_simple) {
                 parts.insert(seg_simple.to_string());
             }
@@ -2289,7 +2287,7 @@ fn missing_safe_state_findings(
                     .extend(parts.iter().cloned());
             } else {
                 req_parts_unqualified
-                    .entry(simple_name(key).to_string())
+                    .entry(last(key).to_string())
                     .or_default()
                     .extend(parts.iter().cloned());
             }
@@ -2330,7 +2328,7 @@ fn missing_safe_state_findings(
         if let Some(short) = rdef
             .short_name
             .as_deref()
-            .map(simple_name)
+            .map(last)
             .filter(|s| !s.is_empty())
         {
             if let Some(ps) = req_parts_unqualified.get(short) {
@@ -2407,31 +2405,31 @@ fn push_ident_tokens(text: &str, out: &mut BTreeSet<String>) {
 fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
     fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
-            performed.insert(simple_name(ty).to_string());
+            performed.insert(last(ty).to_string());
         } else if !au.name.is_empty() {
-            performed.insert(simple_name(&au.name).to_string());
+            performed.insert(last(&au.name).to_string());
         }
         for st in &au.steps {
             if let Some(ty) = &st.type_name {
-                performed.insert(simple_name(ty).to_string());
+                performed.insert(last(ty).to_string());
             }
         }
         if let Some(r) = &au.references {
-            performed.insert(simple_name(r).to_string());
+            performed.insert(last(r).to_string());
         }
         for ty in sysml_ir::performed_types(&au.body) {
-            performed.insert(simple_name(ty).to_string());
+            performed.insert(last(ty).to_string());
         }
     }
     fn record_perform(pf: &sysml_ir::PerformAction, performed: &mut BTreeSet<String>) {
         if let Some(ty) = &pf.action_type {
-            performed.insert(simple_name(ty).to_string());
+            performed.insert(last(ty).to_string());
         }
         if let Some(r) = &pf.references {
-            performed.insert(simple_name(r).to_string());
+            performed.insert(last(r).to_string());
         }
         if let Some(n) = &pf.name {
-            performed.insert(simple_name(n).to_string());
+            performed.insert(last(n).to_string());
         }
     }
     fn walk_state_usage(su: &StateUsage, performed: &mut BTreeSet<String>) {
@@ -2443,7 +2441,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         }
         for tr in &su.transitions {
             if let Some(eff) = &tr.effect {
-                performed.insert(simple_name(eff).to_string());
+                performed.insert(last(eff).to_string());
                 push_ident_tokens(eff, performed);
             }
             if let Some(eff) = &tr.effect_action {
@@ -2490,17 +2488,17 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                 PackageMember::ActionDef(a) => {
                     action_defs.push((pkg.name.clone(), a));
                     for s in &a.specializes {
-                        performed.insert(simple_name(s).to_string());
+                        performed.insert(last(s).to_string());
                     }
                     for sub in &a.subactions {
                         record_action_usage(sub, performed);
                     }
                     for ty in sysml_ir::performed_types(&a.body) {
-                        performed.insert(simple_name(ty).to_string());
+                        performed.insert(last(ty).to_string());
                     }
                     for st in &a.steps {
                         if let Some(ty) = &st.type_name {
-                            performed.insert(simple_name(ty).to_string());
+                            performed.insert(last(ty).to_string());
                         }
                     }
                 }
@@ -2525,7 +2523,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                     }
                     for tr in &sd.transitions {
                         if let Some(eff) = &tr.effect {
-                            performed.insert(simple_name(eff).to_string());
+                            performed.insert(last(eff).to_string());
                             push_ident_tokens(eff, performed);
                         }
                         if let Some(eff) = &tr.effect_action {

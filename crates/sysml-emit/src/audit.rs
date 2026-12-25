@@ -139,6 +139,10 @@ pub struct RequirementEvaluation {
 
 /// Evaluate every requirement definition's `require constraint`s on its own values.
 pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
+    sysml_ir::scope::analyze(model, evaluate_all)
+}
+
+fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
     use crate::expr_eval::{combine, evaluate_constraint, Evaluator, RequirementScope};
     let index = index_requirements(model);
     let ev = Evaluator::new(model);
@@ -345,6 +349,17 @@ pub fn audit_model_with_stdlib(
 }
 
 fn build_audit_report(
+    model: &Model,
+    verification: Option<&VerificationReport>,
+    val: crate::validate::ValidationReport,
+    strict: bool,
+) -> AuditReport {
+    sysml_ir::scope::analyze(model, |model| {
+        audit_report(model, verification, val, strict)
+    })
+}
+
+fn audit_report(
     model: &Model,
     verification: Option<&VerificationReport>,
     val: crate::validate::ValidationReport,

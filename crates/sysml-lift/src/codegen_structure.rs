@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last;
 
 use sysml_ir::*;
 
@@ -76,10 +77,6 @@ pub(crate) struct RustPath {
     pub ty: String,
 }
 
-fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
-}
-
 fn is_many(m: &Option<Multiplicity>) -> bool {
     m.as_ref()
         .is_some_and(|m| m.upper == "*" || m.lower.is_some())
@@ -113,7 +110,7 @@ impl<'a> Enums<'a> {
     }
 
     fn get(&self, ty: &str) -> Option<&(String, &'a EnumDef)> {
-        self.0.get(simple(ty))?.as_ref()
+        self.0.get(last(ty))?.as_ref()
     }
 
     pub fn path(&self, ty: &str) -> Option<&str> {
@@ -129,7 +126,7 @@ impl<'a> Enums<'a> {
 
     /// The Rust type of a lifted attribute.
     pub fn attribute_type(&self, a: &AttributeUsage) -> &str {
-        match a.type_name.as_deref().map(simple) {
+        match a.type_name.as_deref().map(last) {
             Some("Boolean") => "bool",
             Some("String") => "String",
             _ if a.subsets.iter().any(|s| s.contains("ISQ::")) => "Quantity<f64>",
@@ -196,14 +193,14 @@ impl<'a> Features<'a> {
         if !q.type_name.trim().is_empty() {
             return Some((q.type_name.clone(), q.conjugated));
         }
-        let name = q.redefines.first().map(|r| simple(r))?;
+        let name = q.redefines.first().map(|r| last(r))?;
         self.inherited_port(p, name, 0)
     }
 
     fn inherited_port(&self, p: &PartDef, name: &str, depth: usize) -> Option<(String, bool)> {
         let bases = p.specializes.iter().filter(|_| depth < 32);
         bases
-            .filter_map(|b| self.parts.get(simple(b)))
+            .filter_map(|b| self.parts.get(last(b)))
             .find_map(|base| {
                 let q = base.ports.iter().find(|q| q.name == name);
                 q.filter(|q| !q.type_name.trim().is_empty())
@@ -213,7 +210,7 @@ impl<'a> Features<'a> {
     }
 
     fn has_field(&self, part: &str, name: &str, depth: usize) -> bool {
-        let Some(p) = self.parts.get(simple(part)).filter(|_| depth < 32) else {
+        let Some(p) = self.parts.get(last(part)).filter(|_| depth < 32) else {
             return false;
         };
         let part_name = |u: &PartUsage| u.name.as_deref() == Some(name);
@@ -229,7 +226,7 @@ impl<'a> Features<'a> {
 
     fn step(&self, at: At<'a>, name: &str) -> Option<(String, At<'a>, String)> {
         let field = to_snake_ident(name);
-        let end = |ty: &str| Some((field.clone(), At::End, simple(ty).to_string()));
+        let end = |ty: &str| Some((field.clone(), At::End, last(ty).to_string()));
         match at {
             At::Part(p) => {
                 if let Some(a) = p
@@ -247,7 +244,7 @@ impl<'a> Features<'a> {
                     };
                 }
                 if let Some(q) = p.ports.iter().find(|q| q.name == name) {
-                    let at = self.ports.get(simple(&q.type_name));
+                    let at = self.ports.get(last(&q.type_name));
                     let at = at.map_or(At::End, |d| At::Port(d));
                     return Some((field, at, format!("port {}", q.type_name)));
                 }
@@ -256,7 +253,7 @@ impl<'a> Features<'a> {
                         .name
                         .as_deref()
                         .or(u.redefines.first().map(|r| r.as_str()));
-                    own.map(simple) == Some(name)
+                    own.map(last) == Some(name)
                 })?;
                 let at = self.of_usage(u);
                 let ty = u.type_names.first().cloned().unwrap_or_default();
@@ -283,13 +280,13 @@ impl<'a> Features<'a> {
         }
         let ty = u.type_names.first();
         let ty = ty.map(|t| self.variation_base(t).unwrap_or(t));
-        let def = ty.and_then(|t| self.parts.get(simple(t)));
+        let def = ty.and_then(|t| self.parts.get(last(t)));
         def.map_or(At::End, |d| At::Part(Box::new((*d).clone())))
     }
 
     /// What the choices of a variation have in common.
     pub fn variation_base(&self, ty: &str) -> Option<&'a str> {
-        let def = self.parts.get(simple(ty)).filter(|d| d.is_variation)?;
+        let def = self.parts.get(last(ty)).filter(|d| d.is_variation)?;
         def.specializes.first().map(String::as_str)
     }
 
@@ -313,7 +310,7 @@ impl<'a> Features<'a> {
         let ends = f.from.as_deref().zip(f.to.as_deref());
         let checked = owner.zip(ends).and_then(|(o, (a, b))| {
             let (a, b) = (self.resolve(o, a)?, self.resolve(o, b)?);
-            let ty = simple(f.item_type.as_deref()?);
+            let ty = last(f.item_type.as_deref()?);
             (a.ty == ty && b.ty == ty).then(|| to_pascal_ident(ty))
         });
         if let Some(of) = &f.item_type {
@@ -383,7 +380,7 @@ fn quoted(s: &str) -> String {
 }
 
 fn attribute_name(a: &AttributeUsage) -> Option<&str> {
-    let redefined = a.redefines.first().map(|r| simple(r));
+    let redefined = a.redefines.first().map(|r| last(r));
     a.name.as_deref().or(redefined)
 }
 
@@ -398,7 +395,7 @@ fn setting(a: &AttributeUsage) -> Option<String> {
     if *a != plain || a.redefines.len() != 1 {
         return None;
     }
-    let field = to_snake_ident(simple(&a.redefines[0]));
+    let field = to_snake_ident(last(&a.redefines[0]));
     let value = quoted(a.value.as_deref()?);
     Some(match &a.unit {
         Some(u) => format!("{field} = ({value}, {})", quoted(u)),

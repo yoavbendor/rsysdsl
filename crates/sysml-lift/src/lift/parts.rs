@@ -11,7 +11,7 @@ pub(super) fn is_attribute_metadata(u: &ast::Usage) -> bool {
         sysml_ir::BUDGET_ROLE_DEF,
         sysml_ir::BUDGET_TOTAL_DEF,
     ];
-    let name = type_of(u).and_then(|t| t.rsplit("::").next().map(str::to_string));
+    let name = type_of(u).map(|t| sysml_ir::names::last(&t).to_string());
     u.kind == ast::UsageKind::Metadata && name.is_some_and(|n| known.contains(&n.as_str()))
 }
 

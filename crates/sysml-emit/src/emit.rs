@@ -2,6 +2,7 @@
 
 use crate::behavior::{emit_arguments, emit_body};
 use std::fmt::Write;
+use sysml_ir::names::last;
 use sysml_ir::*;
 
 pub use sysml_ir::names::escape_sysml_name;
@@ -1839,11 +1840,7 @@ fn emit_verification_def(
     if !v.verifies.is_empty() {
         let _ = writeln!(out, "{}objective {{", indent(level + 1));
         for ver in &v.verifies {
-            let simple = ver
-                .requirement
-                .rsplit("::")
-                .next()
-                .unwrap_or(&ver.requirement);
+            let simple = last(&ver.requirement);
             if req_usages.contains(simple) {
                 let _ = write!(
                     out,

@@ -1,0 +1,87 @@
+//! Two definitions with the same name in different packages are two definitions, in every
+//! analysis. The models are those that gave wrong results in the architecture review of 2026-12-25.
+
+use sysml_emit::budget::BudgetLimits;
+use sysml_emit::expr_eval::Verdict;
+use sysml_ir::Model;
+
+const TWO_MOTORS: &str =
+    include_str!("../../../docs/plans/2026-12-25-architecture/probes/two_motors.sysml");
+const TWO_FORMULAS: &str =
+    include_str!("../../../docs/plans/2026-12-25-architecture/probes/two_formulas.sysml");
+const LIKE_LIBRARY: &str =
+    include_str!("../../../docs/plans/2026-12-25-architecture/probes/named_like_library.sysml");
+
+fn lift(sources: &[&str]) -> sysml_lift::LiftReport {
+    let unit = |(i, s): (usize, &&str)| (format!("{i}.sysml"), s.to_string());
+    let mut units: Vec<_> = sources.iter().enumerate().map(unit).collect();
+    let library = Model::new(sysml_std::std_packages());
+    units.push(("library.sysml".into(), sysml_emit::emit_model(&library)));
+    sysml_lift::lift_sysml_units(&units)
+}
+
+fn model(source: &str) -> Model {
+    let report = lift(&[source]);
+    assert_eq!(report.parse_errors, Vec::<String>::new());
+    report.model
+}
+
+/// The model with its packages in the other order: no result may depend on it.
+fn both_orders(source: &str) -> [Model; 2] {
+    let first = model(source);
+    let mut second = first.clone();
+    second.packages.reverse();
+    [first, second]
+}
+
+fn mass(model: &Model) -> f64 {
+    sysml_emit::budget::analyze_budgets(model, &BudgetLimits::default())
+        .mass
+        .total
+}
+
+#[test]
+fn each_motor_has_its_own_mass() {
+    for m in both_orders(TWO_MOTORS) {
+        assert_eq!(mass(&m), 101.0);
+    }
+}
+
+#[test]
+fn a_definition_named_like_the_library_one_it_specializes_counts() {
+    for m in both_orders(LIKE_LIBRARY) {
+        assert_eq!(mass(&m), 12.0);
+    }
+}
+
+#[test]
+fn each_requirement_uses_its_own_formula() {
+    for m in both_orders(TWO_FORMULAS) {
+        let evaluations = sysml_emit::audit::evaluate_requirements(&m);
+        let verdicts: Vec<_> = evaluations.iter().map(|e| e.verdict).collect();
+        assert_eq!(verdicts, [Verdict::Fail, Verdict::Fail], "{evaluations:#?}");
+    }
+}
+
+#[test]
+fn satisfying_one_requirement_does_not_satisfy_its_namesake() {
+    for m in both_orders(TWO_MOTORS) {
+        let matrix = sysml_emit::trace::build_trace_matrix("m", &m, None);
+        let by = |id: &str| {
+            let row = matrix.rows.iter().find(|r| r.req_id == id);
+            row.expect("a row").satisfied_by.clone()
+        };
+        assert_eq!(by("L-1"), ["Left::Motor"]);
+        assert_eq!(by("R-1"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_name_that_can_mean_two_definitions_is_an_error_with_both_paths() {
+    let both = "package Both { private import Left::*; private import Right::*;
+        part def Plant { part m : Motor; } }";
+    let errors = lift(&[TWO_MOTORS, both]).parse_errors;
+    let expected = "`Motor` in `Both::Plant` can mean `Left::Motor` or `Right::Motor`: \
+                    write the full name";
+    assert_eq!(errors, [expected]);
+}

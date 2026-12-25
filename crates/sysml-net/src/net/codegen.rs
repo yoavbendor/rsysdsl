@@ -10,6 +10,7 @@
 //! hand-written part has no SysML it came from, so [`rust_source`] refuses it.
 
 use sysml_dsl::ir::values::{nest, RustFields, RustLiteral};
+use sysml_ir::names::last;
 
 use super::import::ImportedPart;
 use super::*;
@@ -177,7 +178,7 @@ pub fn rust_source(net: &Network, fn_name: &str, source: &str) -> Result<String,
 /// The default name of the generated function for a system part: its last name segment in
 /// snake_case (`baseline8` -> `baseline8`, `NetSensorsRef` -> `net_sensors_ref`).
 pub fn fn_name_for(system: &str) -> String {
-    let last = system.rsplit("::").next().unwrap_or(system);
+    let last = last(system);
     let mut out = String::new();
     let mut prev_lower = false;
     for c in last.chars() {

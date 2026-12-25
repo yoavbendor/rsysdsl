@@ -9,8 +9,10 @@
 
 use std::borrow::Cow;
 
-use sysml_dsl::ir::index::{simple, DefRef, Index};
+use sysml_dsl::ir::index::{DefRef, Index};
+use sysml_dsl::ir::names::last;
 use sysml_dsl::ir::names::unescape_path;
+use sysml_dsl::ir::scope::unique_names;
 use sysml_dsl::ir::values::{Feature, Reader, SysmlValue};
 use sysml_dsl::ir::{ConnectionUsage, FlowUsage, Model, PartUsage, SatisfyStmt};
 
@@ -33,7 +35,8 @@ pub struct FromSysml {
 impl Network {
     /// Reads the system part of `model`.
     pub fn from_sysml(model: &Model, opts: &ElaborateOptions) -> Result<FromSysml, String> {
-        let ix = Index::new(model);
+        let scoped = unique_names(model);
+        let ix = Index::new(&scoped.model);
         // A variant (`part storm :> baseline8 { … }`) is its base system plus its own members.
         let root = resolve_variant(&ix, find_root(&ix, opts.root.as_deref())?, 0)?;
         let system = root.name.clone().unwrap_or_else(|| "system".into());
@@ -89,7 +92,7 @@ fn resolve_variant<'a>(
     depth: usize,
 ) -> Result<Cow<'a, PartUsage>, String> {
     let base = pu.subsets.first().and_then(|b| {
-        let named = |p: &&&PartUsage| p.name.as_deref() == Some(simple(b));
+        let named = |p: &&&PartUsage| p.name.as_deref() == Some(last(b));
         ix.system_parts.iter().find(named)
     });
     let Some(base) = base else {
@@ -155,7 +158,7 @@ impl Elements {
         all.satisfies = root.satisfies.clone();
         let mut chain: Vec<String> = root.type_names.iter().take(1).cloned().collect();
         while let Some(ty) = chain.pop() {
-            if let Some(DefRef::Part(d)) = ix.defs.get(simple(&ty)) {
+            if let Some(DefRef::Part(d)) = ix.defs.get(last(&ty)) {
                 all.add_links(ix, &d.connections);
                 all.add_streams(ix, &d.flows);
                 all.allocations.extend(d.allocations.iter().map(allocated));
@@ -397,7 +400,7 @@ fn allocate(allocations: &[(String, String)], net: &mut Network) {
 fn read_requirements(ix: &Index, satisfies: &[SatisfyStmt], net: &mut Network, r: &mut Reader) {
     let outer = std::mem::replace(&mut r.path, "requirement".into());
     for s in satisfies {
-        let Some(req) = ix.requirements.get(simple(&s.requirement)) else {
+        let Some(req) = ix.requirements.get(last(&s.requirement)) else {
             continue;
         };
         let Some(ty) = req.type_name.as_deref() else {

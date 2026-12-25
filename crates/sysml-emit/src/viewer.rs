@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use sysml_ir::names::last;
 use sysml_ir::{
     ActionDef, ActionUsage, AnalysisDef, AnalysisUsage, AttributeDef, AttributeUsage, CalcDef,
     ConnectionDef, ConnectionKind, ConnectionUsage, DirectedItem, Direction, EnumDef, InterfaceDef,
@@ -235,6 +236,10 @@ pub struct ViewerActivityState {
 
 /// Build the `ModelSnapshot` JSON payload for `runtime.js` from any `sysml_ir::Model`.
 pub fn build_viewer_snapshot(model: &Model, initial_view: ViewerView) -> ViewerSnapshot {
+    sysml_ir::scope::analyze(model, |model| snapshot(model, initial_view))
+}
+
+fn snapshot(model: &Model, initial_view: ViewerView) -> ViewerSnapshot {
     let mut ctx = SnapshotBuilder::new(model);
     let mut elements = Vec::with_capacity(model.packages.len());
     for pkg in &model.packages {
@@ -274,7 +279,7 @@ impl SnapshotBuilder {
     }
 
     fn resolve_port_direction(&self, port: &PortUsage) -> &'static str {
-        let simple = simple_name(&port.type_name);
+        let simple = last(&port.type_name);
         let base = self
             .port_directions
             .get(&port.type_name)
@@ -374,7 +379,7 @@ impl SnapshotBuilder {
         }
 
         for sup in &p.specializes {
-            let target = simple_name(sup);
+            let target = last(sup);
             let rel = ViewerRelationship {
                 kind: "specialization".to_string(),
                 source: p.name.clone(),
@@ -433,7 +438,7 @@ impl SnapshotBuilder {
         }
         for v in &p.variants {
             let mut vel = make_element(&v.name, "part");
-            let ty = simple_name(&v.type_name).to_string();
+            let ty = last(&v.type_name).to_string();
             vel.typing = Some(ty.clone());
             vel.typings.push(ty.clone());
             set_doc(&mut vel, v.doc.as_deref());
@@ -449,7 +454,7 @@ impl SnapshotBuilder {
                 .unwrap_or_else(|| "perform".to_string());
             let mut act = make_element(&act_name, "action");
             if let Some(ty) = perf.action_type.as_deref().or(perf.references.as_deref()) {
-                let target = simple_name(ty);
+                let target = last(ty);
                 act.typing = Some(target.to_string());
                 act.typings.push(target.to_string());
                 self.push_rel("allocation", &p.name, target, Some("perform".to_string()));
@@ -477,19 +482,19 @@ impl SnapshotBuilder {
         }
         for sat in &p.satisfies {
             let source = sat.by.as_deref().unwrap_or(&p.name);
-            let target = simple_name(&sat.requirement);
+            let target = last(&sat.requirement);
             self.push_rel("satisfy", source, target, Some("satisfy".to_string()));
         }
         for ver in &p.verifies {
             let source = ver.by.as_deref().unwrap_or(&p.name);
-            let target = simple_name(&ver.requirement);
+            let target = last(&ver.requirement);
             self.push_rel("verify", source, target, Some("verify".to_string()));
         }
         for r in &p.refinements {
             self.push_rel(
                 "dependency",
-                simple_name(&r.client),
-                simple_name(&r.supplier),
+                last(&r.client),
+                last(&r.supplier),
                 Some("refine".to_string()),
             );
         }
@@ -507,11 +512,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&name, "part");
         set_doc(&mut el, p.doc.as_deref());
 
-        let typings: Vec<String> = p
-            .type_names
-            .iter()
-            .map(|t| simple_name(t).to_string())
-            .collect();
+        let typings: Vec<String> = p.type_names.iter().map(|t| last(t).to_string()).collect();
         if let Some(first) = typings.first() {
             el.typing = Some(first.clone());
             el.attributes.insert(
@@ -563,7 +564,7 @@ impl SnapshotBuilder {
                 .unwrap_or_else(|| "perform".to_string());
             let mut act = make_element(&act_name, "action");
             if let Some(ty) = perf.action_type.as_deref().or(perf.references.as_deref()) {
-                let target = simple_name(ty);
+                let target = last(ty);
                 act.typing = Some(target.to_string());
                 act.typings.push(target.to_string());
                 self.push_rel("allocation", &name, target, Some("perform".to_string()));
@@ -593,7 +594,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&p.name, kind);
         set_doc(&mut el, p.doc.as_deref());
         for ty in &p.type_names {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             if el.typing.is_none() {
                 el.typing = Some(simple.clone());
             }
@@ -618,7 +619,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&p.name, "port def");
         set_doc(&mut el, p.doc.as_deref());
         for sup in &p.specializes {
-            self.push_rel("specialization", &p.name, simple_name(sup), None);
+            self.push_rel("specialization", &p.name, last(sup), None);
         }
         for item in &p.items {
             el.children.push(self.convert_directed_item(item));
@@ -632,7 +633,7 @@ impl SnapshotBuilder {
     fn convert_port_usage(&self, p: &PortUsage) -> ViewerElement {
         let mut el = make_element(&p.name, "port");
         set_doc(&mut el, p.doc.as_deref());
-        let ty = simple_name(&p.type_name).to_string();
+        let ty = last(&p.type_name).to_string();
         let display_ty = if p.conjugated {
             format!("~{ty}")
         } else {
@@ -660,7 +661,7 @@ impl SnapshotBuilder {
     fn convert_directed_item(&self, item: &DirectedItem) -> ViewerElement {
         let mut el = make_element(&item.name, "item");
         set_doc(&mut el, item.doc.as_deref());
-        let ty = simple_name(&item.type_name).to_string();
+        let ty = last(&item.type_name).to_string();
         el.typing = Some(ty.clone());
         el.typings.push(ty.clone());
         el.attributes
@@ -684,14 +685,14 @@ impl SnapshotBuilder {
         let mut el = make_element(&i.name, "interface def");
         set_doc(&mut el, i.doc.as_deref());
         for sup in &i.specializes {
-            self.push_rel("specialization", &i.name, simple_name(sup), None);
+            self.push_rel("specialization", &i.name, last(sup), None);
         }
         for attr in &i.attributes {
             el.children.push(self.convert_attribute_usage(attr));
         }
         for end in &i.ends {
             let mut end_el = make_element(&end.name, "end");
-            let ty = simple_name(&end.type_name).to_string();
+            let ty = last(&end.type_name).to_string();
             end_el.typing = Some(ty.clone());
             end_el.typings.push(ty.clone());
             end_el.attributes.insert(
@@ -707,11 +708,11 @@ impl SnapshotBuilder {
         let mut el = make_element(&c.name, "connection def");
         set_doc(&mut el, c.doc.as_deref());
         for sup in &c.specializes {
-            self.push_rel("specialization", &c.name, simple_name(sup), None);
+            self.push_rel("specialization", &c.name, last(sup), None);
         }
         for end in &c.ends {
             let mut end_el = make_element(&end.name, "end");
-            let ty = simple_name(&end.type_name).to_string();
+            let ty = last(&end.type_name).to_string();
             end_el.typing = Some(ty.clone());
             end_el.typings.push(ty);
             el.children.push(end_el);
@@ -723,7 +724,7 @@ impl SnapshotBuilder {
         let label = c
             .name
             .clone()
-            .or_else(|| c.type_name.as_deref().map(|t| simple_name(t).to_string()))
+            .or_else(|| c.type_name.as_deref().map(|t| last(t).to_string()))
             .unwrap_or_else(|| "connect".to_string());
         if let (Some(from), Some(to)) = (&c.from, &c.to) {
             let rel_kind = match c.kind {
@@ -738,7 +739,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&i.name, "item def");
         set_doc(&mut el, i.doc.as_deref());
         for sup in &i.specializes {
-            self.push_rel("specialization", &i.name, simple_name(sup), None);
+            self.push_rel("specialization", &i.name, last(sup), None);
         }
         for attr in &i.attributes {
             el.children.push(self.convert_attribute_usage(attr));
@@ -759,7 +760,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&a.name, "attribute def");
         set_doc(&mut el, a.doc.as_deref());
         for sup in &a.specializes {
-            self.push_rel("specialization", &a.name, simple_name(sup), None);
+            self.push_rel("specialization", &a.name, last(sup), None);
         }
         for attr in &a.attributes {
             el.children.push(self.convert_attribute_usage(attr));
@@ -778,7 +779,7 @@ impl SnapshotBuilder {
         el.short_name = a.short_name.clone();
         set_doc(&mut el, a.doc.as_deref());
         if let Some(ty) = &a.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple.clone());
             el.attributes
@@ -808,13 +809,13 @@ impl SnapshotBuilder {
         let mut el = make_element(&a.name, "action def");
         set_doc(&mut el, a.doc.as_deref());
         for sup in &a.specializes {
-            self.push_rel("specialization", &a.name, simple_name(sup), None);
+            self.push_rel("specialization", &a.name, last(sup), None);
         }
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
         for param in &a.params {
             let mut pel = make_element(&param.name, "attribute");
-            let ty = simple_name(&param.type_name).to_string();
+            let ty = last(&param.type_name).to_string();
             pel.typing = Some(ty.clone());
             pel.typings.push(ty.clone());
             pel.attributes
@@ -840,7 +841,7 @@ impl SnapshotBuilder {
             if !a.subactions.iter().any(|s| s.name == step.name) {
                 let mut sel = make_element(&step.name, "action");
                 if let Some(ty) = &step.type_name {
-                    let simple = simple_name(ty).to_string();
+                    let simple = last(ty).to_string();
                     sel.typing = Some(simple.clone());
                     sel.typings.push(simple);
                 }
@@ -850,8 +851,8 @@ impl SnapshotBuilder {
         for r in &a.refinements {
             self.push_rel(
                 "dependency",
-                simple_name(&r.client),
-                simple_name(&r.supplier),
+                last(&r.client),
+                last(&r.supplier),
                 Some("refine".to_string()),
             );
         }
@@ -962,7 +963,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&a.name, "action");
         set_doc(&mut el, a.doc.as_deref());
         if let Some(ty) = &a.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple);
         }
@@ -975,11 +976,11 @@ impl SnapshotBuilder {
         if let Some(subject) = &s.subject_type {
             el.attributes.insert(
                 "subject".to_string(),
-                serde_json::Value::String(simple_name(subject).to_string()),
+                serde_json::Value::String(last(subject).to_string()),
             );
         }
         for sup in &s.specializes {
-            self.push_rel("specialization", &s.name, simple_name(sup), None);
+            self.push_rel("specialization", &s.name, last(sup), None);
         }
         if let Some(first) = s.states.first() {
             self.push_rel("transition", "__sysml_initial__", &first.name, None);
@@ -999,7 +1000,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&s.name, kind);
         set_doc(&mut el, s.doc.as_deref());
         if let Some(ty) = &s.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple);
         }
@@ -1100,7 +1101,7 @@ impl SnapshotBuilder {
         }
         if let Some(subj) = &r.subject {
             let mut sel = make_element(&subj.name, "subject");
-            let ty = simple_name(&subj.type_name).to_string();
+            let ty = last(&subj.type_name).to_string();
             sel.typing = Some(ty.clone());
             sel.typings.push(ty.clone());
             el.children.push(sel);
@@ -1110,13 +1111,13 @@ impl SnapshotBuilder {
             el.children.push(self.convert_attribute_usage(attr));
         }
         for sup in &r.specializes {
-            self.push_rel("specialization", &r.name, simple_name(sup), None);
+            self.push_rel("specialization", &r.name, last(sup), None);
         }
         for rf in &r.refinements {
             self.push_rel(
                 "dependency",
-                simple_name(&rf.client),
-                simple_name(&rf.supplier),
+                last(&rf.client),
+                last(&rf.supplier),
                 Some("refine".to_string()),
             );
         }
@@ -1138,7 +1139,7 @@ impl SnapshotBuilder {
         }
         set_doc(&mut el, r.doc.as_deref());
         if let Some(ty) = &r.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple);
         }
@@ -1151,7 +1152,7 @@ impl SnapshotBuilder {
             self.push_rel(
                 "satisfy",
                 source,
-                simple_name(&sat.requirement),
+                last(&sat.requirement),
                 Some("satisfy".to_string()),
             );
         }
@@ -1160,7 +1161,7 @@ impl SnapshotBuilder {
             self.push_rel(
                 "verify",
                 source,
-                simple_name(&ver.requirement),
+                last(&ver.requirement),
                 Some("verify".to_string()),
             );
         }
@@ -1175,7 +1176,7 @@ impl SnapshotBuilder {
             self.push_rel(
                 "verify",
                 source,
-                simple_name(&ver.requirement),
+                last(&ver.requirement),
                 Some("verify".to_string()),
             );
         }
@@ -1194,7 +1195,7 @@ impl SnapshotBuilder {
         }
         for p in &c.params {
             let mut pel = make_element(&p.name, "attribute");
-            let ty = simple_name(&p.type_name).to_string();
+            let ty = last(&p.type_name).to_string();
             pel.typing = Some(ty.clone());
             pel.typings.push(ty.clone());
             pel.attributes
@@ -1208,7 +1209,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&a.name, "action def");
         set_doc(&mut el, a.doc.as_deref());
         for sup in &a.specializes {
-            self.push_rel("specialization", &a.name, simple_name(sup), None);
+            self.push_rel("specialization", &a.name, last(sup), None);
         }
         el
     }
@@ -1217,7 +1218,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&a.name, "action");
         set_doc(&mut el, a.doc.as_deref());
         if let Some(ty) = &a.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple);
         }
@@ -1228,7 +1229,7 @@ impl SnapshotBuilder {
         let mut el = make_element(&v.name, "view");
         set_doc(&mut el, v.doc.as_deref());
         if let Some(ty) = &v.type_name {
-            let simple = simple_name(ty).to_string();
+            let simple = last(ty).to_string();
             el.typing = Some(simple.clone());
             el.typings.push(simple);
         }
@@ -1291,11 +1292,6 @@ fn direction_str(d: Direction) -> &'static str {
         Direction::Out => "out",
         Direction::InOut => "inout",
     }
-}
-
-fn simple_name(raw: &str) -> &str {
-    let trimmed = raw.trim().trim_start_matches('~').trim();
-    trimmed.rsplit("::").next().unwrap_or(trimmed).trim()
 }
 
 fn is_stdlib_package(pkg: &str) -> bool {

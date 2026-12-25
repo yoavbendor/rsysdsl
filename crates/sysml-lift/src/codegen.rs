@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_ir::names::last;
 use sysml_ir::*;
 
 mod package;
@@ -389,7 +390,7 @@ fn collect_external_refs(
     stubs: &mut BTreeMap<String, DefCategory>,
 ) {
     let mut check = |raw: &str, cat: DefCategory| {
-        let simple = raw.rsplit("::").next().unwrap_or(raw).trim();
+        let simple = last(raw);
         if simple.is_empty()
             || matches!(
                 simple,
@@ -637,7 +638,7 @@ fn kind_key(name: &str, cat: DefCategory) -> String {
 
 /// [`rust_type_for_sysml`] for a definition of a known kind.
 fn rust_type_as(cat: DefCategory, raw: &str, global_defs: &GlobalDefs) -> String {
-    let simple = raw.rsplit("::").next().unwrap_or(raw).trim();
+    let simple = last(raw);
     if global_defs.get(simple).is_some_and(|d| d.2 != cat) {
         if let Some((module, ident, _)) = global_defs.get(&kind_key(simple, cat)) {
             return format!("crate::{module}::{ident}");
@@ -647,7 +648,7 @@ fn rust_type_as(cat: DefCategory, raw: &str, global_defs: &GlobalDefs) -> String
 }
 
 fn rust_type_for_sysml(raw: &str, global_defs: &GlobalDefs) -> String {
-    let simple = raw.rsplit("::").next().unwrap_or(raw).trim();
+    let simple = last(raw);
     match simple {
         "Real" | "RatioValue" => "f64".to_string(),
         "Integer" | "Natural" => "i64".to_string(),
@@ -1032,7 +1033,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
                 "        #[sysml::name = \"{}\"]",
                 escape_rust_str(&it.name)
             );
-            let rty = to_pascal_ident(it.type_name.rsplit("::").next().unwrap_or(&it.type_name));
+            let rty = to_pascal_ident(last(&it.type_name));
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
         for a in &p.attributes {
@@ -1069,7 +1070,7 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
             "        #[sysml::name = \"{}\"]",
             escape_rust_str(&end.name)
         );
-        let base_ty = to_pascal_ident(end.type_name.rsplit("::").next().unwrap_or(&end.type_name));
+        let base_ty = to_pascal_ident(last(&end.type_name));
         let rty = if end.conjugated {
             format!("Conjugated<{base_ty}>")
         } else {
@@ -1086,7 +1087,7 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
 
 fn emit_rust_specializes(bases: &[String], out: &mut String) {
     if !bases.is_empty() {
-        let names = bases.iter().map(|b| b.rsplit("::").next().unwrap_or(b));
+        let names = bases.iter().map(|b| last(b));
         let names: Vec<_> = names.map(to_pascal_ident).collect();
         let _ = writeln!(out, "    #[sysml::specializes({})]", names.join(", "));
     }
@@ -1129,7 +1130,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
                 "        #[sysml::name = \"{}\"]",
                 escape_rust_str(&e.name)
             );
-            let rty = to_pascal_ident(e.type_name.rsplit("::").next().unwrap_or(&e.type_name));
+            let rty = to_pascal_ident(last(&e.type_name));
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
         let _ = writeln!(out, "    }}");
@@ -1151,14 +1152,14 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
     emit_rust_specializes(&a.specializes, out);
     for step in &a.steps {
         if let Some(st) = &step.type_name {
-            let sty = to_pascal_ident(st.rsplit("::").next().unwrap_or(st));
+            let sty = to_pascal_ident(last(st));
             let _ = writeln!(out, "    #[sysml::step({}: {sty})]", step.name);
         }
     }
     for s in &a.subactions {
         let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&s.name))];
         if let Some(t) = &s.type_name {
-            let ty = to_pascal_ident(t.rsplit("::").next().unwrap_or(t));
+            let ty = to_pascal_ident(last(t));
             opts.push(format!("action = {ty}"));
         }
         if let Some(m) = &s.multiplicity {
@@ -1201,7 +1202,7 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
                 "Integer" => "i64".to_string(),
                 "Real" => "f64".to_string(),
                 "String" => "String".to_string(),
-                other => to_pascal_ident(other.rsplit("::").next().unwrap_or(other)),
+                other => to_pascal_ident(last(other)),
             };
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
@@ -1229,7 +1230,7 @@ fn emit_rust_state_def(s: &StateDef, out: &mut String) {
             .iter()
             .map(|st| {
                 if let Some(ty) = &st.type_name {
-                    let rty = to_pascal_ident(ty.rsplit("::").next().unwrap_or(ty));
+                    let rty = to_pascal_ident(last(ty));
                     format!("{}: {rty}", st.name)
                 } else {
                     st.name.clone()
@@ -1287,12 +1288,7 @@ fn emit_rust_requirement_def(
         let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
     }
     if let Some(subj) = &r.subject {
-        let st = to_pascal_ident(
-            subj.type_name
-                .rsplit("::")
-                .next()
-                .unwrap_or(&subj.type_name),
-        );
+        let st = to_pascal_ident(last(&subj.type_name));
         let _ = writeln!(
             out,
             "    #[sysml::subject(name = \"{}\", ty = {st})]",
@@ -1345,7 +1341,7 @@ fn emit_rust_specification(ru: &RequirementUsage, global_defs: &GlobalDefs, out:
     );
     if let Some(subj) = &ru.subject {
         let is_part = global_defs
-            .get(subj.type_name.rsplit("::").next().unwrap_or(""))
+            .get(last(&subj.type_name))
             .is_none_or(|d| d.2 == DefCategory::Part);
         let st = match is_part {
             true => rust_type_for_sysml(&subj.type_name, global_defs),
@@ -1422,7 +1418,7 @@ fn rust_pl_attr(
     global_defs: &GlobalDefs,
 ) -> (Option<String>, usize) {
     let ty = |s: &str| rust_type_for_sysml(s, global_defs);
-    let simple = |s: &String| s.rsplit("::").next().unwrap_or(s).to_string();
+    let simple = |s: &String| last(s).to_string();
     let mut args: Vec<String> = Vec::new();
     let list = |key: &str, v: &[String]| -> Option<String> {
         (!v.is_empty()).then(|| {
@@ -1823,7 +1819,7 @@ fn lifted_attr_needs_dimensionless(a: &AttributeUsage) -> bool {
     match a.type_name.as_deref() {
         None => true,
         Some(t) => matches!(
-            t.rsplit("::").next().unwrap_or(t),
+            last(t),
             "Real" | "Integer" | "Natural" | "Rational" | "Number" | "Positive" | "NumericalValue"
         ),
     }

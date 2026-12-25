@@ -75,7 +75,7 @@ impl<'a> Behaviors<'a> {
     /// The type of a number, a Boolean or a value of an enumeration.
     fn value_type(&self, sysml: &str) -> Res<Ty> {
         match self.enums.path(sysml) {
-            Some(_) => Ok(Ty::Enum(simple(sysml).to_string())),
+            Some(_) => Ok(Ty::Enum(sysml_ir::names::last(sysml).to_string())),
             None => number_type(sysml),
         }
     }
@@ -218,10 +218,13 @@ impl<'a> Behaviors<'a> {
                     arguments,
                     ..
                 } => {
-                    let Some(callee) = self.actions.get(simple(t)) else {
+                    let Some(callee) = self.actions.get(sysml_ir::names::last(t)) else {
                         continue;
                     };
-                    for arg in arguments.iter().filter(|a| simple(&a.value) == to) {
+                    for arg in arguments
+                        .iter()
+                        .filter(|a| sysml_ir::names::last(&a.value) == to)
+                    {
                         self.received(&callee.body, &arg.name, found)?;
                     }
                 }
@@ -245,7 +248,7 @@ impl<'a> Behaviors<'a> {
             if p.subsets.is_some() || p.multiplicity.is_some() {
                 return Err(format!("parameter `{}` is not a plain number", p.name));
             }
-            let part = simple(&p.type_name);
+            let part = sysml_ir::names::last(&p.type_name);
             let ty = match self.attributes.contains_key(part) {
                 true => Ty::Def(part.to_string()),
                 false => self.value_type(part)?,
@@ -319,7 +322,10 @@ impl<'a> Behaviors<'a> {
             options.push("unstated_start".to_string());
         }
         if let Some(t) = &s.subject_type {
-            options.push(format!("subject = {}", to_pascal_ident(simple(t))));
+            options.push(format!(
+                "subject = {}",
+                to_pascal_ident(sysml_ir::names::last(t))
+            ));
         }
         let options = match options.is_empty() {
             true => String::new(),
@@ -329,7 +335,10 @@ impl<'a> Behaviors<'a> {
         emit_rust_tbd_attrs(&s.tbd, "    ", &mut out);
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&s.name));
         if !s.specializes.is_empty() {
-            let bases = s.specializes.iter().map(|b| to_pascal_ident(simple(b)));
+            let bases = s
+                .specializes
+                .iter()
+                .map(|b| to_pascal_ident(sysml_ir::names::last(b)));
             let bases = bases.collect::<Vec<_>>().join(", ");
             let _ = writeln!(out, "    #[sysml::specializes({bases})]");
         }
@@ -370,7 +379,7 @@ impl<'a> Behaviors<'a> {
             let _ = writeln!(out, "        #[sysml::name = \"{name}\"]");
         }
         if let Some(t) = &state.type_name {
-            let ty = to_pascal_ident(simple(t));
+            let ty = to_pascal_ident(sysml_ir::names::last(t));
             let _ = writeln!(out, "        #[sysml::state_type({ty})]");
         }
         for (key, action) in [
@@ -403,11 +412,11 @@ impl<'a> Behaviors<'a> {
         let mut code = Code::new(self, &machine.name);
         code.in_guard = true;
         if let Some(t) = &machine.subject_type {
-            let ty = Ty::Def(simple(t).to_string());
+            let ty = Ty::Def(sysml_ir::names::last(t).to_string());
             code.names.insert("target".into(), ("subject".into(), ty));
         }
         if let Some(item) = event.and_then(|t| t.trigger.as_ref()) {
-            let ty = Ty::Def(simple(item).to_string());
+            let ty = Ty::Def(sysml_ir::names::last(item).to_string());
             let payload = event.and_then(|t| t.trigger_payload_name.clone());
             let payload = payload.unwrap_or_else(|| "payload".into());
             code.names.insert(payload, ("event".into(), ty));
@@ -422,12 +431,15 @@ impl<'a> Behaviors<'a> {
         }
         let scope = self.machine_scope(machine, Some(t));
         if let Some(item) = &t.trigger {
-            if !self.attributes.contains_key(simple(item)) {
+            if !self.attributes.contains_key(sysml_ir::names::last(item)) {
                 return Err(format!(
                     "`{item}`, which it accepts, is not an item of the model"
                 ));
             }
-            args.push(format!("on = {}", to_pascal_ident(simple(item))));
+            args.push(format!(
+                "on = {}",
+                to_pascal_ident(sysml_ir::names::last(item))
+            ));
         }
         match &t.timing {
             None => {}
@@ -528,7 +540,7 @@ impl<'b> Code<'b> {
     }
 
     fn param(&mut self, p: &ActionParam, body: &[BodyStep]) -> Res<String> {
-        let ty = match simple(&p.type_name) {
+        let ty = match sysml_ir::names::last(&p.type_name) {
             "Occurrence" => Ty::Receiver,
             t => self
                 .all
@@ -672,7 +684,10 @@ impl<'b> Code<'b> {
                 arguments,
                 body,
             } if body.is_empty() => {
-                let n = self.performed.entry(simple(def).to_string()).or_default();
+                let n = self
+                    .performed
+                    .entry(sysml_ir::names::last(def).to_string())
+                    .or_default();
                 *n += 1;
                 let n = *n;
                 let call = self.call(name, def, arguments, n)?;
@@ -692,7 +707,7 @@ impl<'b> Code<'b> {
 
     /// The `n`th use of the action `def` as a call.
     fn call(&self, name: &str, def: &str, arguments: &[Argument], n: usize) -> Res<String> {
-        let def = simple(def);
+        let def = sysml_ir::names::last(def);
         let Some(action) = self.all.actions.get(def) else {
             return Err(format!("`{def}` is not an action of the model"));
         };
@@ -984,9 +999,10 @@ impl<'b> Code<'b> {
         }
         let parts = self.all.parts.get(def).copied().unwrap_or_default();
         match parts.iter().find(|p| p.name.as_deref() == Some(name)) {
-            Some(p) if p.multiplicity.is_none() && p.type_names.len() == 1 => {
-                Ok((rust, Ty::Def(simple(&p.type_names[0]).to_string())))
-            }
+            Some(p) if p.multiplicity.is_none() && p.type_names.len() == 1 => Ok((
+                rust,
+                Ty::Def(sysml_ir::names::last(&p.type_names[0]).to_string()),
+            )),
             _ => Err(format!("`{def}` has no `{name}` of its own")),
         }
     }
@@ -1043,7 +1059,7 @@ fn precedence(op: BinaryOp) -> u8 {
 }
 
 fn number_type(sysml: &str) -> Res<Ty> {
-    match simple(sysml) {
+    match sysml_ir::names::last(sysml) {
         "Real" | "RatioValue" => Ok(Ty::Real),
         "Integer" | "Natural" => Ok(Ty::Int),
         "Boolean" => Ok(Ty::Bool),
@@ -1105,11 +1121,6 @@ fn lower_first(s: &str) -> String {
     let mut c = s.chars();
     let first = c.next().map(|f| f.to_ascii_lowercase());
     first.into_iter().chain(c).collect()
-}
-
-/// `A::B` -> `B`.
-fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
 }
 
 fn last(q: &ast::QualifiedName) -> &str {

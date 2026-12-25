@@ -7,6 +7,7 @@
 //! dimension comes from its unit via the closed SI table (`sysml_core::units`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_core::units::parse_unit;
@@ -106,16 +107,12 @@ impl EffectiveAttr {
     }
 }
 
-fn simple(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name).trim()
-}
-
-/// Feature key of an attribute: its name, or the (simple) name of what it redefines.
+/// Feature key of an attribute: its name, or the (last) name of what it redefines.
 pub fn attr_key(a: &AttributeUsage) -> Option<String> {
     a.name
         .as_deref()
         .or_else(|| a.redefines.first().map(String::as_str))
-        .map(|n| simple(n).to_string())
+        .map(|n| last(n).to_string())
 }
 
 fn parse_number(raw: &str) -> Option<f64> {
@@ -162,7 +159,7 @@ impl<'a> RoleIndex<'a> {
     }
 
     pub fn get(&self, name: &str) -> Option<&'a PartDef> {
-        self.defs.get(simple(name)).copied()
+        self.defs.get(last(name)).copied()
     }
 
     /// `def` followed by its ancestors, nearest first (breadth-first, cycle-safe).
@@ -258,12 +255,12 @@ pub struct EffectivePart<'a> {
     pub nested_parts: Vec<&'a PartUsage>,
 }
 
-/// Feature key of a part usage: its name, or the (simple) name of what it redefines.
+/// Feature key of a part usage: its name, or the (last) name of what it redefines.
 pub fn part_key(p: &PartUsage) -> Option<String> {
     p.name
         .as_deref()
         .or_else(|| p.redefines.first().map(String::as_str))
-        .map(|n| simple(n).to_string())
+        .map(|n| last(n).to_string())
 }
 
 /// Merge `usages` (less derived than what `out` already holds) into `out` by feature key.
