@@ -2,7 +2,7 @@
 //! (`:> x`, `[2]`, `= 1`) that the model has no place for. The element is read without them, so they are
 //! listed as not read.
 
-use super::*;
+use super::{statements, *};
 use ast::{DefKind, FeatureSpecialization, MemberKind, UsageKind, Visibility};
 
 /// What holds the members.
@@ -11,14 +11,20 @@ pub(super) enum Holder {
     ActionDef,
     /// An action, a perform, a loop or a state: its parameters are arguments.
     Behavior,
+    /// The body of an `if` or a loop.
+    Block,
     Calc,
     Analysis,
     PartDef,
+    /// A part that is used, or a snapshot of one: these have snapshots and time slices.
+    Part,
     MetadataDef,
     ConnectionDef,
     InterfaceDef,
     /// A connection or an interface that is used.
     Link,
+    /// Metadata or `satisfy`: its members give values to attributes.
+    Values,
     Enum,
     Other,
 }
@@ -44,27 +50,52 @@ impl LifterCtx {
                 continue;
             }
             let mut lost = lost_words(m, holder);
-            if let Some(u) = declared(m) {
-                lost.extend(usage_words(m, u, holder));
-                lost.extend(lost_parts(m, u, holder));
-            }
             lost.extend(lost_visibility(m, holder));
+            if let Some(u) = declared(m) {
+                lost.extend(lost_in_usage(m, u, holder));
+            }
             for word in lost {
                 let detail = format!("the element is read without its `{word}`");
                 self.record(at, m.span.start, "word", detail);
             }
-            let (body, holder) = match &m.kind {
-                MemberKind::Usage(u) => (&u.body, usage_holder(u.kind)),
+            match &m.kind {
+                MemberKind::Usage(u) => self.report_inside(at, u, usage_holder(u)),
                 MemberKind::StateSubaction {
                     action: Some(u), ..
-                } => (&u.body, Holder::Behavior),
-                MemberKind::Objective(u) => (&u.body, Holder::Other),
-                MemberKind::Definition(d) => (&d.body, def_holder(d.kind)),
-                _ => continue,
-            };
-            self.report_words(at, body.as_deref().unwrap_or_default(), holder);
+                } => self.report_inside(at, u, Holder::Behavior),
+                MemberKind::Objective(u) => self.report_inside(at, u, Holder::Other),
+                MemberKind::Definition(d) => {
+                    let body = d.body.as_deref().unwrap_or_default();
+                    self.report_words(at, body, def_holder(d.kind));
+                }
+                _ => {}
+            }
         }
     }
+
+    /// The members of `u`, and of the actions in it.
+    fn report_inside(&mut self, at: Place, u: &ast::Usage, holder: Holder) {
+        self.report_words(at, u.body.as_deref().unwrap_or_default(), holder);
+        for action in statements::inner_actions(u) {
+            let holder = match u.kind {
+                UsageKind::Transition => Holder::Behavior,
+                _ => Holder::Block,
+            };
+            self.report_inside(at, action, holder);
+        }
+    }
+}
+
+/// Everything about `u` that has no place in the model, but for its members. `m` is the member that
+/// holds it.
+fn lost_in_usage(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static str> {
+    let mut lost = usage_words(m, u, holder);
+    lost.extend(lost_parts(m, u, holder));
+    lost.extend(statements::lost_in_statement(u));
+    for action in statements::inner_actions(u) {
+        lost.extend(lost_in_usage(m, action, Holder::Behavior));
+    }
+    lost
 }
 
 fn def_holder(kind: DefKind) -> Holder {
@@ -82,13 +113,16 @@ fn def_holder(kind: DefKind) -> Holder {
     }
 }
 
-fn usage_holder(kind: UsageKind) -> Holder {
+fn usage_holder(u: &ast::Usage) -> Holder {
     use UsageKind::*;
-    match kind {
+    match u.kind {
+        _ if u.prefix.portion.is_some() => Holder::Part,
         Action | Perform | State | Exhibit | IfNode | WhileLoop | ForLoop => Holder::Behavior,
         Calc | Constraint => Holder::Calc,
         Analysis => Holder::Analysis,
         Connection | Interface => Holder::Link,
+        Metadata | Satisfy => Holder::Values,
+        Part => Holder::Part,
         _ => Holder::Other,
     }
 }
@@ -97,7 +131,8 @@ fn usage_holder(kind: UsageKind) -> Holder {
 fn declared(m: &ast::Member) -> Option<&ast::Usage> {
     match &m.kind {
         MemberKind::Usage(u) | MemberKind::Subject(u) | MemberKind::Return(u) => Some(u),
-        MemberKind::RequirementVerification(u) => Some(u),
+        MemberKind::RequirementVerification(u) | MemberKind::Objective(u) => Some(u),
+        MemberKind::RequirementConstraint { usage, .. } => Some(usage),
         MemberKind::StateSubaction { action, .. } => action.as_ref(),
         _ => None,
     }
@@ -112,14 +147,20 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
     const DEFAULT: &str = "default";
     const ONE: &str = "one :>";
     Some(match (&m.kind, u.kind, holder) {
-        (MemberKind::Subject(_), ..) => &[],
+        _ if is_portion(u, holder) => &["second type", ":>", ":>>", "[n]"],
+        (MemberKind::Subject(_) | MemberKind::Objective(_), ..) => &[],
         (MemberKind::Return(_), ..) => &["[n]", VALUE, ONE],
         (MemberKind::RequirementVerification(_), ..) => &["::>"],
+        (MemberKind::RequirementConstraint { .. }, ..) | (_, AssertConstraint, _) => &[],
         (_, Default | Enum, Holder::Enum) => &[],
-        (_, Default | Part | Port, Holder::InterfaceDef) if u.prefix.is_end => &["[n]"],
+        (_, _, Holder::InterfaceDef) if u.prefix.is_end => &["[n]"],
+        (_, Part, Holder::PartDef) if u.prefix.is_variant => &[],
         (_, Part | Ref | Default, Holder::ConnectionDef) if !is_attribute(u) => &[":>", "[n]"],
         (_, _, Holder::ActionDef) if u.prefix.direction.is_some() => &[],
-        (_, Attribute, Holder::ActionDef | Holder::Behavior) => &[VALUE],
+        // `in :>> x = 1`: `x` is the name of the argument.
+        _ if is_argument(u, holder) && u.declaration.id.name.is_none() => &[":>>", VALUE],
+        _ if is_argument(u, holder) => &[VALUE],
+        (_, Attribute, Holder::ActionDef | Holder::Behavior | Holder::Block) => &[VALUE],
         (_, Default, Holder::Behavior) => &[":>", ":>>", "::>", "[n]", VALUE],
         (_, Attribute | Default, Holder::Analysis) => &[":>", ":>>", "[n]", VALUE, DEFAULT],
         (_, Attribute | Default, Holder::Calc)
@@ -133,8 +174,11 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, Attribute | Default | Enum, _) => &[":>", ":>>", "[n]", VALUE, DEFAULT, ":="],
         (_, Part | Ref, _) => &["second type", ":>", ":>>", "[n]", VALUE, DEFAULT],
         (_, Item | Port, _) => &[":>", ":>>", "[n]"],
-        (_, Occurrence, _) => &["second type", ":>", ":>>", "[n]"],
-        (_, Action | Perform, _) => &[":>", ":>>", "[n]", "::>"],
+        (_, Action | Perform | Accept | Send | Assign | IfNode | WhileLoop | ForLoop, _) => {
+            &[":>", ":>>", "[n]", "::>"]
+        }
+        (_, Fork | Join | Merge | Decide | Succession | Transition, _) => &[],
+        (_, Allocation | Binding, _) => &[],
         (_, State | Exhibit, _) => &[],
         (_, Requirement, _) => &[":>", "[n]"],
         (_, Connection | Interface | Flow, _) => &[":>", "[n]"],
@@ -142,6 +186,56 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, Calc | Analysis | View, _) => &[],
         _ => return None,
     })
+}
+
+/// A snapshot or a time slice of a part.
+fn is_portion(u: &ast::Usage, holder: Holder) -> bool {
+    u.prefix.portion.is_some() && holder == Holder::Part
+}
+
+/// `in x = 1` in an action that is used, `x = 1` in metadata.
+fn is_argument(u: &ast::Usage, holder: Holder) -> bool {
+    match holder {
+        Holder::Behavior => u.prefix.direction.is_some(),
+        Holder::Values => is_attribute(u),
+        _ => false,
+    }
+}
+
+/// The model has a place for the name of `u`.
+fn keeps_name(m: &ast::Member, u: &ast::Usage, holder: Holder) -> bool {
+    let has_reference = first_references(&u.declaration).is_some();
+    match (&m.kind, u.kind) {
+        _ if is_portion(u, holder) => true,
+        (MemberKind::Objective(_) | MemberKind::RequirementConstraint { .. }, _)
+        | (_, UsageKind::AssertConstraint | UsageKind::Succession) => false,
+        // `verify r;`: `r` is the requirement.
+        (MemberKind::RequirementVerification(_), _) => !has_reference && type_of(u).is_none(),
+        (_, UsageKind::Satisfy) => !has_reference,
+        _ => true,
+    }
+}
+
+/// The model has a place for the type of `u`.
+fn keeps_type(m: &ast::Member, u: &ast::Usage, holder: Holder) -> bool {
+    use UsageKind::*;
+    match (&m.kind, u.kind, holder) {
+        _ if is_portion(u, holder) => true,
+        (MemberKind::Return(_) | MemberKind::Subject(_), ..) => true,
+        (MemberKind::Objective(_) | MemberKind::RequirementConstraint { .. }, ..)
+        | (_, AssertConstraint, _) => false,
+        (MemberKind::RequirementVerification(_), ..) | (_, Satisfy, _) => {
+            first_references(&u.declaration).is_none()
+        }
+        (_, _, Holder::Enum) => false,
+        (_, Fork | Join | Merge | Decide | Succession | Transition, _) => false,
+        (_, Allocation | Binding, _) => false,
+        _ if is_argument(u, holder) => false,
+        (_, Attribute | Default, Holder::Calc) => {
+            u.prefix.direction == Some(ast::FeatureDirection::In)
+        }
+        _ => true,
+    }
 }
 
 /// The parts of the declaration `u` that are there and not kept.
@@ -162,7 +256,11 @@ fn lost_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static s
     let keeps_subset = kept.contains(&"one :>") && all_subsets(declaration).len() == 1;
     let there = [
         (
-            has(|s| matches!(s, TypedBy(_))) && holder == Holder::Enum,
+            declaration.id.name.is_some() && !keeps_name(m, u, holder),
+            "name",
+        ),
+        (
+            has(|s| matches!(s, TypedBy(_))) && !keeps_type(m, u, holder),
             "type",
         ),
         (all_typed_by(declaration).len() > 1, "second type"),
@@ -193,8 +291,25 @@ fn lost_visibility(m: &ast::Member, holder: Holder) -> Option<&'static str> {
 fn lost_words(m: &ast::Member, holder: Holder) -> Vec<&'static str> {
     match &m.kind {
         MemberKind::Definition(d) => definition_words(d),
-        MemberKind::Import(i) => Vec::from_iter(i.is_import_all.then_some("all")),
-        MemberKind::Doc(d) => Vec::from_iter(d.locale.is_some().then_some("locale")),
+        MemberKind::Import(i) => only_lost(
+            [
+                (i.is_import_all, "all"),
+                (!i.filters.is_empty(), "[filter]"),
+            ],
+            &[],
+        ),
+        MemberKind::Doc(d) => {
+            let locale = (d.locale.is_some(), "locale");
+            only_lost(names(&d.id, locale), &[])
+        }
+        MemberKind::Package(p) => {
+            let metadata = (!p.metadata.is_empty(), "#metadata");
+            only_lost(names(&p.id, metadata), &["name"])
+        }
+        MemberKind::Dependency(d) => {
+            let metadata = (d.metadata.len() > 1, "#metadata");
+            only_lost(names(&d.id, metadata), &[])
+        }
         MemberKind::Comment(c) => {
             let about = (!c.about.is_empty()).then_some("about");
             let locale = c.locale.is_some().then_some("locale");
@@ -206,6 +321,15 @@ fn lost_words(m: &ast::Member, holder: Holder) -> Vec<&'static str> {
     }
 }
 
+/// The names in `id`, and one more thing that is there or not.
+fn names(id: &ast::Identification, other: (bool, &'static str)) -> [(bool, &'static str); 3] {
+    [
+        (id.name.is_some(), "name"),
+        (id.short_name.is_some(), "<shortName>"),
+        other,
+    ]
+}
+
 fn definition_words(d: &ast::Definition) -> Vec<&'static str> {
     use DefKind::*;
     let there = [
@@ -214,6 +338,7 @@ fn definition_words(d: &ast::Definition) -> Vec<&'static str> {
         (d.prefix.is_individual, "individual"),
         (!d.prefix.metadata.is_empty(), "#metadata"),
         (d.id.short_name.is_some(), "<shortName>"),
+        (d.kind == Enum && !d.specializes.is_empty(), ":>"),
     ];
     let kept: &[_] = match d.kind {
         Part => &["abstract", "variation", "individual"],
@@ -235,17 +360,21 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
     );
     match u.kind {
         _ if u.prefix.is_end && is_link => &["end", "ref"],
+        _ if is_portion(u, holder) => &["snapshot/timeslice"],
         State if holder == Holder::Behavior => &[],
         _ if holder.has_parameters() && u.prefix.direction.is_some() => &[DIRECTION],
         Attribute | Default | Enum => match holder {
             Holder::Enum => &[],
             _ if holder.has_parameters() => &[],
+            Holder::Values | Holder::Block => &[],
             Holder::MetadataDef => &[DIRECTION, "ordered", "nonunique", "<shortName>"],
             _ => &["private", DIRECTION, "ordered", "nonunique", "<shortName>"],
         },
         Part | Ref => match holder {
             Holder::ConnectionDef => &["ref"],
-            Holder::PartDef if u.kind == Part => &["individual", "ref", "ordered", "variant"],
+            // What a variant is stands in the definition that it names.
+            Holder::PartDef if u.kind == Part && u.prefix.is_variant => &["variant"],
+            Holder::PartDef if u.kind == Part => &["individual", "ref", "ordered"],
             // `ref part target : Fan;`: what a state machine is about.
             Holder::Behavior => &["ref"],
             _ if holder.has_parameters() => &[],
@@ -276,6 +405,7 @@ fn usage_words(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static 
         (prefix.is_ref, "ref"),
         (prefix.direction.is_some(), "in/out"),
         (prefix.is_end, "end"),
+        (prefix.portion.is_some(), "snapshot/timeslice"),
         (prefix.end_cross.is_some(), "cross feature"),
         (prefix.is_variation, "variation"),
         (prefix.is_variant, "variant"),

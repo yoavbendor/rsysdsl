@@ -118,7 +118,7 @@ impl LifterCtx {
                     doc: body_doc(u),
                 })
             }
-            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, u)),
+            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, m, u)?),
             ast::UsageKind::Flow => PackageMember::FlowUsage(self.flow(at, u)),
             ast::UsageKind::Allocation => PackageMember::Allocation(self.allocation(at, m, u)?),
             other => {
@@ -181,7 +181,7 @@ impl LifterCtx {
                 to.requirements.push(self.requirement_usage(at, u));
                 *last = LastMember::Requirement;
             }
-            ast::UsageKind::Satisfy => to.satisfies.push(self.satisfy(at, u)),
+            ast::UsageKind::Satisfy => to.satisfies.extend(self.satisfy(at, m, u)),
             ast::UsageKind::Flow => to.flows.push(self.flow(at, u)),
             ast::UsageKind::Binding => to.bindings.extend(self.binding(at, m, u)),
             _ => return false,
@@ -238,11 +238,11 @@ impl LifterCtx {
         match u.kind {
             // `variant part u1 : OneU;` inside a `variation part def`.
             ast::UsageKind::Part => {
-                let part = self.part_usage(at, u);
+                self.check_body(at, "variant part", u, is_doc);
                 out.variants.push(VariantPart {
-                    name: part.name.unwrap_or_default(),
-                    type_name: part.type_names.into_iter().next().unwrap_or_default(),
-                    doc: part.doc,
+                    name: name_of(&u.declaration.id).unwrap_or_default(),
+                    type_name: type_of(u).unwrap_or_default(),
+                    doc: body_doc(u),
                 });
             }
             // `allocation <name> allocate <from> to <to>;` (`#[sysml::allocate]`).
@@ -463,7 +463,7 @@ impl LifterCtx {
                     out.nested_requirements.push(self.requirement_usage(at, u));
                 }
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Satisfy => {
-                    out.satisfies.push(self.satisfy(at, u));
+                    out.satisfies.extend(self.satisfy(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
                     out.attributes.push(self.attribute(at, m, u));

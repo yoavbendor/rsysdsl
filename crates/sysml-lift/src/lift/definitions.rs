@@ -555,7 +555,7 @@ impl LifterCtx {
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::AssertConstraint => {
                     out.assert_constraints.extend(self.constraint(at, m, u));
                 }
-                ast::MemberKind::Usage(u) => {
+                ast::MemberKind::Usage(u) if is_attribute(u) || u.prefix.direction.is_some() => {
                     self.check_body(at, "parameter", u, |_| false);
                     out.params.push(analysis_param(u));
                 }

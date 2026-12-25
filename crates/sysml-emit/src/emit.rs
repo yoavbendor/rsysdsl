@@ -1266,12 +1266,9 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
 fn emit_entry(
     entry: &Option<ActionUsage>,
     initial: &Option<String>,
-    states: &[StateUsage],
     level: usize,
     out: &mut String,
 ) {
-    let declared = |i: &&String| states.iter().any(|st| st.name == **i);
-    let initial = initial.as_ref().filter(declared);
     if let Some(e) = entry {
         emit_action_usage(e, "entry ", level, out);
     } else if initial.is_some() {
@@ -1308,7 +1305,7 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let _ = writeln!(out, " {{");
     emit_doc(&s.doc, level + 1, out);
     emit_tbd(&s.tbd, level + 1, out);
-    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
+    emit_entry(&s.entry_action, &s.initial_state, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }
@@ -1356,7 +1353,7 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
             escape_qualified(subj_ty)
         );
     }
-    emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
+    emit_entry(&s.entry_action, &s.initial_state, level + 1, out);
     if let Some(d) = &s.do_action {
         emit_action_usage(d, "do ", level + 1, out);
     }

@@ -15,6 +15,7 @@ use sysmlv2_syntax::span::LineIndex;
 
 mod definitions;
 mod parts;
+mod statements;
 mod usages;
 mod words;
 
@@ -184,6 +185,7 @@ impl LifterCtx {
                 }
             }
         }
+        self.report_words(root, &parsed.unit.members, words::Holder::Other);
         match packages.last_mut() {
             Some(last) => last.comments.extend(loose.into_iter().map(|(_, c)| c)),
             None => {
