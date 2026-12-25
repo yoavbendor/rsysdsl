@@ -21,6 +21,12 @@ pub struct AuditFinding {
     pub message: String,
 }
 
+impl AuditFinding {
+    pub(crate) fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
+
 /// A readiness gap fails a strict audit only.
 pub(crate) fn gate_severity(strict: bool) -> Severity {
     match strict {

@@ -45,7 +45,7 @@ Each of these must be noticed. If one is not, that is a finding.
 | `rsysdsl new trial --dir /tmp/trial`, then give an attribute a wrong unit, name a requirement that does not exist, or remove a port that is connected | `cargo build` refuses it and names the line |
 | Remove a `satisfy` line from it | `rsysdsl check /tmp/trial` fails and says how to fix it |
 | Misspell a name in a formula of a `.sysml` file | `rsysdsl validate --strict --stdlib FILE` fails and names it |
-| Bind a part's value to a requirement (`bind(...)` in its `satisfy`), and set the limit below that value | `rsysdsl check` warns `requirement-fails` and by how much. It is a warning by decision: a verdict comes from a simulation or a test, not from numbers in a model |
+| Bind a part's value to a requirement (`bind(...)` in its `satisfy`), and set the limit below that value | `rsysdsl check` fails with `requirement-fails` and says by how much |
 | Change one number in an example model | `scripts/golden.py` lists every output that changed |
 
 We did each of these before we wrote it down, and the limit was not noticed: `check` said nothing. So do what we

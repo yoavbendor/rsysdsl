@@ -347,7 +347,7 @@ fn audit_reports_three_valued_requirement_evaluations() {
         .contains("tbd_value"));
 }
 
-// C3.0b (owner decision): `audit --strict` fails on an `error` requirement evaluation only.
+// On the own values of a requirement `audit --strict` fails for an `error` only (owner decision C3.0b).
 fn gating_fixture(name: &str) -> PathBuf {
     workspace_root()
         .join("tests")

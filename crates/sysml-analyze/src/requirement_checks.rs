@@ -4,9 +4,9 @@
 //! A part that supplies the values of a requirement (`satisfy ... { attribute :>> mass = Lamp::weight; }`)
 //! is judged by those values. A requirement that no part supplies is judged by its own.
 //!
-//! Owner decision (C3.0b): a constraint that cannot be evaluated is a modelling bug and fails a
-//! strict audit. One that is not met never does: a requirement's own values only show that it
-//! agrees with itself, they are no verification evidence.
+//! Owner decisions: a strict audit fails on a constraint that cannot be evaluated (C3.0b) and on one
+//! that the design does not meet (2026-12-25). On a requirement's own values it never fails: they
+//! only show that the requirement agrees with itself.
 
 use std::collections::BTreeSet;
 
@@ -51,7 +51,7 @@ pub(crate) fn findings(
     };
     let by_design = space.iter().flat_map(|s| s.never_met());
     let by_design = by_design.filter(|f| !is_broken(f.constraint.requirement_label()));
-    findings.extend(by_design.map(of_design));
+    findings.extend(by_design.map(|f| of_design(f, strict)));
     findings
 }
 
@@ -81,13 +81,14 @@ fn of_own_values(
     Some(finding(rule, severity, &e.requirement, message))
 }
 
-fn of_design(failure: NeverMet<'_>) -> AuditFinding {
+fn of_design(failure: NeverMet<'_>, strict: bool) -> AuditFinding {
+    let severity = gate_severity(strict);
     let c = failure.constraint;
     let (part, text) = (failure.satisfied_by, &c.constraint);
     if let Some(reason) = &failure.not_evaluated {
         let message = format!("`{text}` cannot be evaluated for `{part}`: {reason}");
         let rule = "requirement-not-judged";
-        return finding(rule, Severity::Warning, c.requirement_label(), message);
+        return finding(rule, severity, c.requirement_label(), message);
     }
     let missed = failure.margin.map(|m| {
         let missed = crate::design_space::fmt_num(m.abs());
@@ -99,7 +100,7 @@ fn of_design(failure: NeverMet<'_>) -> AuditFinding {
         true => format!("no variant of `{part}` meets `{text}`{missed} at best"),
     };
     let rule = "requirement-fails";
-    finding(rule, Severity::Warning, c.requirement_label(), message)
+    finding(rule, severity, c.requirement_label(), message)
 }
 
 fn finding(rule: &str, severity: Severity, requirement: &str, message: String) -> AuditFinding {
