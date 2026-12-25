@@ -262,8 +262,8 @@ Status on 2026-12-24: all six steps are done.
   and the simulator's setup and reception are split. Still long: reports in `sysml-emit` (blast radius, safe
   states, audit, lint) and the CLI. The list may only shrink.
 - On 2026-12-25 the eleven longest followed: change impact, audit, lint, budgets, comparison with the documents,
-  coupled requirements, review and software rules in `sysml-analyze`; `check` and `net-sim` in the CLI. 157
-  functions over 60 lines (14,900 lines) remain, none over 200. The recorded outputs did not change.
+  coupled requirements, review and software rules in `sysml-analyze`; `check` and `net-sim` in the CLI. 156
+  functions over 60 lines (14,700 lines) remain, none over 200. The recorded outputs did not change.
 - Splitting showed five silent losses, each now fixed with a test: nested members the lifter passed over, a
   second definition with the same Rust name, what a typed parameter subsets, a calc without a result (its text
   could not be read back), and `end`, the base and attributes of a connection definition.
