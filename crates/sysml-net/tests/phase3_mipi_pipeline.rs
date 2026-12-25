@@ -35,9 +35,9 @@ fn stream_summary<'a>(s: &'a RunSummary, name: &str) -> &'a StreamSummary {
 fn fixed_dist(s: f64) -> Dist {
     Dist {
         kind: DistKind::Fixed,
-        mean: s,
-        spread: 0.0,
-        bound: 0.0,
+        mean: Seconds(s),
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -59,7 +59,7 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
     };
     perc.station.eth = port_with_vlans("eth", PERC_MAC, vec![100, 200, 300]);
     perc.station.clock.drift_ppm = Some(0.0);
-    perc.station.clock.start_offset_s = Some(0.0);
+    perc.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("perception", perc);
 
     let mut mcu = Mcu {
@@ -68,7 +68,7 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
     };
     mcu.station.eth = port_with_vlans("eth", MCU_MAC, vec![200]);
     mcu.station.clock.drift_ppm = Some(0.0);
-    mcu.station.clock.start_offset_s = Some(0.0);
+    mcu.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("planning_mcu", mcu);
 
     let mut logger = EndStation {
@@ -77,12 +77,12 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
         ..EndStation::default()
     };
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("logger", logger);
 
     let mut sw = Bridge::with_ports(4);
     sw.clock.drift_ppm = Some(0.0);
-    sw.clock.start_offset_s = Some(0.0);
+    sw.clock.start_offset_s = Some(Seconds(0.0));
     sw.fabric_latency = fixed_dist(1e-6);
 
     let mut static_groups = Vec::new();
@@ -141,11 +141,11 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
             port: "csi0".into(),
             virtual_channel: i,
             lanes: 4,
-            lane_rate_bps: 1.5e9,
-            frame_rate_hz: 30.0,
-            phase_s,
+            lane_rate_bps: gbps(1.5),
+            frame_rate_hz: Hertz(30.0),
+            phase_s: Seconds(phase_s),
             active_fraction: 0.8,
-            bytes_per_frame: 2_073_600.0,
+            bytes_per_frame: Bytes(2_073_600.0),
             rx_fifo_bytes: None,
             sync: FrameSync::FreeRunning,
             drift_ppm: None,
@@ -160,9 +160,9 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
             s.criticality = Criticality::Sensing;
             s.group = Some(grp.clone());
             s.group_mac = Some(grp_mac);
-            s.bytes_per_frame = Some(64_000.0);
+            s.bytes_per_frame = Some(Bytes(64_000.0));
             s.release = Some(Release {
-                period_s: Some(1.0 / 30.0),
+                period_s: Some(Seconds(1.0 / 30.0)),
                 pattern: TxPattern::SingleBurst,
                 ..Release::default()
             });
@@ -177,9 +177,9 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
         let ctrl_name = format!("ctrl{i}");
         let s = net.stream(&ctrl_name, "perception.eth", "planning_mcu.eth");
         s.criticality = Criticality::Control;
-        s.bytes_per_frame = Some(512.0);
+        s.bytes_per_frame = Some(Bytes(512.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / 30.0),
+            period_s: Some(Seconds(1.0 / 30.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -204,9 +204,9 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
     // Periodic open-loop health stream (not emitted by any pipeline).
     let health = net.stream("health", "perception.eth", "logger.eth0");
     health.criticality = Criticality::Management;
-    health.bytes_per_frame = Some(256.0);
+    health.bytes_per_frame = Some(Bytes(256.0));
     health.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -218,8 +218,8 @@ fn build_four_cam_network(aligned_phases: bool) -> Network {
     });
 
     net.gptp.grandmaster = Some("perception".into());
-    net.sim.duration_s = 0.5;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(500.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }
@@ -316,35 +316,35 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
     let mut net = Network::new("chain");
 
     let mut perc = Ecu::default();
-    perc.station.eth.link_speed_bps = 1e9;
+    perc.station.eth.link_speed_bps = gbps(1.0);
     perc.station.clock.drift_ppm = Some(0.0);
-    perc.station.clock.start_offset_s = Some(0.0);
+    perc.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("perception", perc);
 
     let mut plan = Ecu::default();
-    plan.station.eth.link_speed_bps = 1e9;
+    plan.station.eth.link_speed_bps = gbps(1.0);
     plan.station.stack.rx_processing = fixed_dist(1e-3);
     plan.station.clock.drift_ppm = Some(0.0);
-    plan.station.clock.start_offset_s = Some(0.0);
+    plan.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("planning", plan);
 
     let mut mcu = Mcu::default();
-    mcu.station.eth.link_speed_bps = 1e9;
+    mcu.station.eth.link_speed_bps = gbps(1.0);
     mcu.station.stack.rx_processing = fixed_dist(5e-4);
     mcu.station.clock.drift_ppm = Some(0.0);
-    mcu.station.clock.start_offset_s = Some(0.0);
+    mcu.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("mcu", mcu);
 
     let mut logger = EndStation::default();
-    logger.eth.link_speed_bps = 1e9;
+    logger.eth.link_speed_bps = gbps(1.0);
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("logger", logger);
 
     let mut sw = Bridge::with_ports(4);
     sw.fabric_latency = fixed_dist(2e-6);
     sw.clock.drift_ppm = Some(0.0);
-    sw.clock.start_offset_s = Some(0.0);
+    sw.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("sw", sw);
 
     net.connect("l_perc", ("perception", "eth"), ("sw", "p1"));
@@ -363,11 +363,11 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 20.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(20.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.5,
-        bytes_per_frame: 100_000.0,
+        bytes_per_frame: Bytes(100_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
@@ -375,9 +375,9 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
 
     let eth1 = net.stream("eth1_objects", "perception", "planning");
     eth1.criticality = Criticality::Sensing;
-    eth1.bytes_per_frame = Some(1200.0);
+    eth1.bytes_per_frame = Some(Bytes(1200.0));
     eth1.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -388,9 +388,9 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
 
     let ctrl = net.stream("eth2_ctrl", "planning", "mcu");
     ctrl.criticality = Criticality::Control;
-    ctrl.bytes_per_frame = Some(256.0);
+    ctrl.bytes_per_frame = Some(Bytes(256.0));
     ctrl.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -402,9 +402,9 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
     let log = net.stream("eth2_log", "planning", "logger");
     log.criticality = Criticality::BestEffort;
     log.group = Some("plan_log".into());
-    log.bytes_per_frame = Some(1024.0);
+    log.bytes_per_frame = Some(kib(1.0));
     log.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -438,8 +438,8 @@ fn chained_ecu_to_ecu_reactive_pipeline_tracks_full_e2e_latency() {
     });
 
     net.gptp.grandmaster = Some("perception".into());
-    net.sim.duration_s = 0.5;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(500.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Summary;
 
     let (summary, _) = simulate(net.to_spec().unwrap()).unwrap();
@@ -493,12 +493,12 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 20.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(20.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.5, // 25 ms transfer
-        bytes_per_frame: 60_000.0,
-        rx_fifo_bytes: Some(100_000.0),
+        bytes_per_frame: Bytes(60_000.0),
+        rx_fifo_bytes: Some(Bytes(100_000.0)),
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
     });
@@ -509,12 +509,12 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         port: "csi0".into(),
         virtual_channel: 1,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 20.0,
-        phase_s: 0.005, // starts 5 ms into vc0's 25 ms transfer
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(20.0),
+        phase_s: ms(5.0), // starts 5 ms into vc0's 25 ms transfer
         active_fraction: 0.5,
-        bytes_per_frame: 60_000.0,
-        rx_fifo_bytes: Some(100_000.0),
+        bytes_per_frame: Bytes(60_000.0),
+        rx_fifo_bytes: Some(Bytes(100_000.0)),
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
     });
@@ -526,17 +526,17 @@ fn mipi_fifo_drops_and_multi_vc_contention() {
         port: "csi1".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 20.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(20.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.5,
-        bytes_per_frame: 100_000.0,
-        rx_fifo_bytes: Some(50_000.0),
+        bytes_per_frame: Bytes(100_000.0),
+        rx_fifo_bytes: Some(Bytes(50_000.0)),
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
     });
 
-    net.sim.duration_s = 0.25;
+    net.sim.duration_s = ms(250.0);
     net.sim.trace_level = TraceLevel::Summary;
 
     let (summary, _) = simulate(net.to_spec().unwrap()).unwrap();
@@ -569,28 +569,28 @@ fn pipeline_overrun_drops_and_decimation() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 100.0, // every 10 ms
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(100.0), // every 10 ms
+        phase_s: Seconds(0.0),
         active_fraction: 0.1, // 1 ms transfer
-        bytes_per_frame: 10_000.0,
+        bytes_per_frame: Bytes(10_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
     });
 
     let s = net.stream("out", "ecu", "dst");
-    s.bytes_per_frame = Some(256.0);
+    s.bytes_per_frame = Some(Bytes(256.0));
     s.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
 
     let sd = net.stream("out_dec", "ecu", "dst");
-    sd.bytes_per_frame = Some(256.0);
+    sd.bytes_per_frame = Some(Bytes(256.0));
     sd.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -619,7 +619,7 @@ fn pipeline_overrun_drops_and_decimation() {
         emits: vec!["out_dec".into()],
     });
 
-    net.sim.duration_s = 0.2;
+    net.sim.duration_s = ms(200.0);
     net.sim.trace_level = TraceLevel::Summary;
 
     let (summary, _) = simulate(net.to_spec().unwrap()).unwrap();
@@ -646,26 +646,26 @@ fn pipeline_overrun_drops_and_decimation() {
 fn logger_pc_rx_sink_budget_causes_storage_drops() {
     let mut net = Network::new("storage");
     let mut ecu = Ecu::default();
-    ecu.station.eth.link_speed_bps = 1e9;
+    ecu.station.eth.link_speed_bps = gbps(1.0);
     net.add_node("ecu", ecu);
 
     let mut logger = EndStation::default();
-    logger.eth.link_speed_bps = 1e9;
-    logger.stack.rx_sink_rate_bps = Some(10e6); // 10 Mbps disk write budget
-    logger.stack.rx_sink_buffer_b = Some(16_000.0); // 16 KB buffer
+    logger.eth.link_speed_bps = gbps(1.0);
+    logger.stack.rx_sink_rate_bps = Some(mbps(10.0)); // 10 Mbps disk write budget
+    logger.stack.rx_sink_buffer_b = Some(Bytes(16_000.0)); // 16 KB buffer
     net.add_node("logger", logger);
 
     net.connect("l", ("ecu", "eth"), ("logger", "eth"));
 
     let s = net.stream("heavy_log", "ecu", "logger");
-    s.bytes_per_frame = Some(32_000.0); // 32 KB every 1 ms = 256 Mbps >> 10 Mbps sink
+    s.bytes_per_frame = Some(Bytes(32_000.0)); // 32 KB every 1 ms = 256 Mbps >> 10 Mbps sink
     s.release = Some(Release {
-        period_s: Some(0.001),
+        period_s: Some(ms(1.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
 
-    net.sim.duration_s = 0.05;
+    net.sim.duration_s = ms(50.0);
     net.sim.trace_level = TraceLevel::Summary;
 
     let (summary, obs) = simulate(net.to_spec().unwrap()).unwrap();
@@ -703,8 +703,8 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
     );
 
     let mut logger = EndStation::default();
-    logger.stack.rx_sink_rate_bps = Some(150e6);
-    logger.stack.rx_sink_buffer_b = Some(524_288.0);
+    logger.stack.rx_sink_rate_bps = Some(mbps(150.0));
+    logger.stack.rx_sink_buffer_b = Some(kib(512.0));
     net.add_node(
         "logger",
         ImportedPart {
@@ -716,9 +716,9 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
     net.connect("link0", ("ecu", "eth"), ("logger", "eth"));
 
     let s = net.stream("log_stream", "ecu", "logger");
-    s.bytes_per_frame = Some(4096.0);
+    s.bytes_per_frame = Some(kib(4.0));
     s.release = Some(Release {
-        period_s: Some(0.02),
+        period_s: Some(ms(20.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -730,12 +730,12 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
         port: "csi0".into(),
         virtual_channel: 2,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 30.0,
-        phase_s: 0.004,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: ms(4.0),
         active_fraction: 0.8,
-        bytes_per_frame: 1_000_000.0,
-        rx_fifo_bytes: Some(2_000_000.0),
+        bytes_per_frame: Bytes(1_000_000.0),
+        rx_fifo_bytes: Some(Bytes(2_000_000.0)),
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
     });
@@ -765,10 +765,13 @@ fn phase3_from_spec_to_spec_json_and_codegen_round_trip() {
     assert!(code.contains("net.mipi_channel(MipiChannelSpec"), "{code}");
     assert!(code.contains("net.pipeline(PipelineSpec"), "{code}");
     assert!(
-        code.contains("rx_sink_rate_bps: Some(150000000.0)"),
+        code.contains("rx_sink_rate_bps: Some(mbps(150.0))"),
         "{code}"
     );
-    assert!(code.contains("rx_sink_buffer_b: Some(524288.0)"), "{code}");
+    assert!(
+        code.contains("rx_sink_buffer_b: Some(Bytes(524288.0))"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -779,9 +782,9 @@ fn net_sim_validates_mipi_and_pipeline_specs() {
         net.add_node("dst", EndStation::default());
         net.connect("l", ("ecu", "eth"), ("dst", "eth"));
         let s = net.stream("s1", "ecu", "dst");
-        s.bytes_per_frame = Some(256.0);
+        s.bytes_per_frame = Some(Bytes(256.0));
         s.release = Some(Release {
-            period_s: Some(0.01),
+            period_s: Some(ms(10.0)),
             ..Release::default()
         });
         net
@@ -796,11 +799,11 @@ fn net_sim_validates_mipi_and_pipeline_specs() {
         port: "csi0".into(),
         virtual_channel: 16,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 30.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.8,
-        bytes_per_frame: 1000.0,
+        bytes_per_frame: Bytes(1000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
@@ -816,11 +819,11 @@ fn net_sim_validates_mipi_and_pipeline_specs() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 30.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(30.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.8,
-        bytes_per_frame: 1000.0,
+        bytes_per_frame: Bytes(1000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,

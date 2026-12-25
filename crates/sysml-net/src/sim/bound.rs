@@ -203,11 +203,15 @@ impl Alpha {
 fn dist_range(d: &Dist) -> Option<(f64, f64)> {
     let (lo, hi) = match d.kind {
         DistKind::Fixed => (d.mean, d.mean),
-        DistKind::Uniform => ((d.mean - d.spread).max(0.0), d.mean + d.spread),
-        DistKind::Normal | DistKind::Exponential => (0.0, f64::INFINITY),
+        DistKind::Uniform => ((d.mean - d.spread).max(Seconds(0.0)), d.mean + d.spread),
+        DistKind::Normal | DistKind::Exponential => (Seconds(0.0), Seconds(f64::INFINITY)),
     };
-    let hi = if d.bound > 0.0 { hi.min(d.bound) } else { hi };
-    hi.is_finite().then_some((lo * 1e9, hi * 1e9))
+    let hi = if d.bound > Seconds(0.0) {
+        hi.min(d.bound)
+    } else {
+        hi
+    };
+    hi.is_finite().then_some((lo.as_ns(), hi.as_ns()))
 }
 
 /// Smallest common multiple of the periods (ns), allowing each period to be off by a part in
@@ -425,6 +429,7 @@ impl NetSim {
     /// gPTP frames' long-term rate on a port (bytes/ns).
     fn ptp_rate(&self) -> f64 {
         let per_sync: f64 = self
+            .gptp
             .domains
             .iter()
             .map(|d| PTP_SYNC_FRAMES * PTP_FRAME_WIRE_B / d.sync_interval_ns.max(1) as f64)
@@ -436,7 +441,10 @@ impl NetSim {
             .map(|p| p.interval_ns)
             .min()
             .unwrap_or_else(|| {
-                s_to_ns(2f64.powi(self.spec.gptp.profile.log_pdelay_req_interval)).max(1)
+                s_to_ns(Seconds(
+                    2f64.powi(self.spec.gptp.profile.log_pdelay_req_interval),
+                ))
+                .max(1)
             });
         let per_pdelay = 3.0 * PTP_FRAME_WIRE_B / interval as f64;
         per_sync + per_pdelay
@@ -452,7 +460,7 @@ impl NetSim {
                     max_offset_s,
                     domain,
                     ..
-                } if *domain == dom => Some(max_offset_s * 1e9),
+                } if *domain == dom => Some(max_offset_s.as_ns()),
                 _ => None,
             })
             .reduce(f64::max)
@@ -480,7 +488,7 @@ impl NetSim {
                     self.spec.system, self.nodes[s.talker].name
                 ));
                 let m = host.tx_processing.mean * 1e9;
-                (m, m)
+                (m.0, m.0)
             });
             let t = &self.spec.streams[s.spec_ix].traffic;
             let talker = &self.nodes[s.talker];
@@ -522,7 +530,7 @@ impl NetSim {
                     .collect(),
             );
         };
-        let m = &self.mcast[g as usize];
+        let m = &self.multicast.groups[g as usize];
         let mut out: Vec<(usize, Option<usize>)> =
             m.first_ports.iter().map(|&p| (p as usize, None)).collect();
         let mut seen: Vec<usize> = vec![s.talker];
@@ -637,8 +645,8 @@ impl NetSim {
                             .as_ref()
                             .map(|b| {
                                 dist_range(&b.fabric_latency).unwrap_or((
-                                    b.fabric_latency.mean * 1e9,
-                                    b.fabric_latency.mean * 1e9,
+                                    b.fabric_latency.mean.as_ns(),
+                                    b.fabric_latency.mean.as_ns(),
                                 ))
                             })
                             .unwrap_or((0.0, 0.0));
@@ -715,7 +723,7 @@ impl NetSim {
         } else {
             0.0
         };
-        let ptp_frames = PTP_SYNC_FRAMES * self.domains.len() as f64 + PTP_PDELAY_FRAMES;
+        let ptp_frames = PTP_SYNC_FRAMES * self.gptp.domains.len() as f64 + PTP_PDELAY_FRAMES;
         let extra = blocking + shaped + ptp_frames * PTP_FRAME_WIRE_B;
         // Busy period bound: every flow at most one period's bytes plus its rate over τ + jitter.
         let sigma: f64 = ins
@@ -809,7 +817,7 @@ impl NetSim {
             let (mut u, mut l) = (Vec::new(), Vec::new());
             for &(fi, lo, hi) in &i.flows {
                 let f = &flows[fi];
-                let (period, slide) = fit(h, f.period, run);
+                let (period, slide) = fit(h, f.period, run.0);
                 let k0 = ((from - f.phase) / period).floor() as i64;
                 let k1 = ((to - f.phase) / period).ceil() as i64;
                 for k in k0..=k1 {
@@ -863,7 +871,7 @@ impl NetSim {
             let run = self.spec.sim.duration_s * 1e9;
             let parts: Vec<Steps> = by_dom
                 .values()
-                .map(|fs| worst_window(flows, fs, horizon, run))
+                .map(|fs| worst_window(flows, fs, horizon, run.0))
                 .collect();
             ws.push(sum_steps(parts));
         }

@@ -12,21 +12,25 @@ use super::*;
 /// value is the vocabulary's own default.
 fn sensor_base() -> Sensor {
     let mut s = Sensor::default();
-    s.release.phase_s = 0.0;
+    s.release.phase_s = Seconds(0.0);
     s.release.active_fraction = 0.9;
     s.release.pattern = TxPattern::PerLineBurst;
     s.packetization.ip_version = IpVersion::Ipv4;
-    s.packetization.mtu_b = 1500.0;
+    s.packetization.mtu_b = Bytes(1500.0);
     s.packetization.vlan_tagged = true;
     s.packetization.pcp = 4;
     s.station.clock.timestamp_point = TimestampPoint::Phy;
-    s.station.clock.timestamp_resolution_s = 8.0e-9;
+    s.station.clock.timestamp_resolution_s = ns(8.0);
     s.station.clock.nominal_drift_ppm = 30.0;
     s
 }
 
 /// A sensor class: its rate, its data rate and its link speed on top of [`sensor_base`].
-fn sensor_class(frame_rate_hz: f64, avg_data_rate_bps: f64, link_speed_bps: f64) -> Sensor {
+fn sensor_class(
+    frame_rate_hz: Hertz,
+    avg_data_rate_bps: BitsPerSecond,
+    link_speed_bps: BitsPerSecond,
+) -> Sensor {
     let mut s = sensor_base();
     s.frame_rate_hz = Some(frame_rate_hz);
     s.avg_data_rate_bps = Some(avg_data_rate_bps);
@@ -42,10 +46,10 @@ pub struct SensorA2M10 {
 
 impl Default for SensorA2M10 {
     fn default() -> Self {
-        let mut sensor = sensor_class(10.0, 2.0e6, 100.0e6);
-        sensor.release.period_s = Some(0.1);
+        let mut sensor = sensor_class(Hertz(10.0), mbps(2.0), mbps(100.0));
+        sensor.release.period_s = Some(ms(100.0));
         sensor.release.lines_per_frame = 16;
-        sensor.packetization.udp_payload_b = 1472.0;
+        sensor.packetization.udp_payload_b = Bytes(1472.0);
         Self { sensor }
     }
 }
@@ -59,11 +63,11 @@ pub struct SensorB8M20 {
 
 impl Default for SensorB8M20 {
     fn default() -> Self {
-        let mut sensor = sensor_class(20.0, 8.0e6, 100.0e6);
-        sensor.release.period_s = Some(0.05);
+        let mut sensor = sensor_class(Hertz(20.0), mbps(8.0), mbps(100.0));
+        sensor.release.period_s = Some(ms(50.0));
         sensor.release.lines_per_frame = 32;
         sensor.packetization.ip_version = IpVersion::Ipv6;
-        sensor.packetization.udp_payload_b = 8192.0;
+        sensor.packetization.udp_payload_b = kib(8.0);
         Self { sensor }
     }
 }
@@ -77,10 +81,10 @@ pub struct SensorC32M30 {
 
 impl Default for SensorC32M30 {
     fn default() -> Self {
-        let mut sensor = sensor_class(30.0, 32.0e6, 1.0e9);
-        sensor.release.period_s = Some(0.033333);
+        let mut sensor = sensor_class(Hertz(30.0), mbps(32.0), gbps(1.0));
+        sensor.release.period_s = Some(ms(33.333));
         sensor.release.lines_per_frame = 64;
-        sensor.packetization.udp_payload_b = 1472.0;
+        sensor.packetization.udp_payload_b = Bytes(1472.0);
         sensor.packetization.pcp = 5;
         Self { sensor }
     }
@@ -95,10 +99,10 @@ pub struct SensorD128M30 {
 
 impl Default for SensorD128M30 {
     fn default() -> Self {
-        let mut sensor = sensor_class(30.0, 128.0e6, 1.0e9);
-        sensor.release.period_s = Some(0.033333);
+        let mut sensor = sensor_class(Hertz(30.0), mbps(128.0), gbps(1.0));
+        sensor.release.period_s = Some(ms(33.333));
         sensor.release.lines_per_frame = 128;
-        sensor.packetization.udp_payload_b = 64000.0;
+        sensor.packetization.udp_payload_b = Bytes(64_000.0);
         Self { sensor }
     }
 }
@@ -115,7 +119,7 @@ impl Default for Tsn8PortBridge {
     fn default() -> Self {
         Self {
             bridge: Bridge {
-                shared_buffer_b: Some(1.0e6),
+                shared_buffer_b: Some(Bytes(1.0e6)),
                 ..Bridge::with_ports(8)
             },
         }
@@ -133,7 +137,7 @@ pub struct EcuPart {
 impl Default for EcuPart {
     fn default() -> Self {
         let mut ecu = Ecu::default();
-        ecu.station.eth.link_speed_bps = 1.0e9;
+        ecu.station.eth.link_speed_bps = gbps(1.0);
         ecu.cores = Some(4);
         Self { ecu }
     }
@@ -172,19 +176,19 @@ pub struct SteeringActuator {
 impl Default for SteeringActuator {
     fn default() -> Self {
         let mut actuator = Actuator {
-            command_timeout_s: Some(0.1),
-            response_time_s: Some(0.005),
+            command_timeout_s: Some(ms(100.0)),
+            response_time_s: Some(ms(5.0)),
             ..Actuator::default()
         };
-        actuator.station.eth.link_speed_bps = 100.0e6;
+        actuator.station.eth.link_speed_bps = mbps(100.0);
         Self { actuator }
     }
 }
 crate::net_node!(SteeringActuator, actuator: Actuator);
 
 /// One cable: `interface <name> : EthLink connect a.pa to b.pb` with its propagation delay.
-fn cable(net: &mut Network, name: &str, a: (&str, &str), b: (&str, &str), delay_s: f64) {
-    net.connect(name, a, b).propagation_delay_s = delay_s;
+fn cable(net: &mut Network, name: &str, a: (&str, &str), b: (&str, &str), delay: Seconds) {
+    net.connect(name, a, b).propagation_delay_s = delay;
 }
 
 /// The Baseline8 configuration: 8 sensors, 2 time-aware bridges, 2 ECUs, 1 actuator, one gPTP
@@ -213,11 +217,11 @@ pub fn baseline8() -> Network {
     add_control_and_requirements(&mut net);
 
     net.sim = SimulationConfig {
-        duration_s: 10.0,
-        warmup_s: 2.0,
+        duration_s: Seconds(10.0),
+        warmup_s: Seconds(2.0),
         seed: 1,
         trace_level: TraceLevel::Full,
-        trace_sample_interval_s: 1.0e-4,
+        trace_sample_interval_s: us(100.0),
     };
     net
 }
@@ -234,7 +238,7 @@ fn add_gptp(net: &mut Network) {
         log_announce_interval: 0,
         sync_receipt_timeout: 3,
         allowed_lost_responses: 3,
-        neighbor_prop_delay_thresh_s: 8.0e-7,
+        neighbor_prop_delay_thresh_s: ns(800.0),
         bmca_enabled: false,
         two_step: true,
         ptp_pcp: 7,
@@ -244,18 +248,18 @@ fn add_gptp(net: &mut Network) {
 
 /// Twelve cables with the propagation delays of the SysML text (5 ns per metre).
 fn add_cabling(net: &mut Network) {
-    cable(net, "la1", ("a1", "eth"), ("sw1", "p1"), 2.5e-8);
-    cable(net, "lb1", ("b1", "eth"), ("sw1", "p2"), 2.5e-8);
-    cable(net, "lc1", ("c1", "eth"), ("sw1", "p3"), 2.5e-8);
-    cable(net, "ld1", ("d1", "eth"), ("sw1", "p4"), 2.5e-8);
-    cable(net, "le1", ("ecu1", "eth"), ("sw1", "p5"), 1.0e-8);
-    cable(net, "la2", ("a2", "eth"), ("sw2", "p1"), 2.5e-8);
-    cable(net, "lb2", ("b2", "eth"), ("sw2", "p2"), 2.5e-8);
-    cable(net, "lc2", ("c2", "eth"), ("sw2", "p3"), 2.5e-8);
-    cable(net, "ld2", ("d2", "eth"), ("sw2", "p4"), 2.5e-8);
-    cable(net, "le2", ("ecu2", "eth"), ("sw2", "p5"), 1.0e-8);
-    cable(net, "lact", ("act1", "eth"), ("sw2", "p6"), 1.5e-8);
-    cable(net, "trunk", ("sw1", "p8"), ("sw2", "p8"), 5.0e-8);
+    cable(net, "la1", ("a1", "eth"), ("sw1", "p1"), ns(25.0));
+    cable(net, "lb1", ("b1", "eth"), ("sw1", "p2"), ns(25.0));
+    cable(net, "lc1", ("c1", "eth"), ("sw1", "p3"), ns(25.0));
+    cable(net, "ld1", ("d1", "eth"), ("sw1", "p4"), ns(25.0));
+    cable(net, "le1", ("ecu1", "eth"), ("sw1", "p5"), ns(10.0));
+    cable(net, "la2", ("a2", "eth"), ("sw2", "p1"), ns(25.0));
+    cable(net, "lb2", ("b2", "eth"), ("sw2", "p2"), ns(25.0));
+    cable(net, "lc2", ("c2", "eth"), ("sw2", "p3"), ns(25.0));
+    cable(net, "ld2", ("d2", "eth"), ("sw2", "p4"), ns(25.0));
+    cable(net, "le2", ("ecu2", "eth"), ("sw2", "p5"), ns(10.0));
+    cable(net, "lact", ("act1", "eth"), ("sw2", "p6"), ns(15.0));
+    cable(net, "trunk", ("sw1", "p8"), ("sw2", "p8"), ns(50.0));
 }
 
 /// The nine streams, in the SysML declaration order (the requirement's stream indices follow it).
@@ -271,20 +275,20 @@ fn add_streams(net: &mut Network) {
     for (name, talker) in sensing {
         let s = net.stream(name, talker, "ecu1");
         s.criticality = Criticality::Sensing;
-        s.deadline_s = Some(0.02);
+        s.deadline_s = Some(ms(20.0));
     }
     for (name, talker) in [("sc1", "c1"), ("sc2", "c2")] {
         let s = net.stream(name, talker, "ecu2");
         s.criticality = Criticality::Control;
-        s.deadline_s = Some(0.005);
+        s.deadline_s = Some(ms(5.0));
     }
     let cmd = net.stream("cmd", "ecu2", "act1");
     cmd.criticality = Criticality::Control;
-    cmd.deadline_s = Some(0.001);
-    cmd.bytes_per_frame = Some(64.0);
+    cmd.deadline_s = Some(ms(1.0));
+    cmd.bytes_per_frame = Some(Bytes(64.0));
     cmd.release = Some(Release {
-        period_s: Some(0.033333),
-        phase_s: 0.005,
+        period_s: Some(ms(33.333)),
+        phase_s: ms(5.0),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -308,17 +312,17 @@ fn add_control_and_requirements(net: &mut Network) {
         controller: "ecu2".into(),
         inputs: vec!["c1".into(), "c2".into()],
         outputs: vec!["act1".into()],
-        sample_period_s: Some(0.033333),
+        sample_period_s: Some(ms(33.333)),
         execution_model: ExecutionModel::TimeTriggered,
         delay_compensation: true,
-        max_input_age_s: Some(0.05),
+        max_input_age_s: Some(ms(50.0)),
     });
     net.satisfy(
         "SyncWithin1us",
         "gptp",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1.0e-6,
-            settle_time_s: 2.0,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(2.0),
         },
     );
     net.satisfy(

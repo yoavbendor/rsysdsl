@@ -1,5 +1,6 @@
 //! Validated browser overrides of the compiled Rust network.
 use sysml_net::net::Network;
+use sysml_net::net::{ns, BitsPerSecond, Seconds};
 
 #[derive(Clone, Copy)]
 pub struct Edit {
@@ -61,7 +62,7 @@ pub fn apply(net: &mut Network, edits: &[Edit]) -> Result<(), String> {
                     (&a.0, &a.1),
                     (&b.0, &b.1),
                 )
-                .propagation_delay_s = 25e-9;
+                .propagation_delay_s = ns(25.0);
                 Some(second)
             }
             (Some(_), Some(_)) => return Err("port already has a cable".into()),
@@ -70,11 +71,11 @@ pub fn apply(net: &mut Network, edits: &[Edit]) -> Result<(), String> {
         if edit.delay_ns >= 0.0 {
             let cable = link.or_else(|| second.map(|_| net.links.len() - 1));
             net.links[cable.ok_or("propagation delay needs a cable")?].propagation_delay_s =
-                edit.delay_ns * 1e-9;
+                Seconds(edit.delay_ns * 1e-9);
         }
         if edit.rate_bps > 0.0 {
             for (_, _, (node, port)) in std::iter::once(first).chain(second) {
-                net.port_mut(node, port)?.link_speed_bps = edit.rate_bps;
+                net.port_mut(node, port)?.link_speed_bps = BitsPerSecond(edit.rate_bps);
             }
         }
     }

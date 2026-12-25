@@ -15,6 +15,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use sysml_core::measures::{BitsPerSecond, Bytes, Hertz, Maker, Measure, Seconds};
 use sysml_core::units::{convert, parse_unit};
 
 pub use crate::index::Index;
@@ -454,6 +455,8 @@ impl<'a> Reader<'a> {
 pub trait SysmlValue: Sized {
     /// Its SysML type.
     const TYPE: &'static str;
+    /// Its unit, when the Rust type says it.
+    const UNIT: Option<&'static str> = None;
 
     /// What a new value holds before it is read.
     fn blank() -> Self;
@@ -546,11 +549,24 @@ pub fn quote(text: &str) -> String {
 /// A value written as one SysML literal.
 pub trait SysmlLiteral: Sized + PartialEq {
     const TYPE: &'static str;
+    const UNIT: Option<&'static str> = None;
     /// Any value: what a new one holds until its literal is read.
     fn blank() -> Self;
     /// `Err`: the value has no SysML form.
     fn literal(&self) -> Result<String, String>;
     fn parse_literal(raw: &str, unit: Option<&str>, want: Option<&str>) -> Result<Self, String>;
+}
+
+/// The unit of a field of type `T`: the one the type has, or else the one the field declares.
+/// Fails to compile when they differ.
+pub const fn unit_of<T: SysmlValue>(declared: Option<&'static str>) -> Option<&'static str> {
+    match (T::UNIT, declared) {
+        (Some(own), Some(d)) if !crate::const_str_eq(own, d) => {
+            panic!("the field declares another unit than its type has; leave out `unit = ..`")
+        }
+        (Some(own), _) => Some(own),
+        (None, declared) => declared,
+    }
 }
 
 fn type_of(d: &Decl, own: &'static str) -> &'static str {
@@ -677,6 +693,7 @@ macro_rules! sysml_literal_value {
     ($ty:ty) => {
         impl $crate::values::SysmlValue for $ty {
             const TYPE: &'static str = <$ty as $crate::values::SysmlLiteral>::TYPE;
+            const UNIT: Option<&'static str> = <$ty as $crate::values::SysmlLiteral>::UNIT;
             fn blank() -> Self {
                 <$ty as $crate::values::SysmlLiteral>::blank()
             }
@@ -801,6 +818,47 @@ macro_rules! floats {
 }
 floats!(f64, f32);
 
+/// Numbers that say their unit ([`sysml_core::measures`]).
+macro_rules! measures {
+    ($($ty:ident),*) => {$(
+        impl SysmlLiteral for $ty {
+            const TYPE: &'static str = "Real";
+            const UNIT: Option<&'static str> = Some(<$ty as Measure>::UNIT);
+            fn blank() -> Self {
+                $ty(0.0)
+            }
+            fn literal(&self) -> Result<String, String> {
+                self.0.literal()
+            }
+            fn parse_literal(raw: &str, unit: Option<&str>, want: Option<&str>) -> Result<Self, String> {
+                in_unit(raw, unit, want).map($ty)
+            }
+        }
+        sysml_literal_value!($ty);
+        impl RustLiteral for $ty {
+            fn rust(&self) -> String {
+                measure_rust(*self, stringify!($ty))
+            }
+        }
+    )*};
+}
+measures!(Seconds, BitsPerSecond, Bytes, Hertz);
+
+/// `us(5.0)`, `gbps(2.5)`: with the function that leaves a short number from 1 to 1000 and gives
+/// exactly the same value. `Seconds(12.0)` when there is none, or none is needed.
+fn measure_rust<M: Measure + PartialEq>(m: M, ty: &str) -> String {
+    let handy = |n: f64| (1.0..1000.0).contains(&n.abs());
+    let short = |(name, make): &Maker<M>| {
+        let n = (m.value() / make(1.0).value() * 1000.0).round() / 1000.0;
+        let text = format!("{n:?}");
+        (handy(n) && text.len() <= 6 && make(n) == m).then(|| format!("{name}({text})"))
+    };
+    (!handy(m.value()))
+        .then(|| M::MAKERS.iter().find_map(short))
+        .flatten()
+        .unwrap_or_else(|| format!("{ty}({})", m.value().rust()))
+}
+
 impl SysmlLiteral for bool {
     const TYPE: &'static str = "Boolean";
     fn blank() -> Self {
@@ -900,6 +958,7 @@ impl SysmlValue for crate::Quantity<f64> {
 
 impl<T: SysmlValue> SysmlValue for Option<T> {
     const TYPE: &'static str = T::TYPE;
+    const UNIT: Option<&'static str> = T::UNIT;
     fn blank() -> Self {
         None
     }
@@ -959,6 +1018,7 @@ impl<T: SysmlValue> SysmlValue for Option<T> {
 
 impl<T: SysmlValue> SysmlValue for Vec<T> {
     const TYPE: &'static str = T::TYPE;
+    const UNIT: Option<&'static str> = T::UNIT;
     fn blank() -> Self {
         Vec::new()
     }
@@ -986,6 +1046,7 @@ impl<T: SysmlValue> SysmlValue for Vec<T> {
 
 impl<T: SysmlValue + Copy + PartialEq, const N: usize> SysmlValue for [T; N] {
     const TYPE: &'static str = T::TYPE;
+    const UNIT: Option<&'static str> = T::UNIT;
     fn blank() -> Self {
         [T::blank(); N]
     }

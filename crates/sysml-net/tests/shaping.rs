@@ -4,6 +4,7 @@
 //! into the talker's own NIC queue, and gPTP frames are never held by the shaper.
 
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions, Override};
+use sysml_net::net::{mbps, Bytes};
 use sysml_net::sim::{simulate, RunSummary, StreamSummary};
 use sysml_net::spec::NetSpec;
 
@@ -112,7 +113,7 @@ fn shaped_talkers_cause_no_drops_and_hold_the_burst_themselves() {
     assert!(s.code_defaults.is_empty(), "{:?}", s.code_defaults);
     let d1 = s.nodes.iter().find(|n| n.name == "d1").unwrap();
     let sh = d1.egress_shaper.unwrap();
-    assert_eq!((sh.rate_bps, sh.burst_b), (300e6, 1542.0));
+    assert_eq!((sh.rate_bps, sh.burst_b), (mbps(300.0), Bytes(1542.0)));
     assert!(s
         .nodes
         .iter()

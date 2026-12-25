@@ -25,7 +25,7 @@ pub(super) enum Ptp {
     Sync {
         seq: u32,
     },
-    /// `v`: (origin, correction, rate ratio) in [`NetSim::ptp_vals`].
+    /// `v`: (origin, correction, rate ratio) in [`Gptp::in_flight`].
     FollowUp {
         seq: u32,
         v: u32,
@@ -33,12 +33,12 @@ pub(super) enum Ptp {
     PdelayReq {
         seq: u32,
     },
-    /// `v`: t2 in [`NetSim::ptp_vals`].
+    /// `v`: t2 in [`Gptp::in_flight`].
     PdelayResp {
         seq: u32,
         v: u32,
     },
-    /// `v`: t3 in [`NetSim::ptp_vals`].
+    /// `v`: t3 in [`Gptp::in_flight`].
     PdelayRespFu {
         seq: u32,
         v: u32,
@@ -169,29 +169,55 @@ pub(super) struct PdelayRt {
     pub(super) id_lost: StateId,
 }
 
-impl NetSim {
-    pub(super) fn ptp_val(&mut self, v: [f64; 3]) -> u32 {
-        if let Some(i) = self.free_ptp_vals.pop() {
-            self.ptp_vals[i as usize] = v;
+/// The timestamps that gPTP messages in flight carry. They are kept out of [`Frame`], so that every
+/// event stays small, and a place is used again once its message has arrived or is lost.
+#[derive(Default)]
+pub(super) struct PtpValues {
+    values: Vec<[f64; 3]>,
+    free: Vec<u32>,
+}
+
+impl PtpValues {
+    pub(super) fn put(&mut self, v: [f64; 3]) -> u32 {
+        if let Some(i) = self.free.pop() {
+            self.values[i as usize] = v;
             i
         } else {
-            self.ptp_vals.push(v);
-            (self.ptp_vals.len() - 1) as u32
+            self.values.push(v);
+            (self.values.len() - 1) as u32
         }
     }
 
-    pub(super) fn release_ptp_val(&mut self, msg: Ptp) {
-        let v = match msg {
+    pub(super) fn get(&self, v: u32) -> [f64; 3] {
+        self.values[v as usize]
+    }
+
+    /// The message is gone, and with it the values it carried.
+    pub(super) fn release(&mut self, msg: Ptp) {
+        match msg {
             Ptp::FollowUp { v, .. } | Ptp::PdelayResp { v, .. } | Ptp::PdelayRespFu { v, .. } => {
-                Some(v)
+                self.free.push(v);
             }
-            Ptp::Sync { .. } | Ptp::PdelayReq { .. } => None,
-        };
-        if let Some(v) = v {
-            self.free_ptp_vals.push(v);
+            Ptp::Sync { .. } | Ptp::PdelayReq { .. } => {}
         }
     }
 
+    /// Places made so far, and those of them that are free.
+    #[cfg(test)]
+    pub(super) fn places(&self) -> (usize, &[u32]) {
+        (self.values.len(), &self.free)
+    }
+}
+
+/// The gPTP domains of the run.
+pub(super) struct Gptp {
+    pub(super) domains: Vec<domains::DomainRun>,
+    /// Clock pairs recorded by nodes in several domains.
+    pub(super) cross: Vec<domains::CrossRt>,
+    pub(super) in_flight: PtpValues,
+}
+
+impl NetSim {
     /// On-wire domain, shared by timing telemetry and the packet encoder.
     pub(super) fn ptp_wire_domain(&self, dom: usize, msg: Ptp) -> u8 {
         let pdelay = !matches!(msg, Ptp::Sync { .. } | Ptp::FollowUp { .. });
@@ -230,24 +256,15 @@ impl NetSim {
         } else {
             None
         };
+        let pcp = self.spec.domain(dom).profile.ptp_pcp;
+        let payload = Payload::Ptp {
+            msg,
+            from: from as u32,
+            to: PtpTo::new(to, dom),
+        };
         Frame {
-            ingress_port: None,
-            queue_override: None,
-            switch_hops: None,
-            switch_path: None,
-            mirrored: false,
-            pkt,
-            bytes,
-            shared_slot: 0,
-            pcp: self.spec.domain(dom).profile.ptp_pcp,
             route,
-            hop: 0,
-            mcast: 0,
-            payload: Payload::Ptp {
-                msg,
-                from: from as u32,
-                to: PtpTo::new(to, dom),
-            },
+            ..Frame::new(bytes, pcp, pkt, payload)
         }
     }
 
@@ -285,7 +302,7 @@ impl NetSim {
                     let rr = gp.clock.rate() / self.nodes[node].oscs[clk].rate();
                     let fu = Ptp::FollowUp {
                         seq,
-                        v: self.ptp_val([clk_ts, 0.0, rr]),
+                        v: self.gptp.in_flight.put([clk_ts, 0.0, rr]),
                     };
                     let frame = self.ptp_frame(node, at.peer, dom, r, fu);
                     self.send_ptp(now, frame, q);
@@ -308,7 +325,7 @@ impl NetSim {
             Ptp::PdelayResp { seq, .. } => {
                 // Two-step responder: t3 goes out in the Resp_Follow_Up.
                 if let Some(r) = self.pdelay_at(at).map(|p| p.r_out) {
-                    let v = self.ptp_val([ts, 0.0, 0.0]);
+                    let v = self.gptp.in_flight.put([ts, 0.0, 0.0]);
                     let msg = Ptp::PdelayRespFu { seq, v };
                     let frame = self.ptp_frame(node, at.peer, dom, r, msg);
                     self.send_ptp(now, frame, q);
@@ -346,7 +363,7 @@ impl NetSim {
         for (d, r, c) in out {
             let fu = Ptp::FollowUp {
                 seq: fseq,
-                v: self.ptp_val([origin, c, rr_cum]),
+                v: self.gptp.in_flight.put([origin, c, rr_cum]),
             };
             let frame = self.ptp_frame(node, d, dom, r, fu);
             self.send_ptp(now, frame, q);
@@ -399,7 +416,7 @@ impl NetSim {
                 }
             }
             Ptp::FollowUp { seq, v } => {
-                let [origin, corr, rr] = self.ptp_vals[v as usize];
+                let [origin, corr, rr] = self.gptp.in_flight.get(v);
                 if !self.is_from_upstream(at) {
                     return;
                 }
@@ -417,14 +434,14 @@ impl NetSim {
             Ptp::PdelayReq { seq } => {
                 // Responder: reply on the port the request came in on.
                 if let Some(r) = self.pdelay_at(at).map(|p| p.r_out) {
-                    let v = self.ptp_val([ts, 0.0, 0.0]);
+                    let v = self.gptp.in_flight.put([ts, 0.0, 0.0]);
                     let msg = Ptp::PdelayResp { seq, v };
                     let frame = self.ptp_frame(node, at.peer, dom, r, msg);
                     self.send_ptp(now, frame, q);
                 }
             }
             Ptp::PdelayResp { seq, v } => {
-                let t2 = self.ptp_vals[v as usize][0];
+                let t2 = self.gptp.in_flight.get(v)[0];
                 if let Some(pd) = self.pdelay_at(at) {
                     if (pd.seq as u16) == (seq as u16) {
                         pd.t2 = t2;
@@ -433,7 +450,7 @@ impl NetSim {
                 }
             }
             Ptp::PdelayRespFu { seq, v } => {
-                let t3 = self.ptp_vals[v as usize][0];
+                let t3 = self.gptp.in_flight.get(v)[0];
                 let Some(ix) = self.nodes[node].pd_ix(at.peer, at.port) else {
                     return;
                 };
@@ -486,7 +503,7 @@ impl NetSim {
                 let (im, iv, ir, nv) = (pd.id_mld, pd.mld_ns * 1e-9, pd.id_nrr, pd.nrr);
                 self.obs.set(now, im, iv);
                 self.obs.set(now, ir, nv);
-                self.set_as_capable(now, node, ix, |p| iv <= p.neighbor_prop_delay_thresh_s);
+                self.set_as_capable(now, node, ix, |p| iv <= p.neighbor_prop_delay_thresh_s.0);
             }
         }
     }
@@ -607,7 +624,7 @@ impl NetSim {
             .unwrap_or(0.0);
         let sp = n.servo.spec.clone();
         let mut state = n.servo.state;
-        if offset_ns.abs() * 1e-9 > sp.step_threshold_s || state == UNLOCKED {
+        if offset_ns.abs() * 1e-9 > sp.step_threshold_s.0 || state == UNLOCKED {
             // Step the clock; take the frequency from the rate ratio.
             n.clock.step(now, -offset_ns);
             let adj = ((rr_cum - 1.0) * 1e6).clamp(-sp.freq_clamp_ppm, sp.freq_clamp_ppm);
@@ -626,7 +643,7 @@ impl NetSim {
                 n.clock.set_adj(now, adj);
             }
             n.clock.step(now, -sp.kp * offset_ns);
-            if offset_ns.abs() * 1e-9 <= sp.lock_threshold_s {
+            if offset_ns.abs() * 1e-9 <= sp.lock_threshold_s.0 {
                 n.servo.consecutive_in_lock += 1;
                 if n.servo.consecutive_in_lock >= sp.lock_count {
                     state = LOCKED;
@@ -656,7 +673,7 @@ impl NetSim {
 
     /// One random step of every oscillator that wanders.
     pub(super) fn wander(&mut self, now: u64) {
-        let dt = self.sample_ns as f64 * 1e-9;
+        let dt = self.time.sample_ns as f64 * 1e-9;
         for (spec, n) in self.spec.nodes.iter().zip(&mut self.nodes) {
             for (k, c) in spec.clocks().enumerate() {
                 let w = c.drift_wander_ppm_per_s;

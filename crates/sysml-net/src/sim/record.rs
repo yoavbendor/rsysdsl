@@ -298,7 +298,7 @@ impl NetSim {
         let d = match mcast {
             0 => d,
             g => {
-                let m = &self.mcast[g as usize - 1];
+                let m = &self.multicast.groups[g as usize - 1];
                 wire::Datagram {
                     dst_mac: m.mac,
                     dst_ip4: m.ip4,
@@ -401,21 +401,21 @@ impl NetSim {
         match msg {
             Ptp::Sync { .. } => wire::PtpMsg::Sync,
             Ptp::FollowUp { seq, v } => {
-                let [origin, corr, rr] = self.ptp_vals[v as usize];
+                let [origin, corr, rr] = self.gptp.in_flight.get(v);
                 wire::PtpMsg::FollowUp {
                     origin_ns: origin,
                     correction_ns: corr,
                     rate_ratio: rr,
-                    time_base: self.domains[dom].time_base(seq),
+                    time_base: self.gptp.domains[dom].time_base(seq),
                 }
             }
             Ptp::PdelayReq { .. } => wire::PtpMsg::PdelayReq,
             Ptp::PdelayResp { v, .. } => wire::PtpMsg::PdelayResp {
-                t2_ns: self.ptp_vals[v as usize][0],
+                t2_ns: self.gptp.in_flight.get(v)[0],
                 requester: requester(),
             },
             Ptp::PdelayRespFu { v, .. } => wire::PtpMsg::PdelayRespFu {
-                t3_ns: self.ptp_vals[v as usize][0],
+                t3_ns: self.gptp.in_flight.get(v)[0],
                 requester: requester(),
             },
         }

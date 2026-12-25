@@ -86,7 +86,7 @@ fn buckets_agree_with_the_run_at_their_edges() {
         b.servo_states
     );
     let dt = (b.dt_s * 1e9).round() as u64;
-    let end = (b.duration_s * 1e9).round() as u64;
+    let end = b.duration_s.as_ns().round() as u64;
     let edge = |i: usize| ((i as u64 + 1) * dt).min(end) - 1;
 
     for c in &b.clocks {

@@ -107,7 +107,9 @@ impl NetSim {
             let expected = if frame.mcast == 0 {
                 vec![fragment.stream as usize]
             } else {
-                self.mcast[frame.mcast as usize - 1].members.clone()
+                self.multicast.groups[frame.mcast as usize - 1]
+                    .members
+                    .clone()
             };
             for listener in expected {
                 if !final_state.delivered.contains(&listener) {

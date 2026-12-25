@@ -1,7 +1,7 @@
 //! `network!`: rustc refuses a network whose structure is wrong, with an error at the name; and the
 //! checks that a network read from SysML or JSON goes through instead.
 
-use sysml_net::net::{Bridge, Ecu, Release, Sensor};
+use sysml_net::net::{ms, ns, us, Bridge, Bytes, Ecu, Release, Seconds, Sensor};
 
 #[test]
 fn rustc_refuses_a_wrong_structure() {
@@ -17,6 +17,7 @@ fn rustc_refuses_a_wrong_structure() {
         "stream_without_cable",
         "missing_stream",
         "missing_setting",
+        "wrong_unit",
     ] {
         t.compile_fail(format!("tests/ui/network_{wrong}.rs"));
     }
@@ -31,12 +32,12 @@ sysml_net::network! {
         ecu: Ecu [left, right] { port right vlans [7]; }
     }
     links {
-        one: cam.eth <-> sw.a { propagation_delay_s = 1e-7; }
+        one: cam.eth <-> sw.a { propagation_delay_s = ns(100.0); }
         two: ecu.right <-> sw.b {}
     }
     streams { video: cam.eth -> ecu.right vlan 7 pcp 3 {
-        bytes_per_frame = Some(9_000.0);
-        release = Some(Release { period_s: Some(0.01), ..Release::default() });
+        bytes_per_frame = Some(Bytes(9_000.0));
+        release = Some(Release { period_s: Some(ms(10.0)), ..Release::default() });
     } }
     with |net| { net.gptp.grandmaster = Some("ecu".into()); }
 }
@@ -51,7 +52,7 @@ fn the_network_has_what_was_written() {
     assert_eq!((&*ecu[0].name, &*ecu[1].name), ("left", "right"));
     assert_eq!(ecu[1].vlans, [7]);
     assert_eq!(node("sw").ports[1].vlans, [7]);
-    assert_eq!(spec.links[0].propagation_delay_s, 1e-7);
+    assert_eq!(spec.links[0].propagation_delay_s, ns(100.0));
     let traffic = &spec.streams[0].traffic;
     assert_eq!((traffic.vid, traffic.pcp), (Some(7), 3));
     assert_eq!(spec.streams[0].listener_port, Some(1));
@@ -71,7 +72,7 @@ sysml_net::network! {
     /// Two cameras whose bursts share a small buffer, half a period apart.
     fn shifted_bursts() -> Network = "zone";
     nodes {
-        sw: Bridge [a, b, c] { set { shared_buffer_b = Some(64_000.0); } }
+        sw: Bridge [a, b, c] { set { shared_buffer_b = Some(Bytes(64_000.0)); } }
         left: Sensor [eth] {}
         right: Sensor [eth] {}
         ecu: Ecu [eth] {}
@@ -82,18 +83,18 @@ sysml_net::network! {
         three: ecu.eth <-> sw.c {}
     }
     streams {
-        first: left.eth -> ecu.eth { bytes_per_frame = Some(100_000.0); release = burst(0.0); }
-        second: right.eth -> ecu.eth { bytes_per_frame = Some(100_000.0); release = burst(0.016); }
+        first: left.eth -> ecu.eth { bytes_per_frame = Some(Bytes(100_000.0)); release = burst(0.0); }
+        second: right.eth -> ecu.eth { bytes_per_frame = Some(Bytes(100_000.0)); release = burst(0.016); }
     }
     with |net| { net.gptp.grandmaster = Some("ecu".into()); }
 }
 
 fn burst(phase_s: f64) -> Option<Release> {
     let pattern = sysml_net::net::TxPattern::SingleBurst;
-    let period_s = Some(0.032);
+    let period_s = Some(ms(32.0));
     Some(Release {
         period_s,
-        phase_s,
+        phase_s: Seconds(phase_s),
         pattern,
         ..Release::default()
     })
@@ -140,8 +141,8 @@ fn the_buffer_check_says_why_it_ignores_the_phases() {
     );
 
     let sync = sysml_net::net::RequirementKind::SyncAccuracy {
-        max_offset_s: 1e-6,
-        settle_time_s: 0.5,
+        max_offset_s: us(1.0),
+        settle_time_s: ms(500.0),
     };
     net.satisfy("clocks_agree", "gptp", sync);
     assert!(!overflow(&net).is_error());

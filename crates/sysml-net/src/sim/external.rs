@@ -23,6 +23,35 @@ pub struct ExternalPtpFrame {
     pub bytes: Vec<u8>,
 }
 
+/// What the simulator keeps about the frames that come from outside.
+pub(super) struct External {
+    /// How the event log names such a frame.
+    pub(super) what: WhatId,
+    ids_given: u64,
+    pub(super) delivered: u64,
+    pub(super) dropped: u64,
+    pub(super) on_delivery: Option<Box<dyn FnMut(ExternalDelivery)>>,
+    pub(super) on_ptp: Option<Box<dyn FnMut(ExternalPtpFrame)>>,
+}
+
+impl External {
+    pub(super) fn new(what: WhatId) -> Self {
+        Self {
+            what,
+            ids_given: 0,
+            delivered: 0,
+            dropped: 0,
+            on_delivery: None,
+            on_ptp: None,
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.ids_given += 1;
+        self.ids_given
+    }
+}
+
 impl NetSim {
     /// Inject an external full-size Ethernet [`Packet`] into `(node, port)` at simulation time
     /// `at_ns`. Copies share the packet's underlying buffer until modified. Returns the assigned ID.
@@ -52,40 +81,19 @@ impl NetSim {
         let global = self.nodes[ni].port_base + local;
         let bytes = u32::try_from(packet.wire_len() + 4)
             .map_err(|_| "external packet length exceeds u32".to_string())?;
-        let id = self.next_external_id;
-        self.next_external_id += 1;
+        let id = self.external.next_id();
         let frame = Frame {
-            ingress_port: None,
-            bytes,
-            shared_slot: 0,
-            pkt: Some(packet),
-            pcp: pcp.min(7),
-            queue_override: None,
             switch_hops: self.nodes[ni].bridge.as_ref().map(|_| MAX_SWITCH_HOPS),
-            switch_path: None,
-            mirrored: false,
-            route: 0,
-            hop: 0,
-            mcast: 0,
-            payload: Payload::External { id },
+            ..Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id })
         };
-        if let Some(q) = self.queue.as_mut() {
-            q.schedule(
-                SimTimeNs(at_ns.max(self.now_ns)),
-                Ev::Enqueue {
-                    port: global as u32,
-                    frame,
-                },
-            );
-        } else {
-            self.pending_external.push((at_ns, global, frame));
-        }
+        let port = global as u32;
+        self.time.add(at_ns, Ev::Enqueue { port, frame });
         Ok(id)
     }
 
     /// Register a callback invoked whenever an external packet is delivered to an end station.
     pub fn set_external_rx_handler(&mut self, handler: Box<dyn FnMut(ExternalDelivery)>) {
-        self.external_rx = Some(handler);
+        self.external.on_delivery = Some(handler);
     }
 
     fn resolve_port_global(&self, node: &str, port: &str) -> Result<(usize, usize), String> {
@@ -124,12 +132,12 @@ impl NetSim {
 
     /// Register a callback invoked when a peer sends a gPTP frame to a channeled external port.
     pub fn set_external_ptp_tx_handler(&mut self, handler: Box<dyn FnMut(ExternalPtpFrame)>) {
-        self.external_ptp_tx = Some(handler);
+        self.external.on_ptp = Some(handler);
     }
 
     /// Remove any registered external gPTP TX callback.
     pub fn clear_external_ptp_tx_handler(&mut self) {
-        self.external_ptp_tx = None;
+        self.external.on_ptp = None;
     }
 
     /// Inject an external Ethernet gPTP frame (`0x88f7`) into `(node, port)` at simulation time
@@ -157,7 +165,7 @@ impl NetSim {
         let mtype = ptp_bytes[0] & 0x0f;
         let dom_num = ptp_bytes[4];
         let is_pdelay = matches!(mtype, 0x2 | 0x3 | 0xa);
-        let dom = (0..self.domains.len())
+        let dom = (0..self.gptp.domains.len())
             .find(|&d| self.spec.domain(d).profile.domain_number == dom_num)
             .or_else(|| {
                 (is_pdelay && dom_num == 0).then(|| {
@@ -205,16 +213,19 @@ impl NetSim {
                 ..
             } => Ptp::FollowUp {
                 seq,
-                v: self.ptp_val([origin_ns, correction_ns, rate_ratio]),
+                v: self
+                    .gptp
+                    .in_flight
+                    .put([origin_ns, correction_ns, rate_ratio]),
             },
             wire::PtpMsg::PdelayReq => Ptp::PdelayReq { seq },
             wire::PtpMsg::PdelayResp { t2_ns, .. } => Ptp::PdelayResp {
                 seq,
-                v: self.ptp_val([t2_ns, 0.0, 0.0]),
+                v: self.gptp.in_flight.put([t2_ns, 0.0, 0.0]),
             },
             wire::PtpMsg::PdelayRespFu { t3_ns, .. } => Ptp::PdelayRespFu {
                 seq,
-                v: self.ptp_val([t3_ns, 0.0, 0.0]),
+                v: self.gptp.in_flight.put([t3_ns, 0.0, 0.0]),
             },
         };
         let bytes = (raw_eth_frame.len().max(60) + 4) as u32;
@@ -225,38 +236,18 @@ impl NetSim {
         let pcp = tag
             .map_or(self.spec.domain(dom).profile.ptp_pcp, |(p, _)| p)
             .min(7);
-        let id = self.next_external_id;
-        self.next_external_id += 1;
-        let frame = Frame {
-            ingress_port: None,
-            bytes,
-            shared_slot: 0,
-            pkt: Some(pkt),
-            pcp,
-            queue_override: None,
-            switch_hops: None,
-            switch_path: None,
-            mirrored: false,
-            route,
-            hop: 0,
-            mcast: 0,
-            payload: Payload::Ptp {
-                msg,
-                from: ni as u32,
-                to: PtpTo::new(peer_node, dom),
-            },
+        let id = self.external.next_id();
+        let payload = Payload::Ptp {
+            msg,
+            from: ni as u32,
+            to: PtpTo::new(peer_node, dom),
         };
-        if let Some(q) = self.queue.as_mut() {
-            q.schedule(
-                SimTimeNs(at_ns.max(self.now_ns)),
-                Ev::Enqueue {
-                    port: global as u32,
-                    frame,
-                },
-            );
-        } else {
-            self.pending_external.push((at_ns, global, frame));
-        }
+        let frame = Frame {
+            route,
+            ..Frame::new(bytes, pcp, Some(pkt), payload)
+        };
+        let port = global as u32;
+        self.time.add(at_ns, Ev::Enqueue { port, frame });
         Ok(id)
     }
 

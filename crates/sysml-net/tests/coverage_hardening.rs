@@ -10,10 +10,11 @@ use sysml_net::net::codegen::rust_source;
 use sysml_net::net::packet::{Packet, DEFAULT_WINDOW};
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::{
-    Bridge, ClockServo, Egress, EndStation, EthPort, FrameSizeLimits, IngressMeter,
-    IngressPriority, L2Forwarding, MacLearning, MeterTraffic, MirrorEnvelope, Network,
-    Packetization, PortVectorMode, Release, ShaperKind, StaticGroupEntry, StaticMacEntry,
-    TcamAction, TcamEgress, TcamRule, VlanDomain, VlanEdit, VlanTagMode,
+    kib, mbps, ms, BitsPerSecond, Bridge, Bytes, ClockServo, Egress, EndStation, EthPort,
+    FrameSizeLimits, IngressMeter, IngressPriority, L2Forwarding, MacLearning, MeterTraffic,
+    MirrorEnvelope, Network, Packetization, PortVectorMode, Release, Seconds, ShaperKind,
+    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, VlanDomain, VlanEdit,
+    VlanTagMode,
 };
 use sysml_net::packet::{PacketBytes, PacketProvenance};
 use sysml_net::sim::{LiveSim, NetSim};
@@ -159,8 +160,8 @@ fn classify_normalize_untagged_ingress_vlan_qinq_and_mirror_envelope() {
         net.connect(name, (name, "eth"), (bridge, port));
     }
     net.connect("mirror_trunk", ("sw1", "p3"), ("sw2", "p1"));
-    net.sim.duration_s = 0.01;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(10.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
 
     let mut live = LiveSim::new(net).unwrap();
@@ -252,8 +253,8 @@ fn l2_ingress_meters_and_ingress_priority() {
         net.add_node(name, ecu);
         net.connect(name, (name, "eth"), ("sw", port));
     }
-    net.sim.duration_s = 0.05;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(50.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Full;
 
     let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
@@ -554,14 +555,14 @@ fn live_sim_check_network_multicast_load_and_stop() {
     for (name, dst) in [("m1", "d1"), ("m2", "d2")] {
         let s = net.stream(name, "cam", dst);
         s.group = Some("video".into());
-        s.bytes_per_frame = Some(1000.0);
+        s.bytes_per_frame = Some(Bytes(1000.0));
         s.release = Some(Release {
-            period_s: Some(0.01),
+            period_s: Some(ms(10.0)),
             ..Release::default()
         });
     }
-    net.sim.duration_s = 0.5;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(500.0);
+    net.sim.warmup_s = Seconds(0.0);
 
     let mut live = LiveSim::new(net).unwrap();
     let (_findings, bounds) = live.check_network();
@@ -621,7 +622,7 @@ fn import_validation_errors_and_full_surface_codegen() {
     let mut sw = Bridge {
         egress: Egress {
             shaper: ShaperKind::CreditBased,
-            queue_capacity_b: Some(32_768.0),
+            queue_capacity_b: Some(kib(32.0)),
             cell_size_b: Some(256),
             max_frames: Some(32),
             preemption_enabled: true,
@@ -762,13 +763,13 @@ fn import_validation_errors_and_full_surface_codegen() {
     net.connect("l1", ("a", "eth"), ("sw", "p1"));
     net.connect("l2", ("b", "eth"), ("sw", "p2"));
     let st = net.stream("s1", "a", "b");
-    st.bytes_per_frame = Some(256.0);
+    st.bytes_per_frame = Some(Bytes(256.0));
     st.packetization = Some(Packetization {
         pcp: 5,
         ..Packetization::default()
     });
     st.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
 
@@ -809,7 +810,7 @@ fn import_validation_errors_and_full_surface_codegen() {
 
     let mut bad = spec.clone();
     let a_i = bad.node_index("a").unwrap();
-    bad.nodes[a_i].avg_data_rate_bps = Some(1e6); // sensor-only field on EndStation
+    bad.nodes[a_i].avg_data_rate_bps = Some(mbps(1.0)); // sensor-only field on EndStation
     assert!(Network::from_spec(&bad).is_err());
 
     let mut bad = spec.clone();
@@ -822,8 +823,8 @@ fn import_validation_errors_and_full_surface_codegen() {
 
     let mut bad = spec.clone();
     bad.nodes[a_i].egress_shaper = Some(sysml_net::spec::ShaperSpec {
-        rate_bps: 0.0,
-        burst_b: 100.0,
+        rate_bps: BitsPerSecond(0.0),
+        burst_b: Bytes(100.0),
     }); // non-positive NIC shaper
     assert!(Network::from_spec(&bad).is_err());
 
@@ -973,7 +974,7 @@ fn columnar_run_format_and_parquet_gate() {
         net.add_node("a", EcuPart::default());
         net.add_node("b", EcuPart::default());
         net.connect("l", ("a", "eth"), ("b", "eth"));
-        net.sim.duration_s = 0.01;
+        net.sim.duration_s = ms(10.0);
         let dir = std::env::temp_dir().join(format!("sysml_net_pq_{}", std::process::id()));
         let res =
             sysml_net::sim::simulate_to(net.to_spec().unwrap(), Some((&dir, RunFormat::Parquet)));
@@ -1006,10 +1007,10 @@ fn watch_diff_and_allowed_status() {
     net.add_node("b", b);
     net.connect("l", ("a", "eth"), ("b", "eth"));
     let st = net.stream("s", "a", "b");
-    st.bytes_per_frame = Some(256.0);
-    st.deadline_s = Some(0.01);
+    st.bytes_per_frame = Some(Bytes(256.0));
+    st.deadline_s = Some(ms(10.0));
     st.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
     net.requirements.push(Requirement {
@@ -1030,7 +1031,7 @@ fn watch_diff_and_allowed_status() {
 
     // Build an error report (broken link target -> NetSim/to_spec error) and diff error -> ok.
     let mut broken = net.clone();
-    broken.sim.duration_s = -1.0;
+    broken.sim.duration_s = Seconds(-1.0);
     let mut r_err = watch::report(&broken, 0.05);
     if r_err.error.is_none() {
         r_err.error = Some("synthetic error".into());

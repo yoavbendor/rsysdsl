@@ -19,9 +19,9 @@ use sysml_net::spec::{NetSpec, TraceLevel};
 fn fixed_dist(s: f64) -> Dist {
     Dist {
         kind: DistKind::Fixed,
-        mean: s,
-        spread: 0.0,
-        bound: 0.0,
+        mean: Seconds(s),
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -30,7 +30,7 @@ fn port_with_vlans(name: &str, mac: [u8; 6], vlans: Vec<u16>) -> EthPort {
         name: name.into(),
         mac: Some(mac),
         vlans,
-        link_speed_bps: 1e9,
+        link_speed_bps: gbps(1.0),
         ..EthPort::default()
     }
 }
@@ -108,7 +108,7 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
     logger.eth = port_with_vlans("eth", log_mac, vec![100]);
     logger.grandmaster_capable = true;
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     logger.clock.domains = vec!["veh_domain".into()];
     net.add_node("logger", logger);
 
@@ -116,11 +116,11 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
     sw.kind = BridgeKind::TimeAware;
     sw.fabric_latency = fixed_dist(1e-6);
     sw.clock.drift_ppm = Some(0.0);
-    sw.clock.start_offset_s = Some(0.0);
+    sw.clock.start_offset_s = Some(Seconds(0.0));
     sw.clock.domains = vec!["veh_domain".into()];
     for p in &mut sw.ports {
         p.vlans = vec![100];
-        p.link_speed_bps = 1e9;
+        p.link_speed_bps = gbps(1.0);
     }
     sw.l2 = Some(L2Forwarding {
         vlans: BTreeMap::from([(
@@ -155,15 +155,15 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
         match mode {
             SixFpsMode::FreeRunningDrifting => {
                 ecu.station.clock.drift_ppm = Some(FREE_DRIFT_PPM[i]);
-                ecu.station.clock.start_offset_s = Some(FREE_OFFSETS_S[i]);
+                ecu.station.clock.start_offset_s = Some(Seconds(FREE_OFFSETS_S[i]));
             }
             SixFpsMode::DomainClockAligned => {
                 ecu.station.clock.drift_ppm = Some(FREE_DRIFT_PPM[i]);
-                ecu.station.clock.start_offset_s = Some(50e-6 * (i as f64 + 1.0));
+                ecu.station.clock.start_offset_s = Some(Seconds(50e-6 * (i as f64 + 1.0)));
             }
             SixFpsMode::ExternalAligned | SixFpsMode::ExternalStaggered => {
                 ecu.station.clock.drift_ppm = Some(0.0);
-                ecu.station.clock.start_offset_s = Some(0.0);
+                ecu.station.clock.start_offset_s = Some(Seconds(0.0));
             }
         }
         net.add_node(&ecu_name, ecu);
@@ -176,9 +176,9 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
         let stream_name = format!("burst{i}");
         let s = net.stream(&stream_name, &ecu_name, "logger");
         s.criticality = Criticality::Sensing;
-        s.bytes_per_frame = Some(32_000.0);
+        s.bytes_per_frame = Some(Bytes(32_000.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / fps),
+            period_s: Some(Seconds(1.0 / fps)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -215,8 +215,8 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
             name: format!("pipe{i}"),
             ecu: ecu_name,
             trigger: PipelineTrigger::Periodic {
-                fps,
-                phase_s,
+                fps: Hertz(fps),
+                phase_s: Seconds(phase_s),
                 sync,
                 inputs: Vec::new(),
                 require_fresh_input: false,
@@ -246,13 +246,13 @@ fn build_six_fps_network(mode: SixFpsMode) -> Network {
             "SyncVeh",
             "veh_domain",
             RequirementKind::SyncAccuracy {
-                max_offset_s: 1e-6,
-                settle_time_s: 0.5,
+                max_offset_s: us(1.0),
+                settle_time_s: ms(500.0),
             },
         );
     }
-    net.sim.duration_s = 2.51;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(2.51);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }
@@ -334,27 +334,27 @@ fn build_periodic_collector_network(require_fresh_input: bool) -> Network {
     let mut net = Network::new("collector");
 
     let mut peer = Ecu::default();
-    peer.station.eth.link_speed_bps = 1e9;
+    peer.station.eth.link_speed_bps = gbps(1.0);
     peer.station.clock.drift_ppm = Some(0.0);
-    peer.station.clock.start_offset_s = Some(0.0);
+    peer.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("peer", peer);
 
     let mut fusion = Ecu::default();
-    fusion.station.eth.link_speed_bps = 1e9;
+    fusion.station.eth.link_speed_bps = gbps(1.0);
     fusion.station.clock.drift_ppm = Some(0.0);
-    fusion.station.clock.start_offset_s = Some(0.0);
+    fusion.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("fusion", fusion);
 
     let mut logger = EndStation::default();
-    logger.eth.link_speed_bps = 1e9;
+    logger.eth.link_speed_bps = gbps(1.0);
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("logger", logger);
 
     let mut sw = Bridge::with_ports(3);
     sw.fabric_latency = fixed_dist(1e-6);
     sw.clock.drift_ppm = Some(0.0);
-    sw.clock.start_offset_s = Some(0.0);
+    sw.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("sw", sw);
 
     net.connect("l_peer", ("peer", "eth"), ("sw", "p1"));
@@ -369,11 +369,11 @@ fn build_periodic_collector_network(require_fresh_input: bool) -> Network {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 10.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(10.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.2,
-        bytes_per_frame: 100_000.0,
+        bytes_per_frame: Bytes(100_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: None,
@@ -382,19 +382,19 @@ fn build_periodic_collector_network(require_fresh_input: bool) -> Network {
     // 10 fps peer Ethernet stream -> released at 0.005, 0.105, ..., 0.905 s.
     let peer_s = net.stream("peer_eth", "peer", "fusion");
     peer_s.criticality = Criticality::Sensing;
-    peer_s.bytes_per_frame = Some(512.0);
+    peer_s.bytes_per_frame = Some(Bytes(512.0));
     peer_s.release = Some(Release {
-        period_s: Some(0.1),
-        phase_s: 0.005,
+        period_s: Some(ms(100.0)),
+        phase_s: ms(5.0),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
 
     let out = net.stream("fused_out", "fusion", "logger");
     out.criticality = Criticality::Sensing;
-    out.bytes_per_frame = Some(1024.0);
+    out.bytes_per_frame = Some(kib(1.0));
     out.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -406,8 +406,8 @@ fn build_periodic_collector_network(require_fresh_input: bool) -> Network {
         name: "pipe_fusion".into(),
         ecu: "fusion".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 20.0,
-            phase_s: 0.0,
+            fps: Hertz(20.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::ExternalSync { domain: None },
             inputs: vec![
                 PipelineInput::MipiChannel {
@@ -425,8 +425,8 @@ fn build_periodic_collector_network(require_fresh_input: bool) -> Network {
         emits: vec!["fused_out".into()],
     });
 
-    net.sim.duration_s = 0.99;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(990.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Summary;
     net
 }
@@ -515,14 +515,14 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
     gm.station.grandmaster_capable = true;
     gm.station.eth = port_with_vlans("eth", [0x02, 0x00, 0x00, 0x60, 0x00, 0x01], vec![100]);
     gm.station.clock.drift_ppm = Some(0.0);
-    gm.station.clock.start_offset_s = Some(0.0);
+    gm.station.clock.start_offset_s = Some(Seconds(0.0));
     gm.station.clock.domains = vec!["veh_domain".into()];
     net.add_node("gm", gm);
 
     let mut ecu = Ecu::default();
     ecu.station.eth = port_with_vlans("eth", [0x02, 0x00, 0x00, 0x61, 0x00, 0x01], vec![100]);
     ecu.station.clock.drift_ppm = Some(40.0);
-    ecu.station.clock.start_offset_s = Some(-120e-6);
+    ecu.station.clock.start_offset_s = Some(us(-120.0));
     ecu.station.clock.domains = vec!["veh_domain".into()];
     net.add_node("ecu", ecu);
 
@@ -530,18 +530,18 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
     let log_mac = [0x02, 0x00, 0x00, 0x62, 0x00, 0x01];
     logger.eth = port_with_vlans("eth", log_mac, vec![100]);
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("logger", logger);
 
     let mut sw = Bridge::with_ports(3);
     sw.kind = BridgeKind::TimeAware;
     sw.fabric_latency = fixed_dist(1e-6);
     sw.clock.drift_ppm = Some(0.0);
-    sw.clock.start_offset_s = Some(0.0);
+    sw.clock.start_offset_s = Some(Seconds(0.0));
     sw.clock.domains = vec!["veh_domain".into()];
     for p in &mut sw.ports {
         p.vlans = vec![100];
-        p.link_speed_bps = 1e9;
+        p.link_speed_bps = gbps(1.0);
     }
     sw.l2 = Some(L2Forwarding {
         vlans: BTreeMap::from([(
@@ -572,11 +572,11 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 50.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(50.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.01,
-        bytes_per_frame: 20_000.0,
+        bytes_per_frame: Bytes(20_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::DomainClock {
             domain: Some("veh_domain".into()),
@@ -590,11 +590,11 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
         port: "csi1".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1e9,
-        frame_rate_hz: 50.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.0),
+        frame_rate_hz: Hertz(50.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.01,
-        bytes_per_frame: 20_000.0,
+        bytes_per_frame: Bytes(20_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: Some(500.0),
@@ -603,9 +603,9 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
     for (sname, bytes) in [("out_synced", 200.0), ("out_free", 400.0)] {
         let s = net.stream(sname, "ecu", "logger");
         s.criticality = Criticality::Sensing;
-        s.bytes_per_frame = Some(bytes);
+        s.bytes_per_frame = Some(Bytes(bytes));
         s.release = Some(Release {
-            period_s: Some(0.02),
+            period_s: Some(ms(20.0)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -654,14 +654,14 @@ fn mipi_camera_domain_clock_sync_vs_free_running_drift() {
         "SyncVeh",
         "veh_domain",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 0.5,
+            max_offset_s: us(1.0),
+            settle_time_s: ms(500.0),
         },
     );
     // Just shy of 2.0 s: cam_free (500 ppm fast) starts and delivers k=100 at ~1.9992 s,
     // while cam_synced (locked to GM) stops at k=99 (t=1.980 s).
-    net.sim.duration_s = 1.9995;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = Seconds(1.9995);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Summary;
 
     let sink = Collect::default();
@@ -738,15 +738,15 @@ fn phase5_validation_and_round_trip() {
         net.connect("l0", ("ecu", "eth"), ("dst", "eth"));
         net.connect("l1", ("other", "eth"), ("dst", "eth"));
         let s = net.stream("out", "ecu", "dst");
-        s.bytes_per_frame = Some(256.0);
+        s.bytes_per_frame = Some(Bytes(256.0));
         s.release = Some(Release {
-            period_s: Some(0.05),
+            period_s: Some(ms(50.0)),
             ..Release::default()
         });
         let s_other = net.stream("other_to_dst", "other", "dst");
-        s_other.bytes_per_frame = Some(256.0);
+        s_other.bytes_per_frame = Some(Bytes(256.0));
         s_other.release = Some(Release {
-            period_s: Some(0.05),
+            period_s: Some(ms(50.0)),
             ..Release::default()
         });
         net.mipi_channel(MipiChannelSpec {
@@ -756,11 +756,11 @@ fn phase5_validation_and_round_trip() {
             port: "csi0".into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 20.0,
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(20.0),
+            phase_s: Seconds(0.0),
             active_fraction: 0.5,
-            bytes_per_frame: 10_000.0,
+            bytes_per_frame: Bytes(10_000.0),
             rx_fifo_bytes: None,
             sync: FrameSync::FreeRunning,
             drift_ppm: None,
@@ -775,8 +775,8 @@ fn phase5_validation_and_round_trip() {
             name: "p_bad_fps".into(),
             ecu: "ecu".into(),
             trigger: PipelineTrigger::Periodic {
-                fps: bad_fps,
-                phase_s: 0.0,
+                fps: Hertz(bad_fps),
+                phase_s: Seconds(0.0),
                 sync: FrameSync::FreeRunning,
                 inputs: Vec::new(),
                 require_fresh_input: false,
@@ -799,8 +799,8 @@ fn phase5_validation_and_round_trip() {
             name: "p_bad_phase".into(),
             ecu: "ecu".into(),
             trigger: PipelineTrigger::Periodic {
-                fps: 20.0,
-                phase_s: -0.001,
+                fps: Hertz(20.0),
+                phase_s: ms(-1.0),
                 sync: FrameSync::FreeRunning,
                 inputs: Vec::new(),
                 require_fresh_input: false,
@@ -823,11 +823,11 @@ fn phase5_validation_and_round_trip() {
             port: "csi0".into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1e9,
-            frame_rate_hz: 20.0,
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.0),
+            frame_rate_hz: Hertz(20.0),
+            phase_s: Seconds(0.0),
             active_fraction: 0.5,
-            bytes_per_frame: 10_000.0,
+            bytes_per_frame: Bytes(10_000.0),
             rx_fifo_bytes: None,
             sync: FrameSync::DomainClock {
                 domain: Some("no_such_domain".into()),
@@ -842,8 +842,8 @@ fn phase5_validation_and_round_trip() {
             name: "p_bad_domain".into(),
             ecu: "ecu".into(),
             trigger: PipelineTrigger::Periodic {
-                fps: 20.0,
-                phase_s: 0.0,
+                fps: Hertz(20.0),
+                phase_s: Seconds(0.0),
                 sync: FrameSync::ExternalSync {
                     domain: Some("no_such_domain".into()),
                 },
@@ -865,8 +865,8 @@ fn phase5_validation_and_round_trip() {
             name: "p_wrong_mipi_input".into(),
             ecu: "ecu".into(),
             trigger: PipelineTrigger::Periodic {
-                fps: 20.0,
-                phase_s: 0.0,
+                fps: Hertz(20.0),
+                phase_s: Seconds(0.0),
                 sync: FrameSync::FreeRunning,
                 inputs: vec![PipelineInput::MipiChannel {
                     channel: "other_cam".into(), // terminates at `other`, not `ecu`
@@ -886,8 +886,8 @@ fn phase5_validation_and_round_trip() {
             name: "p_wrong_eth_input".into(),
             ecu: "ecu".into(),
             trigger: PipelineTrigger::Periodic {
-                fps: 20.0,
-                phase_s: 0.0,
+                fps: Hertz(20.0),
+                phase_s: Seconds(0.0),
                 sync: FrameSync::FreeRunning,
                 inputs: vec![PipelineInput::EthStream {
                     stream: "other_to_dst".into(), // listener is `dst`, not `ecu`
@@ -929,15 +929,15 @@ fn phase5_validation_and_round_trip() {
     net.connect("l_log", ("ecu", "eth"), ("logger", "eth"));
 
     let s_in = net.stream("peer_in", "peer", "ecu");
-    s_in.bytes_per_frame = Some(512.0);
+    s_in.bytes_per_frame = Some(Bytes(512.0));
     s_in.release = Some(Release {
-        period_s: Some(0.1),
+        period_s: Some(ms(100.0)),
         ..Release::default()
     });
     let s_out = net.stream("log_out", "ecu", "logger");
-    s_out.bytes_per_frame = Some(1024.0);
+    s_out.bytes_per_frame = Some(kib(1.0));
     s_out.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         ..Release::default()
     });
 
@@ -948,11 +948,11 @@ fn phase5_validation_and_round_trip() {
         port: "csi0".into(),
         virtual_channel: 0,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 20.0,
-        phase_s: 0.0,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(20.0),
+        phase_s: Seconds(0.0),
         active_fraction: 0.4,
-        bytes_per_frame: 500_000.0,
+        bytes_per_frame: Bytes(500_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::DomainClock {
             domain: Some("veh".into()),
@@ -966,11 +966,11 @@ fn phase5_validation_and_round_trip() {
         port: "csi1".into(),
         virtual_channel: 1,
         lanes: 4,
-        lane_rate_bps: 1.5e9,
-        frame_rate_hz: 15.0,
-        phase_s: 0.002,
+        lane_rate_bps: gbps(1.5),
+        frame_rate_hz: Hertz(15.0),
+        phase_s: ms(2.0),
         active_fraction: 0.5,
-        bytes_per_frame: 400_000.0,
+        bytes_per_frame: Bytes(400_000.0),
         rx_fifo_bytes: None,
         sync: FrameSync::FreeRunning,
         drift_ppm: Some(150.0),
@@ -980,8 +980,8 @@ fn phase5_validation_and_round_trip() {
         name: "pipe_periodic".into(),
         ecu: "ecu".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 20.0,
-            phase_s: 0.01,
+            fps: Hertz(20.0),
+            phase_s: ms(10.0),
             sync: FrameSync::ExternalSync {
                 domain: Some("veh".into()),
             },

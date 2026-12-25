@@ -397,6 +397,23 @@ value that a SysML model sets and the simulator does not read is a warning that 
 doc, then `REGENERATE=1 cargo test -p sysml-net --test library`. A field without a SysML form does
 not compile, unless it says why (`skip = "…"`). Then use it in the simulator.
 
+### Let rustc check the units
+
+A time, data rate, size or frequency of the model is a `Seconds`, `BitsPerSecond`, `Bytes` or `Hertz`,
+never a plain number. Write `ms(5.0)`, `us(1.0)`, `ns(25.0)`, `gbps(1.0)`, `mbps(100.0)`, `kib(4.0)`,
+`mib(4.0)`, or the type itself: `Seconds(2.0)`, `Bytes(64_000.0)`, `Hertz(30.0)`. `Hertz(30.0).period()`
+is a time, `size / rate` as well, and `.0` is the plain number.
+
+```text
+error[E0308]: mismatched types
+21 |         deadline_s = Some(5.0);
+   |                           ^^^ expected `Seconds`, found floating-point number
+```
+
+A field gets its SysML unit from its type (`sysml_core::measures`), so the two cannot differ. JSON, the
+command line and the control protocol keep plain numbers in the unit that the name says (`deadline_s`).
+What a run measures (`PortLive`, `Facts`, the summary) is plain numbers too.
+
 ### Let rustc check the structure: `network!`
 
 `sysml_net::network! { … }` writes a network as nodes, links, streams and requirements. Each port,
@@ -405,11 +422,11 @@ TCAM rule and stream becomes a Rust type, so these are compile errors, at the na
 - a cable, stream, rule or controller event that names a port, rule or node that does not exist;
 - two cables in one port, or a stream at a port without a cable;
 - a VLAN ID outside 1..=4094 or a priority outside 0..=7 (in `port … vlans [..]` and `vlan .. pcp ..`);
-- a setting that does not exist or has the wrong type.
+- a setting that does not exist or has the wrong type or unit.
 
 ```text
 error[E0425]: cannot find type `closd` in module `sw::rules`
-9 |             event close enables [closd] disables [] { at_s = 2.0; }
+9 |             event close enables [closd] disables [] { at_s = Seconds(2.0); }
   |                                  ^^^^^ help: a struct with a similar name exists: `closed`
 ```
 

@@ -6,6 +6,7 @@
 //! port's `txBusy` (link utilization), the highest occupancy any of its queues reached, the
 //! extremes of each clock's true offset from the grandmaster, and each servo's state at the end.
 
+use crate::net::{BitsPerSecond, Bytes, Seconds};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::Path;
@@ -21,8 +22,8 @@ pub const BUCKETS: usize = 600;
 #[derive(Debug, Clone, Serialize)]
 pub struct Bundle {
     pub system: String,
-    pub duration_s: f64,
-    pub warmup_s: f64,
+    pub duration_s: Seconds,
+    pub warmup_s: Seconds,
     /// Bucket width (s); bucket `i` covers `[i * dt, (i + 1) * dt)`.
     pub dt_s: f64,
     pub buckets: usize,
@@ -68,8 +69,8 @@ pub struct VLink {
     pub name: String,
     pub a: usize,
     pub b: usize,
-    pub speed_bps: f64,
-    pub propagation_delay_s: f64,
+    pub speed_bps: BitsPerSecond,
+    pub propagation_delay_s: Seconds,
     /// Egress port of each end in [`Bundle::ports`] (a -> b, b -> a), when the run has it.
     pub port_ab: Option<usize>,
     pub port_ba: Option<usize>,
@@ -80,14 +81,14 @@ pub struct VPort {
     pub path: String,
     pub node: usize,
     pub name: String,
-    pub speed_bps: f64,
+    pub speed_bps: BitsPerSecond,
     pub vlans: Vec<u16>,
     pub pcp_to_queue: [u8; 8],
-    pub queue_capacity_b: [Option<f64>; 8],
-    pub shared_buffer_b: Option<f64>,
+    pub queue_capacity_b: [Option<Bytes>; 8],
+    pub shared_buffer_b: Option<Bytes>,
     pub frame_size_limits: Option<crate::spec::FrameSizeLimits>,
-    pub phy_tx_latency_s: f64,
-    pub phy_rx_latency_s: f64,
+    pub phy_tx_latency_s: Seconds,
+    pub phy_rx_latency_s: Seconds,
     /// Fraction of the bucket the port was transmitting.
     pub util: Vec<f32>,
     /// Highest occupancy (bytes) of any of its queues during the bucket.
@@ -126,7 +127,7 @@ pub struct VManagement {
     pub node: usize,
     /// The internal port it is on.
     pub port: String,
-    pub speed_bps: f64,
+    pub speed_bps: BitsPerSecond,
     pub queue_limit: u32,
     /// Fraction of the bucket its CPU worked.
     pub cpu: Vec<f32>,
@@ -337,7 +338,7 @@ fn fold_bundle(
 ) -> io::Result<Bundle> {
     let mut bundle = frame(spec, summary, buckets);
     let n_buckets = bundle.buckets;
-    let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
+    let end = spec.sim.duration_s.as_ns().round().max(1.0) as u64;
     let fold = Fold {
         dt: end.div_ceil(n_buckets as u64).max(1),
         n: n_buckets,
@@ -449,7 +450,7 @@ fn fold_bundle(
 fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
     let sys = spec.system.clone();
     let n_buckets = buckets.max(1);
-    let end = (spec.sim.duration_s * 1e9).round().max(1.0) as u64;
+    let end = spec.sim.duration_s.as_ns().round().max(1.0) as u64;
     let dt = end.div_ceil(n_buckets as u64).max(1);
     let mut ports = Vec::new();
     let mut port_ix: HashMap<(usize, String), usize> = HashMap::new();
@@ -776,7 +777,7 @@ impl LiveView {
         let mut view = Self::new(live, buckets);
         view.bundle.rolling = true;
         view.bundle.dt_s = 0.05;
-        view.bundle.duration_s = buckets as f64 * view.bundle.dt_s;
+        view.bundle.duration_s = Seconds(buckets as f64 * view.bundle.dt_s);
         view
     }
 
@@ -815,7 +816,7 @@ impl LiveView {
         let end = if self.bundle.rolling {
             boundary
         } else {
-            boundary.min(self.bundle.duration_s)
+            boundary.min(self.bundle.duration_s.0)
         };
         let clocks = &self.bundle.clocks;
         let mut offsets = vec![(f64::INFINITY, f64::NEG_INFINITY); clocks.len()];

@@ -86,7 +86,7 @@ fn argument(arg: &Expr, has_subject: bool) -> syn::Result<(String, TokenStream, 
 /// What starts a transition, for the running machine.
 pub enum Trigger {
     Event(Path),
-    /// Seconds after entry, a value of a `Seconds` type.
+    /// Seconds after entry, a value of an `InSeconds` type.
     After(TokenStream),
     /// A condition, or nothing (`true`).
     When(TokenStream),
@@ -152,7 +152,7 @@ pub fn implement(
                 }
             }),
             Trigger::After(time) => {
-                let seconds = quote!(::sysml_dsl::core_contracts::Seconds::seconds(#time));
+                let seconds = quote!(::sysml_dsl::core_contracts::InSeconds::seconds(#time));
                 deadlines.push(quote! {
                     if self == #ident::#from { #seconds } else { <f64>::INFINITY }
                 });

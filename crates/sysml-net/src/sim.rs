@@ -34,6 +34,7 @@ use sysml_sim::des::{EventQueue, SimTimeNs};
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;
+use crate::net::{BitsPerSecond, Hertz, Seconds};
 use crate::net::{
     Bridge, ClockServo, ForwardingMode, GptpProfile, HostStack, PtpClock, TimeSource,
     UnknownMulticast,
@@ -62,16 +63,21 @@ mod receive;
 mod record;
 mod setup;
 mod summary;
+mod timeline;
 mod timing_tree;
+mod traffic;
 mod transmit;
 
 pub use bound::{burst_bounds, BurstReport, QueueBound};
 pub use clock::Rng;
 use clock::*;
+use external::External;
 pub use external::{ExternalDelivery, ExternalPtpFrame};
+use mcast::Multicast;
 pub use mcu::{
     management_loads, ManagementSummary, ManagementTaskSummary, STATES as MANAGEMENT_STATES,
 };
+use pipeline::Pipelines;
 pub use pipeline::{MipiChannelSummary, PipelineSummary};
 pub use ptp::SERVO_STATES;
 use ptp::*;
@@ -82,6 +88,8 @@ pub use summary::{
     ClockSummary, CrossDomainSummary, PortPdelaySummary, PortSummary, QueueSummary,
     RequirementVerdict, RunSummary, StreamSummary,
 };
+use timeline::Timeline;
+use traffic::Traffic;
 use transmit::SharedSlot;
 
 #[derive(Debug, Clone, Copy)]
@@ -163,9 +171,6 @@ const MAX_SWITCH_HOPS: u8 = 32;
 /// addresses, VLAN tag and the headers its rules look at are all in.
 const CUT_THROUGH_WINDOW_B: u32 = 64;
 
-/// Ingress and egress port (`None`: the node's own clock) and the on-wire domain number.
-type TimingKey = (Option<usize>, Option<usize>, u8);
-
 #[derive(Debug, Clone)]
 struct Frame {
     /// Most recent ingress, used to report actual bridge queue admissions.
@@ -188,6 +193,27 @@ struct Frame {
     /// Multicast group index + 1 (0: unicast, forwarded along `route`).
     mcast: u16,
     payload: Payload,
+}
+
+impl Frame {
+    /// A frame that sets out: no bridge has seen it yet.
+    fn new(bytes: u32, pcp: u8, pkt: Option<Arc<Packet>>, payload: Payload) -> Self {
+        Self {
+            ingress_port: None,
+            bytes,
+            shared_slot: 0,
+            pkt,
+            pcp,
+            queue_override: None,
+            switch_hops: None,
+            switch_path: None,
+            mirrored: false,
+            route: 0,
+            hop: 0,
+            mcast: 0,
+            payload,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -444,60 +470,30 @@ struct StreamRt {
     id_latency: StateId,
 }
 
+/// A run of a network. Each part owns its data, and nothing else writes what is private to it;
+/// what an event does to several of them is a method here, in the file of its subject.
 pub struct NetSim {
     pub spec: NetSpec,
     pub obs: Observer,
+    pub warnings: Vec<String>,
+    time: Timeline,
     nodes: Vec<NodeRt>,
     ports: Vec<PortRt>,
     streams: Vec<StreamRt>,
     routes: Vec<Vec<u32>>,
-    domains: Vec<domains::DomainRun>,
-    /// Some oscillator wanders (`driftWanderPpmPerS`).
-    any_wander: bool,
-    /// Clock pairs recorded by nodes in several domains.
-    cross: Vec<domains::CrossRt>,
-    sample_ns: u64,
-    duration_ns: u64,
-    events_handled: u64,
-    pub warnings: Vec<String>,
-    capture: Option<CaptureRt>,
-    /// Fill the three counters below: only for a view that reads them.
-    count_traffic: bool,
-    /// `(frames, bytes)` by ingress port, egress port and multicast.
-    forwarding: HashMap<(usize, usize, bool), (u64, u64)>,
-    timing_activity: HashMap<TimingKey, (u64, u64)>,
-    wire_activity: HashMap<(usize, Option<u8>), (u64, u64)>,
-    /// Multicast groups and the bridges' forwarding tables.
-    mcast: Vec<mcast::McastRt>,
-    mdb: Vec<mcast::Mdb>,
-    /// Only enabled for runs containing a bridge with modeled L2 forwarding.
+    gptp: Gptp,
+    multicast: Multicast,
+    /// Only for a network in which a frame can become several.
     copies: Option<copies::CopyTracker>,
-    /// Pending events between [`NetSim::start`] and the end of the run.
-    queue: Option<EventQueue<Ev>>,
-    /// True time (ns) the run has reached.
-    now_ns: u64,
+    pipelines: Pipelines,
+    external: External,
+    capture: Option<CaptureRt>,
+    /// Only for a view that reads it.
+    traffic: Option<Traffic>,
     /// Header-window depth of data packets: the deepest bridge classifier (`parserDepth`).
     window_depth: usize,
     /// True when at least one bridge has TCAM rules (so gPTP frames must carry inline Packets).
     any_tcam: bool,
-    /// Timestamps carried by gPTP messages in flight (kept out of [`Frame`] so every event
-    /// stays small), recycled via `free_ptp_vals` when messages complete or drop.
-    ptp_vals: Vec<[f64; 3]>,
-    free_ptp_vals: Vec<u32>,
-    external_what: WhatId,
-    next_external_id: u64,
-    pending_external: Vec<(u64, usize, Frame)>,
-    external_delivered: u64,
-    external_dropped: u64,
-    external_rx: Option<Box<dyn FnMut(ExternalDelivery)>>,
-    external_ptp_tx: Option<Box<dyn FnMut(ExternalPtpFrame)>>,
-    mipi_channels: Vec<pipeline::MipiChannelRt>,
-    mipi_fifo_ports: Vec<f64>,
-    pipelines: Vec<pipeline::PipelineRt>,
-    mipi_to_pipelines: Vec<Vec<usize>>,
-    stream_to_pipelines: Vec<Vec<usize>>,
-    mipi_to_inputs: Vec<Vec<(usize, usize)>>,
-    stream_to_inputs: Vec<Vec<(usize, usize)>>,
 }
 
 impl NetSim {
@@ -512,41 +508,41 @@ impl NetSim {
     // ---- run ----
 
     pub fn run(&mut self) -> RunSummary {
-        self.advance_to(self.duration_ns);
+        self.advance_to(self.time.end_ns);
         self.summary()
     }
 
     /// Current simulation true time in integer nanoseconds.
     pub fn now_ns(&self) -> u64 {
-        self.now_ns
+        self.time.now_ns
     }
 
     /// True time (s) the run has reached.
     pub fn now_s(&self) -> f64 {
-        self.now_ns as f64 * 1e-9
+        self.time.now_ns as f64 * 1e-9
     }
 
     /// End of the run (s): `sim.duration`.
     pub fn duration_s(&self) -> f64 {
-        self.duration_ns as f64 * 1e-9
+        self.time.end_ns as f64 * 1e-9
     }
 
     /// Handle every event up to and including true time `t_ns` (at most the run's duration),
     /// starting the run first if needed. Running in pieces gives the same run as one call.
     pub fn advance_to(&mut self, t_ns: u64) {
-        let end = t_ns.min(self.duration_ns);
-        let mut q = match self.queue.take() {
+        let end = t_ns.min(self.time.end_ns);
+        let mut q = match self.time.suspend() {
             Some(q) => q,
             None => self.initial_events(),
         };
         while q.peek_time().is_some_and(|t| t.0 <= end) {
             let (t, ev) = q.pop().expect("peeked");
-            self.events_handled += 1;
-            self.now_ns = t.0;
+            self.time.events_handled += 1;
+            self.time.now_ns = t.0;
             self.handle(t.0, ev, &mut q);
         }
-        self.now_ns = self.now_ns.max(end);
-        self.queue = Some(q);
+        self.time.now_ns = self.time.now_ns.max(end);
+        self.time.resume(q);
     }
 
     /// Finish the run (to `sim.duration`) and summarize it.
@@ -575,15 +571,7 @@ impl NetSim {
                 },
             );
         }
-        for (at_ns, port, frame) in self.pending_external.drain(..) {
-            q.schedule(
-                SimTimeNs(at_ns),
-                Ev::Enqueue {
-                    port: port as u32,
-                    frame,
-                },
-            );
-        }
+        self.time.schedule_early(&mut q);
         self.schedule_initial_mipi(&mut q);
         self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
@@ -670,9 +658,9 @@ impl NetSim {
                 ..
             } => (self.streams[stream as usize].what, frame, dgram, frag),
             Payload::Ptp { msg, to, .. } => {
-                (self.domains[to.dom()].what[msg.idx()], msg.seq(), 0, 0)
+                (self.gptp.domains[to.dom()].what[msg.idx()], msg.seq(), 0, 0)
             }
-            Payload::External { id } => (self.external_what, id as u32, 0, 0),
+            Payload::External { id } => (self.external.what, id as u32, 0, 0),
         }
     }
 
@@ -732,10 +720,10 @@ impl NetSim {
     fn mark_lost(&mut self, now: u64, f: &Frame, port: usize) {
         match f.payload {
             Payload::Ptp { msg, .. } => {
-                self.release_ptp_val(msg);
+                self.gptp.in_flight.release(msg);
             }
             Payload::External { .. } => {
-                self.external_dropped += 1;
+                self.external.dropped += 1;
             }
             Payload::Data { stream, frame, .. } => {
                 if self.copies.is_some() {
@@ -745,7 +733,7 @@ impl NetSim {
                 if f.mcast == 0 {
                     self.lose_frame(now, stream as usize, frame);
                 } else {
-                    for m in self.mcast[f.mcast as usize - 1].below(port as u32) {
+                    for m in self.multicast.groups[f.mcast as usize - 1].below(port as u32) {
                         self.lose_frame(now, m as usize, frame);
                     }
                 }
@@ -764,14 +752,6 @@ impl NetSim {
             self.obs.set(now, id, v);
         }
     }
-
-    // ---- ports ----
-
-    // ---- listeners ----
-
-    // ---- gPTP ----
-
-    // ---- results ----
 }
 
 /// Elaborate-free convenience: build and run.

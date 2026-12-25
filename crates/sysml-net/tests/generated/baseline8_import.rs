@@ -17,15 +17,15 @@ pub fn baseline8() -> Network {
                     ..PtpClock::default()
                 },
                 eth: EthPort {
-                    link_speed_bps: 100000000.0,
+                    link_speed_bps: mbps(100.0),
                     vlans: vec![1],
                     pcp_to_queue: Some([0, 1, 2, 3, 4, 5, 6, 7]),
                     ..EthPort::default()
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(10.0),
-            avg_data_rate_bps: Some(2000000.0),
+            frame_rate_hz: Some(Hertz(10.0)),
+            avg_data_rate_bps: Some(mbps(2.0)),
             ..Sensor::default()
         }),
     };
@@ -39,15 +39,15 @@ pub fn baseline8() -> Network {
                     ..PtpClock::default()
                 },
                 eth: EthPort {
-                    link_speed_bps: 100000000.0,
+                    link_speed_bps: mbps(100.0),
                     vlans: vec![1],
                     pcp_to_queue: Some([0, 1, 2, 3, 4, 5, 6, 7]),
                     ..EthPort::default()
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(10.0),
-            avg_data_rate_bps: Some(2000000.0),
+            frame_rate_hz: Some(Hertz(10.0)),
+            avg_data_rate_bps: Some(mbps(2.0)),
             ..Sensor::default()
         }),
     };
@@ -57,7 +57,7 @@ pub fn baseline8() -> Network {
         device: ImportedDevice::Actuator(Actuator {
             station: EndStation {
                 eth: EthPort {
-                    link_speed_bps: 100000000.0,
+                    link_speed_bps: mbps(100.0),
                     vlans: vec![1],
                     pcp_to_queue: Some([0, 1, 2, 3, 4, 5, 6, 7]),
                     ..EthPort::default()
@@ -77,15 +77,15 @@ pub fn baseline8() -> Network {
                     ..PtpClock::default()
                 },
                 eth: EthPort {
-                    link_speed_bps: 100000000.0,
+                    link_speed_bps: mbps(100.0),
                     vlans: vec![1],
                     pcp_to_queue: Some([0, 1, 2, 3, 4, 5, 6, 7]),
                     ..EthPort::default()
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(20.0),
-            avg_data_rate_bps: Some(8000000.0),
+            frame_rate_hz: Some(Hertz(20.0)),
+            avg_data_rate_bps: Some(mbps(8.0)),
             ..Sensor::default()
         }),
     };
@@ -99,15 +99,15 @@ pub fn baseline8() -> Network {
                     ..PtpClock::default()
                 },
                 eth: EthPort {
-                    link_speed_bps: 100000000.0,
+                    link_speed_bps: mbps(100.0),
                     vlans: vec![1],
                     pcp_to_queue: Some([0, 1, 2, 3, 4, 5, 6, 7]),
                     ..EthPort::default()
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(20.0),
-            avg_data_rate_bps: Some(8000000.0),
+            frame_rate_hz: Some(Hertz(20.0)),
+            avg_data_rate_bps: Some(mbps(8.0)),
             ..Sensor::default()
         }),
     };
@@ -127,8 +127,8 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(30.0),
-            avg_data_rate_bps: Some(32000000.0),
+            frame_rate_hz: Some(Hertz(30.0)),
+            avg_data_rate_bps: Some(mbps(32.0)),
             ..Sensor::default()
         }),
     };
@@ -148,8 +148,8 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(30.0),
-            avg_data_rate_bps: Some(32000000.0),
+            frame_rate_hz: Some(Hertz(30.0)),
+            avg_data_rate_bps: Some(mbps(32.0)),
             ..Sensor::default()
         }),
     };
@@ -169,8 +169,8 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(30.0),
-            avg_data_rate_bps: Some(128000000.0),
+            frame_rate_hz: Some(Hertz(30.0)),
+            avg_data_rate_bps: Some(mbps(128.0)),
             ..Sensor::default()
         }),
     };
@@ -190,8 +190,8 @@ pub fn baseline8() -> Network {
                 },
                 ..EndStation::default()
             },
-            frame_rate_hz: Some(30.0),
-            avg_data_rate_bps: Some(128000000.0),
+            frame_rate_hz: Some(Hertz(30.0)),
+            avg_data_rate_bps: Some(mbps(128.0)),
             ..Sensor::default()
         }),
     };
@@ -232,7 +232,7 @@ pub fn baseline8() -> Network {
     let part = ImportedPart {
         type_name: "Tsn8PortBridge".into(),
         device: ImportedDevice::Bridge(Bridge {
-            shared_buffer_b: Some(1000000.0),
+            shared_buffer_b: Some(Bytes(1000000.0)),
             ports: vec![
                 EthPort {
                     name: "p1".into(),
@@ -290,7 +290,7 @@ pub fn baseline8() -> Network {
     let part = ImportedPart {
         type_name: "Tsn8PortBridge".into(),
         device: ImportedDevice::Bridge(Bridge {
-            shared_buffer_b: Some(1000000.0),
+            shared_buffer_b: Some(Bytes(1000000.0)),
             ports: vec![
                 EthPort {
                     name: "p1".into(),
@@ -350,22 +350,22 @@ pub fn baseline8() -> Network {
     net.connect("lc1", ("c1", "eth"), ("sw1", "p3"));
     net.connect("ld1", ("d1", "eth"), ("sw1", "p4"));
     let l = net.connect("le1", ("ecu1", "eth"), ("sw1", "p5"));
-    l.propagation_delay_s = 1e-8;
+    l.propagation_delay_s = ns(10.0);
     net.connect("la2", ("a2", "eth"), ("sw2", "p1"));
     net.connect("lb2", ("b2", "eth"), ("sw2", "p2"));
     net.connect("lc2", ("c2", "eth"), ("sw2", "p3"));
     net.connect("ld2", ("d2", "eth"), ("sw2", "p4"));
     let l = net.connect("le2", ("ecu2", "eth"), ("sw2", "p5"));
-    l.propagation_delay_s = 1e-8;
+    l.propagation_delay_s = ns(10.0);
     let l = net.connect("lact", ("act1", "eth"), ("sw2", "p6"));
-    l.propagation_delay_s = 1.5e-8;
+    l.propagation_delay_s = ns(15.0);
     let l = net.connect("trunk", ("sw1", "p8"), ("sw2", "p8"));
-    l.propagation_delay_s = 5e-8;
+    l.propagation_delay_s = ns(50.0);
     let s = net.stream("sa1", "a1", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.1),
+        period_s: Some(ms(100.0)),
         lines_per_frame: 16,
         ..Release::default()
     });
@@ -373,42 +373,42 @@ pub fn baseline8() -> Network {
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(25000.0);
+    s.bytes_per_frame = Some(Bytes(25000.0));
     net.allocate("sa1", &["la1", "le1"]);
     let s = net.stream("sb1", "b1", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         lines_per_frame: 32,
         ..Release::default()
     });
     s.packetization = Some(Packetization {
         ip_version: IpVersion::Ipv6,
-        udp_payload_b: 8192.0,
+        udp_payload_b: Bytes(8192.0),
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(50000.0);
+    s.bytes_per_frame = Some(Bytes(50000.0));
     let s = net.stream("sd1", "d1", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.033333),
+        period_s: Some(ms(33.333)),
         lines_per_frame: 128,
         ..Release::default()
     });
     s.packetization = Some(Packetization {
-        udp_payload_b: 64000.0,
+        udp_payload_b: Bytes(64000.0),
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(533333.3333333334);
+    s.bytes_per_frame = Some(Bytes(533333.3333333334));
     let s = net.stream("sa2", "a2", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.1),
+        period_s: Some(ms(100.0)),
         lines_per_frame: 16,
         ..Release::default()
     });
@@ -416,42 +416,42 @@ pub fn baseline8() -> Network {
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(25000.0);
+    s.bytes_per_frame = Some(Bytes(25000.0));
     net.allocate("sa2", &["la2", "trunk", "le1"]);
     let s = net.stream("sb2", "b2", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.05),
+        period_s: Some(ms(50.0)),
         lines_per_frame: 32,
         ..Release::default()
     });
     s.packetization = Some(Packetization {
         ip_version: IpVersion::Ipv6,
-        udp_payload_b: 8192.0,
+        udp_payload_b: Bytes(8192.0),
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(50000.0);
+    s.bytes_per_frame = Some(Bytes(50000.0));
     let s = net.stream("sd2", "d2", "ecu1");
     s.criticality = Criticality::Sensing;
-    s.deadline_s = Some(0.02);
+    s.deadline_s = Some(ms(20.0));
     s.release = Some(Release {
-        period_s: Some(0.033333),
+        period_s: Some(ms(33.333)),
         lines_per_frame: 128,
         ..Release::default()
     });
     s.packetization = Some(Packetization {
-        udp_payload_b: 64000.0,
+        udp_payload_b: Bytes(64000.0),
         pcp: 4,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(533333.3333333334);
+    s.bytes_per_frame = Some(Bytes(533333.3333333334));
     let s = net.stream("sc1", "c1", "ecu2");
     s.criticality = Criticality::Control;
-    s.deadline_s = Some(0.005);
+    s.deadline_s = Some(ms(5.0));
     s.release = Some(Release {
-        period_s: Some(0.033333),
+        period_s: Some(ms(33.333)),
         lines_per_frame: 64,
         ..Release::default()
     });
@@ -459,13 +459,13 @@ pub fn baseline8() -> Network {
         pcp: 5,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(133333.33333333334);
+    s.bytes_per_frame = Some(Bytes(133333.33333333334));
     net.allocate("sc1", &["lc1", "trunk", "le2"]);
     let s = net.stream("sc2", "c2", "ecu2");
     s.criticality = Criticality::Control;
-    s.deadline_s = Some(0.005);
+    s.deadline_s = Some(ms(5.0));
     s.release = Some(Release {
-        period_s: Some(0.033333),
+        period_s: Some(ms(33.333)),
         lines_per_frame: 64,
         ..Release::default()
     });
@@ -473,14 +473,14 @@ pub fn baseline8() -> Network {
         pcp: 5,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(133333.33333333334);
+    s.bytes_per_frame = Some(Bytes(133333.33333333334));
     net.allocate("sc2", &["lc2", "le2"]);
     let s = net.stream("cmd", "ecu2", "act1");
     s.criticality = Criticality::Control;
-    s.deadline_s = Some(0.001);
+    s.deadline_s = Some(ms(1.0));
     s.release = Some(Release {
-        period_s: Some(0.033333),
-        phase_s: 0.005,
+        period_s: Some(ms(33.333)),
+        phase_s: ms(5.0),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -488,27 +488,27 @@ pub fn baseline8() -> Network {
         pcp: 6,
         ..Packetization::default()
     });
-    s.bytes_per_frame = Some(64.0);
+    s.bytes_per_frame = Some(Bytes(64.0));
     net.allocate("cmd", &["le2", "lact"]);
     net.gptp.grandmaster = Some("ecu1".into());
-    net.sim.duration_s = 10.0;
-    net.sim.warmup_s = 2.0;
+    net.sim.duration_s = Seconds(10.0);
+    net.sim.warmup_s = Seconds(2.0);
     net.sim.trace_level = TraceLevel::Full;
-    net.sim.trace_sample_interval_s = 0.0001;
+    net.sim.trace_sample_interval_s = us(100.0);
     net.loops.push(ControlLoop {
         name: "steering".into(),
         controller: "ecu2".into(),
         inputs: vec!["c1".into(), "c2".into()],
         outputs: vec!["act1".into()],
-        sample_period_s: Some(0.033333),
+        sample_period_s: Some(ms(33.333)),
         execution_model: ExecutionModel::TimeTriggered,
         delay_compensation: true,
-        max_input_age_s: Some(0.05),
+        max_input_age_s: Some(ms(50.0)),
         ..ControlLoop::default()
     });
     let kind = RequirementKind::SyncAccuracy {
-        max_offset_s: 1e-6,
-        settle_time_s: 2.0,
+        max_offset_s: us(1.0),
+        settle_time_s: Seconds(2.0),
     };
     net.satisfy("SyncWithin1us", "gptp", kind);
     let kind = RequirementKind::StreamDeadline {

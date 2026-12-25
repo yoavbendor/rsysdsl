@@ -6,12 +6,16 @@
 //! network ([`super::codegen`]). A field without a SysML form does not compile unless it says
 //! why it has none.
 //!
+//! A time, data rate, size or frequency has a type that says its unit
+//! ([`sysml_dsl::measures`]): `= 5.0` or `= gbps(1.0)` for a delay does not compile.
+//!
 //! The first paragraph of a doc comment is also the `doc` of the SysML definition.
 
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use sysml_dsl::ir::values::{nest, RustLiteral};
+use sysml_dsl::measures::*;
 use sysml_dsl::prelude::sysml;
 
 use super::{ClockLive, Live, ManagementLive, PortLive, StreamLive};
@@ -19,12 +23,12 @@ use crate::spec::{Allow, IngressMeter, IngressPriority, L2Forwarding, MirrorEnve
 
 pub use net_vocabulary::*;
 
-const fn fixed(mean: f64) -> Dist {
+const fn fixed(mean: Seconds) -> Dist {
     Dist {
         kind: DistKind::Fixed,
         mean,
-        spread: 0.0,
-        bound: 0.0,
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -607,14 +611,14 @@ pub mod net_vocabulary {
     pub struct Dist {
         #[sysml::attr(default = DistKind::Fixed)]
         pub kind: DistKind,
-        #[sysml::attr(unit = "s")]
-        pub mean: f64,
+        #[sysml::attr]
+        pub mean: Seconds,
         /// Std-dev (normal) or half-width (uniform).
-        #[sysml::attr(unit = "s")]
-        pub spread: f64,
+        #[sysml::attr]
+        pub spread: Seconds,
         /// Hard upper bound used by worst-case analysis.
-        #[sysml::attr(unit = "s")]
-        pub bound: f64,
+        #[sysml::attr]
+        pub bound: Seconds,
     }
 
     /// PI clock servo of a gPTP slave. `servoState` is exposed for observability.
@@ -632,11 +636,11 @@ pub mod net_vocabulary {
         #[sysml::attr(dimensionless, default = 50.0)]
         pub max_freq_step_ppm: f64,
         /// Offsets above this are stepped, not slewed.
-        #[sysml::attr(name = "stepThreshold", unit = "s", default = 1e-3)]
-        pub step_threshold_s: f64,
+        #[sysml::attr(name = "stepThreshold", default = ms(1.0))]
+        pub step_threshold_s: Seconds,
         /// |offset| below this counts as locked.
-        #[sysml::attr(name = "lockThreshold", unit = "s", default = 1e-6)]
-        pub lock_threshold_s: f64,
+        #[sysml::attr(name = "lockThreshold", default = us(1.0))]
+        pub lock_threshold_s: Seconds,
         /// Consecutive in-threshold Syncs: locking -> locked.
         #[sysml::attr(dimensionless, default = 3)]
         pub lock_count: u32,
@@ -657,18 +661,18 @@ pub mod net_vocabulary {
         pub drift_wander_ppm_per_s: f64,
         /// |offset| bound at t = 0 (`initialOffset`).
         #[serde(rename = "initial_offset_bound_s")]
-        #[sysml::attr(name = "initialOffset", unit = "s", default = 1e-3)]
-        pub initial_offset_s: f64,
+        #[sysml::attr(name = "initialOffset", default = ms(1.0))]
+        pub initial_offset_s: Seconds,
         /// Exact drift; replaces the draw.
         #[serde(default)]
         #[sysml::attr(dimensionless)]
         pub drift_ppm: Option<f64>,
         /// Exact offset at t = 0; replaces the draw.
         #[serde(rename = "initial_offset_s", default)]
-        #[sysml::attr(name = "startOffset", unit = "s")]
-        pub start_offset_s: Option<f64>,
-        #[sysml::attr(name = "timestampResolution", unit = "s", default = 8e-9)]
-        pub timestamp_resolution_s: f64,
+        #[sysml::attr(name = "startOffset")]
+        pub start_offset_s: Option<Seconds>,
+        #[sysml::attr(name = "timestampResolution", default = ns(8.0))]
+        pub timestamp_resolution_s: Seconds,
         #[sysml::attr(default = TimestampPoint::Phy)]
         pub timestamp_point: TimestampPoint,
         #[sysml::attr]
@@ -712,8 +716,8 @@ pub mod net_vocabulary {
         pub sync_receipt_timeout: u32,
         #[sysml::attr(dimensionless, default = 3)]
         pub allowed_lost_responses: u32,
-        #[sysml::attr(name = "neighborPropDelayThresh", unit = "s", default = 8e-7)]
-        pub neighbor_prop_delay_thresh_s: f64,
+        #[sysml::attr(name = "neighborPropDelayThresh", default = ns(800.0))]
+        pub neighbor_prop_delay_thresh_s: Seconds,
         /// Not simulated: a warning says so and the grandmaster stays fixed.
         #[sysml::attr]
         pub bmca_enabled: bool,
@@ -754,11 +758,11 @@ pub mod net_vocabulary {
     #[sysml::data]
     #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
     pub struct TimeStep {
-        #[sysml::attr(name = "atTime", unit = "s")]
-        pub at_s: f64,
+        #[sysml::attr(name = "atTime")]
+        pub at_s: Seconds,
         /// Positive: forwards.
-        #[sysml::attr(name = "change", unit = "s")]
-        pub by_s: f64,
+        #[sysml::attr(name = "change")]
+        pub by_s: Seconds,
     }
 
     /// One time domain. A system may hold several, each with its own profile and domainNumber;
@@ -823,12 +827,12 @@ pub mod net_vocabulary {
         #[sysml::usage_name(default = "eth".into())]
         pub name: String,
         /// A link runs at the slower of its two ends.
-        #[sysml::attr(name = "linkSpeed", unit = "bit/s", default = 1e9)]
-        pub link_speed_bps: f64,
-        #[sysml::attr(name = "phyTxLatency", unit = "s")]
-        pub phy_tx_latency_s: f64,
-        #[sysml::attr(name = "phyRxLatency", unit = "s")]
-        pub phy_rx_latency_s: f64,
+        #[sysml::attr(name = "linkSpeed", default = gbps(1.0))]
+        pub link_speed_bps: BitsPerSecond,
+        #[sysml::attr(name = "phyTxLatency")]
+        pub phy_tx_latency_s: Seconds,
+        #[sysml::attr(name = "phyRxLatency")]
+        pub phy_rx_latency_s: Seconds,
         /// Optional 802.1Q tag used by gPTP messages on this modeled port.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[sysml::attr(dimensionless)]
@@ -883,11 +887,11 @@ pub mod net_vocabulary {
         pub a: (String, String),
         #[sysml::skip = "an end of the interface: `connect a.p to b.q`"]
         pub b: (String, String),
-        #[sysml::attr(name = "propagationDelay", unit = "s", default = 2.5e-8)]
-        pub propagation_delay_s: f64,
+        #[sysml::attr(name = "propagationDelay", default = ns(25.0))]
+        pub propagation_delay_s: Seconds,
         /// A->b is propagationDelay + delayAsymmetry/2.
-        #[sysml::attr(name = "delayAsymmetry", unit = "s")]
-        pub delay_asymmetry_s: f64,
+        #[sysml::attr(name = "delayAsymmetry")]
+        pub delay_asymmetry_s: Seconds,
         #[sysml::attr(dimensionless)]
         pub bit_error_rate: f64,
         /// Checks this link may fail on purpose ("l2_loop: <reason>").
@@ -914,8 +918,8 @@ pub mod net_vocabulary {
         pub preemption_enabled: bool,
         /// Per-queue capacity, the same for every queue; `None`: bounded only by the shared buffer.
         #[serde(skip)]
-        #[sysml::attr(name = "queues.capacity", unit = "B")]
-        pub queue_capacity_b: Option<f64>,
+        #[sysml::attr(name = "queues.capacity")]
+        pub queue_capacity_b: Option<Bytes>,
         /// Optional buffer cell/block granularity in bytes (e.g. 256 B). `None`: byte-exact.
         #[serde(skip)]
         #[sysml::attr(name = "cellSize", unit = "B")]
@@ -1000,7 +1004,11 @@ pub mod net_vocabulary {
             work.send(WriteTable {});
         }
         if event.save {
-            write_flash(controller.settings_b, controller.flash_sector_b, work);
+            write_flash(
+                controller.settings_b.value(),
+                controller.flash_sector_b.value(),
+                work,
+            );
             work.send(SettingsSaved {});
         }
     }
@@ -1020,7 +1028,11 @@ pub mod net_vocabulary {
             update_settings(event, controller, work);
         } else {
             if event.kind == ManagementEventKind::FirmwareUpdate {
-                write_flash(event.image_b, controller.flash_sector_b, work);
+                write_flash(
+                    event.image_b.value(),
+                    controller.flash_sector_b.value(),
+                    work,
+                );
             }
             work.send(Restart {});
         }
@@ -1057,8 +1069,8 @@ pub mod net_vocabulary {
         #[sysml::attr(default = ManagementEventKind::SettingsUpdate)]
         pub kind: ManagementEventKind,
         /// Simulation time.
-        #[sysml::attr(name = "atTime", unit = "s")]
-        pub at_s: f64,
+        #[sysml::attr(name = "atTime")]
+        pub at_s: Seconds,
         /// `SettingsUpdate`: the bridge's TCAM rules (by name) to turn off, then those to turn on.
         /// Each takes effect when the CPU has written it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1075,8 +1087,8 @@ pub mod net_vocabulary {
         #[sysml::attr(default = true)]
         pub save: bool,
         /// `FirmwareUpdate`: size of the image.
-        #[sysml::attr(name = "imageSize", unit = "B", default = 262_144.0)]
-        pub image_b: f64,
+        #[sysml::attr(name = "imageSize", default = kib(256.0))]
+        pub image_b: Bytes,
     }
 
     /// A switch's management controller: one CPU on an internal port of the switch core. It
@@ -1093,11 +1105,11 @@ pub mod net_vocabulary {
         /// The internal port of the switch core it is on. Not one of the bridge's `ports`.
         #[sysml::attr(name = "internalPort", default = "port0".into())]
         pub port: String,
-        #[sysml::attr(name = "linkSpeed", unit = "bit/s", default = 100e6)]
-        pub link_speed_bps: f64,
+        #[sysml::attr(name = "linkSpeed", default = mbps(100.0))]
+        pub link_speed_bps: BitsPerSecond,
         /// Switch core and PHY latency between a front port and the CPU, each way.
-        #[sysml::attr(name = "linkLatency", unit = "s", default = 5e-6)]
-        pub link_latency_s: f64,
+        #[sysml::attr(name = "linkLatency", default = us(5.0))]
+        pub link_latency_s: Seconds,
         /// Bytes added to a frame on the internal port to name its front port.
         #[sysml::attr(name = "portTag", unit = "B", default = 4)]
         pub port_tag_b: u32,
@@ -1108,40 +1120,40 @@ pub mod net_vocabulary {
         #[sysml::attr]
         pub ptp_first: bool,
         /// CPU time to take in one gPTP message.
-        #[sysml::attr(default = fixed(20e-6))]
+        #[sysml::attr(default = fixed(us(20.0)))]
         pub ptp_receive: Dist,
         /// CPU time to build and send one gPTP message.
-        #[sysml::attr(default = fixed(20e-6))]
+        #[sysml::attr(default = fixed(us(20.0)))]
         pub ptp_transmit: Dist,
         /// Time to read one hardware timestamp from the switch core (its register bus).
-        #[sysml::attr(default = fixed(50e-6))]
+        #[sysml::attr(default = fixed(us(50.0)))]
         pub timestamp_read: Dist,
         /// CPU time of one clock servo update (one per Follow_Up from the grandmaster's side).
-        #[sysml::attr(default = fixed(20e-6))]
+        #[sysml::attr(default = fixed(us(20.0)))]
         pub servo_update: Dist,
         /// Time to write one entry of a switch table (TCAM, VLAN, address).
-        #[sysml::attr(default = fixed(100e-6))]
+        #[sysml::attr(default = fixed(us(100.0)))]
         pub table_write: Dist,
         /// Other periodic work of the same CPU; `None`: none.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[sysml::attr(name = "backgroundPeriod", unit = "s")]
-        pub background_period_s: Option<f64>,
+        #[sysml::attr(name = "backgroundPeriod")]
+        pub background_period_s: Option<Seconds>,
         #[sysml::attr]
         pub background_work: Dist,
-        #[sysml::attr(name = "flashSector", unit = "B", default = 4096.0)]
-        pub flash_sector_b: f64,
+        #[sysml::attr(name = "flashSector", default = kib(4.0))]
+        pub flash_sector_b: Bytes,
         /// Time to erase and program one flash sector.
-        #[sysml::attr(default = fixed(45e-3))]
+        #[sysml::attr(default = fixed(ms(45.0)))]
         pub flash_sector_write: Dist,
         /// The CPU stands still while a sector is written (code runs from the same flash).
         #[sysml::attr(default = true)]
         pub flash_blocks_cpu: bool,
         /// Size of the saved settings.
-        #[sysml::attr(name = "settingsSize", unit = "B", default = 4096.0)]
-        pub settings_b: f64,
+        #[sysml::attr(name = "settingsSize", default = kib(4.0))]
+        pub settings_b: Bytes,
         /// From reset until the CPU runs again (boot loader, start-up, reading the settings).
-        #[sysml::attr(name = "bootTime", unit = "s", default = 0.2)]
-        pub boot_time_s: f64,
+        #[sysml::attr(name = "bootTime", default = ms(200.0))]
+        pub boot_time_s: Seconds,
         /// A reboot also resets the switch core: no frame is forwarded and the tables are empty until
         /// the CPU has written them again. Otherwise the core goes on with what it has.
         #[sysml::attr]
@@ -1332,10 +1344,10 @@ pub mod net_vocabulary {
         #[serde(rename = "cut_through")]
         #[sysml::attr(default = ForwardingMode::StoreAndForward)]
         pub forwarding: ForwardingMode,
-        #[sysml::attr(default = Dist { mean: 2e-6, ..Dist::default() })]
+        #[sysml::attr(default = Dist { mean: us(2.0), ..Dist::default() })]
         pub fabric_latency: Dist,
-        #[sysml::attr(name = "sharedBuffer", unit = "B")]
-        pub shared_buffer_b: Option<f64>,
+        #[sysml::attr(name = "sharedBuffer")]
+        pub shared_buffer_b: Option<Bytes>,
         /// Multicast forwarding table size (entries); `None`: unlimited.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[sysml::attr(dimensionless)]
@@ -1394,17 +1406,17 @@ pub mod net_vocabulary {
     pub struct Nic {
         #[sysml::attr(dimensionless, default = 8)]
         pub tx_queues: u32,
-        #[sysml::attr(name = "interruptCoalescing", unit = "s")]
-        pub interrupt_coalescing_s: f64,
+        #[sysml::attr(name = "interruptCoalescing")]
+        pub interrupt_coalescing_s: Seconds,
         #[sysml::attr(default = true)]
         pub hw_timestamping: bool,
         /// Egress token-bucket rate for data; `None`: line rate.
         #[serde(skip)]
-        #[sysml::attr(name = "shapingRate", unit = "bit/s")]
-        pub shaping_rate_bps: Option<f64>,
+        #[sysml::attr(name = "shapingRate")]
+        pub shaping_rate_bps: Option<BitsPerSecond>,
         #[serde(skip)]
-        #[sysml::attr(name = "shapingBurst", unit = "B", default = 1542.0)]
-        pub shaping_burst_b: f64,
+        #[sysml::attr(name = "shapingBurst", default = Bytes(1542.0))]
+        pub shaping_burst_b: Bytes,
     }
 
     /// Software path between application and NIC (IP stack, driver, scheduler).
@@ -1416,17 +1428,17 @@ pub mod net_vocabulary {
         #[sysml::attr]
         pub rx_processing: Dist,
         /// IP fragment reassembly (Linux ipfrag_time).
-        #[sysml::attr(name = "reassemblyTimeout", unit = "s", default = 30.0)]
-        pub reassembly_timeout_s: f64,
+        #[sysml::attr(name = "reassemblyTimeout", default = Seconds(30.0))]
+        pub reassembly_timeout_s: Seconds,
         /// Linux ipfrag_high_thresh.
-        #[sysml::attr(name = "reassemblyBuffer", unit = "B", default = 4_194_304.0)]
-        pub reassembly_buffer_b: f64,
+        #[sysml::attr(name = "reassemblyBuffer", default = mib(4.0))]
+        pub reassembly_buffer_b: Bytes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[sysml::attr(name = "rxSinkRate", unit = "bit/s")]
-        pub rx_sink_rate_bps: Option<f64>,
+        #[sysml::attr(name = "rxSinkRate")]
+        pub rx_sink_rate_bps: Option<BitsPerSecond>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[sysml::attr(name = "rxSinkBuffer", unit = "B")]
-        pub rx_sink_buffer_b: Option<f64>,
+        #[sysml::attr(name = "rxSinkBuffer")]
+        pub rx_sink_buffer_b: Option<Bytes>,
     }
 
     /// Any network node with its own clock (sensor, ECU, actuator). Further ports (`port eth1 :
@@ -1469,11 +1481,11 @@ pub mod net_vocabulary {
     #[derive(Debug, Clone, PartialEq)]
     pub struct Release {
         /// No library default: a stream without a period is not simulated (with a warning).
-        #[sysml::attr(name = "period", unit = "s")]
-        pub period_s: Option<f64>,
+        #[sysml::attr(name = "period")]
+        pub period_s: Option<Seconds>,
         /// Offset within period; equal phases = coherent bursts.
-        #[sysml::attr(name = "phase", unit = "s")]
-        pub phase_s: f64,
+        #[sysml::attr(name = "phase")]
+        pub phase_s: Seconds,
         /// E.g. 0.9 = data spread over 90 % of the slot.
         #[sysml::attr(dimensionless, default = 0.9)]
         pub active_fraction: f64,
@@ -1489,10 +1501,10 @@ pub mod net_vocabulary {
     pub struct Packetization {
         #[sysml::attr(default = IpVersion::Ipv4)]
         pub ip_version: IpVersion,
-        #[sysml::attr(name = "mtu", unit = "B", default = 1500.0)]
-        pub mtu_b: f64,
-        #[sysml::attr(name = "udpPayloadPerDatagram", unit = "B", default = 1472.0)]
-        pub udp_payload_b: f64,
+        #[sysml::attr(name = "mtu", default = Bytes(1500.0))]
+        pub mtu_b: Bytes,
+        #[sysml::attr(name = "udpPayloadPerDatagram", default = Bytes(1472.0))]
+        pub udp_payload_b: Bytes,
         #[sysml::attr(default = true)]
         pub vlan_tagged: bool,
         #[sysml::attr(dimensionless)]
@@ -1520,8 +1532,8 @@ pub mod net_vocabulary {
         #[sysml::attr]
         pub criticality: Criticality,
         /// Per datagram: its release -> its last byte delivered.
-        #[sysml::attr(name = "deadline", unit = "s")]
-        pub deadline_s: Option<f64>,
+        #[sysml::attr(name = "deadline")]
+        pub deadline_s: Option<Seconds>,
         /// `None`: the talker's release (a sensor's), else the library default. A value given here
         /// replaces the talker's whole release.
         #[sysml::attr]
@@ -1530,8 +1542,8 @@ pub mod net_vocabulary {
         #[sysml::attr]
         pub packetization: Option<Packetization>,
         /// `None`: the talker's average data rate / frame rate / 8.
-        #[sysml::attr(unit = "B")]
-        pub bytes_per_frame: Option<f64>,
+        #[sysml::attr]
+        pub bytes_per_frame: Option<Bytes>,
         /// Multicast group: a talker's streams with the same group are sent once.
         #[sysml::attr]
         pub group: Option<String>,
@@ -1557,10 +1569,10 @@ pub mod net_vocabulary {
     pub struct Sensor {
         #[sysml::base]
         pub station: EndStation,
-        #[sysml::attr(name = "frameRate", unit = "Hz")]
-        pub frame_rate_hz: Option<f64>,
-        #[sysml::attr(name = "avgDataRate", unit = "bit/s")]
-        pub avg_data_rate_bps: Option<f64>,
+        #[sysml::attr(name = "frameRate")]
+        pub frame_rate_hz: Option<Hertz>,
+        #[sysml::attr(name = "avgDataRate")]
+        pub avg_data_rate_bps: Option<BitsPerSecond>,
         #[sysml::attr]
         pub release: Release,
         #[sysml::attr]
@@ -1593,10 +1605,10 @@ pub mod net_vocabulary {
         #[sysml::base]
         pub station: EndStation,
         /// Safe-state if no fresh command.
-        #[sysml::attr(name = "commandTimeout", unit = "s")]
-        pub command_timeout_s: Option<f64>,
-        #[sysml::attr(name = "responseTime", unit = "s")]
-        pub response_time_s: Option<f64>,
+        #[sysml::attr(name = "commandTimeout")]
+        pub command_timeout_s: Option<Seconds>,
+        #[sysml::attr(name = "responseTime")]
+        pub response_time_s: Option<Seconds>,
     }
 
     /// Sensor -> network -> controller -> network -> actuator -> plant -> sensor.
@@ -1611,16 +1623,16 @@ pub mod net_vocabulary {
         pub inputs: Vec<String>,
         #[sysml::reference(ty = "Actuator")]
         pub outputs: Vec<String>,
-        #[sysml::attr(name = "samplePeriod", unit = "s")]
-        pub sample_period_s: Option<f64>,
+        #[sysml::attr(name = "samplePeriod")]
+        pub sample_period_s: Option<Seconds>,
         #[sysml::attr]
         pub execution_model: ExecutionModel,
         /// Use UdpDatagram.releaseTimestamp.
         #[sysml::attr]
         pub delay_compensation: bool,
         /// Older inputs count as stale.
-        #[sysml::attr(name = "maxInputAge", unit = "s")]
-        pub max_input_age_s: Option<f64>,
+        #[sysml::attr(name = "maxInputAge")]
+        pub max_input_age_s: Option<Seconds>,
     }
 
     /// How a camera or periodic ECU pipeline schedules its frame ticks.
@@ -1659,21 +1671,21 @@ pub mod net_vocabulary {
         pub virtual_channel: u8,
         #[sysml::attr(dimensionless, default = 1)]
         pub lanes: u8,
-        #[sysml::attr(name = "laneRate", unit = "bit/s")]
-        pub lane_rate_bps: f64,
-        #[sysml::attr(name = "frameRate", unit = "Hz")]
-        pub frame_rate_hz: f64,
+        #[sysml::attr(name = "laneRate")]
+        pub lane_rate_bps: BitsPerSecond,
+        #[sysml::attr(name = "frameRate")]
+        pub frame_rate_hz: Hertz,
         #[serde(default)]
-        #[sysml::attr(name = "phase", unit = "s")]
-        pub phase_s: f64,
+        #[sysml::attr(name = "phase")]
+        pub phase_s: Seconds,
         #[serde(default = "super::default_active_fraction")]
         #[sysml::attr(dimensionless, default = 0.8)]
         pub active_fraction: f64,
-        #[sysml::attr(unit = "B")]
-        pub bytes_per_frame: f64,
+        #[sysml::attr]
+        pub bytes_per_frame: Bytes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[sysml::attr(name = "rxFifo", unit = "B")]
-        pub rx_fifo_bytes: Option<f64>,
+        #[sysml::attr(name = "rxFifo")]
+        pub rx_fifo_bytes: Option<Bytes>,
         #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
         #[sysml::attr]
         pub sync: FrameSync,
@@ -1711,11 +1723,11 @@ pub mod net_vocabulary {
             stream: String,
         },
         Periodic {
-            #[sysml::attr(name = "frameRate", unit = "Hz")]
-            fps: f64,
+            #[sysml::attr(name = "frameRate")]
+            fps: Hertz,
             #[serde(default)]
-            #[sysml::attr(name = "phase", unit = "s")]
-            phase_s: f64,
+            #[sysml::attr(name = "phase")]
+            phase_s: Seconds,
             #[serde(default, skip_serializing_if = "FrameSync::is_free_running")]
             #[sysml::attr]
             sync: FrameSync,
@@ -1755,16 +1767,16 @@ pub mod net_vocabulary {
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq)]
     pub struct SimulationConfig {
-        #[sysml::attr(name = "duration", unit = "s", default = 1.0)]
-        pub duration_s: f64,
-        #[sysml::attr(name = "warmup", unit = "s")]
-        pub warmup_s: f64,
+        #[sysml::attr(name = "duration", default = Seconds(1.0))]
+        pub duration_s: Seconds,
+        #[sysml::attr(name = "warmup")]
+        pub warmup_s: Seconds,
         #[sysml::attr(dimensionless, default = 1)]
         pub seed: u64,
         #[sysml::attr(default = TraceLevel::Events)]
         pub trace_level: TraceLevel,
-        #[sysml::attr(name = "traceSampleInterval", unit = "s", default = 1e-3)]
-        pub trace_sample_interval_s: f64,
+        #[sysml::attr(name = "traceSampleInterval", default = ms(1.0))]
+        pub trace_sample_interval_s: Seconds,
     }
 
     /// The surroundings of the network.

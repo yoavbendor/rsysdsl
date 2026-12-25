@@ -20,11 +20,12 @@
 use std::collections::BTreeMap;
 
 use sysml_net::net::{
-    Bridge, BridgeKind, Criticality, Dist, DistKind, Ecu, EndStation, EthPort, FrameSync,
-    GptpDomain, GptpProfile, GptpSyncLink, HostStack, L2Forwarding, Mcu, MipiChannelSpec, Network,
-    Packetization, PipelineInput, PipelineSpec, PipelineTrigger, PortClock, PtpClock, Release,
-    RequirementKind, StaticGroupEntry, StaticMacEntry, TimeSource, TraceLevel, TxPattern,
-    UnknownMulticast, VlanDomain,
+    gbps, kib, mbps, mib, ms, ns, us, BitsPerSecond, Bridge, BridgeKind, Bytes, Criticality, Dist,
+    DistKind, Ecu, EndStation, EthPort, FrameSync, GptpDomain, GptpProfile, GptpSyncLink, Hertz,
+    HostStack, L2Forwarding, Mcu, MipiChannelSpec, Network, Packetization, PipelineInput,
+    PipelineSpec, PipelineTrigger, PortClock, PtpClock, Release, RequirementKind, Seconds,
+    StaticGroupEntry, StaticMacEntry, TimeSource, TraceLevel, TxPattern, UnknownMulticast,
+    VlanDomain,
 };
 
 const FRONT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x61, 0x00, 0x01];
@@ -45,7 +46,7 @@ fn eth_port(name: &str, mac: [u8; 6], vlans: Vec<u16>, speed_bps: f64) -> EthPor
         name: name.into(),
         mac: Some(mac),
         vlans,
-        link_speed_bps: speed_bps,
+        link_speed_bps: BitsPerSecond(speed_bps),
         ..EthPort::default()
     }
 }
@@ -60,9 +61,9 @@ fn vlan_domain(fid: u16, ports: &[&str]) -> VlanDomain {
 fn fixed_dist(mean_s: f64) -> Dist {
     Dist {
         kind: DistKind::Fixed,
-        mean: mean_s,
-        spread: 0.0,
-        bound: 0.0,
+        mean: Seconds(mean_s),
+        spread: Seconds(0.0),
+        bound: Seconds(0.0),
     }
 }
 
@@ -85,7 +86,7 @@ pub fn model() -> Network {
             eth: eth_port("eth", FRONT_MAC, vec![100, 200, 300], 1e9),
             clock: PtpClock {
                 drift_ppm: Some(-18.0),
-                start_offset_s: Some(60e-6),
+                start_offset_s: Some(us(60.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -101,7 +102,7 @@ pub fn model() -> Network {
             eth: eth_port("eth", REAR_MAC, vec![100, 200, 300], 1e9),
             clock: PtpClock {
                 drift_ppm: Some(22.0),
-                start_offset_s: Some(-75e-6),
+                start_offset_s: Some(us(-75.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -118,7 +119,7 @@ pub fn model() -> Network {
             eth: eth_port("eth", CENTRAL_MAC, vec![100, 200, 300], 1e9),
             clock: PtpClock {
                 drift_ppm: Some(10.0),
-                start_offset_s: Some(0.0),
+                start_offset_s: Some(Seconds(0.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -138,7 +139,7 @@ pub fn model() -> Network {
             eth: eth_port("eth", CHASSIS_MAC, vec![200, 300], 1e9),
             clock: PtpClock {
                 drift_ppm: Some(-24.0),
-                start_offset_s: Some(90e-6),
+                start_offset_s: Some(us(90.0)),
                 domains: vec!["veh_domain".into()],
                 ..PtpClock::default()
             },
@@ -159,7 +160,7 @@ pub fn model() -> Network {
             eth: eth_port("eth", AUX_MAC, vec![400], 1e9),
             clock: PtpClock {
                 drift_ppm: Some(-15.0),
-                start_offset_s: Some(2e-3),
+                start_offset_s: Some(ms(2.0)),
                 domains: vec!["aux_domain".into()],
                 ..PtpClock::default()
             },
@@ -178,7 +179,7 @@ pub fn model() -> Network {
         time_domain: Some("veh_domain".into()),
         clock: PtpClock {
             drift_ppm: Some(12.0),
-            start_offset_s: Some(-50e-6),
+            start_offset_s: Some(us(-50.0)),
             domains: vec!["veh_domain".into()],
             ..PtpClock::default()
         },
@@ -187,14 +188,14 @@ pub fn model() -> Network {
             port: "eth2".into(),
             clock: PtpClock {
                 drift_ppm: Some(-28.0),
-                start_offset_s: Some(-120e-6),
+                start_offset_s: Some(us(-120.0)),
                 domains: vec!["aux_domain".into()],
                 ..PtpClock::default()
             },
         }],
         stack: HostStack {
-            rx_sink_rate_bps: Some(500e6),
-            rx_sink_buffer_b: Some(524_288.0),
+            rx_sink_rate_bps: Some(mbps(500.0)),
+            rx_sink_buffer_b: Some(kib(512.0)),
             ..HostStack::default()
         },
         ..EndStation::default()
@@ -206,10 +207,10 @@ pub fn model() -> Network {
     sw_front.kind = BridgeKind::TimeAware;
     sw_front.unknown_multicast = UnknownMulticast::Drop;
     sw_front.fabric_latency = fixed_dist(1.5e-6);
-    sw_front.egress.queue_capacity_b = Some(524_288.0);
+    sw_front.egress.queue_capacity_b = Some(kib(512.0));
     sw_front.clock = PtpClock {
         drift_ppm: Some(-8.0),
-        start_offset_s: Some(30e-6),
+        start_offset_s: Some(us(30.0)),
         domains: vec!["veh_domain".into()],
         ..PtpClock::default()
     };
@@ -220,7 +221,7 @@ pub fn model() -> Network {
         (3, vec![100, 200, 300, 400], 2.5e9), // p4 -> trunk to sw_rear.p4
     ] {
         sw_front.ports[i].vlans = vlans;
-        sw_front.ports[i].link_speed_bps = speed;
+        sw_front.ports[i].link_speed_bps = BitsPerSecond(speed);
     }
     sw_front.l2 = Some(L2Forwarding {
         vlans: BTreeMap::from([
@@ -267,10 +268,10 @@ pub fn model() -> Network {
     sw_rear.kind = BridgeKind::TimeAware;
     sw_rear.unknown_multicast = UnknownMulticast::Drop;
     sw_rear.fabric_latency = fixed_dist(1.5e-6);
-    sw_rear.egress.queue_capacity_b = Some(524_288.0);
+    sw_rear.egress.queue_capacity_b = Some(kib(512.0));
     sw_rear.clock = PtpClock {
         drift_ppm: Some(14.0),
-        start_offset_s: Some(-40e-6),
+        start_offset_s: Some(us(-40.0)),
         domains: vec!["veh_domain".into(), "aux_domain".into()],
         ..PtpClock::default()
     };
@@ -283,7 +284,7 @@ pub fn model() -> Network {
         (5, vec![400], 1e9),                  // p6 -> logger_pc.eth2 (aux_domain diag)
     ] {
         sw_rear.ports[i].vlans = vlans;
-        sw_rear.ports[i].link_speed_bps = speed;
+        sw_rear.ports[i].link_speed_bps = BitsPerSecond(speed);
     }
     sw_rear.l2 = Some(L2Forwarding {
         vlans: BTreeMap::from([
@@ -332,23 +333,23 @@ pub fn model() -> Network {
 
     // Physical links
     net.connect("l_front_swf", ("ecu_front", "eth"), ("sw_front", "p1"))
-        .propagation_delay_s = 25e-9;
+        .propagation_delay_s = ns(25.0);
     net.connect("l_central_swf", ("ecu_central", "eth"), ("sw_front", "p2"))
-        .propagation_delay_s = 20e-9;
+        .propagation_delay_s = ns(20.0);
     net.connect("l_chassis_swf", ("mcu_chassis", "eth"), ("sw_front", "p3"))
-        .propagation_delay_s = 30e-9;
+        .propagation_delay_s = ns(30.0);
     net.connect("l_trunk", ("sw_front", "p4"), ("sw_rear", "p4"))
-        .propagation_delay_s = 50e-9;
+        .propagation_delay_s = ns(50.0);
     net.connect("l_rear_swr", ("ecu_rear", "eth"), ("sw_rear", "p1"))
-        .propagation_delay_s = 25e-9;
+        .propagation_delay_s = ns(25.0);
     net.connect("l_aux_swr", ("mcu_time_aux", "eth"), ("sw_rear", "p2"))
-        .propagation_delay_s = 25e-9;
+        .propagation_delay_s = ns(25.0);
     net.connect("l_swr_log0", ("sw_rear", "p3"), ("logger_pc", "eth0"))
-        .propagation_delay_s = 35e-9;
+        .propagation_delay_s = ns(35.0);
     net.connect("l_swr_log1", ("sw_rear", "p5"), ("logger_pc", "eth1"))
-        .propagation_delay_s = 35e-9;
+        .propagation_delay_s = ns(35.0);
     net.connect("l_swr_log2", ("sw_rear", "p6"), ("logger_pc", "eth2"))
-        .propagation_delay_s = 35e-9;
+        .propagation_delay_s = ns(35.0);
 
     // 4 MIPI CSI-2 cameras (2 @ 30 fps on ecu_front, 2 @ 20 fps on ecu_rear), DomainClock synced
     for (ch_name, cam_name, ecu_name, port, fps) in [
@@ -364,12 +365,12 @@ pub fn model() -> Network {
             port: port.into(),
             virtual_channel: 0,
             lanes: 4,
-            lane_rate_bps: 1.5e9,
-            frame_rate_hz: fps,
-            phase_s: 0.0,
+            lane_rate_bps: gbps(1.5),
+            frame_rate_hz: Hertz(fps),
+            phase_s: Seconds(0.0),
             active_fraction: 0.5,
-            bytes_per_frame: 2_073_600.0,
-            rx_fifo_bytes: Some(4_194_304.0),
+            bytes_per_frame: Bytes(2_073_600.0),
+            rx_fifo_bytes: Some(mib(4.0)),
             sync: FrameSync::DomainClock {
                 domain: Some("veh_domain".into()),
             },
@@ -401,10 +402,10 @@ pub fn model() -> Network {
             s.criticality = Criticality::Sensing;
             s.group = Some(base.into());
             s.group_mac = Some(mac);
-            s.bytes_per_frame = Some(bytes);
-            s.deadline_s = Some(0.005);
+            s.bytes_per_frame = Some(Bytes(bytes));
+            s.deadline_s = Some(ms(5.0));
             s.release = Some(Release {
-                period_s: Some(1.0 / fps),
+                period_s: Some(Seconds(1.0 / fps)),
                 pattern: TxPattern::SingleBurst,
                 ..Release::default()
             });
@@ -431,10 +432,10 @@ pub fn model() -> Network {
     ] {
         let s = net.stream(name, talker, "ecu_central.eth");
         s.criticality = Criticality::Sensing;
-        s.bytes_per_frame = Some(2_048.0);
-        s.deadline_s = Some(0.003);
+        s.bytes_per_frame = Some(kib(2.0));
+        s.deadline_s = Some(ms(3.0));
         s.release = Some(Release {
-            period_s: Some(1.0 / fps),
+            period_s: Some(Seconds(1.0 / fps)),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -456,10 +457,10 @@ pub fn model() -> Network {
     // VLAN 200 unicast control -> mcu_chassis
     let ctrl_chassis = net.stream("ctrl_chassis", "ecu_central.eth", "mcu_chassis.eth");
     ctrl_chassis.criticality = Criticality::Control;
-    ctrl_chassis.bytes_per_frame = Some(512.0);
-    ctrl_chassis.deadline_s = Some(0.002);
+    ctrl_chassis.bytes_per_frame = Some(Bytes(512.0));
+    ctrl_chassis.deadline_s = Some(ms(2.0));
     ctrl_chassis.release = Some(Release {
-        period_s: Some(1.0 / 18.0),
+        period_s: Some(Seconds(1.0 / 18.0)),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -484,11 +485,11 @@ pub fn model() -> Network {
     ] {
         let h = net.stream(name, talker, "logger_pc.eth0");
         h.criticality = Criticality::Management;
-        h.bytes_per_frame = Some(256.0);
-        h.deadline_s = Some(0.010);
+        h.bytes_per_frame = Some(Bytes(256.0));
+        h.deadline_s = Some(ms(10.0));
         h.release = Some(Release {
-            period_s: Some(period_s),
-            phase_s,
+            period_s: Some(Seconds(period_s)),
+            phase_s: Seconds(phase_s),
             pattern: TxPattern::SingleBurst,
             ..Release::default()
         });
@@ -510,11 +511,11 @@ pub fn model() -> Network {
     // VLAN 400 aux_domain diagnostics (9 fps) -> logger_pc.eth2
     let diag_aux = net.stream("diag_aux", "mcu_time_aux.eth", "logger_pc.eth2");
     diag_aux.criticality = Criticality::Management;
-    diag_aux.bytes_per_frame = Some(512.0);
-    diag_aux.deadline_s = Some(0.010);
+    diag_aux.bytes_per_frame = Some(Bytes(512.0));
+    diag_aux.deadline_s = Some(ms(10.0));
     diag_aux.release = Some(Release {
-        period_s: Some(1.0 / 9.0),
-        phase_s: 0.0,
+        period_s: Some(Seconds(1.0 / 9.0)),
+        phase_s: Seconds(0.0),
         pattern: TxPattern::SingleBurst,
         ..Release::default()
     });
@@ -537,8 +538,8 @@ pub fn model() -> Network {
         name: "pipe_front_isp".into(),
         ecu: "ecu_front".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 30.0,
-            phase_s: 0.0,
+            fps: Hertz(30.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::DomainClock {
                 domain: Some("veh_domain".into()),
             },
@@ -562,8 +563,8 @@ pub fn model() -> Network {
         name: "pipe_rear_isp".into(),
         ecu: "ecu_rear".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 20.0,
-            phase_s: 0.0,
+            fps: Hertz(20.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::DomainClock {
                 domain: Some("veh_domain".into()),
             },
@@ -587,8 +588,8 @@ pub fn model() -> Network {
         name: "pipe_central_fusion".into(),
         ecu: "ecu_central".into(),
         trigger: PipelineTrigger::Periodic {
-            fps: 18.0,
-            phase_s: 0.0,
+            fps: Hertz(18.0),
+            phase_s: Seconds(0.0),
             sync: FrameSync::DomainClock {
                 domain: Some("veh_domain".into()),
             },
@@ -649,21 +650,21 @@ pub fn model() -> Network {
         "SyncVehDomain",
         "veh_domain",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 1.5,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(1.5),
         },
     );
     net.satisfy(
         "SyncAuxDomain",
         "aux_domain",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 1.5,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(1.5),
         },
     );
 
-    net.sim.duration_s = 3.015;
-    net.sim.warmup_s = 0.5;
+    net.sim.duration_s = Seconds(3.015);
+    net.sim.warmup_s = ms(500.0);
     net.sim.trace_level = TraceLevel::Events;
     net
 }

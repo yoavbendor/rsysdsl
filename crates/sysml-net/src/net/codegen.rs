@@ -101,15 +101,16 @@ fn requirement_stmt(r: &Requirement) -> String {
         } => (
             "SyncAccuracy",
             vec![
-                ("max_offset_s", max_offset_s),
-                ("settle_time_s", settle_time_s),
+                ("max_offset_s", max_offset_s.rust()),
+                ("settle_time_s", settle_time_s.rust()),
             ],
         ),
         RequirementKind::StreamDeadline { max_loss_ratio } => {
-            ("StreamDeadline", vec![("max_loss_ratio", max_loss_ratio)])
+            let values = vec![("max_loss_ratio", max_loss_ratio.rust())];
+            ("StreamDeadline", values)
         }
     };
-    let line = |(name, v): (&str, &f64)| format!("        {name}: {},\n", v.rust());
+    let line = |(name, v): (&str, String)| format!("        {name}: {v},\n");
     let values: String = values.into_iter().map(line).collect();
     format!(
         "    let kind = RequirementKind::{kind} {{\n{values}    }};\n    net.satisfy({:?}, {:?}, kind);\n",

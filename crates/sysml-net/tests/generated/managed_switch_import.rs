@@ -76,65 +76,65 @@ pub fn managed_switch() -> Network {
             }],
             management: Some(SwitchManagement {
                 port: "p0".into(),
-                link_speed_bps: 1000000000.0,
-                link_latency_s: 2e-6,
+                link_speed_bps: gbps(1.0),
+                link_latency_s: us(2.0),
                 port_tag_b: 8,
                 queue_limit: 16,
                 ptp_first: true,
                 ptp_receive: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1e-5,
-                    spread: 1.0000000000000002e-6,
+                    mean: us(10.0),
+                    spread: Seconds(1.0000000000000002e-6),
                     ..Dist::default()
                 },
                 ptp_transmit: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1.1e-5,
-                    spread: 1.1e-6,
+                    mean: us(11.0),
+                    spread: us(1.1),
                     ..Dist::default()
                 },
                 timestamp_read: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1.2e-5,
-                    spread: 1.2e-6,
+                    mean: us(12.0),
+                    spread: us(1.2),
                     ..Dist::default()
                 },
                 servo_update: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1.3e-5,
-                    spread: 1.2999999999999998e-6,
+                    mean: us(13.0),
+                    spread: Seconds(1.2999999999999998e-6),
                     ..Dist::default()
                 },
                 table_write: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1.4e-5,
-                    spread: 1.4e-6,
+                    mean: us(14.0),
+                    spread: us(1.4),
                     ..Dist::default()
                 },
-                background_period_s: Some(0.01),
+                background_period_s: Some(ms(10.0)),
                 background_work: Dist {
                     kind: DistKind::Uniform,
-                    mean: 1.5e-5,
-                    spread: 1.5e-6,
+                    mean: us(15.0),
+                    spread: us(1.5),
                     ..Dist::default()
                 },
-                flash_sector_b: 2048.0,
+                flash_sector_b: Bytes(2048.0),
                 flash_sector_write: Dist {
                     kind: DistKind::Uniform,
-                    mean: 0.02,
-                    spread: 0.002,
+                    mean: ms(20.0),
+                    spread: ms(2.0),
                     ..Dist::default()
                 },
                 flash_blocks_cpu: false,
-                settings_b: 5000.0,
-                boot_time_s: 0.4,
+                settings_b: Bytes(5000.0),
+                boot_time_s: ms(400.0),
                 boot_resets_switch: true,
                 cold_start: true,
                 inactive_rules: vec!["deny".into()],
                 events: vec![
                     ManagementEvent {
                         name: "tune".into(),
-                        at_s: 1.5,
+                        at_s: Seconds(1.5),
                         enable_rules: vec!["deny".into()],
                         table_writes: 7,
                         save: false,
@@ -143,8 +143,8 @@ pub fn managed_switch() -> Network {
                     ManagementEvent {
                         name: "upgrade".into(),
                         kind: ManagementEventKind::FirmwareUpdate,
-                        at_s: 2.5,
-                        image_b: 10000.0,
+                        at_s: Seconds(2.5),
+                        image_b: Bytes(10000.0),
                         ..ManagementEvent::default()
                     },
                 ],
@@ -155,17 +155,17 @@ pub fn managed_switch() -> Network {
     };
     net.add_node("sw", part);
     let l = net.connect("e1", ("e1", "eth"), ("sw", "p1"));
-    l.propagation_delay_s = 5e-8;
+    l.propagation_delay_s = ns(50.0);
     let l = net.connect("e2", ("e2", "eth"), ("sw", "p2"));
-    l.propagation_delay_s = 5e-8;
+    l.propagation_delay_s = ns(50.0);
     let s = net.stream("data", "e1", "e2");
     s.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
     s.packetization = Some(Packetization::default());
-    s.bytes_per_frame = Some(1000.0);
+    s.bytes_per_frame = Some(Bytes(1000.0));
     net.gptp.grandmaster = Some("e1".into());
-    net.sim.duration_s = 6.0;
+    net.sim.duration_s = Seconds(6.0);
     net
 }

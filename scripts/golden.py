@@ -6,7 +6,8 @@ A cleanup must change none of it, byte for byte. A change that is meant to alter
 
   golden/<model>/*         emitted SysML and the answers of the model commands
   golden/scenarios.json    the verdicts of every registered simulation scenario
-  golden/network/*         check, element graph and run summary of the reference network
+  golden/network/*         check, element graph and run summary of the reference network, and
+                           the run summaries of the models of `examples/network_live`
   golden/hashes.txt        SHA-256 of outputs too long to keep (lifted Rust, viewer pages, run logs)
   golden/instructions.json instructions of our own code in three typical runs (`--instructions`; needs
                            valgrind and the pinned compiler's release build), within 3 %
@@ -56,6 +57,8 @@ def build() -> tuple:
     """Build `rsysdsl`, `rsysdsl-examples` and the examples' own `emit` binaries; every example names its binary alike."""
     release = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
     subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "sysml-cli", "-p", "showcase"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--quiet", "--release", "-p", "network-live", "--example", "models_as_sysml"],
+                   cwd=ROOT, check=True)
     own = {}
     (release / "emitted").mkdir(exist_ok=True)
     for model in OWN_EMIT:
@@ -101,6 +104,22 @@ def record_network(tool: Path, tmp: Path) -> dict:
     }
 
 
+def record_live_models(release: Path, tmp: Path) -> dict:
+    """The runs of the networks written in Rust. They have what the reference network lacks: cameras,
+    pipelines, switch rules, a managed switch, multicast and several time domains."""
+    folder = tmp / "live"
+    folder.mkdir()
+    run([release / "examples" / "models_as_sysml", folder])
+    out = {}
+    for model in sorted(folder.glob("*.sysml")):
+        log = model.with_suffix(".jsonl")
+        out[f"network/{model.stem}.json"] = run([release / "rsysdsl", "net-sim", model, "--out", log]).replace(f"{folder}/", "")
+        # The first line names the model's file.
+        events = log.read_bytes().replace(f"{folder}/".encode(), b"")
+        out[f"#network/{log.name}"] = hashlib.sha256(events).hexdigest()
+    return out
+
+
 def record(release: Path, own_emit: dict) -> dict:
     """Every output by its path in `golden/`; a leading `#` marks one kept as a hash."""
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
@@ -109,6 +128,7 @@ def record(release: Path, own_emit: dict) -> dict:
         models += [(m, lambda m=m: run([own_emit[m]])) for m in OWN_EMIT]
         jobs = [pool.submit(lambda n=n, e=e: record_model(tool, n, e(), tmp)) for n, e in models]
         jobs.append(pool.submit(record_network, tool, tmp))
+        jobs.append(pool.submit(record_live_models, release, tmp))
         jobs.append(pool.submit(lambda: {"scenarios.json": run([examples, "--pretty", "verify", "--scenario", "all"])}))
         out = {}
         for job in jobs:

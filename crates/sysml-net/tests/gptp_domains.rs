@@ -50,8 +50,8 @@ fn requirement(id: &str, by: &str, max_offset_s: f64) -> Requirement {
         id: id.into(),
         by: by.into(),
         kind: RequirementKind::SyncAccuracy {
-            max_offset_s,
-            settle_time_s: 1.5,
+            max_offset_s: Seconds(max_offset_s),
+            settle_time_s: Seconds(1.5),
         },
         evidence: None,
     }
@@ -59,9 +59,9 @@ fn requirement(id: &str, by: &str, max_offset_s: f64) -> Requirement {
 
 fn steady(net: &mut Network, name: &str, from: &str, to: &str) {
     let s = net.stream(name, from, to);
-    s.bytes_per_frame = Some(4000.0);
+    s.bytes_per_frame = Some(Bytes(4000.0));
     s.release = Some(Release {
-        period_s: Some(0.01),
+        period_s: Some(ms(10.0)),
         ..Release::default()
     });
 }
@@ -87,8 +87,8 @@ fn domains(net: &mut Network, utc_gm: &str, mono_gm: &str) {
         requirement("Mono", "mono", 1e-6),
     ];
     net.sim = SimulationConfig {
-        duration_s: 4.0,
-        warmup_s: 1.5,
+        duration_s: Seconds(4.0),
+        warmup_s: Seconds(1.5),
         trace_level: TraceLevel::Events,
         ..SimulationConfig::default()
     };
@@ -165,7 +165,10 @@ fn error_of(net: &Network) -> String {
 
 /// The step the GPS makes in the tests of a jumping UTC.
 fn with_gps_step(mut net: Network, by_s: f64) -> Network {
-    net.gptp.time_steps = vec![TimeStep { at_s: 2.0, by_s }];
+    net.gptp.time_steps = vec![TimeStep {
+        at_s: Seconds(2.0),
+        by_s: Seconds(by_s),
+    }];
     net
 }
 
@@ -294,8 +297,8 @@ fn the_logger_records_how_the_domains_relate() {
     // `mono` runs on the safety ECU's crystal, 35 ppm fast: the recorded difference grows.
     let mut net = two_networks();
     net.gptp.time_steps = vec![TimeStep {
-        at_s: 2.0,
-        by_s: 1.0,
+        at_s: Seconds(2.0),
+        by_s: Seconds(1.0),
     }];
     let (_, obs) = simulate(net.to_spec().unwrap()).unwrap();
     let log = obs.history("car.logger.crossOffset[mono]").unwrap();
@@ -396,7 +399,7 @@ fn as_capable_is_judged_by_each_domains_profile() {
     let mut net = one_network();
     let p = &mut net.domain_mut("mono").unwrap().profile;
     p.as_capable_static = false;
-    p.neighbor_prop_delay_thresh_s = 1e-12;
+    p.neighbor_prop_delay_thresh_s = Seconds(1e-12);
     let (r, _) = simulate(net.to_spec().unwrap()).unwrap();
     assert_eq!(clock(&r, "cam", "utc").servo_state, "locked");
     let mono = clock(&r, "cam", "mono");
@@ -479,7 +482,7 @@ fn mistakes_are_refused_by_name() {
         "car.logger.clock.domains: no gPTP domain `x`"
     );
     let mut net = two_networks();
-    net.stream("bad", "cam", "logger.eth9").bytes_per_frame = Some(10.0);
+    net.stream("bad", "cam", "logger.eth9").bytes_per_frame = Some(Bytes(10.0));
     let w = net.to_spec().unwrap().warnings;
     assert!(w[0].contains("`logger` has no port `eth9`"), "{w:?}");
 }

@@ -26,11 +26,11 @@ fn a_draft_value_is_used_and_reported() {
     let speed = sysml_net::draft!(net, "act1.eth.linkSpeed", 1.0e9, "no datasheet yet");
     let act = net.node_mut("act1").unwrap();
     if let DeviceMut::Actuator(a) = act.device_mut() {
-        a.station.eth.link_speed_bps = speed;
+        a.station.eth.link_speed_bps = BitsPerSecond(speed);
     }
     let spec = net.to_spec().unwrap();
     let act1 = spec.node_index("act1").unwrap();
-    assert_eq!(spec.nodes[act1].ports[0].link_speed_bps, 1e9);
+    assert_eq!(spec.nodes[act1].ports[0].link_speed_bps, gbps(1.0));
     assert_eq!(
         drafts(&spec),
         vec!["draft: act1.eth.linkSpeed = 1000000000.0 assumed (no datasheet yet); fill in"]
@@ -70,11 +70,11 @@ fn a_sensor_without_a_period_streams_at_its_frame_rate_as_a_draft() {
         .sensor
         .release
         .period_s = None;
-    net.sim.duration_s = 2.3;
+    net.sim.duration_s = Seconds(2.3);
     net.sim.trace_level = TraceLevel::Summary;
     let spec = net.to_spec().unwrap();
     let sa1 = spec.streams.iter().find(|s| s.name == "sa1").unwrap();
-    assert!((sa1.traffic.period_s - 0.1).abs() < 1e-12);
+    assert!((sa1.traffic.period_s - ms(100.0)).abs() < Seconds(1e-12));
     assert_eq!(
         drafts(&spec),
         vec!["draft: baseline8.sa1.release.period = 0.1 s assumed (one frame per period at the talker's frame rate); fill in"]

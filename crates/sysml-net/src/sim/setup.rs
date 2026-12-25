@@ -1,6 +1,7 @@
 //! From a [`NetSpec`] to a simulator that is ready to run.
 
 use super::*;
+use crate::net::Bytes;
 
 /// Ethernet frame sizes (bytes, excl. preamble/IFG) of one UDP datagram after IP fragmentation.
 pub fn fragment_sizes(payload: u32, ip: IpVersion, mtu: u32, vlan: bool) -> Vec<u32> {
@@ -26,8 +27,8 @@ pub fn fragment_sizes(payload: u32, ip: IpVersion, mtu: u32, vlan: bool) -> Vec<
 
 /// Datagram release groups of one frame: (offset in local ns, datagram payloads).
 pub(super) fn release_groups(t: &TrafficSpec) -> Vec<(f64, Vec<u32>)> {
-    let bytes = t.bytes_per_frame.round().max(1.0) as u64;
-    let pay = t.udp_payload_b.round().max(1.0) as u64;
+    let bytes = t.bytes_per_frame.0.round().max(1.0) as u64;
+    let pay = t.udp_payload_b.0.round().max(1.0) as u64;
     let window = t.period_s * t.active_fraction * 1e9;
     let split = |total: u64| -> Vec<u32> {
         let mut v = Vec::new();
@@ -46,7 +47,7 @@ pub(super) fn release_groups(t: &TrafficSpec) -> Vec<(f64, Vec<u32>)> {
             let n = d.len() as f64;
             d.into_iter()
                 .enumerate()
-                .map(|(i, p)| (i as f64 * window / n, vec![p]))
+                .map(|(i, p)| (i as f64 * window.0 / n, vec![p]))
                 .collect()
         }
         TxPattern::PerLineBurst => {
@@ -54,7 +55,7 @@ pub(super) fn release_groups(t: &TrafficSpec) -> Vec<(f64, Vec<u32>)> {
             (0..lines)
                 .map(|j| {
                     let lb = bytes / lines + u64::from(j < bytes % lines);
-                    (j as f64 * window / lines as f64, split(lb))
+                    (j as f64 * window.0 / lines as f64, split(lb))
                 })
                 .filter(|(_, d)| !d.is_empty())
                 .collect()
@@ -127,71 +128,34 @@ impl NetSim {
             ..
         } = setup;
         let mut sim = NetSim {
+            time: Timeline::new(&spec.sim),
             nodes,
             ports,
             streams,
-            domains,
-            cross,
-            warnings,
             routes: routes.list,
-            ..NetSim::empty(spec, obs, external_what)
+            gptp: Gptp {
+                domains,
+                cross,
+                in_flight: PtpValues::default(),
+            },
+            multicast: Multicast::default(),
+            copies: None,
+            pipelines: Pipelines::default(),
+            external: External::new(external_what),
+            capture: None,
+            traffic: None,
+            window_depth: 0,
+            any_tcam: false,
+            warnings,
+            obs,
+            spec,
         };
         sim.prepare();
         Ok(sim)
     }
 
-    /// A simulator with nothing in it yet.
-    fn empty(spec: NetSpec, obs: Observer, external_what: WhatId) -> Self {
-        NetSim {
-            capture: None,
-            count_traffic: false,
-            forwarding: HashMap::new(),
-            timing_activity: HashMap::new(),
-            wire_activity: HashMap::new(),
-            mcast: Vec::new(),
-            mdb: Vec::new(),
-            copies: None,
-            duration_ns: s_to_ns(spec.sim.duration_s),
-            sample_ns: s_to_ns(spec.sim.trace_sample_interval_s).max(1_000),
-            any_wander: false,
-            spec,
-            obs,
-            nodes: Vec::new(),
-            ports: Vec::new(),
-            streams: Vec::new(),
-            routes: Vec::new(),
-            domains: Vec::new(),
-            cross: Vec::new(),
-            events_handled: 0,
-            warnings: Vec::new(),
-            queue: None,
-            now_ns: 0,
-            window_depth: 0,
-            any_tcam: false,
-            ptp_vals: Vec::new(),
-            free_ptp_vals: Vec::new(),
-            external_what,
-            next_external_id: 1,
-            pending_external: Vec::new(),
-            external_delivered: 0,
-            external_dropped: 0,
-            external_rx: None,
-            external_ptp_tx: None,
-            mipi_channels: Vec::new(),
-            mipi_fifo_ports: Vec::new(),
-            pipelines: Vec::new(),
-            mipi_to_pipelines: Vec::new(),
-            stream_to_pipelines: Vec::new(),
-            mipi_to_inputs: Vec::new(),
-            stream_to_inputs: Vec::new(),
-        }
-    }
-
     /// What follows from the whole network: header depth, multicast groups and pipelines.
     fn prepare(&mut self) {
-        self.any_wander = (self.spec.nodes.iter())
-            .flat_map(NodeSpec::clocks)
-            .any(|c| c.drift_wander_ppm_per_s > 0.0);
         self.window_depth = self
             .spec
             .nodes
@@ -204,8 +168,9 @@ impl NetSim {
             .iter()
             .any(|n| n.bridge.as_ref().is_some_and(|b| !b.tcam.is_empty()));
         self.build_multicast();
-        self.copies = (self.nodes.iter().any(|n| n.l2.is_some()) || !self.mcast.is_empty())
-            .then(copies::CopyTracker::default);
+        self.copies = (self.nodes.iter().any(|n| n.l2.is_some())
+            || !self.multicast.groups.is_empty())
+        .then(copies::CopyTracker::default);
         self.build_pipelines();
     }
 }
@@ -254,7 +219,7 @@ impl Setup<'_> {
                 .bridge
                 .as_ref()
                 .and_then(|b| b.shared_buffer_b)
-                .map(|b| b as u64),
+                .map(|b| b.0 as u64),
             bridge: n.bridge.clone(),
             l2,
             shared_used: 0,
@@ -288,7 +253,7 @@ impl Setup<'_> {
             .collect();
         let mut cap = [None; 8];
         for (q, c) in p.queue_capacity_b.iter().enumerate() {
-            cap[q] = c.map(|b| b as u64);
+            cap[q] = c.map(|b| b.0 as u64);
         }
         let clock = n.clock_of_port(pi);
         let port = PortRt {
@@ -299,7 +264,7 @@ impl Setup<'_> {
             loc: self.obs.loc(&ppath),
             path: ppath,
             peer: None,
-            speed_bps: p.link_speed_bps,
+            speed_bps: p.link_speed_bps.0,
             prop_ns: 0,
             phy_tx_ns: s_to_ns(p.phy_tx_latency_s),
             phy_rx_ns: s_to_ns(p.phy_rx_latency_s),
@@ -402,8 +367,8 @@ impl Setup<'_> {
     fn rx_sink(&mut self, n: &NodeSpec, path: &str) -> Option<pipeline::RxSinkRt> {
         let rate_bps = n.host.rx_sink_rate_bps.filter(|_| n.bridge.is_none())?;
         Some(pipeline::RxSinkRt {
-            rate_bps,
-            buffer_b: n.host.rx_sink_buffer_b.unwrap_or(1_000_000.0),
+            rate_bps: rate_bps.0,
+            buffer_b: n.host.rx_sink_buffer_b.unwrap_or(Bytes(1e6)).0,
             queued_b: 0.0,
             last_ns: 0,
             drops: 0,
@@ -422,7 +387,7 @@ impl Setup<'_> {
                     self.warnings.push(twice);
                 }
                 p.peer = Some(y);
-                p.speed_bps = l.speed_bps;
+                p.speed_bps = l.speed_bps.0;
                 p.prop_ns = s_to_ns(l.propagation_delay_s + sign * l.delay_asymmetry_s / 2.0);
                 p.ber = l.bit_error_rate;
             }
@@ -551,14 +516,14 @@ impl Setup<'_> {
             listener: s.listener,
             route,
             pcp: s.traffic.pcp,
-            period_local_ns: s.traffic.period_s * 1e9,
+            period_local_ns: s.traffic.period_s.as_ns(),
             load_multiplier: None,
-            phase_local_ns: s.traffic.phase_s * 1e9,
+            phase_local_ns: s.traffic.phase_s.as_ns(),
             groups,
             dgram_count,
             dgram_group,
             ip: s.traffic.ip_version,
-            mtu: s.traffic.mtu_b as u32,
+            mtu: s.traffic.mtu_b.0 as u32,
             vlan: s.traffic.vlan_tagged || s.traffic.vid.is_some(),
             deadline_ns: s.deadline_s.map(s_to_ns),
             frames: HashMap::new(),
@@ -617,9 +582,9 @@ fn oscillators(n: &NodeSpec, path: &str, seed: u64) -> (Vec<Clock>, Vec<f64>) {
 fn shaper(n: &NodeSpec) -> Option<ShaperRt> {
     let sh = n.egress_shaper.filter(|_| n.bridge.is_none())?;
     Some(ShaperRt {
-        rate_bps: sh.rate_bps,
-        burst_bits: sh.burst_b * 8.0,
-        tokens: sh.burst_b * 8.0,
+        rate_bps: sh.rate_bps.0,
+        burst_bits: sh.burst_b.bits(),
+        tokens: sh.burst_b.bits(),
         at: 0,
         wake: None,
     })

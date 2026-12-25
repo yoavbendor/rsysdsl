@@ -3,6 +3,7 @@
 //! Works identically over native transports (stdin/Unix socket/TCP) and inside `wasm32` Web
 //! Workers: pure `std` + `serde` + `serde_json` with no OS-only APIs.
 
+use crate::net::Seconds;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -796,7 +797,7 @@ impl ControlSession {
                 apply_live_spec_to_network(&mut probe_net, &old_spec, &new_spec)
                     .map_err(|e| err("edit_failed", e))?;
                 let probe_spec = probe_net.to_spec().map_err(|e| err("edit_failed", e))?;
-                if probe_spec.sim.duration_s < self.live.now_s() {
+                if probe_spec.sim.duration_s < Seconds(self.live.now_s()) {
                     return Err(err(
                         "edit_failed",
                         format!(

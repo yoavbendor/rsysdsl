@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
+use sysml_net::net::Seconds;
 
 use sysml_net::capture::{CaptureRecord, CaptureSink, PcapNgWriter};
 use sysml_net::sim::LiveSim;
@@ -62,7 +63,7 @@ pub fn run(
     }
     // Include time for observations delivered after their on-wire timestamp.
     let duration = end + 0.1;
-    model.sim.duration_s = duration;
+    model.sim.duration_s = Seconds(duration);
     model.sim.trace_level = sysml_net::net::TraceLevel::Summary;
     let mut live = LiveSim::new(model)?;
     let paths = live.sim().capture_paths();

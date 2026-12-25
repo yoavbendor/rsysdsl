@@ -1,4 +1,4 @@
-use sysml_net::net::{Bridge, Ecu, RequirementKind, Sensor};
+use sysml_net::net::{Bridge, Ecu, RequirementKind, Seconds, Sensor};
 
 sysml_net::network! {
     pub fn model() -> Network = "zone";
@@ -6,7 +6,7 @@ sysml_net::network! {
         sw: Bridge [p1, p2, p3] {
             port p1 vlans [10, 4095];
             rule closed on [p2] { offset = 12; }
-            event close enables [closed] disables [] { at_s = 2.0; }
+            event close enables [closed] disables [] { at_s = Seconds(2.0); }
         }
         cam: Sensor [eth] {}
         ecu: Ecu [eth] {}

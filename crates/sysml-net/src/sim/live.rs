@@ -51,8 +51,8 @@ impl LiveSim {
             model,
             sim,
             changes: Vec::new(),
-            law_step_ns: s_to_ns(DEFAULT_LAW_STEP_S),
-            next_law_ns: s_to_ns(DEFAULT_LAW_STEP_S),
+            law_step_ns: s_to_ns(Seconds(DEFAULT_LAW_STEP_S)),
+            next_law_ns: s_to_ns(Seconds(DEFAULT_LAW_STEP_S)),
             last_busy_ns: vec![0; ports],
             last_served: vec![0.0; ports],
             map,
@@ -136,8 +136,8 @@ impl LiveSim {
 
     /// Run the model's laws every `step_s` (default [`DEFAULT_LAW_STEP_S`]).
     pub fn with_law_step(mut self, step_s: f64) -> Self {
-        self.law_step_ns = s_to_ns(step_s).max(1);
-        self.next_law_ns = self.sim.now_ns + self.law_step_ns;
+        self.law_step_ns = s_to_ns(Seconds(step_s)).max(1);
+        self.next_law_ns = self.sim.time.now_ns + self.law_step_ns;
         self
     }
 
@@ -205,7 +205,7 @@ impl LiveSim {
             if matches!(stream.mcast, Some((_, true))) {
                 let traffic = &self.sim.spec.streams[stream.spec_ix].traffic;
                 *rates.entry(stream.talker).or_insert(0.0) +=
-                    8.0 * traffic.bytes_per_frame / traffic.period_s;
+                    traffic.bytes_per_frame.bits() / traffic.period_s.0;
             }
         }
         rates
@@ -263,37 +263,31 @@ impl LiveSim {
     /// Count the traffic from here on, for the three reads below. A run that nobody watches
     /// does not pay for it.
     pub(crate) fn count_traffic(&mut self) {
-        self.sim.count_traffic = true;
+        self.sim.traffic.get_or_insert_default();
     }
 
     /// Queue admissions since the last read, by actual ingress and egress.
     pub(crate) fn take_forwarding(&mut self) -> Vec<(usize, usize, bool, u64, u64)> {
-        let mut rows: Vec<_> = std::mem::take(&mut self.sim.forwarding)
-            .into_iter()
-            .map(|((a, b, multicast), (frames, bytes))| (a, b, multicast, frames, bytes))
-            .collect();
-        rows.sort_by_key(|row| (row.0, row.1, row.2));
-        rows
+        let Some(traffic) = &mut self.sim.traffic else {
+            return Vec::new();
+        };
+        traffic.take_forwarded()
     }
 
     /// Timing transmissions and accepted clock receipts; None denotes the local clock.
     pub(crate) fn take_timing_activity(&mut self) -> Vec<crate::view::TimingRow> {
-        let mut rows: Vec<_> = std::mem::take(&mut self.sim.timing_activity)
-            .into_iter()
-            .map(|((a, b, domain), (frames, bytes))| (a, b, domain, frames, bytes))
-            .collect();
-        rows.sort_by_key(|r| (r.0, r.1, r.2));
-        rows
+        let Some(traffic) = &mut self.sim.traffic else {
+            return Vec::new();
+        };
+        traffic.take_timing()
     }
 
     /// Actual wire transmissions, with a domain for gPTP and None for data.
     pub(crate) fn take_wire_activity(&mut self) -> Vec<(usize, Option<u8>, u64, u64)> {
-        let mut rows: Vec<_> = std::mem::take(&mut self.sim.wire_activity)
-            .into_iter()
-            .map(|((port, domain), (frames, bytes))| (port, domain, frames, bytes))
-            .collect();
-        rows.sort_by_key(|r| (r.0, r.1));
-        rows
+        let Some(traffic) = &mut self.sim.traffic else {
+            return Vec::new();
+        };
+        traffic.take_sent()
     }
 
     /// Return egress queue peaks since the last read, seeding the next interval
@@ -316,7 +310,7 @@ impl LiveSim {
     /// step on the way.
     pub fn run_until(&mut self, t_s: f64) -> Result<(), String> {
         self.sync_if_dirty()?;
-        let target = s_to_ns(t_s).min(self.sim.duration_ns);
+        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
         while self.next_law_ns <= target {
             let t = self.next_law_ns;
             self.sim.advance_to(t);
@@ -336,10 +330,10 @@ impl LiveSim {
         sample_s: f64,
         mut f: impl FnMut(&Self),
     ) -> Result<(), String> {
-        let target = s_to_ns(t_s).min(self.sim.duration_ns);
-        let step = s_to_ns(sample_s).max(1);
-        while self.sim.now_ns < target {
-            let t = (self.sim.now_ns + step).min(target);
+        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
+        let step = s_to_ns(Seconds(sample_s)).max(1);
+        while self.sim.time.now_ns < target {
+            let t = (self.sim.time.now_ns + step).min(target);
             while self.next_law_ns <= t {
                 let law = self.next_law_ns;
                 self.sim.advance_to(law);
@@ -376,7 +370,7 @@ impl LiveSim {
     pub fn stop(&mut self) -> Result<RunSummary, String> {
         let now = self.now_s();
         self.edit(|model| {
-            model.sim.duration_s = now;
+            model.sim.duration_s = Seconds(now);
             Ok(())
         })?;
         self.finish()
@@ -395,7 +389,7 @@ impl LiveSim {
             if e2e_discard != 0 {
                 stream.e2e_latencies_ns.drain(..e2e_discard);
             }
-            let cutoff = self.sim.now_ns.saturating_sub(60_000_000_000);
+            let cutoff = self.sim.time.now_ns.saturating_sub(60_000_000_000);
             stream.frames.retain(|_, frame| frame.release_t >= cutoff);
         }
     }
@@ -422,9 +416,9 @@ impl LiveSim {
     ) -> Result<usize, String> {
         let clamped = target_ns
             .min(feeder.sim_horizon_ns())
-            .min(self.sim.duration_ns);
+            .min(self.sim.time.end_ns);
         let injected = feeder.drain_into(self, clamped)?;
-        if clamped > self.sim.now_ns {
+        if clamped > self.sim.time.now_ns {
             self.run_until(clamped as f64 * 1e-9)?;
         }
         Ok(injected)
@@ -453,7 +447,7 @@ impl LiveSim {
         let mut feeder = crate::feed::PcapNgFeeder::new(config)?;
         feeder.apply_port_modes(self)?;
         feeder.attach_ptp_egress(self);
-        let pacer = crate::feed::SpeedPacer::new(opts.speed, 0, self.sim.now_ns)?;
+        let pacer = crate::feed::SpeedPacer::new(opts.speed, 0, self.sim.time.now_ns)?;
         let step_ns = opts.step_ns.max(1);
         let poll_dur = Duration::from_millis(opts.poll_sleep_ms.max(1));
         let chunk_sz = opts.read_chunk_bytes.max(1024);
@@ -506,14 +500,14 @@ impl LiveSim {
             }
 
             let wall_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-            let duration_ns = self.sim.duration_ns;
+            let duration_ns = self.sim.time.end_ns;
             let horizon_ns = feeder.sim_horizon_ns();
             let target_ns = pacer.target_sim_ns(wall_ns, horizon_ns, duration_ns);
-            if target_ns > self.sim.now_ns {
-                let slice_ns = self.sim.now_ns.saturating_add(step_ns).min(target_ns);
+            if target_ns > self.sim.time.now_ns {
+                let slice_ns = self.sim.time.now_ns.saturating_add(step_ns).min(target_ns);
                 self.step_with_feed(&mut feeder, slice_ns)?;
-            } else if horizon_ns == self.sim.now_ns {
-                feeder.drain_into(self, self.sim.now_ns)?;
+            } else if horizon_ns == self.sim.time.now_ns {
+                feeder.drain_into(self, self.sim.time.now_ns)?;
             }
 
             if let Some(w) = writer.as_deref_mut() {
@@ -524,13 +518,13 @@ impl LiveSim {
                 }
             }
 
-            if self.sim.now_ns >= duration_ns {
+            if self.sim.time.now_ns >= duration_ns {
                 break;
             }
 
-            if target_ns <= self.sim.now_ns {
-                let wait = if opts.speed > 0.0 && horizon_ns > self.sim.now_ns {
-                    let next_sim = self.sim.now_ns.saturating_add(step_ns).min(horizon_ns);
+            if target_ns <= self.sim.time.now_ns {
+                let wait = if opts.speed > 0.0 && horizon_ns > self.sim.time.now_ns {
+                    let next_sim = self.sim.time.now_ns.saturating_add(step_ns).min(horizon_ns);
                     let w_ns = wall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     let sleep_ns = pacer.sleep_ns_until(w_ns, next_sim);
                     Duration::from_nanos(sleep_ns).min(poll_dur)
@@ -803,7 +797,7 @@ impl NetSim {
     /// Give node `ni`'s clock `clk` (`0` = main clock, `1..` = `other_clocks`) the exact drift
     /// `d`, or restore its initial sampled drift when `d` is `None`. Returns the change-log line.
     fn set_clock_drift(&mut self, ni: usize, clk: usize, d: Option<f64>) -> String {
-        let now = self.now_ns;
+        let now = self.time.now_ns;
         let n = &mut self.nodes[ni];
         let target = d.unwrap_or(n.drawn_drifts[clk]);
         let delta = target - n.oscs[clk].drift_ppm;
@@ -836,7 +830,7 @@ impl NetSim {
                 self.now_s()
             ));
         }
-        if s_to_ns(new.sim.duration_s) < self.now_ns {
+        if s_to_ns(new.sim.duration_s) < self.time.now_ns {
             return Err(format!(
                 "sim.duration = {} s is before the time the run has reached ({} s)",
                 new.sim.duration_s,
@@ -847,7 +841,7 @@ impl NetSim {
             mcu::validate(node)?;
             super::classify::validate_queue_maps(node)?;
         }
-        let now = self.now_ns;
+        let now = self.time.now_ns;
         let sys = self.spec.system.clone();
         let mut out = Vec::new();
         let old = std::mem::replace(&mut self.spec, new.clone());
@@ -862,16 +856,16 @@ impl NetSim {
                     p.shaper = match (p.shaper.take(), b.egress_shaper) {
                         (_, None) => None,
                         (None, Some(sh)) => Some(ShaperRt {
-                            rate_bps: sh.rate_bps,
-                            burst_bits: sh.burst_b * 8.0,
-                            tokens: sh.burst_b * 8.0,
+                            rate_bps: sh.rate_bps.0,
+                            burst_bits: sh.burst_b.bits(),
+                            tokens: sh.burst_b.bits(),
                             at: now,
                             wake: None,
                         }),
                         (Some(mut rt), Some(sh)) => {
                             rt.refill(now);
-                            rt.rate_bps = sh.rate_bps;
-                            rt.burst_bits = sh.burst_b * 8.0;
+                            rt.rate_bps = sh.rate_bps.0;
+                            rt.burst_bits = sh.burst_b.bits();
                             rt.tokens = rt.tokens.min(rt.burst_bits);
                             Some(rt)
                         }
@@ -890,7 +884,7 @@ impl NetSim {
             }
             if let (Some(x), Some(y)) = (&a.bridge, &b.bridge) {
                 if x.shared_buffer_b != y.shared_buffer_b {
-                    self.nodes[ni].shared_cap = y.shared_buffer_b.map(|v| v as u64);
+                    self.nodes[ni].shared_cap = y.shared_buffer_b.map(|v| v.0 as u64);
                     out.push(format!("{path}.sharedBuffer = {:?} B", y.shared_buffer_b));
                 }
                 if x.fabric_latency != y.fabric_latency {
@@ -919,7 +913,7 @@ impl NetSim {
                 }
                 if p.queue_capacity_b != q.queue_capacity_b {
                     for (k, c) in q.queue_capacity_b.iter().enumerate() {
-                        rt.cap_b[k] = c.map(|v| v as u64);
+                        rt.cap_b[k] = c.map(|v| v.0 as u64);
                     }
                     out.push(format!(
                         "{path}.{}.queues.capacity = {:?} B",
@@ -934,7 +928,7 @@ impl NetSim {
                     ));
                 }
                 if p.link_speed_bps != q.link_speed_bps && rt.peer.is_none() {
-                    rt.speed_bps = q.link_speed_bps;
+                    rt.speed_bps = q.link_speed_bps.0;
                     out.push(format!(
                         "{path}.{}.linkSpeed = {} bit/s",
                         q.name, q.link_speed_bps
@@ -952,7 +946,7 @@ impl NetSim {
                 let p = &mut self.ports[x];
                 p.prop_ns = s_to_ns(b.propagation_delay_s + sign * b.delay_asymmetry_s / 2.0);
                 p.ber = b.bit_error_rate;
-                p.speed_bps = b.speed_bps;
+                p.speed_bps = b.speed_bps.0;
             }
             out.push(format!(
                 "{sys}.{}: propagationDelay {} s, delayAsymmetry {} s, bitErrorRate {}, speed {} bit/s",
@@ -960,13 +954,13 @@ impl NetSim {
             ));
         }
         if old.sim.duration_s != new.sim.duration_s {
-            self.duration_ns = s_to_ns(new.sim.duration_s);
+            self.time.end_ns = s_to_ns(new.sim.duration_s);
             out.push(format!("{sys}.sim.duration = {} s", new.sim.duration_s));
         }
         // A NIC whose shaper changed re-decides at once (its wake-up was for the old rate).
-        if let Some(q) = self.queue.as_mut() {
+        if self.time.started() {
             for port in kick {
-                q.schedule(SimTimeNs(now), Ev::ShaperReady { port: port as u32 });
+                self.time.add(now, Ev::ShaperReady { port: port as u32 });
             }
         }
         Ok(out)

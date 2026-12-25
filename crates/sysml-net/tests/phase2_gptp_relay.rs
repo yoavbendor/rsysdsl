@@ -32,12 +32,12 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
     let mut ecu_gm = Ecu::default();
     ecu_gm.station.grandmaster_capable = true;
     ecu_gm.station.clock.drift_ppm = Some(15.0);
-    ecu_gm.station.clock.start_offset_s = Some(0.0);
+    ecu_gm.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("ecu_gm", ecu_gm);
 
     let mut sw = Bridge::with_ports(2);
     sw.clock.drift_ppm = Some(-10.0);
-    sw.clock.start_offset_s = Some(40e-6);
+    sw.clock.start_offset_s = Some(us(40.0));
     net.add_node("sw", sw);
 
     let mut ecu_relay = Ecu {
@@ -48,7 +48,7 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
     ecu_relay.station.eth = EthPort::named("eth0");
     ecu_relay.station.other_ports = vec![EthPort::named("eth1")];
     ecu_relay.station.clock.drift_ppm = Some(-25.0);
-    ecu_relay.station.clock.start_offset_s = Some(80e-6);
+    ecu_relay.station.clock.start_offset_s = Some(us(80.0));
     net.add_node("ecu_relay", ecu_relay);
 
     let mut mcu = Mcu {
@@ -56,15 +56,15 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
         ..Mcu::default()
     };
     mcu.station.clock.drift_ppm = Some(30.0);
-    mcu.station.clock.start_offset_s = Some(-120e-6);
+    mcu.station.clock.start_offset_s = Some(us(-120.0));
     net.add_node("mcu", mcu);
 
     net.connect("l_gm_sw", ("ecu_gm", "eth"), ("sw", "p1"))
-        .propagation_delay_s = 50e-9;
+        .propagation_delay_s = ns(50.0);
     net.connect("l_sw_relay", ("sw", "p2"), ("ecu_relay", "eth0"))
-        .propagation_delay_s = 40e-9;
+        .propagation_delay_s = ns(40.0);
     net.connect("l_relay_mcu", ("ecu_relay", "eth1"), ("mcu", "eth"))
-        .propagation_delay_s = 30e-9;
+        .propagation_delay_s = ns(30.0);
 
     // Unswitched data across ecu_relay must NOT be routed; direct hops to/from ecu_relay work.
     for (name, talker, listener) in [
@@ -73,9 +73,9 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
         ("from_relay", "ecu_relay.eth1", "mcu"),
     ] {
         let s = net.stream(name, talker, listener);
-        s.bytes_per_frame = Some(256.0);
+        s.bytes_per_frame = Some(Bytes(256.0));
         s.release = Some(Release {
-            period_s: Some(0.01),
+            period_s: Some(ms(10.0)),
             ..Release::default()
         });
     }
@@ -104,14 +104,14 @@ fn relay_topology(gptp_relay: bool, explicit_tree: bool) -> Network {
         ];
     }
 
-    net.sim.duration_s = 3.0;
-    net.sim.warmup_s = 1.0;
+    net.sim.duration_s = Seconds(3.0);
+    net.sim.warmup_s = Seconds(1.0);
     net.satisfy(
         "SyncWithin1us",
         "gptp",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 1.0,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(1.0),
         },
     );
     net
@@ -241,7 +241,7 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
     let mut ecu_gm = Ecu::default();
     ecu_gm.station.grandmaster_capable = true;
     ecu_gm.station.clock.drift_ppm = Some(20.0);
-    ecu_gm.station.clock.start_offset_s = Some(0.0);
+    ecu_gm.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("ecu_gm", ecu_gm);
 
     let mut sw = Bridge::with_ports(3);
@@ -268,7 +268,7 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
     };
     mcu_master.station.grandmaster_capable = true;
     mcu_master.station.clock.drift_ppm = Some(-35.0);
-    mcu_master.station.clock.start_offset_s = Some(5e-3);
+    mcu_master.station.clock.start_offset_s = Some(ms(5.0));
     net.add_node("mcu_master", mcu_master);
 
     let mut logger = EndStation {
@@ -310,8 +310,8 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
         ..GptpDomain::default()
     });
     net.sim = SimulationConfig {
-        duration_s: 4.0,
-        warmup_s: 1.5,
+        duration_s: Seconds(4.0),
+        warmup_s: Seconds(1.5),
         trace_level: TraceLevel::Events,
         ..SimulationConfig::default()
     };
@@ -319,16 +319,16 @@ fn dual_domain_with_relay_ecu_and_logger_two_port_clocks() {
         "SyncA",
         "dom_a",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 1.5,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(1.5),
         },
     );
     net.satisfy(
         "SyncB",
         "dom_b",
         RequirementKind::SyncAccuracy {
-            max_offset_s: 1e-6,
-            settle_time_s: 1.5,
+            max_offset_s: us(1.0),
+            settle_time_s: Seconds(1.5),
         },
     );
 
@@ -502,8 +502,8 @@ fn per_domain_pdelay_nrr_window_does_not_leak_from_first_domain() {
             },
             ..GptpDomain::default()
         });
-        net.sim.duration_s = 10.0;
-        net.sim.warmup_s = 2.0;
+        net.sim.duration_s = Seconds(10.0);
+        net.sim.warmup_s = Seconds(2.0);
 
         let mut live = LiveSim::new(net).unwrap();
         live.run_until(7.5).unwrap();

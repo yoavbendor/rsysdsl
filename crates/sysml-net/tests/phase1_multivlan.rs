@@ -89,7 +89,7 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
     let mut ecu = EcuPart::default();
     ecu.ecu.station.eth = port_with_vlans("eth", ECU_MAC, vec![100, 200, 300]);
     ecu.ecu.station.clock.drift_ppm = Some(0.0);
-    ecu.ecu.station.clock.start_offset_s = Some(0.0);
+    ecu.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("ecu", ecu);
 
     let mut logger = EndStation {
@@ -98,13 +98,13 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
         ..EndStation::default()
     };
     logger.clock.drift_ppm = Some(0.0);
-    logger.clock.start_offset_s = Some(0.0);
+    logger.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("logger", logger);
 
     let mut peer = EcuPart::default();
     peer.ecu.station.eth = port_with_vlans("eth", PEER_MAC, vec![200]);
     peer.ecu.station.clock.drift_ppm = Some(0.0);
-    peer.ecu.station.clock.start_offset_s = Some(0.0);
+    peer.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
     net.add_node("peer", peer);
 
     let mut sw = Bridge::with_ports(4);
@@ -157,10 +157,10 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
         s.group = Some("telemetry".into());
         s.group_mac = Some(LOG_MCAST_MAC);
         s.criticality = Criticality::Sensing;
-        s.bytes_per_frame = Some(256.0);
+        s.bytes_per_frame = Some(Bytes(256.0));
         s.release = Some(Release {
-            period_s: Some(0.01),
-            phase_s: phase,
+            period_s: Some(ms(10.0)),
+            phase_s: Seconds(phase),
             ..Release::default()
         });
         s.packetization = Some(Packetization {
@@ -173,10 +173,10 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
     // Unicast control on VLAN 200 to peer ECU.
     let ctrl = net.stream("ctrl", "ecu", "peer");
     ctrl.criticality = Criticality::Control;
-    ctrl.bytes_per_frame = Some(128.0);
+    ctrl.bytes_per_frame = Some(Bytes(128.0));
     ctrl.release = Some(Release {
-        period_s: Some(0.01),
-        phase_s: 0.002,
+        period_s: Some(ms(10.0)),
+        phase_s: ms(2.0),
         ..Release::default()
     });
     ctrl.packetization = Some(Packetization {
@@ -188,10 +188,10 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
     // Unicast health on VLAN 300 to logger.eth0 (note: vlan_tagged=false + vid=Some(300) still tags!).
     let health = net.stream("health", "ecu", "logger.eth0");
     health.criticality = Criticality::Management;
-    health.bytes_per_frame = Some(96.0);
+    health.bytes_per_frame = Some(Bytes(96.0));
     health.release = Some(Release {
-        period_s: Some(0.01),
-        phase_s: 0.003,
+        period_s: Some(ms(10.0)),
+        phase_s: ms(3.0),
         ..Release::default()
     });
     health.packetization = Some(Packetization {
@@ -201,8 +201,8 @@ fn multi_vlan_ecu_streams_through_l2_switch_and_round_trip() {
         ..Packetization::default()
     });
 
-    net.sim.duration_s = 0.05;
-    net.sim.warmup_s = 0.0;
+    net.sim.duration_s = ms(50.0);
+    net.sim.warmup_s = Seconds(0.0);
     net.sim.trace_level = TraceLevel::Events;
 
     let spec = net.to_spec().unwrap();
@@ -338,7 +338,7 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
         let mut src = EcuPart::default();
         src.ecu.station.eth = port_with_vlans("eth", SRC_MAC, vec![100, 999]);
         src.ecu.station.clock.drift_ppm = Some(0.0);
-        src.ecu.station.clock.start_offset_s = Some(0.0);
+        src.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
         net.add_node("src", src);
 
         let mut logger = EndStation {
@@ -347,7 +347,7 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
             ..EndStation::default()
         };
         logger.clock.drift_ppm = Some(0.0);
-        logger.clock.start_offset_s = Some(0.0);
+        logger.clock.start_offset_s = Some(Seconds(0.0));
         net.add_node("logger", logger);
 
         let mut sw = Bridge::with_ports(3);
@@ -389,10 +389,10 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
         net.connect("l_p3", ("logger", "eth1"), ("sw", "p3"));
 
         let s = net.stream("s", "src", "logger.eth0");
-        s.bytes_per_frame = Some(128.0);
+        s.bytes_per_frame = Some(Bytes(128.0));
         s.release = Some(Release {
-            period_s: Some(1.0),
-            phase_s: 0.001,
+            period_s: Some(Seconds(1.0)),
+            phase_s: ms(1.0),
             ..Release::default()
         });
         let vid = match case {
@@ -409,8 +409,8 @@ fn end_station_rx_enforces_listener_port_and_vlan_admission() {
             s.group_mac = Some(MCAST_MAC);
         }
 
-        net.sim.duration_s = 0.02;
-        net.sim.warmup_s = 0.0;
+        net.sim.duration_s = ms(20.0);
+        net.sim.warmup_s = Seconds(0.0);
         net.sim.trace_level = TraceLevel::Events;
 
         let (summary, obs) = NetSim::new(net.to_spec().unwrap()).unwrap().run_and_obs();
@@ -516,8 +516,8 @@ fn dual_domain_logger_net() -> Network {
     });
 
     net.sim = SimulationConfig {
-        duration_s: 6.0,
-        warmup_s: 1.5,
+        duration_s: Seconds(6.0),
+        warmup_s: Seconds(1.5),
         trace_level: TraceLevel::Events,
         ..SimulationConfig::default()
     };
@@ -562,7 +562,7 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
         .edit(|net| {
             let st = net.part_mut::<EndStation>("logger").unwrap();
             st.other_clocks[0].clock.drift_ppm = Some(60.0);
-            st.other_ports[1].link_speed_bps = 2.5e9;
+            st.other_ports[1].link_speed_bps = gbps(2.5);
             Ok(())
         })
         .unwrap();
@@ -676,7 +676,7 @@ fn logger_two_port_clocks_cross_domain_live_edit_and_view_fold() {
 
     // Also verify LawNode::diff picks up other_clocks[0].clock.drift_ppm changes.
     let mut law_net = dual_domain_logger_net();
-    law_net.sim.duration_s = 2.5;
+    law_net.sim.duration_s = Seconds(2.5);
     let st = law_net.part::<EndStation>("logger").unwrap().clone();
     let entry = law_net
         .nodes
@@ -716,13 +716,13 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
         let mut src = EcuPart::default();
         src.ecu.station.eth = port_with_vlans("eth", SRC_MAC, vec![1]);
         src.ecu.station.clock.drift_ppm = Some(0.0);
-        src.ecu.station.clock.start_offset_s = Some(0.0);
+        src.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
         net.add_node("src", src);
 
         let mut dst = EcuPart::default();
         dst.ecu.station.eth = port_with_vlans("eth", DST_MAC, vec![250]);
         dst.ecu.station.clock.drift_ppm = Some(0.0);
-        dst.ecu.station.clock.start_offset_s = Some(0.0);
+        dst.ecu.station.clock.start_offset_s = Some(Seconds(0.0));
         net.add_node("dst", dst);
 
         let mut sw = Bridge::with_ports(2);
@@ -758,10 +758,10 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
         net.connect("l2", ("sw", "p2"), ("dst", "eth"));
 
         let s = net.stream("u", "src", "dst");
-        s.bytes_per_frame = Some(100.0);
+        s.bytes_per_frame = Some(Bytes(100.0));
         s.release = Some(Release {
-            period_s: Some(1.0),
-            phase_s: 0.001,
+            period_s: Some(Seconds(1.0)),
+            phase_s: ms(1.0),
             ..Release::default()
         });
         s.packetization = Some(Packetization {
@@ -771,8 +771,8 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
             ..Packetization::default()
         });
 
-        net.sim.duration_s = 0.02;
-        net.sim.warmup_s = 0.0;
+        net.sim.duration_s = ms(20.0);
+        net.sim.warmup_s = Seconds(0.0);
         net.sim.trace_level = TraceLevel::Full;
 
         let sink = Capture::default();

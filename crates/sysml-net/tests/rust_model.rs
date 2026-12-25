@@ -58,8 +58,8 @@ fn baseline8_rust_model_simulates_like_sysml() {
     sysml.warnings.retain(|w| !w.starts_with("lift:"));
     let mut rust = baseline8().to_spec().expect("lower the Rust model");
     for spec in [&mut sysml, &mut rust] {
-        spec.sim.duration_s = 2.3;
-        spec.sim.warmup_s = 2.0;
+        spec.sim.duration_s = Seconds(2.3);
+        spec.sim.warmup_s = Seconds(2.0);
         spec.sim.trace_level = TraceLevel::Summary;
     }
     let a = NetSim::new(sysml).unwrap().run();
@@ -80,25 +80,25 @@ fn model_changes_flow_into_the_spec() {
         .sensor
         .station
         .nic
-        .shaping_rate_bps = Some(200e6);
+        .shaping_rate_bps = Some(mbps(200.0));
     net.links
         .iter_mut()
         .find(|l| l.name == "trunk")
         .unwrap()
-        .propagation_delay_s = 7.5e-8;
+        .propagation_delay_s = ns(75.0);
     net.gptp.profile.log_sync_interval = -2;
 
     let spec = net.to_spec().unwrap();
     assert_eq!(
         node(&spec, "d1").egress_shaper,
         Some(ShaperSpec {
-            rate_bps: 200e6,
-            burst_b: 1542.0
+            rate_bps: mbps(200.0),
+            burst_b: Bytes(1542.0)
         })
     );
     assert_eq!(node(&spec, "d2").egress_shaper, None);
     let trunk = spec.links.iter().find(|l| l.name == "trunk").unwrap();
-    assert_eq!(trunk.propagation_delay_s, 7.5e-8);
+    assert_eq!(trunk.propagation_delay_s, ns(75.0));
     assert_eq!(spec.gptp.profile.log_sync_interval, -2);
 }
 
@@ -106,15 +106,15 @@ fn model_changes_flow_into_the_spec() {
 fn lowering_warns_like_elaborate() {
     let mut net = Network::new("lab");
     let cam = Sensor {
-        frame_rate_hz: Some(10.0),
-        avg_data_rate_bps: Some(8.0e6),
+        frame_rate_hz: Some(Hertz(10.0)),
+        avg_data_rate_bps: Some(mbps(8.0)),
         station: EndStation {
             clock: PtpClock {
                 timestamp_point: TimestampPoint::Software,
                 ..PtpClock::default()
             },
             nic: Nic {
-                shaping_rate_bps: Some(4.0e6),
+                shaping_rate_bps: Some(mbps(4.0)),
                 ..Nic::default()
             },
             ..EndStation::default()
@@ -173,7 +173,7 @@ fn user_part_types_keep_their_own_fields() {
         sensor: Sensor::default(),
         price_usd: 120.0,
     };
-    cam.sensor.frame_rate_hz = Some(30.0);
+    cam.sensor.frame_rate_hz = Some(Hertz(30.0));
     net.add_node("cam", cam);
 
     let back = net
@@ -185,5 +185,5 @@ fn user_part_types_keep_their_own_fields() {
 
     let spec = net.to_spec().unwrap();
     assert_eq!(node(&spec, "cam").type_name, "Camera");
-    assert_eq!(node(&spec, "cam").frame_rate_hz, Some(30.0));
+    assert_eq!(node(&spec, "cam").frame_rate_hz, Some(Hertz(30.0)));
 }

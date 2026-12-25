@@ -1,13 +1,14 @@
 //! A run in pieces, and model changes during a run (DESIGN 2026-12-18, step 2).
 
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
+use sysml_net::net::{gbps, mbps, ms, Bytes, Seconds};
 use sysml_net::sim::{NetSim, RunSummary};
 use sysml_net::spec::{NetSpec, ShaperSpec, TraceLevel};
 
 fn spec(duration: f64) -> NetSpec {
     let mut s =
         elaborate_units(&sysml_net::reference_units(), &ElaborateOptions::default()).unwrap();
-    s.sim.duration_s = duration;
+    s.sim.duration_s = Seconds(duration);
     s.sim.trace_level = TraceLevel::Summary;
     s
 }
@@ -37,8 +38,8 @@ fn a_change_before_the_start_equals_the_model_with_the_change() {
     let mut changed = spec(2.3);
     let d1 = changed.node_index("d1").unwrap();
     changed.nodes[d1].egress_shaper = Some(ShaperSpec {
-        rate_bps: 200e6,
-        burst_b: 9000.0,
+        rate_bps: mbps(200.0),
+        burst_b: Bytes(9000.0),
     });
     let t = changed
         .links
@@ -90,8 +91,8 @@ fn a_new_shaper_mid_run_takes_effect_at_once() {
     let d1 = shaped.node_index("d1").unwrap();
     // Below d1's average rate: its NIC queue grows and frames arrive later and later.
     shaped.nodes[d1].egress_shaper = Some(ShaperSpec {
-        rate_bps: 100e6,
-        burst_b: 1542.0,
+        rate_bps: mbps(100.0),
+        burst_b: Bytes(1542.0),
     });
     sim.apply_spec(&shaped).unwrap();
     let s = sim.finish();
@@ -125,7 +126,7 @@ fn structural_changes_are_refused() {
     s.gptp.profile.log_sync_interval = -2;
     assert!(sim.apply_spec(&s).unwrap_err().contains("gPTP"));
     let mut s = sim.spec.clone();
-    s.sim.duration_s = 0.05;
+    s.sim.duration_s = ms(50.0);
     assert!(sim.apply_spec(&s).unwrap_err().contains("before the time"));
 }
 
@@ -135,8 +136,8 @@ fn a_faster_shaper_sends_waiting_frames_at_once() {
     let d1 = slow.node_index("d1").unwrap();
     // Far below d1's 128 Mbit/s: frames pile up in its NIC queue.
     slow.nodes[d1].egress_shaper = Some(ShaperSpec {
-        rate_bps: 20e6,
-        burst_b: 1542.0,
+        rate_bps: mbps(20.0),
+        burst_b: Bytes(1542.0),
     });
     let mut sim = NetSim::new(slow.clone()).unwrap();
     let busy = sim.obs.id("baseline8.d1.egress[eth].txBusy").unwrap();
@@ -148,8 +149,8 @@ fn a_faster_shaper_sends_waiting_frames_at_once() {
     }
     let mut fast = slow;
     fast.nodes[d1].egress_shaper = Some(ShaperSpec {
-        rate_bps: 1e9,
-        burst_b: 1e6,
+        rate_bps: gbps(1.0),
+        burst_b: Bytes(1e6),
     });
     sim.apply_spec(&fast).unwrap();
     // The bucket keeps its (empty) tokens, so the first frame waits for one frame's worth at

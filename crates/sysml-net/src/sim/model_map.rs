@@ -128,7 +128,7 @@ fn publish_node(entry: &mut NodeEntry, map: &NodeMap, sim: &NetSim, served: &[f6
     clock.live.set(clock_live(rt, 0, sim));
     if let (DeviceMut::Bridge(b), Some(mcu)) = (entry.part.device_mut(), &rt.mcu) {
         if let Some(m) = &mut b.management {
-            m.live.set(mcu.live(sim.now_ns));
+            m.live.set(mcu.live(sim.time.now_ns));
         }
     }
     if let Some(st) = entry.part.device_mut().station_mut() {
@@ -151,7 +151,7 @@ fn clock_live(rt: &NodeRt, clk: usize, sim: &NetSim) -> ClockLive {
 /// A clock's time in domain `dom`.
 pub(super) fn domain_live(nd: &domains::NodeDomain, dom: usize, sim: &NetSim) -> ClockLive {
     ClockLive {
-        true_offset_s: (nd.clock.read(sim.now_ns) - sim.gm_time(dom, sim.now_ns)) * 1e-9,
+        true_offset_s: (nd.clock.read(sim.time.now_ns) - sim.gm_time(dom, sim.time.now_ns)) * 1e-9,
         freq_adj_ppm: nd.clock.adj_ppm,
         servo_state: SERVO_STATES[nd.servo.state],
         syncs: nd.syncs,

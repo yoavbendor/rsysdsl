@@ -3,6 +3,7 @@
 
 use sysml_dsl::ir::values::{Body, Feature, Reader, RustLiteral, SysmlStruct};
 use sysml_dsl::ir::{PackageMember, PartUsage};
+use sysml_dsl::measures::{ms, us, BitsPerSecond, Bytes, Seconds};
 use sysml_dsl::prelude::*;
 
 /// A MAC address as SysML text.
@@ -45,8 +46,8 @@ pub mod demo {
     #[sysml::data]
     #[derive(Debug, Clone, PartialEq)]
     pub struct Delay {
-        #[sysml::attr(name = "mean", unit = "s")]
-        pub mean_s: f64,
+        #[sysml::attr(name = "mean")]
+        pub mean_s: Seconds,
         #[sysml::attr(name = "spread", unit = "s")]
         pub spread_s: f64,
     }
@@ -113,7 +114,7 @@ pub mod demo {
         pub node: Node,
         #[sysml::attr]
         pub mode: Mode,
-        #[sysml::attr(default = Delay { mean_s: 2e-6, ..Delay::default() })]
+        #[sysml::attr(default = Delay { mean_s: us(2.0), ..Delay::default() })]
         pub delay: Delay,
         #[sysml::part]
         pub rules: Vec<Rule>,
@@ -301,6 +302,26 @@ fn rust_source_gives_what_differs_from_the_default() {
         s.rust(),
         "Switch {\n    rules: vec![Rule {\n        name: \"r\".into(),\n        act: Act::SetPcp(3),\n        ..Rule::default()\n    }],\n    ..Switch::default()\n}"
     );
+}
+
+/// The function whose number is short, or the type; always exactly the same value.
+#[test]
+fn rust_source_of_a_number_with_a_unit() {
+    let times = [
+        (0.0025, "ms(2.5)"),
+        (60e-6, "us(60.0)"),
+        (2.5e-8, "ns(25.0)"),
+        (-8e-9, "ns(-8.0)"),
+        (0.0, "Seconds(0.0)"),
+        (30.0, "Seconds(30.0)"),
+        (1.0 / 30.0, "Seconds(0.03333333333333333)"),
+    ];
+    for (value, want) in times {
+        assert_eq!(Seconds(value).rust(), want);
+    }
+    assert_eq!(ms(2.5), Seconds(0.0025));
+    assert_eq!(BitsPerSecond(2.5e9).rust(), "gbps(2.5)");
+    assert_eq!(Some(Bytes(64_000.0)).rust(), "Some(Bytes(64000.0))");
 }
 
 /// The same in ordinary parts, whose objects stay Rust only.
