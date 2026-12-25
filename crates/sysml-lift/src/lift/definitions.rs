@@ -585,7 +585,6 @@ fn analysis_param(u: &ast::Usage) -> AnalysisParam {
 /// The word that says what an end of a connection is. `None`: something the model has no place for.
 fn end_keyword(u: &ast::Usage) -> Option<&'static str> {
     match u.kind {
-        _ if u.prefix.end_cross.is_some() => None,
         ast::UsageKind::Part => Some("part"),
         ast::UsageKind::Requirement => Some("requirement"),
         ast::UsageKind::Port => Some("port"),

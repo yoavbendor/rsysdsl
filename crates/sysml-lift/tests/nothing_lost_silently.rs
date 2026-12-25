@@ -26,6 +26,7 @@ const LOSSES: &[(&str, &str)] = &[
     ("calc parameter", "calc def C { in x : Real { part Lost; } return : Real; }"),
     ("third end", "part def P { part a; part b; part Lost; connection connect (a, b, Lost.x); }"),
     ("dependency", "part def A; part def B; part def P { dependency from A to B, Lost; }"),
+    ("end of a chain", "part def P; connection def C { end [1] part Lost : P; end part b : P; }"),
     ("one end", "part def P { connection { end a ::> Lost; } }"),
     ("allocation doc", "part def P { part a; part b; allocate a to b { doc /* Lost */ } }"),
     ("allocation doc in a package", "part a; part b; allocate a to b { doc /* Lost */ }"),
@@ -40,6 +41,11 @@ const LOSSES: &[(&str, &str)] = &[
     ("metadata with a name", "metadata def D; part def P { @Lost : D; }"),
     ("metadata about", "metadata def D; part def P { part a; part Lost; @D about Lost; }"),
     ("view def", "view def V { part Lost; }"),
+    ("flow def", "flow def F { part Lost; }"),
+    ("metadata def", "metadata def M { part Lost; }"),
+    ("interface def", "interface def I { part Lost; }"),
+    ("item def", "item def I { port Lost; }"),
+    ("calc def", "calc def C { part Lost; }"),
     ("subject", "part def D; requirement def R { subject s : D { part Lost; } }"),
 ];
 
@@ -190,6 +196,23 @@ fn what_is_not_lifted_is_listed() {
     assert!(silent.is_empty(), "lost without a word in: {silent:?}");
 }
 
+/// A part where only attributes have a place is not read as an attribute.
+#[test]
+fn a_part_does_not_become_an_attribute() {
+    for kind in ["flow", "attribute", "item", "port", "interface", "metadata"] {
+        let text = format!("package M {{ {kind} def D {{ part p; }} }}");
+        let report = lift_sysml_source("m.sysml", &text);
+        assert_eq!(
+            report.unsupported.len(),
+            1,
+            "{kind}: {:?}",
+            report.unsupported
+        );
+        let written = sysml_emit::emit_model(&report.model);
+        assert!(!written.contains(" p;"), "{written}");
+    }
+}
+
 /// Rust has one type of a name in a module: the second definition is reported, not just left out.
 #[test]
 fn a_second_definition_of_a_rust_name_is_reported() {
@@ -254,6 +277,15 @@ const COMPLETE: &[&str] = &[
     "abstract state def D :> A { doc /* Text. */ TBD ref part target : P; entry; then a; state a; }",
     "state def D { state target : P; }",
     "requirement def <'R-1'> D { doc /* Text. */ #refinement dependency D to E; }",
+    "abstract flow def D :> A { doc /* Text. */ attribute x : Real; }",
+    "abstract view def D :> A { doc /* Text. */ }",
+    "abstract metadata def D :> A { doc /* Text. */ attribute x : Real; }",
+    "verification def D { doc /* Text. */ subject s : P; objective { verify requirement : R; } }",
+    "calc def <'C-1'> D { doc /* Text. */ in x : Real; return y : Real = x * 2; }",
+    "abstract action def D :> A { in x : Real; out y : Real; doc /* Text. */ action a; }",
+    "connection def D { end requirement a : P; end port b : P; end item c : P; end occurrence d : P; end e : P; }",
+    "analysis def D { doc /* Text. */ subject s : P; in x : Real; y : Real; assert constraint { x > y } }",
+    "verification def D { objective { verify requirement : R; } }",
 ];
 
 /// `member` as it is written after it was read; nothing in it may be reported.
@@ -288,6 +320,16 @@ fn a_complete_definition_comes_back() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A `verify` that stands outside the objective is written into it.
+#[test]
+fn a_verify_outside_the_objective_is_read() {
+    let written = read_and_written("verification def D { verify requirement : R; }");
+    assert!(
+        written.contains("objective { verify requirement : R; }"),
+        "{written}"
+    );
 }
 
 /// Some tools write a comment where a description belongs.
