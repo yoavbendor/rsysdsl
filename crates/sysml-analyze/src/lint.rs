@@ -875,6 +875,25 @@ fn part_reuse_findings(
     findings
 }
 
+/// How many parts deep `name` is. `known` has the depths found so far; of a part that contains
+/// itself it is 0 until the depth is found.
+fn depth<'a>(
+    name: &'a str,
+    by_name: &BTreeMap<&'a str, &'a PartDef>,
+    known: &mut BTreeMap<&'a str, usize>,
+) -> usize {
+    let Some(p) = by_name.get(name) else { return 0 };
+    if let Some(d) = known.get(name) {
+        return *d;
+    }
+    known.insert(name, 0);
+    let types = p.parts.iter().flat_map(|u| &u.type_names);
+    let inside = types.map(|t| depth(last(t), by_name, known)).max();
+    let d = 1 + inside.unwrap_or(0);
+    known.insert(name, d);
+    d
+}
+
 /// `wide_part` / `missing_doc` findings and the [`ReadabilityMetrics`] summary.
 fn readability_findings(
     parts: &[(String, bool, &PartDef)],
@@ -933,31 +952,11 @@ fn readability_findings(
     } else {
         shared as f64 * 100.0 / total as f64
     };
-    fn depth<'a>(
-        name: &str,
-        by_name: &BTreeMap<&'a str, &'a PartDef>,
-        stack: &mut Vec<String>,
-    ) -> usize {
-        let Some(p) = by_name.get(name) else { return 0 };
-        if stack.iter().any(|s| s == name) {
-            return 0; // recursive composition: do not loop
-        }
-        stack.push(name.to_string());
-        let d = 1 + p
-            .parts
-            .iter()
-            .flat_map(|u| u.type_names.iter())
-            .map(|t| depth(last(t), by_name, stack))
-            .max()
-            .unwrap_or(0);
-        stack.pop();
-        d
-    }
-    m.max_composition_depth = model
+    let mut depths = BTreeMap::new();
+    let deepest = model
         .iter()
-        .map(|(_, _, p)| depth(&p.name, &by_name, &mut Vec::new()))
-        .max()
-        .unwrap_or(0);
+        .map(|(_, _, p)| depth(&p.name, &by_name, &mut depths));
+    m.max_composition_depth = deepest.max().unwrap_or(0);
     let flat: BTreeSet<&str> = so_far
         .iter()
         .filter(|f| f.code == "flat_god_assembly")

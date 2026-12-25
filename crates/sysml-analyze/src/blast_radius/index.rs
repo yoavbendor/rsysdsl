@@ -7,7 +7,11 @@ pub(super) type Names = BTreeMap<String, String>;
 
 #[derive(Default)]
 pub(super) struct IndexedModel<'a> {
-    pub(super) req_defs: Vec<(String, String, &'a RequirementDef)>,
+    pub(super) reqs: Vec<Requirement<'a>>,
+    /// By everything that a requirement can be called: its places in `reqs`.
+    req_names: BTreeMap<String, Vec<usize>>,
+    /// By its place in `reqs`: the requirements that refine or specialize it.
+    pub(super) refined_by: Vec<BTreeSet<usize>>,
     pub(super) part_defs: Vec<(String, String, &'a PartDef)>,
     pub(super) part_defs_by_name: BTreeMap<String, &'a PartDef>,
     pub(super) verification_defs: Vec<(String, String, &'a VerificationDef)>,
@@ -25,7 +29,58 @@ pub(super) fn index_model(model: &Model) -> IndexedModel<'_> {
     for pkg in &model.packages {
         walk_pkg(pkg, "", &mut idx);
     }
+    for (i, req) in idx.reqs.iter().enumerate() {
+        for name in req.names() {
+            idx.req_names.entry(name).or_default().push(i);
+        }
+    }
+    idx.refined_by = refined_by(&idx);
     idx
+}
+
+fn refined_by(idx: &IndexedModel<'_>) -> Vec<BTreeSet<usize>> {
+    let mut out = vec![BTreeSet::new(); idx.reqs.len()];
+    for (i, req) in idx.reqs.iter().enumerate() {
+        let names = &idx.pkg_usage_maps[&req.qpkg];
+        let suppliers = req.def.refinements.iter().map(|r| r.supplier.as_str());
+        for general in suppliers.chain(req.def.specializes.iter().map(|s| s.as_ref())) {
+            for refined in idx.meant_by(general, names) {
+                out[refined].insert(i);
+            }
+        }
+    }
+    out
+}
+
+impl IndexedModel<'_> {
+    /// The places in `reqs` of what `reference` means where the usages `names` can be seen: a
+    /// requirement of that name, or the type of a usage of that name.
+    pub(super) fn meant_by(
+        &self,
+        reference: &str,
+        names: &Names,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let reference = reference.trim();
+        let is_path = reference.contains("::");
+        let usage = last_bare(reference);
+        let of_usage = || {
+            names
+                .get(usage)
+                .or_else(|| self.global_usage_map.get(usage))
+        };
+        let of_usage = (!is_path).then(of_usage).flatten();
+        let named = |name: &str| {
+            let name = name.trim();
+            let key = if name.contains("::") {
+                name
+            } else {
+                last_bare(name)
+            };
+            self.req_names.get(key).into_iter().flatten().copied()
+        };
+        let direct = named(reference);
+        direct.chain(of_usage.map(|ty| named(ty)).into_iter().flatten())
+    }
 }
 
 pub(super) fn record_req_usage_map(
@@ -71,7 +126,11 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
         match m {
             PackageMember::Package(sub) => walk_pkg(sub, &qpkg, idx),
             PackageMember::RequirementDef(r) => {
-                idx.req_defs.push((pkg.name.clone(), qpkg.clone(), r));
+                idx.reqs.push(Requirement {
+                    pkg_name: pkg.name.clone(),
+                    qpkg: qpkg.clone(),
+                    def: r,
+                });
             }
             PackageMember::PartDef(p) => {
                 idx.part_defs.push((pkg.name.clone(), qpkg.clone(), p));
@@ -105,90 +164,53 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct TargetReq<'a> {
-    pub(super) pkg_name: &'a str,
-    pub(super) qpkg: &'a str,
+pub(super) struct Requirement<'a> {
+    pkg_name: String,
+    pub(super) qpkg: String,
     pub(super) def: &'a RequirementDef,
 }
 
-impl<'a> TargetReq<'a> {
+impl Requirement<'_> {
     pub(super) fn key(&self) -> String {
         format!("{}::{}", self.qpkg, self.def.name)
     }
 
-    fn matches_def_type(&self, raw: &str) -> bool {
-        let trimmed = raw.trim();
-        if trimmed.contains("::") {
-            let full_q = format!("{}::{}", self.qpkg, self.def.name);
-            let local_q = format!("{}::{}", self.pkg_name, self.def.name);
-            if trimmed == full_q || trimmed == local_q {
-                return true;
-            }
+    /// Its name and its short name, alone and after the package.
+    fn names(&self) -> BTreeSet<String> {
+        let name = &self.def.name;
+        let mut out = BTreeSet::from([name.clone()]);
+        for pkg in [&self.qpkg, &self.pkg_name] {
+            out.insert(format!("{pkg}::{name}"));
             if let Some(short) = &self.def.short_name {
-                return trimmed == format!("{}::{short}", self.qpkg)
-                    || trimmed == format!("{}::{short}", self.pkg_name)
-                    || trimmed == format!("{}::'{short}'", self.qpkg)
-                    || trimmed == format!("{}::'{short}'", self.pkg_name);
+                out.insert(short.clone());
+                out.insert(format!("{pkg}::{short}"));
+                out.insert(format!("{pkg}::'{short}'"));
             }
-            false
-        } else {
-            let simp = last_bare(trimmed);
-            simp == self.def.name || self.def.short_name.as_deref() == Some(simp)
         }
+        out
     }
 
-    pub(super) fn matches_ref(
-        &self,
-        raw: &str,
-        local_usage_map: &BTreeMap<String, String>,
-        global_usage_map: &BTreeMap<String, String>,
-    ) -> bool {
-        if self.matches_def_type(raw) {
-            return true;
-        }
-        let trimmed = raw.trim();
-        if !trimmed.contains("::") {
-            let simp = last_bare(trimmed);
-            if let Some(ty) = local_usage_map
-                .get(simp)
-                .or_else(|| global_usage_map.get(simp))
-            {
-                return self.matches_def_type(ty);
-            }
-        }
-        false
+    /// Whether a user means it by `query`; upper and lower case are the same.
+    fn is_called(&self, query: &str) -> bool {
+        let is_query = |name: &str| name.eq_ignore_ascii_case(query);
+        let packages = [&self.qpkg, &self.pkg_name];
+        let mut names = [self.def.name.as_str(), written(&self.def.name)].into_iter();
+        let short = self.def.short_name.as_deref();
+        short.is_some_and(|s| is_query(s) || s.eq_ignore_ascii_case(query.trim_matches('\'')))
+            || names.any(|name| {
+                is_query(name)
+                    || packages
+                        .iter()
+                        .any(|pkg| is_query(&format!("{pkg}::{name}")))
+            })
     }
 }
 
-pub(super) fn find_target_reqs<'a>(idx: &'a IndexedModel<'a>, query: &str) -> Vec<TargetReq<'a>> {
-    let q = query.trim();
-    let q_unquoted = q.trim_matches('\'');
-    let mut out = Vec::new();
-    for (pkg_name, qpkg, rdef) in &idx.req_defs {
-        let short_match = rdef
-            .short_name
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case(q) || s.eq_ignore_ascii_case(q_unquoted));
-        let matches = |name: &str| {
-            [
-                name.to_string(),
-                format!("{qpkg}::{name}"),
-                format!("{pkg_name}::{name}"),
-            ]
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(q))
-        };
-        let name_match = matches(&rdef.name) || matches(written(&rdef.name));
-        if short_match || name_match {
-            out.push(TargetReq {
-                pkg_name,
-                qpkg,
-                def: rdef,
-            });
-        }
-    }
-    out
+/// The places in `reqs` of the requirements that a user can mean by `query`.
+pub(super) fn find_target_reqs(idx: &IndexedModel<'_>, query: &str) -> Vec<usize> {
+    let reqs = idx.reqs.iter().enumerate();
+    let called = reqs.filter(|(_, r)| r.is_called(query.trim()));
+    called.map(|(i, _)| i).collect()
 }
 
 pub(super) fn child_usage_to_type(

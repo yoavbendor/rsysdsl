@@ -709,6 +709,20 @@ impl AttrTable {
     }
 }
 
+fn requirements_by_name<'m>(pkg: &'m Package, out: &mut BTreeMap<&'m str, &'m RequirementDef>) {
+    for m in &pkg.members {
+        match m {
+            PackageMember::Package(sub) => requirements_by_name(sub, out),
+            PackageMember::RequirementDef(r) => {
+                for name in [Some(&r.name), r.short_name.as_ref()].into_iter().flatten() {
+                    out.entry(name).or_insert(r);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Resolves plain references against a requirement definition's attributes (own, inherited
 /// from specialized requirement definitions, redefined), with optional value overrides.
 pub struct RequirementScope<'m> {
@@ -720,24 +734,13 @@ pub struct RequirementScope<'m> {
 
 impl<'m> RequirementScope<'m> {
     pub fn new(model: &'m Model, req: &'m RequirementDef) -> Self {
-        let mut index: BTreeMap<String, &RequirementDef> = BTreeMap::new();
-        fn walk<'m>(pkg: &'m Package, out: &mut BTreeMap<String, &'m RequirementDef>) {
-            for m in &pkg.members {
-                match m {
-                    PackageMember::Package(sub) => walk(sub, out),
-                    PackageMember::RequirementDef(r) => {
-                        out.entry(r.name.clone()).or_insert(r);
-                        if let Some(s) = &r.short_name {
-                            out.entry(s.clone()).or_insert(r);
-                        }
-                    }
-                    _ => {}
-                }
+        let index = std::cell::LazyCell::new(|| {
+            let mut index = BTreeMap::new();
+            for p in &model.packages {
+                requirements_by_name(p, &mut index);
             }
-        }
-        for p in &model.packages {
-            walk(p, &mut index);
-        }
+            index
+        });
         let mut chain: Vec<&[AttributeUsage]> = Vec::new();
         let mut seen = BTreeSet::new();
         let mut queue = std::collections::VecDeque::from([req]);

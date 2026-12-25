@@ -51,18 +51,18 @@ pub(super) fn readiness(
 /// Requirements that a part only claims to satisfy, and those that are nothing but text.
 fn loose_requirements(model: &Model, index: &ReqIndex<'_>) -> (Vec<String>, Vec<String>) {
     let (mut uncoupled, mut only_text) = (Vec::new(), Vec::new());
+    let couplings = crate::blast_radius::couplings(model);
     let defs = index.defs.iter();
     for e in defs.filter(|e| !e.def.is_abstract && e.def.tbd.is_empty()) {
-        let reach = crate::blast_radius::compute_blast_radius("", model, &e.qname);
-        if !reach.found {
+        let Some(coupling) = couplings.get(&e.qname) else {
             continue;
-        }
-        if index.satisfied.contains(&e.qname) && !reach.design_coupled {
+        };
+        if index.satisfied.contains(&e.qname) && !coupling.is_coupled {
             uncoupled.push(label(e));
         }
         let has_logic = e.def.doc.as_deref().unwrap_or("").contains("Logic:");
         let has_rule = has_logic || !e.def.require_constraints.is_empty();
-        if !has_rule && reach.refined_by_downstream.is_empty() {
+        if !has_rule && !coupling.is_refined {
             only_text.push(label(e));
         }
     }

@@ -2,6 +2,7 @@
 
 use super::index::*;
 use super::*;
+use std::borrow::Cow;
 
 /// What was found to belong to the requirement.
 #[derive(Default)]
@@ -12,10 +13,24 @@ pub(super) struct Hits {
     pub(super) bound_attributes: BTreeSet<BoundTarget>,
     pub(super) budget_bindings: BTreeSet<BudgetBinding>,
     pub(super) verified_by: BTreeSet<String>,
+    /// The requirements that a test verifies or that get a value of the design.
+    pub(super) coupled: BTreeSet<usize>,
 }
 
 impl Hits {
-    fn satisfied(&mut self, s: &SatisfyStmt, part: &str, part_def: Option<String>) {
+    fn satisfied(
+        &mut self,
+        found: &[usize],
+        s: &SatisfyStmt,
+        part: &str,
+        part_def: Option<String>,
+    ) {
+        if s.bindings
+            .iter()
+            .any(|b| b.value.is_some() || b.total.is_some())
+        {
+            self.coupled.extend(found);
+        }
         self.satisfied_by.insert(part.to_string());
         self.part_defs.extend(part_def);
         for b in &s.bindings {
@@ -39,22 +54,25 @@ impl Hits {
     }
 }
 
-struct Search<'a> {
+struct Search<'a, F> {
     idx: &'a IndexedModel<'a>,
-    /// The requirement and those that refine it.
-    targets: &'a [TargetReq<'a>],
+    is_target: F,
     hits: Hits,
 }
 
-/// Looks for the requirements `targets` in every part, requirement and test.
+/// Looks for the requirements at the places `is_target` in every part, requirement and test.
 pub(super) fn search(
     idx: &IndexedModel<'_>,
-    targets: &[TargetReq<'_>],
+    is_target: impl Fn(usize) -> bool,
     part_types: &Names,
 ) -> Hits {
     let hits = Hits::default();
-    let mut search = Search { idx, targets, hits };
-    let names_in = |qpkg: &str| idx.pkg_usage_maps.get(qpkg).cloned().unwrap_or_default();
+    let mut search = Search {
+        idx,
+        is_target,
+        hits,
+    };
+    let names_in = |qpkg: &str| &idx.pkg_usage_maps[qpkg];
     for (_, qpkg, p) in &idx.part_defs {
         search.part_def(p, names_in(qpkg));
     }
@@ -65,17 +83,16 @@ pub(super) fn search(
         search.requirement(ru, None, &ru.name, names_in(qpkg));
     }
     for (qpkg, s) in &idx.pkg_satisfies {
-        if search.is_target(&s.requirement, &names_in(qpkg)) {
+        let found = search.found(&s.requirement, names_in(qpkg));
+        if !found.is_empty() {
             let part_def = s.by.as_deref().and_then(|by| part_of(by, idx, part_types));
             let label = s.by.as_deref().unwrap_or(last(qpkg));
-            search.hits.satisfied(s, label, part_def);
+            search.hits.satisfied(&found, s, label, part_def);
         }
     }
     for (_, qpkg, vd) in &idx.verification_defs {
-        let names = names_in(qpkg);
-        let is_target = |v: &VerifyStmt| search.is_target(&v.requirement, &names);
-        if vd.verifies.iter().any(is_target) {
-            search.hits.verified_by.insert(vd.name.clone());
+        for v in &vd.verifies {
+            search.verified(&v.requirement, &vd.name, names_in(qpkg));
         }
     }
     search.hits
@@ -95,17 +112,28 @@ fn part_of(by: &str, idx: &IndexedModel<'_>, part_types: &Names) -> Option<Strin
     resolve_part_path_to_def(defs.get(ty).copied(), rest, defs)
 }
 
-fn add_names(list: &[RequirementUsage], names: &mut Names) {
+/// `names` with those of the usages in `list`.
+fn with_names<'n>(list: &[RequirementUsage], names: &'n Names) -> Cow<'n, Names> {
+    let mut names = Cow::Borrowed(names);
     for ru in list {
-        record_req_usage_map(ru, names, &mut BTreeMap::new());
+        record_req_usage_map(ru, names.to_mut(), &mut BTreeMap::new());
     }
+    names
 }
 
-impl Search<'_> {
-    fn is_target(&self, requirement: &str, names: &Names) -> bool {
-        let everywhere = &self.idx.global_usage_map;
-        let mut targets = self.targets.iter();
-        targets.any(|t| t.matches_ref(requirement, names, everywhere))
+impl<F: Fn(usize) -> bool> Search<'_, F> {
+    /// The targets that `requirement` means.
+    fn found(&self, requirement: &str, names: &Names) -> Vec<usize> {
+        let meant = self.idx.meant_by(requirement, names);
+        meant.filter(|i| (self.is_target)(*i)).collect()
+    }
+
+    fn verified(&mut self, requirement: &str, by: &str, names: &Names) {
+        let found = self.found(requirement, names);
+        if !found.is_empty() {
+            self.hits.coupled.extend(found);
+            self.hits.verified_by.insert(by.to_string());
+        }
     }
 
     /// `part` is the name to show when the statement does not say `by`; `owner` is where a path
@@ -118,7 +146,8 @@ impl Search<'_> {
         names: &Names,
     ) {
         for s in list {
-            if !self.is_target(&s.requirement, names) {
+            let found = self.found(&s.requirement, names);
+            if found.is_empty() {
                 continue;
             }
             let defs = &self.idx.part_defs_by_name;
@@ -126,33 +155,30 @@ impl Search<'_> {
             let part_def = by
                 .and_then(|by| resolve_part_path_to_def(owner, by, defs))
                 .or_else(|| owner.map(|p| p.name.clone()));
-            self.hits.satisfied(s, by.unwrap_or(part), part_def);
+            self.hits.satisfied(&found, s, by.unwrap_or(part), part_def);
         }
     }
 
     fn verifies(&mut self, list: &[VerifyStmt], owner: &str, names: &Names) {
         for v in list {
-            if self.is_target(&v.requirement, names) {
-                let by = v.by.as_deref().unwrap_or(owner);
-                self.hits.verified_by.insert(by.to_string());
-            }
+            self.verified(&v.requirement, v.by.as_deref().unwrap_or(owner), names);
         }
     }
 
-    fn part_def(&mut self, p: &PartDef, mut names: Names) {
-        add_names(&p.requirements, &mut names);
+    fn part_def(&mut self, p: &PartDef, names: &Names) {
+        let names = with_names(&p.requirements, names);
         self.satisfies(&p.satisfies, &p.name, Some(p), &names);
         self.verifies(&p.verifies, &p.name, &names);
         for ru in &p.requirements {
-            self.requirement(ru, Some(p), &p.name, names.clone());
+            self.requirement(ru, Some(p), &p.name, &names);
         }
         for pu in &p.parts {
-            self.part_usage(pu, Some(p), names.clone());
+            self.part_usage(pu, Some(p), &names);
         }
     }
 
-    fn part_usage(&mut self, pu: &PartUsage, owner: Option<&PartDef>, mut names: Names) {
-        add_names(&pu.requirements, &mut names);
+    fn part_usage(&mut self, pu: &PartUsage, owner: Option<&PartDef>, names: &Names) {
+        let names = with_names(&pu.requirements, names);
         let defs = &self.idx.part_defs_by_name;
         let ty = pu.type_names.first();
         let owner = ty.and_then(|t| defs.get(last_bare(t)).copied()).or(owner);
@@ -160,10 +186,10 @@ impl Search<'_> {
         let label = pu.name.as_deref().or(of_owner).unwrap_or_default();
         self.satisfies(&pu.satisfies, label, owner, &names);
         for ru in &pu.requirements {
-            self.requirement(ru, owner, label, names.clone());
+            self.requirement(ru, owner, label, &names);
         }
         for nested in &pu.nested_parts {
-            self.part_usage(nested, owner, names.clone());
+            self.part_usage(nested, owner, &names);
         }
     }
 
@@ -172,13 +198,13 @@ impl Search<'_> {
         ru: &RequirementUsage,
         owner: Option<&PartDef>,
         part: &str,
-        mut names: Names,
+        names: &Names,
     ) {
-        add_names(&ru.nested_requirements, &mut names);
+        let names = with_names(&ru.nested_requirements, names);
         self.satisfies(&ru.satisfies, part, owner, &names);
         self.verifies(&ru.verifies, &ru.name, &names);
         for nested in &ru.nested_requirements {
-            self.requirement(nested, owner, &nested.name, names.clone());
+            self.requirement(nested, owner, &nested.name, &names);
         }
     }
 }
