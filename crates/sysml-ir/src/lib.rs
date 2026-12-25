@@ -9,6 +9,7 @@
 
 pub mod behavior;
 pub mod expr;
+mod formula;
 pub mod index;
 pub mod ir;
 pub mod laws;
@@ -30,6 +31,7 @@ pub mod verdict;
 pub mod verify;
 
 pub use behavior::*;
+pub use formula::{Formula, NameIn};
 pub use ir::*;
 pub use laws::*;
 pub use probe::{CalcProbe, CompiledProbes, RequirementProbe};

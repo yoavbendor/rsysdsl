@@ -33,7 +33,7 @@ use sysml_ir::{
 use crate::budget::subtree_totals;
 use crate::expr_eval::{Evaluator, PartScope, RequirementScope, Value};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
-use sysml_ir::expr::{parse_expr, render, BinOp, Expr};
+use sysml_ir::expr::{render, BinOp, Expr};
 use sysml_ir::is_sysml_std_package;
 
 // ---------------------------------------------------------------------------------------------
@@ -543,10 +543,10 @@ impl<'m> DesignSpace<'m> {
                     s.bindings.iter().map(|b| b.attribute.as_str()).collect();
                 let mut list = Vec::new();
                 for (i, c) in req.require_constraints.iter().enumerate() {
-                    match parse_expr(c) {
+                    match c.tree() {
                         Ok(e) => {
                             let mut a = Vec::new();
-                            atoms(&e, &mut a);
+                            atoms(e, &mut a);
                             for atom in a {
                                 list.push((i, Some(atom), c.clone()));
                             }
@@ -566,7 +566,7 @@ impl<'m> DesignSpace<'m> {
                             let (unit, lim, sign) = comparison_meta(a, &scope, &bound);
                             (clean(render(a)), unit, lim, sign)
                         }
-                        None => (raw, String::new(), None, 1.0),
+                        None => (raw.to_string(), String::new(), None, 1.0),
                     };
                     let limit_value = limit_attribute.as_deref().and_then(|n| scope.literal_of(n));
                     constraints.push(SpaceConstraint {
@@ -959,7 +959,7 @@ impl<'m> DesignSpace<'m> {
                         )
                     }
                 }
-                (Some(expr), None) => match ev.eval_str(expr, &part) {
+                (Some(expr), None) => match ev.value_of(expr, &part) {
                     Ok(v) => v,
                     Err(e) => {
                         return Outcome {
@@ -978,7 +978,7 @@ impl<'m> DesignSpace<'m> {
         }
         // Assumptions: false -> not applicable here; unknown -> unknown.
         for a in &req.assume_constraints {
-            match ev.eval_str(a, &scope) {
+            match ev.value_of(a, &scope) {
                 Ok(v) => match v.truth() {
                     Some(true) => {}
                     Some(false) => {
@@ -1271,12 +1271,12 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
                         .find(|a| attr_key(a).as_deref() == Some(attr))
                     {
                         Some(a) => {
-                            a.value = Some(format!("{v:?}"));
+                            a.value = Some(format!("{v:?}").into());
                             a.tbd.retain(|t| t.kind != sysml_ir::TbdKind::Value);
                         }
                         None => p.attributes.push(AttributeUsage {
                             redefines: vec![attr.to_string()],
-                            value: Some(format!("{v:?}")),
+                            value: Some(format!("{v:?}").into()),
                             unit: unit.map(str::to_string),
                             ..Default::default()
                         }),

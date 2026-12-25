@@ -1,7 +1,7 @@
 //! Action bodies as SysML v2 text.
 
 use std::fmt::Write;
-use sysml_ir::{ActionNode, Argument, BodyStep, Direction};
+use sysml_ir::{ActionNode, Argument, BodyStep, Direction, Formula};
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
@@ -38,7 +38,7 @@ fn braces(body: &[BodyStep], level: usize, out: &mut String) {
 
 fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
     let opt =
-        |kw: &str, v: &Option<String>| v.as_ref().map_or(String::new(), |v| format!(" {kw} {v}"));
+        |kw: &str, v: &Option<Formula>| v.as_ref().map_or(String::new(), |v| format!(" {kw} {v}"));
     let _ = match node {
         ActionNode::First(name) => writeln!(out, "first {};", format_ref(name)),
         ActionNode::Succession { source, target } => match source {

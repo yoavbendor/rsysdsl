@@ -123,7 +123,7 @@ impl Tally<'_> {
 
     fn truth(&mut self, text: &str, run: impl Fn(&Point) -> bool) {
         for p in self.points.clone() {
-            let (rust, sysml) = (run(&p), self.ev.eval_str(text, &Names::of(&p)));
+            let (rust, sysml) = (run(&p), self.ev.value_of(&text.into(), &Names::of(&p)));
             self.compared += 1;
             self.telling += rust as usize;
             if sysml.as_ref().ok().and_then(Value::truth) != Some(rust) {

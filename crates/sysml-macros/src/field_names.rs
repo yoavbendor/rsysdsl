@@ -197,6 +197,11 @@ impl Roots {
         quote!(::std::format!("{}::{}", #name, #path.__sysml_literal()))
     }
 
+    /// A SysML expression, as code for a formula of the model.
+    pub fn formula(&self, sysml: &str) -> TokenStream {
+        crate::util::quote_formula(self.text(sysml))
+    }
+
     /// A SysML expression, as code for its text (a `String`).
     pub fn text(&self, sysml: &str) -> TokenStream {
         let used = |root: &str| sysml.contains(&format!("{root}."));

@@ -788,7 +788,7 @@ impl SnapshotBuilder {
         if let Some(val) = &a.value {
             let rendered = match &a.unit {
                 Some(u) => format!("{val} [{u}]"),
-                None => val.clone(),
+                None => val.to_string(),
             };
             el.attributes
                 .insert("value".to_string(), serde_json::Value::String(rendered));
@@ -1190,7 +1190,7 @@ impl SnapshotBuilder {
         if !c.result_expr.is_empty() {
             el.attributes.insert(
                 "expression".to_string(),
-                serde_json::Value::String(c.result_expr.clone()),
+                serde_json::Value::String(c.result_expr.to_string()),
             );
         }
         for p in &c.params {

@@ -140,7 +140,7 @@ impl FlowArgs {
             let (value, unit) = (&s.value, quote_opt_str(&s.unit));
             quote!(::sysml_dsl::ir::AttributeUsage {
                 redefines: ::std::vec![::std::string::String::from(#field)],
-                value: ::std::option::Option::Some(::std::string::String::from(#value)),
+                value: ::std::option::Option::Some(::sysml_dsl::ir::Formula::from(#value)),
                 unit: #unit,
                 ..::std::default::Default::default()
             })
@@ -227,8 +227,8 @@ impl BindFeatures {
         let rhs = end_name(&self.other, &self.other_sysml);
         let usage = quote!(::sysml_dsl::ir::BindingUsage {
             name: #name,
-            lhs: ::std::string::String::from(#lhs),
-            rhs: ::std::string::String::from(#rhs),
+            lhs: ::sysml_dsl::ir::Formula::from(#lhs),
+            rhs: ::sysml_dsl::ir::Formula::from(#rhs),
         });
         let checks = match (walk(&self.one), walk(&self.other)) {
             (Some(a), Some(b)) => check(owner, {

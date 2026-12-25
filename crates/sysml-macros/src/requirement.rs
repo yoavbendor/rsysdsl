@@ -12,9 +12,9 @@ use crate::part::ReqLinkArgs;
 use crate::units_check::check_requirement_dims;
 use crate::util::{
     analyze_rust_type, build_auto_default_impl, element_name, ensure_default_derives, extract_doc,
-    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, quote_opt_str,
-    quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs,
-    PathList, RefName,
+    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, quote_formulas,
+    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
+    strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 /// The fields of a requirement, by their Rust names.
@@ -384,8 +384,8 @@ fn requirement_def(
             attributes.push(usage);
         }
     }
-    let require = quote_vec_str(&attrs.require.sysml);
-    let assume = quote_vec_str(&attrs.assume.sysml);
+    let require = quote_formulas(&attrs.require.sysml);
+    let assume = quote_formulas(&attrs.assume.sysml);
     let subject = attrs.subject.as_ref().map_or_else(none, Subject::model);
     let goal = attrs.safety_goal.as_ref();
     let safety_goal = goal.map_or_else(none, SafetyGoal::model);

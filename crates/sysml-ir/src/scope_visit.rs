@@ -3,46 +3,60 @@
 use crate::scope::join;
 use crate::*;
 
-/// What stands at a visited place.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Place {
+/// A place in a model that names definitions.
+pub(crate) enum Place<'m> {
     /// The name a definition gets.
-    Definition,
+    Definition(&'m mut String),
     /// The name of a definition, or a path of features that begins with one.
-    Reference,
-    Expression,
+    Reference(&'m mut String),
+    Formula(&'m mut Formula),
 }
 
-/// Calls `f` with the package or definition around it, the kind and the text of each place.
-pub(crate) fn visit(model: &mut Model, f: &mut dyn FnMut(&str, Place, &mut String)) {
+/// Calls `f` with each place, and the package or definition around it.
+pub(crate) fn visit(model: &mut Model, f: &mut dyn FnMut(&str, Place)) {
     for p in &mut model.packages {
-        Visitor {
-            scope: String::new(),
-            f,
-        }
-        .package(p);
+        visit_package(p, f);
+    }
+}
+
+fn visit_package(package: &mut Package, f: &mut dyn FnMut(&str, Place)) {
+    let scope = String::new();
+    Visitor { scope, f }.package(package);
+}
+
+impl Package {
+    /// Every formula in the package, and the path of the definition or package it is in.
+    pub fn formulas(&self) -> Vec<(String, Formula)> {
+        let mut formulas = Vec::new();
+        visit_package(&mut self.clone(), &mut |scope, place| match place {
+            Place::Formula(f) if !f.trim().is_empty() => {
+                formulas.push((scope.to_string(), std::mem::take(f)));
+            }
+            _ => {}
+        });
+        formulas
     }
 }
 
 struct Visitor<'f> {
     scope: String,
-    f: &'f mut dyn FnMut(&str, Place, &mut String),
+    f: &'f mut dyn FnMut(&str, Place),
 }
 
 impl Visitor<'_> {
     fn definition(&mut self, name: &mut String) {
-        (self.f)(&self.scope, Place::Definition, name);
+        (self.f)(&self.scope, Place::Definition(name));
     }
 
     fn refs<'a>(&mut self, names: impl IntoIterator<Item = &'a mut String>) {
         for name in names {
-            (self.f)(&self.scope, Place::Reference, name);
+            (self.f)(&self.scope, Place::Reference(name));
         }
     }
 
-    fn exprs<'a>(&mut self, texts: impl IntoIterator<Item = &'a mut String>) {
-        for text in texts {
-            (self.f)(&self.scope, Place::Expression, text);
+    fn formulas<'a>(&mut self, formulas: impl IntoIterator<Item = &'a mut Formula>) {
+        for formula in formulas {
+            (self.f)(&self.scope, Place::Formula(formula));
         }
     }
 
@@ -126,13 +140,13 @@ impl Visitor<'_> {
                 self.refs(&mut d.specializes);
                 self.subject(&mut d.subject);
                 self.analysis_params(&mut d.params);
-                self.exprs(&mut d.assert_constraints);
+                self.formulas(&mut d.assert_constraints);
             }
             PackageMember::AnalysisUsage(u) => {
                 self.refs(&mut u.type_name);
                 self.subject(&mut u.subject);
                 self.analysis_params(&mut u.params);
-                self.exprs(&mut u.assert_constraints);
+                self.formulas(&mut u.assert_constraints);
             }
             PackageMember::ViewUsage(v) => self.refs(&mut v.type_name),
             PackageMember::Satisfy(s) => self.satisfies(std::slice::from_mut(s)),
@@ -171,13 +185,13 @@ impl Visitor<'_> {
                 v.refs([&mut a.goal, &mut a.left_part, &mut a.right_part]);
             }
             v.flows(&mut d.flows);
-            v.exprs(d.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
+            v.formulas(d.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
         });
     }
 
     fn part(&mut self, u: &mut PartUsage) {
         self.refs(&mut u.type_names);
-        self.exprs(&mut u.default_value);
+        self.formulas(&mut u.default_value);
         self.attributes(&mut u.attributes);
         u.nested_parts.iter_mut().for_each(|p| self.part(p));
         self.ports(&mut u.ports);
@@ -187,14 +201,14 @@ impl Visitor<'_> {
         u.requirements.iter_mut().for_each(|r| self.requirement(r));
         u.portions.iter_mut().for_each(|p| self.portion(p));
         self.flows(&mut u.flows);
-        self.exprs(u.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
+        self.formulas(u.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
         self.allocations(&mut u.allocations);
         self.satisfies(&mut u.satisfies);
     }
 
     fn portion(&mut self, p: &mut PortionUsage) {
         self.refs(&mut p.type_names);
-        self.exprs(&mut p.assert_constraints);
+        self.formulas(&mut p.assert_constraints);
         self.attributes(&mut p.attributes);
         p.parts.iter_mut().for_each(|x| self.part(x));
         self.performs(&mut p.performs);
@@ -210,7 +224,7 @@ impl Visitor<'_> {
     fn attributes(&mut self, attributes: &mut [AttributeUsage]) {
         for a in attributes {
             self.refs(&mut a.type_name);
-            self.exprs(&mut a.value);
+            self.formulas(&mut a.value);
             self.attributes(&mut a.nested_attributes);
         }
     }
@@ -259,7 +273,7 @@ impl Visitor<'_> {
         for s in satisfies {
             self.refs([&mut s.requirement]);
             self.refs(&mut s.by);
-            self.exprs(s.bindings.iter_mut().filter_map(|b| b.value.as_mut()));
+            self.formulas(s.bindings.iter_mut().filter_map(|b| b.value.as_mut()));
         }
     }
 
@@ -279,8 +293,8 @@ impl Visitor<'_> {
         self.refs(&mut d.specializes);
         self.subject(&mut d.subject);
         self.attributes(&mut d.attributes);
-        self.exprs(&mut d.require_constraints);
-        self.exprs(&mut d.assume_constraints);
+        self.formulas(&mut d.require_constraints);
+        self.formulas(&mut d.assume_constraints);
         self.refinements(&mut d.refinements);
         d.nested_requirements
             .iter_mut()
@@ -299,18 +313,21 @@ impl Visitor<'_> {
     }
 
     fn calc(&mut self, d: &mut CalcDef) {
+        let name = d.name.clone();
         self.definition(&mut d.name);
         self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
-        self.exprs(d.locals.iter_mut().map(|l| &mut l.expr));
+        self.inside(&name, |v| {
+            v.formulas(d.locals.iter_mut().map(|l| &mut l.expr));
+            v.formulas([&mut d.result_expr]);
+        });
         self.refs([&mut d.return_type]);
-        self.exprs([&mut d.result_expr]);
         self.refs(&mut d.rate_of);
     }
 
     fn analysis_params(&mut self, params: &mut [AnalysisParam]) {
         for p in params {
             self.refs(&mut p.type_name);
-            self.exprs(&mut p.value);
+            self.formulas(&mut p.value);
         }
     }
 
@@ -327,7 +344,7 @@ impl Visitor<'_> {
     fn action(&mut self, u: &mut ActionUsage) {
         self.refs(&mut u.references);
         self.refs(&mut u.type_name);
-        self.exprs(u.arguments.iter_mut().map(|a| &mut a.value));
+        self.formulas(u.arguments.iter_mut().map(|a| &mut a.value));
         self.refs(u.steps.iter_mut().filter_map(|s| s.type_name.as_mut()));
         self.body(&mut u.body);
     }
@@ -349,20 +366,20 @@ impl Visitor<'_> {
     fn node(&mut self, node: &mut ActionNode) {
         match node {
             ActionNode::First(_) | ActionNode::Succession { .. } | ActionNode::Control { .. } => {}
-            ActionNode::Guarded { condition, .. } => self.exprs(condition),
+            ActionNode::Guarded { condition, .. } => self.formulas(condition),
             ActionNode::Local {
                 type_name, value, ..
             } => {
                 self.refs(type_name);
-                self.exprs(value);
+                self.formulas(value);
             }
-            ActionNode::Assign { value, .. } => self.exprs([value]),
+            ActionNode::Assign { target, value } => self.formulas([target, value]),
             ActionNode::If {
                 condition,
                 then_body,
                 else_body,
             } => {
-                self.exprs([condition]);
+                self.formulas([condition]);
                 self.body(then_body);
                 else_body.iter_mut().for_each(|b| self.body(b));
             }
@@ -371,20 +388,26 @@ impl Visitor<'_> {
                 body,
                 until,
             } => {
-                self.exprs(condition);
+                self.formulas(condition);
                 self.body(body);
-                self.exprs(until);
+                self.formulas(until);
             }
             ActionNode::For { sequence, body, .. } => {
-                self.exprs([sequence]);
+                self.formulas([sequence]);
                 self.body(body);
             }
-            ActionNode::Send { payload, .. } => self.exprs(payload),
+            ActionNode::Send { payload, via, to } => {
+                self.formulas([payload, via, to].into_iter().flatten());
+            }
             ActionNode::Accept {
-                item_type, trigger, ..
+                item_type,
+                trigger,
+                via,
+                ..
             } => {
                 self.refs(item_type);
-                self.exprs(trigger.iter_mut().map(|t| &mut t.expr));
+                self.formulas(via);
+                self.formulas(trigger.iter_mut().map(|t| &mut t.expr));
             }
             ActionNode::Perform {
                 type_name,
@@ -393,7 +416,7 @@ impl Visitor<'_> {
                 ..
             } => {
                 self.refs(type_name);
-                self.exprs(arguments.iter_mut().map(|a| &mut a.value));
+                self.formulas(arguments.iter_mut().map(|a| &mut a.value));
                 self.body(body);
             }
         }
@@ -422,9 +445,9 @@ impl Visitor<'_> {
     fn transitions(&mut self, transitions: &mut [Transition]) {
         for t in transitions {
             self.refs(&mut t.trigger);
-            self.exprs(t.timing.iter_mut().map(|t| &mut t.expr));
-            self.exprs(&mut t.guard);
-            self.exprs(&mut t.effect);
+            self.formulas(t.timing.iter_mut().map(|t| &mut t.expr));
+            self.formulas(&mut t.guard);
+            self.refs(&mut t.effect);
             t.effect_action.iter_mut().for_each(|a| self.action(a));
         }
     }

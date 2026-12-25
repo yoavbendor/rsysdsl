@@ -621,7 +621,7 @@ mod tests {
                 ..attr("actualRuntimeS", "", "s")
             },
         ];
-        let mut constraints = vec!["actualRuntimeS >= minRuntimeS".to_string()];
+        let mut constraints = vec!["actualRuntimeS >= minRuntimeS".into()];
         if extra_req_attr {
             req_attrs.push(AttributeUsage {
                 is_evidence: true,

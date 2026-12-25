@@ -8,8 +8,8 @@ use syn::{Attribute, Path, Type};
 use crate::def::{args_of, redefined};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str,
-    snake_to_camel, KvArgs, RefName,
+    normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
+    quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
 };
 
 /// One field with its `#[sysml::attr]`.
@@ -193,7 +193,7 @@ impl Attr<'_> {
             .into_iter()
             .find_map(|k| self.args.get_str(k));
         if literal.is_some() {
-            return quote_opt_str(&literal.map(text));
+            return quote_opt_formula(&literal.map(text));
         }
         let args = &self.args;
         let path = args.get_path("value").or_else(|| args.get_path("default"));
@@ -211,7 +211,7 @@ impl Attr<'_> {
         quote!(::std::option::Option::Some({
             #[allow(unused_imports)]
             use ::sysml_dsl::core_contracts::SysmlEnumLabelFallback as _;
-            ::sysml_dsl::ir::__enum_value(&::std::string::String::from(#ty), (#path).__sysml_label(), #v)
+            ::sysml_dsl::ir::__enum_value(&::std::string::String::from(#ty), (#path).__sysml_label(), #v).into()
         }))
     }
 

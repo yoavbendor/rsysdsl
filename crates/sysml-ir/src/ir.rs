@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Formula;
+
 /// A collection of SysML v2 packages forming a model unit.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -74,6 +76,17 @@ pub struct Package {
     /// [`crate::rust_names`].
     #[serde(skip)]
     pub meanings: std::collections::BTreeMap<String, String>,
+}
+
+impl Package {
+    /// Whether rsysdsl brought the package with it: nobody checks or reports on what is in it.
+    pub fn comes_with_the_tool(&self) -> bool {
+        self.is_library
+            || self.name.starts_with("SysmlStd")
+            || self.name == "ISO26262Metadata"
+            || self.name == TBD_METADATA_PACKAGE
+            || self.name == CUSTOM_UNIT_METADATA_PACKAGE
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -410,7 +423,7 @@ pub struct AttributeUsage {
     pub multiplicity: Option<Multiplicity>,
     pub value_kind: ValueKind,
     /// Raw SysML v2 expression or scalar literal (without trailing unit brackets if `unit` is set).
-    pub value: Option<String>,
+    pub value: Option<Formula>,
     /// Optional physical unit symbol (e.g. `"kg"`, `"m/s"`, `"kN"`, `"%"`).
     pub unit: Option<String>,
     pub doc: Option<String>,
@@ -544,8 +557,8 @@ pub struct FlowDef {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BindingUsage {
     pub name: Option<String>,
-    pub lhs: String,
-    pub rhs: String,
+    pub lhs: Formula,
+    pub rhs: Formula,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -558,7 +571,7 @@ pub struct PartUsage {
     pub redefines: Vec<String>,
     pub multiplicity: Option<Multiplicity>,
     pub is_ordered: bool,
-    pub default_value: Option<String>,
+    pub default_value: Option<Formula>,
     pub doc: Option<String>,
     pub attributes: Vec<AttributeUsage>,
     pub nested_parts: Vec<PartUsage>,
@@ -611,7 +624,7 @@ pub struct PortionUsage {
     pub type_names: Vec<String>,
     pub subsets: Vec<String>,
     pub doc: Option<String>,
-    pub assert_constraints: Vec<String>,
+    pub assert_constraints: Vec<Formula>,
     pub attributes: Vec<AttributeUsage>,
     pub parts: Vec<PartUsage>,
     pub performs: Vec<PerformAction>,
@@ -847,7 +860,7 @@ pub struct Transition {
     /// A trigger that is a time or a condition (`trigger` is then `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<crate::TimedTrigger>,
-    pub guard: Option<String>,
+    pub guard: Option<Formula>,
     pub effect: Option<String>,
     /// The effect, when it is declared in the transition (`do action a : T`, `do action { ... }`,
     /// `do assign x := 1`) and not the name of an action (`effect`).
@@ -932,8 +945,8 @@ pub struct RequirementDef {
     pub specializes: Vec<String>,
     pub subject: Option<SubjectDecl>,
     pub attributes: Vec<AttributeUsage>,
-    pub require_constraints: Vec<String>,
-    pub assume_constraints: Vec<String>,
+    pub require_constraints: Vec<Formula>,
+    pub assume_constraints: Vec<Formula>,
     pub refinements: Vec<RefinementDependency>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested_requirements: Vec<RequirementUsage>,
@@ -985,7 +998,7 @@ pub struct RequirementBinding {
     /// Design value expression, a feature path relative to the satisfying part
     /// (`motor.ratedPower`). `None` when [`Self::total`] is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+    pub value: Option<Formula>,
     /// Budget rollup total of the satisfying part's subtree (`budget(mass)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<BudgetRole>,
@@ -1018,7 +1031,7 @@ pub struct CalcParam {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CalcLocal {
     pub name: String,
-    pub expr: String,
+    pub expr: Formula,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1033,7 +1046,7 @@ pub struct CalcDef {
     pub return_type: String,
     #[serde(default)]
     pub return_subsets: Option<String>,
-    pub result_expr: String,
+    pub result_expr: Formula,
     /// The feature (`Part::feature`) whose change per second this calc gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_of: Option<String>,
@@ -1048,7 +1061,7 @@ pub struct AnalysisParam {
     pub subsets: Vec<String>,
     #[serde(default)]
     pub multiplicity: Option<Multiplicity>,
-    pub value: Option<String>,
+    pub value: Option<Formula>,
     pub unit: Option<String>,
 }
 
@@ -1059,7 +1072,7 @@ pub struct AnalysisDef {
     pub specializes: Vec<String>,
     pub subject: Option<SubjectDecl>,
     pub params: Vec<AnalysisParam>,
-    pub assert_constraints: Vec<String>,
+    pub assert_constraints: Vec<Formula>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1069,7 +1082,7 @@ pub struct AnalysisUsage {
     pub doc: Option<String>,
     pub subject: Option<SubjectDecl>,
     pub params: Vec<AnalysisParam>,
-    pub assert_constraints: Vec<String>,
+    pub assert_constraints: Vec<Formula>,
 }
 
 /// `true` for packages of the `sysml-std` engineering library (`SysmlStdFlows`, ...).

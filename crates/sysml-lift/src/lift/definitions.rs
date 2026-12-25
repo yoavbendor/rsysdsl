@@ -461,7 +461,7 @@ impl LifterCtx {
                     out.attributes.push(lift_attribute_usage(u));
                 }
                 ast::MemberKind::Usage(u) if is_base_type(u) && u.value.is_some() => {
-                    out.base_type = value_of(u);
+                    out.base_type = value_of(u).map(|v| v.to_string());
                 }
                 _ => self.unsupported_member(at, m, "metadata def"),
             }
@@ -493,9 +493,7 @@ impl LifterCtx {
                         out.result_expr = result;
                     }
                 }
-                ast::MemberKind::Result(e) => {
-                    out.result_expr = print_expr_source(e, Dialect::Sysml)
-                }
+                ast::MemberKind::Result(e) => out.result_expr = formula(e),
                 ast::MemberKind::Usage(u) => self.calc_usage(at, m, u, &mut out),
                 _ => self.unsupported_member(at, m, "calc def"),
             }
@@ -552,7 +550,7 @@ impl LifterCtx {
 fn analysis_param(u: &ast::Usage) -> AnalysisParam {
     let (value, unit) = match u.value.as_ref().map(|v| &v.expr.kind) {
         Some(ast::ExprKind::Bracket { target, arg }) if is_unit(arg) => (
-            Some(print_expr_source(target, Dialect::Sysml)),
+            Some(formula(target)),
             Some(clean_lifted_unit(&print_expr_source(arg, Dialect::Sysml))),
         ),
         _ => (value_of(u), None),

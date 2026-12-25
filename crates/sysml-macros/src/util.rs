@@ -290,6 +290,23 @@ pub fn quote_vec_str(v: &[impl ToTokens]) -> TokenStream {
     quote!(::std::vec![#(::std::string::String::from(#v)),*])
 }
 
+/// The code for a formula of the model with the text `text`, itself code.
+pub fn quote_formula(text: impl ToTokens) -> TokenStream {
+    quote!(::sysml_dsl::ir::Formula::from(#text))
+}
+
+pub fn quote_opt_formula(text: &Option<impl ToTokens>) -> TokenStream {
+    match text.as_ref().map(quote_formula) {
+        Some(formula) => quote!(::std::option::Option::Some(#formula)),
+        None => quote!(::std::option::Option::None),
+    }
+}
+
+pub fn quote_formulas(texts: &[impl ToTokens]) -> TokenStream {
+    let formulas = texts.iter().map(quote_formula);
+    quote!(::std::vec![#(#formulas),*])
+}
+
 /// Parse a comma-separated list of Rust type paths, e.g. `HardwareComponent, PowerConsumer`.
 pub struct PathList {
     pub paths: Punctuated<Path, Token![,]>,

@@ -6,8 +6,8 @@ use syn::{Fields, ItemStruct, LitStr, Meta};
 
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg,
-    snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
+    parse_multiplicity_str, quote_formulas, quote_opt_formula, quote_opt_mult, quote_opt_str,
+    quote_vec_str, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -94,7 +94,7 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
             let ty_tok = quote_opt_str(&type_name);
             let subsets_tok = quote_vec_str(&subsets);
             let mult_tok = quote_opt_mult(&mult);
-            let val_tok = quote_opt_str(&value);
+            let val_tok = quote_opt_formula(&value);
             let unit_tok = quote_opt_str(&unit);
 
             param_tokens.push(quote! {
@@ -117,7 +117,7 @@ pub fn expand_analysis(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     let ident = &item.ident;
     let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&specializes);
-    let cons_tok = quote_vec_str(&assert_constraints);
+    let cons_tok = quote_formulas(&assert_constraints);
 
     let member_body = if is_usage {
         let usage_ty_tok = quote_opt_str(&usage_ty);

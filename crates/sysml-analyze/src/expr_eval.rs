@@ -23,13 +23,13 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::expr::{parse_expr, render, BinOp, Expr, ParseError};
+use sysml_ir::expr::{render, BinOp, Expr, ParseError};
 use sysml_ir::names::last;
 
 use sysml_core::units::{DimKind, DimVal, MsgBuf};
 use sysml_ir::{
-    AttributeUsage, CalcDef, Model, Package, PackageMember, PartDef, RequirementDef, TbdKind,
-    Verdict,
+    AttributeUsage, CalcDef, Formula, Model, Package, PackageMember, PartDef, RequirementDef,
+    TbdKind, Verdict,
 };
 
 use crate::roles::{attr_key, RoleIndex};
@@ -227,10 +227,9 @@ impl<'m> Evaluator<'m> {
         self.calcs.get(last(name)).copied()
     }
 
-    /// Parse and evaluate `src` (requirement semantics: all arithmetic in `f64`).
-    pub fn eval_str(&self, src: &str, scope: &dyn Scope) -> Result<Value, EvalError> {
-        let e = parse_expr(src).map_err(EvalError::Parse)?;
-        self.eval(&e, scope)
+    /// The value of a formula of the model (requirement semantics: all arithmetic in `f64`).
+    pub fn value_of(&self, formula: &Formula, scope: &dyn Scope) -> Result<Value, EvalError> {
+        self.eval(tree(formula)?, scope)
     }
 
     /// Evaluate `e`: all arithmetic is that of real numbers, as in SysML (`7 / 2` is 3.5).
@@ -309,15 +308,14 @@ impl<'m> Evaluator<'m> {
                 }
             }
             Expr::Call(name, args) => {
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    vals.push(self.eval(a, scope)?);
-                }
+                let vals = args.iter().map(|a| self.eval(a, scope));
+                let vals = vals.collect::<Result<Vec<_>, _>>()?;
                 match self.calc(name) {
                     Some(calc) => self.call_calc(calc, vals),
                     None => self.library_function(name, args, vals),
                 }
             }
+            Expr::Range(..) | Expr::New(..) => Err(no_value(e)),
             Expr::Bin(op, l, r) => {
                 let lv = self.eval(l, scope)?;
                 // Short-circuit is not used: an error on either side is always reported.
@@ -396,12 +394,10 @@ impl<'m> Evaluator<'m> {
                 scope.0.insert(p.name.clone(), v);
             }
             for local in &calc.locals {
-                let e = parse_expr(&local.expr).map_err(EvalError::Parse)?;
-                let v = self.eval(&e, &scope)?;
+                let v = self.value_of(&local.expr, &scope)?;
                 scope.0.insert(local.name.clone(), v);
             }
-            let e = parse_expr(&calc.result_expr).map_err(EvalError::Parse)?;
-            self.eval(&e, &scope)
+            self.value_of(&calc.result_expr, &scope)
         })();
         *self.depth.borrow_mut() -= 1;
         result
@@ -609,7 +605,7 @@ fn kind_of(type_name: Option<&str>) -> Option<AttrKind> {
 /// One resolved attribute: its value expression (or why it has none), unit and kind.
 #[derive(Debug, Clone)]
 struct AttrSource {
-    expr: Option<String>,
+    expr: Option<Formula>,
     evidence: bool,
     why: &'static str,
     unit: Option<String>,
@@ -645,9 +641,7 @@ impl AttrTable {
                     .iter()
                     .find(|a| a.value.is_some() || a.tbd.iter().any(|m| m.kind == TbdKind::Value))
                     .copied();
-                let expr = decider
-                    .and_then(|a| a.value.as_deref())
-                    .map(|v| v.trim().to_string());
+                let expr = decider.and_then(|a| a.value.clone());
                 let why = if expr.is_some() {
                     ""
                 } else if decider.is_some() {
@@ -767,24 +761,29 @@ impl<'m> RequirementScope<'m> {
 
     /// The attribute's own value (its default), when it is a plain literal.
     pub fn literal_of(&self, name: &str) -> Option<f64> {
-        literal_value(self.table.attrs.get(name)?.expr.as_deref()?)
+        literal_value(self.table.attrs.get(name)?.expr.as_ref()?)
     }
 }
 
 /// The number of a literal value expression (`170.0`, `-3`, `170.0 [W]`).
-pub fn literal_value(src: &str) -> Option<f64> {
-    match parse_expr(src).ok()? {
-        Expr::Num { value, .. } => Some(value),
-        Expr::Neg(x) => match *x {
-            Expr::Num { value, .. } => Some(-value),
-            _ => None,
-        },
-        Expr::WithUnit(x, _) => match *x {
-            Expr::Num { value, .. } => Some(value),
-            _ => None,
-        },
+fn literal_value(formula: &Formula) -> Option<f64> {
+    let number = |e: &Expr| match e {
+        Expr::Num { value, .. } => Some(*value),
         _ => None,
+    };
+    match formula.tree().ok()? {
+        Expr::Neg(x) => number(x).map(|v| -v),
+        Expr::WithUnit(x, _) => number(x),
+        e => number(e),
     }
+}
+
+fn no_value(e: &Expr) -> EvalError {
+    EvalError::Type(format!("`{}` is no value", render(e)))
+}
+
+fn tree(formula: &Formula) -> Result<&Expr, EvalError> {
+    formula.tree().map_err(|e| EvalError::Parse(e.clone()))
 }
 
 fn resolve_attr(
@@ -795,7 +794,7 @@ fn resolve_attr(
     ev: &Evaluator<'_>,
 ) -> Option<Result<Value, EvalError>> {
     let src = table.attrs.get(name)?;
-    let Some(raw) = src.expr.as_deref() else {
+    let Some(raw) = &src.expr else {
         let why = format!("`{name}`: {}", src.why);
         return Some(Ok(if src.kind == AttrKind::Bool {
             Value::Bool(None, vec![why])
@@ -809,9 +808,9 @@ fn resolve_attr(
             "attribute `{name}` depends on itself"
         ))));
     }
-    let r = parse_expr(raw).map_err(EvalError::Parse).and_then(|e| {
-        let is_literal = matches!(&e, Expr::Num { .. } | Expr::Neg(_) | Expr::WithUnit(..));
-        let v = ev.eval(&e, scope)?;
+    let r = tree(raw).and_then(|e| {
+        let is_literal = matches!(e, Expr::Num { .. } | Expr::Neg(_) | Expr::WithUnit(..));
+        let v = ev.eval(e, scope)?;
         Ok(match v {
             // A literal (or a wildcard result) takes the attribute's declared unit.
             Value::Num(n) if is_literal || (unit.is_some() && n.dim.kind == DimKind::Wildcard) => {
@@ -901,8 +900,12 @@ pub struct ConstraintOutcome {
 }
 
 /// Evaluate one boolean constraint in `scope`.
-pub fn evaluate_constraint(ev: &Evaluator<'_>, src: &str, scope: &dyn Scope) -> ConstraintOutcome {
-    let (verdict, reasons) = match ev.eval_str(src, scope) {
+pub fn evaluate_constraint(
+    ev: &Evaluator<'_>,
+    constraint: &Formula,
+    scope: &dyn Scope,
+) -> ConstraintOutcome {
+    let (verdict, reasons) = match ev.value_of(constraint, scope) {
         Ok(Value::Bool(Some(true), _)) => (Verdict::Pass, Vec::new()),
         Ok(Value::Bool(Some(false), _)) => (Verdict::Fail, Vec::new()),
         Ok(Value::Bool(None, why)) | Ok(Value::Unknown(why)) => (Verdict::Unknown, why),
@@ -913,7 +916,7 @@ pub fn evaluate_constraint(ev: &Evaluator<'_>, src: &str, scope: &dyn Scope) -> 
         Err(e) => (Verdict::Error, vec![e.to_string()]),
     };
     ConstraintOutcome {
-        constraint: src.to_string(),
+        constraint: constraint.to_string(),
         verdict,
         reasons,
     }
@@ -1085,9 +1088,8 @@ pub mod agreement {
                         scope.set(k, *v);
                     }
                 }
-                let outcomes: Vec<ConstraintOutcome> = probe
-                    .constraints
-                    .iter()
+                let outcomes: Vec<_> = (def.require_constraints.iter())
+                    .filter(|c| probe.constraints.contains(&c.as_str()))
                     .map(|c| evaluate_constraint(&ev, c, &scope))
                     .collect();
                 let verdict = combine(&outcomes);
@@ -1195,65 +1197,6 @@ pub mod agreement {
         }
         rep
     }
-
-    /// Every expression string the IR stores for `model`'s own and library packages:
-    /// requirement require/assume constraints, calc locals and results, transition guards,
-    /// analysis/portion assert constraints and non-literal attribute values. Returns
-    /// (location, expression) pairs.
-    pub fn expression_strings(model: &Model) -> Vec<(String, String)> {
-        fn attrs(loc: &str, list: &[AttributeUsage], out: &mut Vec<(String, String)>) {
-            for a in list {
-                if let Some(v) = a.value.as_deref() {
-                    if literal_value(v).is_none() {
-                        let k = attr_key(a).unwrap_or_default();
-                        out.push((format!("{loc}.{k} (value)"), v.trim().to_string()));
-                    }
-                }
-                attrs(loc, &a.nested_attributes, out);
-            }
-        }
-        fn walk(pkg: &Package, out: &mut Vec<(String, String)>) {
-            for m in &pkg.members {
-                match m {
-                    PackageMember::Package(sub) => walk(sub, out),
-                    PackageMember::RequirementDef(r) => {
-                        for c in r.require_constraints.iter().chain(&r.assume_constraints) {
-                            out.push((format!("requirement {}", r.name), c.clone()));
-                        }
-                        attrs(&r.name, &r.attributes, out);
-                    }
-                    PackageMember::CalcDef(c) | PackageMember::CalcUsage(c) => {
-                        for l in &c.locals {
-                            out.push((format!("calc {}.{}", c.name, l.name), l.expr.clone()));
-                        }
-                        if !c.result_expr.trim().is_empty() {
-                            out.push((format!("calc {} result", c.name), c.result_expr.clone()));
-                        }
-                    }
-                    PackageMember::StateDef(sd) => {
-                        for t in &sd.transitions {
-                            if let Some(g) = &t.guard {
-                                out.push((format!("state {} guard", sd.name), g.clone()));
-                            }
-                        }
-                    }
-                    PackageMember::AnalysisDef(a) => {
-                        for c in &a.assert_constraints {
-                            out.push((format!("analysis {}", a.name), c.clone()));
-                        }
-                    }
-                    PackageMember::PartDef(p) => attrs(&p.name, &p.attributes, out),
-                    PackageMember::ItemDef(i) => attrs(&i.name, &i.attributes, out),
-                    _ => {}
-                }
-            }
-        }
-        let mut out = Vec::new();
-        for p in &model.packages {
-            walk(p, &mut out);
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -1290,18 +1233,18 @@ mod tests {
             "170.0 [W]",
             "(a)",
         ] {
-            parse_expr(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            assert!(Formula::from(src).tree().is_ok(), "{src}");
         }
-        assert!(parse_expr("a +").is_err());
-        assert!(parse_expr("a b").is_err());
-        assert!(parse_expr("f(a,").is_err());
+        assert!(Formula::from("a +").tree().is_err());
+        assert!(Formula::from("a b").tree().is_err());
+        assert!(Formula::from("f(a,").tree().is_err());
     }
 
     #[test]
     fn precedence_matches_rust_for_transpiled_strings() {
         let ev = Evaluator::empty();
         let s = scope(&[]);
-        let eval = |src: &str| ev.eval_str(src, &s).unwrap();
+        let eval = |src: &str| ev.value_of(&src.into(), &s).unwrap();
         assert_eq!(eval("1 + 2 * 3").as_f64(), Some(7.0));
         assert_eq!(eval("(1 + 2) * 3").as_f64(), Some(9.0));
         assert_eq!(eval("10 - 4 - 3").as_f64(), Some(3.0));
@@ -1326,39 +1269,60 @@ mod tests {
             ("mMax", n(0.5, "kg")),
             ("x", n(1.0, "")),
         ]);
-        assert_eq!(ev.eval_str("p * t <= e", &s).unwrap().truth(), Some(false));
-        assert_eq!(ev.eval_str("p <= 120", &s).unwrap().truth(), Some(true));
-        assert_eq!(ev.eval_str("x <= p", &s).unwrap().truth(), Some(true));
-        assert!(matches!(
-            ev.eval_str("p <= t", &s),
-            Err(EvalError::Dimension(_))
-        ));
-        assert!(matches!(
-            ev.eval_str("p + e", &s),
-            Err(EvalError::Dimension(_))
-        ));
-        assert!(matches!(
-            ev.eval_str("if x > 0 ? p else t", &s),
-            Err(EvalError::Dimension(_))
-        ));
-        // One dimension, two units: converted.
-        assert_eq!(ev.eval_str("m <= mMax", &s).unwrap().truth(), Some(true));
-        assert_eq!(ev.eval_str("m + mMax", &s).unwrap().as_f64(), Some(580.0));
         assert_eq!(
-            ev.eval_str("mMax - m > 419 [g]", &s).unwrap().truth(),
+            ev.value_of(&"p * t <= e".into(), &s).unwrap().truth(),
+            Some(false)
+        );
+        assert_eq!(
+            ev.value_of(&"p <= 120".into(), &s).unwrap().truth(),
             Some(true)
         );
         assert_eq!(
-            ev.eval_str("0.1 * p * t == e / 7.5", &s).unwrap().truth(),
+            ev.value_of(&"x <= p".into(), &s).unwrap().truth(),
+            Some(true)
+        );
+        assert!(matches!(
+            ev.value_of(&"p <= t".into(), &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert!(matches!(
+            ev.value_of(&"p + e".into(), &s),
+            Err(EvalError::Dimension(_))
+        ));
+        assert!(matches!(
+            ev.value_of(&"if x > 0 ? p else t".into(), &s),
+            Err(EvalError::Dimension(_))
+        ));
+        // One dimension, two units: converted.
+        assert_eq!(
+            ev.value_of(&"m <= mMax".into(), &s).unwrap().truth(),
+            Some(true)
+        );
+        assert_eq!(
+            ev.value_of(&"m + mMax".into(), &s).unwrap().as_f64(),
+            Some(580.0)
+        );
+        assert_eq!(
+            ev.value_of(&"mMax - m > 419 [g]".into(), &s)
+                .unwrap()
+                .truth(),
+            Some(true)
+        );
+        assert_eq!(
+            ev.value_of(&"0.1 * p * t == e / 7.5".into(), &s)
+                .unwrap()
+                .truth(),
             Some(true)
         );
         // No factor leads from °C to K.
         assert!(matches!(
-            ev.eval_str("20 [°C] < 300 [K]", &s),
+            ev.value_of(&"20 [°C] < 300 [K]".into(), &s),
             Err(EvalError::Dimension(_))
         ));
         assert_eq!(
-            ev.eval_str("20 [°C] < 30 [°C]", &s).unwrap().truth(),
+            ev.value_of(&"20 [°C] < 30 [°C]".into(), &s)
+                .unwrap()
+                .truth(),
             Some(true)
         );
     }
@@ -1374,29 +1338,29 @@ mod tests {
             ("limit", n(100.0, "W")),
             ("flag", Value::Bool(Some(false), vec![])),
         ]);
-        let v = ev.eval_str("measured <= limit", &s).unwrap();
+        let v = ev.value_of(&"measured <= limit".into(), &s).unwrap();
         assert_eq!(v.truth(), None);
         assert!(v.reasons()[0].contains("evidence"));
         // Kleene: false and unknown = false; true or unknown = true.
         assert_eq!(
-            ev.eval_str("flag and measured <= limit", &s)
+            ev.value_of(&"flag and measured <= limit".into(), &s)
                 .unwrap()
                 .truth(),
             Some(false)
         );
         assert_eq!(
-            ev.eval_str("not flag or measured <= limit", &s)
+            ev.value_of(&"not flag or measured <= limit".into(), &s)
                 .unwrap()
                 .truth(),
             Some(true)
         );
         // A dimension error is reported even when the value is unknown.
         assert!(matches!(
-            ev.eval_str("measured <= 3 [s]", &s),
+            ev.value_of(&"measured <= 3 [s]".into(), &s),
             Err(EvalError::Dimension(_))
         ));
         assert!(matches!(
-            ev.eval_str("missing > 0", &s),
+            ev.value_of(&"missing > 0".into(), &s),
             Err(EvalError::Unresolved(_))
         ));
     }
@@ -1449,15 +1413,20 @@ mod tests {
             ("tMin", n(30.0, "s")),
         ]);
         assert_eq!(
-            ev.eval_str("runtime(e, p) >= tMin", &s).unwrap().truth(),
+            ev.value_of(&"runtime(e, p) >= tMin".into(), &s)
+                .unwrap()
+                .truth(),
             Some(true)
         );
         // The calc result carries J / W = s; comparing it with W is a dimension error.
         assert!(matches!(
-            ev.eval_str("runtime(e, p) >= p", &s),
+            ev.value_of(&"runtime(e, p) >= p".into(), &s),
             Err(EvalError::Dimension(_))
         ));
-        assert_eq!(ev.eval_str("twice(5.0)", &s).unwrap().as_f64(), Some(10.5));
+        assert_eq!(
+            ev.value_of(&"twice(5.0)".into(), &s).unwrap().as_f64(),
+            Some(10.5)
+        );
         // The functions of the library that a calc can call.
         for (src, value) in [
             ("RealFunctions::max(e, 1 [kJ])", 3600.0),
@@ -1468,14 +1437,18 @@ mod tests {
             ),
             ("RealFunctions::sqrt(RealFunctions::abs(-16))", 4.0),
         ] {
-            assert_eq!(ev.eval_str(src, &s).unwrap().as_f64(), Some(value), "{src}");
+            assert_eq!(
+                ev.value_of(&src.into(), &s).unwrap().as_f64(),
+                Some(value),
+                "{src}"
+            );
         }
         assert!(matches!(
-            ev.eval_str("runtime(e)", &s),
+            ev.value_of(&"runtime(e)".into(), &s),
             Err(EvalError::Call(_))
         ));
         assert!(matches!(
-            ev.eval_str("nope(e)", &s),
+            ev.value_of(&"nope(e)".into(), &s),
             Err(EvalError::Call(_))
         ));
     }
@@ -1531,26 +1504,26 @@ mod tests {
         };
         let ev = Evaluator::new(&model);
         let mut scope = RequirementScope::new(&model, req);
-        let o = evaluate_constraint(&ev, "measured <= limit", &scope);
+        let o = evaluate_constraint(&ev, &"measured <= limit".into(), &scope);
         assert_eq!(o.verdict, Verdict::Unknown);
         assert!(o.reasons[0].contains("evidence"));
         assert_eq!(scope.unit_of("limit").as_deref(), Some("W"));
         assert_eq!(
-            evaluate_constraint(&ev, "margin == 70", &scope).verdict,
+            evaluate_constraint(&ev, &"margin == 70".into(), &scope).verdict,
             Verdict::Pass
         );
         scope.set("measured", 90.0);
         assert_eq!(
-            evaluate_constraint(&ev, "measured <= limit", &scope).verdict,
+            evaluate_constraint(&ev, &"measured <= limit".into(), &scope).verdict,
             Verdict::Fail
         );
         scope.set("measured", 80.0);
         assert_eq!(
-            evaluate_constraint(&ev, "measured <= limit", &scope).verdict,
+            evaluate_constraint(&ev, &"measured <= limit".into(), &scope).verdict,
             Verdict::Pass
         );
         assert_eq!(
-            evaluate_constraint(&ev, "measured <= 3 [s]", &scope).verdict,
+            evaluate_constraint(&ev, &"measured <= 3 [s]".into(), &scope).verdict,
             Verdict::Error
         );
     }

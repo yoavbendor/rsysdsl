@@ -105,7 +105,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | 1. **The full path is the identity** of a definition in a SysML file, in every analysis and the network reader | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
 | 2. **The full path in Rust too:** the macros record which module a type is in, and the lifter writes the path everywhere | a model with two definitions of every kind means the same in Rust and in SysML, both ways | **done**, see below |
 | 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | done |
-| 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
+| 4. **Formulas as data** in the IR: a type of their own, with the tree of what they say | one parser for the formulas of a model, one scanner for the names in them | **done**, see below |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | done |
 | 6. **Networks:** units checked by rustc; `NetSim` split into parts that own their data (queues, clocks, multicast, capture, pipelines) | results byte for byte equal; at most 3% more instructions | open |
 | 7. **Examples out of the tool,** into their own program | `rsysdsl` depends on no example | done |
@@ -139,6 +139,21 @@ the trusted core gets a clear border there.
 - `requires` and `excludes` of a product line compare the types, not their names.
 - Tests: `sysml-dsl/tests/same_names.rs` and `same_names_everywhere.rs` (Rust to SysML), and
   `sysml-lift/tests/same_names.rs` (SysML to Rust, compiled, and back; also with nested packages).
+
+### Step 4, as done
+
+- Every value, guard, constraint and step in the IR is a `sysml_ir::Formula`: the text as its author wrote it, and
+  the tree of what it says. The tree is made once, when something first asks for it.
+- **The text stays the original, not the tree.** The plan was the other way round. But SysML has more than our tree
+  can hold, and a formula that we cannot evaluate must still come out of a round trip as it went in.
+  A formula in a JSON file is its text, as before, so no file format changed.
+- **One parser.** The analyses and the Rust generator of the lifter use the same tree. The generator had its own
+  walk over the syntax tree of the SysML parser.
+- **One scanner for names** in place of six. They disagreed about texts in quotes, qualified names and letters
+  outside ASCII.
+- `Package::formulas()` gives every formula of a package. `unused_calc` had its own list of places, without the
+  bodies of actions, and called a calculation unused that only an action uses.
+- The golden record changed in the text of the `unused_calc` message only.
 
 ### Still open
 

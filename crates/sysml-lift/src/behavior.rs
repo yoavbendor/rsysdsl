@@ -16,6 +16,10 @@ fn text(e: &ast::Expr) -> String {
     print_expr_source(e, Dialect::Sysml)
 }
 
+fn formula(e: &ast::Expr) -> Formula {
+    text(e).into()
+}
+
 fn name_of(decl: &ast::FeatureDeclaration) -> Option<String> {
     decl.id.name.as_ref().map(|n| n.value.clone())
 }
@@ -33,7 +37,7 @@ fn lift_trigger(t: &ast::Trigger) -> TimedTrigger {
         ast::TriggerKind::After => TriggerKind::After,
         ast::TriggerKind::When => TriggerKind::When,
     };
-    TimedTrigger::new(kind, text(&t.expr))
+    TimedTrigger::new(kind, formula(&t.expr))
 }
 
 /// The name and the item type of `accept name : Item` / `accept Item`.
@@ -111,11 +115,11 @@ fn nested(u: &ast::Usage, dropped: &mut Dropped) -> Vec<BodyStep> {
 }
 
 fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
-    let opt = |e: &Option<Box<ast::Expr>>| e.as_deref().map(text);
+    let opt = |e: &Option<Box<ast::Expr>>| e.as_deref().map(formula);
     Some(match (&u.kind, &u.detail) {
         (_, ast::UsageDetail::Assign { target, value }) => ActionNode::Assign {
-            target: text(target),
-            value: text(value),
+            target: formula(target),
+            value: formula(value),
         },
         (_, ast::UsageDetail::Send { payload, via, to }) => ActionNode::Send {
             payload: opt(payload),
@@ -146,7 +150,7 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
                 else_body,
             },
         ) => ActionNode::If {
-            condition: text(cond),
+            condition: formula(cond),
             then_body: nested(then_body, dropped),
             else_body: else_body.as_deref().and_then(|e| match e.kind {
                 ast::UsageKind::IfNode => {
@@ -162,7 +166,7 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
         },
         (_, ast::UsageDetail::ForLoop { var, seq, body }) => ActionNode::For {
             var: name_of(var)?,
-            sequence: text(seq),
+            sequence: formula(seq),
             body: nested(body, dropped),
         },
         (_, ast::UsageDetail::Succession { source, target }) => ActionNode::Succession {
@@ -192,7 +196,7 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
         (ast::UsageKind::Attribute, _) if u.body.is_none() => ActionNode::Local {
             name: name_of(&u.declaration)?,
             type_name: first_typed_by(&u.declaration).0,
-            value: u.value.as_deref().map(|v| text(&v.expr)),
+            value: u.value.as_deref().map(|v| formula(&v.expr)),
         },
         (ast::UsageKind::Action, _) => lift_perform(u, dropped),
         _ => return None,
@@ -235,7 +239,7 @@ fn split_arguments(u: &ast::Usage, dropped: &mut Dropped) -> (Vec<Argument>, Vec
                     (Some(name), Some(v)) => arguments.push(Argument {
                         direction,
                         name,
-                        value: text(&v.expr),
+                        value: formula(&v.expr),
                     }),
                     _ => dropped.push(("unbound parameter".into(), m.span.start as usize)),
                 }
@@ -301,7 +305,7 @@ pub(crate) fn lift_transition(u: &ast::Usage, dropped: &mut Dropped) -> Option<T
         name: name_of(&u.declaration),
         source: source.as_ref().map(target_ref_to_string)?,
         target: target.as_ref().map(|c| target_ref_to_string(&c.target))?,
-        guard: guard.as_deref().map(text),
+        guard: guard.as_deref().map(formula),
         tbd: body_tbd_marks(u),
         ..Transition::default()
     };

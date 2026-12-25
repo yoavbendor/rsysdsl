@@ -67,14 +67,6 @@ pub struct CodependenceReport {
     pub pairs: Vec<RequirementPairCoupling>,
 }
 
-fn is_library_pkg(pkg: &Package) -> bool {
-    pkg.is_library
-        || pkg.name.starts_with("SysmlStd")
-        || pkg.name == "ISO26262Metadata"
-        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
-        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
-}
-
 struct ReqEntry<'a> {
     pkg_name: String,
     qpkg: String,
@@ -94,7 +86,7 @@ fn collect_reqs<'a>(
     prefix: &str,
     out: &mut Vec<(&'a str, String, &'a RequirementDef)>,
 ) {
-    if is_library_pkg(pkg) {
+    if pkg.comes_with_the_tool() {
         return;
     }
     let qpkg = if prefix.is_empty() {

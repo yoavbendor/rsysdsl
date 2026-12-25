@@ -121,3 +121,16 @@ pub(crate) fn path_as_name(path: &str) -> String {
 pub fn written(name: &str) -> &str {
     name.rsplit(SEPARATOR).next().unwrap_or(name)
 }
+
+/// A name without its quotes.
+pub(crate) fn bare(name: &str) -> &str {
+    let name = name.trim();
+    let inner = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
+    inner.unwrap_or(name)
+}
+
+/// A qualified name without quotes.
+pub(crate) fn unquoted(name: &str) -> String {
+    let names: Vec<&str> = segments(name).into_iter().map(bare).collect();
+    names.join("::")
+}

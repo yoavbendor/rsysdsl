@@ -280,9 +280,12 @@ fn multiplicity_of(u: &ast::Usage) -> Option<Multiplicity> {
     lift_multiplicity(u.declaration.multiplicity.as_deref())
 }
 
-fn value_of(u: &ast::Usage) -> Option<String> {
-    let value = u.value.as_ref()?;
-    Some(print_expr_source(&value.expr, Dialect::Sysml))
+fn formula(e: &ast::Expr) -> Formula {
+    print_expr_source(e, Dialect::Sysml).into()
+}
+
+fn value_of(u: &ast::Usage) -> Option<Formula> {
+    Some(formula(&u.value.as_ref()?.expr))
 }
 
 /// `attribute x`, or the same without the word: `:>> x = 3;`.
@@ -467,9 +470,9 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
                 let val_str = strip_one_group(print_expr_source(target, Dialect::Sysml));
                 let unit_raw = print_expr_source(arg, Dialect::Sysml);
                 let unit_clean = clean_lifted_unit(&unit_raw);
-                (vk, Some(val_str), Some(unit_clean))
+                (vk, Some(val_str.into()), Some(unit_clean))
             }
-            _ => (vk, Some(print_expr_source(&fv.expr, Dialect::Sysml)), None),
+            _ => (vk, Some(formula(&fv.expr)), None),
         }
     } else {
         (ValueKind::Bound, None, None)
@@ -553,7 +556,7 @@ fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRo
 }
 
 /// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
-pub(crate) fn is_unit(e: &ast::Expr) -> bool {
+fn is_unit(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Literal(l) => !matches!(l, ast::Literal::String(_)),
         ast::ExprKind::Ref(_) => true,
@@ -789,8 +792,8 @@ fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {
         if ends.len() >= 2 {
             return Some(BindingUsage {
                 name,
-                lhs: target_ref_to_string(&ends[0].target),
-                rhs: target_ref_to_string(&ends[1].target),
+                lhs: target_ref_to_string(&ends[0].target).into(),
+                rhs: target_ref_to_string(&ends[1].target).into(),
             });
         }
     }
@@ -847,7 +850,7 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
             };
             let total = body_budget_meta(sub, sysml_ir::BUDGET_TOTAL_DEF);
             let value = match (&au.value, &au.unit) {
-                (Some(v), Some(u)) => Some(format!("{v} [{u}]")),
+                (Some(v), Some(u)) => Some(format!("{v} [{u}]").into()),
                 (Some(v), None) => Some(v.clone()),
                 _ => None,
             };
@@ -880,12 +883,12 @@ fn lift_verify(u: &ast::Usage) -> VerifyStmt {
 }
 
 /// The condition that a member of a constraint states: `a < b` or `x = 3;`.
-fn constraint_expr(m: &ast::Member) -> Option<String> {
+fn constraint_expr(m: &ast::Member) -> Option<Formula> {
     match &m.kind {
-        ast::MemberKind::Result(expr) => Some(print_expr_source(expr, Dialect::Sysml)),
+        ast::MemberKind::Result(expr) => Some(formula(expr)),
         ast::MemberKind::Usage(u) => {
             let (name, value) = (name_of(&u.declaration.id)?, value_of(u)?);
-            Some(format!("{name} = {value};"))
+            Some(format!("{name} = {value};").into())
         }
         _ => None,
     }

@@ -1142,7 +1142,7 @@ mod tests {
     fn attr(name: &str, value: Option<&str>, unit: &str, evidence: bool) -> AttributeUsage {
         AttributeUsage {
             name: Some(name.into()),
-            value: value.map(String::from),
+            value: value.map(sysml_ir::Formula::from),
             unit: Some(unit.into()),
             is_evidence: evidence,
             ..Default::default()

@@ -8,8 +8,8 @@ use syn::{Field, Fields, Meta, Path, Type};
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str,
-    snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity, RefName,
+    normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
+    quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, KvArgs, Multiplicity, RefName,
 };
 
 /// What the fields need to know about their part.
@@ -208,7 +208,7 @@ impl Scope<'_> {
         let default = args.get_str("default");
         // `#[sysml::part(default = "...", bound)]`: the value was written with `=`.
         let is_bound = args.has_flag("bound") && default.is_some();
-        let default = quote_opt_str(&default);
+        let default = quote_opt_formula(&default);
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
         let with_body = args.has_flag("body").then(|| {
             let ty = inner_type(&entry.field.ty);

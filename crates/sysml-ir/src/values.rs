@@ -18,7 +18,7 @@ use std::net::IpAddr;
 use sysml_core::units::{convert, parse_unit};
 
 pub use crate::index::Index;
-use crate::{AttributeUsage, Multiplicity, PartDef, PartUsage, PortUsage, ValueKind};
+use crate::{AttributeUsage, Formula, Multiplicity, PartDef, PartUsage, PortUsage, ValueKind};
 
 // ---------------------------------------------------------------------------------------------
 // The resolved value tree
@@ -27,7 +27,7 @@ use crate::{AttributeUsage, Multiplicity, PartDef, PartUsage, PortUsage, ValueKi
 /// One resolved feature: its value (raw text and unit), its type, and its sub-features.
 #[derive(Debug, Clone, Default)]
 pub struct Feature {
-    pub value: Option<(String, Option<String>)>,
+    pub value: Option<(Formula, Option<String>)>,
     pub ty: Option<String>,
     pub is_port: bool,
     pub is_part: bool,
@@ -262,7 +262,7 @@ impl Body {
         };
         let a = AttributeUsage {
             redefines: vec![name.to_string()],
-            value: Some(value),
+            value: Some(value.into()),
             unit: unit.map(str::to_string),
             ..AttributeUsage::default()
         };
@@ -585,7 +585,7 @@ pub mod literal {
             multiplicity: if default.is_none() { optional() } else { None },
             value_kind: ValueKind::Default,
             unit: value.as_ref().and(d.unit).map(str::to_string),
-            value,
+            value: value.map(Into::into),
             doc: d.doc.map(str::to_string),
             ..AttributeUsage::default()
         });
@@ -634,7 +634,7 @@ pub mod literal {
             type_name: Some(type_of(d, T::TYPE).into()),
             multiplicity: many(d),
             value_kind: ValueKind::Default,
-            value,
+            value: value.map(Into::into),
             doc: d.doc.map(str::to_string),
             ..AttributeUsage::default()
         });
@@ -1092,7 +1092,7 @@ pub mod reference {
             is_ref: true,
             is_bare_ref: true,
             redefines: vec![d.name.into()],
-            default_value: Some(value),
+            default_value: Some(value.into()),
             value_is_bound: true,
             ..PartUsage::default()
         });

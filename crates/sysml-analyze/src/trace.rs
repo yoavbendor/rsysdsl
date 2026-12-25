@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::names::last_bare;
 use sysml_ir::{
-    Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, Verdict,
+    Formula, Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, Verdict,
     VerificationReport,
 };
 
@@ -20,7 +20,7 @@ pub struct TraceRow {
     pub req_name: String,
     pub package: String,
     pub rationale: Option<String>,
-    pub constraints: Vec<String>,
+    pub constraints: Vec<Formula>,
     pub refines: Vec<String>,
     pub satisfied_by: Vec<String>,
     pub allocated_functions: Vec<String>,

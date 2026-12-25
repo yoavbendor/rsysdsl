@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::names::{last, path_as_name, segments};
+use crate::names::{bare, last, path_as_name, segments, unquoted};
 use crate::rust_names::Meanings;
 use crate::scope_visit::{visit, Place};
 use crate::{Import, ImportWildcard, Model, Package, PackageMember, PartDef, Visibility};
@@ -31,9 +31,16 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
     let mut copy = model.clone();
     let mut renamed = names.shared();
     let own = names.own_by_name();
-    visit(&mut copy, &mut |scope, place, text| {
-        if place != Place::Definition && text.contains("::") {
-            renamed.extend(names.shadowed_by_unknown(&own, scope, text));
+    visit(&mut copy, &mut |scope, place| {
+        let mut see = |name: &str| {
+            if name.contains("::") {
+                renamed.extend(names.shadowed_by_unknown(&own, scope, name));
+            }
+        };
+        match place {
+            Place::Definition(_) => {}
+            Place::Reference(name) => see(name),
+            Place::Formula(f) => f.names().iter().for_each(|n| see(n.text)),
         }
     });
     let renamed = new_names(renamed);
@@ -45,7 +52,7 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
         };
     }
     let mut ambiguous = Vec::new();
-    visit(&mut copy, &mut |scope, place, text| {
+    visit(&mut copy, &mut |scope, place| {
         let mut rename = Rename {
             names: &names,
             renamed: &renamed,
@@ -53,9 +60,9 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
             scope,
         };
         match place {
-            Place::Definition => rename.definition(text),
-            Place::Reference => rename.reference(text),
-            Place::Expression => *text = map_names(text, |name| rename.new_name(name)),
+            Place::Definition(name) => rename.definition(name),
+            Place::Reference(name) => rename.reference(name),
+            Place::Formula(f) => f.rename_definitions(|name| rename.new_name(name)),
         }
     });
     ambiguous.sort();
@@ -96,15 +103,15 @@ pub(crate) fn write_paths(model: &mut Model, meanings: &Meanings) {
         let (name, rest) = text.split_at(text.find("::").unwrap_or(text.len()));
         Some(unclear.get(package)?.get(name)?.clone() + rest)
     };
-    visit(model, &mut |scope, place, text| match place {
-        Place::Definition => {}
-        Place::Reference => {
+    visit(model, &mut |scope, place| match place {
+        Place::Definition(_) => {}
+        Place::Reference(text) => {
             let (name, features) = text.split_at(text.find('.').unwrap_or(text.len()));
             if let Some(path) = path_of(scope, name) {
                 *text = path + features;
             }
         }
-        Place::Expression => *text = map_names(text, |name| path_of(scope, name)),
+        Place::Formula(f) => f.rename_definitions(|name| path_of(scope, name)),
     });
 }
 
@@ -170,13 +177,15 @@ impl Scoped<'_> {
     /// `model`, made from [`Self::model`], with the names as they are written in SysML.
     pub fn as_written(&self, mut model: Model) -> Model {
         if !self.renamed.is_empty() {
-            visit(&mut model, &mut |_, place, text| {
-                let path = self.readable(text);
-                let is_new = path != *text;
-                *text = match place {
-                    Place::Definition if is_new => last(&path).to_string(),
-                    _ => path,
-                };
+            visit(&mut model, &mut |_, place| match place {
+                Place::Definition(name) => {
+                    let path = self.readable(name);
+                    if path != *name {
+                        *name = last(&path).to_string();
+                    }
+                }
+                Place::Reference(name) => *name = self.readable(name),
+                Place::Formula(f) => *f = self.readable(f).into(),
             });
         }
         model
@@ -208,19 +217,6 @@ struct Names<'a> {
     all: BTreeMap<String, Namespace<'a>>,
     /// The full path of a definition by the package and short name (`<'R1'>`).
     by_short: BTreeMap<String, String>,
-}
-
-/// A name without its quotes.
-fn bare(name: &str) -> &str {
-    let name = name.trim();
-    let inner = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
-    inner.unwrap_or(name)
-}
-
-/// A qualified name without quotes.
-fn unquoted(name: &str) -> String {
-    let names: Vec<&str> = segments(name).into_iter().map(bare).collect();
-    names.join("::")
 }
 
 /// The path of the member `name` of `scope`; the root is the empty path.
@@ -565,59 +561,5 @@ impl Rename<'_> {
             self.scope,
             paths.join(" or ")
         ));
-    }
-}
-
-/// The expression `text` with `f` applied to each name of a definition in it: a qualified name, or
-/// the name of a call. Texts, units and features (`motor.mass`) stay.
-fn map_names(text: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let len = match c {
-            '"' => closing(rest, '"'),
-            '[' => closing(rest, ']'),
-            '0'..='9' => word(rest),
-            _ if c == '\'' || c == '_' || c.is_alphabetic() => qualified(rest),
-            _ => c.len_utf8(),
-        };
-        let (token, after) = rest.split_at(len);
-        let is_name = c == '\'' || c == '_' || c.is_alphabetic();
-        let feature = out.trim_end().ends_with('.');
-        let called = after.trim_start().starts_with('(');
-        let named = is_name && !feature && (called || segments(token).len() > 1);
-        match named.then(|| f(token)).flatten() {
-            Some(new) => out.push_str(&new),
-            None => out.push_str(token),
-        }
-        rest = after;
-    }
-    out
-}
-
-/// The length of the text up to and with the next `end`.
-fn closing(text: &str, end: char) -> usize {
-    text[1..].find(end).map_or(text.len(), |i| i + 2)
-}
-
-fn word(text: &str) -> usize {
-    let part = |c: char| c == '_' || c.is_alphanumeric();
-    text.find(|c| !part(c)).unwrap_or(text.len())
-}
-
-/// The length of the qualified name at the start of `text`.
-fn qualified(text: &str) -> usize {
-    let mut end = 0;
-    loop {
-        end += match text[end..].starts_with('\'') {
-            true => closing(&text[end..], '\''),
-            false => word(&text[end..]),
-        };
-        let more = text[end..].strip_prefix("::");
-        let name = |c: char| c == '\'' || c == '_' || c.is_alphabetic();
-        if !more.is_some_and(|m| m.starts_with(name)) {
-            return end;
-        }
-        end += 2;
     }
 }

@@ -80,14 +80,6 @@ pub struct BlastRadiusReport {
     pub notes: Vec<String>,
 }
 
-fn is_library_pkg(pkg: &Package) -> bool {
-    pkg.is_library
-        || pkg.name.starts_with("SysmlStd")
-        || pkg.name == "ISO26262Metadata"
-        || pkg.name == sysml_ir::TBD_METADATA_PACKAGE
-        || pkg.name == sysml_ir::CUSTOM_UNIT_METADATA_PACKAGE
-}
-
 struct IndexedModel<'a> {
     req_defs: Vec<(String, String, &'a RequirementDef)>,
     part_defs: Vec<(String, String, &'a PartDef)>,
@@ -141,7 +133,7 @@ fn record_req_usage_map(
 }
 
 fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
-    if is_library_pkg(pkg) {
+    if pkg.comes_with_the_tool() {
         return;
     }
     let qpkg = if prefix.is_empty() {
@@ -385,7 +377,7 @@ fn collect_satisfy_hit(
             bound_attributes.insert(BoundTarget {
                 part: part_label.clone(),
                 req_attr: b.attribute.clone(),
-                design_path: val.clone(),
+                design_path: val.to_string(),
             });
         }
         if let Some(role) = &b.total {
@@ -1483,7 +1475,7 @@ mod tests {
                         bindings: vec![
                             RequirementBinding {
                                 attribute: "actualLatencyS".to_string(),
-                                value: Some("ecu.latency".to_string()),
+                                value: Some("ecu.latency".into()),
                                 total: None,
                             },
                             RequirementBinding {
@@ -1795,7 +1787,7 @@ mod tests {
                         by: None,
                         bindings: vec![RequirementBinding {
                             attribute: "actual".to_string(),
-                            value: Some("self.power".to_string()),
+                            value: Some("self.power".into()),
                             total: None,
                         }],
                     }],
@@ -1839,7 +1831,7 @@ mod tests {
                     name: "Motor".to_string(),
                     attributes: vec![AttributeUsage {
                         name: Some("mass".to_string()),
-                        value: Some("1.5".to_string()),
+                        value: Some("1.5".into()),
                         unit: Some("kg".to_string()),
                         budget_role: Some(BudgetRole::Mass),
                         ..Default::default()
@@ -1850,7 +1842,7 @@ mod tests {
                     name: "Housing".to_string(),
                     attributes: vec![AttributeUsage {
                         name: Some("mass".to_string()),
-                        value: Some("0.8".to_string()),
+                        value: Some("0.8".into()),
                         unit: Some("kg".to_string()),
                         budget_role: Some(BudgetRole::Mass),
                         ..Default::default()
@@ -1861,7 +1853,7 @@ mod tests {
                     name: "Controller".to_string(),
                     attributes: vec![AttributeUsage {
                         name: Some("clockHz".to_string()),
-                        value: Some("1000000".to_string()),
+                        value: Some("1000000".into()),
                         unit: Some("Hz".to_string()),
                         ..Default::default()
                     }],

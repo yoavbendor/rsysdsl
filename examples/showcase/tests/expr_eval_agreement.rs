@@ -5,9 +5,8 @@
 //! sets. Also: every expression string the examples emit must parse, before and after an
 //! emit -> lift round trip.
 
-use sysml_analyze::expr_eval::agreement::{check, expression_strings, AgreementReport};
-use sysml_ir::expr::parse_expr;
-use sysml_ir::{CompiledProbes, Model};
+use sysml_analyze::expr_eval::agreement::{check, AgreementReport};
+use sysml_ir::{CompiledProbes, Model, Package};
 
 const RANDOM_SETS: usize = 24;
 
@@ -175,17 +174,17 @@ fn every_emitted_expression_parses_before_and_after_lift() {
     let mut failures = Vec::new();
     let mut count = 0usize;
     for (name, model, _) in examples() {
-        for (loc, src) in expression_strings(&model) {
+        for (loc, src) in model.packages.iter().flat_map(Package::formulas) {
             count += 1;
-            if let Err(e) = parse_expr(&src) {
+            if let Err(e) = src.tree() {
                 failures.push(format!("{name}: {loc}: `{src}`: {e}"));
             }
         }
         let text = sysml_emit::emit_model(&model);
         let lifted = sysml_lift::lift_sysml_source(&format!("{name}.sysml"), &text).model;
-        for (loc, src) in expression_strings(&lifted) {
+        for (loc, src) in lifted.packages.iter().flat_map(Package::formulas) {
             count += 1;
-            if let Err(e) = parse_expr(&src) {
+            if let Err(e) = src.tree() {
                 failures.push(format!("{name} (lifted): {loc}: `{src}`: {e}"));
             }
         }
@@ -215,9 +214,9 @@ fn every_trial3_fixture_expression_parses() {
         }
         let text = std::fs::read_to_string(&f).unwrap();
         let model = sysml_lift::lift_sysml_source(&f.display().to_string(), &text).model;
-        for (loc, src) in expression_strings(&model) {
+        for (loc, src) in model.packages.iter().flat_map(Package::formulas) {
             count += 1;
-            if let Err(e) = parse_expr(&src) {
+            if let Err(e) = src.tree() {
                 failures.push(format!("{}: {loc}: `{src}`: {e}", f.display()));
             }
         }

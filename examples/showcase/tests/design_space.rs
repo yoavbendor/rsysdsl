@@ -193,7 +193,7 @@ fn variations_survive_emit_and_lift_so_refute_on_files_matches_the_model() {
 /// `[unit]` suffix; its unit travels as `@SysmlStdUnits::Unit` metadata and must lift back.
 #[test]
 fn units_of_attributes_without_values_survive_emit_and_lift() {
-    fn units(m: &sysml_ir::Model) -> Vec<(String, Option<String>, Option<String>)> {
+    fn units(m: &sysml_ir::Model) -> Vec<(String, Option<sysml_ir::Formula>, Option<String>)> {
         let mut out = Vec::new();
         for pk in &m.packages {
             for x in &pk.members {

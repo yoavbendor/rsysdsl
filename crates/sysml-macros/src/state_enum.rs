@@ -474,8 +474,8 @@ impl Machine {
                 (read.sysml, Some(read.rust))
             }
         };
-        let text = roots.text(&sysml);
-        Ok((quote!(::std::option::Option::Some(#text)), rust))
+        let guard = roots.formula(&sysml);
+        Ok((quote!(::std::option::Option::Some(#guard)), rust))
     }
 
     fn state_def(
