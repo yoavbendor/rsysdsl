@@ -5,16 +5,13 @@ use proc_macro2::TokenStream;
 use syn::{Expr, ExprLit, ItemConst, Lit};
 
 use crate::attr_usage::build_attr_usage_tokens;
-use crate::util::{is_sysml_attr, KvArgs};
+use crate::util::is_sysml_attr;
 
 pub fn attribute_usage(c: &ItemConst) -> syn::Result<TokenStream> {
     let name = c.ident.to_string().to_lowercase();
     let mut attrs = c.attrs.clone();
     for a in attrs.iter_mut().filter(|a| is_sysml_attr(a, "attr")) {
-        let kv: KvArgs = match &a.meta {
-            syn::Meta::List(_) => a.parse_args()?,
-            _ => KvArgs::default(),
-        };
+        let kv = crate::def::args_with_body(std::slice::from_ref(a), "attr")?;
         let stated = ["value", "default"].iter().any(|k| kv.get_str(k).is_some());
         if stated || kv.get_str("tbd_value").is_some() || is_unit(&c.expr) {
             continue;

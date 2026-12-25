@@ -28,6 +28,10 @@ const LOSSES: &[(&str, &str)] = &[
     ("dependency", "part def A; part def B; part def P { dependency from A to B, Lost; }"),
     ("nested attribute", "part def P { attribute a { attribute b { part Lost; } } }"),
     ("attribute of a connection", "connection def C { attribute x = Lost; }"),
+    ("metadata", "metadata def D; part def P { @D { part Lost; } }"),
+    ("metadata with a name", "metadata def D; part def P { @Lost : D; }"),
+    ("metadata about", "metadata def D; part def P { part a; part Lost; @D about Lost; }"),
+    ("view def", "view def V { part Lost; }"),
     ("subject", "part def D; requirement def R { subject s : D { part Lost; } }"),
 ];
 

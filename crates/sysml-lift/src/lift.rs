@@ -16,7 +16,7 @@ mod definitions;
 mod parts;
 mod usages;
 
-use crate::behavior::{is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped};
+use crate::behavior::{lift_action_usage, lift_steps, lift_transition, split_parts, Dropped};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedConstruct {
@@ -395,7 +395,7 @@ fn all_typed_by(decl: &ast::FeatureDeclaration) -> Vec<String> {
     out
 }
 
-fn all_subsets(decl: &ast::FeatureDeclaration) -> Vec<String> {
+pub(crate) fn all_subsets(decl: &ast::FeatureDeclaration) -> Vec<String> {
     let mut out = Vec::new();
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::Subsets(targets) = spec {
@@ -619,6 +619,7 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
             name
         },
         type_name: ty.unwrap_or_default(),
+        type_is_inherited: false,
         conjugated: conj,
         multiplicity: multiplicity_of(u),
         subsets: all_subsets(&u.declaration),
@@ -667,6 +668,7 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         name: name_of(&u.declaration.id),
         type_name: ty,
         multiplicity: multiplicity_of(u),
+        is_nonunique: u.declaration.is_nonunique,
         subsets: all_subsets(&u.declaration),
         from,
         to,
@@ -802,17 +804,6 @@ fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {
         }
     }
     None
-}
-
-/// Does `ActionDef` hold these members as sub-actions and steps? A sub-action may have a plain
-/// body of its own; a step (`then action ...`) not.
-fn is_plain_action_def(body: &[ast::Member]) -> bool {
-    body.iter().all(|m| match &m.kind {
-        ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Action && !m.leading_then => {
-            is_plain_body(u.body.as_deref().unwrap_or(&[]))
-        }
-        _ => is_plain_body(std::slice::from_ref(m)),
-    })
 }
 
 fn lift_subject(u: &ast::Usage) -> SubjectDecl {

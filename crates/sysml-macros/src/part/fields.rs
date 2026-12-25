@@ -6,6 +6,7 @@ use syn::spanned::Spanned;
 use syn::{Field, Fields, Meta, Path, Type};
 
 use crate::attr_usage::build_attr_usage_tokens;
+use crate::def::args_with_body;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, inner_type, is_sysml_attr,
     normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
@@ -58,6 +59,9 @@ impl Entry<'_> {
 
     /// The arguments of `#[sysml::<kind>(...)]` on this field.
     fn args(&self, kind: &str) -> syn::Result<KvArgs> {
+        if ["attr", "port"].contains(&kind) {
+            return args_with_body(&self.field.attrs, kind);
+        }
         let mut args = KvArgs::default();
         for a in &self.field.attrs {
             if is_sysml_attr(a, kind) && matches!(a.meta, Meta::List(_)) {
@@ -241,6 +245,7 @@ impl Scope<'_> {
                 comments: ::std::vec![],
                 allocations: ::std::vec![],
                 satisfies: ::std::vec![],
+                metadata: ::std::vec![],
                 is_bare_ref: #is_bare_ref,
                 value_is_bound: #is_bound,
             }
@@ -275,15 +280,21 @@ impl Scope<'_> {
         let mult = quote_opt_mult(&multiplicity(&args, rust_mult));
         let redefined = redefines(&args, &name);
         self.check_redefinitions("port", &redefined, out);
-        let redefined = quote_vec_str(&redefined);
+        let redefined_names = quote_vec_str(&redefined);
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
+        let attributes = args.body.attributes()?;
+        // `port :>> gate;` has the type of the port that it redefines; with `retyped` its own.
+        // Under another name (`port p1 :> gates;`) it is `inherited_type`.
+        let inherits = args.has_flag("inherited_type")
+            || redefined == [name.as_str()] && !args.has_flag("retyped");
         let type_name = match args.has_flag("untyped") {
             true => "".into(),
             false => {
                 let ty = inner_type(&entry.field.ty);
                 out.type_checks
                     .push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#ty>(); });
+                out.type_checks.push(args.body.check(&ty, true));
                 rust_type
             }
         };
@@ -291,12 +302,13 @@ impl Scope<'_> {
             ::sysml_dsl::ir::PortUsage {
                 name: ::std::string::String::from(#name),
                 type_name: ::std::string::String::from(#type_name),
+                type_is_inherited: #inherits,
                 conjugated: #conjugated,
                 multiplicity: #mult,
-                redefines: #redefined,
+                redefines: #redefined_names,
                 doc: #doc,
                 tbd: #tbd,
-                attributes: ::std::vec![],
+                attributes: #attributes,
                 subsets: #subsets,
             }
         });

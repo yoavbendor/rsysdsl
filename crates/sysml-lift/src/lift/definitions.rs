@@ -71,6 +71,7 @@ impl LifterCtx {
             }
             ast::DefKind::Flow => PackageMember::FlowDef(self.flow_def(at, def)),
             ast::DefKind::Metadata => PackageMember::MetadataDef(self.metadata_def(at, def)),
+            ast::DefKind::View => PackageMember::ViewDef(self.view_def(at, def)),
             ast::DefKind::Analysis => {
                 self.stats.analysis_defs += 1;
                 let read = self.analysis(at, &def.body);
@@ -185,6 +186,7 @@ impl LifterCtx {
                         self.check_body(at, "end", u, |_| false);
                         out.ends.push(connection_end(u, keyword));
                     }
+                    None if is_attribute(u) => out.attributes.push(self.attribute(at, u)),
                     None => self.unsupported_member(at, m, "connection def"),
                 },
                 _ => self.unsupported_member(at, m, "connection def"),
@@ -268,61 +270,53 @@ impl LifterCtx {
             specializes: bases(def),
             ..Default::default()
         };
-        let is_step = |m: &&ast::Member| match &m.kind {
+        let is_step = |m: &ast::Member| match &m.kind {
             ast::MemberKind::Usage(u) => u.prefix.direction.is_none(),
             ast::MemberKind::Dependency(_) => false,
             _ => true,
         };
-        // Anything but a list of actions: keep the steps as they are written.
-        let steps: Vec<ast::Member> = members(&def.body).filter(is_step).cloned().collect();
-        let written_out = !is_plain_action_def(&steps);
-        if written_out {
-            let mut dropped = Dropped::new();
-            out.body = lift_body(&steps, &mut out.doc, &mut dropped);
-            self.log_dropped(at, dropped, 0);
+        let (steps, others): (Vec<_>, Vec<_>) = members(&def.body).cloned().partition(is_step);
+        let mut dropped = Dropped::new();
+        let (parts, steps) = split_parts(&steps);
+        for m in parts {
+            match &m.kind {
+                ast::MemberKind::Usage(u) => {
+                    out.subactions.push(lift_action_usage(u, &mut dropped));
+                }
+                ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
+                ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
+                _ => {}
+            }
         }
-        for m in members(&def.body).filter(|m| !(written_out && is_step(m))) {
-            self.action_def_member(at, m, &mut out);
+        let mut read = ActionUsage {
+            doc: out.doc.take(),
+            ..ActionUsage::default()
+        };
+        lift_steps(steps, &mut read, &mut dropped);
+        out.doc = read.doc;
+        out.has_initial_start = read.has_initial_start;
+        out.steps = read.steps;
+        out.has_done = read.has_done;
+        out.body = read.body;
+        self.log_dropped(at, dropped, 0);
+        for m in &others {
+            self.action_def_other(at, m, &mut out);
         }
         out
     }
 
-    fn action_def_member(&mut self, at: Place, m: &ast::Member, out: &mut ActionDef) {
+    /// The members of an action that are not steps.
+    fn action_def_other(&mut self, at: Place, m: &ast::Member, out: &mut ActionDef) {
         match &m.kind {
-            ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-            ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
-            ast::MemberKind::InitialNode(node) => {
-                out.has_initial_start |= node.to_display_string() == "start";
-            }
             ast::MemberKind::Dependency(dep) => out.refinements.extend(self.dependency(at, m, dep)),
-            ast::MemberKind::Usage(u) => match (u.prefix.direction, u.kind) {
-                (Some(direction), _) => {
-                    self.check_body(at, "parameter", u, |_| false);
-                    out.params.push(ActionParam {
-                        direction: lift_direction(direction),
-                        name: name_of(&u.declaration.id).unwrap_or_default(),
-                        type_name: type_of(u).unwrap_or_default(),
-                    });
-                }
-                (None, ast::UsageKind::Action) if m.leading_then => out.steps.push(ActionStep {
+            ast::MemberKind::Usage(u) => {
+                self.check_body(at, "parameter", u, |_| false);
+                out.params.push(ActionParam {
+                    direction: u.prefix.direction.map(lift_direction).unwrap_or_default(),
                     name: name_of(&u.declaration.id).unwrap_or_default(),
-                    type_name: type_of(u),
-                    is_then: true,
-                }),
-                (None, ast::UsageKind::Action) => {
-                    out.subactions
-                        .push(lift_action_usage(u, &mut Dropped::new()));
-                }
-                (None, ast::UsageKind::Succession) => {
-                    out.has_done |= successor(u).as_deref() == Some("done");
-                }
-                (None, other) => self.not_lifted(
-                    at,
-                    m,
-                    format!("usage:{other:?}"),
-                    "unsupported action def member usage",
-                ),
-            },
+                    type_name: type_of(u).unwrap_or_default(),
+                });
+            }
             _ => self.unsupported_member(at, m, "action def"),
         }
     }
@@ -468,10 +462,27 @@ impl LifterCtx {
         out
     }
 
+    fn view_def(&mut self, at: Place, def: &ast::Definition) -> ViewDef {
+        let mut out = ViewDef {
+            name: at.owner.to_string(),
+            is_abstract: def.prefix.is_abstract,
+            specializes: bases(def),
+            doc: None,
+        };
+        for m in members(&def.body) {
+            match &m.kind {
+                ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
+                _ => self.unsupported_member(at, m, "view def"),
+            }
+        }
+        out
+    }
+
     fn metadata_def(&mut self, at: Place, def: &ast::Definition) -> MetadataDef {
         let mut out = MetadataDef {
             name: at.owner.to_string(),
             short_name: short_name_of(&def.id),
+            is_abstract: def.prefix.is_abstract,
             specializes: bases(def),
             ..Default::default()
         };

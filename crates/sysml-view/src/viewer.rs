@@ -362,6 +362,11 @@ impl SnapshotBuilder {
             PackageMember::AnalysisUsage(a) => Some(self.convert_analysis_usage(a)),
             PackageMember::AttributeUsage(a) => Some(self.convert_attribute_usage(a)),
             PackageMember::ViewUsage(v) => Some(self.convert_view_usage(v)),
+            PackageMember::ViewDef(v) => {
+                let mut el = make_element(&v.name, "view def");
+                set_doc(&mut el, v.doc.as_deref());
+                Some(el)
+            }
             PackageMember::MetadataDef(m) => Some(self.convert_metadata_def(m)),
             PackageMember::Satisfy(_)
             | PackageMember::FlowDef(_)
@@ -709,6 +714,9 @@ impl SnapshotBuilder {
         set_doc(&mut el, c.doc.as_deref());
         for sup in &c.specializes {
             self.push_rel("specialization", &c.name, last(sup), None);
+        }
+        for attr in &c.attributes {
+            el.children.push(self.convert_attribute_usage(attr));
         }
         for end in &c.ends {
             let mut end_el = make_element(&end.name, "end");

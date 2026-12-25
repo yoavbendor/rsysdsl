@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use syn::Type;
 use sysml_core::units::{self, UnitCheck, UNITS};
 
-use crate::util::{is_sysml_attr, KvArgs};
+use crate::util::{is_sysml_attr, KvArgs, WithBody};
 
-/// `true` when the attribute opts out of the closed SI table with `custom_unit = "reason"`
+/// `true` when the attribute opts out of the closed SI table with `model_unit` (the model, or a
+/// SysML library that it imports, declares the unit), with `custom_unit = "reason"`
 /// (or the legacy bare `custom_unit` flag, still accepted on analysis parameters).
 fn has_custom_unit(kv: &KvArgs) -> bool {
-    kv.has_flag("custom_unit") || kv.get_str("custom_unit").is_some()
+    kv.has_flag("model_unit") || kv.has_flag("custom_unit") || kv.get_str("custom_unit").is_some()
 }
 
 /// The unit to use for dimensional analysis: `"1"` for `dimensionless`, `""` (= unknown, checks
@@ -368,7 +369,7 @@ pub fn field_units(fields: &syn::Fields) -> syn::Result<Vec<(String, String)>> {
             for a in &f.attrs {
                 if is_sysml_attr(a, "attr") {
                     if let syn::Meta::List(_) = &a.meta {
-                        let kv: KvArgs = a.parse_args()?;
+                        let WithBody(kv) = a.parse_args()?;
                         if unit.is_empty() {
                             unit = checked_unit(&kv);
                         }
@@ -392,7 +393,7 @@ fn field_sysml_key(f: &syn::Field) -> syn::Result<String> {
         for kind in ["attr", "part", "port"] {
             if is_sysml_attr(a, kind) {
                 if let syn::Meta::List(_) = &a.meta {
-                    let kv: KvArgs = a.parse_args()?;
+                    let WithBody(kv) = a.parse_args()?;
                     if let Some(n) = kv.get_str("name") {
                         return Ok(n);
                     }

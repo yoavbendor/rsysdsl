@@ -339,6 +339,7 @@ impl Body {
                 self.ports.push(PortUsage {
                     name: name.unwrap_or_default(),
                     type_name: type_names.unwrap_or_default(),
+                    type_is_inherited: false,
                     conjugated: false,
                     multiplicity: None,
                     redefines,
@@ -379,6 +380,7 @@ impl Body {
             FeatureKind::Port => self.ports.push(PortUsage {
                 name: d.name.into(),
                 type_name: ty.into(),
+                type_is_inherited: false,
                 conjugated: false,
                 multiplicity: mult,
                 redefines: Vec::new(),

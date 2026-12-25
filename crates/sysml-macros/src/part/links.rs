@@ -3,39 +3,68 @@
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
+use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Expr, Ident, Path, Type};
+use syn::{Expr, Ident, Path, Token, Type};
 
-use super::args::{AllocateArgs, BindArg, BindTarget, ConnectArgs, End, PerformArgs, ReqLinkArgs};
+use super::args::{
+    AllocateArgs, BindArg, BindTarget, ConnectArgs, End, PerformArgs, Performed, ReqLinkArgs,
+};
 use super::fields::FieldsOut;
 use super::Expanded;
+use crate::in_place::InPlace;
+use crate::links::TypeRef;
 use crate::util::{
-    element_name, path_to_sysml_string, quote_opt_str, snake_to_camel, KvArgs, RefName,
+    element_name, parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str,
+    quote_vec_str, snake_to_camel, KvArgs, RefName,
 };
 
 /// `#[sysml::perform(name: Action)]`.
 pub fn performs(ident: &Ident, list: &[PerformArgs]) -> Expanded {
     let mut out = Expanded::default();
-    for p in list {
-        let name = p
-            .sysml_name
-            .clone()
-            .unwrap_or_else(|| snake_to_camel(&p.local_name.to_string()));
-        let path = &p.action_path;
-        let action = RefName::of(path);
+    let mut seen = std::collections::BTreeSet::new();
+    for PerformArgs { what, usage } in list {
+        let (mut name, mut action, mut elsewhere) = (usage.name.clone(), None, None);
+        match what {
+            Performed::Own(local, path) => {
+                name.get_or_insert_with(|| snake_to_camel(&local.to_string()));
+                action = path.as_ref();
+            }
+            Performed::Elsewhere(path) => elsewhere = Some(path),
+        }
+        let detail = match usage.has_detail() {
+            true => {
+                let usage = usage.model();
+                // The name and what it redefines stand in the `PerformAction`.
+                quote!(::std::option::Option::Some(::sysml_dsl::ir::ActionUsage {
+                    name: ::std::string::String::new(),
+                    redefines: ::std::vec::Vec::new(),
+                    ..#usage
+                }))
+            }
+            false => quote!(::std::option::Option::None),
+        };
+        let (name, elsewhere) = (quote_opt_str(&name), quote_opt_str(&elsewhere));
+        let action_name = quote_opt_str(&action.map(RefName::of));
+        let redefines = quote_vec_str(&usage.redefines);
         out.model.push(quote! {
             ::sysml_dsl::ir::PerformAction {
-                name: ::std::option::Option::Some(::std::string::String::from(#name)),
-                action_type: ::std::option::Option::Some(::std::string::String::from(#action)),
-                references: ::std::option::Option::None,
-                redefines: ::std::vec![],
-                detail: ::std::option::Option::None,
+                name: #name,
+                action_type: #action_name,
+                references: #elsewhere,
+                redefines: #redefines,
+                detail: #detail,
             }
         });
-        out.checks.push(quote! {
-            impl ::sysml_dsl::core_contracts::Performs<#path> for #ident {}
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_action_core::<#path>(); };
-        });
+        // A part may perform one action several times.
+        let action = action.filter(|path| seen.insert(quote!(#path).to_string()));
+        out.checks.extend(action.map(|path| {
+            quote! {
+                impl ::sysml_dsl::core_contracts::Performs<#path> for #ident {}
+                const _: fn() = || { ::sysml_dsl::core_contracts::assert_action_core::<#path>(); };
+            }
+        }));
     }
     out
 }
@@ -62,19 +91,20 @@ pub fn satisfies(ident: &Ident, list: &[ReqLinkArgs]) -> syn::Result<Expanded> {
         let req = &s.req_path;
         let by = quote_opt_str(&s.by);
         let asserted = s.asserted;
+        let own_name = quote_opt_str(&s.name);
         let name = match &s.raw_req_name {
             Some(raw) => quote!(::std::string::String::from(#raw)),
             None => element_name(req, "SysmlRequirementCore"),
         };
         // A binding needs the typed form: its redefinitions resolve against the requirement def.
-        let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty();
+        let is_typed = s.raw_req_name.is_none() || !s.bindings.is_empty() || s.name.is_some();
         let bindings = binds(ident, req, &s.bindings)?;
         let bound = bindings.model;
         out.model.push(quote! {
             ::sysml_dsl::ir::SatisfyStmt {
                 asserted: #asserted,
                 is_typed: #is_typed,
-                name: ::std::option::Option::None,
+                name: #own_name,
                 requirement: #name,
                 by: #by,
                 bindings: ::std::vec![#(#bound),*],
@@ -253,8 +283,10 @@ fn own_access(expr: &Expr) -> (TokenStream, String) {
 pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Result<Expanded> {
     let mut out = Expanded::default();
     for c in list {
-        let (from_access, from) = reach.resolve(&c.from);
-        let (to_access, to) = reach.resolve(&c.to);
+        let ends = c.ends.as_ref();
+        let resolved = ends.map(|(from, to)| (reach.resolve(from), reach.resolve(to)));
+        let (from, to) = resolved.as_ref().map(|(a, b)| (&a.1, &b.1)).unzip();
+        let (from, to) = (quote_opt_str(&from), quote_opt_str(&to));
         let name = quote_opt_str(&c.name);
         let tbd = connection_tbd(c)?;
         let is_interface = c.interface_path.is_some() || c.untyped_interface;
@@ -264,25 +296,36 @@ pub fn connects(ident: &Ident, list: &[ConnectArgs], reach: &Reach) -> syn::Resu
         };
         let interface = c.interface_path.as_ref().map(RefName::of);
         let type_name =
-            quote_opt_str(&interface.or_else(|| c.connection_type.clone().map(RefName::from)));
+            quote_opt_str(&interface.or_else(|| c.connection.as_ref().map(|t| t.name.clone())));
+        let (is_abstract, is_nonunique) = (c.is_abstract, c.is_nonunique);
+        let mult = quote_opt_mult(&c.mult.as_deref().map(parse_multiplicity_str));
+        let (subsets, doc) = (quote_vec_str(&c.subsets), quote_opt_str(&c.doc));
+        let attributes = c.body.attributes()?;
         out.model.push(quote! {
             ::sysml_dsl::ir::ConnectionUsage {
                 kind: ::sysml_dsl::ir::ConnectionKind::#kind,
-                is_abstract: false,
+                is_abstract: #is_abstract,
                 name: #name,
                 type_name: #type_name,
-                multiplicity: ::std::option::Option::None,
-                subsets: ::std::vec![],
-                from: ::std::option::Option::Some(::std::string::String::from(#from)),
-                to: ::std::option::Option::Some(::std::string::String::from(#to)),
-                doc: ::std::option::Option::None,
+                multiplicity: #mult,
+                is_nonunique: #is_nonunique,
+                subsets: #subsets,
+                from: #from,
+                to: #to,
+                doc: #doc,
                 tbd: #tbd,
-                attributes: ::std::vec![],
+                attributes: #attributes,
             }
         });
-        if !is_text(&c.from.expr) && !is_text(&c.to.expr) {
-            out.checks
-                .push(connection_check(ident, c, &from_access, &to_access));
+        let definition = c.connection.as_ref().and_then(|t| t.path.as_ref());
+        if let Some(ty) = c.interface_path.as_ref().or(definition) {
+            out.checks.push(c.body.check(ty, true));
+        }
+        if let (Some((a, b)), Some((from, to))) = (ends, &resolved) {
+            if !is_text(&a.expr) && !is_text(&b.expr) {
+                out.checks
+                    .push(connection_check(ident, c, b.expr.span(), &from.0, &to.0));
+            }
         }
     }
     Ok(out)
@@ -296,22 +339,28 @@ fn connection_tbd(c: &ConnectArgs) -> syn::Result<TokenStream> {
         true => "Element",
         false => "Channel",
     };
-    let mark = crate::tbd::mark_tokens(kind, reason, None, None, *span)?;
+    let mark = crate::tbd::mark_tokens(
+        kind,
+        reason,
+        c.tbd_owner.clone(),
+        c.tbd_resolve_by.clone(),
+        *span,
+    )?;
     Ok(crate::tbd::quote_marks(&[mark]))
 }
 
 fn connection_check(
     ident: &Ident,
     c: &ConnectArgs,
+    span: proc_macro2::Span,
     from: &TokenStream,
     to: &TokenStream,
 ) -> TokenStream {
-    let span = c.to.expr.span();
     let check = if let Some(iface) = &c.interface_path {
         quote_spanned!(span=>
             ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface>(#from, #to)
         )
-    } else if c.tbd.is_some() || c.connection_type.is_some() {
+    } else if c.tbd.is_some() || c.connection.is_some() {
         // TBD channel or typed SysML `connection`: field paths are checked, port type equality is not.
         quote!(let _ = (#from, #to))
     } else {
@@ -548,4 +597,43 @@ fn inherited_access(
 /// An end given as text is a SysML path that rustc cannot check.
 fn is_text(e: &Expr) -> bool {
     matches!(e, Expr::Lit(_))
+}
+
+/// `#[sysml::metadata(Risk, set(level = 2.0))]`; the name of a kind that a library defines stands
+/// in quotes.
+pub struct Metadata {
+    kind: TypeRef,
+    values: InPlace,
+}
+
+impl Parse for Metadata {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let kind = input.parse()?;
+        let mut values = InPlace::default();
+        while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key != "set" || !values.read(&key, input)? {
+                let help = "after the kind of metadata comes `set(attribute = value, ..)`";
+                return Err(syn::Error::new(key.span(), help));
+            }
+        }
+        Ok(Self { kind, values })
+    }
+}
+
+impl Metadata {
+    /// The `MetadataUsage`, and the check that the kind has the attributes.
+    pub fn expand(&self) -> (TokenStream, TokenStream) {
+        let name = &self.kind.name;
+        let values = self.values.settings().map(|s| {
+            let (field, value) = (snake_to_camel(&s.field.unraw().to_string()), s.formula());
+            quote!((::std::string::String::from(#field), ::sysml_dsl::ir::Formula::from(#value)))
+        });
+        let usage = quote!(::sysml_dsl::ir::MetadataUsage {
+            type_name: ::std::string::String::from(#name),
+            values: ::std::vec![#(#values),*],
+        });
+        let check = self.kind.path.as_ref().map(|p| self.values.check(p, false));
+        (usage, check.unwrap_or_default())
+    }
 }

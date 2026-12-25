@@ -10,6 +10,8 @@ use syn::{
 };
 use sysml_core::units::CONVERSIONS;
 
+use crate::in_place::InPlace;
+
 /// Extract concatenated Rust `///` doc comments from attributes, if any.
 pub fn extract_doc(attrs: &[Attribute]) -> Option<String> {
     let mut lines = Vec::new();
@@ -366,6 +368,17 @@ pub struct KvArgs {
     pub exprs: Vec<(String, Expr)>,
     /// Compile-time unit conversions parsed from `<num> * <CONST>` (`(key, expected_si_unit, const_name, span)`).
     pub conv_units: Vec<(String, &'static str, String, proc_macro2::Span)>,
+    /// `set(..)` and `attrs(..)`, which only [`WithBody`] reads.
+    pub body: InPlace,
+}
+
+/// The arguments of a usage that can have attributes in place: `set(..)` and `attrs(..)`.
+pub struct WithBody(pub KvArgs);
+
+impl Parse for WithBody {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        KvArgs::read(input, true).map(Self)
+    }
 }
 
 fn format_si_value(v: f64) -> String {
@@ -437,6 +450,12 @@ pub fn ensure_default_derives(item: &mut syn::ItemStruct, include_default: bool)
 
 impl Parse for KvArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        Self::read(input, false)
+    }
+}
+
+impl KvArgs {
+    fn read(input: ParseStream, with_body: bool) -> syn::Result<Self> {
         let mut out = KvArgs::default();
         while !input.is_empty() {
             let key: Ident = if input.peek(Token![abstract]) {
@@ -452,6 +471,10 @@ impl Parse for KvArgs {
                 input.parse()?
             };
             let key_str = key.to_string();
+            if with_body && out.body.read(&key, input)? {
+                input.parse::<Option<Token![,]>>()?;
+                continue;
+            }
             if input.peek(Token![=]) {
                 let _eq: Token![=] = input.parse()?;
                 if !is_simple_value(input) {
@@ -705,6 +728,7 @@ pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
         "return_expr",
         "safety_goal",
         "fmea",
+        "metadata",
         "independent",
         "asil_decompose",
         "no_std_reflect",
@@ -818,14 +842,7 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
     let mut field_inits = Vec::new();
     for field in &fields.named {
         let fname = field.ident.as_ref().unwrap();
-        let mut kv = KvArgs::default();
-        for attr in &field.attrs {
-            if is_sysml_attr(attr, "attr") {
-                if let Meta::List(_) = &attr.meta {
-                    kv = attr.parse_args()?;
-                }
-            }
-        }
+        let kv = crate::def::args_with_body(&field.attrs, "attr")?;
         let raw_val = kv.get_str("value").or_else(|| kv.get_str("default"));
         let unit = kv.get_str("unit").unwrap_or_default();
         // `default = Mode::CutThrough`: that variant

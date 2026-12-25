@@ -7,7 +7,7 @@ use sysml_ir::names::last;
 
 use sysml_ir::*;
 
-use crate::codegen::{escape_rust_str, to_pascal_ident, to_snake_ident};
+use crate::codegen::{escape_rust_str, in_place, to_pascal_ident, to_snake_ident};
 use crate::codegen_safety::Safety;
 use crate::types::{join, Types};
 
@@ -20,6 +20,8 @@ pub(crate) struct PartForm {
     pub args: Vec<String>,
     /// The struct with the body of each nested part that has one.
     pub bodies: BTreeMap<usize, String>,
+    /// The action with the steps of each performed action that has some written in place.
+    pub steps: BTreeMap<usize, String>,
     /// Further `#[sysml::..]` lines.
     pub lines: Vec<String>,
 }
@@ -86,12 +88,17 @@ impl<T: Clone> ByName<T> {
     }
 }
 
+/// The attributes and the bases of the definition with a key.
+type Find<'a, 'f> = dyn Fn(&str) -> Option<(&'a [AttributeUsage], &'a [String])> + 'f;
+
 /// The definitions a feature path goes through.
 pub(crate) struct Features<'a> {
     pub types: &'a Types,
     pub enums: Enums<'a>,
     parts: ByName<&'a PartDef>,
     ports: ByName<&'a PortDef>,
+    interfaces: ByName<&'a InterfaceDef>,
+    metadata: ByName<&'a MetadataDef>,
     pub safety: Safety<'a>,
 }
 
@@ -182,6 +189,8 @@ impl<'a> Features<'a> {
             enums: Enums::new(model, types),
             parts: ByName::default(),
             ports: ByName::default(),
+            interfaces: ByName::default(),
+            metadata: ByName::default(),
             safety: Safety::new(model, types),
         };
         model.packages.iter().for_each(|p| all.add(p, ""));
@@ -195,6 +204,8 @@ impl<'a> Features<'a> {
             match m {
                 PackageMember::PartDef(p) => self.parts.insert(key(&p.name), p),
                 PackageMember::PortDef(p) => self.ports.insert(key(&p.name), p),
+                PackageMember::InterfaceDef(d) => self.interfaces.insert(key(&d.name), d),
+                PackageMember::MetadataDef(d) => self.metadata.insert(key(&d.name), d),
                 PackageMember::Package(sub) => self.add(sub, &scope),
                 _ => {}
             }
@@ -231,8 +242,14 @@ impl<'a> Features<'a> {
         if !q.type_name.trim().is_empty() {
             return Some((q.type_name.clone(), q.conjugated));
         }
-        let name = q.redefines.first().map(|r| last(r))?;
-        self.inherited_port(p, name, 0)
+        let general = q.redefines.first().or(q.subsets.first())?;
+        let own = p
+            .ports
+            .iter()
+            .find(|o| o.name == *general && o.name != q.name);
+        let own = own.filter(|o| !o.type_name.is_empty());
+        own.map(|o| (o.type_name.clone(), o.conjugated))
+            .or_else(|| self.inherited_port(p, last(general), 0))
     }
 
     fn inherited_port(&self, p: &PartDef, name: &str, depth: usize) -> Option<(String, bool)> {
@@ -340,15 +357,52 @@ impl<'a> Features<'a> {
             .map_or_else(|| quoted(path), |r| r.path)
     }
 
-    /// `#[sysml::flows(..)]`, or why there is none.
-    pub fn flow(&self, owner: Option<&PartDef>, f: &FlowUsage) -> Result<String, &'static str> {
-        if f.is_abstract || f.multiplicity.is_some() || f.is_nonunique || !f.metadata.is_empty() {
-            return Err("an abstract, repeated or annotated flow");
-        }
-        if f.doc.is_some() {
-            return Err("a flow with a doc text");
-        }
+    /// Whether the port definition `ty`, or one that it specializes, has the attribute.
+    pub fn port_has(&self, ty: &str, name: &str) -> bool {
+        self.has_attribute(ty, name, 0, &|key| {
+            let def = self.ports.get(key)?;
+            Some((&def.attributes, &def.specializes))
+        })
+    }
+
+    pub fn interface_has(&self, ty: Option<&str>, name: &str) -> bool {
+        self.has_attribute(ty.unwrap_or_default(), name, 0, &|key| {
+            let def = self.interfaces.get(key)?;
+            Some((&def.attributes, &def.specializes))
+        })
+    }
+
+    /// The type of metadata as Rust knows it: a definition of the model that has all the `values`.
+    pub fn metadata(&self, m: &MetadataUsage) -> Option<String> {
+        let find = |key: &str| {
+            let def = self.metadata.get(key)?;
+            Some((def.attributes.as_slice(), def.specializes.as_slice()))
+        };
+        let mut names = m.values.iter().map(|(name, _)| name);
+        let is_known = self.metadata.has(self.types.key(&m.type_name))
+            && names.all(|name| self.has_attribute(&m.type_name, name, 0, &find));
+        is_known.then(|| self.types.rust(&m.type_name))
+    }
+
+    /// `find` gives the attributes and the bases of a definition.
+    fn has_attribute(&self, ty: &str, name: &str, depth: usize, find: &Find<'a, '_>) -> bool {
+        let def = find(self.types.key(ty)).filter(|_| depth < 32);
+        def.is_some_and(|(attributes, bases)| {
+            let mut bases = bases.iter();
+            attributes.iter().any(|a| attribute_name(a) == Some(name))
+                || bases.any(|b| self.has_attribute(b, name, depth + 1, find))
+        })
+    }
+
+    /// `#[sysml::flows(..)]`
+    pub fn flow(&self, owner: Option<&PartDef>, f: &FlowUsage) -> String {
         let mut args = Vec::new();
+        args.extend(
+            f.metadata
+                .iter()
+                .map(|m| format!("metadata = {}", quoted(m))),
+        );
+        args.extend(f.is_abstract.then(|| "abstract".to_string()));
         args.extend(f.name.iter().map(|n| format!("name = {}", quoted(n))));
         args.extend(f.type_name.iter().map(|t| format!("flow = {}", quoted(t))));
         let ends = f.from.as_deref().zip(f.to.as_deref());
@@ -370,14 +424,12 @@ impl<'a> Features<'a> {
                 }
             }
         }
-        let mut set = Vec::new();
-        for a in &f.attributes {
-            set.push(setting(a).ok_or("a flow that declares attributes of its own")?);
-        }
-        if !set.is_empty() {
-            args.push(format!("set({})", set.join(", ")));
-        }
-        Ok(format!("#[sysml::flows({})]", args.join(", ")))
+        let mult = f.multiplicity.iter().map(Multiplicity::render);
+        args.extend(mult.map(|m| format!("mult = {}", quoted(&m))));
+        args.extend(f.is_nonunique.then(|| "nonunique".to_string()));
+        args.extend(f.doc.iter().map(|d| format!("doc = {}", quoted(d))));
+        args.extend(in_place(&f.attributes, |_| true));
+        format!("#[sysml::flows({})]", args.join(", "))
     }
 
     /// `#[sysml::allocate(..)]`
@@ -428,34 +480,6 @@ fn attribute_name(a: &AttributeUsage) -> Option<&str> {
     a.name.as_deref().or(redefined)
 }
 
-/// `field = value` for an attribute that only gives an inherited one its value.
-fn setting(a: &AttributeUsage) -> Option<String> {
-    let plain = AttributeUsage {
-        redefines: a.redefines.clone(),
-        value: a.value.clone(),
-        unit: a.unit.clone(),
-        ..AttributeUsage::default()
-    };
-    if *a != plain || a.redefines.len() != 1 {
-        return None;
-    }
-    let field = to_snake_ident(last(&a.redefines[0]));
-    let value = quoted(a.value.as_deref()?);
-    Some(match &a.unit {
-        Some(u) => format!("{field} = ({value}, {})", quoted(u)),
-        None => format!("{field} = {value}"),
-    })
-}
-
-/// What of an attribute the Rust form cannot say.
-pub(crate) fn attribute_gap(a: &AttributeUsage) -> Option<&'static str> {
-    let gaps = [(
-        !a.nested_attributes.is_empty(),
-        "attributes of an attribute",
-    )];
-    gaps.iter().find(|g| g.0).map(|g| g.1)
-}
-
 /// `limit = self.motor.rated_power` in the `bind(..)` of a `satisfy`.
 pub(crate) fn requirement_binding(b: &RequirementBinding) -> String {
     let value = match (&b.total, &b.value) {
@@ -467,18 +491,6 @@ pub(crate) fn requirement_binding(b: &RequirementBinding) -> String {
         }
     };
     format!("{} = {value}", to_snake_ident(&b.attribute))
-}
-
-pub(crate) fn port_gap(q: &PortUsage) -> Option<&'static str> {
-    let same_name = q.redefines == [q.name.as_str()];
-    let gaps = [
-        (!q.attributes.is_empty(), "values of its own"),
-        (
-            same_name && !q.type_name.is_empty(),
-            "redefined with a type of its own",
-        ),
-    ];
-    gaps.iter().find(|g| g.0).map(|g| g.1)
 }
 
 /// `#[sysml::attr(..)] pub const NAME: f64 = 5.0;`

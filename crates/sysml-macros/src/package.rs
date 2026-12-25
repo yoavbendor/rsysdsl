@@ -81,13 +81,7 @@ fn check_sources(items: &[Item]) -> syn::Result<()> {
             continue;
         }
         for field in &s.fields {
-            let Some(attr) = field.attrs.iter().find(|a| is_sysml_attr(a, "attr")) else {
-                continue;
-            };
-            let kv: KvArgs = match &attr.meta {
-                syn::Meta::List(_) => attr.parse_args()?,
-                _ => KvArgs::default(),
-            };
+            let kv = crate::def::args_with_body(&field.attrs, "attr")?;
             let valued = ["default", "value"].iter().any(|k| kv.get_str(k).is_some());
             if valued && !has_source(&field.attrs) {
                 let name = field
@@ -353,6 +347,10 @@ impl Reader {
 
     fn function(&mut self, f: &mut ItemFn) -> syn::Result<()> {
         let id = &f.sig.ident;
+        if f.attrs.iter().any(is_inline) {
+            self.mark_no_std(&mut f.attrs);
+            return Ok(()); // It is written where a part performs it.
+        }
         if has(&f.attrs, "calc") {
             let marker = format_ident!("__sysml_calc_marker_{id}");
             let name = definition_name(&f.attrs, snake_to_camel(&id.to_string()))?;
@@ -445,6 +443,18 @@ fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
         quote!(::sysml_dsl::ir::PackageMember::RequirementUsage(#id::requirement_usage()))
     } else if has(attrs, "verification") {
         quote!(::sysml_dsl::ir::PackageMember::VerificationDef(#id::verification_def()))
+    } else if attrs
+        .iter()
+        .any(|a| is_sysml_attr(a, "view") && has_flag(a, "def"))
+    {
+        quote!(::sysml_dsl::ir::PackageMember::ViewDef(#id::__sysml_view_def()))
+    } else if has(attrs, "view") {
+        quote!(::sysml_dsl::ir::PackageMember::ViewUsage(#id::__sysml_usage()))
+    } else if attrs
+        .iter()
+        .any(|a| is_sysml_attr(a, "calc") && has_flag(a, "usage"))
+    {
+        defined(id, "CalcUsage", "SysmlCalc", "calc_def")
     } else if has(attrs, "calc") {
         defined(id, "CalcDef", "SysmlCalc", "calc_def")
     } else if has(attrs, "analysis") {
@@ -548,9 +558,16 @@ fn builders(
 /// `#[sysml::state(inline)]`, `#[sysml::part(inline)]`, `#[sysml::enum_def(inline)]`, ..: written
 /// inside the part that has it, not in the package.
 fn is_inline(attr: &syn::Attribute) -> bool {
-    ["state", "part", "enum_def", "attribute_def", "data"]
-        .iter()
-        .any(|n| is_sysml_attr(attr, n))
+    [
+        "state",
+        "part",
+        "enum_def",
+        "attribute_def",
+        "data",
+        "action",
+    ]
+    .iter()
+    .any(|n| is_sysml_attr(attr, n))
         && ["inline", "snapshot", "timeslice"]
             .iter()
             .any(|f| has_flag(attr, f))
@@ -563,12 +580,13 @@ fn has_flag(attr: &syn::Attribute, flag: &str) -> bool {
             .is_ok_and(|kv| kv.has_flag(flag))
 }
 
-/// `#[sysml::attribute_def]` / `#[sysml::flow_def]`: the package member they are.
+/// `#[sysml::attribute_def]`, `flow_def` or `metadata_def`: the package member they are.
 fn features_def(attrs: &[syn::Attribute]) -> Option<TokenStream> {
     let has = |n: &str| attrs.iter().any(|a| is_sysml_attr(a, n));
     has("attribute_def")
         .then(|| quote!(AttributeDef))
         .or_else(|| has("flow_def").then(|| quote!(FlowDef)))
+        .or_else(|| has("metadata_def").then(|| quote!(MetadataDef)))
 }
 
 /// `flows`, `allocate` and `satisfy` on the package itself; their ends are SysML paths as text.
@@ -576,7 +594,7 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
     let mut members = Vec::new();
     for attr in attrs {
         if is_sysml_attr(attr, "flows") {
-            let (usage, _) = attr.parse_args::<crate::links::FlowArgs>()?.expand(None);
+            let (usage, _) = attr.parse_args::<crate::links::FlowArgs>()?.expand(None)?;
             members.push(quote!(::sysml_dsl::ir::PackageMember::FlowUsage(#usage)));
         } else if is_sysml_attr(attr, "allocate") {
             let kv: KvArgs = attr.parse_args()?;
@@ -594,11 +612,12 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
             let kv: KvArgs = attr.parse_args()?;
             let requirement = required(attr, &kv, "requirement")?;
             let (by, asserted) = (quote_opt_str(&kv.get_str("by")), kv.has_flag("assert"));
+            let name = quote_opt_str(&kv.get_str("name"));
             members.push(quote!(::sysml_dsl::ir::PackageMember::Satisfy(
                 ::sysml_dsl::ir::SatisfyStmt {
                     asserted: #asserted,
                     is_typed: false,
-                    name: ::std::option::Option::None,
+                    name: #name,
                     requirement: ::std::string::String::from(#requirement),
                     by: #by,
                     bindings: ::std::vec![],

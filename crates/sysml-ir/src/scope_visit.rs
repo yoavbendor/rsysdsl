@@ -93,6 +93,7 @@ impl Visitor<'_> {
             PackageMember::ConnectionDef(d) => {
                 self.definition(&mut d.name);
                 self.refs(&mut d.specializes);
+                self.attributes(&mut d.attributes);
                 self.refs(d.ends.iter_mut().map(|e| &mut e.type_name));
             }
             PackageMember::ItemDef(d) => {
@@ -149,6 +150,10 @@ impl Visitor<'_> {
                 self.formulas(&mut u.assert_constraints);
             }
             PackageMember::ViewUsage(v) => self.refs(&mut v.type_name),
+            PackageMember::ViewDef(v) => {
+                self.definition(&mut v.name);
+                self.refs(&mut v.specializes);
+            }
             PackageMember::Satisfy(s) => self.satisfies(std::slice::from_mut(s)),
             _ => {}
         }
@@ -185,6 +190,7 @@ impl Visitor<'_> {
                 v.refs([&mut a.goal, &mut a.left_part, &mut a.right_part]);
             }
             v.flows(&mut d.flows);
+            v.metadata(&mut d.metadata);
             v.formulas(d.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
         });
     }
@@ -204,6 +210,14 @@ impl Visitor<'_> {
         self.formulas(u.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
         self.allocations(&mut u.allocations);
         self.satisfies(&mut u.satisfies);
+        self.metadata(&mut u.metadata);
+    }
+
+    fn metadata(&mut self, metadata: &mut [MetadataUsage]) {
+        for m in metadata {
+            self.refs([&mut m.type_name]);
+            self.formulas(m.values.iter_mut().map(|(_, value)| value));
+        }
     }
 
     fn portion(&mut self, p: &mut PortionUsage) {
@@ -315,6 +329,7 @@ impl Visitor<'_> {
     fn calc(&mut self, d: &mut CalcDef) {
         let name = d.name.clone();
         self.definition(&mut d.name);
+        self.refs(&mut d.type_name);
         self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
         self.inside(&name, |v| {
             v.formulas(d.locals.iter_mut().map(|l| &mut l.expr));
@@ -409,16 +424,7 @@ impl Visitor<'_> {
                 self.formulas(via);
                 self.formulas(trigger.iter_mut().map(|t| &mut t.expr));
             }
-            ActionNode::Perform {
-                type_name,
-                arguments,
-                body,
-                ..
-            } => {
-                self.refs(type_name);
-                self.formulas(arguments.iter_mut().map(|a| &mut a.value));
-                self.body(body);
-            }
+            ActionNode::Perform(usage) => self.action(usage),
         }
     }
 

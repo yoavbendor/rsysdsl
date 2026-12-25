@@ -6,13 +6,18 @@ use std::fmt::Write;
 use sysml_ir::names::last;
 use sysml_ir::*;
 
+mod action;
+mod in_place;
 mod package;
 mod part;
 
-use crate::codegen_behavior::Behaviors;
+use crate::codegen_behavior::{rust_name, Behaviors};
 use crate::codegen_safety as safety;
 use crate::codegen_structure::{self as structure, Enums, Features, PartForm};
 use crate::types::{join, Types};
+use action::{action_usage, argument_gap, emit_steps_head, steps_in_place};
+use in_place::attribute_gap;
+pub(crate) use in_place::in_place;
 use package::emit_rust_package;
 use part::emit_rust_part_def;
 
@@ -54,18 +59,6 @@ fn drop_construct(
         owner: owner.to_string(),
         reason: reason.map(str::to_string),
     });
-}
-
-/// `#[sysml::satisfy]` has no place for the `r1` of `satisfy requirement r1 : Req;`.
-fn report_satisfy_name(
-    s: &sysml_ir::SatisfyStmt,
-    owner: &str,
-    dropped: &mut Vec<RustDropped>,
-    out: &mut String,
-) {
-    if let Some(name) = &s.name {
-        drop_construct(("satisfy_name", name, owner), None, dropped, out);
-    }
 }
 
 /// Configuration options for generating Rust DSL source code from a lifted IR `Model`.
@@ -468,20 +461,14 @@ fn index_package_defs(
     }
 }
 
-/// The kind and the name of a package member that the Rust DSL has no form for.
 /// `satisfy`, `allocate` and flows of the package itself.
-fn emit_package_links(
-    pkg: &Package,
-    features: &Features<'_>,
-    dropped: &mut Vec<RustDropped>,
-    out: &mut String,
-) {
+fn emit_package_links(pkg: &Package, features: &Features<'_>, out: &mut String) {
     let text = |s: &str| format!("\"{}\"", escape_rust_str(s));
     for m in &pkg.members {
         let mut args = Vec::new();
         let kind = match m {
             PackageMember::Satisfy(s) => {
-                report_satisfy_name(s, &pkg.name, dropped, out);
+                args.extend(s.name.iter().map(|n| format!("name = {}", text(n))));
                 args.push(format!("requirement = {}", text(&s.requirement)));
                 args.extend(s.by.iter().map(|b| format!("by = {}", text(b))));
                 args.extend(s.asserted.then(|| "assert".to_string()));
@@ -493,13 +480,8 @@ fn emit_package_links(
                 "allocate"
             }
             PackageMember::FlowUsage(f) => {
-                match features.flow(None, f) {
-                    Ok(line) => out.push_str(&format!("{line}\n")),
-                    Err(why) => {
-                        let what = ("flow", f.name.as_deref().unwrap_or(""), pkg.name.as_str());
-                        drop_construct(what, Some(why), dropped, out);
-                    }
-                }
+                out.push_str(&features.flow(None, f));
+                out.push('\n');
                 continue;
             }
             _ => continue,
@@ -508,47 +490,49 @@ fn emit_package_links(
     }
 }
 
-fn member_name(m: &PackageMember) -> (&'static str, &str) {
-    match m {
-        PackageMember::CalcUsage(c) => ("calc_usage", &c.name),
-        PackageMember::ViewUsage(v) => ("view", &v.name),
-        PackageMember::MetadataDef(d) => ("metadata_def", &d.name),
-        _ => ("member", ""),
-    }
-}
-
 /// An action definition: a function when it has steps that Rust can run, else a declaration.
-fn emit_action(
-    a: &ActionDef,
-    pkg: &Package,
-    behaviors: &Behaviors<'_>,
-    dropped: &mut Vec<RustDropped>,
-    out: &mut String,
-) {
+fn emit_action(a: &ActionDef, pkg: &Package, cx: &mut Context<'_, '_>, out: &mut String) {
+    let declared = declared_subactions(a);
+    let mut a = a;
     if !a.body.is_empty() {
-        match behaviors.action(a) {
-            Ok(function) => return out.push_str(&function),
-            Err(why) => {
+        match (cx.behaviors.action(a), &declared) {
+            (Ok(function), _) => return out.push_str(&function),
+            (Err(_), Some(same)) => a = same,
+            (Err(why), None) => {
                 let what = ("action_steps", a.name.as_str(), pkg.name.as_str());
-                drop_construct(what, Some(&why), dropped, out);
+                drop_construct(what, Some(&why), cx.dropped, out);
             }
         }
     }
+    let mut lines = String::new();
     for s in &a.subactions {
-        if !is_plain_subaction(s) {
+        let name = format!("{}{}", to_pascal_ident(&a.name), to_pascal_ident(&s.name));
+        let steps = steps_in_place(s, name, cx.behaviors, &mut cx.taken, out);
+        let why = steps.as_ref().err().cloned().or(argument_gap(s));
+        if let Some(why) = why {
             let what = ("action_steps", s.name.as_str(), a.name.as_str());
-            drop_construct(what, Some("steps written in place"), dropped, out);
+            drop_construct(what, Some(&why), cx.dropped, out);
         }
+        let mut args = vec![text("name", &s.name)];
+        let ty = s.type_name.iter();
+        args.extend(ty.map(|t| format!("action = {}", cx.types.rust(t))));
+        args.extend(action_usage(s, steps.ok().flatten().as_deref()));
+        let _ = writeln!(lines, "    #[sysml::subaction({})]", args.join(", "));
     }
-    emit_rust_action_def(a, behaviors.types, out);
+    emit_rust_action_def(a, &lines, cx.types, out);
 }
 
-fn is_plain_subaction(s: &ActionUsage) -> bool {
-    s.references.is_none()
-        && s.arguments.is_empty()
-        && s.steps.is_empty()
-        && s.body.is_empty()
-        && s.doc.is_none()
+/// The same action, with its steps as parts in no order: `None` when they have one.
+fn declared_subactions(a: &ActionDef) -> Option<ActionDef> {
+    let part = |step: &BodyStep| match &step.node {
+        ActionNode::Perform(usage) if !step.is_then => Some((**usage).clone()),
+        _ => None,
+    };
+    Some(ActionDef {
+        subactions: a.body.iter().map(part).collect::<Option<_>>()?,
+        body: Vec::new(),
+        ..a.clone()
+    })
 }
 
 /// A state definition: an enum when Rust can run it, else a declaration.
@@ -715,6 +699,7 @@ fn emit_rust_item_def(i: &ItemDef, enums: &Enums<'_>, out: &mut String) {
 fn emit_features_def(
     kind: &str,
     d: &AttributeDef,
+    more: &[String],
     rname: &str,
     enums: &Enums<'_>,
     out: &mut String,
@@ -725,7 +710,8 @@ fn emit_features_def(
     args.extend((!inline.is_empty()).then(|| inline.to_string()));
     args.extend(d.is_abstract.then(|| "abstract".to_string()));
     let bases = d.specializes.iter();
-    args.extend(bases.map(|b| format!("specializes = \"{}\"", escape_rust_str(b))));
+    args.extend(bases.map(|b| text("specializes", b)));
+    args.extend_from_slice(more);
     let args = if args.is_empty() {
         String::new()
     } else {
@@ -755,10 +741,18 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
         .clone()
         .unwrap_or_else(|| to_pascal_ident(&p.name));
     let inline = emit_inline_states(p, cx.behaviors, cx.dropped, out);
+    form.steps = emit_performed_steps(p, &owner, cx, out);
     let mut nested = Vec::new();
     for ad in &p.attribute_defs {
         let name = structure::free_name(to_pascal_ident(&ad.name), &mut cx.taken);
-        emit_features_def("attribute_def inline", ad, &name, &cx.features.enums, out);
+        emit_features_def(
+            "attribute_def inline",
+            ad,
+            &[],
+            &name,
+            &cx.features.enums,
+            out,
+        );
         nested.push(name);
     }
     for ed in &p.enum_defs {
@@ -780,15 +774,8 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
         emit_usage("inline", sub, &name, cx, out);
         form.bodies.insert(i, name);
     }
-    for f in &p.flows {
-        match cx.features.flow(Some(p), f) {
-            Ok(line) => form.lines.push(line),
-            Err(why) => {
-                let name = f.name.as_deref().unwrap_or("");
-                drop_construct(("flow", name, &p.name), Some(why), cx.dropped, out);
-            }
-        }
-    }
+    form.lines
+        .extend(p.flows.iter().map(|f| cx.features.flow(Some(p), f)));
     form.lines
         .extend(p.allocations.iter().map(|a| cx.features.allocate(p, a)));
     form.lines
@@ -799,6 +786,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
         drop_construct(("safety_metadata", "", &p.name), Some(why), cx.dropped, out);
     }
     report_gaps(p, cx.dropped, out);
+    report_metadata_gaps(p, cx.dropped, out);
     emit_rust_part_def(p, &inline, &form, cx.features, cx.global_defs, out);
 }
 
@@ -913,57 +901,88 @@ fn emit_variation(p: &PartDef, cx: &mut Context<'_, '_>, out: &mut String) {
 
 /// What the Rust form of a part's features leaves out.
 fn report_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
-    for a in &p.attributes {
-        if let Some(why) = structure::attribute_gap(a) {
-            let name = a.name.as_deref().unwrap_or("");
-            drop_construct(("attribute_detail", name, &p.name), Some(why), dropped, out);
-        }
-    }
-    for x in p.performs.iter().filter(|x| !has_rust_perform(x)) {
-        let name = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
-        drop_construct(
-            ("perform", name, &p.name),
-            Some("neither typed nor a plain reference"),
-            dropped,
-            out,
-        );
-    }
-    for x in p.performs.iter().filter(|x| x.detail.is_some()) {
-        let name = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
-        drop_construct(
-            ("perform_detail", name, &p.name),
-            Some("its arguments and steps"),
-            dropped,
-            out,
-        );
-    }
-    for s in &p.satisfies {
-        report_satisfy_name(s, &p.name, dropped, out);
-    }
-    for c in p
-        .connections
-        .iter()
-        .filter(|c| c.from.is_none() || c.to.is_none() || !c.attributes.is_empty())
-    {
-        let name = c.name.as_deref().unwrap_or("");
-        drop_construct(
-            ("connection_detail", name, &p.name),
-            Some("no ends, or values of its own"),
-            dropped,
-            out,
-        );
-    }
+    let named = |name: &Option<String>| name.clone().unwrap_or_default();
+    report_attribute_gaps(&p.attributes, &p.name, dropped, out);
     for q in &p.ports {
-        if let Some(why) = structure::port_gap(q) {
-            drop_construct(("port_detail", &q.name, &p.name), Some(why), dropped, out);
+        report_attribute_gaps(
+            &q.attributes,
+            &format!("{}.{}", p.name, q.name),
+            dropped,
+            out,
+        );
+    }
+    for f in &p.flows {
+        report_attribute_gaps(
+            &f.attributes,
+            &format!("{}.{}", p.name, named(&f.name)),
+            dropped,
+            out,
+        );
+    }
+    for c in &p.connections {
+        report_attribute_gaps(
+            &c.attributes,
+            &format!("{}.{}", p.name, named(&c.name)),
+            dropped,
+            out,
+        );
+    }
+}
+
+/// Metadata that gives a value to an attribute whose name Rust cannot have.
+fn report_metadata_gaps(p: &PartDef, dropped: &mut Vec<RustDropped>, out: &mut String) {
+    for m in &p.metadata {
+        let gap = m.values.iter().find_map(|(name, _)| rust_name(name).err());
+        if let Some(why) = gap {
+            drop_construct(
+                ("metadata", &m.type_name, &p.name),
+                Some(&why),
+                dropped,
+                out,
+            );
         }
     }
 }
 
-fn has_rust_perform(x: &PerformAction) -> bool {
-    let typed = x.name.is_some() && x.action_type.is_some() && x.references.is_none();
-    let reference = x.name.is_none() && x.action_type.is_none() && x.references.is_some();
-    reference || typed && x.redefines.is_empty()
+/// Writes the steps of the actions that a part performs. Returns the action of each.
+fn emit_performed_steps(
+    p: &PartDef,
+    owner: &str,
+    cx: &mut Context<'_, '_>,
+    out: &mut String,
+) -> BTreeMap<usize, String> {
+    let mut steps = BTreeMap::new();
+    for (i, x) in p.performs.iter().enumerate() {
+        let Some(usage) = &x.detail else { continue };
+        let own = x.name.as_deref().or(x.references.as_deref()).unwrap_or("");
+        let name = format!("{owner}{}", to_pascal_ident(own));
+        let written = steps_in_place(usage, name, cx.behaviors, &mut cx.taken, out);
+        let why = written.as_ref().err().cloned().or(argument_gap(usage));
+        if let Some(why) = why {
+            let what = ("perform_detail", own, p.name.as_str());
+            drop_construct(what, Some(&why), cx.dropped, out);
+        }
+        steps.extend(written.ok().flatten().map(|name| (i, name)));
+    }
+    steps
+}
+
+fn report_attribute_gaps(
+    attributes: &[AttributeUsage],
+    owner: &str,
+    dropped: &mut Vec<RustDropped>,
+    out: &mut String,
+) {
+    for a in attributes {
+        if let Some(why) = attribute_gap(a) {
+            drop_construct(
+                ("attribute_detail", field_name(a), owner),
+                Some(why),
+                dropped,
+                out,
+            );
+        }
+    }
 }
 
 /// What writing a package or a part needs to know.
@@ -1113,7 +1132,7 @@ fn emit_rust_specializes(bases: &[String], types: &Types, out: &mut String) {
     }
 }
 
-fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, out: &mut String) {
+fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, enums: &Enums<'_>, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
     if c.is_abstract {
@@ -1126,7 +1145,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, out: &mut String) 
     }
     emit_rust_specializes(&c.specializes, types, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    if c.ends.is_empty() {
+    if c.ends.is_empty() && c.attributes.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
     } else {
         let _ = writeln!(out, "    pub struct {rname} {{");
@@ -1153,43 +1172,25 @@ fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, out: &mut String) 
             let rty = types.rust(&e.type_name);
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
+        for a in &c.attributes {
+            emit_rust_attr_field(a, enums, &mut used, out);
+        }
         let _ = writeln!(out, "    }}");
     }
     out.push('\n');
 }
 
-fn emit_rust_action_def(a: &ActionDef, types: &Types, out: &mut String) {
+/// `subactions` are the lines of its parts.
+fn emit_rust_action_def(a: &ActionDef, subactions: &str, types: &Types, out: &mut String) {
     let rname = to_pascal_ident(&a.name);
     emit_doc_comments(&a.doc, "    ", out);
-    if a.is_abstract {
-        let _ = writeln!(out, "    #[sysml::action(abstract)]");
-    } else {
-        let _ = writeln!(out, "    #[sysml::action]");
-    }
+    let args = a.is_abstract.then_some("abstract").into_iter().collect();
+    emit_steps_head(a, args, types, out);
     if rname != a.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
     }
     emit_rust_specializes(&a.specializes, types, out);
-    for step in &a.steps {
-        if let Some(st) = &step.type_name {
-            let sty = types.rust(st);
-            let _ = writeln!(out, "    #[sysml::step({}: {sty})]", step.name);
-        }
-    }
-    for s in &a.subactions {
-        let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&s.name))];
-        if let Some(t) = &s.type_name {
-            let ty = types.rust(t);
-            opts.push(format!("action = {ty}"));
-        }
-        if let Some(m) = &s.multiplicity {
-            opts.push(format!("mult = \"{}\"", m.render()));
-        }
-        for r in &s.redefines {
-            opts.push(format!("redefines = \"{}\"", escape_rust_str(r)));
-        }
-        let _ = writeln!(out, "    #[sysml::subaction({})]", opts.join(", "));
-    }
+    out.push_str(subactions);
     for rf in &a.refinements {
         let _ = writeln!(
             out,
@@ -1395,6 +1396,7 @@ fn emit_rust_specification(ru: &RequirementUsage, global_defs: &GlobalDefs, out:
             format!("req = {req_ty}"),
             format!("requirement = \"{}\"", escape_rust_str(&sat.requirement)),
         ];
+        parts.extend(sat.name.iter().map(|n| text("name", n)));
         if let Some(by) = &sat.by {
             parts.push(format!("by = \"{}\"", escape_rust_str(by)));
         }
@@ -1498,19 +1500,17 @@ fn rust_pl_attr(
     (Some(attr), implied)
 }
 
-fn emit_rust_calc_def(c: &CalcDef, out: &mut String) {
+/// `usage` for a calculation in a package.
+fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
-    let rate_of = c
-        .rate_of
-        .iter()
-        .map(|f| format!(", rate_of = \"{}\"", escape_rust_str(f)));
-    let _ = writeln!(
-        out,
-        "    #[sysml::calc(name = \"{}\"{})]",
-        escape_rust_str(&c.name),
-        rate_of.collect::<String>()
-    );
+    let rate_of = c.rate_of.iter().map(|f| text("rate_of", f));
+    let mut args: Vec<String> = usage.split_whitespace().map(str::to_string).collect();
+    args.push(text("name", &c.name));
+    args.extend(c.short_name.iter().map(|s| text("short_name", s)));
+    args.extend(c.type_name.iter().map(|t| text("ty", t)));
+    args.extend(rate_of);
+    let _ = writeln!(out, "    #[sysml::calc({})]", args.join(", "));
     for loc in &c.locals {
         let _ = writeln!(
             out,
@@ -1544,8 +1544,9 @@ fn emit_rust_calc_def(c: &CalcDef, out: &mut String) {
         for p in &c.params {
             let fname = unique_ident(&to_snake_ident(&p.name), &mut used);
             let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&p.name))];
-            if !p.type_name.is_empty() {
-                opts.push(format!("ty = \"{}\"", escape_rust_str(&p.type_name)));
+            // Without a type here the parameter would get that of the field.
+            if !p.type_name.is_empty() || p.subsets.is_none() {
+                opts.push(text("ty", &p.type_name));
             }
             if let Some(sub) = &p.subsets {
                 opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
@@ -1587,7 +1588,7 @@ fn emit_rust_analysis_params(params: &[AnalysisParam], out: &mut String) {
         if let Some(unit) = &p.unit {
             opts.push(format!("unit = \"{}\"", escape_rust_str(unit)));
             if !is_checked_si_unit(unit) {
-                opts.push(format!("custom_unit = \"{LIFTED_CUSTOM_UNIT_REASON}\""));
+                opts.push("model_unit".to_string());
             }
         }
         let _ = writeln!(out, "        #[sysml::{attr_name}({})]", opts.join(", "));
@@ -1689,13 +1690,7 @@ fn emit_attr_field_with(
     used: &mut BTreeSet<String>,
     out: &mut String,
 ) {
-    let base_name = a
-        .name
-        .as_deref()
-        .or_else(|| a.redefines.first().map(|s| s.as_str()))
-        .or_else(|| a.subsets.first().map(|s| s.as_str()))
-        .unwrap_or("attr");
-    let fname = unique_ident(&to_snake_ident(base_name), used);
+    let fname = unique_ident(&to_snake_ident(field_name(a)), used);
     let attr = attr_args(a).replacen("attr(", &format!("attr({more}"), 1);
     emit_doc_comments(&a.doc, "        ", out);
     emit_rust_tbd_attrs(&a.tbd, "        ", out);
@@ -1703,8 +1698,34 @@ fn emit_attr_field_with(
     let _ = writeln!(out, "        {attr}\n        pub {fname}: {ty},");
 }
 
+/// What the field of an attribute is called after.
+fn field_name(a: &AttributeUsage) -> &str {
+    let other = a.redefines.first().or(a.subsets.first());
+    let name = a.name.as_ref().or(other);
+    name.map_or("attr", String::as_str)
+}
+
+/// `key = "value"`.
+fn text(key: &str, value: &str) -> String {
+    format!("{key} = \"{}\"", escape_rust_str(value))
+}
+
 /// `#[sysml::attr(..)]` with all that is known of the attribute.
 fn attr_args(a: &AttributeUsage) -> String {
+    match attr_opts(a) {
+        opts if opts.is_empty() => "#[sysml::attr]".to_string(),
+        opts => format!("#[sysml::attr({})]", opts.join(", ")),
+    }
+}
+
+/// Who settles a TBD, and when.
+fn mark_due(m: &TbdMark) -> Vec<String> {
+    let owner = m.owner.iter().map(|o| text("tbd_owner", o));
+    let by = text("tbd_resolve_by", m.resolve_by.as_str());
+    owner.chain([by]).collect()
+}
+
+fn attr_opts(a: &AttributeUsage) -> Vec<String> {
     let mut opts = Vec::new();
     if a.is_keywordless {
         opts.push("keywordless".to_string());
@@ -1764,11 +1785,10 @@ fn attr_args(a: &AttributeUsage) -> String {
     let mark = |k: TbdKind| a.tbd.iter().find(|m| m.kind == k);
     if let Some(unit) = &a.unit {
         opts.push(format!("unit = \"{}\"", escape_rust_str(unit)));
-        if !is_checked_si_unit(unit) {
-            let reason = mark(TbdKind::CustomUnit)
-                .map(|m| m.reason.as_str())
-                .unwrap_or(LIFTED_CUSTOM_UNIT_REASON);
-            opts.push(format!("custom_unit = \"{}\"", escape_rust_str(reason)));
+        match mark(TbdKind::CustomUnit) {
+            Some(m) => opts.push(text("custom_unit", &m.reason)),
+            None if !is_checked_si_unit(unit) => opts.push("model_unit".to_string()),
+            None => {}
         }
     } else if let Some(m) = mark(TbdKind::Unit) {
         opts.push(format!("tbd_unit = \"{}\"", escape_rust_str(&m.reason)));
@@ -1780,16 +1800,10 @@ fn attr_args(a: &AttributeUsage) -> String {
         opts.push(format!("tbd_value = \"{}\"", escape_rust_str(&m.reason)));
     }
     if let Some(m) = a.tbd.iter().find(|m| m.kind != TbdKind::Element) {
-        if let Some(o) = &m.owner {
-            opts.push(format!("tbd_owner = \"{}\"", escape_rust_str(o)));
-        }
-        opts.push(format!("tbd_resolve_by = \"{}\"", m.resolve_by.as_str()));
+        opts.extend(mark_due(m));
     }
-    if opts.is_empty() {
-        "#[sysml::attr]".to_string()
-    } else {
-        format!("#[sysml::attr({})]", opts.join(", "))
-    }
+    opts.extend(in_place(&a.nested_attributes, |_| true));
+    opts
 }
 
 fn sysml_chain_to_rust_chain_with_vecs(chain: &str, vec_fields: &BTreeSet<String>) -> String {
@@ -1826,9 +1840,6 @@ pub(crate) fn emit_rust_tbd_attrs(marks: &[TbdMark], indent: &str, out: &mut Str
     }
 }
 
-/// Reason recorded on lifted attributes whose unit is outside the checked SI table.
-const LIFTED_CUSTOM_UNIT_REASON: &str = "unit defined in source corpus";
-
 /// A lifted numeric attribute without a unit (and without a SysML type or ISQ subsetting that
 /// carries one) must say `dimensionless` to satisfy the DSL's unit-declaration rule.
 fn lifted_attr_needs_dimensionless(a: &AttributeUsage) -> bool {
@@ -1845,7 +1856,7 @@ fn lifted_attr_needs_dimensionless(a: &AttributeUsage) -> bool {
 }
 
 /// `true` if `unit` is accepted by the DSL's closed, OMG-resolvable SI unit table. Otherwise the
-/// lifted attribute is marked `custom_unit` (a unit defined by the source model or another
+/// lifted attribute is marked `model_unit` (a unit defined by the source model or another
 /// library, e.g. `'%'`, `kN`, `SI::kg`), which opts out of the compile-time unit/dimension checks.
 pub(crate) fn is_checked_si_unit(unit: &str) -> bool {
     matches!(

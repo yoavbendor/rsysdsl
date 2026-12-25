@@ -490,6 +490,7 @@ fn definition_name(m: &PackageMember) -> Option<(&str, Option<&str>)> {
         PackageMember::AnalysisDef(d) => (&d.name, None),
         PackageMember::MetadataDef(d) => (&d.name, None),
         PackageMember::FlowDef(d) => (&d.name, None),
+        PackageMember::ViewDef(d) => (&d.name, None),
         PackageMember::PartDef(_)
         | PackageMember::Package(_)
         | PackageMember::PartUsage(_)

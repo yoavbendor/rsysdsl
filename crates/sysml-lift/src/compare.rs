@@ -184,6 +184,10 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
         PackageMember::ViewUsage(v) => {
             g.views.insert(format!("{qpkg}::{}", v.name));
         }
+        PackageMember::ViewDef(v) => {
+            let bases = v.specializes.join(", ");
+            g.views.insert(format!("{qpkg}::{} :> {bases}", v.name));
+        }
         PackageMember::FlowDef(f) => record_flow_def(qpkg, f, g),
         PackageMember::FlowUsage(f) => record_flow(qpkg, f, g),
         PackageMember::Allocation(a) => record_allocation(qpkg, a, g),
@@ -668,8 +672,6 @@ fn fields(model: &Model) -> BTreeSet<String> {
 
 fn walk(path: &str, value: &Value, out: &mut BTreeSet<String>) {
     match value {
-        // The mark the Rust writer puts on a unit it does not know, so that it compiles.
-        Value::Object(map) if map.get("kind") == Some(&"custom_unit".into()) => {}
         Value::Object(map) => {
             let payload = map.get("trigger_payload_name").and_then(Value::as_str);
             for (key, v) in map.iter().filter(|(k, _)| *k != "trigger_payload_name") {

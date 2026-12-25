@@ -129,14 +129,7 @@ pub enum ActionNode {
         via: Option<Formula>,
     },
     /// `action name : Type { in x = value; }`
-    Perform {
-        name: String,
-        type_name: Option<String>,
-        arguments: Vec<Argument>,
-        /// Its own steps.
-        #[serde(default)]
-        body: Vec<BodyStep>,
-    },
+    Perform(Box<ActionUsage>),
 }
 
 /// A parameter of a performed action and the feature or value it is bound to.
@@ -172,11 +165,10 @@ pub fn performed_types(body: &[BodyStep]) -> Vec<&str> {
     let mut out = Vec::new();
     for step in body {
         match &step.node {
-            ActionNode::Perform {
-                type_name, body, ..
-            } => {
-                out.extend(type_name.as_deref());
-                out.extend(performed_types(body));
+            ActionNode::Perform(usage) => {
+                out.extend(usage.type_name.as_deref());
+                out.extend(usage.steps.iter().filter_map(|s| s.type_name.as_deref()));
+                out.extend(performed_types(&usage.body));
             }
             ActionNode::If {
                 then_body,
@@ -259,12 +251,7 @@ pub fn perform_node<A: SysmlAction>(
     name: &str,
     values: &[String],
 ) -> ActionNode {
-    ActionNode::Perform {
-        name: name.into(),
-        type_name: Some(type_name),
-        arguments: bind::<A>(owner, values),
-        body: Vec::new(),
-    }
+    ActionNode::Perform(Box::new(perform_usage::<A>(type_name, owner, name, values)))
 }
 
 /// The same as an entry, do, exit or effect action.

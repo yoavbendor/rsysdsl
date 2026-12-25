@@ -39,12 +39,7 @@ impl ReqFields {
         for field in &fields.named {
             let ident = field.ident.as_ref().unwrap();
             let rust_name = ident.to_string();
-            let mut args = KvArgs::default();
-            for a in &field.attrs {
-                if is_sysml_attr(a, "attr") && matches!(a.meta, Meta::List(_)) {
-                    args = a.parse_args()?;
-                }
-            }
+            let args = crate::def::args_with_body(&field.attrs, "attr")?;
             if args.has_flag("evidence") {
                 out.evidence.push(ident.clone());
             }

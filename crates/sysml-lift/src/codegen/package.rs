@@ -20,6 +20,10 @@ fn defined(m: &PackageMember) -> Option<(&'static str, &str)> {
         PackageMember::RequirementDef(d) => ("requirement_def", &d.name),
         PackageMember::RequirementUsage(u) => ("requirement", &u.name),
         PackageMember::VerificationDef(d) => ("verification_def", &d.name),
+        PackageMember::MetadataDef(d) => ("metadata_def", &d.name),
+        PackageMember::ViewUsage(v) => ("view", &v.name),
+        PackageMember::ViewDef(v) => ("view_def", &v.name),
+        PackageMember::CalcUsage(c) => ("calc", &c.name),
         PackageMember::AnalysisDef(d) => ("analysis_def", &d.name),
         PackageMember::AnalysisUsage(u) => ("analysis", &u.name),
         _ => return None,
@@ -46,7 +50,7 @@ pub(super) fn emit_rust_package(
         parent => format!("{parent}::{module}"),
     };
     head(pkg, out);
-    emit_package_links(pkg, cx.features, cx.dropped, out);
+    emit_package_links(pkg, cx.features, out);
     let _ = writeln!(out, "pub mod {module} {{");
     let _ = writeln!(out, "    use sysml_dsl::prelude::*;");
     if cx.has_stubs {
@@ -134,31 +138,35 @@ fn member(
     out: &mut String,
 ) {
     let (enums, defs) = (&cx.features.enums, cx.global_defs);
+    let (attributes, owner) = attributes_of(m, &pkg.name);
+    report_attribute_gaps(attributes, owner, cx.dropped, out);
     match m {
         PackageMember::ItemDef(d) => emit_rust_item_def(d, enums, out),
         PackageMember::EnumDef(d) => emit_rust_enum_def(d, None, out),
         PackageMember::PortDef(d) => emit_rust_port_def(d, enums, out),
         PackageMember::InterfaceDef(d) => emit_rust_interface_def(d, enums, out),
-        PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, cx.types, out),
-        PackageMember::ActionDef(d) => emit_action(d, pkg, cx.behaviors, cx.dropped, out),
+        PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, cx.types, enums, out),
+        PackageMember::ActionDef(d) => emit_action(d, pkg, cx, out),
         PackageMember::StateDef(d) => emit_state(d, pkg, cx.behaviors, cx.dropped, out),
         PackageMember::RequirementDef(d) => emit_rust_requirement_def(d, enums, cx.dropped, out),
-        PackageMember::RequirementUsage(u) => {
-            for s in &u.satisfies {
-                report_satisfy_name(s, &u.name, cx.dropped, out);
-            }
-            emit_rust_specification(u, defs, out);
-        }
+        PackageMember::RequirementUsage(u) => emit_rust_specification(u, defs, out),
         PackageMember::VerificationDef(d) => emit_rust_verification_def(d, defs, out),
         PackageMember::AttributeDef(d) => {
-            for a in &d.attributes {
-                report_attribute_gap("attribute_detail", a, &d.name, cx.dropped, out);
-            }
-            emit_features_def("attribute_def", d, &to_pascal_ident(&d.name), enums, out);
+            emit_features_def(
+                "attribute_def",
+                d,
+                &[],
+                &to_pascal_ident(&d.name),
+                enums,
+                out,
+            );
         }
+        PackageMember::MetadataDef(d) => metadata_def(d, enums, out),
+        PackageMember::ViewUsage(v) => view(v, out),
+        PackageMember::ViewDef(v) => view_def(v, cx.types, out),
+        PackageMember::CalcUsage(c) => emit_rust_calc_def(c, "usage", out),
         PackageMember::FlowDef(d) => flow_def(d, enums, out),
         PackageMember::AttributeUsage(a) => {
-            report_attribute_gap("attribute_usage", a, &pkg.name, cx.dropped, out);
             emit_doc_comments(&a.doc, "    ", out);
             emit_rust_tbd_attrs(&a.tbd, "    ", out);
             out.push_str(&structure::constant(a, &attr_args(a), &mut cx.taken));
@@ -174,24 +182,59 @@ fn member(
             emit_rust_package(sub, path, cx, out);
             out.push('\n');
         }
-        other => {
-            let (kind, name) = member_name(other);
-            drop_construct((kind, name, &pkg.name), None, cx.dropped, out);
-        }
     }
 }
 
-fn report_attribute_gap(
-    kind: &str,
-    a: &AttributeUsage,
-    owner: &str,
-    dropped: &mut Vec<RustDropped>,
-    out: &mut String,
-) {
-    if let Some(why) = structure::attribute_gap(a) {
-        let name = a.name.as_deref().unwrap_or("");
-        drop_construct((kind, name, owner), Some(why), dropped, out);
+/// The attributes of a definition that has no other features to look at, and its name.
+fn attributes_of<'a>(m: &'a PackageMember, package: &'a str) -> (&'a [AttributeUsage], &'a str) {
+    match m {
+        PackageMember::PortDef(d) => (&d.attributes, &d.name),
+        PackageMember::ItemDef(d) => (&d.attributes, &d.name),
+        PackageMember::InterfaceDef(d) => (&d.attributes, &d.name),
+        PackageMember::ConnectionDef(d) => (&d.attributes, &d.name),
+        PackageMember::FlowDef(d) => (&d.attributes, &d.name),
+        PackageMember::AttributeDef(d) => (&d.attributes, &d.name),
+        PackageMember::MetadataDef(d) => (&d.attributes, &d.name),
+        PackageMember::RequirementDef(d) => (&d.attributes, &d.name),
+        PackageMember::AttributeUsage(a) => (std::slice::from_ref(a), package),
+        _ => (&[], package),
     }
+}
+
+fn metadata_def(m: &MetadataDef, enums: &Enums<'_>, out: &mut String) {
+    let args = [("short", &m.short_name), ("base_type", &m.base_type)];
+    let args = args
+        .iter()
+        .filter_map(|(k, v)| Some(text(k, v.as_deref()?)));
+    let args: Vec<String> = args.collect();
+    let features = AttributeDef {
+        name: m.name.clone(),
+        is_abstract: m.is_abstract,
+        doc: m.doc.clone(),
+        specializes: m.specializes.clone(),
+        attributes: m.attributes.clone(),
+    };
+    let name = to_pascal_ident(&m.name);
+    emit_features_def("metadata_def", &features, &args, &name, enums, out);
+}
+
+/// `view name : Type;`
+fn view(v: &ViewUsage, out: &mut String) {
+    emit_doc_comments(&v.doc, "    ", out);
+    let mut args = vec![text("name", &v.name)];
+    args.extend(v.type_name.iter().map(|t| text("ty", t)));
+    let _ = writeln!(out, "    #[sysml::view({})]", args.join(", "));
+    let _ = writeln!(out, "    pub struct {};\n", to_pascal_ident(&v.name));
+}
+
+/// `view def Name :> Base;`
+fn view_def(v: &ViewDef, types: &Types, out: &mut String) {
+    emit_doc_comments(&v.doc, "    ", out);
+    let mut args = vec!["def".to_string(), text("name", &v.name)];
+    args.extend(v.is_abstract.then(|| "abstract".to_string()));
+    let _ = writeln!(out, "    #[sysml::view({})]", args.join(", "));
+    emit_rust_specializes(&v.specializes, types, out);
+    let _ = writeln!(out, "    pub struct {};\n", to_pascal_ident(&v.name));
 }
 
 fn flow_def(f: &FlowDef, enums: &Enums<'_>, out: &mut String) {
@@ -202,7 +245,14 @@ fn flow_def(f: &FlowDef, enums: &Enums<'_>, out: &mut String) {
         specializes: f.specializes.clone(),
         attributes: f.attributes.clone(),
     };
-    emit_features_def("flow_def", &features, &to_pascal_ident(&f.name), enums, out);
+    emit_features_def(
+        "flow_def",
+        &features,
+        &[],
+        &to_pascal_ident(&f.name),
+        enums,
+        out,
+    );
 }
 
 fn part_usage(u: &PartUsage, cx: &mut Context<'_, '_>, out: &mut String) {
@@ -214,9 +264,9 @@ fn part_usage(u: &PartUsage, cx: &mut Context<'_, '_>, out: &mut String) {
 
 /// A function when it says more than one formula, else a declaration.
 fn calc_def(c: &CalcDef, behaviors: &Behaviors<'_>, out: &mut String) {
-    let runs = behaviors.calls(c) || c.rate_of.is_some();
+    let runs = (behaviors.calls(c) || c.rate_of.is_some()) && c.short_name.is_none();
     match runs.then(|| behaviors.calc(c)) {
         Some(Ok(function)) => out.push_str(&function),
-        _ => emit_rust_calc_def(c, out),
+        _ => emit_rust_calc_def(c, "", out),
     }
 }

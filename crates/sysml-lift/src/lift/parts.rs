@@ -30,6 +30,33 @@ impl LifterCtx {
         }
     }
 
+    /// `@Risk { level = 2.0; }`: a kind of metadata, and values for its attributes.
+    pub(super) fn metadata(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<MetadataUsage> {
+        let is_about =
+            matches!(&u.detail, ast::UsageDetail::Metadata { about } if !about.is_empty());
+        let (Some(type_name), None, false) = (type_of(u), &u.declaration.id.name, is_about) else {
+            let detail = "metadata with a name, about something else, or of no type";
+            self.not_lifted(at, m, "metadata", detail);
+            return None;
+        };
+        let value = |m: &ast::Member| match &m.kind {
+            ast::MemberKind::Usage(v) if v.body.is_none() => {
+                let name = name_of(&v.declaration.id);
+                let name = name.or_else(|| all_redefines(&v.declaration).into_iter().next())?;
+                Some((name, value_of(v)?.clone()))
+            }
+            _ => None,
+        };
+        self.check_body(at, "metadata", u, |m| value(m).is_some());
+        let values = u.body.iter().flatten().filter_map(value).collect();
+        Some(MetadataUsage { type_name, values })
+    }
+
     /// As [`Self::check_body`] for a body of documentation, attributes and some metadata, and the
     /// same for the attributes in it.
     pub(super) fn check_attributes(

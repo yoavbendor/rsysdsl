@@ -114,6 +114,7 @@ pub enum PackageMember {
     AnalysisUsage(AnalysisUsage),
     AttributeUsage(AttributeUsage),
     ViewUsage(ViewUsage),
+    ViewDef(ViewDef),
     MetadataDef(MetadataDef),
     Satisfy(SatisfyStmt),
     FlowDef(FlowDef),
@@ -307,6 +308,8 @@ impl TbdMark {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetadataDef {
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_abstract: bool,
     pub doc: Option<String>,
     pub attributes: Vec<AttributeUsage>,
     /// `metadata def <short> Name` short name (the user keyword of semantic metadata).
@@ -497,6 +500,8 @@ pub struct PartDef {
     pub refinements: Vec<RefinementDependency>,
     #[serde(default)]
     pub fmea: Vec<FmeaEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<MetadataUsage>,
     #[serde(default)]
     pub asil_decompositions: Vec<AsilDecompositionMeta>,
     /// TBD markers on this element (see [`TbdMark`]).
@@ -599,6 +604,8 @@ pub struct PartUsage {
     /// `satisfy R by X;` members of this usage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub satisfies: Vec<SatisfyStmt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<MetadataUsage>,
     /// Bare `ref` feature (`ref :>> grandmaster = ecu1.clock;`, `ref inputs : Sensor[1..*];`),
     /// emitted as `ref` rather than `ref part` (requires `is_ref`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -638,6 +645,24 @@ pub struct ViewUsage {
     pub doc: Option<String>,
 }
 
+/// `view def Name :> Base;`
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewDef {
+    pub name: String,
+    pub is_abstract: bool,
+    pub doc: Option<String>,
+    pub specializes: Vec<String>,
+}
+
+/// `@Risk { level = 2.0; }` in a part: metadata of a kind that the model or a library defines.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MetadataUsage {
+    pub type_name: String,
+    /// The attributes that it gives a value, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<(String, Formula)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PortDef {
     pub name: String,
@@ -657,6 +682,9 @@ pub struct PortDef {
 pub struct PortUsage {
     pub name: String,
     pub type_name: String,
+    /// `port :>> gate;`: `type_name` is that of the redefined port, and is not written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub type_is_inherited: bool,
     pub conjugated: bool,
     pub multiplicity: Option<Multiplicity>,
     #[serde(default)]
@@ -751,6 +779,8 @@ pub struct ConnectionDef {
     pub doc: Option<String>,
     pub specializes: Vec<String>,
     pub ends: Vec<ConnectionEndDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeUsage>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +798,8 @@ pub struct ConnectionUsage {
     pub name: Option<String>,
     pub type_name: Option<String>,
     pub multiplicity: Option<Multiplicity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_nonunique: bool,
     #[serde(default)]
     pub subsets: Vec<String>,
     pub from: Option<String>,
@@ -810,6 +842,8 @@ pub struct ActionUsage {
     pub type_name: Option<String>,
     pub multiplicity: Option<Multiplicity>,
     pub redefines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsets: Vec<String>,
     /// What its parameters are bound to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<crate::Argument>,
@@ -1039,6 +1073,9 @@ pub struct CalcDef {
     #[serde(default)]
     pub short_name: Option<String>,
     pub name: String,
+    /// `calc c : Type { .. }`: the definition that a calculation in a package uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
     pub doc: Option<String>,
     pub params: Vec<CalcParam>,
     pub locals: Vec<CalcLocal>,

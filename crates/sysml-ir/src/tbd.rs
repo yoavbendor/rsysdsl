@@ -155,6 +155,9 @@ fn walk_package(pkg: &Package, prefix: &str, out: &mut Vec<TbdEntry>) {
                 push(out, &path, &i.tbd);
                 walk_attrs(&i.attributes, &path, out);
             }
+            PackageMember::ConnectionDef(c) => {
+                walk_attrs(&c.attributes, &join(&pkg_path, &c.name), out);
+            }
             PackageMember::RequirementDef(r) => {
                 let path = join(&pkg_path, &r.name);
                 push(out, &path, &r.tbd);

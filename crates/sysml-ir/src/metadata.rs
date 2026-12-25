@@ -16,6 +16,7 @@ pub fn units_metadata_package() -> Package {
         imports: vec![Import::private_star("ScalarValues")],
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: crate::UNIT_DEF.to_string(),
+            is_abstract: false,
             doc: Some("symbol: the unit as rsysdsl writes it in a `[unit]` suffix (kg, m/s, J/(kg*K)).".to_string()),
             attributes: vec![AttributeUsage {
                 name: Some("symbol".to_string()),
@@ -60,6 +61,7 @@ pub fn tbd_metadata_package() -> Package {
         imports: vec![Import::private_star("ScalarValues")],
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: TBD_METADATA_DEF.to_string(),
+            is_abstract: false,
             doc: Some(
                 "category: unit | value | element | channel | custom_unit; resolveBy: concept | preliminary | detailed | release."
                     .to_string(),
@@ -111,6 +113,7 @@ pub fn budget_metadata_package() -> Package {
         imports: vec![Import::private_star("ScalarValues")],
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: BUDGET_ROLE_DEF.to_string(),
+            is_abstract: false,
             doc: Some(
                 "role: mass | power | waste_heat | cost | latency | efficiency | none. aggregate = true: the value is the total of the owning part including its subtree and replaces the subtree's contributions of that role.".to_string(),
             ),
@@ -129,6 +132,7 @@ pub fn budget_metadata_package() -> Package {
             ..Default::default()
         }), PackageMember::MetadataDef(MetadataDef {
             name: crate::BUDGET_TOTAL_DEF.to_string(),
+            is_abstract: false,
             doc: Some(
                 "On a requirement attribute redefined in a satisfy usage: the attribute is the budget rollup total (role: mass | power | waste_heat | cost) of the satisfying part's subtree.".to_string(),
             ),

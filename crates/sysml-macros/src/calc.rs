@@ -113,6 +113,9 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
     }
 
     let rate_of = quote_opt_str(&kv.get_str("rate_of"));
+    // `calc c : Type { .. }`, with `#[sysml::calc(usage, ty = "Type")]`.
+    let type_name = quote_opt_str(&kv.get_type("ty"));
+    let short_name = quote_opt_str(&kv.get_str("short_name"));
     crate::tbd::reject_tbd(&st.attrs, "calc")?;
     st.attrs = strip_sysml_attrs(std::mem::take(&mut st.attrs));
     let ident = &st.ident;
@@ -130,7 +133,8 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
         impl ::sysml_dsl::ir::SysmlCalc for #ident {
             fn calc_def() -> ::sysml_dsl::ir::CalcDef {
                 ::sysml_dsl::ir::CalcDef {
-                    short_name: ::std::option::Option::None,
+                    short_name: #short_name,
+                    type_name: #type_name,
                     name: ::std::string::String::from(#sysml_name),
                     doc: #doc_tok,
                     params: ::std::vec![#(#param_tokens),*],
@@ -355,6 +359,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
         impl ::sysml_dsl::ir::SysmlCalc for #marker {
             fn calc_def() -> ::sysml_dsl::ir::CalcDef {
                 ::sysml_dsl::ir::CalcDef {
+                    type_name: ::std::option::Option::None,
                     short_name: ::std::option::Option::None,
                     name: ::std::string::String::from(#name),
                     doc: #doc,
