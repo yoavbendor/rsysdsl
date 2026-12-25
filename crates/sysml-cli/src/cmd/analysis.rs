@@ -7,7 +7,7 @@ use sysml_emit::{
     overall_not_applicable, render_blast_radius_markdown, render_budget_markdown,
     render_codependence_markdown, render_elevate_markdown, render_reconcile_markdown,
     render_refute_markdown, render_trade_study_markdown, render_what_if_markdown, BudgetLimits,
-    KgExport, ModelAspect, ReconcileSeverity, RefuteLimits,
+    KgExport, ModelAspect, RefuteLimits, Severity,
 };
 
 use crate::{
@@ -258,7 +258,7 @@ pub(crate) fn cmd_reconcile(
     let has_warn = report
         .findings
         .iter()
-        .any(|f| f.severity == ReconcileSeverity::Warning);
+        .any(|f| f.severity == Severity::Warning);
     if !report.ok || (strict && has_warn) {
         ExitCode::FAILURE
     } else {

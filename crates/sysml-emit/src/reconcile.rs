@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{Model, PackageMember};
+use sysml_ir::{Model, PackageMember, Severity};
 
 use crate::emit_cli::is_sysml_std_package;
 
@@ -51,20 +51,11 @@ pub struct KgConflict {
     pub source: String,
 }
 
-/// Severity of a reconciliation finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReconcileSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
 /// One structured reconciliation finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileFinding {
     pub code: String,
-    pub severity: ReconcileSeverity,
+    pub severity: Severity,
     pub element: String,
     pub message: String,
     pub suggested_fix: String,
@@ -194,7 +185,7 @@ fn reconcile(
                     } else {
                         findings.push(ReconcileFinding {
                             code: "R003".into(),
-                            severity: ReconcileSeverity::Info,
+                            severity: Severity::Info,
                             element: format!("{}::{}", pkg.name, p.name),
                             message: format!("part `{}` has no document provenance citation", p.name),
                             suggested_fix: format!(
@@ -223,7 +214,7 @@ fn reconcile(
                     } else {
                         findings.push(ReconcileFinding {
                             code: "R003".into(),
-                            severity: ReconcileSeverity::Info,
+                            severity: Severity::Info,
                             element: format!("{}::{}", pkg.name, r.name),
                             message: format!(
                                 "requirement `{}` has no document provenance citation",
@@ -269,7 +260,7 @@ fn reconcile(
                 alias_drift_count += 1;
                 findings.push(ReconcileFinding {
                     code: "R002".into(),
-                    severity: ReconcileSeverity::Warning,
+                    severity: Severity::Warning,
                     element: actual_name.clone(),
                     message: format!(
                         "model element `{actual_name}` uses alias `{alias_used}` instead of KG canonical name `{canonical}`"
@@ -280,7 +271,7 @@ fn reconcile(
                 missing_entities += 1;
                 findings.push(ReconcileFinding {
                     code: "R001".into(),
-                    severity: ReconcileSeverity::Warning,
+                    severity: Severity::Warning,
                     element: canonical.clone(),
                     message: format!(
                         "KG canonical entity `{canonical}` (cited in {} doc(s)) is not modeled",
@@ -302,9 +293,9 @@ fn reconcile(
         if !addressed {
             unresolved_conflicts += 1;
             let sev = if c.kind.contains("conflict") || c.kind.contains("incompatib") {
-                ReconcileSeverity::Warning
+                Severity::Warning
             } else {
-                ReconcileSeverity::Info
+                Severity::Info
             };
             findings.push(ReconcileFinding {
                 code: "R004".into(),
@@ -344,7 +335,7 @@ fn reconcile(
                                 stale_docs += 1;
                                 findings.push(ReconcileFinding {
                                     code: "R005".into(),
-                                    severity: ReconcileSeverity::Error,
+                                    severity: Severity::Error,
                                     element: rel.to_string(),
                                     message: format!(
                                         "corpus document `{rel}` changed on disk (expected {expected_len} bytes, found {} bytes)",
@@ -357,7 +348,7 @@ fn reconcile(
                                 stale_docs += 1;
                                 findings.push(ReconcileFinding {
                                     code: "R005".into(),
-                                    severity: ReconcileSeverity::Error,
+                                    severity: Severity::Error,
                                     element: rel.to_string(),
                                     message: format!("corpus document `{rel}` is missing on disk"),
                                     suggested_fix: "re-fetch corpus or remove stale citations"
@@ -378,9 +369,7 @@ fn reconcile(
         ((cited_elements as f64 / total_elements as f64) * 1000.0).round() / 10.0
     };
 
-    let has_errors = findings
-        .iter()
-        .any(|f| f.severity == ReconcileSeverity::Error);
+    let has_errors = findings.iter().any(|f| f.severity == Severity::Error);
 
     let kg_entities = kg.entities.len();
     let raw_entity_coverage = if kg_entities == 0 {

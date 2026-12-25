@@ -37,10 +37,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::last_bare;
 
-use sysml_ir::{Model, Package, PackageMember, PartDef, RequirementDef, StateDef, StateUsage};
+use sysml_ir::{
+    Model, Package, PackageMember, PartDef, RequirementDef, Severity, StateDef, StateUsage,
+};
 
 use crate::emit_cli::is_sysml_std_package;
-use crate::ir_validate::{IrDiagnostic, IrSeverity};
+use crate::ir_validate::IrDiagnostic;
 use crate::roles::{base_scale, AttrValue, EffectiveAttr, RoleIndex};
 
 /// Name of the sysml-std package that declares the SW/HW execution bases.
@@ -406,7 +408,7 @@ struct Timing {
 
 fn diag(
     code: &str,
-    severity: IrSeverity,
+    severity: Severity,
     element: String,
     hint: String,
     message: String,
@@ -458,7 +460,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
             if w > dl {
                 diags.push(diag(
                     "E003",
-                    IrSeverity::Error,
+                    Severity::Error,
                     elem.clone(),
                     format!("{elem} (wcet={w} s, deadline={dl} s)"),
                     format!("task `{elem}` has wcet ({w} s) > deadline ({dl} s)"),
@@ -470,7 +472,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
             if dl > p {
                 diags.push(diag(
                     "E003",
-                    IrSeverity::Error,
+                    Severity::Error,
                     elem.clone(),
                     format!("{elem} (deadline={dl} s, period={p} s)"),
                     format!("task `{elem}` has deadline ({dl} s) > period ({p} s)"),
@@ -482,7 +484,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
             if p <= 0.0 || w < 0.0 {
                 diags.push(diag(
                     "E003",
-                    IrSeverity::Error,
+                    Severity::Error,
                     elem.clone(),
                     format!("{elem} (wcet={w} s, period={p} s)"),
                     format!(
@@ -493,7 +495,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
             } else if t.deadline.is_none() && w > p {
                 diags.push(diag(
                     "E003",
-                    IrSeverity::Error,
+                    Severity::Error,
                     elem.clone(),
                     format!("{elem} (wcet={w} s, period={p} s)"),
                     format!("task `{elem}` has wcet ({w} s) > period ({p} s)"),
@@ -541,7 +543,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
             let cores = t.cores.unwrap_or(1.0);
             let cap = max_u * cores;
             if used > cap + 1e-9 {
-                diags.push(diag("E003", IrSeverity::Error, node.name.clone(),
+                diags.push(diag("E003", Severity::Error, node.name.clone(),
                     format!("{}.{path} : {} (used={used:.3}, limit={cap:.3} across {cores} core(s))", owner.name, node.name),
                     format!(
                         "compute node `{}` utilization {:.1}% exceeds limit {:.1}% ({cores} core(s) x {:.0}%)",
@@ -621,7 +623,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
                 let cf = &nodes[&cur];
                 if cf.partition() {
                     if cf.asil >= 3 && !cf.is(GUARDRAIL) && !cf.fallback {
-                        diags.push(diag("E004", IrSeverity::Error, first_conn.clone(),
+                        diags.push(diag("E004", Severity::Error, first_conn.clone(),
                             format!("{}: {src} -> {cur}", owner.name),
                             format!(
                                 "high-integrity partition `{}` ({}) consumes data from `{}` ({}{}) without a safety guardrail partition in between or a fallback state",
@@ -658,7 +660,7 @@ fn software_rules(model: &Model) -> Vec<IrDiagnostic> {
         let covered = covered_names.contains(&d.name);
         if !covered {
             let label = asil_label(f.asil);
-            diags.push(diag("W001", IrSeverity::Warning, d.name.clone(),
+            diags.push(diag("W001", Severity::Warning, d.name.clone(),
                 format!("{} ({label})", d.name),
                 format!("safety-critical partition `{}` ({label}) is not allocated to any ComputeNode yet", d.name),
                 format!("add `#[sysml::allocate(from = <{} usage>, to = <ComputeNode usage>)]` (builder: `SwAllocation`) when the hardware mapping is decided", d.name)));

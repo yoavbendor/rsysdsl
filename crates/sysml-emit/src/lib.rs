@@ -57,14 +57,14 @@ pub use emit::{
     model_has_budget_roles, model_has_pl_roles, tbd_metadata_package, units_metadata_package,
 };
 pub use emit_cli::{emit_model_split_std, is_sysml_std_package};
-pub use ir_validate::{validate_model_ir, IrDiagnostic, IrSeverity, IrValidationReport};
-pub use lint::{
-    lint_model, render_lint_markdown, LintFinding, LintReport, LintSeverity, LintSummary,
-};
+pub use sysml_ir::{Severity, Verdict};
+
+pub use ir_validate::{validate_model_ir, IrDiagnostic, IrValidationReport};
+pub use lint::{lint_model, render_lint_markdown, LintFinding, LintReport, LintSummary};
 pub use reconcile::{
     reconcile_model, reconcile_model_with_min_coverage, render_reconcile_markdown, KgConflict,
-    KgEntity, KgExport, ReconcileFinding, ReconcileReport, ReconcileSeverity, ReconcileStatus,
-    ReconcileSummary, DEFAULT_MIN_ENTITY_COVERAGE_PCT,
+    KgEntity, KgExport, ReconcileFinding, ReconcileReport, ReconcileStatus, ReconcileSummary,
+    DEFAULT_MIN_ENTITY_COVERAGE_PCT,
 };
 pub use refactor::{
     classify_model, elevate_model, render_elevate_markdown, slice_model, slice_model_report,
@@ -79,7 +79,7 @@ pub use resolve::qualify_requirement_refs;
 #[cfg(feature = "validate")]
 pub use review::{
     render_review_markdown, review_model, review_units, PackageAtlasRow, ReviewFinding,
-    ReviewOptions, ReviewReport, ReviewSeverity, ReviewSummary, ReviewVerdict,
+    ReviewOptions, ReviewReport, ReviewSummary, ReviewVerdict,
 };
 pub use safety_report::{
     build_safety_report, render_safety_report_markdown, AsilDecompositionSummary, FaultCutSet,

@@ -13,7 +13,6 @@
 //! for a short time. [`diff`] compares two reports: the model values that changed, then the
 //! warnings, drafts, findings, verdicts and stream figures that changed with them.
 
-use crate::check::Severity;
 use crate::net::Network;
 use crate::sim::{NetSim, RunSummary};
 use crate::spec::TraceLevel;
@@ -161,9 +160,7 @@ fn name_the_ends(model: &mut serde_json::Map<String, Value>) {
 fn finding_line(f: &crate::check::Finding) -> String {
     let level = match f.severity {
         _ if f.allowed.is_some() => "allowed",
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::Info => "info",
+        _ => f.severity.as_str(),
     };
     format!("{level} [{}] {}", f.check, f.message)
 }

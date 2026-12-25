@@ -70,22 +70,13 @@ use sysml_ir::names::last;
 use sysml_ir::{
     ActionDef, ActionUsage, AttributeUsage, CalcDef, InterfaceDef, Model, Package, PackageMember,
     PartDef, PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt,
-    StateDef, StateUsage, TbdKind, VerifyStmt,
+    Severity, StateDef, StateUsage, TbdKind, VerifyStmt,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LintSeverity {
-    /// A rule violation (SW/HW rules `E003` / `E004`).
-    Error,
-    Warning,
-    Info,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LintFinding {
     pub code: String,
-    pub severity: LintSeverity,
+    pub severity: Severity,
     pub package: String,
     pub element: String,
     pub message: String,
@@ -174,7 +165,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
 fn ambiguous_name(message: String) -> LintFinding {
     LintFinding {
         code: "ambiguous_name".into(),
-        severity: LintSeverity::Error,
+        severity: Severity::Error,
         package: String::new(),
         element: message.split('`').nth(1).unwrap_or_default().into(),
         message,
@@ -298,7 +289,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
                 if reported_dup_pairs.insert(pair) {
                     findings.push(LintFinding {
                         code: "duplicate_part_shape".to_string(),
-                        severity: LintSeverity::Warning,
+                        severity: Severity::Warning,
                         package: pkg_a.clone(),
                         element: format!("{} & {}", pa.name, pb.name),
                         message: format!(
@@ -330,7 +321,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
             .collect();
         findings.push(LintFinding {
             code: "unclassified_interfaces".to_string(),
-            severity: LintSeverity::Warning,
+            severity: Severity::Warning,
             package: unclassified_ifaces[0].0.clone(),
             element: names.join(", "),
             message: format!(
@@ -373,7 +364,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
             }
             findings.push(LintFinding {
                 code: "untyped_connections".to_string(),
-                severity: LintSeverity::Warning,
+                severity: Severity::Warning,
                 package: pkg_name.clone(),
                 element: format!("{} ({})", p.name, untyped.join(", ")),
                 message: format!(
@@ -410,7 +401,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
         if !has_nested_subsystems {
             findings.push(LintFinding {
                 code: "flat_god_assembly".to_string(),
-                severity: LintSeverity::Warning,
+                severity: Severity::Warning,
                 package: pkg_name.clone(),
                 element: p.name.clone(),
                 message: format!(
@@ -447,7 +438,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
                 if !is_dimensionless_name(aname) {
                     findings.push(LintFinding {
                         code: "missing_physical_unit".to_string(),
-                        severity: LintSeverity::Info,
+                        severity: Severity::Info,
                         package: pkg_name.clone(),
                         element: format!("{}.{}", p.name, aname),
                         message: format!(
@@ -491,10 +482,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
     for (package, d) in crate::sw_rules::check_software_rules_by_package(model) {
         findings.push(LintFinding {
             code: d.code,
-            severity: match d.severity {
-                crate::ir_validate::IrSeverity::Error => LintSeverity::Error,
-                crate::ir_validate::IrSeverity::Warning => LintSeverity::Warning,
-            },
+            severity: d.severity,
             package,
             element: d.element,
             message: format!("{} ({})", d.message, d.source_hint),
@@ -514,17 +502,17 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
 
     for f in &findings {
         match f.severity {
-            LintSeverity::Error => summary.error_count += 1,
-            LintSeverity::Warning => summary.warning_count += 1,
-            LintSeverity::Info if f.code == "inherited_std_default" => {
+            Severity::Error => summary.error_count += 1,
+            Severity::Warning => summary.warning_count += 1,
+            Severity::Info if f.code == "inherited_std_default" => {
                 summary.inherited_std_default_count += 1
             }
-            LintSeverity::Info
+            Severity::Info
                 if matches!(f.code.as_str(), "dead_end_state" | "overlapping_guards") =>
             {
                 summary.state_review_count += 1
             }
-            LintSeverity::Info
+            Severity::Info
                 if matches!(
                     f.code.as_str(),
                     "paper_satisfy"
@@ -536,7 +524,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
             {
                 summary.coherence_count += 1
             }
-            LintSeverity::Info => summary.info_count += 1,
+            Severity::Info => summary.info_count += 1,
         }
     }
 
@@ -611,11 +599,7 @@ pub fn render_lint_markdown(report: &LintReport) -> String {
         );
         let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
         for f in &report.findings {
-            let sev = match f.severity {
-                LintSeverity::Error => "error",
-                LintSeverity::Warning => "warning",
-                LintSeverity::Info => "info",
-            };
+            let sev = f.severity;
             let _ = writeln!(
                 out,
                 "| {sev} | `{}` | `{}` | `{}` | {} | {} |",
@@ -703,7 +687,7 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
         {
             out.push(LintFinding {
                 code: "unreachable_state".to_string(),
-                severity: LintSeverity::Warning,
+                severity: Severity::Warning,
                 package: pkg_name.to_string(),
                 element: element(&st.name),
                 message: format!(
@@ -723,7 +707,7 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
         if !leaves {
             out.push(LintFinding {
                 code: "dead_end_state".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg_name.to_string(),
                 element: element(&st.name),
                 message: format!(
@@ -759,7 +743,7 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
             .collect();
         out.push(LintFinding {
             code: "overlapping_guards".to_string(),
-            severity: LintSeverity::Info,
+            severity: Severity::Info,
             package: pkg_name.to_string(),
             element: element(source),
             message: format!(
@@ -857,7 +841,7 @@ fn inherited_std_defaults(model: &Model) -> Vec<LintFinding> {
         }
         findings.push(LintFinding {
             code: "inherited_std_default".to_string(),
-            severity: LintSeverity::Info,
+            severity: Severity::Info,
             package: d.package.clone(),
             element: name.clone(),
             message: format!(
@@ -953,7 +937,7 @@ fn count_attribute_findings(parts: &[(String, bool, &PartDef)]) -> Vec<LintFindi
             let uname = u.name.clone().unwrap_or_default();
             findings.push(LintFinding {
                 code: "count_attribute_instead_of_multiplicity".to_string(),
-                severity: LintSeverity::Warning,
+                severity: Severity::Warning,
                 package: pkg.clone(),
                 element: format!("{}.{}", p.name, aname),
                 message: format!(
@@ -1048,7 +1032,7 @@ fn attribute_reuse_findings(
                 if extra.iter().all(|t| context_tokens.contains(*t)) {
                     findings.push(LintFinding {
                         code: "renamed_inherited_attribute".to_string(),
-                        severity: LintSeverity::Warning,
+                        severity: Severity::Warning,
                         package: pkg.clone(),
                         element: format!("{}.{}", p.name, new_name),
                         message: format!(
@@ -1140,7 +1124,7 @@ fn attribute_reuse_findings(
         };
         findings.push(LintFinding {
             code: "repeated_sibling_attribute".to_string(),
-            severity: LintSeverity::Warning,
+            severity: Severity::Warning,
             package: pkg.to_string(),
             element: anc_name.clone(),
             message: format!(
@@ -1261,8 +1245,8 @@ fn part_reuse_findings(
             }
         }
         for (list, severity, scope) in [
-            (&in_all, LintSeverity::Warning, "every specialization"),
-            (&in_some, LintSeverity::Info, "several specializations"),
+            (&in_all, Severity::Warning, "every specialization"),
+            (&in_some, Severity::Info, "several specializations"),
         ] {
             if list.is_empty() {
                 continue;
@@ -1282,7 +1266,7 @@ fn part_reuse_findings(
                 .flat_map(|(_, _, m)| m.iter().cloned())
                 .collect();
             let (t0, u0, _) = &list[0];
-            let suggestion = if severity == LintSeverity::Warning {
+            let suggestion = if severity == Severity::Warning {
                 format!(
                     "Every variant has these parts, so they are common: declare each once on `{anc_name}` (`#[sysml::part] pub {}: {t0}`, or `#[sysml::part(mult = \"<n>\")] pub {}: [{t0}; <n>]` when the source gives a count) and delete the copies; a variant whose count differs redefines the inherited usage (`#[sysml::part(redefines = \"{u0}\", mult = \"<n>\")]`) and the base states the range of counts (`mult = \"<min>..<max>\"`), since a redefinition may only narrow it.",
                     to_snake(u0),
@@ -1403,7 +1387,7 @@ fn readability_findings(
         if p.parts.len() > 9 && !flat.contains(p.name.as_str()) {
             findings.push(LintFinding {
                 code: "wide_part".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg.clone(),
                 element: p.name.clone(),
                 message: format!("`{}` owns {} part usages directly; a reader sees one long list.", p.name, p.parts.len()),
@@ -1429,7 +1413,7 @@ fn readability_findings(
         };
         findings.push(LintFinding {
             code: "missing_doc".to_string(),
-            severity: LintSeverity::Info,
+            severity: Severity::Info,
             package: pkg.to_string(),
             element: shown.join(", "),
             message: format!("{} part definition(s) have no doc comment: {}{more}.", undocumented.len(), shown.join(", ")),
@@ -1505,7 +1489,7 @@ fn orphan_part_findings(
     let names: Vec<&str> = orphans.iter().map(|(_, n)| *n).collect();
     vec![LintFinding {
         code: "orphan_part_def".to_string(),
-        severity: LintSeverity::Info,
+        severity: Severity::Info,
         package: orphans[0].0.to_string(),
         element: names.join(", "),
         message: format!(
@@ -1553,7 +1537,7 @@ fn unconnected_port_findings(
     let shown: Vec<&str> = port_parts.iter().take(6).copied().collect();
     vec![LintFinding {
         code: "unconnected_port".to_string(),
-        severity: LintSeverity::Info,
+        severity: Severity::Info,
         package: model_parts[0].0.clone(),
         element: shown.join(", "),
         message: format!(
@@ -1892,7 +1876,7 @@ fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
         if is_satisfied && !has_binding && !is_verified {
             findings.push(LintFinding {
                 code: "paper_satisfy".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg_name.clone(),
                 element: rdef.name.clone(),
                 message: format!(
@@ -1919,7 +1903,7 @@ fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
         {
             findings.push(LintFinding {
                 code: "tautological_requirement".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg_name,
                 element: rdef.name.clone(),
                 message: format!(
@@ -2390,7 +2374,7 @@ fn missing_safe_state_findings(
         if !states_to_check.contains(&normalize_state_name(raw)) {
             findings.push(LintFinding {
                 code: "missing_safe_state".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg_name,
                 element: rdef.name.clone(),
                 message: format!(
@@ -2568,7 +2552,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         .filter(|(_, a)| !a.is_abstract && !performed.contains(&a.name))
         .map(|(pkg_name, a)| LintFinding {
             code: "unperformed_action".to_string(),
-            severity: LintSeverity::Info,
+            severity: Severity::Info,
             package: pkg_name,
             element: a.name.clone(),
             message: format!(
@@ -2811,7 +2795,7 @@ fn unused_calc_findings(model: &Model) -> Vec<LintFinding> {
         if !used {
             findings.push(LintFinding {
                 code: "unused_calc".to_string(),
-                severity: LintSeverity::Info,
+                severity: Severity::Info,
                 package: pkg_name,
                 element: c.name.clone(),
                 message: format!(
@@ -3246,7 +3230,7 @@ mod tests {
         assert_eq!(found.len(), 2, "{:#?}", rep.findings);
         let warn = found
             .iter()
-            .find(|f| f.severity == LintSeverity::Warning)
+            .find(|f| f.severity == Severity::Warning)
             .expect("warning");
         assert_eq!(warn.element, "PumpPlatform");
         assert!(
@@ -3257,7 +3241,7 @@ mod tests {
         assert!(!warn.message.contains("Impeller"), "{}", warn.message);
         let info = found
             .iter()
-            .find(|f| f.severity == LintSeverity::Info)
+            .find(|f| f.severity == Severity::Info)
             .expect("info");
         assert!(
             info.message.contains("`impeller: Impeller`"),
@@ -3269,7 +3253,7 @@ mod tests {
         assert!(
             !rep.findings
                 .iter()
-                .any(|f| f.code == "repeated_sibling_part" && f.severity == LintSeverity::Warning),
+                .any(|f| f.code == "repeated_sibling_part" && f.severity == Severity::Warning),
             "{:#?}",
             rep.findings
         );

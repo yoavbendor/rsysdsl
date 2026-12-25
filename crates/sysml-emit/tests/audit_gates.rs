@@ -2,7 +2,9 @@
 //! has to stop it at the right phase, for its own reason and no other.
 
 use sysml_emit::audit::{apply_maturity, audit_model_with_lib, AuditReport};
-use sysml_ir::{Model, TbdPhase, VerificationReport, VerificationStatus, VerificationVerdict};
+use sysml_ir::{
+    Model, Severity, TbdPhase, VerificationReport, VerificationStatus, VerificationVerdict,
+};
 
 const LAMP: &str = "\
 package Lamp {
@@ -238,21 +240,10 @@ fn a_strict_audit_fails_on_warnings() {
         let severities = |strict| {
             let report = audit(&text, None, strict);
             let found = report.findings.iter().filter(|f| f.rule.starts_with(rule));
-            (
-                report.ok,
-                found.map(|f| f.severity.clone()).collect::<Vec<_>>(),
-            )
+            (report.ok, found.map(|f| f.severity).collect::<Vec<_>>())
         };
-        assert_eq!(
-            severities(false),
-            (true, vec!["warning".to_string()]),
-            "{rule}"
-        );
-        assert_eq!(
-            severities(true),
-            (false, vec!["error".to_string()]),
-            "{rule}"
-        );
+        assert_eq!(severities(false), (true, vec![Severity::Warning]), "{rule}");
+        assert_eq!(severities(true), (false, vec![Severity::Error]), "{rule}");
     }
     // The second alone, without a name that validation warns of.
     let report = audit(&change("mass <= limit", "limit <= true"), None, true);
@@ -269,7 +260,10 @@ fn a_strict_audit_fails_on_warnings() {
     let report =
         sysml_emit::audit::audit_units_with_lib(&broken, &Model::default(), None, None, false);
     assert!(!report.ok && !report.validation_ok);
-    assert!(report.findings.iter().any(|f| f.severity == "error"));
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.severity == Severity::Error));
 }
 
 #[test]

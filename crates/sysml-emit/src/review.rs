@@ -12,8 +12,8 @@ use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{
-    ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, StateUsage,
-    TbdPhase,
+    ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, Severity,
+    StateUsage, TbdPhase,
 };
 
 use crate::audit::{
@@ -21,7 +21,7 @@ use crate::audit::{
 };
 use crate::budget::{analyze_budgets, BudgetLimits};
 use crate::emit::model_has_budget_roles;
-use crate::lint::{lint_model, LintSeverity};
+use crate::lint::lint_model;
 use crate::safety_report::build_safety_report;
 use crate::tbd::collect_tbd_ledger;
 use crate::trace::build_trace_matrix;
@@ -42,25 +42,6 @@ impl ReviewVerdict {
             Self::Pass => "PASS",
             Self::NeedsFixes => "NEEDS_FIXES",
             Self::Fail => "FAIL",
-        }
-    }
-}
-
-/// Severity of a review finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReviewSeverity {
-    Error,
-    Warning,
-    Info,
-}
-
-impl ReviewSeverity {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
-            Self::Info => "info",
         }
     }
 }
@@ -97,7 +78,7 @@ impl Default for ReviewOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewFinding {
     pub id: String,
-    pub severity: ReviewSeverity,
+    pub severity: Severity,
     pub code: String,
     pub category: String,
     pub package: String,
@@ -232,15 +213,10 @@ fn review_model_inner(
     let mut findings: Vec<ReviewFinding> = Vec::new();
 
     for af in &audit.findings {
-        let severity = match af.severity.as_str() {
-            "error" => ReviewSeverity::Error,
-            "warning" => ReviewSeverity::Warning,
-            _ => ReviewSeverity::Info,
-        };
         let (category, fix) = audit_finding_category_and_fix(&af.rule, &af.message, &model_symbols);
         findings.push(ReviewFinding {
             id: String::new(),
-            severity,
+            severity: af.severity,
             code: af.rule.clone(),
             category: category.to_string(),
             package: af
@@ -256,14 +232,9 @@ fn review_model_inner(
     }
 
     for lf in &lint.findings {
-        let severity = match lf.severity {
-            LintSeverity::Error => ReviewSeverity::Error,
-            LintSeverity::Warning => ReviewSeverity::Warning,
-            LintSeverity::Info => ReviewSeverity::Info,
-        };
         findings.push(ReviewFinding {
             id: String::new(),
-            severity,
+            severity: lf.severity,
             code: lf.code.clone(),
             category: lint_code_category(&lf.code).to_string(),
             package: lf.package.clone(),
@@ -285,9 +256,7 @@ fn review_model_inner(
     let mut suppressed = 0usize;
     if !opts.ignore_codes.is_empty() {
         let before = findings.len();
-        findings.retain(|f| {
-            f.severity == ReviewSeverity::Error || !opts.ignore_codes.contains(&f.code)
-        });
+        findings.retain(|f| f.severity == Severity::Error || !opts.ignore_codes.contains(&f.code));
         suppressed = before - findings.len();
     }
 
@@ -306,15 +275,15 @@ fn review_model_inner(
 
     let errors = findings
         .iter()
-        .filter(|f| f.severity == ReviewSeverity::Error)
+        .filter(|f| f.severity == Severity::Error)
         .count();
     let warnings = findings
         .iter()
-        .filter(|f| f.severity == ReviewSeverity::Warning)
+        .filter(|f| f.severity == Severity::Warning)
         .count();
     let infos = findings
         .iter()
-        .filter(|f| f.severity == ReviewSeverity::Info)
+        .filter(|f| f.severity == Severity::Info)
         .count();
 
     let verdict = if errors > 0 {
@@ -479,7 +448,7 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
             out.push_str(&format!(
                 "- **[{}] `{}` (`{}` / `{}`)** `{}`: {}\n  - `fix:` {}\n",
                 f.id,
-                f.severity.label().to_uppercase(),
+                f.severity.as_str().to_uppercase(),
                 f.code,
                 f.category,
                 f.element,
@@ -931,7 +900,7 @@ fn cross_view_and_hygiene_findings(
         if !used_types.contains(&pname) {
             findings.push(ReviewFinding {
                 id: String::new(),
-                severity: ReviewSeverity::Info,
+                severity: Severity::Info,
                 code: "unused_definition".to_string(),
                 category: "hierarchy".to_string(),
                 package: pkg.clone(),
@@ -950,7 +919,7 @@ fn cross_view_and_hygiene_findings(
         if !used_types.contains(&iname) {
             findings.push(ReviewFinding {
                 id: String::new(),
-                severity: ReviewSeverity::Info,
+                severity: Severity::Info,
                 code: "unused_definition".to_string(),
                 category: "hierarchy".to_string(),
                 package: pkg.clone(),
@@ -966,7 +935,7 @@ fn cross_view_and_hygiene_findings(
             let pkg = row.package.clone();
             findings.push(ReviewFinding {
                 id: String::new(),
-                severity: ReviewSeverity::Info,
+                severity: Severity::Info,
                 code: "unverified_requirement".to_string(),
                 category: "traceability".to_string(),
                 package: pkg.clone(),
