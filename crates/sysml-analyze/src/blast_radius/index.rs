@@ -105,19 +105,19 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
     if pkg.comes_with_the_tool() {
         return;
     }
-    let qpkg = if prefix.is_empty() {
-        pkg.name.clone()
-    } else {
-        format!("{prefix}::{}", pkg.name)
+    let qpkg = match prefix {
+        "" => pkg.name.clone(),
+        _ => format!("{prefix}::{}", pkg.name),
     };
     let mut pkg_map = BTreeMap::new();
     for m in &pkg.members {
-        if let PackageMember::RequirementUsage(ru) = m {
+        let usages = match m {
+            PackageMember::RequirementUsage(ru) => std::slice::from_ref(ru),
+            PackageMember::RequirementDef(r) => &r.nested_requirements,
+            _ => &[],
+        };
+        for ru in usages {
             record_req_usage_map(ru, &mut pkg_map, &mut idx.global_usage_map);
-        } else if let PackageMember::RequirementDef(r) = m {
-            for nested in &r.nested_requirements {
-                record_req_usage_map(nested, &mut pkg_map, &mut idx.global_usage_map);
-            }
         }
     }
     idx.pkg_usage_maps.insert(qpkg.clone(), pkg_map);
@@ -136,8 +136,7 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
                 idx.part_defs.push((pkg.name.clone(), qpkg.clone(), p));
                 idx.part_defs_by_name.entry(p.name.clone()).or_insert(p);
                 for ru in &p.requirements {
-                    let mut tmp = BTreeMap::new();
-                    record_req_usage_map(ru, &mut tmp, &mut idx.global_usage_map);
+                    record_req_usage_map(ru, &mut BTreeMap::new(), &mut idx.global_usage_map);
                 }
             }
             PackageMember::VerificationDef(v) => {

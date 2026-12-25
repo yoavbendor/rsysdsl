@@ -107,18 +107,20 @@ def main() -> None:
         results |= found
 
     missed = Counter(stable(name) for name, how in results.items() if how == "MissedMutant")
-    noticed = Counter(stable(name) for name, how in results.items() if how in ("CaughtMutant", "Timeout"))
+    noticed = sum(how in ("CaughtMutant", "Timeout") for how in results.values())
     expected = known()
     new = missed - expected
     # A name stands for each place in a function where the same bug fits; all must be noticed.
-    gone = [name for name in expected if noticed[name] and not missed[name] and not args.shard]
+    # In a part of the bugs (`--shard`), one that is not there says nothing.
+    ran = tuple(f"{file}:" for file in args.file or CORE)
+    gone = [name for name in expected if name.startswith(ran) and not missed[name] and not args.shard]
     for name in new.elements():
         print(f"NOBODY NOTICES: {name}")
     for name in gone:
-        print(f"now noticed, remove it from {KNOWN.name}: {name}")
+        print(f"now noticed or not there, remove it from {KNOWN.name}: {name}")
     if new or gone:
         sys.exit(1)
-    print(f"ok: {sum(noticed.values())} noticed, {sum(missed.values())} known not to be")
+    print(f"ok: {noticed} noticed, {sum(missed.values())} known not to be")
 
 
 if __name__ == "__main__":
