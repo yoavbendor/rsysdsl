@@ -129,15 +129,42 @@ impl<'a> Behaviors<'a> {
         for m in &package.members {
             match m {
                 PackageMember::ActionDef(a) => {
-                    let _ = self.action(a);
+                    // One without steps is a function only when something calls it.
+                    if !a.body.is_empty() {
+                        let _ = self.action(a);
+                    }
+                    self.convert_steps(a.subactions.iter());
                 }
                 PackageMember::StateDef(s) => {
                     let _ = self.state(s, false);
+                }
+                PackageMember::PartDef(p) => self.convert_performed(&p.performs, &p.parts),
+                PackageMember::PartUsage(u) => {
+                    self.convert_performed(&u.performs, &u.nested_parts);
                 }
                 PackageMember::Package(sub) => self.convert_all(sub),
                 _ => {}
             }
         }
+    }
+
+    fn convert_steps<'u>(&self, usages: impl Iterator<Item = &'u ActionUsage>) {
+        for usage in usages {
+            let _ = self.steps_in_place(&steps_of(usage, "Steps"));
+        }
+    }
+
+    fn convert_performed(&self, performs: &[PerformAction], parts: &[PartUsage]) {
+        self.convert_steps(performs.iter().filter_map(|x| x.detail.as_ref()));
+        for part in parts {
+            self.convert_performed(&part.performs, &part.nested_parts);
+        }
+    }
+
+    /// Has the action steps, or does a behavior call it, so that it has to be a function?
+    pub(crate) fn runs(&self, action: &ActionDef) -> bool {
+        let converted = self.done.borrow();
+        !action.body.is_empty() || converted.contains_key(&std::ptr::from_ref(action))
     }
 
     /// Is the calc called by a behavior, so that it has to be a function?
@@ -171,11 +198,30 @@ impl<'a> Behaviors<'a> {
     }
 
     fn convert_action(&self, a: &ActionDef) -> Res<String> {
-        if a.body.is_empty() {
-            return Err("it has no steps".into());
-        }
+        let mut out = self.function_of(a, "action")?;
+        // What refers to the action by its type name still does.
+        alias(
+            &a.name,
+            "action",
+            &rust_name(&lower_first(&a.name))?,
+            &mut out,
+        );
+        Ok(out)
+    }
+
+    /// The steps that a part writes where it performs the action: the name of the function and
+    /// the function.
+    pub(crate) fn steps_in_place(&self, a: &ActionDef) -> Res<(String, String)> {
+        let name = rust_name(&lower_first(&a.name))?;
+        Ok((name, self.function_of(a, "action(inline)")?))
+    }
+
+    fn function_of(&self, a: &ActionDef, attribute: &str) -> Res<String> {
         if a.is_abstract || !a.specializes.is_empty() || !a.refinements.is_empty() {
             return Err("an action function cannot specialize or refine".into());
+        }
+        if a.body.is_empty() && !(a.subactions.is_empty() && a.steps.is_empty()) {
+            return Err("its parts have no order".into());
         }
         let name = rust_name(&lower_first(&a.name))?;
         let mut code = Code::new(self, &a.name);
@@ -187,13 +233,11 @@ impl<'a> Behaviors<'a> {
         code.steps(&a.body, 2)?;
         let mut out = String::new();
         emit_doc_comments(&a.doc, "    ", &mut out);
-        let _ = writeln!(out, "    #[sysml::action]");
+        let _ = writeln!(out, "    #[sysml::{attribute}]");
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
         let _ = writeln!(out, "    pub fn {name}({}) {{", params.join(", "));
         out.push_str(&code.out);
         let _ = writeln!(out, "    }}");
-        // What refers to the action by its type name still does.
-        alias(&a.name, "action", &name, &mut out);
         Ok(out)
     }
 
@@ -220,15 +264,12 @@ impl<'a> Behaviors<'a> {
                 ActionNode::While { body, .. } | ActionNode::For { body, .. } => {
                     self.received(body, to, found)?;
                 }
-                ActionNode::Perform {
-                    type_name: Some(t),
-                    arguments,
-                    ..
-                } => {
-                    let Some(callee) = self.actions.get(self.types.key(t)) else {
+                ActionNode::Perform(usage) => {
+                    let def = usage.type_name.as_ref();
+                    let Some(callee) = def.and_then(|t| self.actions.get(self.types.key(t))) else {
                         continue;
                     };
-                    for arg in arguments.iter().filter(|a| last(&a.value) == to) {
+                    for arg in usage.arguments.iter().filter(|a| last(&a.value) == to) {
                         self.received(&callee.body, &arg.name, found)?;
                     }
                 }
@@ -480,19 +521,34 @@ impl<'a> Behaviors<'a> {
         event: Option<&Transition>,
         a: &ActionUsage,
     ) -> Res<String> {
-        let plain = a.references.is_none()
-            && a.body.is_empty()
-            && a.steps.is_empty()
-            && a.multiplicity.is_none()
-            && a.redefines.is_empty();
-        let (true, Some(def)) = (plain, &a.type_name) else {
-            return Err(format!(
-                "action `{}` is not the use of an action definition",
-                a.name
-            ));
-        };
+        let def = plain_use(a)?;
         self.machine_scope(machine, event)
             .call(&a.name, def, &a.arguments, 1)
+    }
+}
+
+/// The definition of an action that is used as it is, which is a call in Rust.
+fn plain_use(a: &ActionUsage) -> Res<&str> {
+    let plain = a.references.is_none()
+        && a.body.is_empty()
+        && a.steps.is_empty()
+        && a.multiplicity.is_none()
+        && a.redefines.is_empty()
+        && a.subsets.is_empty();
+    let def = a.type_name.as_deref().filter(|_| plain);
+    def.ok_or_else(|| format!("action `{}` is not the use of an action definition", a.name))
+}
+
+/// The steps written where an action is used, as an action called `name`.
+pub(crate) fn steps_of(usage: &ActionUsage, name: &str) -> ActionDef {
+    ActionDef {
+        name: name.to_string(),
+        doc: usage.doc.clone(),
+        has_initial_start: usage.has_initial_start,
+        steps: usage.steps.clone(),
+        has_done: usage.has_done,
+        body: usage.body.clone(),
+        ..ActionDef::default()
     }
 }
 
@@ -671,16 +727,12 @@ impl<'b> Code<'b> {
                 }
                 self.line(level, &format!("{to}.send({item});"));
             }
-            ActionNode::Perform {
-                name,
-                type_name: Some(def),
-                arguments,
-                body,
-            } if body.is_empty() => {
+            ActionNode::Perform(usage) => {
+                let def = plain_use(usage)?;
                 let n = self.performed.entry(last(def).to_string()).or_default();
                 *n += 1;
                 let n = *n;
-                let call = self.call(name, def, arguments, n)?;
+                let call = self.call(&usage.name, def, &usage.arguments, n)?;
                 self.line(level, &format!("{call};"));
             }
             other => return Err(format!("no Rust form for {}", kind(other))),
@@ -1051,7 +1103,7 @@ fn same_type(a: (String, Ty), b: (String, Ty)) -> Res<(String, String, Ty)> {
 }
 
 /// The Rust name that the macros turn back into this SysML name.
-fn rust_name(sysml: &str) -> Res<String> {
+pub(crate) fn rust_name(sysml: &str) -> Res<String> {
     let rust = to_snake_ident(sysml);
     let mut back = String::new();
     let mut upper = false;
@@ -1084,7 +1136,6 @@ fn kind(node: &ActionNode) -> &'static str {
         ActionNode::Control { .. } => "fork, join, merge, decide or terminate",
         ActionNode::Accept { .. } => "`accept` in an action (a wait is a state)",
         ActionNode::Send { .. } => "a `send` without `to`",
-        ActionNode::Perform { .. } => "an action with steps written in place",
         ActionNode::While { .. } => "a loop with `until`",
         _ => "a local without a value",
     }

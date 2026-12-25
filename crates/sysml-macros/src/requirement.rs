@@ -1,20 +1,18 @@
-//! Proc-macro expansions for `#[sysml::requirement]`, `#[sysml::specification]`,
-//! and `#[sysml::verification]`.
+//! Proc-macro expansions for `#[sysml::requirement]` and `#[sysml::verification]`.
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeMap;
-use syn::{Attribute, Expr, ExprLit, Fields, Ident, ItemStruct, Lit, LitStr, Meta, Path};
+use syn::{Attribute, Expr, ExprLit, Field, Fields, Ident, ItemStruct, Lit, LitStr, Path};
 
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::one_unit;
-use crate::part::ReqLinkArgs;
+use crate::part::{Expanded, ReqLinkArgs};
 use crate::util::{
-    analyze_rust_type, build_auto_default_impl, element_name, ensure_default_derives, extract_doc,
-    extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first, quote_formulas,
-    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
-    strip_sysml_attrs, KvArgs, PathList, RefName,
+    build_auto_default_impl, ensure_default_derives, extract_doc, extract_sysml_name_override,
+    has_no_std_mode, is_sysml_attr, quote_formulas, quote_opt_str, quote_vec_str,
+    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 /// The fields of a requirement, by their Rust names.
@@ -36,15 +34,10 @@ impl ReqFields {
         let Fields::Named(fields) = fields else {
             return Ok(out);
         };
-        for field in &fields.named {
+        for field in fields.named.iter().filter(|f| !is_requirement(f)) {
             let ident = field.ident.as_ref().unwrap();
             let rust_name = ident.to_string();
-            let mut args = KvArgs::default();
-            for a in &field.attrs {
-                if is_sysml_attr(a, "attr") && matches!(a.meta, Meta::List(_)) {
-                    args = a.parse_args()?;
-                }
-            }
+            let args = crate::def::args_with_body(&field.attrs, "attr")?;
             if args.has_flag("evidence") {
                 out.evidence.push(ident.clone());
             }
@@ -60,6 +53,14 @@ impl ReqFields {
         }
         Ok(out)
     }
+}
+
+/// A requirement in the requirement: `#[sysml::requirement_ref] pub inner: MaxMass`.
+fn is_requirement(field: &Field) -> bool {
+    field
+        .attrs
+        .iter()
+        .any(|a| is_sysml_attr(a, "requirement_ref"))
 }
 
 /// `require_constraint` or `assume_constraint`, all of one kind.
@@ -323,19 +324,21 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
         quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#path>(); }; }
     });
     let safety_goal = attrs.safety_goal.as_ref().map(|g| g.implement(&ident));
+    let names = fields.names.clone().into_iter();
+    let names: Vec<String> = names.flat_map(<[_; 2]>::from).collect();
+    let has_field = crate::def::has_field_fn(&ident, &names, bases, false);
     let evaluable = evaluable(&ident, &sysml_name, &fields, &attrs, &rcfg);
     let model = requirement_def(&kv, &item, &sysml_name, short_name, doc, &attrs)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    if let Fields::Named(fields) = &mut item.fields {
-        for field in &mut fields.named {
-            field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
-        }
+    for field in &mut item.fields {
+        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
     }
     Ok(quote! {
         #item
 
         #default_impl
         #field_table
+        #has_field
 
         impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
             type Subject = #subject_type;
@@ -377,8 +380,11 @@ fn requirement_def(
     let bases: Vec<RefName> = attrs.specializes.iter().map(RefName::of).collect();
     let bases = quote_vec_str(&bases);
     let mut attributes = Vec::new();
+    let mut nested = Expanded::default();
     for field in &item.fields {
-        if let Some(name) = &field.ident {
+        if is_requirement(field) {
+            nested.add(crate::requirement_usage::field(field)?);
+        } else if let Some(name) = &field.ident {
             let usage = build_attr_usage_tokens(&name.to_string(), &field.ty, &field.attrs)?;
             attributes.push(usage);
         }
@@ -389,6 +395,7 @@ fn requirement_def(
     let goal = attrs.safety_goal.as_ref();
     let safety_goal = goal.map_or_else(none, SafetyGoal::model);
     let tbd = attrs.tbd(&item.attrs)?;
+    let (nested, checks) = (nested.model, nested.checks);
     Ok(quote! {
         impl ::sysml_dsl::ir::SysmlRequirement for #ident {
             fn requirement_def() -> ::sysml_dsl::ir::RequirementDef {
@@ -405,200 +412,12 @@ fn requirement_def(
                     require_constraints: #require,
                     assume_constraints: #assume,
                     refinements: ::std::vec![#(#refinements),*],
-                    nested_requirements: ::std::vec![],
+                    nested_requirements: ::std::vec![#(#nested),*],
                     tbd: #tbd,
                 }
             }
         }
-    })
-}
-
-impl ReqLinkArgs {
-    fn verify_stmt(&self) -> TokenStream {
-        let name = element_name(&self.req_path, "SysmlRequirementCore");
-        let by = quote_opt_str(&self.by);
-        quote!(::sysml_dsl::ir::VerifyStmt { requirement: #name, by: #by })
-    }
-}
-
-/// Expands `#[sysml::specification]` (a SysML v2 `requirement <name> { subject ...; requirement ...; satisfy ... by ...; }` usage).
-pub fn expand_specification(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let kv: KvArgs = syn::parse2(args)?;
-    let is_no_std = has_no_std_mode(&kv, &item.attrs);
-    let rcfg = reflect_cfg(is_no_std);
-    let doc = extract_doc(&item.attrs);
-    let sysml_name = extract_sysml_name_override(&item.attrs)?
-        .or_else(|| kv.get_str("name"))
-        .unwrap_or_else(|| lower_first(&item.ident.to_string()));
-
-    let mut subject: Option<(String, RefName)> = None;
-    let mut subject_check = quote!();
-    let mut satisfies = Vec::new();
-    let mut verifies = Vec::new();
-
-    for attr in &item.attrs {
-        if is_sysml_attr(attr, "subject") {
-            let skv: KvArgs = attr.parse_args()?;
-            let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
-            if let Some(sp) = skv.get_path("ty") {
-                subject_check = quote! { const _: fn() = || { ::sysml_dsl::core_contracts::assert_part_core::<#sp>(); }; };
-            }
-            if let Some(ty) = skv.get_type("ty") {
-                subject = Some((sname, ty));
-            }
-        } else if is_sysml_attr(attr, "satisfy") {
-            let s: ReqLinkArgs = attr.parse_args()?;
-            satisfies.push(s);
-        } else if is_sysml_attr(attr, "verify") {
-            let v: ReqLinkArgs = attr.parse_args()?;
-            verifies.push(v);
-        }
-    }
-
-    let mut nested_tokens = Vec::new();
-    let mut field_checks = Vec::new();
-    if let Fields::Named(fields) = &mut item.fields {
-        for field in &mut fields.named {
-            let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let fdoc = extract_doc(&field.attrs);
-            let fdoc_tok = quote_opt_str(&fdoc);
-            let mut fkv = KvArgs::default();
-            for a in &field.attrs {
-                if is_sysml_attr(a, "requirement_ref") {
-                    if let Meta::List(_) = &a.meta {
-                        fkv = a.parse_args()?;
-                    }
-                }
-            }
-            let fname_sysml = extract_sysml_name_override(&field.attrs)?
-                .or_else(|| fkv.get_str("name"))
-                .unwrap_or_else(|| snake_to_camel(&fname_rust));
-            let (ty_name, _, _) = analyze_rust_type(&field.ty);
-            let fty = &field.ty;
-            field_checks
-                .push(quote! { ::sysml_dsl::core_contracts::assert_requirement_core::<#fty>(); });
-            nested_tokens.push(quote! {
-                ::sysml_dsl::ir::RequirementUsage {
-                    short_name: ::std::option::Option::None,
-                    name: ::std::string::String::from(#fname_sysml),
-                    type_name: ::std::option::Option::Some(::std::string::String::from(#ty_name)),
-                    multiplicity: ::std::option::Option::None,
-                    subsets: ::std::vec![],
-                    doc: #fdoc_tok,
-                    subject: ::std::option::Option::None,
-                    nested_requirements: ::std::vec![],
-                    satisfies: ::std::vec![],
-                    verifies: ::std::vec![],
-                    attributes: ::std::vec![],
-                }
-            });
-            field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
-        }
-    }
-
-    let mut sat_tokens = Vec::new();
-    let mut sat_checks = Vec::new();
-    for s in &satisfies {
-        let rpath = &s.req_path;
-        let by_tok = quote_opt_str(&s.by);
-        let asserted = s.asserted;
-        let req_expr = if let Some(raw) = &s.raw_req_name {
-            quote!(::std::string::String::from(#raw))
-        } else {
-            element_name(rpath, "SysmlRequirementCore")
-        };
-        if let Some(b) = s.bindings.first() {
-            return Err(syn::Error::new_spanned(
-                &b.req_field,
-                "bind(...) is only supported in #[sysml::satisfy] on a #[sysml::part] (the satisfying design)",
-            ));
-        }
-        let is_typed = s.raw_req_name.is_none();
-        sat_tokens.push(quote! {
-            ::sysml_dsl::ir::SatisfyStmt {
-                asserted: #asserted,
-                is_typed: #is_typed,
-                name: ::std::option::Option::None,
-                requirement: #req_expr,
-                by: #by_tok,
-                bindings: ::std::vec![],
-            }
-        });
-        let id_check = if let Some(exp_id) = &s.expected_id {
-            quote! {
-                const _: () = {
-                    if !::sysml_dsl::core_contracts::const_str_eq(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::REQ_ID, #exp_id) {
-                        panic!("SysML requirement ID mismatch in #[sysml::satisfy]");
-                    }
-                };
-            }
-        } else {
-            quote!()
-        };
-        sat_checks.push(quote! {
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#rpath>(); };
-            #id_check
-        });
-    }
-
-    let mut ver_tokens = Vec::new();
-    let mut ver_checks = Vec::new();
-    for v in &verifies {
-        let rpath = &v.req_path;
-        ver_tokens.push(v.verify_stmt());
-        ver_checks.push(quote! {
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#rpath>(); };
-        });
-    }
-
-    crate::tbd::reject_tbd(&item.attrs, "specification")?;
-    item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    let ident = &item.ident;
-    let doc_tok = quote_opt_str(&doc);
-    let subj_tok = match subject {
-        Some((sn, st)) => quote! {
-            ::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
-                name: ::std::string::String::from(#sn),
-                type_name: ::std::string::String::from(#st),
-            })
-        },
-        None => quote!(::std::option::Option::None),
-    };
-
-    Ok(quote! {
-        #item
-
-        impl ::sysml_dsl::core_contracts::SysmlRequirementCore for #ident {
-            type Subject = ::sysml_dsl::core_contracts::AnySubject;
-            const REQ_ID: &'static str = "";
-            const SYSML_NAME: &'static str = #sysml_name;
-        }
-
-        #rcfg
-        impl #ident {
-            pub fn requirement_usage() -> ::sysml_dsl::ir::RequirementUsage {
-                ::sysml_dsl::ir::RequirementUsage {
-                    short_name: ::std::option::Option::None,
-                    name: ::std::string::String::from(#sysml_name),
-                    type_name: ::std::option::Option::None,
-                    multiplicity: ::std::option::Option::None,
-                    subsets: ::std::vec![],
-                    doc: #doc_tok,
-                    subject: #subj_tok,
-                    nested_requirements: ::std::vec![#(#nested_tokens),*],
-                    satisfies: ::std::vec![#(#sat_tokens),*],
-                    verifies: ::std::vec![#(#ver_tokens),*],
-                    attributes: ::std::vec![],
-                }
-            }
-        }
-
-        const _: fn() = || {
-            #(#field_checks)*
-        };
-        #subject_check
-        #(#sat_checks)*
-        #(#ver_checks)*
+        const _: fn() = || { #(#checks)* };
     })
 }
 
@@ -626,28 +445,8 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
     }
 
     let ident = &item.ident;
-    let mut ver_tokens = Vec::new();
-    let mut ver_impls = Vec::new();
-    for v in &verifies {
-        let rpath = &v.req_path;
-        ver_tokens.push(v.verify_stmt());
-        let id_check = if let Some(exp_id) = &v.expected_id {
-            quote! {
-                const _: () = {
-                    if !::sysml_dsl::core_contracts::const_str_eq(<#rpath as ::sysml_dsl::core_contracts::SysmlRequirementCore>::REQ_ID, #exp_id) {
-                        panic!("SysML requirement ID mismatch in #[sysml::verify]");
-                    }
-                };
-            }
-        } else {
-            quote!()
-        };
-        ver_impls.push(quote! {
-            impl ::sysml_dsl::core_contracts::Verifies<#rpath> for #ident {}
-            const _: fn() = || { ::sysml_dsl::core_contracts::assert_requirement_core::<#rpath>(); };
-            #id_check
-        });
-    }
+    let verifies = crate::part::verifies(ident, &verifies);
+    let (verify, verify_checks) = (verifies.model, verifies.checks);
 
     crate::tbd::reject_tbd(&item.attrs, "verification")?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
@@ -676,12 +475,12 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
                     name: ::std::string::String::from(#sysml_name),
                     doc: #doc_tok,
                     subject: #subj_tok,
-                    verifies: ::std::vec![#(#ver_tokens),*],
+                    verifies: ::std::vec![#(#verify),*],
                 }
             }
         }
 
-        #(#ver_impls)*
+        #(#verify_checks)*
     })
 }
 

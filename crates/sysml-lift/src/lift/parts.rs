@@ -30,6 +30,33 @@ impl LifterCtx {
         }
     }
 
+    /// `@Risk { level = 2.0; }`: a kind of metadata, and values for its attributes.
+    pub(super) fn metadata(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> Option<MetadataUsage> {
+        let is_about =
+            matches!(&u.detail, ast::UsageDetail::Metadata { about } if !about.is_empty());
+        let (Some(type_name), None, false) = (type_of(u), &u.declaration.id.name, is_about) else {
+            let detail = "metadata with a name, about something else, or of no type";
+            self.not_lifted(at, m, "metadata", detail);
+            return None;
+        };
+        let value = |m: &ast::Member| match &m.kind {
+            ast::MemberKind::Usage(v) if v.body.is_none() => {
+                let name = name_of(&v.declaration.id);
+                let name = name.or_else(|| all_redefines(&v.declaration).into_iter().next())?;
+                Some((name, value_of(v)?.clone()))
+            }
+            _ => None,
+        };
+        self.check_body(at, "metadata", u, |m| value(m).is_some());
+        let values = u.body.iter().flatten().filter_map(value).collect();
+        Some(MetadataUsage { type_name, values })
+    }
+
     /// As [`Self::check_body`] for a body of documentation, attributes and some metadata, and the
     /// same for the attributes in it.
     pub(super) fn check_attributes(
@@ -52,10 +79,19 @@ impl LifterCtx {
         }
     }
 
-    pub(super) fn attribute(&mut self, at: Place, u: &ast::Usage) -> AttributeUsage {
+    /// `m` is the member that holds `u`.
+    pub(super) fn attribute(
+        &mut self,
+        at: Place,
+        m: &ast::Member,
+        u: &ast::Usage,
+    ) -> AttributeUsage {
         self.stats.attributes += 1;
         self.check_attributes(at, "attribute", u, is_attribute_metadata);
-        lift_attribute_usage(u)
+        AttributeUsage {
+            is_private: m.visibility == Some(ast::Visibility::Private),
+            ..lift_attribute_usage(u)
+        }
     }
 
     pub(super) fn item(
@@ -79,9 +115,10 @@ impl LifterCtx {
         u: &ast::Usage,
     ) -> ConnectionUsage {
         self.stats.connections += 1;
-        self.check_attributes(at, "connection", u, is_tbd_metadata);
-        if matches!(&u.detail, ast::UsageDetail::Connector { ends } if ends.len() > 2) {
-            let detail = "connection with more than two ends: only the first two are kept";
+        let is_read = |u: &ast::Usage| is_tbd_metadata(u) || end_target(u).is_some();
+        self.check_attributes(at, "connection", u, is_read);
+        if connection_ends(u).len() == 1 {
+            let detail = "connection with one end, which is not kept";
             self.not_lifted(at, m, member_kind_label(&m.kind), detail);
         }
         lift_connection_usage(u)
@@ -98,7 +135,7 @@ impl LifterCtx {
         m: &ast::Member,
         u: &ast::Usage,
     ) -> Option<AllocationUsage> {
-        self.check_body(at, "allocation", u, |_| false);
+        self.check_body(at, "allocation", u, is_doc);
         let allocation = lift_allocation(u);
         if allocation.is_none() {
             let detail = "allocation without `allocate X to Y`";

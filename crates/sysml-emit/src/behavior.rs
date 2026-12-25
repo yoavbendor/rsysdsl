@@ -1,11 +1,11 @@
 //! Action bodies as SysML v2 text.
 
 use std::fmt::Write;
-use sysml_ir::{ActionNode, Argument, BodyStep, Direction, Formula};
+use sysml_ir::{ActionNode, ActionStep, ActionUsage, Argument, BodyStep, Formula};
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
-use crate::text::{format_ref, indent};
+use crate::text::{emit_doc, format_ref, indent};
 
 /// The members of an action body, one per line.
 pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {
@@ -19,11 +19,7 @@ pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {
 /// `in x = value;` for each parameter that is bound.
 pub(crate) fn emit_arguments(arguments: &[Argument], level: usize, out: &mut String) {
     for a in arguments {
-        let dir = match a.direction {
-            Direction::In => "in",
-            Direction::Out => "out",
-            Direction::InOut => "inout",
-        };
+        let dir = a.direction.keyword();
         let name = escape_sysml_name(&a.name);
         let _ = writeln!(out, "{}{dir} {name} = {};", indent(level), a.value);
     }
@@ -122,27 +118,83 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
             let trigger = trigger.as_ref().map_or(String::new(), |t| format!(" {t}"));
             writeln!(out, "accept{what}{trigger}{};", opt("via", via))
         }
-        ActionNode::Perform {
-            name,
-            type_name,
-            arguments,
-            body,
-        } => {
-            out.push_str("action");
-            if !name.is_empty() {
-                let _ = write!(out, " {}", escape_sysml_name(name));
-            }
-            if let Some(t) = type_name {
-                let _ = write!(out, " : {}", escape_qualified(t));
-            }
-            if arguments.is_empty() && body.is_empty() {
-                writeln!(out, ";")
-            } else {
-                out.push_str(" {\n");
-                emit_arguments(arguments, level + 1, out);
-                emit_body(body, level + 1, out);
-                writeln!(out, "{}}}", indent(level))
-            }
+        ActionNode::Perform(usage) => {
+            let has_body = emit_action_head(usage, level, out);
+            writeln!(out, "{}", if has_body { "" } else { ";" })
         }
     };
+}
+
+/// The action without the end of the line; `true` when it has a body.
+pub(crate) fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
+    if let Some(reference) = &a.references {
+        out.push_str(&format_ref(reference));
+    } else {
+        out.push_str("action");
+        if !a.name.is_empty() {
+            let _ = write!(out, " {}", escape_sysml_name(&a.name));
+        }
+    }
+    if let Some(mult) = &a.multiplicity {
+        let _ = write!(out, "{}", mult.render());
+    }
+    if let Some(ty) = &a.type_name {
+        let _ = write!(out, " : {}", escape_qualified(ty));
+    }
+    if !a.subsets.is_empty() {
+        let joined: Vec<_> = a.subsets.iter().map(|s| format_ref(s)).collect();
+        let _ = write!(out, " :> {}", joined.join(", "));
+    }
+    if !a.redefines.is_empty() {
+        let joined = a
+            .redefines
+            .iter()
+            .map(|r| format_ref(r))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(out, " :>> {joined}");
+    }
+    if a.doc.is_none()
+        && !a.has_initial_start
+        && a.steps.is_empty()
+        && !a.has_done
+        && a.body.is_empty()
+        && a.arguments.is_empty()
+    {
+        return false;
+    }
+    let _ = writeln!(out, " {{");
+    emit_doc(&a.doc, level + 1, out);
+    emit_arguments(&a.arguments, level + 1, out);
+    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
+    emit_body(&a.body, level + 1, out);
+    let _ = write!(out, "{}}}", indent(level));
+    true
+}
+
+pub(crate) fn emit_steps(
+    start: bool,
+    steps: &[ActionStep],
+    done: bool,
+    level: usize,
+    out: &mut String,
+) {
+    let ind = indent(level);
+    if start {
+        let _ = writeln!(out, "{ind}first start;");
+    }
+    for step in steps {
+        let then_kw = if step.is_then { "then " } else { "" };
+        let _ = write!(out, "{ind}{then_kw}action");
+        if !step.name.is_empty() {
+            let _ = write!(out, " {}", escape_sysml_name(&step.name));
+        }
+        if let Some(ty) = &step.type_name {
+            let _ = write!(out, " : {}", escape_qualified(ty));
+        }
+        let _ = writeln!(out, ";");
+    }
+    if done {
+        let _ = writeln!(out, "{ind}then done;");
+    }
 }

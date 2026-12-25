@@ -1225,4 +1225,44 @@ mode.deadline_s(&kettle); // when the next `after` is due, for an event-driven s
 
 `rustc` checks the paths, that a flow carries the item its ends have, and that both sides of a `bind` have one type. A complete compiled example: [`crates/sysml-dsl/tests/structure.rs`](../../../../crates/sysml-dsl/tests/structure.rs).
 
-`rsysdsl lift` writes all these forms from SysML. What has no Rust form is listed as left out, never dropped without a word: attributes inside attributes (units defined in the model), attributes of an attribute, connections with ends of their own, `calc` usages, views, `metadata def` other than the built-in ones, and abstract flows.
+### The same details as SysML
+
+A SysML usage can say more than its type: values, attributes of its own, how many. These forms are for a
+model that already says so (`rsysdsl lift` writes them). In a new model a type of its own is easier to read.
+
+**`set(..)` and `attrs(..)`** stand for the `{ .. }` of a usage. `set(speed = 5.0)` gives a value to an attribute that the type
+has (`rustc` checks the name, the type and the unit); `attrs(peak(ty = "Real", unit = "A"))` adds one that Rust has no field for. Both work in
+`attr`, `port`, `part`, `connect`, `flows`, `requirement_ref` and `specification`, and `set` also in `metadata` and `satisfy`.
+
+| SysML | Rust |
+| --- | --- |
+| `port :>> eth { :>> speed = 5.0; }` | `#[sysml::port(redefines = "eth", set(speed = 5.0))]` |
+| `port :>> gate : Fast;` / `port third :> other;` | `retyped` / `subsets = "other", inherited_type` in `#[sysml::port(..)]` |
+| `out item b[2] : Stone;` in a port | `#[sysml::out(mult = "2")]`; in a part `#[sysml::item(direction = "out", mult = "2")]` |
+| `in attribute torque : Real;` | `#[sysml::attr(direction = "in")]` |
+| `connection d : Drive connect one ::> a to two ::> b;` | `#[sysml::connect(name = "d", connection = Drive, from = a, to = b, from_end = "one", to_end = "two")]` |
+| `connection connect (a, b, c);` | `#[sysml::connect(from = a, to = b, end(c))]`, with a name `end(three = c)` |
+| `abstract connection links : Drive[0..*];` | `#[sysml::connect(name = "links", connection = Drive, abstract, no_ends, mult = "[0..*]")]` |
+| `metadata def Risk { attribute level : Real; }` | `#[sysml::metadata_def] pub struct Risk { .. }` |
+| `@Risk { level = 2.0; }` in a part | `#[sysml::metadata(Risk, set(level = 2.0))]` on the part; one from a library by name: `metadata("ModelingMetadata::Rationale", ..)` |
+| `view def Table;` / `view wheels : Table;` | `#[sysml::view(def)]` / `#[sysml::view(name = "wheels", ty = Table)]` on a struct |
+| `calc ln : Log;` | `#[sysml::calc(usage, name = "ln", ty = "Log")]` |
+| `perform action turn[2] : Turn { in speed = 1.5; }` | `#[sysml::perform(turn: Turn, mult = "2", with(speed = 1.5))]` |
+| `perform action blink { first start; then ..; then done; }` | `#[sysml::perform(blink, steps = Blink)]`, the steps in a struct or a function with `#[sysml::action(inline)]` |
+| steps in no order; no `first start;` or `then done;` | `#[sysml::step(rest, unordered)]`; `no_start`, `no_done` |
+| `requirement light : MaxMass { .. }` in a part or a requirement | `#[sysml::requirement_ref(name = "light", id = "R-1")] pub light: MaxMass`; without a definition `#[sysml::specification(inline, ..)]` |
+| `satisfy requirement heavy : MaxMass by box { :>> limit = 2.5; }` | in a part `#[sysml::satisfy(MaxMass, name = "heavy", set(limit = 2.5))]`, in a package `#[sysml::satisfy(requirement = "MaxMass", typed, by = "box", set(limit = 2.5))]` |
+| a unit that the model defines (`attribute parsec : Real;`) | `unit = "parsec", model_unit` in `attr` |
+
+A complete compiled example: the `rover` module in [`crates/sysml-dsl/tests/structure.rs`](../../../../crates/sysml-dsl/tests/structure.rs). Every form at once, as SysML: the
+models in [`crates/sysml-lift/tests/models`](../../../../crates/sysml-lift/tests/models), which `structure_roundtrip.rs` takes to Rust and back.
+
+### What `lift` still reports
+
+`rsysdsl lift` drops nothing without a word. Two lists say what is missing:
+
+- `unsupported`: SysML that is not read. `dependency` other than a refinement, `assert constraint` in a part, a state or a succession in a part that
+  only declares it, a flow in the body of an interface or a connection, `occurrence` and `individual` usages, an action that a package declares as a usage, `in x : T;` without a keyword in a port, one connection end alone, and small words the
+  model has no place for (`derived`, `constant`, `protected`, `abstract` of a part usage, `<shortName>` of a part, ...).
+- `rust_dropped`: read, but not written in Rust. What Rust cannot run stays out: a state machine with states inside states or with parallel
+  states, an action body without an order. So do two definitions whose names become one Rust name, and TBDs of one attribute with different owners.

@@ -117,92 +117,60 @@ fn fixture(dir: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every fact comes back, but for those of a construct in `reported`; nothing new appears.
-fn check(name: &str, dir: &str, reported: &[&str]) {
-    check_units(name, &fixture(dir), reported);
+/// The same model comes back, line by line, and nothing is reported as left out.
+fn check(name: &str, dir: &str) {
+    check_units(name, &fixture(dir), &[]);
 }
 
-fn check_units(name: &str, units: &[(String, String)], reported: &[&str]) {
+/// `renamed` are the lines that say the same with another name for it: `- before`, `+ after`.
+fn check_units(name: &str, units: &[(String, String)], renamed: &[&str]) {
     let Lost {
         facts,
         lines,
-        mut reports,
+        reports,
     } = lost(name, units);
-    if reported.is_empty() {
-        assert!(lines.is_empty(), "the text is not the same: {lines:#?}");
+    assert!(reports.is_empty(), "the generator leaves out {reports:#?}");
+    assert_eq!(lines, renamed, "the text is not the same");
+    if renamed.is_empty() {
+        assert!(facts.is_empty(), "lost or added: {facts:#?}");
     }
-    reports.dedup();
-    assert_eq!(reports, reported, "what the generator says it leaves out");
-    let names = reported.iter().map(|r| r.split_once(' ').unwrap().1);
-    let owners: Vec<(&str, &str)> = names.map(|n| n.split_once('/').unwrap()).collect();
-    let silent: Vec<&String> = facts
-        .iter()
-        .filter(|f| {
-            f.starts_with('+') || !owners.iter().any(|(o, n)| f.contains(o) && f.contains(n))
-        })
-        .collect();
-    assert!(
-        silent.is_empty(),
-        "lost or added without a report: {silent:#?}"
-    );
 }
 
 #[test]
 fn whole_apollo_corpus() {
-    const UNITS: &str = "CoSMAQuantitiesAndUnitsPackage";
-    // Definitions of units have attributes inside attributes; the connections have ends of
-    // their own.
-    let reported = [
-        "connection_detail Mission/capabilityToGoals".to_string(),
-        format!("attribute_usage {UNITS}/per cent"),
-        format!("attribute_usage {UNITS}/kilonewton"),
-        format!("attribute_usage {UNITS}/kilopascal"),
-        format!("attribute_usage {UNITS}/meganewton"),
-        format!("attribute_usage {UNITS}/standardgravity"),
-        format!("attribute_usage {UNITS}/kilobyte"),
-        format!("attribute_usage {UNITS}/year"),
-        "attribute_detail CurrencyUnit/currencyPF".to_string(),
-        "attribute_detail CurrencyUnit/".to_string(),
-        format!("calc_usage {UNITS}/naturalLogarithm"),
-        "view CoSMAViewsPackage/RequirementsTableView".to_string(),
-        "connection_detail Apollo11Mission/".to_string(),
+    // Two definitions are called `PlanetaryProtection`: the Rust form says which one is meant.
+    let renamed = [
+        "+ #refinement dependency CapabilitiesPackage::PlanetaryProtection to StakeholderNeedsPackage::PlanetaryProtection;",
+        "- #refinement dependency PlanetaryProtection to 'SHN-N006';",
+        "+ part planetaryProtection : CapabilitiesPackage::PlanetaryProtection :> requiredCapabilites;",
+        "- part planetaryProtection : PlanetaryProtection :> requiredCapabilites;",
     ];
-    let reported: Vec<&str> = reported.iter().map(String::as_str).collect();
-    check("whole-apollo", "apollo-11-sysml-v2", &reported);
+    check_units("whole-apollo", &fixture("apollo-11-sysml-v2"), &renamed);
 }
 
 #[test]
 fn omg_vehicle() {
-    check("omg-vehicle", "omg-vehicle", &[]);
+    check("omg-vehicle", "omg-vehicle");
 }
 
 /// A law, a state machine and actions with values of enumerations and words of SysML as names.
 #[test]
 fn laws_and_enumerations() {
-    check("laws", "laws", &[]);
+    check("laws", "laws");
 }
 
 /// The network library: the switch's controller and everything it is made of.
 #[test]
 fn network_library() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sysml-net/sysml/SysmlStdNet.sysml");
-    let units = [(
-        "SysmlStdNet.sysml".to_string(),
-        std::fs::read_to_string(file).unwrap(),
-    )];
-    let reported = [
-        "flow SysmlStdNet/streams",
-        "attribute_detail SwitchManagement/ptpReceive",
-        "attribute_detail SwitchManagement/ptpTransmit",
-        "attribute_detail SwitchManagement/timestampRead",
-        "attribute_detail SwitchManagement/servoUpdate",
-        "attribute_detail SwitchManagement/tableWrite",
-        "attribute_detail SwitchManagement/flashSectorWrite",
-        "attribute_detail Bridge/fabricLatency",
-        "metadata_def SysmlStdNet/StreamMetadata",
-        "metadata_def SysmlStdNet/Probe",
-    ];
-    check_units("std-net", &units, &reported);
+    check_file("std-net", "sysml-net/sysml/SysmlStdNet.sysml");
+}
+
+/// A network that uses the library, with the library.
+#[test]
+fn network_example() {
+    let units = ["SysmlStdNet", "NetSensorsRef"]
+        .map(|name| file(name, &format!("sysml-net/sysml/{name}.sysml")));
+    check_units("net-sensors", &units, &[]);
 }
 
 /// One of our own example models, with its state machines, actions and safety metadata.
@@ -241,6 +209,40 @@ fn example_px4() {
     example("px4", &px4_fmuv6x::build_cycle4_model());
 }
 
+/// `path` in `crates/`, as a model of its own.
+/// A file in `crates`, as a unit called `name`.
+fn file(name: &str, path: &str) -> (String, String) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
+    let text = std::fs::read_to_string(file).unwrap();
+    (format!("{name}.sysml"), text)
+}
+
+fn check_file(name: &str, path: &str) {
+    check_units(name, &[file(name, path)], &[]);
+}
+
+/// Every form of what stands in the `{ ... }` of a usage, and of the definitions around it.
+#[test]
+fn every_detail() {
+    check_file("details", "sysml-lift/tests/models/every_detail.sysml");
+}
+
+#[test]
+fn every_definition() {
+    check_file(
+        "everything",
+        "sysml-lift/tests/models/every_definition.sysml",
+    );
+}
+
+#[test]
+fn requirement_usages() {
+    check_file(
+        "requirement-usages",
+        "sysml-lift/tests/models/requirement_usages.sysml",
+    );
+}
+
 /// The ends of a connection definition, what is not an end, and what it specializes.
 #[test]
 fn connection_definitions() {
@@ -262,4 +264,30 @@ fn connection_definitions() {
         assert!(written.contains(line), "{line} is not in\n{written}");
     }
     check_units("connection-def", &units, &[]);
+}
+
+/// Between ports of one type, `~` or not, the ends are paths that `rustc` checks; elsewhere text.
+#[test]
+fn connected_ports_stay_checked() {
+    let text = "package M {
+        port def Power;
+        part def Cell { port out1 : Power; }
+        part def Motor { port in1 : ~Power; }
+        part def Car {
+            part cell : Cell;
+            part motor : Motor;
+            connection connect cell.out1 to motor.in1;
+            connection connect cell to motor;
+        }
+    }";
+    let units = [("m.sysml".to_string(), text.to_string())];
+    let model = lift_sysml_units(&units).model;
+    let (rust, _) = generate_rust_dsl_with_drops(&model, &CodegenOptions::default());
+    for ends in [
+        "from = cell.out1, to = motor.in1",
+        "from = \"cell\", to = \"motor\"",
+    ] {
+        assert!(rust.contains(ends), "`{ends}` is not in\n{rust}");
+    }
+    check_units("connected-ports", &units, &[]);
 }

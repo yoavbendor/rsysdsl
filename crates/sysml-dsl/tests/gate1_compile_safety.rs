@@ -42,6 +42,8 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/flow_wrong_field.rs");
     t.compile_fail("tests/ui/flow_wrong_path.rs");
     t.compile_fail("tests/ui/bind_wrong_type.rs");
+    t.compile_fail("tests/ui/in_place_details.rs");
+    t.compile_fail("tests/ui/usage_wrong_keys.rs");
     t.compile_fail("tests/ui/state_unmodeled_action.rs");
     t.compile_fail("tests/ui/transition_triggers.rs");
     // ISO 26262 safety contracts (Track C)

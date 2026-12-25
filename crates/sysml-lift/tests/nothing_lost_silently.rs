@@ -26,10 +26,148 @@ const LOSSES: &[(&str, &str)] = &[
     ("calc parameter", "calc def C { in x : Real { part Lost; } return : Real; }"),
     ("third end", "part def P { part a; part b; part Lost; connection connect (a, b, Lost.x); }"),
     ("dependency", "part def A; part def B; part def P { dependency from A to B, Lost; }"),
+    ("one end", "part def P { connection { end a ::> Lost; } }"),
+    ("allocation doc", "part def P { part a; part b; allocate a to b { doc /* Lost */ } }"),
+    ("allocation doc in a package", "part a; part b; allocate a to b { doc /* Lost */ }"),
+    ("satisfy value", "requirement def R { attribute v; } part b; satisfy requirement : R by b { attribute :>> v = Lost; }"),
+    ("verification subject", "part def Lost; verification def V { subject s : Lost; }"),
+    ("requirement in a part", "requirement def R; part def P { requirement Lost : R { doc /* Lost */ } }"),
+    ("exhibit doc", "state def S; part def P { exhibit state s : S { doc /* Lost */ } }"),
+    ("name of an end", "part def P { part a; part b; connection connect Lost ::> a to b; }"),
     ("nested attribute", "part def P { attribute a { attribute b { part Lost; } } }"),
     ("attribute of a connection", "connection def C { attribute x = Lost; }"),
+    ("metadata", "metadata def D; part def P { @D { part Lost; } }"),
+    ("metadata with a name", "metadata def D; part def P { @Lost : D; }"),
+    ("metadata about", "metadata def D; part def P { part a; part Lost; @D about Lost; }"),
+    ("view def", "view def V { part Lost; }"),
     ("subject", "part def D; requirement def R { subject s : D { part Lost; } }"),
 ];
+
+/// Each member has words that the model may have no place for.
+const WORDS: &[(&str, &str)] = &[
+    (
+        "ordered",
+        "part def D; part def P { part a[2] ordered : D; }",
+    ),
+    (
+        "nonunique",
+        "part def D; part def P { part a[2] nonunique : D; }",
+    ),
+    ("ordered", "part def P { attribute a[2] ordered : Real; }"),
+    (
+        "nonunique",
+        "part def P { attribute a[2] nonunique : Real; }",
+    ),
+    (
+        "ordered",
+        "item def I; part def P { item a[2] ordered : I; }",
+    ),
+    (
+        "ordered",
+        "port def I; part def P { port a[2] ordered : I; }",
+    ),
+    ("derived", "part def P { derived attribute a : Real; }"),
+    ("constant", "part def P { constant attribute a : Real; }"),
+    ("abstract", "part def P { abstract attribute a : Real; }"),
+    (
+        "abstract",
+        "part def D; part def P { abstract part a : D; }",
+    ),
+    (
+        "abstract",
+        "port def D; part def P { abstract port a : D; }",
+    ),
+    ("abstract", "abstract item def P;"),
+    ("abstract", "abstract attribute def P;"),
+    ("abstract", "abstract calc def P;"),
+    ("abstract", "abstract analysis def P;"),
+    ("abstract", "abstract verification def P;"),
+    ("abstract", "abstract metadata def P;"),
+    ("abstract", "abstract view def P;"),
+    ("abstract", "abstract state def P;"),
+    ("abstract", "abstract connection def P;"),
+    ("abstract", "abstract requirement def P;"),
+    ("abstract", "requirement def R; abstract requirement r : R;"),
+    ("individual", "individual item def P;"),
+    ("individual", "individual part def P;"),
+    ("ref", "part def P { ref attribute a : Real; }"),
+    ("ref", "item def I; part def P { ref item a : I; }"),
+    ("ref", "port def I; part def P { ref port a : I; }"),
+    ("in", "part def D; part def P { in part a : D; }"),
+    ("out", "port def D; part def P { out port a : D; }"),
+    ("in", "part def P { in attribute a : Real; }"),
+    ("private", "part def D; part def P { private part a : D; }"),
+    ("protected", "part def P { protected attribute a : Real; }"),
+    ("private", "private part def P;"),
+    (
+        "private",
+        "part def P { attribute a { private attribute b : Real; } }",
+    ),
+    ("short", "part def <short> P;"),
+    ("short", "part def P { part <short> a; }"),
+    ("short", "part def P { port <short> a; }"),
+    ("short", "part def P { attribute <short> a; }"),
+    ("short", "item def <short> P;"),
+    ("short", "port def <short> P;"),
+    ("short", "attribute def <short> P;"),
+    ("short", "action def <short> P;"),
+    ("short", "state def <short> P;"),
+    ("short", "calc def <short> P;"),
+    ("short", "enum def <short> P;"),
+    ("short", "enum def P { enum <short> a; }"),
+    ("short", "interface def <short> P;"),
+    ("short", "verification def <short> P;"),
+    ("short", "requirement def R; requirement <short> r : R;"),
+    (
+        "crosses",
+        "part def D; connection def C { end a : D crosses b.c; end b : D; }",
+    ),
+    ("all", "part def D; private import all D::*;"),
+    ("default", "part def P { attribute a : Real default 2.0; }"),
+    (
+        "cardinality",
+        "part def P { part a; part b; connection connect [3] a to b; }",
+    ),
+    ("about", "comment about D /* text */ part def D;"),
+    ("terminate", "action def A { terminate; }"),
+    ("parallel", "state def S parallel { state a; state b; }"),
+    (
+        "assume",
+        "requirement def R { assume constraint { 1 < 2 } }",
+    ),
+    ("concern", "concern def C;"),
+    ("frame", "concern c; requirement def R { frame c; }"),
+    ("actor", "part def D; requirement def R { actor a : D; }"),
+    (
+        "stakeholder",
+        "part def D; requirement def R { stakeholder a : D; }",
+    ),
+    ("expose", "part def D; view v { expose D; }"),
+    ("render", "rendering r; view v { render r; }"),
+    ("alias", "part def D; alias E for D;"),
+    ("variation", "variation part def D { variant part a; }"),
+    ("language", "part def D { language \"x\" /* text */ }"),
+    ("locale", "part def D { doc locale \"en\" /* text */ }"),
+    (
+        "message",
+        "part def P { part a; part b; message m from a to b; }",
+    ),
+];
+
+/// A word such as `ordered` is written again, or it is on the list of what was not read.
+#[test]
+fn no_word_is_dropped_silently() {
+    let is_silent = |(word, member): &&(&str, &str)| {
+        let report = lift_sysml_source("m.sysml", &format!("package M {{ {member} }}"));
+        let errors = &report.parse_errors;
+        assert!(errors.is_empty(), "{member}: {errors:?}");
+        let written = sysml_emit::emit_model(&report.model);
+        let mut words = written.split(|c: char| !c.is_alphanumeric());
+        !words.any(|w| w == *word) && report.unsupported.is_empty()
+    };
+    let silent: Vec<_> = WORDS.iter().filter(is_silent).collect();
+    assert!(silent.is_empty(), "lost without a word: {silent:#?}");
+}
 
 #[test]
 fn what_is_not_lifted_is_listed() {

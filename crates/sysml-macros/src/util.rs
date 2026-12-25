@@ -2,6 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned, ToTokens};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -9,6 +10,8 @@ use syn::{
     Attribute, Expr, ExprLit, GenericArgument, Ident, Lit, Meta, Path, PathArguments, Token, Type,
 };
 use sysml_core::units::CONVERSIONS;
+
+use crate::in_place::InPlace;
 
 /// Extract concatenated Rust `///` doc comments from attributes, if any.
 pub fn extract_doc(attrs: &[Attribute]) -> Option<String> {
@@ -247,6 +250,13 @@ pub fn unwrap_container_type(ty: &Type) -> Option<Type> {
     }
 }
 
+/// The multiplicity given as an argument, or else that of the Rust type.
+pub fn multiplicity(args: &KvArgs, rust: Option<Multiplicity>) -> Option<Multiplicity> {
+    args.get_str("mult")
+        .map(|m| parse_multiplicity_str(&m))
+        .or(rust)
+}
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
 pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
@@ -366,6 +376,17 @@ pub struct KvArgs {
     pub exprs: Vec<(String, Expr)>,
     /// Compile-time unit conversions parsed from `<num> * <CONST>` (`(key, expected_si_unit, const_name, span)`).
     pub conv_units: Vec<(String, &'static str, String, proc_macro2::Span)>,
+    /// `set(..)` and `attrs(..)`, which only [`WithBody`] reads.
+    pub body: InPlace,
+}
+
+/// The arguments of a usage that can have attributes in place: `set(..)` and `attrs(..)`.
+pub struct WithBody(pub KvArgs);
+
+impl Parse for WithBody {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        KvArgs::read(input, true).map(Self)
+    }
 }
 
 fn format_si_value(v: f64) -> String {
@@ -437,80 +458,76 @@ pub fn ensure_default_derives(item: &mut syn::ItemStruct, include_default: bool)
 
 impl Parse for KvArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        Self::read(input, false)
+    }
+}
+
+impl KvArgs {
+    fn read(input: ParseStream, with_body: bool) -> syn::Result<Self> {
         let mut out = KvArgs::default();
         while !input.is_empty() {
-            let key: Ident = if input.peek(Token![abstract]) {
-                let tok: Token![abstract] = input.parse()?;
-                Ident::new("abstract", tok.span)
-            } else if input.peek(Token![ref]) {
-                let tok: Token![ref] = input.parse()?;
-                Ident::new("ref", tok.span)
-            } else if input.peek(Token![type]) {
-                let tok: Token![type] = input.parse()?;
-                Ident::new("type", tok.span)
+            let key = input.call(Ident::parse_any)?;
+            if with_body && out.body.read(&key, input)? {
+                // `set(..)` or `attrs(..)`.
+            } else if input.parse::<Option<Token![=]>>()?.is_some() {
+                out.value(key.to_string(), input)?;
             } else {
-                input.parse()?
-            };
-            let key_str = key.to_string();
-            if input.peek(Token![=]) {
-                let _eq: Token![=] = input.parse()?;
-                if !is_simple_value(input) {
-                    out.exprs.push((key_str, input.parse()?));
-                    if input.peek(Token![,]) {
-                        let _comma: Token![,] = input.parse()?;
-                    }
-                    continue;
-                }
-                if input.peek(syn::LitStr) {
-                    let s: syn::LitStr = input.parse()?;
-                    out.str_spans.push((key_str.clone(), s.span()));
-                    out.strings.push((key_str, s.value()));
-                } else if input.peek(syn::LitBool) {
-                    let b: syn::LitBool = input.parse()?;
-                    out.strings.push((key_str, b.value.to_string()));
-                } else if input.peek(syn::LitInt) || input.peek(syn::LitFloat) {
-                    let (raw_s, num_val) = if input.peek(syn::LitFloat) {
-                        let n: syn::LitFloat = input.parse()?;
-                        (n.to_string(), n.base10_parse::<f64>()?)
-                    } else {
-                        let n: syn::LitInt = input.parse()?;
-                        (n.to_string(), n.base10_parse::<f64>()?)
-                    };
-                    if input.peek(Token![*]) {
-                        let _star: Token![*] = input.parse()?;
-                        let unit_id: Ident = input.parse()?;
-                        let cname = unit_id.to_string();
-                        let known = CONVERSIONS.iter().find(|(name, ..)| *name == cname);
-                        let Some((_, factor, si_unit)) = known else {
-                            let names: Vec<&str> = CONVERSIONS.iter().map(|c| c.0).collect();
-                            return Err(syn::Error::new(
-                                unit_id.span(),
-                                format!(
-                                    "unknown compile-time unit conversion constant `{cname}`\n\
-                                     help: supported constants: {}",
-                                    names.join(", ")
-                                ),
-                            ));
-                        };
-                        out.conv_units
-                            .push((key_str.clone(), si_unit, cname, unit_id.span()));
-                        out.strings
-                            .push((key_str, format_si_value(num_val * factor)));
-                    } else {
-                        out.strings.push((key_str, raw_s));
-                    }
-                } else {
-                    let p: Path = input.parse()?;
-                    out.paths.push((key_str, p));
-                }
-            } else {
-                out.flags.push(key_str);
+                out.flags.push(key.to_string());
             }
-            if input.peek(Token![,]) {
-                let _comma: Token![,] = input.parse()?;
-            }
+            input.parse::<Option<Token![,]>>()?;
         }
         Ok(out)
+    }
+
+    /// The value of `key = ..`.
+    fn value(&mut self, key: String, input: ParseStream) -> syn::Result<()> {
+        if !is_simple_value(input) {
+            self.exprs.push((key, input.parse()?));
+        } else if input.peek(syn::LitStr) {
+            let s: syn::LitStr = input.parse()?;
+            self.str_spans.push((key.clone(), s.span()));
+            self.strings.push((key, s.value()));
+        } else if input.peek(syn::LitBool) {
+            let b: syn::LitBool = input.parse()?;
+            self.strings.push((key, b.value.to_string()));
+        } else if input.peek(syn::LitFloat) {
+            let n: syn::LitFloat = input.parse()?;
+            self.number(key, (n.to_string(), n.base10_parse()?), input)?;
+        } else if input.peek(syn::LitInt) {
+            let n: syn::LitInt = input.parse()?;
+            self.number(key, (n.to_string(), n.base10_parse()?), input)?;
+        } else {
+            self.paths.push((key, input.parse()?));
+        }
+        Ok(())
+    }
+
+    /// A number, or `<number> * <CONSTANT>`, which converts it to an SI unit.
+    fn number(
+        &mut self,
+        key: String,
+        (text, number): (String, f64),
+        input: ParseStream,
+    ) -> syn::Result<()> {
+        if input.parse::<Option<Token![*]>>()?.is_none() {
+            self.strings.push((key, text));
+            return Ok(());
+        }
+        let constant: Ident = input.parse()?;
+        let name = constant.to_string();
+        let Some((_, factor, si_unit)) = CONVERSIONS.iter().find(|c| c.0 == name) else {
+            let names: Vec<&str> = CONVERSIONS.iter().map(|c| c.0).collect();
+            let text = format!(
+                "unknown compile-time unit conversion constant `{name}`\n\
+                 help: supported constants: {}",
+                names.join(", ")
+            );
+            return Err(syn::Error::new(constant.span(), text));
+        };
+        self.conv_units
+            .push((key.clone(), si_unit, name, constant.span()));
+        self.strings.push((key, format_si_value(number * factor)));
+        Ok(())
     }
 }
 
@@ -635,6 +652,21 @@ pub fn parse_multiplicity_str(s: &str) -> Multiplicity {
 }
 
 /// Quote an `Option<Multiplicity>` as `Option<sysml_ir::Multiplicity>`.
+/// `direction = "in"` of an attribute or an item.
+pub fn quote_opt_direction(args: &KvArgs, at: proc_macro2::Span) -> syn::Result<TokenStream> {
+    let direction = match args.get_str("direction").as_deref() {
+        None => return Ok(quote!(::std::option::Option::None)),
+        Some("in") => quote!(In),
+        Some("out") => quote!(Out),
+        Some("inout") => quote!(InOut),
+        Some(_) => {
+            let text = "`direction` is \"in\", \"out\" or \"inout\"";
+            return Err(syn::Error::new(at, text));
+        }
+    };
+    Ok(quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::#direction)))
+}
+
 pub fn quote_opt_mult(opt: &Option<Multiplicity>) -> TokenStream {
     match opt {
         Some((lower, upper)) => {
@@ -650,70 +682,72 @@ pub fn quote_opt_mult(opt: &Option<Multiplicity>) -> TokenStream {
 
 /// Strip all `sysml::*` helper attributes from an attribute slice so `rustc`
 /// never sees unresolved custom helper attributes.
+const HELPER_NAMES: &[&str] = &[
+    "entry",
+    "flows",
+    "bind",
+    "nested",
+    "portions",
+    "during",
+    "subaction",
+    "exit",
+    "name",
+    "inside",
+    "specializes",
+    "perform",
+    "satisfy",
+    "verify",
+    "connect",
+    "allocate",
+    "attr",
+    "part",
+    "port",
+    "item",
+    "in",
+    "out",
+    "inout",
+    "in_item",
+    "out_item",
+    "inout_item",
+    "in_param",
+    "out_param",
+    "inout_param",
+    "end",
+    "rationale",
+    "require_constraint",
+    "require_logic",
+    "logic_rule",
+    "logic_fact",
+    "assume_constraint",
+    "subject",
+    "refines",
+    "do_action",
+    "entry_action",
+    "exit_action",
+    "initial",
+    "transition",
+    "import",
+    "exhibit",
+    "step",
+    "requirement_ref",
+    "comment",
+    "assert_constraint",
+    "local",
+    "return_expr",
+    "safety_goal",
+    "fmea",
+    "metadata",
+    "independent",
+    "asil_decompose",
+    "no_std_reflect",
+    "tbd",
+    "base",
+    "reference",
+    "usage_name",
+    "skip",
+];
+
 pub fn strip_sysml_attrs(attrs: Vec<Attribute>) -> Vec<Attribute> {
-    const HELPER_NAMES: &[&str] = &[
-        "entry",
-        "flows",
-        "bind",
-        "nested",
-        "portions",
-        "during",
-        "subaction",
-        "exit",
-        "name",
-        "inside",
-        "specializes",
-        "perform",
-        "satisfy",
-        "verify",
-        "connect",
-        "allocate",
-        "attr",
-        "part",
-        "port",
-        "item",
-        "in",
-        "out",
-        "inout",
-        "in_item",
-        "out_item",
-        "inout_item",
-        "in_param",
-        "out_param",
-        "inout_param",
-        "end",
-        "rationale",
-        "require_constraint",
-        "require_logic",
-        "logic_rule",
-        "logic_fact",
-        "assume_constraint",
-        "subject",
-        "refines",
-        "do_action",
-        "entry_action",
-        "exit_action",
-        "initial",
-        "transition",
-        "import",
-        "exhibit",
-        "step",
-        "requirement_ref",
-        "comment",
-        "assert_constraint",
-        "local",
-        "return_expr",
-        "safety_goal",
-        "fmea",
-        "independent",
-        "asil_decompose",
-        "no_std_reflect",
-        "tbd",
-        "base",
-        "reference",
-        "usage_name",
-        "skip",
-    ];
     attrs
         .into_iter()
         .filter(|a| !HELPER_NAMES.iter().any(|h| is_sysml_attr(a, h)))
@@ -818,14 +852,7 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
     let mut field_inits = Vec::new();
     for field in &fields.named {
         let fname = field.ident.as_ref().unwrap();
-        let mut kv = KvArgs::default();
-        for attr in &field.attrs {
-            if is_sysml_attr(attr, "attr") {
-                if let Meta::List(_) = &attr.meta {
-                    kv = attr.parse_args()?;
-                }
-            }
-        }
+        let kv = crate::def::args_with_body(&field.attrs, "attr")?;
         let raw_val = kv.get_str("value").or_else(|| kv.get_str("default"));
         let unit = kv.get_str("unit").unwrap_or_default();
         // `default = Mode::CutThrough`: that variant

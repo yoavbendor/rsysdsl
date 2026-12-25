@@ -1084,7 +1084,7 @@ library package SysmlStdNet {
         doc /* 802.1Qbv schedule, phase-locked to the gPTP domain time. */
         attribute baseTime : DurationValue;
         attribute cycleTime : DurationValue;
-        attribute entries : GateControlEntry[1..*];
+        attribute entries : GateControlEntry[1..*] ordered;
     }
 
     part def EgressQueue {
@@ -1162,6 +1162,6 @@ library package SysmlStdNet {
     attribute def SweepAxis {
         doc /* One sweep dimension: a qualified feature path and its values (as text, parsed by type). */
         attribute featurePath : String;
-        attribute values : String[1..*];
+        attribute values : String[1..*] ordered;
     }
 }

@@ -110,6 +110,7 @@ fn package_uses_scalar_direct(pkg: &Package) -> bool {
                 || p.items.iter().any(|it| is_scalar_value_type(&it.type_name))
         }
         PackageMember::InterfaceDef(i) => attrs_use_scalar(&i.attributes),
+        PackageMember::ConnectionDef(c) => attrs_use_scalar(&c.attributes),
         PackageMember::ItemDef(i) => attrs_use_scalar(&i.attributes),
         PackageMember::AttributeDef(a) => attrs_use_scalar(&a.attributes),
         PackageMember::AttributeUsage(a) => attrs_use_scalar(std::slice::from_ref(a)),
@@ -168,6 +169,7 @@ fn package_uses_si_direct(pkg: &Package) -> bool {
         PackageMember::PartUsage(p) => part_usages_use_si(std::slice::from_ref(p)),
         PackageMember::PortDef(p) => attrs_use_si(&p.attributes),
         PackageMember::InterfaceDef(i) => attrs_use_si(&i.attributes),
+        PackageMember::ConnectionDef(c) => attrs_use_si(&c.attributes),
         PackageMember::ItemDef(i) => attrs_use_si(&i.attributes),
         PackageMember::AttributeDef(a) => attrs_use_si(&a.attributes),
         PackageMember::AttributeUsage(a) => attrs_use_si(std::slice::from_ref(a)),
@@ -334,6 +336,9 @@ fn rewrite_custom_units_in_pkg(
             }
             PackageMember::InterfaceDef(i) => {
                 rewrite_custom_unit_attrs(&mut i.attributes, defined_units, needed);
+            }
+            PackageMember::ConnectionDef(c) => {
+                rewrite_custom_unit_attrs(&mut c.attributes, defined_units, needed);
             }
             PackageMember::RequirementDef(r) => {
                 rewrite_custom_unit_attrs(&mut r.attributes, defined_units, needed);

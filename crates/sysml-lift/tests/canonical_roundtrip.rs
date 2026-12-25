@@ -145,9 +145,9 @@ fn omg_vehicle_stdlib_validation_and_roundtrip() {
         serde_json::to_string_pretty(&diff).unwrap()
     );
     // Ratchet: constructs the lifter still drops in this fixture. May only go down.
-    // The tenth is a flow in the body of a connection: it was lost before too, but not counted.
+    // Among them two occurrences, a succession and two flows in the body of an interface.
     assert!(
-        diff.original_unsupported_count <= 10,
+        diff.original_unsupported_count <= 7,
         "unsupported constructs grew: {}",
         diff.original_unsupported_count
     );

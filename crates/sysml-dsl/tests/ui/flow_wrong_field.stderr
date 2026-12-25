@@ -1,7 +1,6 @@
-error[E0609]: no field `rate` on type `&Stream`
+error[E0080]: evaluation panicked: `Stream` has no attribute `rate` to set
+              help: `attrs(rate(ty = "Real", ..))` adds one
   --> tests/ui/flow_wrong_field.rs:46:115
    |
 46 |     #[sysml::flows(name = "f", flow = Stream, of = Image, from = camera.video.image, to = screen.video.image, set(rate = 0.04 [s]))]
-   |                                                                                                                   ^^^^ unknown field
-   |
-   = note: available field is: `period`
+   |                                                                                                                   ^^^^ evaluation of `camera::_` failed here

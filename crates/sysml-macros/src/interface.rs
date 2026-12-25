@@ -5,7 +5,7 @@ use quote::quote;
 use syn::{Field, Fields, Ident, ItemStruct, Type};
 
 use crate::attr_usage::build_attr_usage_tokens;
-use crate::def::{args_of, field_names, has_field_fn, redefined, strip, Def};
+use crate::def::{args_of, args_with_body, field_names, has_field_fn, redefined, strip, Def};
 use crate::util::{
     analyze_rust_type, ensure_default_derives, is_sysml_attr, parse_multiplicity_str,
     quote_opt_mult, KvArgs,
@@ -30,7 +30,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
 
     let ident = &item.ident;
     let name = &def.name;
-    let has_field = has_field_fn(ident, &fields.names, &def.bases);
+    let has_field = has_field_fn(ident, &fields.names, &def.bases, false);
     let interface_def = interface_def(ident, &def, &fields, &tbd);
     let specializes = def.specializes(ident, &quote!(assert_interface_core));
     let redefinition_checks = &fields.redefinition_checks;
@@ -107,7 +107,7 @@ impl InterfaceFields {
         for field in fields.iter_mut().filter(|f| f.ident.is_some()) {
             let (rust_name, name) = field_names(field)?;
             if field.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
-                let redefines = redefined(&args_of(&field.attrs, &["attr"])?, &name);
+                let redefines = redefined(&args_with_body(&field.attrs, "attr")?, &name);
                 out.redefinition_checks.extend(def.check_redefined(
                     &redefines,
                     "field",

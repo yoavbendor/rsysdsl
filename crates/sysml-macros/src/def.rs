@@ -7,6 +7,7 @@ use syn::{Attribute, Field, Ident, Meta, Path};
 use crate::util::{
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, quote_opt_str,
     quote_vec_str, reflect_cfg, snake_to_camel, specialized, strip_sysml_attrs, KvArgs, RefName,
+    WithBody,
 };
 
 /// A definition as its attributes describe it.
@@ -73,14 +74,20 @@ impl Def {
 }
 
 /// `__sysml_has_field`: whether a field of this name, in Rust or SysML, is here or in a
-/// definition this one specializes. Redefinitions are checked against it.
-pub fn has_field_fn(ident: &Ident, names: &[String], bases: &[Path]) -> TokenStream {
+/// definition this one specializes. Redefinitions are checked against it. With a base that is only
+/// a name (`has_unseen_base`) nobody can tell.
+pub fn has_field_fn(
+    ident: &Ident,
+    names: &[String],
+    bases: &[Path],
+    has_unseen_base: bool,
+) -> TokenStream {
     quote! {
         impl #ident {
             #[doc(hidden)]
             #[allow(dead_code)]
             pub const fn __sysml_has_field(name: &str) -> bool {
-                false #(|| ::sysml_dsl::core_contracts::const_str_eq(name, #names))* #(|| #bases::__sysml_has_field(name))*
+                #has_unseen_base #(|| ::sysml_dsl::core_contracts::const_str_eq(name, #names))* #(|| #bases::__sysml_has_field(name))*
             }
         }
     }
@@ -102,6 +109,17 @@ pub fn args_of(attrs: &[Attribute], kinds: &[&str]) -> syn::Result<KvArgs> {
         }
     }
     Ok(args)
+}
+
+/// The arguments of `#[sysml::<kind>(..)]`, a usage that can have attributes in place.
+pub fn args_with_body(attrs: &[Attribute], kind: &str) -> syn::Result<KvArgs> {
+    let last = attrs
+        .iter()
+        .rfind(|a| is_sysml_attr(a, kind) && matches!(a.meta, Meta::List(_)));
+    last.map_or_else(
+        || Ok(KvArgs::default()),
+        |a| Ok(a.parse_args::<WithBody>()?.0),
+    )
 }
 
 /// What a field's `redefines` names: with no name given, the inherited field of its own name.

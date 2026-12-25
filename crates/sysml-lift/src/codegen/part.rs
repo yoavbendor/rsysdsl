@@ -2,11 +2,6 @@
 
 use super::*;
 
-/// `key = "value"`.
-fn text(key: &str, value: &str) -> String {
-    format!("{key} = \"{}\"", escape_rust_str(value))
-}
-
 fn is_many(u: &PartUsage) -> bool {
     let many = |m: &Multiplicity| m.upper == "*" || m.lower.is_some();
     u.multiplicity.as_ref().is_some_and(many)
@@ -16,6 +11,12 @@ fn is_many(u: &PartUsage) -> bool {
 fn own_name(u: &PartUsage) -> &str {
     let redefined = u.redefines.first().map(String::as_str);
     u.name.as_deref().or(redefined).unwrap_or("part")
+}
+
+/// What the type of an item does not say.
+pub(super) fn item_details(item: &DirectedItem) -> impl Iterator<Item = String> + '_ {
+    let mult = item.multiplicity.iter().map(|m| text("mult", &m.render()));
+    mult.chain(item.subsets.iter().map(|s| text("subsets", s)))
 }
 
 fn vec_if(many: bool, ty: String) -> String {
@@ -76,6 +77,7 @@ pub(super) fn emit_rust_part_def(
         let args = [text("client", &r.client), text("supplier", &r.supplier)];
         w.attribute("refines", &args);
     }
+    w.metadata();
     w.connections();
     w.structure();
 }
@@ -131,38 +133,36 @@ impl Writer<'_, '_> {
     }
 
     fn performs(&mut self) {
-        for perform in &self.part.performs {
-            if let (None, Some(path)) = (&perform.name, &perform.references) {
-                let mut args = vec![format!("\"{}\"", escape_rust_str(path))];
-                args.extend(perform.redefines.iter().map(|r| text("redefines", r)));
-                self.attribute("perform", &args);
-            }
-            if let (Some(name), Some(action)) = (&perform.name, &perform.action_type) {
-                let action = self.type_as(DefCategory::Action, action);
-                let field = format!("{}: {action}", to_snake_ident(name));
-                self.attribute("perform", &[field, text("name", name)]);
-            }
+        for (i, perform) in self.part.performs.iter().enumerate() {
+            let mut args = match (&perform.name, &perform.references) {
+                (_, Some(path)) => vec![format!("\"{}\"", escape_rust_str(path))],
+                (name, None) => {
+                    let of = perform.action_type.as_ref();
+                    let of = of.map(|a| format!(": {}", self.type_as(DefCategory::Action, a)));
+                    let name = to_snake_ident(name.as_deref().unwrap_or("action"));
+                    vec![format!("{name}{}", of.unwrap_or_default())]
+                }
+            };
+            args.extend(perform.name.iter().map(|n| text("name", n)));
+            args.extend(perform.redefines.iter().map(|r| text("redefines", r)));
+            let steps = self.form.steps.get(&i).map(String::as_str);
+            args.extend(perform.detail.iter().flat_map(|d| action_usage(d, steps)));
+            self.attribute("perform", &args);
         }
     }
 
     /// The requirements that the part satisfies and verifies.
     fn requirements(&mut self) {
+        let nested = Nested {
+            list: &self.part.requirements,
+            bodies: &self.form.requirements,
+        };
         for s in &self.part.satisfies {
-            let requirement = self.type_as(DefCategory::Requirement, &s.requirement);
-            let mut args = vec![format!("req = {requirement}")];
-            args.extend(s.by.iter().map(|by| text("by", by)));
-            args.extend(s.asserted.then(|| "assert".to_string()));
-            if !s.bindings.is_empty() {
-                let bindings = s.bindings.iter().map(structure::requirement_binding);
-                let bindings: Vec<String> = bindings.collect();
-                args.push(format!("bind({})", bindings.join(", ")));
-            }
+            let args = satisfy_args(s, Some(self.part), &nested, self.features, self.global_defs);
             self.attribute("satisfy", &args);
         }
         for v in &self.part.verifies {
-            let requirement = self.type_as(DefCategory::Requirement, &v.requirement);
-            let mut args = vec![format!("req = {requirement}")];
-            args.extend(v.by.iter().map(|by| text("by", by)));
+            let args = verify_args(v, &nested, self.features, self.global_defs);
             self.attribute("verify", &args);
         }
     }
@@ -172,7 +172,9 @@ impl Writer<'_, '_> {
             let name = text("name", &state.name);
             if let Some(ty) = &state.type_name {
                 let ty = self.type_as(DefCategory::State, ty);
-                self.attribute("exhibit", &[name, format!("state = {ty}")]);
+                let doc = state.doc.iter().map(|d| text("doc", d));
+                let args = [name, format!("state = {ty}")].into_iter().chain(doc);
+                self.attribute("exhibit", &Vec::from_iter(args));
             } else if let Some((_, ty)) = inline_states.iter().find(|(n, _)| *n == state.name) {
                 let args = [name, format!("state = {ty}"), "inline".to_string()];
                 self.attribute("exhibit", &args);
@@ -206,12 +208,24 @@ impl Writer<'_, '_> {
         }
     }
 
+    /// `#[sysml::metadata(Risk, set(level = "2.0"))]`
+    fn metadata(&mut self) {
+        for m in &self.part.metadata {
+            let kind = self.features.metadata(m);
+            let kind = kind.unwrap_or_else(|| format!("\"{}\"", escape_rust_str(&m.type_name)));
+            let values = m.values.iter();
+            let values = values.filter_map(|(k, v)| Some(text(&rust_name(k).ok()?, v)));
+            let values: Vec<String> = values.collect();
+            let mut args = vec![kind];
+            args.extend((!values.is_empty()).then(|| format!("set({})", values.join(", "))));
+            self.attribute("metadata", &args);
+        }
+    }
+
     fn connections(&mut self) {
         for c in &self.part.connections {
-            let (Some(from), Some(to)) = (&c.from, &c.to) else {
-                continue;
-            };
             let mut args = Vec::new();
+            args.extend(c.is_abstract.then(|| "abstract".to_string()));
             match (&c.type_name, c.kind == ConnectionKind::Interface) {
                 (Some(ty), true) => {
                     let ty = rust_type_for_sysml(ty, self.global_defs);
@@ -222,11 +236,47 @@ impl Writer<'_, '_> {
                 (None, false) => {}
             }
             args.extend(c.name.iter().map(|n| text("name", n)));
-            args.push(format!("from = {}", self.end(from)));
-            args.push(format!("to = {}", self.end(to)));
-            args.push(text("from_sysml", from));
-            args.push(text("to_sysml", to));
-            args.extend(c.tbd.first().map(|m| text("tbd", &m.reason)));
+            args.extend(c.multiplicity.iter().map(|m| text("mult", &m.render())));
+            args.extend(c.is_nonunique.then(|| "nonunique".to_string()));
+            args.extend(c.subsets.iter().map(|s| text("subsets", s)));
+            match (&c.from, &c.to) {
+                (Some(from), Some(to)) => {
+                    let is_typed = c.type_name.is_some() || !c.tbd.is_empty();
+                    let is_checked =
+                        is_typed || self.features.are_like_ports(self.part, [from, to]);
+                    let end = |path: &str| match is_checked {
+                        true => self.end(path),
+                        false => structure::quoted(path),
+                    };
+                    args.push(format!("from = {}", end(from)));
+                    args.push(format!("to = {}", end(to)));
+                    args.push(text("from_sysml", from));
+                    args.push(text("to_sysml", to));
+                    args.extend(c.from_end.iter().map(|n| text("from_end", n)));
+                    args.extend(c.to_end.iter().map(|n| text("to_end", n)));
+                    args.extend(c.more_ends.iter().map(|e| {
+                        let name = e
+                            .name
+                            .iter()
+                            .map(|n| format!("{} = ", structure::quoted(n)));
+                        format!(
+                            "end({}{})",
+                            name.collect::<String>(),
+                            structure::quoted(&e.target)
+                        )
+                    }));
+                }
+                _ => args.push("no_ends".to_string()),
+            }
+            if let Some(mark) = c.tbd.first() {
+                args.push(text("tbd", &mark.reason));
+                args.extend(mark_due(mark));
+            }
+            args.extend(c.doc.iter().map(|d| text("doc", d)));
+            args.extend(in_place(&c.attributes, |name| {
+                c.kind == ConnectionKind::Connection
+                    || self.features.interface_has(c.type_name.as_deref(), name)
+            }));
             self.attribute("connect", &args);
         }
     }
@@ -261,8 +311,10 @@ impl Writer<'_, '_> {
         for item in &p.items {
             self.item_field(item);
         }
-        for requirement in &p.requirements {
-            self.requirement_field(requirement);
+        for (i, r) in p.requirements.iter().enumerate() {
+            let known = (self.features, self.global_defs);
+            let body = self.form.requirements.get(&i);
+            requirement_field(r, body, &mut self.used, known, self.out);
         }
         self.line("}\n");
     }
@@ -349,9 +401,18 @@ impl Writer<'_, '_> {
         let ty = match self.features.port_type(self.part, port) {
             None => {
                 args.push("untyped".to_string());
+                args.extend(in_place(&port.attributes, |_| false));
                 "()".to_string()
             }
             Some((ty, conjugated)) => {
+                let same_name = port.redefines == [port.name.as_str()];
+                let retyped = same_name && !port.type_name.is_empty();
+                args.extend(retyped.then(|| "retyped".to_string()));
+                let inherited = !same_name && port.type_name.is_empty();
+                args.extend(inherited.then(|| "inherited_type".to_string()));
+                args.extend(in_place(&port.attributes, |name| {
+                    self.features.port_has(&ty, name)
+                }));
                 let ty = rust_type_for_sysml(&ty, self.global_defs);
                 match conjugated {
                     true => format!("Conjugated<{ty}>"),
@@ -370,21 +431,10 @@ impl Writer<'_, '_> {
         } else {
             rust_type_for_sysml(&item.type_name, self.global_defs)
         };
-        args.extend(item.subsets.iter().map(|s| text("subsets", s)));
+        args.extend(item.direction.map(|d| text("direction", d.keyword())));
+        args.extend(item.redefines.iter().map(|r| text("redefines", r)));
+        args.extend(item_details(item));
         let ty = vec_if(item.multiplicity.is_some(), ty);
         self.field("item", &args, (&item.name, ty), &item.doc, &[]);
-    }
-
-    fn requirement_field(&mut self, r: &RequirementUsage) {
-        let mut args = vec![text("name", &r.name)];
-        args.extend(r.multiplicity.iter().map(|m| text("mult", &m.render())));
-        args.extend(r.subsets.iter().map(|s| text("subsets", s)));
-        let ty = r.type_name.as_deref();
-        let ty = ty.map(|t| self.type_as(DefCategory::Requirement, t));
-        let ty = vec_if(
-            r.multiplicity.is_some(),
-            ty.unwrap_or_else(|| "()".to_string()),
-        );
-        self.field("requirement_ref", &args, (&r.name, ty), &r.doc, &[]);
     }
 }

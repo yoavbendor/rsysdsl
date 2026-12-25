@@ -68,6 +68,15 @@ pub fn quote_marks(marks: &[TokenStream]) -> TokenStream {
     quote!(::std::vec![#(#marks),*])
 }
 
+/// `tbd = "reason"` of an attribute in `attrs(..)`, which has no line for `#[sysml::tbd(..)]`.
+pub fn element_mark(kv: &KvArgs, span: Span) -> syn::Result<Option<TokenStream>> {
+    let Some(reason) = non_empty_reason(kv, "tbd", span)? else {
+        return Ok(None);
+    };
+    let (owner, resolve_by) = (kv.get_str("tbd_owner"), kv.get_str("tbd_resolve_by"));
+    mark_tokens("Element", &reason, owner, resolve_by, span).map(Some)
+}
+
 /// TBD marks carried by an attribute's `#[sysml::attr(...)]` keys (`tbd_unit`, `tbd_value`,
 /// `custom_unit`), sharing `tbd_owner` / `tbd_resolve_by`.
 pub fn attr_marks(kv: &KvArgs, span: Span) -> syn::Result<Vec<TokenStream>> {
@@ -90,7 +99,8 @@ pub fn attr_marks(kv: &KvArgs, span: Span) -> syn::Result<Vec<TokenStream>> {
             )?);
         }
     }
-    if out.is_empty() && (owner.is_some() || resolve_by.is_some()) {
+    let is_element = kv.get_str("tbd").is_some();
+    if out.is_empty() && !is_element && (owner.is_some() || resolve_by.is_some()) {
         return Err(syn::Error::new(
             span,
             "`tbd_owner` / `tbd_resolve_by` need a TBD on the same attribute\n\

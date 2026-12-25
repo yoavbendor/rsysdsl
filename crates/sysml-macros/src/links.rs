@@ -8,16 +8,16 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
-use syn::{Expr, ExprLit, Ident, Lit, LitStr, Member, Path, Token};
+use syn::{Expr, Ident, LitStr, Member, Path, Token};
 
+use crate::in_place::InPlace;
 use crate::part::expr_chain_to_sysml;
-use crate::util::{path_to_sysml_string, quote_opt_str, snake_to_camel, RefName};
+use crate::util::{parse_multiplicity_str, quote_opt_mult, quote_opt_str, quote_vec_str, RefName};
 
 /// `flow = Stream` (a Rust type) or `flow = "Stream"` (a name only).
-struct TypeRef {
-    path: Option<Path>,
-    name: RefName,
+pub struct TypeRef {
+    pub path: Option<Path>,
+    pub name: RefName,
 }
 
 impl Parse for TypeRef {
@@ -38,38 +38,6 @@ impl Parse for TypeRef {
     }
 }
 
-/// `field = value` of `set(..)`.
-struct Setting {
-    field: Ident,
-    value: String,
-    unit: Option<String>,
-}
-
-impl Parse for Setting {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let field = input.parse()?;
-        input.parse::<Token![=]>()?;
-        let (value, unit) = value_and_unit(input.parse()?);
-        Ok(Self { field, value, unit })
-    }
-}
-
-/// `10.0`, `10.0 [ms]`, `"any SysML expression"`, `("expression", "unit")`.
-fn value_and_unit(e: Expr) -> (String, Option<String>) {
-    let text = |e: &Expr| match e {
-        Expr::Lit(ExprLit {
-            lit: Lit::Str(s), ..
-        }) => s.value(),
-        Expr::Path(p) => path_to_sysml_string(&p.path),
-        other => quote!(#other).to_string().replace(' ', ""),
-    };
-    match &e {
-        Expr::Index(i) => (text(&i.expr), Some(text(&i.index))),
-        Expr::Tuple(t) if t.elems.len() == 2 => (text(&t.elems[0]), Some(text(&t.elems[1]))),
-        _ => (text(&e), None),
-    }
-}
-
 #[derive(Default)]
 pub struct FlowArgs {
     name: Option<String>,
@@ -79,7 +47,13 @@ pub struct FlowArgs {
     to: Option<Expr>,
     from_sysml: Option<String>,
     to_sysml: Option<String>,
-    set: Vec<Setting>,
+    is_abstract: bool,
+    is_nonunique: bool,
+    mult: Option<String>,
+    /// `metadata = "stream"`: the word of a metadata definition, as in `#stream flow ..`.
+    metadata: Vec<String>,
+    doc: Option<String>,
+    body: InPlace,
 }
 
 impl Parse for FlowArgs {
@@ -87,12 +61,11 @@ impl Parse for FlowArgs {
         let mut out = Self::default();
         while !input.is_empty() {
             let key = input.call(Ident::parse_any)?;
-            if key == "set" {
-                let inner;
-                syn::parenthesized!(inner in input);
-                let all = Punctuated::<Setting, Token![,]>::parse_terminated(&inner)?;
-                out.set.extend(all);
-            } else {
+            if key == "abstract" {
+                out.is_abstract = true;
+            } else if key == "nonunique" {
+                out.is_nonunique = true;
+            } else if !out.body.read(&key, input)? {
                 input.parse::<Token![=]>()?;
                 out.key(&key, input)?;
             }
@@ -118,10 +91,13 @@ impl FlowArgs {
             "to" => self.to = Some(input.parse()?),
             "from_sysml" => self.from_sysml = text()?,
             "to_sysml" => self.to_sysml = text()?,
+            "mult" => self.mult = text()?,
+            "metadata" => self.metadata.extend(text()?),
+            "doc" => self.doc = text()?,
             _ => {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "unknown key\nhelp: a flow has `name`, `flow` (its flow definition), `of` (what flows), `from`, `to` and `set(field = value)`",
+                    "unknown key\nhelp: a flow has `name`, `flow` (its flow definition), `of` (what flows), `from`, `to`, `mult`, `metadata`, `doc`, `abstract`, `nonunique`, `set(field = value)` and `attrs(field(ty = \"..\"))`",
                 ))
             }
         }
@@ -129,38 +105,37 @@ impl FlowArgs {
     }
 
     /// The flow usage, and its checks for the part `owner` (none in a package).
-    pub fn expand(&self, owner: Option<&Ident>) -> (TokenStream, TokenStream) {
+    pub fn expand(&self, owner: Option<&Ident>) -> syn::Result<(TokenStream, TokenStream)> {
         let name = quote_opt_str(&self.name);
         let of = quote_opt_str(&self.of.as_ref().map(|t| t.name.clone()));
         let flow = quote_opt_str(&self.flow.as_ref().map(|t| t.name.clone()));
         let from = quote_opt_str(&self.from.as_ref().map(|e| end_name(e, &self.from_sysml)));
         let to = quote_opt_str(&self.to.as_ref().map(|e| end_name(e, &self.to_sysml)));
-        let set = self.set.iter().map(|s| {
-            let field = snake_to_camel(&s.field.unraw().to_string());
-            let (value, unit) = (&s.value, quote_opt_str(&s.unit));
-            quote!(::sysml_dsl::ir::AttributeUsage {
-                redefines: ::std::vec![::std::string::String::from(#field)],
-                value: ::std::option::Option::Some(::sysml_dsl::ir::Formula::from(#value)),
-                unit: #unit,
-                ..::std::default::Default::default()
-            })
-        });
+        let (is_abstract, is_nonunique) = (self.is_abstract, self.is_nonunique);
+        let mult = self.mult.as_deref().map(parse_multiplicity_str);
+        let mult = quote_opt_mult(&mult);
+        let (metadata, doc) = (quote_vec_str(&self.metadata), quote_opt_str(&self.doc));
+        let attributes = self.body.attributes()?;
         let usage = quote!(::sysml_dsl::ir::FlowUsage {
             name: #name,
             item_type: #of,
             from: #from,
             to: #to,
             type_name: #flow,
-            attributes: ::std::vec![#(#set),*],
-            ..::std::default::Default::default()
+            is_abstract: #is_abstract,
+            is_nonunique: #is_nonunique,
+            multiplicity: #mult,
+            metadata: #metadata,
+            attributes: #attributes,
+            doc: #doc,
         });
-        (usage, self.checks(owner))
+        Ok((usage, self.checks(owner)))
     }
 
     fn checks(&self, owner: Option<&Ident>) -> TokenStream {
         let fields = self.flow.as_ref().and_then(|t| t.path.as_ref()).map(|ty| {
-            let set = self.set.iter().map(|s| &s.field);
-            quote!(const _: fn(&#ty) = |f| { let _ = f; #(let _ = &f.#set;)* };)
+            let set = self.body.check(ty, true);
+            quote!(const _: fn(&#ty) = |_| {}; #set)
         });
         let ends = owner.zip(self.from.as_ref().zip(self.to.as_ref()));
         let ends = ends.map(|(owner, (from, to))| {

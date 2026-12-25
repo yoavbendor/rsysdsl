@@ -96,11 +96,14 @@ impl LifterCtx {
                     ..self.analysis(at, &u.body)
                 })
             }
-            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(at, u)),
+            ast::UsageKind::Attribute => PackageMember::AttributeUsage(self.attribute(at, m, u)),
             ast::UsageKind::Calc => {
                 self.stats.calc_defs += 1;
                 let short_name = short_name_of(&u.declaration.id);
-                PackageMember::CalcUsage(self.calc(at, short_name, &u.body))
+                PackageMember::CalcUsage(CalcDef {
+                    type_name: type_of(u),
+                    ..self.calc(at, short_name, &u.body)
+                })
             }
             ast::UsageKind::View => {
                 self.stats.views += 1;
@@ -134,11 +137,11 @@ impl LifterCtx {
         let before = std::mem::replace(last, LastMember::Other);
         match u.kind {
             ast::UsageKind::Attribute | ast::UsageKind::Enum => {
-                to.attributes.push(self.attribute(at, u));
+                to.attributes.push(self.attribute(at, m, u));
             }
             ast::UsageKind::Default => {
                 if !to.add_subsets(u, before) {
-                    to.attributes.push(self.attribute(at, u));
+                    to.attributes.push(self.attribute(at, m, u));
                 }
             }
             ast::UsageKind::Part | ast::UsageKind::Ref => {
@@ -255,8 +258,7 @@ impl LifterCtx {
                 } else if let Some(split) = extract_asil_decomp_meta(u) {
                     out.asil_decompositions.push(split);
                 } else {
-                    let detail = "unsupported part metadata annotation";
-                    self.not_lifted(at, m, "part_member:Metadata", detail);
+                    out.metadata.extend(self.metadata(at, m, u));
                 }
             }
             other => self.not_lifted_usage(at, m, u, format!("part_member:{other:?}")),
@@ -307,6 +309,8 @@ impl LifterCtx {
             out.tbd.push(mark);
         } else if u.kind == ast::UsageKind::Allocation {
             out.allocations.extend(self.allocation(at, m, u));
+        } else if u.kind == ast::UsageKind::Metadata {
+            out.metadata.extend(self.metadata(at, m, u));
         } else {
             self.not_lifted_usage(at, m, u, format!("part_usage_member:{:?}", u.kind));
         }
@@ -357,7 +361,7 @@ impl LifterCtx {
             return;
         }
         match u.kind {
-            _ if is_attribute(u) => out.attributes.push(self.attribute(at, u)),
+            _ if is_attribute(u) => out.attributes.push(self.attribute(at, m, u)),
             ast::UsageKind::Part => {
                 self.stats.part_usages += 1;
                 out.parts.push(self.part_usage(at, u));
@@ -453,7 +457,7 @@ impl LifterCtx {
                     out.satisfies.push(self.satisfy(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
-                    out.attributes.push(self.attribute(at, u));
+                    out.attributes.push(self.attribute(at, m, u));
                 }
                 _ => self.unsupported_member(at, m, "requirement usage"),
             }

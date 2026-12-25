@@ -121,6 +121,7 @@ pub fn product_line_metadata_package() -> Package {
         imports: vec![Import::private_star("ScalarValues")],
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: PL_ELEMENT_DEF.to_string(),
+            is_abstract: false,
             doc: Some(
                 "role: module | module_variant | core | feature | feature_variant | product. variantOf: the module or product feature a variant specializes. requires / excludes: space-separated product feature names."
                     .to_string(),

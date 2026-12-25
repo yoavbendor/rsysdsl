@@ -109,6 +109,42 @@ fn behavior_is_written_back_as_it_was_read() {
     assert!(compare(BEHAVIOR, BEHAVIOR).fidelity_ok);
 }
 
+/// Actions in an order, in no order, and both.
+#[test]
+fn the_order_of_actions_is_kept() {
+    for body in [
+        "first start; then action a; action b; then action c; then done;",
+        "action a; then action b;",
+        "action z; first start; then action b; then done;",
+        "first start; then action a[2] : S; then done;",
+        "action z { first start; then action b; then done; } first start; then action b; then done;",
+        "action a; action b : S { in x = 1; }",
+        "action a { first start; then action b; then done; }",
+    ] {
+        let text =
+            format!("package P {{ action def S {{ in x : Real; }} action def A {{ {body} }} }}");
+        let model = lift_sysml_units(&[("m.sysml".into(), text)]).model;
+        let again: Vec<_> = emit_model(&model)
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let again = again.join(" ");
+        assert!(again.contains(body), "{body} is not in\n{again}");
+    }
+}
+
+/// An action that is one call stays a function that can run.
+#[test]
+fn one_call_is_a_function() {
+    let (rust, dropped) = to_rust(
+        "package P { part def Oven { attribute power : Real = 1.0; }
+        action def Heat { inout oven : Oven; assign oven.power := 2.0; }
+        action def Start { inout oven : Oven; action heat : Heat { inout oven = oven; } } }",
+    );
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert!(rust.contains("pub fn start(oven: &mut Oven)"), "{rust}");
+}
+
 /// What a comparison of two models must not overlook.
 /// The names of transitions and the steps of a plain list of actions: what a comparison of two texts
 /// does not miss, when reading loses it both times.
@@ -165,14 +201,7 @@ fn names_and_plain_steps_are_read() {
     let model = lift_sysml_units(&[("m.sysml".into(), without_end)]).model;
     assert!(!emit_model(&model).contains("done"));
     let (_, dropped) = to_rust(text);
-    assert_eq!(
-        dropped
-            .iter()
-            .filter(|d| d.kind == "perform_detail")
-            .count(),
-        3,
-        "{dropped:?}"
-    );
+    assert!(dropped.is_empty(), "{dropped:?}");
 }
 
 /// Each line is written back as it stands.
@@ -230,9 +259,15 @@ package P {
     assert!(text.contains(written_out));
     let short = text.replace(written_out, "else if x > 1.0 { assign x := 0.0; }");
     assert_eq!(read(&short).0, again);
+    let twice = "then action twice[2] : Go;";
+    let (again, lost) =
+        read(&text.replace("then merge again;", &format!("then merge again; {twice}")));
+    assert!(
+        again.contains(twice) && lost.is_empty(),
+        "{lost:?}\n{again}"
+    );
     // What has no place in the model is reported.
     for (rare, name) in [
-        ("then action twice[2] : Go;", "multiplicity of a step"),
         ("attribute z : Real { doc /* why */ }", "usage:Attribute"),
         ("transition first again then again;", "usage:Transition"),
     ] {
@@ -415,7 +450,7 @@ fn behavior_without_a_rust_form_is_reported() {
 }
 
 #[test]
-fn the_name_of_a_satisfy_is_kept_and_reported_where_rust_has_no_place_for_it() {
+fn the_name_of_a_satisfy_is_kept() {
     let text = "package P { requirement def R; satisfy requirement a : R by x;
         part def Q { satisfy requirement b : R; } requirement whole { satisfy requirement c : R; } }";
     let again = emit_model(&lift_sysml_units(&[("m.sysml".into(), text.into())]).model);
@@ -426,11 +461,5 @@ fn the_name_of_a_satisfy_is_kept_and_reported_where_rust_has_no_place_for_it() {
         );
     }
     let (_, dropped) = to_rust(text);
-    let mut names: Vec<_> = dropped
-        .iter()
-        .filter(|d| d.kind == "satisfy_name")
-        .map(|d| d.name.as_str())
-        .collect();
-    names.sort_unstable();
-    assert_eq!(names, ["a", "b", "c"]);
+    assert!(dropped.is_empty(), "{dropped:?}");
 }

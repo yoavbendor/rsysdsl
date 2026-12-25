@@ -362,6 +362,11 @@ impl SnapshotBuilder {
             PackageMember::AnalysisUsage(a) => Some(self.convert_analysis_usage(a)),
             PackageMember::AttributeUsage(a) => Some(self.convert_attribute_usage(a)),
             PackageMember::ViewUsage(v) => Some(self.convert_view_usage(v)),
+            PackageMember::ViewDef(v) => {
+                let mut el = make_element(&v.name, "view def");
+                set_doc(&mut el, v.doc.as_deref());
+                Some(el)
+            }
             PackageMember::MetadataDef(m) => Some(self.convert_metadata_def(m)),
             PackageMember::Satisfy(_)
             | PackageMember::FlowDef(_)
@@ -710,6 +715,9 @@ impl SnapshotBuilder {
         for sup in &c.specializes {
             self.push_rel("specialization", &c.name, last(sup), None);
         }
+        for attr in &c.attributes {
+            el.children.push(self.convert_attribute_usage(attr));
+        }
         for end in &c.ends {
             let mut end_el = make_element(&end.name, "end");
             let ty = last(&end.type_name).to_string();
@@ -726,12 +734,12 @@ impl SnapshotBuilder {
             .clone()
             .or_else(|| c.type_name.as_deref().map(|t| last(t).to_string()))
             .unwrap_or_else(|| "connect".to_string());
-        if let (Some(from), Some(to)) = (&c.from, &c.to) {
+        for (from, to) in c.pairs() {
             let rel_kind = match c.kind {
                 ConnectionKind::Interface => "interface",
                 ConnectionKind::Connection => "connection",
             };
-            self.push_rel(rel_kind, from, to, Some(label));
+            self.push_rel(rel_kind, from, to, Some(label.clone()));
         }
     }
 

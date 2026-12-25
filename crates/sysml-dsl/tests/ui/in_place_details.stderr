@@ -1,0 +1,12 @@
+error[E0080]: evaluation panicked: `Risk` has no attribute `size` to set
+  --> tests/ui/in_place_details.rs:23:33
+   |
+23 |     #[sysml::metadata(Risk, set(size = 2.0))]
+   |                                 ^^^^ evaluation of `model::_` failed here
+
+error[E0080]: evaluation panicked: `Socket` has no attribute `current` to set
+              help: `attrs(current(ty = "Real", ..))` adds one
+  --> tests/ui/in_place_details.rs:31:27
+   |
+31 |         #[sysml::port(set(current = 10.0 [A]))]
+   |                           ^^^^^^^ evaluation of `model::_::{closure#0}::_` failed here

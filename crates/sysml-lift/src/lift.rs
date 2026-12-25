@@ -5,6 +5,7 @@
 //! package, element path, kind, and source line — never silently dropped.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use sysml_ir::names::last;
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
@@ -15,8 +16,9 @@ use sysmlv2_syntax::span::LineIndex;
 mod definitions;
 mod parts;
 mod usages;
+mod words;
 
-use crate::behavior::{is_plain_body, lift_action_usage, lift_body, lift_transition, Dropped};
+use crate::behavior::{lift_action_usage, lift_steps, lift_transition, split_parts, Dropped};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedConstruct {
@@ -105,6 +107,7 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
                 .push(format!("{file_name}:{line}:{col}: {}", d.message));
         }
 
+        ctx.not_read.clear();
         for member in &parsed.unit.members {
             match &member.kind {
                 ast::MemberKind::Package(pkg)
@@ -151,6 +154,8 @@ struct LifterCtx {
     inner: Vec<PackageMember>,
     /// Was there a part definition with definitions inside?
     has_inner: bool,
+    /// Where the members start that are on the list, by their offset in the file.
+    not_read: BTreeSet<u32>,
 }
 
 /// Where the lifter is, for the list of what it could not lift.
@@ -195,6 +200,7 @@ impl LifterCtx {
         kind: impl Into<String>,
         detail: impl Into<String>,
     ) {
+        self.not_read.insert(m.span.start);
         self.record(at, m.span.start, kind, detail);
     }
 
@@ -264,6 +270,11 @@ impl LifterCtx {
                 _ => self.unsupported_member(at, m, "package"),
             }
         }
+        self.report_words(
+            at,
+            pkg.body.as_deref().unwrap_or_default(),
+            words::Holder::Other,
+        );
         out
     }
 }
@@ -294,7 +305,8 @@ fn value_of(u: &ast::Usage) -> Option<Formula> {
 
 /// `attribute x`, or the same without the word: `:>> x = 3;`.
 fn is_attribute(u: &ast::Usage) -> bool {
-    matches!(u.kind, ast::UsageKind::Attribute | ast::UsageKind::Default)
+    let is_kind = matches!(u.kind, ast::UsageKind::Attribute | ast::UsageKind::Default);
+    is_kind && !u.prefix.is_end
 }
 
 /// The `b` of `then b;`.
@@ -395,7 +407,7 @@ fn all_typed_by(decl: &ast::FeatureDeclaration) -> Vec<String> {
     out
 }
 
-fn all_subsets(decl: &ast::FeatureDeclaration) -> Vec<String> {
+pub(crate) fn all_subsets(decl: &ast::FeatureDeclaration) -> Vec<String> {
     let mut out = Vec::new();
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::Subsets(targets) = spec {
@@ -486,7 +498,9 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
         short_name: short_name_of(&u.declaration.id),
         name: name_of(&u.declaration.id),
         is_private: false,
+        direction: u.prefix.direction.map(lift_direction),
         is_nonunique: u.declaration.is_nonunique,
+        is_ordered: u.declaration.is_ordered,
         type_name: ty,
         subsets: all_subsets(&u.declaration),
         redefines: all_redefines(&u.declaration),
@@ -619,6 +633,7 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
             name
         },
         type_name: ty.unwrap_or_default(),
+        type_is_inherited: false,
         conjugated: conj,
         multiplicity: multiplicity_of(u),
         subsets: all_subsets(&u.declaration),
@@ -646,6 +661,34 @@ fn lift_perform_action(u: &ast::Usage, dropped: &mut Dropped) -> PerformAction {
     }
 }
 
+/// The ends of a connection as `(name, target)`: of `connect cause ::> a to b`, or in its body
+/// (`end cause ::> a;`).
+fn connection_ends(u: &ast::Usage) -> Vec<(Option<String>, String)> {
+    if let ast::UsageDetail::Connector { ends } = &u.detail {
+        let end = |e: &ast::ConnectorEnd| {
+            let name = e.name.as_ref().map(|n| n.value.clone());
+            (name, target_ref_to_string(&e.target))
+        };
+        return ends.iter().map(end).collect();
+    }
+    let ends = u.body.iter().flatten().filter_map(|m| match &m.kind {
+        ast::MemberKind::Usage(end) => Some((name_of(&end.declaration.id), end_target(end)?)),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// `a` of `end cause ::> a;`
+fn end_target(u: &ast::Usage) -> Option<String> {
+    let is_end = u.prefix.is_end && u.kind == ast::UsageKind::Default && u.body.is_none();
+    match u.declaration.specializations.as_slice() {
+        [ast::FeatureSpecialization::References(target)] if is_end => {
+            Some(target_ref_to_string(target))
+        }
+        _ => None,
+    }
+}
+
 fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
     let kind = if u.kind == ast::UsageKind::Interface {
         ConnectionKind::Interface
@@ -653,20 +696,22 @@ fn lift_connection_usage(u: &ast::Usage) -> ConnectionUsage {
         ConnectionKind::Connection
     };
     let (ty, _) = first_typed_by(&u.declaration);
-    let (from, to) = match &u.detail {
-        ast::UsageDetail::Connector { ends } if ends.len() >= 2 => (
-            Some(target_ref_to_string(&ends[0].target)),
-            Some(target_ref_to_string(&ends[1].target)),
-        ),
-        _ => (None, None),
-    };
+    let mut ends = connection_ends(u).into_iter();
+    let (from_end, from) = ends.next().unzip();
+    let (to_end, to) = ends.next().unzip();
     let (doc, attributes) = lift_body_attributes(u);
     ConnectionUsage {
+        from_end: from_end.flatten(),
+        to_end: to_end.flatten(),
+        more_ends: ends
+            .map(|(name, target)| ConnectionEnd { name, target })
+            .collect(),
         kind,
         is_abstract: u.prefix.is_abstract,
         name: name_of(&u.declaration.id),
         type_name: ty,
         multiplicity: multiplicity_of(u),
+        is_nonunique: u.declaration.is_nonunique,
         subsets: all_subsets(&u.declaration),
         from,
         to,
@@ -783,7 +828,7 @@ fn lift_allocation(u: &ast::Usage) -> Option<AllocationUsage> {
                 name: name_of(&u.declaration.id),
                 from: target_ref_to_string(&ends[0].target),
                 to: target_ref_to_string(&ends[1].target),
-                doc: None,
+                doc: body_doc(u),
             });
         }
     }
@@ -802,17 +847,6 @@ fn lift_binding_usage(u: &ast::Usage) -> Option<BindingUsage> {
         }
     }
     None
-}
-
-/// Does `ActionDef` hold these members as sub-actions and steps? A sub-action may have a plain
-/// body of its own; a step (`then action ...`) not.
-fn is_plain_action_def(body: &[ast::Member]) -> bool {
-    body.iter().all(|m| match &m.kind {
-        ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Action && !m.leading_then => {
-            is_plain_body(u.body.as_deref().unwrap_or(&[]))
-        }
-        _ => is_plain_body(std::slice::from_ref(m)),
-    })
 }
 
 fn lift_subject(u: &ast::Usage) -> SubjectDecl {

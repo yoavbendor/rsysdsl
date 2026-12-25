@@ -15,7 +15,7 @@ use crate::util::{
     analyze_rust_type, ensure_default_derives, extract_doc, extract_sysml_name_override,
     has_no_std_mode, is_sysml_attr, normalize_redefines_name, parse_multiplicity_str,
     quote_opt_mult, quote_opt_str, quote_vec_str, reflect_cfg, snake_to_camel, strip_sysml_attrs,
-    KvArgs, PathList, RefName,
+    unwrap_container_type, KvArgs, PathList, RefName,
 };
 
 pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
@@ -74,7 +74,37 @@ pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
     })
 }
 
-/// A definition with attributes only: `attribute def` or `flow def`.
+/// The attributes that the fields are, and every name that a field goes by.
+fn attribute_fields(item: &mut ItemStruct) -> syn::Result<(Vec<TokenStream>, Vec<String>)> {
+    let mut attributes = Vec::new();
+    let mut names = Vec::new();
+    for field in &mut item.fields {
+        let (rust_name, sysml_name) = field_names(field)?;
+        names.extend([rust_name.clone(), sysml_name]);
+        names.extend(field.attrs.iter().find_map(crate::field_names::name_in));
+        attributes.push(build_attr_usage_tokens(
+            &rust_name,
+            &field.ty,
+            &field.attrs,
+        )?);
+        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
+    }
+    Ok((attributes, names))
+}
+
+/// The names in `specializes = ".."`, then the types in `#[sysml::specializes(..)]`, and these types.
+fn written_bases(kv: &KvArgs, attrs: &[Attribute]) -> syn::Result<(Vec<RefName>, Vec<syn::Path>)> {
+    let names = kv.get_all_str("specializes").into_iter();
+    let mut names = Vec::from_iter(names.map(RefName::from));
+    let mut types = Vec::new();
+    for attr in attrs.iter().filter(|a| is_sysml_attr(a, "specializes")) {
+        types.extend(attr.parse_args::<PathList>()?.paths);
+    }
+    names.extend(types.iter().map(RefName::of));
+    Ok((names, types))
+}
+
+/// A definition with attributes only: `attribute def`, `flow def` or `metadata def`.
 pub fn expand_features(
     kind: &str,
     args: TokenStream,
@@ -87,36 +117,25 @@ pub fn expand_features(
     let name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
-    let mut bases = Vec::from_iter(kv.get_all_str("specializes").into_iter().map(RefName::from));
-    let mut base_checks = Vec::new();
-    for attr in item
-        .attrs
-        .iter()
-        .filter(|a| is_sysml_attr(a, "specializes"))
-    {
-        for base in attr.parse_args::<PathList>()?.paths {
-            bases.push(RefName::of(&base));
-            base_checks.push(quote!(const _: fn(&#base) = |_| {};));
-        }
-    }
+    let (bases, base_types) = written_bases(&kv, &item.attrs)?;
+    let has_unseen_base = bases.len() > base_types.len();
     let bases = quote_vec_str(&bases);
     let auto_default = crate::util::build_auto_default_impl(&item)?;
-    let mut attributes = Vec::new();
-    for field in &mut item.fields {
-        let fname = field
-            .ident
-            .as_ref()
-            .map(|i| i.to_string())
-            .unwrap_or_default();
-        attributes.push(build_attr_usage_tokens(&fname, &field.ty, &field.attrs)?);
-        field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
-    }
+    let (attributes, names) = attribute_fields(&mut item)?;
     crate::tbd::reject_tbd(&item.attrs, kind)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     ensure_default_derives(&mut item, auto_default.is_empty());
     let ident = &item.ident;
+    let has_field = has_field_fn(ident, &names, &base_types, has_unseen_base);
+    let mut more = quote!();
     let (def, nested) = match kind {
         "flow_def" => (quote!(FlowDef), quote!()),
+        "metadata_def" => {
+            let short_name = quote_opt_str(&kv.get_str("short"));
+            let base_type = quote_opt_str(&kv.get_str("base_type"));
+            more = quote!(short_name: #short_name, base_type: #base_type,);
+            (quote!(MetadataDef), quote!())
+        }
         _ => (
             quote!(AttributeDef),
             nested_impl(ident, &rcfg, quote!(Self::__sysml_def())),
@@ -125,6 +144,7 @@ pub fn expand_features(
     Ok(quote! {
         #item
         #auto_default
+        #has_field
         #rcfg
         impl #ident {
             #[doc(hidden)]
@@ -135,11 +155,75 @@ pub fn expand_features(
                     doc: #doc,
                     specializes: #bases,
                     attributes: ::std::vec![#(#attributes),*],
+                    #more
                 }
             }
         }
         #nested
-        #(#base_checks)*
+        #(const _: fn(&#base_types) = |_| {};)*
+    })
+}
+
+fn check_view(def: &Def, item: &ItemStruct) -> syn::Result<()> {
+    if !item.fields.is_empty() {
+        let text = "a view has no fields: write `pub struct Name;`";
+        return Err(syn::Error::new_spanned(&item.fields, text));
+    }
+    let what = "#[sysml::view(...)]";
+    let flags = ["no_std", "def", "abstract"];
+    (def.args).reject_unknown_keys(item.ident.span(), what, &flags, &["name", "ty"], &["ty"])?;
+    if !def.args.has_flag("def") && (def.is_abstract || !def.bases.is_empty()) {
+        let text = "only a view definition is `abstract` or `specializes`: `#[sysml::view(def)]`";
+        return Err(syn::Error::new_spanned(&item.ident, text));
+    }
+    crate::tbd::reject_tbd(&item.attrs, "view")
+}
+
+/// `view name : Type;`, or `view def Name :> Base;` with `#[sysml::view(def)]`.
+pub fn expand_view(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let def = Def::read(args, &item.attrs, &item.ident)?;
+    check_view(&def, &item)?;
+    strip(&mut item.attrs);
+    let ident = &item.ident;
+    let type_name = quote_opt_str(&def.args.get_type("ty"));
+    let Def {
+        reflect,
+        doc,
+        name,
+        is_abstract,
+        base_names,
+        ..
+    } = &def;
+    if def.args.has_flag("def") {
+        return Ok(quote! {
+            #item
+            #reflect
+            impl #ident {
+                #[doc(hidden)]
+                pub fn __sysml_view_def() -> ::sysml_dsl::ir::ViewDef {
+                    ::sysml_dsl::ir::ViewDef {
+                        name: ::std::string::String::from(#name),
+                        is_abstract: #is_abstract,
+                        doc: #doc,
+                        specializes: #base_names,
+                    }
+                }
+            }
+        });
+    }
+    Ok(quote! {
+        #item
+        #reflect
+        impl #ident {
+            #[doc(hidden)]
+            pub fn __sysml_usage() -> ::sysml_dsl::ir::ViewUsage {
+                ::sysml_dsl::ir::ViewUsage {
+                    name: ::std::string::String::from(#name),
+                    type_name: #type_name,
+                    doc: #doc,
+                }
+            }
+        }
     })
 }
 
@@ -259,6 +343,39 @@ const DIRECTIONS: [(&str, [&str; 3]); 3] = [
     ("InOut", ["inout_item", "inout_param", "inout"]),
 ];
 
+/// An `item` in a port or a part. `redefines` are SysML names.
+pub fn item_usage(
+    field: &Field,
+    name: &str,
+    args: &KvArgs,
+    direction: &TokenStream,
+    redefines: &[String],
+) -> TokenStream {
+    let (rust_type, _, rust_mult) = analyze_rust_type(&field.ty);
+    let type_name = match args.has_flag("untyped") {
+        true => "".into(),
+        false => rust_type,
+    };
+    let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
+    let mult = quote_opt_mult(&mult.or(rust_mult));
+    let (subsets, redefines) = (
+        quote_vec_str(&args.get_all_str("subsets")),
+        quote_vec_str(redefines),
+    );
+    let doc = quote_opt_str(&extract_doc(&field.attrs));
+    quote! {
+        ::sysml_dsl::ir::DirectedItem {
+            direction: #direction,
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+            multiplicity: #mult,
+            subsets: #subsets,
+            redefines: #redefines,
+            doc: #doc,
+        }
+    }
+}
+
 /// The `Direction` variant a field's attributes name.
 fn direction(attrs: &[Attribute]) -> Option<&'static str> {
     let named = |kinds: &[&str]| {
@@ -297,11 +414,15 @@ impl PortFields {
 
     fn item(&mut self, field: &Field, name: &str, def: &Def) -> syn::Result<()> {
         // `#[sysml::out_item(redefines)]` / `#[sysml::out_item(redefines = "reading")]`
-        let kinds = DIRECTIONS.map(|(_, kinds)| kinds).concat();
-        let redefines: Vec<String> = redefined(&args_of(&field.attrs, &kinds)?, name)
-            .into_iter()
-            .map(normalize_redefines_name)
-            .collect();
+        let mut kinds = DIRECTIONS.map(|(_, kinds)| kinds).concat();
+        kinds.push("item");
+        let args = args_of(&field.attrs, &kinds)?;
+        let sysml_name = |given: String| match given == name {
+            true => given,
+            false => normalize_redefines_name(given),
+        };
+        let redefines = redefined(&args, name).into_iter();
+        let redefines: Vec<String> = redefines.map(sysml_name).collect();
         if !redefines.is_empty() && def.bases.is_empty() {
             return Err(syn::Error::new_spanned(
                 &field.ident,
@@ -317,26 +438,16 @@ impl PortFields {
             Some(d) => quote!(::std::option::Option::Some(::sysml_dsl::ir::Direction::#d)),
             None => quote!(::std::option::Option::None),
         };
-        let ty = &field.ty;
-        if !self.carried.contains(ty) {
-            self.carried.push(ty.clone());
-        }
-        self.checks
-            .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
-        let (type_name, _, multiplicity) = analyze_rust_type(ty);
-        let multiplicity = quote_opt_mult(&multiplicity);
-        let redefines = quote_vec_str(&redefines);
-        self.items.push(quote! {
-            ::sysml_dsl::ir::DirectedItem {
-                direction: #direction,
-                name: ::std::string::String::from(#name),
-                type_name: ::std::string::String::from(#type_name),
-                multiplicity: #multiplicity,
-                subsets: ::std::vec![],
-                redefines: #redefines,
-                doc: ::std::option::Option::None,
+        if !args.has_flag("untyped") {
+            let ty = unwrap_container_type(&field.ty).unwrap_or_else(|| field.ty.clone());
+            self.checks
+                .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
+            if !self.carried.contains(&ty) {
+                self.carried.push(ty);
             }
-        });
+        }
+        self.items
+            .push(item_usage(field, name, &args, &direction, &redefines));
         Ok(())
     }
 }
@@ -377,7 +488,7 @@ fn port_contracts(ident: &Ident, def: &Def, fields: &PortFields) -> TokenStream 
         ..
     } = fields;
     let name = &def.name;
-    let has_field = has_field_fn(ident, names, &def.bases);
+    let has_field = has_field_fn(ident, names, &def.bases, false);
     let specializes = def.specializes(ident, &quote!(assert_port_core));
     let symmetric = is_symmetric(def, fields).then(|| {
         quote! {
@@ -453,36 +564,49 @@ fn port_def(
     }
 }
 
+fn connection_end(field: &Field, name: &str) -> syn::Result<TokenStream> {
+    let args = args_of(&field.attrs, &["end", "part", "requirement_ref"])?;
+    let is_end = field.attrs.iter().any(|a| is_sysml_attr(a, "end"));
+    let is_ref = args.has_flag("ref");
+    let kind = args.get_str("kind").unwrap_or_else(|| "part".to_string());
+    let subsets = quote_vec_str(&args.get_all_str("subsets"));
+    let (type_name, _, rust_mult) = analyze_rust_type(&field.ty);
+    let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
+    let mult = quote_opt_mult(&mult.or(rust_mult));
+    Ok(quote! {
+        ::sysml_dsl::ir::ConnectionEndDecl {
+            is_end: #is_end,
+            is_ref: #is_ref,
+            kind_keyword: ::std::string::String::from(#kind),
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+            multiplicity: #mult,
+            subsets: #subsets,
+        }
+    })
+}
+
 pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let def = Def::read(args, &item.attrs, &item.ident)?;
-    let mut ends = Vec::new();
+    let default_impl = crate::util::build_auto_default_impl(&item)?;
+    let (mut ends, mut attributes, mut names) = (Vec::new(), Vec::new(), Vec::new());
     for field in item.fields.iter_mut().filter(|f| f.ident.is_some()) {
-        let (_, name) = field_names(field)?;
-        let args = args_of(&field.attrs, &["end", "part", "requirement_ref"])?;
-        let is_end = field.attrs.iter().any(|a| is_sysml_attr(a, "end"));
-        let is_ref = args.has_flag("ref");
-        let kind = args.get_str("kind").unwrap_or_else(|| "part".to_string());
-        let subsets = quote_vec_str(&args.get_all_str("subsets"));
-        let (type_name, _, rust_mult) = analyze_rust_type(&field.ty);
-        let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
-        let mult = quote_opt_mult(&mult.or(rust_mult));
-        ends.push(quote! {
-            ::sysml_dsl::ir::ConnectionEndDecl {
-                is_end: #is_end,
-                is_ref: #is_ref,
-                kind_keyword: ::std::string::String::from(#kind),
-                name: ::std::string::String::from(#name),
-                type_name: ::std::string::String::from(#type_name),
-                multiplicity: #mult,
-                subsets: #subsets,
-            }
-        });
+        let (rust_name, name) = field_names(field)?;
+        names.extend([rust_name.clone(), name.clone()]);
+        if field.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
+            let usage = build_attr_usage_tokens(&rust_name, &field.ty, &field.attrs)?;
+            attributes.push(usage);
+            strip(&mut field.attrs);
+            continue;
+        }
+        ends.push(connection_end(field, &name)?);
         strip(&mut field.attrs);
     }
 
     crate::tbd::reject_tbd(&item.attrs, "connection")?;
     strip(&mut item.attrs);
     let ident = &item.ident;
+    let has_field = has_field_fn(ident, &names, &def.bases, false);
     let Def {
         reflect,
         doc,
@@ -494,6 +618,8 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
     } = &def;
     Ok(quote! {
         #item
+        #default_impl
+        #has_field
 
         // Each base must exist.
         #(const _: ::core::marker::PhantomData<#bases> = ::core::marker::PhantomData;)*
@@ -507,6 +633,7 @@ pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result
                     doc: #doc,
                     specializes: #base_names,
                     ends: ::std::vec![#(#ends),*],
+                    attributes: ::std::vec![#(#attributes),*],
                 }
             }
         }

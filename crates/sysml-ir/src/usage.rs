@@ -4,10 +4,7 @@
 //! the body of a field marked `#[sysml::part(body)]`. Both are declared like a definition, so
 //! the two forms turn into each other here.
 
-use crate::{
-    AttributeDef, EnumDef, PackageMember, PartDef, PartUsage, PerformAction, PortionKind,
-    PortionUsage,
-};
+use crate::{AttributeDef, EnumDef, PackageMember, PartDef, PartUsage, PortionKind, PortionUsage};
 
 impl PartDef {
     /// This struct as a usage: its bases are the usage's types.
@@ -30,6 +27,7 @@ impl PartDef {
             comments: self.comments,
             allocations: self.allocations,
             satisfies: self.satisfies,
+            metadata: self.metadata,
             ..PartUsage::default()
         }
     }
@@ -55,6 +53,7 @@ impl PartDef {
             comments: u.comments,
             allocations: u.allocations,
             satisfies: u.satisfies,
+            metadata: u.metadata,
             ..PartDef::default()
         }
     }
@@ -75,6 +74,7 @@ impl PartUsage {
             && self.comments.is_empty()
             && self.allocations.is_empty()
             && self.satisfies.is_empty()
+            && self.metadata.is_empty()
             && self.portions.is_empty())
     }
 
@@ -134,19 +134,6 @@ impl PortionUsage {
             performs: p.performs,
             portions: p.portions,
             ..PartUsage::default()
-        }
-    }
-}
-
-impl PerformAction {
-    /// `perform a.b :>> c;`: an action that is declared somewhere else.
-    pub fn of_reference(path: &str, redefines: Vec<String>) -> Self {
-        PerformAction {
-            name: None,
-            action_type: None,
-            references: Some(path.to_string()),
-            redefines,
-            detail: None,
         }
     }
 }

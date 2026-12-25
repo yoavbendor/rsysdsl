@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::*;
 
 use crate::lift::lift_sysml_units;
@@ -150,9 +150,7 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
             specializations(&qp, &p.specializes, g);
         }
         PackageMember::InterfaceDef(i) => record_interface_def(qpkg, i, g),
-        PackageMember::ItemDef(i) => {
-            g.item_defs.insert(format!("{qpkg}::{}", i.name));
-        }
+        PackageMember::ItemDef(i) => drop(g.item_defs.insert(format!("{qpkg}::{}", i.name))),
         PackageMember::EnumDef(e) => {
             g.enum_defs
                 .insert(format!("{qpkg}::{}({})", e.name, e.variants.join(",")));
@@ -183,6 +181,10 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
         }
         PackageMember::ViewUsage(v) => {
             g.views.insert(format!("{qpkg}::{}", v.name));
+        }
+        PackageMember::ViewDef(v) => {
+            let bases = v.specializes.join(", ");
+            g.views.insert(format!("{qpkg}::{} :> {bases}", v.name));
         }
         PackageMember::FlowDef(f) => record_flow_def(qpkg, f, g),
         PackageMember::FlowUsage(f) => record_flow(qpkg, f, g),
@@ -668,8 +670,6 @@ fn fields(model: &Model) -> BTreeSet<String> {
 
 fn walk(path: &str, value: &Value, out: &mut BTreeSet<String>) {
     match value {
-        // The mark the Rust writer puts on a unit it does not know, so that it compiles.
-        Value::Object(map) if map.get("kind") == Some(&"custom_unit".into()) => {}
         Value::Object(map) => {
             let payload = map.get("trigger_payload_name").and_then(Value::as_str);
             for (key, v) in map.iter().filter(|(k, _)| *k != "trigger_payload_name") {
@@ -678,8 +678,15 @@ fn walk(path: &str, value: &Value, out: &mut BTreeSet<String>) {
             }
         }
         Value::Array(list) => {
-            for (i, v) in list.iter().enumerate() {
-                let key = name_of(v).map_or(i.to_string(), str::to_string);
+            let mut nameless = BTreeMap::new();
+            for v in list {
+                // One without a name is known by its place among the others of its kind.
+                let key = name_of(v).map(str::to_string).unwrap_or_else(|| {
+                    let kind = v.get("kind").and_then(Value::as_str).unwrap_or_default();
+                    let n: &mut usize = nameless.entry(kind).or_default();
+                    *n += 1;
+                    format!("{kind}{}", *n - 1)
+                });
                 walk(&format!("{path}[{key}]"), v, out);
             }
         }

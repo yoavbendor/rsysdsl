@@ -30,6 +30,7 @@ pub fn laws_package() -> Package {
         imports: vec![Import::private_star("ScalarValues")],
         members: vec![PackageMember::MetadataDef(MetadataDef {
             name: RATE_OF_DEF.into(),
+            is_abstract: false,
             doc: Some(
                 "The calc gives the change of the feature per second, in the unit of the feature."
                     .into(),

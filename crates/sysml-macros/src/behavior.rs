@@ -14,16 +14,23 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{bracketed, Fields, Ident, Item, ItemStruct, LitStr, Path, Token};
 
+use crate::action_usage::UsageArgs;
 use crate::util::{
-    analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
-    is_sysml_attr, quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
+    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
     strip_sysml_attrs, KvArgs, PathList, RefName,
 };
+
+mod kw {
+    syn::custom_keyword!(unordered);
+}
 
 /// Step declaration `step_name: ActionType` inside `#[sysml::do_action(...)]` or `#[sysml::step(...)]`.
 struct StepDecl {
     name: Ident,
     action_type: Option<Path>,
+    /// `#[sysml::step(blink, unordered)]`: it does not wait for the step before it.
+    is_unordered: bool,
 }
 
 impl Parse for StepDecl {
@@ -35,7 +42,17 @@ impl Parse for StepDecl {
         } else {
             None
         };
-        Ok(Self { name, action_type })
+        // In `steps = [a, b]` the comma belongs to the list.
+        let is_unordered = input.peek(Token![,]) && input.peek2(kw::unordered);
+        if is_unordered {
+            input.parse::<Token![,]>()?;
+            input.parse::<kw::unordered>()?;
+        }
+        Ok(Self {
+            name,
+            action_type,
+            is_unordered,
+        })
     }
 }
 
@@ -109,7 +126,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             let s: StepDecl = attr.parse_args()?;
             step_decls.push(s);
         } else if is_sysml_attr(attr, "subaction") {
-            subactions.push(attr.parse_args::<KvArgs>()?);
+            subactions.push(attr.parse_args::<UsageArgs>()?);
         }
     }
     let ref_tokens = refinement_tokens(&item.attrs, &sysml_name)?;
@@ -154,6 +171,7 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
         let sname = s.name.to_string();
         let stype = s.action_type.as_ref().map(RefName::of);
         let stype_tok = quote_opt_str(&stype);
+        let is_unordered = s.is_unordered;
         if let Some(p) = &s.action_type {
             step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
         }
@@ -161,40 +179,22 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
             ::sysml_dsl::ir::ActionStep {
                 name: ::std::string::String::from(#sname),
                 type_name: #stype_tok,
-                is_then: true,
+                is_then: !#is_unordered,
             }
         });
     }
 
     let mut subaction_tokens = Vec::new();
     for sub in &subactions {
-        let name = sub.get_str("name").unwrap_or_default();
-        let ty = sub.get_path("action");
-        if let Some(p) = &ty {
+        if let Some(p) = &sub.action {
             step_checks.push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
         }
-        // The type's own name, which may differ from the Rust one.
-        let ty = match ty.map(|p| element_name(&p, "SysmlActionCore")) {
-            Some(name) => quote!(::std::option::Option::Some(#name)),
-            None => quote!(::std::option::Option::None),
-        };
-        let mult = crate::util::quote_opt_mult(
-            &sub.get_str("mult")
-                .map(|m| crate::util::parse_multiplicity_str(&m)),
-        );
-        let redefines = quote_vec_str(&sub.get_all_str("redefines"));
-        subaction_tokens.push(quote! {
-            ::sysml_dsl::ir::ActionUsage {
-                name: ::std::string::String::from(#name),
-                type_name: #ty,
-                multiplicity: #mult,
-                redefines: #redefines,
-                ..::std::default::Default::default()
-            }
-        });
+        subaction_tokens.push(sub.model());
     }
 
-    let has_steps = !step_decls.is_empty();
+    // `no_start`, `no_done`: the steps say nothing of the start or the end.
+    let has_start = !step_decls.is_empty() && !kv.has_flag("no_start");
+    let has_done = !step_decls.is_empty() && !kv.has_flag("no_done");
     let ident = &item.ident;
     let spec_impls = specializes_paths.iter().map(|base| {
         quote! {
@@ -225,9 +225,9 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
                     specializes: #spec_tok,
                     params: ::std::vec![#(#param_tokens),*],
                     subactions: ::std::vec![#(#subaction_tokens),*],
-                    has_initial_start: #has_steps,
+                    has_initial_start: #has_start,
                     steps: ::std::vec![#(#step_tokens),*],
-                    has_done: #has_steps,
+                    has_done: #has_done,
                     body: ::std::vec![],
                     refinements: ::std::vec![#(#ref_tokens),*],
                 }
@@ -257,7 +257,7 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     let kv: KvArgs = syn::parse2(args)?;
     let is_no_std = has_no_std_mode(&kv, &item.attrs);
     let rcfg = reflect_cfg(is_no_std);
-    let doc = extract_doc(&item.attrs);
+    let doc_tok = quote_opt_str(&extract_doc(&item.attrs));
     let tbd_tok = crate::tbd::tbd_vec_tokens(&item.attrs)?;
     let is_abstract = kv.has_flag("abstract");
     let sysml_name = extract_sysml_name_override(&item.attrs)?
@@ -286,15 +286,16 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
                 let sname = s.name.to_string();
                 let stype = s.action_type.as_ref().map(RefName::of);
                 let stype_tok = quote_opt_str(&stype);
+                let is_unordered = s.is_unordered;
                 if let Some(p) = &s.action_type {
-                    action_checks
-                        .push(quote! { ::sysml_dsl::core_contracts::assert_action_core::<#p>(); });
+                    let check = quote!(::sysml_dsl::core_contracts::assert_action_core::<#p>(););
+                    action_checks.push(check);
                 }
                 quote! {
                     ::sysml_dsl::ir::ActionStep {
                         name: ::std::string::String::from(#sname),
                         type_name: #stype_tok,
-                        is_then: true,
+                        is_then: !#is_unordered,
                     }
                 }
             })
@@ -327,7 +328,6 @@ fn expand_state_struct(args: TokenStream, mut item: ItemStruct) -> syn::Result<T
     });
 
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
-    let doc_tok = quote_opt_str(&doc);
     let spec_tok = quote_vec_str(&spec_names);
 
     Ok(quote! {

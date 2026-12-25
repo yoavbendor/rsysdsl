@@ -116,7 +116,7 @@ name-conversion function.
 **F11. A modeled option that is not simulated.** *(Simulated since 2026-12-24.)* `forwarding = cutThrough` is accepted, then simulated as
 store-and-forward with a warning. Implement it or make it an error.
 
-**F12. Known gaps in the Rust form.** *(Partly closed; see phase 4.)* Units defined inside a model, connections with their own ends,
+**F12. Known gaps in the Rust form.** *(Closed on 2026-12-25; see phase 4.)* Units defined inside a model, connections with their own ends,
 views, custom metadata and flows on abstract parts have no Rust form. Actions cannot assign a value with a
 unit. The page receives traffic counts it does not draw yet, and its clock timeline shows only the main
 time domain.
@@ -275,7 +275,7 @@ Status on 2026-12-24: all six steps are done.
 | 4.7 Close the gaps in F11 and F12, by what users need first | round trip through Rust and back for each |
 | 4.8 Check the origin of browser connections (F7) | a foreign page is refused in a test |
 
-**Done on 2026-12-25**, except for the rest of F12:
+**Done on 2026-12-25**:
 
 - 4.2: a Haiku agent modeled three cameras, two switches and an ECU from the docs alone, found why frames were
   lost, repaired it without touching a requirement, and wrote the SysML, a recorded run and the page. It met one
@@ -283,10 +283,12 @@ Status on 2026-12-24: all six steps are done.
   `vlan_mismatch`. The other things it stumbled on are fixed in the skill and the messages.
 - 4.3: the example on the front page is compiled and run by a test; `scripts/readme-counts.py` checks the numbers.
 - 4.4: `docs/WORKED_EXAMPLE.md`. A test makes its output again and fails when the page shows something else.
-- 4.7: cut-through forwarding is simulated, and an action can set a value with a unit. Still without a Rust form,
-  by how often it occurs in our SysML files: connections with their own named ends (38), attributes of an attribute (30), custom metadata
-  (13), flows on abstract parts (11), details of ports (6), views (2). All of it survives from SysML to SysML, and
-  `rsysdsl lift` lists each loss. They need new macro syntax, so they wait until a model needs one.
+- 4.7: cut-through forwarding is simulated, and an action can set a value with a unit. Every construct that our
+  SysML files use now has a Rust form (`references/PATTERNS.md`, Pattern 13): `rsysdsl lift` drops nothing in any
+  of them. Writing a model with one of everything found losses that no list had shown, on the way into the model or
+  out of it: what the ends of a connection are connected to when they stand in its `{ .. }`, the third end, the direction,
+  number and documentation of items, requirements inside parts, the values in a package-level `satisfy`. They are
+  closed as well. Words that the model has no place for, such as `derived`, are now reported.
 
 ### Phase 5: performance, once meaning is settled
 

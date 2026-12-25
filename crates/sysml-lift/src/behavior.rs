@@ -5,8 +5,8 @@ use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::print::print_expr_source;
 
 use crate::lift::{
-    all_redefines, append_doc, body_tbd_marks, first_typed_by, lift_direction, lift_multiplicity,
-    member_kind_label, target_ref_to_string,
+    all_redefines, all_subsets, append_doc, body_tbd_marks, first_typed_by, lift_direction,
+    lift_multiplicity, member_kind_label, target_ref_to_string,
 };
 
 /// What was read and has no place in the model: what it is, and where in the text.
@@ -55,25 +55,77 @@ fn payload(p: &ast::PayloadPart) -> (Option<String>, Option<String>) {
     }
 }
 
-/// Is `m` a member that a plain list of actions (`ActionStep`) can hold?
-fn is_plain_step(m: &ast::Member) -> bool {
-    match &m.kind {
-        ast::MemberKind::InitialNode(qn) => !m.leading_then && qn.to_display_string() == "start",
-        ast::MemberKind::Usage(u) => match (&u.kind, &u.detail) {
-            (ast::UsageKind::Action, _) => u.body.is_none() && u.value.is_none(),
-            (ast::UsageKind::Succession, ast::UsageDetail::Succession { source, target }) => {
-                let unnamed = source.as_ref().is_none_or(|s| s.target.is_unspelled());
-                unnamed && target_ref_to_string(&target.target) == "done"
-            }
-            _ => false,
-        },
-        _ => true,
-    }
+fn is_text(m: &ast::Member) -> bool {
+    matches!(
+        m.kind,
+        ast::MemberKind::Doc(_) | ast::MemberKind::Comment(_)
+    )
 }
 
-/// A body whose members are all plain steps stays a list of steps.
-pub(crate) fn is_plain_body(body: &[ast::Member]) -> bool {
-    body.iter().all(is_plain_step)
+/// `action name : Type;`, which an `ActionStep` can hold.
+fn is_plain_step(m: &ast::Member) -> bool {
+    let ast::MemberKind::Usage(u) = &m.kind else {
+        return false;
+    };
+    let says_more = |s: &ast::FeatureSpecialization| !matches!(s, ast::FeatureSpecialization::TypedBy(types) if types.len() == 1);
+    u.kind == ast::UsageKind::Action
+        && matches!(u.detail, ast::UsageDetail::None)
+        && u.body.is_none()
+        && u.value.is_none()
+        && u.declaration.multiplicity.is_none()
+        && !u.declaration.specializations.iter().any(says_more)
+}
+
+fn is_start(m: &ast::Member) -> bool {
+    matches!(&m.kind, ast::MemberKind::InitialNode(name) if name.to_display_string() == "start")
+        && !m.leading_then
+}
+
+/// `then done;`
+fn is_done(m: &ast::Member) -> bool {
+    let ast::MemberKind::Usage(u) = &m.kind else {
+        return false;
+    };
+    matches!(&u.detail, ast::UsageDetail::Succession { source, target }
+        if source.as_ref().is_none_or(|s| s.target.is_unspelled())
+            && target_ref_to_string(&target.target) == "done")
+}
+
+/// `first start; then action a; action b; then done;`: a list of steps, with or without the start
+/// and the end.
+fn is_plain_body(body: &[ast::Member]) -> bool {
+    let mut steps: Vec<_> = body.iter().filter(|m| !is_text(m)).collect();
+    if steps.first().is_some_and(|m| is_start(m)) {
+        steps.remove(0);
+    }
+    if steps.last().is_some_and(|m| is_done(m)) {
+        steps.pop();
+    }
+    steps.into_iter().all(is_plain_step)
+}
+
+/// The parts of an action, which are actions in no order, and its steps: a list of steps can only
+/// have parts before its `first start;`. A single action with arguments is a step: a call.
+pub(crate) fn split_parts(body: &[ast::Member]) -> (&[ast::Member], &[ast::Member]) {
+    let start = body.iter().position(is_start).unwrap_or(body.len());
+    let (parts, steps) = body.split_at(start);
+    let is_part = |m: &ast::Member| match &m.kind {
+        ast::MemberKind::Usage(u) => {
+            let is_action = u.kind == ast::UsageKind::Action;
+            is_action && !m.leading_then && matches!(u.detail, ast::UsageDetail::None)
+        }
+        _ => is_text(m),
+    };
+    let is_call = |m: &ast::Member| match &m.kind {
+        ast::MemberKind::Usage(u) => !split_arguments(u, &mut Dropped::new()).0.is_empty(),
+        _ => false,
+    };
+    let actions: Vec<_> = body.iter().filter(|m| !is_text(m)).collect();
+    let one_call = matches!(actions[..], [one] if is_call(one));
+    match !one_call && parts.iter().all(is_part) && is_plain_body(steps) {
+        true => (parts, steps),
+        false => (&[], body),
+    }
 }
 
 /// The members of an action body in order. `doc` takes its documentation.
@@ -198,7 +250,7 @@ fn lift_node(u: &ast::Usage, dropped: &mut Dropped) -> Option<ActionNode> {
             type_name: first_typed_by(&u.declaration).0,
             value: u.value.as_deref().map(|v| formula(&v.expr)),
         },
-        (ast::UsageKind::Action, _) => lift_perform(u, dropped),
+        (ast::UsageKind::Action, _) => ActionNode::Perform(Box::new(lift_action_usage(u, dropped))),
         _ => return None,
     })
 }
@@ -207,20 +259,6 @@ fn control(kind: ControlKind, u: &ast::Usage) -> ActionNode {
     ActionNode::Control {
         kind,
         name: name_of(&u.declaration).unwrap_or_default(),
-    }
-}
-
-fn lift_perform(u: &ast::Usage, dropped: &mut Dropped) -> ActionNode {
-    if u.declaration.multiplicity.is_some() {
-        dropped.push(("multiplicity of a step".into(), 0));
-    }
-    let (arguments, steps) = split_arguments(u, dropped);
-    let mut no_doc = None;
-    ActionNode::Perform {
-        name: name_of(&u.declaration).unwrap_or_default(),
-        type_name: first_typed_by(&u.declaration).0,
-        arguments,
-        body: lift_body(&steps, &mut no_doc, dropped),
     }
 }
 
@@ -258,6 +296,7 @@ pub(crate) fn lift_action_usage(u: &ast::Usage, dropped: &mut Dropped) -> Action
         type_name: first_typed_by(&u.declaration).0,
         multiplicity: lift_multiplicity(u.declaration.multiplicity.as_deref()),
         redefines: all_redefines(&u.declaration),
+        subsets: all_subsets(&u.declaration),
         ..ActionUsage::default()
     };
     if !matches!(u.detail, ast::UsageDetail::None) {
@@ -266,27 +305,29 @@ pub(crate) fn lift_action_usage(u: &ast::Usage, dropped: &mut Dropped) -> Action
     }
     let (arguments, body) = split_arguments(u, dropped);
     au.arguments = arguments;
-    if !is_plain_body(&body) {
-        au.body = lift_body(&body, &mut au.doc, dropped);
-        return au;
+    lift_steps(&body, &mut au, dropped);
+    au
+}
+
+/// Reads the members of an action's body: a list of steps where that is all it is.
+pub(crate) fn lift_steps(body: &[ast::Member], au: &mut ActionUsage, dropped: &mut Dropped) {
+    if !is_plain_body(body) {
+        au.body = lift_body(body, &mut au.doc, dropped);
+        return;
     }
-    for m in &body {
+    for m in body {
         match &m.kind {
             ast::MemberKind::Doc(d) => append_doc(&mut au.doc, &d.body),
             ast::MemberKind::Comment(c) => append_doc(&mut au.doc, &c.body),
-            ast::MemberKind::InitialNode(_) => au.has_initial_start = true,
-            ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Action => {
-                au.steps.push(ActionStep {
-                    name: name_of(&sub.declaration).unwrap_or_default(),
-                    type_name: first_typed_by(&sub.declaration).0,
-                    is_then: m.leading_then,
-                });
-            }
+            ast::MemberKind::Usage(u) if !is_done(m) => au.steps.push(ActionStep {
+                name: name_of(&u.declaration).unwrap_or_default(),
+                type_name: first_typed_by(&u.declaration).0,
+                is_then: m.leading_then,
+            }),
             ast::MemberKind::Usage(_) => au.has_done = true,
-            other => dropped.push((member_kind_label(other), m.span.start as usize)),
+            _ => au.has_initial_start = true,
         }
     }
-    au
 }
 
 pub(crate) fn lift_transition(u: &ast::Usage, dropped: &mut Dropped) -> Option<Transition> {

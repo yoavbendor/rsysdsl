@@ -2,21 +2,22 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{Attribute, Path, Type};
+use syn::{Attribute, Ident, Path, Type};
 
-use crate::def::{args_of, redefined};
+use crate::def::{args_with_body, redefined};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
-    quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
+    normalize_redefines_name, parse_multiplicity_str, quote_opt_direction, quote_opt_formula,
+    quote_opt_mult, quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
 };
 
 /// One field with its `#[sysml::attr]`.
 struct Attr<'a> {
     field: &'a str,
     ty: &'a Type,
-    args: KvArgs,
+    args: &'a KvArgs,
     span: Span,
 }
 
@@ -27,30 +28,63 @@ pub fn build_attr_usage_tokens(
     attrs: &[Attribute],
 ) -> syn::Result<TokenStream> {
     let marked = attrs.iter().rfind(|a| is_sysml_attr(a, "attr"));
+    let args = args_with_body(attrs, "attr")?;
     let attr = Attr {
         field,
         ty,
-        args: args_of(attrs, &["attr"])?,
+        args: &args,
         span: marked.map_or(ty.span(), |a| a.span()),
     };
+    let name = extract_sysml_name_override(attrs)?;
+    let marks = crate::tbd::extract_tbd_marks(attrs)?;
+    usage(&attr, name, extract_doc(attrs), marks)
+}
+
+/// `peak(ty = "Real", unit = "W")` of `attrs(..)`: an attribute that Rust has no field for.
+pub fn in_place(name: &Ident, args: &KvArgs) -> syn::Result<TokenStream> {
+    let field = name.unraw().to_string();
+    let is_number = |t: &str| matches!(t, "Real" | "Integer" | "Natural");
+    let ty = args.get_str("ty").unwrap_or_default();
+    let attr = Attr {
+        field: &field,
+        ty: &match is_number(ty.trim_start_matches("ScalarValues::")) {
+            true => syn::parse_quote!(f64),
+            false => syn::parse_quote!(()),
+        },
+        args,
+        span: name.span(),
+    };
+    let mark = crate::tbd::element_mark(args, attr.span)?;
+    usage(&attr, None, args.get_str("doc"), Vec::from_iter(mark))
+}
+
+/// `marks` are its `#[sysml::tbd(..)]`.
+fn usage(
+    attr: &Attr,
+    given_name: Option<String>,
+    doc: Option<String>,
+    marks: Vec<TokenStream>,
+) -> syn::Result<TokenStream> {
     attr.check_value()?;
-    let mut tbd = crate::tbd::attr_marks(&attr.args, attr.span)?;
-    tbd.extend(crate::tbd::extract_tbd_marks(attrs)?);
+    let mut tbd = crate::tbd::attr_marks(attr.args, attr.span)?;
+    tbd.extend(marks);
     let tbd = crate::tbd::quote_marks(&tbd);
-    let given_name = extract_sysml_name_override(attrs)?;
     let typing = attr.typing(given_name);
-    crate::units_check::validate_unit_kv(&attr.args)?;
+    crate::units_check::validate_unit_kv(attr.args)?;
     attr.check_conversions()?;
     let budget_role = attr.budget_role()?;
 
-    let args = &attr.args;
-    let doc = quote_opt_str(&extract_doc(attrs));
+    let args = attr.args;
+    let doc = quote_opt_str(&doc);
+    let nested = args.body.attributes()?;
     let (value_kind, value) = (attr.value_kind(), attr.value());
     let unit = quote_opt_str(&args.get_str("unit"));
     let short_name = quote_opt_str(&args.get_str("short_name"));
     let (private, nonunique) = (args.has_flag("private"), args.has_flag("nonunique"));
     let (keywordless, evidence) = (args.has_flag("keywordless"), args.has_flag("evidence"));
+    let ordered = args.has_flag("ordered");
     let aggregate = args.has_flag("budget_aggregate");
+    let direction = quote_opt_direction(args, attr.span)?;
     let Typing {
         name,
         type_name,
@@ -63,7 +97,9 @@ pub fn build_attr_usage_tokens(
             short_name: #short_name,
             name: #name,
             is_private: #private,
+            direction: #direction,
             is_nonunique: #nonunique,
+            is_ordered: #ordered,
             type_name: #type_name,
             subsets: #subsets,
             redefines: #redefines,
@@ -73,7 +109,7 @@ pub fn build_attr_usage_tokens(
             unit: #unit,
             doc: #doc,
             is_keywordless: #keywordless,
-            nested_attributes: ::std::vec![],
+            nested_attributes: #nested,
             is_evidence: #evidence,
             tbd: #tbd,
             budget_role: #budget_role,
@@ -98,7 +134,7 @@ struct Typing {
 impl Attr<'_> {
     /// The value is a literal, has a unit where one is due, and is not also said to be missing.
     fn check_value(&self) -> syn::Result<()> {
-        let (field, args) = (self.field, &self.args);
+        let (field, args) = (self.field, self.args);
         if let Some((key, e)) = args.exprs.first() {
             return Err(syn::Error::new_spanned(
                 e,
@@ -125,7 +161,7 @@ impl Attr<'_> {
     }
 
     fn typing(&self, given_name: Option<String>) -> Typing {
-        let args = &self.args;
+        let args = self.args;
         let own_name = snake_to_camel(self.field);
         let given_name = given_name.or_else(|| args.get_str("name"));
         let redefines: Vec<String> = redefined(args, &own_name)
@@ -145,7 +181,7 @@ impl Attr<'_> {
         let typed_by_other = !subsets.is_empty() || !redefines.is_empty() || keywordless;
         let type_name = match self.explicit_type() {
             Some(t) => Some(t.into()).filter(|t: &RefName| !t.is_empty()),
-            None => (!typed_by_other).then_some(rust_type),
+            None => (!typed_by_other && self.has_field()).then_some(rust_type),
         };
         let mult = args.get_str("mult").map(|m| parse_multiplicity_str(&m));
         Typing {
@@ -155,6 +191,11 @@ impl Attr<'_> {
             redefines: quote_vec_str(&redefines),
             multiplicity: quote_opt_mult(&mult.or(rust_mult)),
         }
+    }
+
+    /// `false` for an attribute that is written in place.
+    fn has_field(&self) -> bool {
+        !matches!(self.ty, Type::Tuple(_))
     }
 
     fn explicit_type(&self) -> Option<String> {
@@ -171,7 +212,7 @@ impl Attr<'_> {
     }
 
     fn value_kind(&self) -> TokenStream {
-        let args = &self.args;
+        let args = self.args;
         let has_default = args.get_str("default").is_some() || args.get_path("default").is_some();
         let kind = match args.get_str("value_kind").as_deref() {
             Some("initial") => "Initial",
@@ -195,7 +236,7 @@ impl Attr<'_> {
         if literal.is_some() {
             return quote_opt_formula(&literal.map(text));
         }
-        let args = &self.args;
+        let args = self.args;
         let path = args.get_path("value").or_else(|| args.get_path("default"));
         let Some((path, v)) = path.and_then(|p| enum_literal_value(&p).map(|v| (p, text(v))))
         else {
@@ -237,7 +278,7 @@ impl Attr<'_> {
     }
 
     fn budget_role(&self) -> syn::Result<TokenStream> {
-        let role = crate::units_check::budget_role(&self.args, self.field, self.span)?;
+        let role = crate::units_check::budget_role(self.args, self.field, self.span)?;
         let given = self.args.get_str("budget");
         let additive = matches!(
             given.as_deref().map(str::trim),

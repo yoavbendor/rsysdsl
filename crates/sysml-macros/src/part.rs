@@ -19,22 +19,30 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Fields, Ident, ItemStruct, LitStr, Path};
 
-pub use args::{PerformArgs, ReqLinkArgs};
-pub(crate) use links::expr_chain_to_sysml;
+pub use args::{PerformArgs, Performed, ReqLinkArgs};
+pub(crate) use links::{expr_chain_to_sysml, satisfy, verifies, verify};
 
 use crate::util::{
     analyze_rust_type, build_auto_default_impl, comment_tokens, ensure_default_derives,
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    parse_multiplicity_str, path_to_sysml_string, quote_opt_mult, quote_opt_str, quote_vec_str,
-    refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
+    parse_multiplicity_str, path_to_sysml_string, quote_opt_formula, quote_opt_mult, quote_opt_str,
+    quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs,
+    PathList, RefName,
 };
-use args::{AllocateArgs, ConnectArgs, PerformRef};
+use args::{AllocateArgs, ConnectArgs};
 
 /// What an attribute turns into: pieces of the model, and checks for `rustc`.
 #[derive(Default)]
-struct Expanded {
-    model: Vec<TokenStream>,
-    checks: Vec<TokenStream>,
+pub struct Expanded {
+    pub model: Vec<TokenStream>,
+    pub checks: Vec<TokenStream>,
+}
+
+impl Expanded {
+    pub fn add(&mut self, more: Self) {
+        self.model.extend(more.model);
+        self.checks.extend(more.checks);
+    }
 }
 
 /// The `#[sysml::...]` attributes on the struct of a part.
@@ -42,13 +50,13 @@ struct Expanded {
 struct PartAttrs {
     specializes: Vec<Path>,
     performs: Vec<PerformArgs>,
-    perform_refs: Vec<TokenStream>,
     satisfies: Vec<ReqLinkArgs>,
     verifies: Vec<ReqLinkArgs>,
     connects: Vec<ConnectArgs>,
     allocates: Vec<AllocateArgs>,
     exhibits: Vec<links::Exhibit>,
     fmea: Vec<TokenStream>,
+    metadata: Vec<TokenStream>,
     asil_decompositions: Expanded,
     independent: Vec<Path>,
     flows: Vec<TokenStream>,
@@ -66,13 +74,7 @@ impl PartAttrs {
             if is("specializes") {
                 out.specializes.extend(attr.parse_args::<PathList>()?.paths);
             } else if is("perform") {
-                if let Ok(PerformRef { path, redefines }) = attr.parse_args() {
-                    out.perform_refs.push(
-                        quote!(::sysml_dsl::ir::PerformAction::of_reference(#path, #redefines)),
-                    );
-                } else {
-                    out.performs.push(attr.parse_args()?);
-                }
+                out.performs.push(attr.parse_args()?);
             } else if is("satisfy") {
                 out.satisfies.push(attr.parse_args()?);
             } else if is("verify") {
@@ -81,7 +83,7 @@ impl PartAttrs {
                 out.connects.push(attr.parse_args()?);
             } else if is("flows") {
                 let flow: crate::links::FlowArgs = attr.parse_args()?;
-                let (usage, check) = flow.expand(Some(&item.ident));
+                let (usage, check) = flow.expand(Some(&item.ident))?;
                 out.flows.push(usage);
                 out.link_checks.push(check);
             } else if is("bind") {
@@ -97,6 +99,10 @@ impl PartAttrs {
                 out.exhibits.push(links::Exhibit::read(attr)?);
             } else if is("fmea") {
                 out.fmea.push(safety::fmea(attr)?);
+            } else if is("metadata") {
+                let (usage, check) = attr.parse_args::<links::Metadata>()?.expand();
+                out.metadata.push(usage);
+                out.link_checks.push(check);
             } else if is("independent") {
                 out.independent.extend(attr.parse_args::<PathList>()?.paths);
             } else if is("asil_decompose") {
@@ -162,7 +168,7 @@ pub fn expand_part_with(
     };
     let model = part_def(&kv, &item, &sysml_name, &attrs, &fields, &links, pl_mark)?;
     let usage_fn = as_usage(&kv, &item.attrs, &ident, &rcfg(&kv, &item))?;
-    let has_field = crate::def::has_field_fn(&ident, &fields.names, &attrs.specializes);
+    let has_field = crate::def::has_field_fn(&ident, &fields.names, &attrs.specializes, false);
     let checks = checks(&ident, &attrs, &fields, &links);
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
 
@@ -265,17 +271,16 @@ fn part_def(
         ..
     } = links;
     let PartAttrs {
-        perform_refs,
         fmea,
+        metadata,
         flows,
         bindings,
         nested_defs,
         ..
     } = attrs;
     let asil_decompositions = &attrs.asil_decompositions.model;
-    let fill_values = kv
-        .has_flag("values")
-        .then(|| crate::values::fill_part(ident));
+    let has_values = kv.has_flag("values");
+    let fill_values = has_values.then(|| crate::values::fill_part(ident));
     Ok(quote! {
         #rcfg
         impl ::sysml_dsl::ir::SysmlPart for #ident {
@@ -294,7 +299,7 @@ fn part_def(
                     variants: ::std::vec![],
                     ports: ::std::vec![#(#ports),*],
                     items: ::std::vec![#(#items),*],
-                    performs: ::std::vec![#(#performs,)* #(#perform_refs),*],
+                    performs: ::std::vec![#(#performs),*],
                     connections: ::std::vec![#(#connections),*],
                     allocations: ::std::vec![#(#allocations),*],
                     exhibit_states: ::std::vec![#(#exhibits),*],
@@ -303,6 +308,7 @@ fn part_def(
                     verifies: ::std::vec![#(#verifies),*],
                     refinements: ::std::vec![#(#refinements),*],
                     fmea: ::std::vec![#(#fmea),*],
+                    metadata: ::std::vec![#(#metadata),*],
                     asil_decompositions: ::std::vec![#(#asil_decompositions),*],
                     tbd: #tbd,
                     attribute_defs: ::std::vec![],
@@ -439,33 +445,12 @@ pub fn expand_variation(args: TokenStream, mut item: syn::ItemEnum) -> syn::Resu
             fn part_def() -> ::sysml_dsl::ir::PartDef {
                 ::sysml_dsl::ir::PartDef {
                     name: ::std::string::String::from(#sysml_name),
-                    is_abstract: false,
-                    is_individual: false,
                     is_variation: true,
                     doc: #doc_tok,
-                    comments: ::std::vec![],
                     specializes: #spec_tok,
-                    attributes: ::std::vec![],
-                    parts: ::std::vec![],
                     variants: ::std::vec![#(#variant_tokens),*],
-                    ports: ::std::vec![],
-                    items: ::std::vec![],
-                    performs: ::std::vec![],
-                    connections: ::std::vec![],
-                    allocations: ::std::vec![],
-                    exhibit_states: ::std::vec![],
-                    requirements: ::std::vec![],
-                    satisfies: ::std::vec![],
-                    verifies: ::std::vec![],
-                    refinements: ::std::vec![],
-                    fmea: ::std::vec![],
-                    asil_decompositions: ::std::vec![],
                     tbd: #def_tbd_tok,
-                    attribute_defs: ::std::vec![],
-                    enum_defs: ::std::vec![],
-                    flows: ::std::vec![],
-                    bindings: ::std::vec![],
-                    pl: ::std::option::Option::None,
+                    ..::std::default::Default::default()
                 }
             }
         }
@@ -515,7 +500,7 @@ fn as_usage(
     let subsets = quote_vec_str(&kv.get_all_str("subsets"));
     let redefines = quote_vec_str(&kv.get_all_str("redefines"));
     let mult = quote_opt_mult(&kv.get_str("mult").map(|m| parse_multiplicity_str(&m)));
-    let value = quote_opt_str(&kv.get_str("default"));
+    let value = quote_opt_formula(&kv.get_str("default"));
     let (is_ref, is_bare_ref) = (kv.has_flag("ref"), kv.has_flag("bare_ref"));
     let (is_ordered, bound) = (kv.has_flag("ordered"), kv.has_flag("bound"));
     let anonymous = kv

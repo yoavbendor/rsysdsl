@@ -6,11 +6,13 @@ use syn::spanned::Spanned;
 use syn::{Field, Fields, Meta, Path, Type};
 
 use crate::attr_usage::build_attr_usage_tokens;
+use crate::def::args_with_body;
+use crate::port::item_usage;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, inner_type, is_sysml_attr,
-    normalize_redefines_name, parse_multiplicity_str, quote_opt_formula, quote_opt_mult,
+    multiplicity, normalize_redefines_name, quote_opt_direction, quote_opt_formula, quote_opt_mult,
     quote_opt_str, quote_vec_str, snake_to_camel, strip_sysml_attrs, type_text_check,
-    unwrap_container_type, KvArgs, Multiplicity, RefName,
+    unwrap_container_type, KvArgs, RefName,
 };
 
 /// What the fields need to know about their part.
@@ -58,6 +60,9 @@ impl Entry<'_> {
 
     /// The arguments of `#[sysml::<kind>(...)]` on this field.
     fn args(&self, kind: &str) -> syn::Result<KvArgs> {
+        if ["attr", "port"].contains(&kind) {
+            return args_with_body(&self.field.attrs, kind);
+        }
         let mut args = KvArgs::default();
         for a in &self.field.attrs {
             if is_sysml_attr(a, kind) && matches!(a.meta, Meta::List(_)) {
@@ -108,13 +113,6 @@ fn redefines(args: &KvArgs, own_name: &str) -> Vec<String> {
     names
 }
 
-/// The multiplicity given as an argument, or else that of the Rust type.
-fn multiplicity(args: &KvArgs, rust: Option<Multiplicity>) -> Option<Multiplicity> {
-    args.get_str("mult")
-        .map(|m| parse_multiplicity_str(&m))
-        .or(rust)
-}
-
 impl Scope<'_> {
     /// Reads the fields and takes the `#[sysml::...]` attributes off them.
     pub fn read(&self, fields: &mut Fields) -> syn::Result<FieldsOut> {
@@ -153,7 +151,10 @@ impl Scope<'_> {
         } else if entry.is("item") {
             item(entry, out)
         } else if entry.is("requirement_ref") {
-            requirement(entry, out)
+            let one = crate::requirement_usage::field(entry.field)?;
+            out.requirements.extend(one.model);
+            out.type_checks.extend(one.checks);
+            Ok(())
         } else {
             self.attribute(entry, out)
         }
@@ -185,11 +186,8 @@ impl Scope<'_> {
 
     fn part(&self, entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
         let args = entry.args("part")?;
-        let name = match args.has_flag("anonymous") {
-            true => None,
-            false => Some(entry.name(&args)?),
-        };
-        let name = quote_opt_str(&name);
+        let has_name = !args.has_flag("anonymous");
+        let name = quote_opt_str(&has_name.then(|| entry.name(&args)).transpose()?);
         let doc = &entry.doc;
         let (rust_type, _, rust_mult) = analyze_rust_type(&entry.field.ty);
         let types = quote_vec_str(&part_types(entry, &args, rust_type, out));
@@ -241,6 +239,7 @@ impl Scope<'_> {
                 comments: ::std::vec![],
                 allocations: ::std::vec![],
                 satisfies: ::std::vec![],
+                metadata: ::std::vec![],
                 is_bare_ref: #is_bare_ref,
                 value_is_bound: #is_bound,
             }
@@ -275,15 +274,21 @@ impl Scope<'_> {
         let mult = quote_opt_mult(&multiplicity(&args, rust_mult));
         let redefined = redefines(&args, &name);
         self.check_redefinitions("port", &redefined, out);
-        let redefined = quote_vec_str(&redefined);
+        let redefined_names = quote_vec_str(&redefined);
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
+        let attributes = args.body.attributes()?;
+        // `port :>> gate;` has the type of the port that it redefines; with `retyped` its own.
+        // Under another name (`port p1 :> gates;`) it is `inherited_type`.
+        let inherits = args.has_flag("inherited_type")
+            || redefined == [name.as_str()] && !args.has_flag("retyped");
         let type_name = match args.has_flag("untyped") {
             true => "".into(),
             false => {
                 let ty = inner_type(&entry.field.ty);
                 out.type_checks
                     .push(quote! { ::sysml_dsl::core_contracts::assert_port_core::<#ty>(); });
+                out.type_checks.push(args.body.check(&ty, true));
                 rust_type
             }
         };
@@ -291,12 +296,13 @@ impl Scope<'_> {
             ::sysml_dsl::ir::PortUsage {
                 name: ::std::string::String::from(#name),
                 type_name: ::std::string::String::from(#type_name),
+                type_is_inherited: #inherits,
                 conjugated: #conjugated,
                 multiplicity: #mult,
-                redefines: #redefined,
+                redefines: #redefined_names,
                 doc: #doc,
                 tbd: #tbd,
-                attributes: ::std::vec![],
+                attributes: #attributes,
                 subsets: #subsets,
             }
         });
@@ -355,59 +361,21 @@ fn part_types(
 fn item(entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
     let args = entry.args("item")?;
     let name = entry.name(&args)?;
-    let doc = &entry.doc;
-    let (rust_type, _, rust_mult) = analyze_rust_type(&entry.field.ty);
-    let mult = quote_opt_mult(&rust_mult);
-    let subsets = quote_vec_str(&args.get_all_str("subsets"));
-    let type_name = match args.has_flag("untyped") {
-        true => "".into(),
-        false => {
-            if let Some(ty) = unwrap_container_type(&entry.field.ty) {
-                out.type_checks
-                    .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
-            }
-            rust_type
-        }
-    };
-    out.items.push(quote! {
-        ::sysml_dsl::ir::DirectedItem {
-            direction: ::std::option::Option::None,
-            name: ::std::string::String::from(#name),
-            type_name: ::std::string::String::from(#type_name),
-            multiplicity: #mult,
-            subsets: #subsets,
-            redefines: ::std::vec![],
-            doc: #doc,
-        }
-    });
-    Ok(())
-}
-
-fn requirement(entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
-    let args = entry.args("requirement_ref")?;
-    let name = entry.name(&args)?;
-    let doc = &entry.doc;
-    let (type_name, _, rust_mult) = analyze_rust_type(&entry.field.ty);
-    let mult = quote_opt_mult(&multiplicity(&args, rust_mult));
-    let subsets = quote_vec_str(&args.get_all_str("subsets"));
-    if let Some(ty) = unwrap_container_type(&entry.field.ty) {
+    if let (false, Some(ty)) = (
+        args.has_flag("untyped"),
+        unwrap_container_type(&entry.field.ty),
+    ) {
         out.type_checks
-            .push(quote! { ::sysml_dsl::core_contracts::assert_requirement_core::<#ty>(); });
+            .push(quote! { ::sysml_dsl::core_contracts::assert_item_core::<#ty>(); });
     }
-    out.requirements.push(quote! {
-        ::sysml_dsl::ir::RequirementUsage {
-            short_name: ::std::option::Option::None,
-            name: ::std::string::String::from(#name),
-            type_name: ::std::option::Option::Some(::std::string::String::from(#type_name)),
-            multiplicity: #mult,
-            subsets: #subsets,
-            doc: #doc,
-            subject: ::std::option::Option::None,
-            nested_requirements: ::std::vec![],
-            satisfies: ::std::vec![],
-            verifies: ::std::vec![],
-            attributes: ::std::vec![],
-        }
-    });
+    let direction = quote_opt_direction(&args, entry.field.span())?;
+    let redefines = args.get_all_str("redefines");
+    out.items.push(item_usage(
+        entry.field,
+        &name,
+        &args,
+        &direction,
+        &redefines,
+    ));
     Ok(())
 }

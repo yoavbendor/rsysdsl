@@ -30,6 +30,7 @@ use quote::quote;
 use syn::{parse_macro_input, Attribute, Item, ItemEnum, ItemMod, ItemStruct};
 
 mod action_fn;
+mod action_usage;
 mod analysis;
 mod attr_usage;
 mod behavior;
@@ -38,6 +39,7 @@ mod constant;
 mod def;
 mod expr_transpile;
 mod field_names;
+mod in_place;
 mod interface;
 mod links;
 mod logic;
@@ -49,6 +51,7 @@ mod part;
 mod port;
 mod product_line;
 mod requirement;
+mod requirement_usage;
 mod state_enum;
 mod tbd;
 mod units_check;
@@ -213,6 +216,27 @@ pub fn flow_def(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// A `metadata def`: a mark that a model puts on its elements, with its attributes.
+/// `short = "stream"` is the word that marks an element (`#stream flow ..`), and `base_type` the
+/// `baseType` of a `SemanticMetadata`.
+#[proc_macro_attribute]
+pub fn metadata_def(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_features("metadata_def", args.into(), item.clone())
+        .and_then(|x| field_names::with_names(&item, false, x))
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// A `view` of the model: `#[sysml::view(ty = "Views::Table")] pub struct Overview;`.
+#[proc_macro_attribute]
+pub fn view(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemStruct);
+    port::expand_view(args.into(), item)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
 #[proc_macro_attribute]
 pub fn enum_def(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemEnum);
@@ -253,7 +277,7 @@ pub fn requirement(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn specification(args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as ItemStruct);
-    requirement::expand_specification(args.into(), item)
+    requirement_usage::expand_specification(args.into(), item)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
@@ -361,7 +385,9 @@ pub fn perform(args: TokenStream, input: TokenStream) -> TokenStream {
                 .into();
         }
     };
-    let apath = parsed.action_path;
+    let part::Performed::Own(_, Some(apath)) = parsed.what else {
+        return quote!(#item).into();
+    };
     quote! {
         #item
         impl ::sysml_dsl::core_contracts::Performs<#apath> for #ident {}
@@ -478,6 +504,21 @@ pub fn fmea(args: TokenStream, input: TokenStream) -> TokenStream {
     syn::Error::new_spanned(
         item,
         "#[sysml::fmea] must be attached to a #[sysml::part] struct",
+    )
+    .to_compile_error()
+    .into()
+}
+
+#[proc_macro_attribute]
+pub fn metadata(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args2: proc_macro2::TokenStream = args.into();
+    let mut item = parse_macro_input!(input as Item);
+    if let Some(reordered) = reorder_below_primary("metadata", args2, &mut item) {
+        return reordered.into();
+    }
+    syn::Error::new_spanned(
+        item,
+        "#[sysml::metadata] must be attached to a #[sysml::part] struct",
     )
     .to_compile_error()
     .into()

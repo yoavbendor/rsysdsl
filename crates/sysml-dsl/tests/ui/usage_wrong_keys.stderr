@@ -1,0 +1,33 @@
+error: missing `from = ...` in #[sysml::connect(...)]
+       help: a connection that only says there may be some has `no_ends`
+ --> tests/ui/usage_wrong_keys.rs:7:31
+  |
+7 | #[sysml::connect(name = "link")]
+  |                               ^
+
+error: the use of an action has `name`, `action`, `redefines`, `subsets`, `mult`, `doc`, `steps` and `with(parameter = value)`
+  --> tests/ui/usage_wrong_keys.rs:13:25
+   |
+13 | #[sysml::perform(blink, repeat = "2")]
+   |                         ^^^^^^
+
+error: after the kind of metadata comes `set(attribute = value, ..)`
+  --> tests/ui/usage_wrong_keys.rs:19:27
+   |
+19 | #[sysml::metadata("Risk", level = 2.0)]
+   |                           ^^^^^
+
+error: a view has no fields: write `pub struct Name;`
+  --> tests/ui/usage_wrong_keys.rs:25:21
+   |
+25 |   pub struct Overview {
+   |  _____________________^
+26 | |     pub rows: f64,
+27 | | }
+   | |_^
+
+error: only a view definition is `abstract` or `specializes`: `#[sysml::view(def)]`
+  --> tests/ui/usage_wrong_keys.rs:32:12
+   |
+32 | pub struct Wide;
+   |            ^^^^

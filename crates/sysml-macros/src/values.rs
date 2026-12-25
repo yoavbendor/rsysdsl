@@ -647,34 +647,38 @@ pub fn expand_def(kind: &str, a: TokenStream, item: ItemStruct) -> syn::Result<T
                 #fill
                 ::sysml_dsl::ir::PackageMember::InterfaceDef(d)
             };
-            return finish(
-                item,
-                expanded.impls,
-                quote!(::std::vec![{ #member }]),
-                checks,
-            );
+            return finish(item, expanded, quote!(::std::vec![{ #member }]), checks);
         }
     };
-    finish(
-        item,
-        expanded.impls,
-        quote!(::std::vec![{ #member }]),
-        quote!(),
-    )
+    finish(item, expanded, quote!(::std::vec![{ #member }]), quote!())
+}
+
+/// `__sysml_has_field` of the attributes, so that a usage can only set what is there.
+fn has_field(item: &ItemStruct, bases: &[syn::Path]) -> syn::Result<TokenStream> {
+    let mut names = Vec::new();
+    for field in item.fields.iter().filter(|f| f.ident.is_some()) {
+        let (rust, sysml) = crate::def::field_names(field)?;
+        names.extend([rust, sysml]);
+        names.extend(field.attrs.iter().find_map(crate::field_names::name_in));
+    }
+    Ok(crate::def::has_field_fn(&item.ident, &names, bases, false))
 }
 
 fn finish(
     mut item: ItemStruct,
-    impls: TokenStream,
+    expanded: Expanded,
     members: TokenStream,
     extra: TokenStream,
 ) -> syn::Result<TokenStream> {
+    let has_field = has_field(&item, &expanded.bases)?;
+    let impls = expanded.impls;
     hide_fields(&mut item);
     item.attrs = crate::util::strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let ident = &item.ident;
     Ok(quote! {
         #item
         #impls
+        #has_field
         #extra
         impl #ident {
             /// The definitions this type stands for.

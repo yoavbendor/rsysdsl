@@ -952,7 +952,7 @@ fn blast_radius(
         let cmap = child_usage_to_type(asm, &idx.part_defs_by_name);
 
         for c in &asm.connections {
-            if let (Some(from_ep), Some(to_ep)) = (&c.from, &c.to) {
+            for (from_ep, to_ep) in c.pairs() {
                 let from_root = from_ep.split('.').next().unwrap_or(from_ep).trim();
                 let to_root = to_ep.split('.').next().unwrap_or(to_ep).trim();
                 let from_ty = cmap.get(from_root).cloned();
