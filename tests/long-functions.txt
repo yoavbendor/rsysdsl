@@ -169,7 +169,7 @@ sysml-net/src/net/to_sysml.rs Network::to_sysml_model 62
 sysml-net/src/net/vocabulary.rs to_sysml 67
 sysml-net/src/sim.rs NetSim::handle 65
 sysml-net/src/sim/bound.rs NetSim::burst_report 104
-sysml-net/src/sim/bound.rs NetSim::locked_backlog 98
+sysml-net/src/sim/bound.rs NetSim::locked_backlog 62
 sysml-net/src/sim/bound.rs NetSim::queue_bound 97
 sysml-net/src/sim/bound.rs rect_max 64
 sysml-net/src/sim/classify.rs NetSim::classify 94

@@ -833,53 +833,14 @@ impl NetSim {
             .zip(alpha)
             .map(|(u, a)| ramp(u, a.rate, a.frame))
             .collect();
-        // s cells: between consecutive L jumps within [w0, w0 + h).
-        let jumps = lows.iter().flat_map(|s| s.0.iter().map(|p| p.0));
-        let inside = jumps.filter(|&x| x >= w0 && x < w0 + h);
-        let sx = sorted(inside.chain([w0, w0 + h]));
-        // t cells: between breakpoints of any ramp.
-        let breaks = ramps.iter().flat_map(|r| r.0.iter().map(|p| p.0));
-        let tx = sorted(breaks.filter(|&x| x >= w0 && x <= w0 + h + horizon));
-        let utot = |t: f64| ramps.iter().map(|r| r.at(t).0).sum::<f64>();
-        // Suffix max of Ū_tot(t) - C·t over the breakpoints, to skip s cells that cannot win.
-        let mut suffix = vec![f64::NEG_INFINITY; tx.len() + 1];
-        for k in (0..tx.len()).rev() {
-            suffix[k] = suffix[k + 1].max(utot(tx[k]) - rate * tx[k]);
-        }
-        let n = ins.len();
-        let (mut av, mut gv) = (vec![0.0; n], vec![0.0; n]);
-        let mut lines = Vec::new();
-        let mut best = 0.0f64;
-        for w in sx.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let lval: Vec<f64> = lows.iter().map(|l| l.at(a)).collect();
-            let ltot: f64 = lval.iter().sum();
-            let k = tx.partition_point(|&x| x < b);
-            if utot(b).max(suffix[k] + rate * b) - ltot <= best {
-                continue;
-            }
-            let first = tx.partition_point(|&x| x <= a);
-            let mut starts = vec![a];
-            starts.extend(tx[first..].iter().copied().take_while(|&x| x < b + horizon));
-            for (j, &t0) in starts.iter().enumerate() {
-                let t1 = starts.get(j + 1).copied().unwrap_or(b + horizon);
-                for (ci, r) in ramps.iter().enumerate() {
-                    (av[ci], gv[ci]) = r.at(t0);
-                }
-                let cell = Rect {
-                    s0: a,
-                    s1: b,
-                    t0,
-                    t1,
-                };
-                if cell.at_most(&av, &gv, &lval, rate) < best - 1e-3 {
-                    continue;
-                }
-                let v = rect_max(&av, &gv, &lval, alpha, rate, cell, &mut lines);
-                best = best.max(v);
-            }
-        }
-        Some(best)
+        Some(largest_backlog(
+            &ramps,
+            &lows,
+            alpha,
+            rate,
+            (w0, w0 + h),
+            horizon,
+        ))
     }
 
     /// Free phases between clock domains: each (input, domain) contributes its worst window.
@@ -1274,6 +1235,70 @@ impl Rect {
         };
         at(self.t1).max(at(self.s1.clamp(self.t0, self.t1)))
     }
+}
+
+/// The largest backlog of a busy period that starts between `w0` and `w1`: over all starts `s`
+/// and ends `t`, what may have arrived by `t` less what surely had by `s`, less what was sent.
+fn largest_backlog(
+    ramps: &[Ramp],
+    lows: &[Steps],
+    alpha: &[Alpha],
+    rate: f64,
+    (w0, w1): (f64, f64),
+    horizon: f64,
+) -> f64 {
+    // s cells: between consecutive L jumps within [w0, w1).
+    let jumps = lows.iter().flat_map(|s| s.0.iter().map(|p| p.0));
+    let inside = jumps.filter(|&x| x >= w0 && x < w1);
+    let sx = sorted(inside.chain([w0, w1]));
+    // t cells: between breakpoints of any ramp.
+    let breaks = ramps.iter().flat_map(|r| r.0.iter().map(|p| p.0));
+    let tx = sorted(breaks.filter(|&x| x >= w0 && x <= w1 + horizon));
+    let arrivals = |t: f64| {
+        ramps
+            .iter()
+            .map(move |r| r.at(t))
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    // The arrivals of every input at every breakpoint, looked up once.
+    let (at_tx, slope_tx): (Vec<Vec<f64>>, Vec<Vec<f64>>) = tx.iter().map(|&t| arrivals(t)).unzip();
+    let utot = |t: f64| arrivals(t).0.iter().sum::<f64>();
+    // Suffix max of Ū_tot(t) - C·t over the breakpoints, to skip s cells that cannot win.
+    let mut suffix = vec![f64::NEG_INFINITY; tx.len() + 1];
+    for k in (0..tx.len()).rev() {
+        suffix[k] = suffix[k + 1].max(at_tx[k].iter().sum::<f64>() - rate * tx[k]);
+    }
+    let mut lines = Vec::new();
+    let mut best = 0.0f64;
+    for w in sx.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let lval: Vec<f64> = lows.iter().map(|l| l.at(a)).collect();
+        let ltot: f64 = lval.iter().sum();
+        let k = tx.partition_point(|&x| x < b);
+        if utot(b).max(suffix[k] + rate * b) - ltot <= best {
+            continue;
+        }
+        let first = tx.partition_point(|&x| x <= a);
+        let last = first + tx[first..].partition_point(|&x| x < b + horizon);
+        let (av, gv) = arrivals(a);
+        let cells = (first..last).map(|k| (tx[k], &at_tx[k], &slope_tx[k]));
+        for (j, (t0, av, gv)) in std::iter::once((a, &av, &gv)).chain(cells).enumerate() {
+            let next = first + j;
+            let t1 = if next < last { tx[next] } else { b + horizon };
+            let cell = Rect {
+                s0: a,
+                s1: b,
+                t0,
+                t1,
+            };
+            if cell.at_most(av, gv, &lval, rate) < best - 1e-3 {
+                continue;
+            }
+            let v = rect_max(av, gv, &lval, alpha, rate, cell, &mut lines);
+            best = best.max(v);
+        }
+    }
+    best
 }
 
 /// Max over `s` in `[s0, s1]`, `t` in `[t0, t1]`, `s <= t` of
