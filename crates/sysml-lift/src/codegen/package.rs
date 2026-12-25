@@ -113,8 +113,8 @@ fn import_definitions(
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for (name, (module, ident, category)) in global_defs {
-        if matches!(category, DefCategory::Shared) {
-            continue;
+        if name.contains("::") {
+            continue; // referred to by its path
         }
         let is_second = global_defs.len() > 1 && name.ends_with(&kind_key("", *category));
         let is_new = !is_second && module != path && !own.contains(ident);
@@ -139,7 +139,7 @@ fn member(
         PackageMember::EnumDef(d) => emit_rust_enum_def(d, None, out),
         PackageMember::PortDef(d) => emit_rust_port_def(d, enums, out),
         PackageMember::InterfaceDef(d) => emit_rust_interface_def(d, enums, out),
-        PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, out),
+        PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, cx.types, out),
         PackageMember::ActionDef(d) => emit_action(d, pkg, cx.behaviors, cx.dropped, out),
         PackageMember::StateDef(d) => emit_state(d, pkg, cx.behaviors, cx.dropped, out),
         PackageMember::RequirementDef(d) => emit_rust_requirement_def(d, enums, cx.dropped, out),

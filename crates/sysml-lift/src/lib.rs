@@ -15,6 +15,7 @@ mod codegen_safety;
 mod codegen_structure;
 pub mod compare;
 pub mod lift;
+mod types;
 
 pub use codegen::{generate_rust_dsl, generate_rust_dsl_with_drops, CodegenOptions, RustDropped};
 pub use compare::{compare_sysml_roundtrip, extract_semantic_graph, RoundTripDiff, SemanticGraph};

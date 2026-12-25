@@ -6,39 +6,49 @@ use sysml_ir::{
     AsilDecompositionMeta, FmeaEntry, Model, Package, PackageMember, PartDef, SafetyGoalMeta,
 };
 
-use crate::codegen::to_pascal_ident;
+use crate::types::{join, Types};
 
 /// What an annotation of one definition needs to know of the others.
-#[derive(Default)]
 pub(crate) struct Safety<'a> {
-    /// Requirement id (or name, without one) -> definition name.
-    requirements: BTreeMap<&'a str, &'a str>,
-    /// Pairs that a decomposition declares independent, both ways.
+    types: &'a Types,
+    /// Requirement id (or name, without one) -> [`Types::key`] of the definition.
+    requirements: BTreeMap<&'a str, String>,
+    /// Pairs of keys that a decomposition declares independent, both ways.
     independent: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    keys: BTreeMap<*const PartDef, String>,
 }
 
 impl<'a> Safety<'a> {
-    pub fn new(model: &'a Model) -> Self {
-        let mut all = Self::default();
-        model.packages.iter().for_each(|p| all.add(p));
+    pub fn new(model: &'a Model, types: &'a Types) -> Self {
+        let mut all = Self {
+            types,
+            requirements: BTreeMap::new(),
+            independent: BTreeMap::new(),
+            keys: BTreeMap::new(),
+        };
+        model.packages.iter().for_each(|p| all.add(p, ""));
         all
     }
 
-    fn add(&mut self, pkg: &'a Package) {
+    fn add(&mut self, pkg: &'a Package, scope: &str) {
+        let scope = join(scope, &pkg.name);
         for m in &pkg.members {
             match m {
                 PackageMember::RequirementDef(r) => {
                     let id = r.short_name.as_deref().unwrap_or(&r.name);
-                    self.requirements.insert(id, &r.name);
+                    let key = self.types.own_key(&scope, &r.name);
+                    self.requirements.insert(id, key);
                 }
                 PackageMember::PartDef(p) => {
+                    self.keys.insert(p, self.types.own_key(&scope, &p.name));
                     for d in &p.asil_decompositions {
-                        let (left, right) = (d.left_part.as_str(), d.right_part.as_str());
+                        let [left, right] =
+                            [&d.left_part, &d.right_part].map(|p| self.types.key(p));
                         self.independent.entry(left).or_default().insert(right);
                         self.independent.entry(right).or_default().insert(left);
                     }
                 }
-                PackageMember::Package(sub) => self.add(sub),
+                PackageMember::Package(sub) => self.add(sub, &scope),
                 _ => {}
             }
         }
@@ -46,9 +56,10 @@ impl<'a> Safety<'a> {
 
     /// The attributes of a part, and what has none.
     pub fn part(&self, p: &PartDef) -> (Vec<String>, Vec<&'static str>) {
-        let independent = self.independent.get(p.name.as_str()).into_iter().flatten();
-        let mut lines: Vec<String> = independent
-            .map(|other| format!("#[sysml::independent({})]", to_pascal_ident(other)))
+        let key = self.keys.get(&std::ptr::from_ref(p));
+        let independent = key.and_then(|k| self.independent.get(k.as_str()));
+        let mut lines: Vec<String> = (independent.into_iter().flatten())
+            .map(|other| format!("#[sysml::independent({})]", self.types.rust(other)))
             .collect();
         let mut gaps = Vec::new();
         for line in p.fmea.iter().map(fmea) {
@@ -65,10 +76,10 @@ impl<'a> Safety<'a> {
         let goal = goal.ok_or("the safety goal is not in the model")?;
         Ok(format!(
             "#[sysml::asil_decompose(goal = {}, left = {}, left_asil = {}, right = {}, right_asil = {})]",
-            to_pascal_ident(goal),
-            to_pascal_ident(&d.left_part),
+            self.types.rust(goal),
+            self.types.rust(&d.left_part),
             asil(&d.left_asil)?,
-            to_pascal_ident(&d.right_part),
+            self.types.rust(&d.right_part),
             asil(&d.right_asil)?,
         ))
     }

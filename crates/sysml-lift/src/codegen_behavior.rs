@@ -17,6 +17,7 @@ use crate::codegen::{
 };
 use crate::codegen_structure::{ByName, Enums};
 use crate::lift::{clean_lifted_unit, is_unit};
+use crate::types::{join, Types};
 
 type Res<T> = Result<T, String>;
 
@@ -27,6 +28,7 @@ enum Ty {
     Int,
     Bool,
     Quantity,
+    /// A part or an item, by its [`Types::key`].
     Def(String),
     /// A value of the enumeration of this name.
     Enum(String),
@@ -36,32 +38,34 @@ enum Ty {
 
 /// The behaviors of a model, converted when they are first asked for.
 pub(crate) struct Behaviors<'a> {
+    pub types: &'a Types,
     /// The Rust module of each action and calculation.
-    modules: ByName<'a, String>,
-    actions: ByName<'a, &'a ActionDef>,
-    calcs: ByName<'a, &'a CalcDef>,
-    attributes: ByName<'a, &'a [AttributeUsage]>,
-    parts: ByName<'a, &'a [PartUsage]>,
+    modules: ByName<String>,
+    actions: ByName<&'a ActionDef>,
+    calcs: ByName<&'a CalcDef>,
+    attributes: ByName<&'a [AttributeUsage]>,
+    parts: ByName<&'a [PartUsage]>,
     enums: Enums<'a>,
     /// By the address of the definition: another package can have one of the same name.
     done: RefCell<BTreeMap<*const ActionDef, Res<String>>>,
-    called_calcs: RefCell<BTreeSet<String>>,
+    called_calcs: RefCell<BTreeSet<*const CalcDef>>,
 }
 
 impl<'a> Behaviors<'a> {
-    pub(crate) fn new(model: &'a Model) -> Self {
+    pub(crate) fn new(model: &'a Model, types: &'a Types) -> Self {
         let mut all = Self {
+            types,
             modules: ByName::default(),
             actions: ByName::default(),
             calcs: ByName::default(),
             attributes: ByName::default(),
             parts: ByName::default(),
-            enums: Enums::new(model),
+            enums: Enums::new(model, types),
             done: RefCell::default(),
             called_calcs: RefCell::default(),
         };
         for p in &model.packages {
-            all.index(p, "crate");
+            all.index(p, "crate", "");
         }
         // Every action and state machine is converted once now, so that it is known which calcs
         // they call.
@@ -74,7 +78,7 @@ impl<'a> Behaviors<'a> {
     /// The type of a number, a Boolean or a value of an enumeration.
     fn value_type(&self, sysml: &str) -> Res<Ty> {
         match self.enums.path(sysml) {
-            Some(_) => Ok(Ty::Enum(last(sysml).to_string())),
+            Some(_) => Ok(Ty::Enum(self.types.key(sysml).to_string())),
             None => number_type(sysml),
         }
     }
@@ -95,26 +99,28 @@ impl<'a> Behaviors<'a> {
         }
     }
 
-    fn index(&mut self, package: &'a Package, parent: &str) {
+    fn index(&mut self, package: &'a Package, parent: &str, scope: &str) {
         let module = format!("{parent}::{}", to_snake_ident(&package.name));
+        let path = join(scope, &package.name);
+        let key = |name: &str| self.types.own_key(&path, name);
         for m in &package.members {
             match m {
                 PackageMember::ActionDef(a) => {
-                    self.modules.insert(&a.name, module.clone());
-                    self.actions.insert(&a.name, a);
+                    self.modules.insert(key(&a.name), module.clone());
+                    self.actions.insert(key(&a.name), a);
                 }
                 PackageMember::CalcDef(c) => {
-                    self.modules.insert(&c.name, module.clone());
-                    self.calcs.insert(&c.name, c);
+                    self.modules.insert(key(&c.name), module.clone());
+                    self.calcs.insert(key(&c.name), c);
                 }
                 PackageMember::ItemDef(i) => {
-                    self.attributes.insert(&i.name, &i.attributes);
+                    self.attributes.insert(key(&i.name), &i.attributes);
                 }
                 PackageMember::PartDef(p) => {
-                    self.attributes.insert(&p.name, &p.attributes);
-                    self.parts.insert(&p.name, &p.parts);
+                    self.attributes.insert(key(&p.name), &p.attributes);
+                    self.parts.insert(key(&p.name), &p.parts);
                 }
-                PackageMember::Package(sub) => self.index(sub, &module),
+                PackageMember::Package(sub) => self.index(sub, &module, &path),
                 _ => {}
             }
         }
@@ -137,13 +143,15 @@ impl<'a> Behaviors<'a> {
 
     /// Is the calc called by a behavior, so that it has to be a function?
     pub(crate) fn calls(&self, calc: &CalcDef) -> bool {
-        self.called_calcs.borrow().contains(&calc.name)
+        self.called_calcs
+            .borrow()
+            .contains(&std::ptr::from_ref(calc))
     }
 
     /// `path::to::name` of the function for a definition, as seen from anywhere.
     fn function(&self, def: &str) -> Res<String> {
-        let name = rust_name(&lower_first(def))?;
-        match self.modules.get(def) {
+        let name = rust_name(&lower_first(last(def)))?;
+        match self.modules.get(self.types.key(def)) {
             Some(module) => Ok(format!("{module}::{name}")),
             None => Err(format!("`{def}` is not defined in the model")),
         }
@@ -200,7 +208,7 @@ impl<'a> Behaviors<'a> {
                     ..
                 } if t == to => {
                     let (item, _) = constructor(p)?;
-                    found.insert(item);
+                    found.insert(self.types.key(&item).to_string());
                 }
                 ActionNode::If {
                     then_body,
@@ -218,7 +226,7 @@ impl<'a> Behaviors<'a> {
                     arguments,
                     ..
                 } => {
-                    let Some(callee) = self.actions.get(last(t)) else {
+                    let Some(callee) = self.actions.get(self.types.key(t)) else {
                         continue;
                     };
                     for arg in arguments.iter().filter(|a| last(&a.value) == to) {
@@ -245,14 +253,14 @@ impl<'a> Behaviors<'a> {
             if p.subsets.is_some() || p.multiplicity.is_some() {
                 return Err(format!("parameter `{}` is not a plain number", p.name));
             }
-            let part = last(&p.type_name);
+            let part = self.types.key(&p.type_name);
             let ty = match self.attributes.has(part) {
                 true => Ty::Def(part.to_string()),
                 false => self.value_type(part)?,
             };
             let rust = code.declare(&p.name, ty.clone())?;
             params.push(match ty {
-                Ty::Def(d) => format!("{rust}: &{}", to_pascal_ident(&d)),
+                Ty::Def(d) => format!("{rust}: &{}", self.types.rust(&d)),
                 ty => format!("{rust}: {}", self.rust_type(&ty)),
             });
         }
@@ -281,14 +289,17 @@ impl<'a> Behaviors<'a> {
 
     /// `(rate_of = Tank::level)` for `Tank::level`.
     fn law(&self, feature: &str) -> Res<String> {
-        let known = feature.split_once("::").filter(|(part, name)| {
-            let of = self.attributes.get(part).unwrap_or_default();
+        let known = feature.rsplit_once("::").filter(|(part, name)| {
+            let of = self
+                .attributes
+                .get(self.types.key(part))
+                .unwrap_or_default();
             of.iter().any(|a| a.name.as_deref() == Some(*name))
         });
         let (part, name) = known.ok_or(format!("`{feature}` is not a feature of the model"))?;
         Ok(format!(
             "(rate_of = {}::{})",
-            to_pascal_ident(part),
+            self.types.rust(part),
             to_snake_ident(name)
         ))
     }
@@ -319,7 +330,7 @@ impl<'a> Behaviors<'a> {
             options.push("unstated_start".to_string());
         }
         if let Some(t) = &s.subject_type {
-            options.push(format!("subject = {}", to_pascal_ident(last(t))));
+            options.push(format!("subject = {}", self.types.rust(t)));
         }
         let options = match options.is_empty() {
             true => String::new(),
@@ -329,7 +340,7 @@ impl<'a> Behaviors<'a> {
         emit_rust_tbd_attrs(&s.tbd, "    ", &mut out);
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&s.name));
         if !s.specializes.is_empty() {
-            let bases = s.specializes.iter().map(|b| to_pascal_ident(last(b)));
+            let bases = s.specializes.iter().map(|b| self.types.rust(b));
             let bases = bases.collect::<Vec<_>>().join(", ");
             let _ = writeln!(out, "    #[sysml::specializes({bases})]");
         }
@@ -370,7 +381,7 @@ impl<'a> Behaviors<'a> {
             let _ = writeln!(out, "        #[sysml::name = \"{name}\"]");
         }
         if let Some(t) = &state.type_name {
-            let ty = to_pascal_ident(last(t));
+            let ty = self.types.rust(t);
             let _ = writeln!(out, "        #[sysml::state_type({ty})]");
         }
         for (key, action) in [
@@ -403,11 +414,11 @@ impl<'a> Behaviors<'a> {
         let mut code = Code::new(self, &machine.name);
         code.in_guard = true;
         if let Some(t) = &machine.subject_type {
-            let ty = Ty::Def(last(t).to_string());
+            let ty = Ty::Def(self.types.key(t).to_string());
             code.names.insert("target".into(), ("subject".into(), ty));
         }
         if let Some(item) = event.and_then(|t| t.trigger.as_ref()) {
-            let ty = Ty::Def(last(item).to_string());
+            let ty = Ty::Def(self.types.key(item).to_string());
             let payload = event.and_then(|t| t.trigger_payload_name.clone());
             let payload = payload.unwrap_or_else(|| "payload".into());
             code.names.insert(payload, ("event".into(), ty));
@@ -422,12 +433,12 @@ impl<'a> Behaviors<'a> {
         }
         let scope = self.machine_scope(machine, Some(t));
         if let Some(item) = &t.trigger {
-            if !self.attributes.has(last(item)) {
+            if !self.attributes.has(self.types.key(item)) {
                 return Err(format!(
                     "`{item}`, which it accepts, is not an item of the model"
                 ));
             }
-            args.push(format!("on = {}", to_pascal_ident(last(item))));
+            args.push(format!("on = {}", self.types.rust(item)));
         }
         match &t.timing {
             None => {}
@@ -530,10 +541,11 @@ impl<'b> Code<'b> {
     fn param(&mut self, p: &ActionParam, body: &[BodyStep]) -> Res<String> {
         let ty = match last(&p.type_name) {
             "Occurrence" => Ty::Receiver,
-            t => self
-                .all
-                .value_type(t)
-                .unwrap_or_else(|_| Ty::Def(t.to_string())),
+            _ => {
+                let part = self.all.types.key(&p.type_name).to_string();
+                let value = self.all.value_type(&p.type_name);
+                value.unwrap_or(Ty::Def(part))
+            }
         };
         let rust = self.declare(&p.name, ty.clone())?;
         let ty = match &ty {
@@ -545,10 +557,10 @@ impl<'b> Code<'b> {
                 }
                 let items = items
                     .iter()
-                    .map(|i| format!("Receives<{}> + ", to_pascal_ident(i)));
+                    .map(|i| format!("Receives<{}> + ", self.all.types.rust(i)));
                 format!("(impl {}?Sized)", items.collect::<String>())
             }
-            Ty::Def(d) if self.all.attributes.has(d) => to_pascal_ident(d),
+            Ty::Def(d) if self.all.attributes.has(d) => self.all.types.rust(d),
             Ty::Def(d) => return Err(format!("parameter type `{d}` is not a part or an item")),
             value => self.all.rust_type(value),
         };
@@ -692,8 +704,9 @@ impl<'b> Code<'b> {
 
     /// The `n`th use of the action `def` as a call.
     fn call(&self, name: &str, def: &str, arguments: &[Argument], n: usize) -> Res<String> {
+        let key = self.all.types.key(def);
         let def = last(def);
-        let Some(action) = self.all.actions.get(def) else {
+        let Some(action) = self.all.actions.get(key) else {
             return Err(format!("`{def}` is not an action of the model"));
         };
         self.all
@@ -723,14 +736,14 @@ impl<'b> Code<'b> {
                 (_, Err(e)) => return Err(e),
             });
         }
-        Ok(format!("{}({})", self.all.function(def)?, args.join(", ")))
+        Ok(format!("{}({})", self.all.function(key)?, args.join(", ")))
     }
 
     /// `new Beep(volume = x)` -> `Beep { volume: x }`.
     fn new_item(&self, payload: &str) -> Res<String> {
         let (item, args) = constructor(payload)?;
-        let ty = to_pascal_ident(&item);
-        let Some(attributes) = self.all.attributes.get(&item) else {
+        let ty = self.all.types.rust(&item);
+        let Some(attributes) = self.all.attributes.get(self.all.types.key(&item)) else {
             return Err(format!("`{item}` is not an item of the model"));
         };
         if attributes.len() != args.len() {
@@ -958,14 +971,15 @@ impl<'b> Code<'b> {
 
     fn name(&self, q: &ast::QualifiedName) -> Res<(String, Ty)> {
         let path: Vec<&str> = q.segments.iter().map(|s| s.value.as_str()).collect();
-        if let [.., ty, literal] = path[..] {
-            if let Some(value) = self.all.enums.value(ty, literal) {
-                return Ok((value, Ty::Enum(ty.to_string())));
+        if let [ty @ .., literal] = &path[..] {
+            let ty = ty.join("::");
+            if let Some(value) = self.all.enums.value(&ty, literal) {
+                return Ok((value, Ty::Enum(self.all.types.key(&ty).to_string())));
             }
         }
         let found = match path[..] {
             [name] => self.names.get(name),
-            [owner, name] if owner == self.owner => self.names.get(name),
+            [.., owner, name] if owner == self.owner => self.names.get(name),
             _ => None,
         };
         found
@@ -985,7 +999,8 @@ impl<'b> Code<'b> {
         let parts = self.all.parts.get(def).unwrap_or_default();
         match parts.iter().find(|p| p.name.as_deref() == Some(name)) {
             Some(p) if p.multiplicity.is_none() && p.type_names.len() == 1 => {
-                Ok((rust, Ty::Def(last(&p.type_names[0]).to_string())))
+                let ty = self.all.types.key(&p.type_names[0]);
+                Ok((rust, Ty::Def(ty.to_string())))
             }
             _ => Err(format!("`{def}` has no `{name}` of its own")),
         }
@@ -1004,14 +1019,16 @@ impl<'b> Code<'b> {
             let a = if a.contains(' ') { format!("({a})") } else { a };
             return Ok((format!("{a}.{name}({b})"), ty));
         }
-        let Some(calc) = self.all.calcs.get(name) else {
+        let path = path_text(q);
+        let key = self.all.types.key(&path);
+        let Some(calc) = self.all.calcs.get(key) else {
             return Err(format!("`{name}` is not a calculation of the model"));
         };
         if self.in_guard {
             return Err(format!("a guard cannot call `{name}`"));
         }
         self.all.calc(calc).map_err(|e| format!("`{name}`: {e}"))?;
-        self.all.called_calcs.borrow_mut().insert(name.to_string());
+        self.all.called_calcs.borrow_mut().insert(calc);
         if calc.params.len() != args.len() {
             return Err(format!("`{name}` needs {} values", calc.params.len()));
         }
@@ -1023,7 +1040,7 @@ impl<'b> Code<'b> {
                 (_, want) => coerce(v, &ty, &want?)?,
             });
         }
-        let call = format!("{}({})", self.all.function(name)?, values.join(", "));
+        let call = format!("{}({})", self.all.function(key)?, values.join(", "));
         Ok((call, number_type(&calc.return_type)?))
     }
 }
@@ -1107,6 +1124,11 @@ fn lower_first(s: &str) -> String {
     first.into_iter().chain(c).collect()
 }
 
+fn path_text(q: &ast::QualifiedName) -> String {
+    let names: Vec<&str> = q.segments.iter().map(|s| s.value.as_str()).collect();
+    names.join("::")
+}
+
 fn last_segment(q: &ast::QualifiedName) -> &str {
     q.segments.last().map_or("", |s| &s.value)
 }
@@ -1183,5 +1205,5 @@ fn constructor(text: &str) -> Res<(String, Vec<(String, Expr)>)> {
             a.value,
         ));
     }
-    Ok((last_segment(q).to_string(), values))
+    Ok((path_text(q), values))
 }

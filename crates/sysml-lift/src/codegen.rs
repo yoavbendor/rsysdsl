@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::{last, segments};
+use sysml_ir::names::last;
 use sysml_ir::*;
 
 mod package;
@@ -12,6 +12,7 @@ mod part;
 use crate::codegen_behavior::Behaviors;
 use crate::codegen_safety as safety;
 use crate::codegen_structure::{self as structure, Enums, Features, PartForm};
+use crate::types::{join, Types};
 use package::emit_rust_package;
 use part::emit_rust_part_def;
 
@@ -171,8 +172,6 @@ pub(crate) fn emit_doc_comments(doc: &Option<String>, indent: &str, out: &mut St
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefCategory {
-    /// Of several definitions with one name, whatever their kinds: the key is the full path.
-    Shared,
     Part,
     Port,
     Interface,
@@ -203,11 +202,11 @@ pub fn generate_rust_dsl_with_drops(
     // Each reference to a name that several definitions have gets its full path.
     let scoped = sysml_ir::scope::unique_names(model);
     let model = &scoped.with_paths();
+    let types = &Types::new(&scoped, &model.packages);
     let mut global_defs = GlobalDefs::new();
     for pkg in &model.packages {
-        index_package_defs(pkg, "", &mut global_defs);
+        index_package_defs(pkg, "", "", types, &mut global_defs);
     }
-    global_defs.extend(shared_defs(&scoped, &model.packages));
     // Types that the model names but does not define, so that a part of a model compiles too
     // (e.g. OMG `StateAction`).
     let mut external_stubs = BTreeMap::new();
@@ -219,9 +218,10 @@ pub fn generate_rust_dsl_with_drops(
     }
 
     let mut cx = Context {
-        behaviors: &Behaviors::new(model),
-        features: &Features::new(model),
+        behaviors: &Behaviors::new(model, types),
+        features: &Features::new(model, types),
         global_defs: &global_defs,
+        types,
         has_stubs: !external_stubs.is_empty(),
         taken: BTreeSet::new(),
         dropped: &mut dropped,
@@ -421,8 +421,11 @@ fn collect_external_refs(
 fn index_package_defs(
     pkg: &Package,
     parent_mod_path: &str,
-    global_defs: &mut BTreeMap<String, (String, String, DefCategory)>,
+    scope: &str,
+    types: &Types,
+    global_defs: &mut GlobalDefs,
 ) {
+    let path = join(scope, &pkg.name);
     let mod_name = to_snake_ident(&pkg.name);
     let mod_path = if parent_mod_path.is_empty() {
         mod_name
@@ -432,7 +435,7 @@ fn index_package_defs(
     for m in &pkg.members {
         match m {
             PackageMember::Package(sub) => {
-                index_package_defs(sub, &mod_path, global_defs);
+                index_package_defs(sub, &mod_path, &path, types, global_defs);
             }
             _ => {
                 let entry = match m {
@@ -449,6 +452,10 @@ fn index_package_defs(
                 };
                 if let Some((sysml_name, cat)) = entry {
                     let def = (mod_path.clone(), to_pascal_ident(sysml_name), cat);
+                    let key = types.own_key(&path, sysml_name);
+                    if key != *sysml_name {
+                        global_defs.insert(key, def.clone());
+                    }
                     // Two packages may give one name to things of different kinds.
                     if global_defs.contains_key(sysml_name) {
                         global_defs.entry(kind_key(sysml_name, cat)).or_insert(def);
@@ -459,35 +466,6 @@ fn index_package_defs(
             }
         }
     }
-}
-
-fn package_paths(packages: &[Package], scope: &str, out: &mut BTreeSet<String>) {
-    for p in packages {
-        let path = format!("{scope}{}", p.name.trim_matches('\''));
-        for m in &p.members {
-            if let PackageMember::Package(sub) = m {
-                package_paths(std::slice::from_ref(sub), &format!("{path}::"), out);
-            }
-        }
-        out.insert(path);
-    }
-}
-
-/// The definitions that share their name, by full path. Not those inside a part, which are no
-/// members of a Rust module.
-fn shared_defs(scoped: &sysml_ir::scope::Scoped, packages: &[Package]) -> GlobalDefs {
-    let mut in_packages = BTreeSet::new();
-    package_paths(packages, "", &mut in_packages);
-    let def = |path: &str| {
-        let mut module = segments(path);
-        let name = module.pop()?;
-        in_packages.get(&module.join("::"))?;
-        let module = module.into_iter().map(to_snake_ident);
-        let module = module.collect::<Vec<_>>().join("::");
-        let def = (module, to_pascal_ident(name), DefCategory::Shared);
-        Some((path.to_string(), def))
-    };
-    scoped.shared().filter_map(def).collect()
 }
 
 /// The kind and the name of a package member that the Rust DSL has no form for.
@@ -562,7 +540,7 @@ fn emit_action(
             drop_construct(what, Some("steps written in place"), dropped, out);
         }
     }
-    emit_rust_action_def(a, out);
+    emit_rust_action_def(a, behaviors.types, out);
 }
 
 fn is_plain_subaction(s: &ActionUsage) -> bool {
@@ -603,7 +581,7 @@ fn emit_state(
         let what = ("state_machine", s.name.as_str(), pkg.name.as_str());
         drop_construct(what, Some(&why), dropped, out);
     }
-    emit_rust_state_def(s, out);
+    emit_rust_state_def(s, behaviors.types, out);
 }
 
 /// `exhibit state x { ... }` in a part: the machine gets a Rust type of its own.
@@ -686,7 +664,8 @@ fn rust_type_as(cat: DefCategory, raw: &str, global_defs: &GlobalDefs) -> String
 }
 
 fn rust_type_for_sysml(raw: &str, global_defs: &GlobalDefs) -> String {
-    if let Some((module, ident, DefCategory::Shared)) = global_defs.get(raw) {
+    // Only a definition that shares its name is here by its path.
+    if let Some((module, ident, _)) = global_defs.get(raw).filter(|_| raw.contains("::")) {
         return format!("crate::{module}::{ident}");
     }
     let simple = last(raw);
@@ -717,7 +696,7 @@ fn emit_rust_item_def(i: &ItemDef, enums: &Enums<'_>, out: &mut String) {
     if rname != i.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&i.name));
     }
-    emit_rust_specializes(&i.specializes, out);
+    emit_rust_specializes(&i.specializes, enums.types, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if i.attributes.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -992,6 +971,7 @@ struct Context<'a, 'm> {
     behaviors: &'a Behaviors<'m>,
     features: &'a Features<'m>,
     global_defs: &'a GlobalDefs,
+    types: &'a Types,
     /// Is there a module `external_stubs`?
     has_stubs: bool,
     /// Rust names in use in the module.
@@ -1048,7 +1028,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
     if rname != p.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&p.name));
     }
-    emit_rust_specializes(&p.specializes, out);
+    emit_rust_specializes(&p.specializes, enums.types, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if p.items.is_empty() && p.attributes.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -1074,7 +1054,7 @@ fn emit_rust_port_def(p: &PortDef, enums: &Enums<'_>, out: &mut String) {
                 "        #[sysml::name = \"{}\"]",
                 escape_rust_str(&it.name)
             );
-            let rty = to_pascal_ident(last(&it.type_name));
+            let rty = enums.types.rust(&it.type_name);
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
         for a in &p.attributes {
@@ -1099,7 +1079,7 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
     if rname != i.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&i.name));
     }
-    emit_rust_specializes(&i.specializes, out);
+    emit_rust_specializes(&i.specializes, enums.types, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     let _ = writeln!(out, "    pub struct {rname} {{");
     let mut used = BTreeSet::new();
@@ -1111,7 +1091,7 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
             "        #[sysml::name = \"{}\"]",
             escape_rust_str(&end.name)
         );
-        let base_ty = to_pascal_ident(last(&end.type_name));
+        let base_ty = enums.types.rust(&end.type_name);
         let rty = if end.conjugated {
             format!("Conjugated<{base_ty}>")
         } else {
@@ -1126,15 +1106,14 @@ fn emit_rust_interface_def(i: &InterfaceDef, enums: &Enums<'_>, out: &mut String
     out.push('\n');
 }
 
-fn emit_rust_specializes(bases: &[String], out: &mut String) {
+fn emit_rust_specializes(bases: &[String], types: &Types, out: &mut String) {
     if !bases.is_empty() {
-        let names = bases.iter().map(|b| last(b));
-        let names: Vec<_> = names.map(to_pascal_ident).collect();
+        let names: Vec<_> = bases.iter().map(|b| types.rust(b)).collect();
         let _ = writeln!(out, "    #[sysml::specializes({})]", names.join(", "));
     }
 }
 
-fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
+fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
     if c.is_abstract {
@@ -1145,7 +1124,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
     if rname != c.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&c.name));
     }
-    emit_rust_specializes(&c.specializes, out);
+    emit_rust_specializes(&c.specializes, types, out);
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     if c.ends.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
@@ -1171,7 +1150,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
                 "        #[sysml::name = \"{}\"]",
                 escape_rust_str(&e.name)
             );
-            let rty = to_pascal_ident(last(&e.type_name));
+            let rty = types.rust(&e.type_name);
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
         let _ = writeln!(out, "    }}");
@@ -1179,7 +1158,7 @@ fn emit_rust_connection_def(c: &ConnectionDef, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
+fn emit_rust_action_def(a: &ActionDef, types: &Types, out: &mut String) {
     let rname = to_pascal_ident(&a.name);
     emit_doc_comments(&a.doc, "    ", out);
     if a.is_abstract {
@@ -1190,17 +1169,17 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
     if rname != a.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
     }
-    emit_rust_specializes(&a.specializes, out);
+    emit_rust_specializes(&a.specializes, types, out);
     for step in &a.steps {
         if let Some(st) = &step.type_name {
-            let sty = to_pascal_ident(last(st));
+            let sty = types.rust(st);
             let _ = writeln!(out, "    #[sysml::step({}: {sty})]", step.name);
         }
     }
     for s in &a.subactions {
         let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&s.name))];
         if let Some(t) = &s.type_name {
-            let ty = to_pascal_ident(last(t));
+            let ty = types.rust(t);
             opts.push(format!("action = {ty}"));
         }
         if let Some(m) = &s.multiplicity {
@@ -1243,7 +1222,7 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
                 "Integer" => "i64".to_string(),
                 "Real" => "f64".to_string(),
                 "String" => "String".to_string(),
-                other => to_pascal_ident(last(other)),
+                other => types.rust(other),
             };
             let _ = writeln!(out, "        pub {fname}: {rty},");
         }
@@ -1252,7 +1231,7 @@ fn emit_rust_action_def(a: &ActionDef, out: &mut String) {
     out.push('\n');
 }
 
-fn emit_rust_state_def(s: &StateDef, out: &mut String) {
+fn emit_rust_state_def(s: &StateDef, types: &Types, out: &mut String) {
     let rname = to_pascal_ident(&s.name);
     emit_doc_comments(&s.doc, "    ", out);
     if s.is_abstract {
@@ -1264,14 +1243,14 @@ fn emit_rust_state_def(s: &StateDef, out: &mut String) {
     if rname != s.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&s.name));
     }
-    emit_rust_specializes(&s.specializes, out);
+    emit_rust_specializes(&s.specializes, types, out);
     if let Some(da) = &s.do_action {
         let steps = da
             .steps
             .iter()
             .map(|st| {
                 if let Some(ty) = &st.type_name {
-                    let rty = to_pascal_ident(last(ty));
+                    let rty = types.rust(ty);
                     format!("{}: {rty}", st.name)
                 } else {
                     st.name.clone()
@@ -1314,7 +1293,7 @@ fn emit_rust_requirement_def(
     if rname != r.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&r.name));
     }
-    emit_rust_specializes(&r.specializes, out);
+    emit_rust_specializes(&r.specializes, enums.types, out);
     match r.safety_goal.as_ref().map(safety::goal) {
         Some(Ok(line)) => drop(writeln!(out, "    {line}")),
         Some(Err(why)) => drop_construct(
@@ -1329,7 +1308,7 @@ fn emit_rust_requirement_def(
         let _ = writeln!(out, "    #[sysml::rationale(\"{}\")]", escape_rust_str(rat));
     }
     if let Some(subj) = &r.subject {
-        let st = to_pascal_ident(last(&subj.type_name));
+        let st = enums.types.rust(&subj.type_name);
         let _ = writeln!(
             out,
             "    #[sysml::subject(name = \"{}\", ty = {st})]",
@@ -1382,7 +1361,8 @@ fn emit_rust_specification(ru: &RequirementUsage, global_defs: &GlobalDefs, out:
     );
     if let Some(subj) = &ru.subject {
         let is_part = global_defs
-            .get(last(&subj.type_name))
+            .get(&subj.type_name)
+            .or_else(|| global_defs.get(last(&subj.type_name)))
             .is_none_or(|d| d.2 == DefCategory::Part);
         let st = match is_part {
             true => rust_type_for_sysml(&subj.type_name, global_defs),
@@ -1459,7 +1439,6 @@ fn rust_pl_attr(
     global_defs: &GlobalDefs,
 ) -> (Option<String>, usize) {
     let ty = |s: &str| rust_type_for_sysml(s, global_defs);
-    let simple = |s: &String| last(s).to_string();
     let mut args: Vec<String> = Vec::new();
     let list = |key: &str, v: &[String]| -> Option<String> {
         (!v.is_empty()).then(|| {
@@ -1479,7 +1458,7 @@ fn rust_pl_attr(
             let parent = m.variant_of.as_ref().and_then(|v| {
                 specializes
                     .iter()
-                    .position(|s| simple(s) == *v)
+                    .position(|s| s == v || last(s) == v)
                     .map(|i| (i, v))
             });
             match parent {

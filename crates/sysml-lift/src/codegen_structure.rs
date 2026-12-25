@@ -9,6 +9,7 @@ use sysml_ir::*;
 
 use crate::codegen::{escape_rust_str, to_pascal_ident, to_snake_ident};
 use crate::codegen_safety::Safety;
+use crate::types::{join, Types};
 
 /// How a part is written: a definition, or a struct that is a usage, with what goes beside it.
 #[derive(Default)]
@@ -56,40 +57,41 @@ pub(crate) fn free_name(want: String, taken: &mut BTreeSet<String>) -> String {
     name
 }
 
-/// The definitions a feature path goes through.
-/// Definitions by their last name. One that several packages define is not found: which of them is
-/// meant is not known here, and a guess would be wrong without a word.
-pub(crate) struct ByName<'a, T>(BTreeMap<&'a str, Option<T>>);
+/// Definitions by their [`Types::key`]. A key that two have is not found: which of them is meant is
+/// not known, and a guess would be wrong without a word.
+pub(crate) struct ByName<T>(BTreeMap<String, Option<T>>);
 
-impl<T> Default for ByName<'_, T> {
+impl<T> Default for ByName<T> {
     fn default() -> Self {
         Self(BTreeMap::new())
     }
 }
 
-impl<'a, T: Clone> ByName<'a, T> {
-    pub fn insert(&mut self, name: &'a str, def: T) {
-        let entry = self.0.entry(name);
+impl<T: Clone> ByName<T> {
+    pub fn insert(&mut self, key: String, def: T) {
+        let entry = self.0.entry(key);
         entry.and_modify(|d| *d = None).or_insert(Some(def));
     }
 
-    pub fn find(&self, name: &str) -> Option<&T> {
-        self.0.get(name)?.as_ref()
+    pub fn find(&self, key: &str) -> Option<&T> {
+        self.0.get(key)?.as_ref()
     }
 
-    pub fn get(&self, name: &str) -> Option<T> {
-        self.find(name).cloned()
+    pub fn get(&self, key: &str) -> Option<T> {
+        self.find(key).cloned()
     }
 
-    pub fn has(&self, name: &str) -> bool {
-        self.find(name).is_some()
+    pub fn has(&self, key: &str) -> bool {
+        self.find(key).is_some()
     }
 }
 
+/// The definitions a feature path goes through.
 pub(crate) struct Features<'a> {
+    pub types: &'a Types,
     pub enums: Enums<'a>,
-    parts: ByName<'a, &'a PartDef>,
-    ports: ByName<'a, &'a PortDef>,
+    parts: ByName<&'a PartDef>,
+    ports: ByName<&'a PortDef>,
     pub safety: Safety<'a>,
 }
 
@@ -112,32 +114,38 @@ fn is_many(m: &Option<Multiplicity>) -> bool {
 }
 
 /// The enumerations of the packages of a model, each with its Rust path.
-#[derive(Default)]
-pub(crate) struct Enums<'a>(ByName<'a, (String, &'a EnumDef)>);
+pub(crate) struct Enums<'a> {
+    pub types: &'a Types,
+    defs: ByName<(String, &'a EnumDef)>,
+}
 
 impl<'a> Enums<'a> {
-    pub fn new(model: &'a Model) -> Self {
-        let mut all = Self::default();
-        model.packages.iter().for_each(|p| all.add(p, "crate"));
+    pub fn new(model: &'a Model, types: &'a Types) -> Self {
+        let defs = ByName::default();
+        let mut all = Self { types, defs };
+        let packages = model.packages.iter();
+        packages.for_each(|p| all.add(p, "crate", ""));
         all
     }
 
-    fn add(&mut self, pkg: &'a Package, parent: &str) {
+    fn add(&mut self, pkg: &'a Package, parent: &str, scope: &str) {
         let module = format!("{parent}::{}", to_snake_ident(&pkg.name));
+        let scope = join(scope, &pkg.name);
         for m in &pkg.members {
             match m {
                 PackageMember::EnumDef(e) => {
                     let path = format!("{module}::{}", to_pascal_ident(&e.name));
-                    self.0.insert(&e.name, (path, e));
+                    let key = self.types.own_key(&scope, &e.name);
+                    self.defs.insert(key, (path, e));
                 }
-                PackageMember::Package(sub) => self.add(sub, &module),
+                PackageMember::Package(sub) => self.add(sub, &module, &scope),
                 _ => {}
             }
         }
     }
 
     fn get(&self, ty: &str) -> Option<&(String, &'a EnumDef)> {
-        self.0.find(last(ty))
+        self.defs.find(self.types.key(ty))
     }
 
     pub fn path(&self, ty: &str) -> Option<&str> {
@@ -153,6 +161,7 @@ impl<'a> Enums<'a> {
 
     /// The Rust type of a lifted attribute.
     pub fn attribute_type(&self, a: &AttributeUsage) -> &str {
+        let path = a.type_name.as_deref().and_then(|t| self.path(t));
         match a.type_name.as_deref().map(last) {
             Some("Boolean") => "bool",
             Some("String") => "String",
@@ -161,30 +170,32 @@ impl<'a> Enums<'a> {
             Some("Real") => "f64",
             _ if a.unit.is_some() => "Quantity<f64>",
             Some("Integer" | "Natural") => "i64",
-            Some(ty) => self.path(ty).unwrap_or("f64"),
-            None => "f64",
+            _ => path.unwrap_or("f64"),
         }
     }
 }
 
 impl<'a> Features<'a> {
-    pub fn new(model: &'a Model) -> Self {
+    pub fn new(model: &'a Model, types: &'a Types) -> Self {
         let mut all = Features {
-            enums: Enums::new(model),
+            types,
+            enums: Enums::new(model, types),
             parts: ByName::default(),
             ports: ByName::default(),
-            safety: Safety::new(model),
+            safety: Safety::new(model, types),
         };
-        model.packages.iter().for_each(|p| all.add(p));
+        model.packages.iter().for_each(|p| all.add(p, ""));
         all
     }
 
-    fn add(&mut self, pkg: &'a Package) {
+    fn add(&mut self, pkg: &'a Package, scope: &str) {
+        let scope = join(scope, &pkg.name);
+        let key = |name: &str| self.types.own_key(&scope, name);
         for m in &pkg.members {
             match m {
-                PackageMember::PartDef(p) => self.parts.insert(&p.name, p),
-                PackageMember::PortDef(p) => self.ports.insert(&p.name, p),
-                PackageMember::Package(sub) => self.add(sub),
+                PackageMember::PartDef(p) => self.parts.insert(key(&p.name), p),
+                PackageMember::PortDef(p) => self.ports.insert(key(&p.name), p),
+                PackageMember::Package(sub) => self.add(sub, &scope),
                 _ => {}
             }
         }
@@ -227,7 +238,7 @@ impl<'a> Features<'a> {
     fn inherited_port(&self, p: &PartDef, name: &str, depth: usize) -> Option<(String, bool)> {
         let bases = p.specializes.iter().filter(|_| depth < 32);
         bases
-            .filter_map(|b| self.parts.get(last(b)))
+            .filter_map(|b| self.parts.get(self.types.key(b)))
             .find_map(|base| {
                 let q = base.ports.iter().find(|q| q.name == name);
                 q.filter(|q| !q.type_name.trim().is_empty())
@@ -237,7 +248,7 @@ impl<'a> Features<'a> {
     }
 
     fn has_field(&self, part: &str, name: &str, depth: usize) -> bool {
-        let Some(p) = self.parts.get(last(part)).filter(|_| depth < 32) else {
+        let Some(p) = self.parts.get(self.types.key(part)).filter(|_| depth < 32) else {
             return false;
         };
         let part_name = |u: &PartUsage| u.name.as_deref() == Some(name);
@@ -253,7 +264,10 @@ impl<'a> Features<'a> {
 
     fn step(&self, at: At<'a>, name: &str) -> Option<(String, At<'a>, String)> {
         let field = to_snake_ident(name);
-        let end = |ty: &str| Some((field.clone(), At::End, last(ty).to_string()));
+        let end = |ty: &str| {
+            let ty = self.types.key(ty).to_string();
+            Some((field.clone(), At::End, ty))
+        };
         match at {
             At::Part(p) => {
                 if let Some(a) = p
@@ -271,7 +285,7 @@ impl<'a> Features<'a> {
                     };
                 }
                 if let Some(q) = p.ports.iter().find(|q| q.name == name) {
-                    let at = self.ports.get(last(&q.type_name));
+                    let at = self.ports.get(self.types.key(&q.type_name));
                     let at = at.map_or(At::End, At::Port);
                     return Some((field, at, format!("port {}", q.type_name)));
                 }
@@ -307,13 +321,16 @@ impl<'a> Features<'a> {
         }
         let ty = u.type_names.first();
         let ty = ty.map(|t| self.variation_base(t).unwrap_or(t));
-        let def = ty.and_then(|t| self.parts.get(last(t)));
+        let def = ty.and_then(|t| self.parts.get(self.types.key(t)));
         def.map_or(At::End, |d| At::Part(Box::new((*d).clone())))
     }
 
     /// What the choices of a variation have in common.
     pub fn variation_base(&self, ty: &str) -> Option<&'a str> {
-        let def = self.parts.get(last(ty)).filter(|d| d.is_variation)?;
+        let def = self
+            .parts
+            .get(self.types.key(ty))
+            .filter(|d| d.is_variation)?;
         def.specializes.first().map(String::as_str)
     }
 
@@ -337,8 +354,8 @@ impl<'a> Features<'a> {
         let ends = f.from.as_deref().zip(f.to.as_deref());
         let checked = owner.zip(ends).and_then(|(o, (a, b))| {
             let (a, b) = (self.resolve(o, a)?, self.resolve(o, b)?);
-            let ty = last(f.item_type.as_deref()?);
-            (a.ty == ty && b.ty == ty).then(|| to_pascal_ident(ty))
+            let ty = self.types.key(f.item_type.as_deref()?);
+            (a.ty == ty && b.ty == ty).then(|| self.types.rust(ty))
         });
         if let Some(of) = &f.item_type {
             let of = checked.unwrap_or_else(|| quoted(of));

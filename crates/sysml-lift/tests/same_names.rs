@@ -196,12 +196,20 @@ fn each_action_keeps_its_own_steps() {
     assert!(right.contains("pump.speed = 9.0;"), "{right}");
 }
 
-/// Which `Fan` a step means is not known in the generator: it says so and converts no step.
+/// Every kind of definition and every way to refer to one, through Rust that `rustc` compiles.
 #[test]
-fn steps_on_a_part_with_a_shared_name_are_reported() {
-    let m = model(&TWO_STOPS.replace("Pump", "Fan"));
-    let (rust, dropped) = sysml_lift::generate_rust_dsl_with_drops(&m, &Default::default());
-    assert!(!rust.contains(".speed = "), "{rust}");
-    let steps = dropped.iter().filter(|d| d.kind == "action_steps");
-    assert_eq!(steps.count(), 2, "{dropped:#?}");
+fn definitions_of_every_kind_keep_their_meaning_in_rust() {
+    let mut model = model(include_str!("models/same_names.sysml"));
+    model.packages.retain(|p| !p.name.starts_with("SysmlStd"));
+    let options = sysml_lift::CodegenOptions {
+        emit_main_emitter: true,
+        ..Default::default()
+    };
+    let (rust, dropped) = sysml_lift::generate_rust_dsl_with_drops(&model, &options);
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    let unit = |text: String| [("fans.sysml".to_string(), text)];
+    let before = unit(sysml_emit::emit_model(&model));
+    let after = unit(common::run_generated("same_names_everywhere", &rust));
+    let diff = sysml_lift::compare_sysml_roundtrip(&before, &after);
+    assert!(diff.lossless, "{diff:#?}\n{}", after[0].1);
 }
