@@ -272,11 +272,12 @@ pub(crate) fn lift_transition(u: &ast::Usage, dropped: &mut Dropped) -> Option<T
         }
     }
     if let Some(e) = effect.as_deref() {
-        let au = lift_action_usage(e, dropped);
-        if au.references.is_some() && au.type_name.is_none() && au.body.is_empty() {
-            t.effect = au.references;
-        } else if au != ActionUsage::default() {
-            t.effect_action = Some(au);
+        let mut au = lift_action_usage(e, dropped);
+        let references = au.references.take();
+        if au == ActionUsage::default() {
+            t.effect = references;
+        } else {
+            t.effect_action = Some(ActionUsage { references, ..au });
         }
     }
     for m in u.body.iter().flatten() {

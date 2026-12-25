@@ -49,6 +49,35 @@ fn the_order_of_actions_is_kept() {
     }
 }
 
+/// What a transition does can be a name alone. With a name of its own, a type or an argument it is an action.
+#[test]
+fn an_effect_keeps_everything_beside_its_reference() {
+    for (effect, written) in [
+        ("halt", "halt"),
+        ("action ::> halt", "halt"),
+        ("action stop", "action stop"),
+        ("action stop : Stop", "action stop : Stop"),
+        ("action stop ::> halt", "action stop ::> halt"),
+        ("action stop : Stop ::> halt", "action stop : Stop ::> halt"),
+        (
+            "action stop ::> halt { in x = 1; }",
+            "action stop ::> halt { in x = 1; }",
+        ),
+        ("action ::> halt { in x = 1; }", "halt { in x = 1; }"),
+        ("action ::> halt[2]", "halt[2]"),
+    ] {
+        let text = format!(
+            "package P {{ action def Stop {{ in x : Real; }} part def Q {{ perform action halt : Stop; }}
+             state def S {{ state a; state b; transition t first a do {effect} then b; }} }}"
+        );
+        let model = lift_sysml_units(&[("m.sysml".into(), text)]).model;
+        let again = emit_model(&model);
+        let again = again.split_whitespace().collect::<Vec<_>>().join(" ");
+        let whole = format!("transition t first a do {written} then b;");
+        assert!(again.contains(&whole), "{whole} is not in\n{again}");
+    }
+}
+
 /// An action that is one call stays a function that can run.
 #[test]
 fn one_call_is_a_function() {

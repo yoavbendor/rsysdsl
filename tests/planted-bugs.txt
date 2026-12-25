@@ -1,7 +1,6 @@
 # Bugs that no test notices, and why that is right. See scripts/planted-bugs.py; may only get shorter.
 crates/sysml-analyze/src/audit.rs: replace default_maturity -> TbdPhase with Default::default()  # `concept` is the default of the type as well
 crates/sysml-lift/src/behavior.rs: replace match guard *is_default || guard.is_some() with true in lift_node  # without condition and `else` it is a succession, read above
-crates/sysml-lift/src/behavior.rs: replace && with || in lift_transition  # an effect with both a reference and a type; no test yet
 crates/sysml-sim/src/bfs.rs: replace match guard c.len() < FRONTIER_CHUNK_CAP with true in Chunks<T>::push  # speed only
 crates/sysml-sim/src/bfs.rs: replace match guard c.len() < FRONTIER_CHUNK_CAP with false in Chunks<T>::push  # speed only
 crates/sysml-sim/src/bfs.rs: replace < with == in Chunks<T>::push  # speed only

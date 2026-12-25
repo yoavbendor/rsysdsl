@@ -208,8 +208,9 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
 - A plain list of steps could be stored in two ways in the model (`steps` or `body`) with the same text.
   **Fixed on 2026-12-25**: there is only `body`. Old JSON files are still read.
 
-Of 825 bugs planted in the five files, 33 go unnoticed: 31 change only speed or nothing at all, 2 still need
-a test. The reason stands beside each.
+Of 825 bugs planted in the five files, 31 go unnoticed, because they change only speed or nothing at all. The
+reason stands beside each. One more needed a test; writing it showed a real loss:
+`do action stop ::> halt { in x = 1; }` in a transition came back as `do halt`. Fixed on 2026-12-25.
 
 `scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
 week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
