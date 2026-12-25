@@ -8,7 +8,7 @@
 //! References stay short where that is clear. While a package is built ([`build`]), a name that
 //! the package has itself, or uses for something else already, makes the reference a full path.
 //! What the short ones mean is noted in [`Package::meanings`]; [`settle`] looks at it when all
-//! packages are together, and writes the path where another package has the name too.
+//! packages are together, and writes the path where SysML would not find it by the short one.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

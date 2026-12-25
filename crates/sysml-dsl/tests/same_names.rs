@@ -151,17 +151,18 @@ fn the_text_names_each_motor_by_its_path() {
     }
 }
 
-/// The path is written where it is needed, and only there.
+/// `Plain` does not import `Right`, so SysML needs the path. Without that definition in the model
+/// (it could be of a library) nobody knows better than the author.
 #[test]
-fn a_name_that_only_one_definition_has_stays_short() {
+fn a_definition_of_a_package_that_is_not_imported_has_its_path() {
     let plain = |others: Vec<Package>| {
         let packages = others.into_iter().chain([plain::sysml_package()]);
         sysml_emit::emit_model(&Model::new(packages.collect()))
     };
-    let alone = plain(vec![right::sysml_package()]);
+    let alone = plain(vec![]);
     assert!(alone.contains("part motor : Motor;"), "{alone}");
-    let both = plain(vec![left::sysml_package(), right::sysml_package()]);
-    assert!(both.contains("part motor : Right::Motor;"), "{both}");
+    let with_it = plain(vec![right::sysml_package()]);
+    assert!(with_it.contains("part motor : Right::Motor;"), "{with_it}");
 }
 
 #[test]

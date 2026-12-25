@@ -75,20 +75,17 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
 }
 
 /// Writes the full path of each short name that `meanings` explains, in the packages where the
-/// rules of SysML do not find that definition and there is another one with the name.
+/// rules of SysML do not find that definition: the package does not import it, or finds another.
+/// A name that no definition of the model has stays: it is of a library that is not there.
 pub(crate) fn write_paths(model: &mut Model, meanings: &Meanings) {
     let copy = model.clone();
     let names = Names::new(&copy);
-    let mut by_name: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
-    for (path, _) in names.definitions() {
-        by_name.entry(last(path)).or_default().push(path);
-    }
+    let known: BTreeSet<&str> = names.definitions().map(|(path, _)| last(path)).collect();
     let mut unclear = Meanings::new();
     for (package, own) in meanings {
         for (name, path) in own {
-            let mut same = by_name.get(name.as_str()).into_iter().flatten();
             let is_found = names.meaning(package, name) == Meaning::Is(path.clone());
-            if same.any(|p| *p != path) && !is_found {
+            if known.contains(name.as_str()) && !is_found {
                 let of_package = unclear.entry(package.clone()).or_default();
                 of_package.insert(name.clone(), path.clone());
             }
