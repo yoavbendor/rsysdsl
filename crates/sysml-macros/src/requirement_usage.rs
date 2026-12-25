@@ -29,7 +29,9 @@ fn head(
     };
     let subsets = quote_vec_str(&args.get_all_str("subsets"));
     let attributes = args.body.attributes()?;
+    let is_ref = args.has_flag("ref");
     Ok(quote! {
+        is_ref: #is_ref,
         short_name: #short_name,
         name: ::std::string::String::from(#name),
         type_name: #type_name,

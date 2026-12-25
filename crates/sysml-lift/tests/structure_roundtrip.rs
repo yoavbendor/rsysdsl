@@ -243,6 +243,11 @@ fn requirement_usages() {
     );
 }
 
+#[test]
+fn rare_details() {
+    check_file("rare", "sysml-lift/tests/models/rare.sysml");
+}
+
 /// The ends of a connection definition, what is not an end, and what it specializes.
 #[test]
 fn connection_definitions() {

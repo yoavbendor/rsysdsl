@@ -1928,16 +1928,11 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
         } else if !au.name.is_empty() {
             performed.insert(last(&au.name).to_string());
         }
-        for st in &au.steps {
-            if let Some(ty) = &st.type_name {
-                performed.insert(last(ty).to_string());
-            }
-        }
         if let Some(r) = &au.references {
             performed.insert(last(r).to_string());
         }
-        for ty in sysml_ir::performed_types(&au.body) {
-            performed.insert(last(ty).to_string());
+        for step in sysml_ir::performed(&au.body) {
+            record_action_usage(step, performed);
         }
     }
     fn record_perform(pf: &sysml_ir::PerformAction, performed: &mut BTreeSet<String>) {
@@ -2008,16 +2003,8 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
                     for s in &a.specializes {
                         performed.insert(last(s).to_string());
                     }
-                    for sub in &a.subactions {
-                        record_action_usage(sub, performed);
-                    }
-                    for ty in sysml_ir::performed_types(&a.body) {
-                        performed.insert(last(ty).to_string());
-                    }
-                    for st in &a.steps {
-                        if let Some(ty) = &st.type_name {
-                            performed.insert(last(ty).to_string());
-                        }
+                    for step in sysml_ir::performed(&a.body) {
+                        record_action_usage(step, performed);
                     }
                 }
                 PackageMember::PartDef(p) => {

@@ -5,9 +5,10 @@
 //! `REGENERATE=1` writes those of `tests/models` again after an intended change: read the difference.
 //! `oven.sysml` and `steps.sysml` are written by hand.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use sysml_lift::lift_sysml_units;
+use sysml_lift::{lift_sysml_units, LiftStats};
 
 fn rewritten(name: &str, text: &str) -> String {
     let units = [(name.to_string(), text.to_string())];
@@ -50,6 +51,56 @@ fn every_construct_comes_back() {
     for (name, text) in &files {
         check(name, text, &rewritten(name, text));
     }
+}
+
+/// What somebody else writes comes out in our way, and nothing of it is left out.
+#[test]
+fn every_model_is_written_in_our_way() {
+    let ours: BTreeMap<_, _> = files("tests/canonical").into_iter().collect();
+    for (name, text) in &files("tests/models") {
+        check(name, &ours[name], &rewritten(name, text));
+    }
+}
+
+/// `lift` says how much it has read.
+#[test]
+fn everything_is_counted() {
+    let rare = include_str!("models/rare.sysml");
+    let units = [("rare.sysml".to_string(), rare.to_string())];
+    let stats = lift_sysml_units(&units).stats;
+    let expected = LiftStats {
+        files: 1,
+        packages: 1,
+        imports: 2,
+        comments: 5,
+        part_defs: 5,
+        part_usages: 9,
+        attributes: 12,
+        port_defs: 1,
+        port_usages: 1,
+        interface_defs: 1,
+        connection_defs: 1,
+        connections: 2,
+        item_defs: 1,
+        enum_defs: 1,
+        action_defs: 2,
+        perform_actions: 2,
+        state_defs: 1,
+        transitions: 2,
+        requirement_defs: 2,
+        requirement_usages: 5,
+        satisfy_links: 1,
+        verify_links: 2,
+        refinements: 1,
+        calc_defs: 2,
+        analysis_defs: 1,
+        analysis_usages: 1,
+        portions: 4,
+        views: 1,
+        unsupported_count: 0,
+        rust_dropped_count: 0,
+    };
+    assert_eq!(stats, expected);
 }
 
 /// The models of the golden record, written from Rust.

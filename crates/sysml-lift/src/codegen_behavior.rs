@@ -130,10 +130,12 @@ impl<'a> Behaviors<'a> {
             match m {
                 PackageMember::ActionDef(a) => {
                     // One without steps is a function only when something calls it.
-                    if !a.body.is_empty() {
-                        let _ = self.action(a);
+                    match ActionList::parts_and_steps(&a.body) {
+                        Some(list) => self.convert_steps(list.parts.into_iter()),
+                        None => {
+                            let _ = self.action(a);
+                        }
                     }
-                    self.convert_steps(a.subactions.iter());
                 }
                 PackageMember::StateDef(s) => {
                     let _ = self.state(s, false);
@@ -149,7 +151,7 @@ impl<'a> Behaviors<'a> {
     }
 
     fn convert_steps<'u>(&self, usages: impl Iterator<Item = &'u ActionUsage>) {
-        for usage in usages {
+        for usage in usages.filter(|u| ActionList::steps(&u.body).is_none()) {
             let _ = self.steps_in_place(&steps_of(usage, "Steps"));
         }
     }
@@ -164,7 +166,8 @@ impl<'a> Behaviors<'a> {
     /// Has the action steps, or does a behavior call it, so that it has to be a function?
     pub(crate) fn runs(&self, action: &ActionDef) -> bool {
         let converted = self.done.borrow();
-        !action.body.is_empty() || converted.contains_key(&std::ptr::from_ref(action))
+        ActionList::parts_and_steps(&action.body).is_none()
+            || converted.contains_key(&std::ptr::from_ref(action))
     }
 
     /// Is the calc called by a behavior, so that it has to be a function?
@@ -198,6 +201,9 @@ impl<'a> Behaviors<'a> {
     }
 
     fn convert_action(&self, a: &ActionDef) -> Res<String> {
+        if !a.body.is_empty() && ActionList::parts_and_steps(&a.body).is_some() {
+            return Err("its parts have no order".into());
+        }
         let mut out = self.function_of(a, "action")?;
         // What refers to the action by its type name still does.
         alias(
@@ -219,9 +225,6 @@ impl<'a> Behaviors<'a> {
     fn function_of(&self, a: &ActionDef, attribute: &str) -> Res<String> {
         if a.is_abstract || !a.specializes.is_empty() || !a.refinements.is_empty() {
             return Err("an action function cannot specialize or refine".into());
-        }
-        if a.body.is_empty() && !(a.subactions.is_empty() && a.steps.is_empty()) {
-            return Err("its parts have no order".into());
         }
         let name = rust_name(&lower_first(&a.name))?;
         let mut code = Code::new(self, &a.name);
@@ -534,7 +537,6 @@ impl<'a> Behaviors<'a> {
 fn plain_use(a: &ActionUsage) -> Res<&str> {
     let plain = a.references.is_none()
         && a.body.is_empty()
-        && a.steps.is_empty()
         && a.multiplicity.is_none()
         && a.redefines.is_empty()
         && a.subsets.is_empty();
@@ -547,9 +549,6 @@ pub(crate) fn steps_of(usage: &ActionUsage, name: &str) -> ActionDef {
     ActionDef {
         name: name.to_string(),
         doc: usage.doc.clone(),
-        has_initial_start: usage.has_initial_start,
-        steps: usage.steps.clone(),
-        has_done: usage.has_done,
         body: usage.body.clone(),
         ..ActionDef::default()
     }

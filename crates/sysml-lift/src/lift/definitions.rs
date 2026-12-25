@@ -276,27 +276,7 @@ impl LifterCtx {
         };
         let (steps, others): (Vec<_>, Vec<_>) = members(&def.body).cloned().partition(is_step);
         let mut dropped = Dropped::new();
-        let (parts, steps) = split_parts(&steps);
-        for m in parts {
-            match &m.kind {
-                ast::MemberKind::Usage(u) => {
-                    out.subactions.push(lift_action_usage(u, &mut dropped));
-                }
-                ast::MemberKind::Doc(d) => append_doc(&mut out.doc, &d.body),
-                ast::MemberKind::Comment(c) => self.comment_as_doc(c, &mut out.doc),
-                _ => {}
-            }
-        }
-        let mut read = ActionUsage {
-            doc: out.doc.take(),
-            ..ActionUsage::default()
-        };
-        lift_steps(steps, &mut read, &mut dropped);
-        out.doc = read.doc;
-        out.has_initial_start = read.has_initial_start;
-        out.steps = read.steps;
-        out.has_done = read.has_done;
-        out.body = read.body;
+        out.body = lift_body(&steps, &mut out.doc, &mut dropped);
         self.log_dropped(at, dropped, 0);
         for m in &others {
             self.action_def_other(at, m, &mut out);

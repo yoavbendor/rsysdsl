@@ -31,8 +31,7 @@ sysml-analyze/src/lint.rs readability_findings 125
 sysml-analyze/src/lint.rs render_lint_markdown 73
 sysml-analyze/src/lint.rs requirement_coherence_findings 156
 sysml-analyze/src/lint.rs state_machine_findings 94
-sysml-analyze/src/lint.rs unperformed_action_findings 157
-sysml-analyze/src/lint.rs walk_pkg 63
+sysml-analyze/src/lint.rs unperformed_action_findings 144
 sysml-analyze/src/logic_lines.rs extract_logic_symbols 61
 sysml-analyze/src/product_line.rs matrix 63
 sysml-analyze/src/product_line.rs product_matrix_markdown 69
@@ -44,10 +43,10 @@ sysml-analyze/src/refute.rs boundaries 74
 sysml-analyze/src/refute.rs refute 129
 sysml-analyze/src/refute.rs render_refute_markdown 106
 sysml-analyze/src/review.rs build_model_atlas 75
-sysml-analyze/src/review.rs cross_view_and_hygiene_findings 251
+sysml-analyze/src/review.rs cross_view_and_hygiene_findings 239
 sysml-analyze/src/review.rs render_review_markdown 112
 sysml-analyze/src/review.rs review_model_inner 157
-sysml-analyze/src/review.rs walk_pkg 82
+sysml-analyze/src/review.rs walk_pkg 72
 sysml-analyze/src/safety_report.rs collect_pkg 71
 sysml-analyze/src/safety_report.rs render_safety_report_markdown 103
 sysml-analyze/src/safety_report.rs safety_report 115
@@ -87,8 +86,8 @@ sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
 sysml-macros/src/action_fn.rs expand 69
 sysml-macros/src/analysis.rs expand_analysis 79
-sysml-macros/src/behavior.rs expand_action 124
-sysml-macros/src/behavior.rs expand_state_struct 102
+sysml-macros/src/behavior.rs expand_action 112
+sysml-macros/src/behavior.rs expand_state_struct 76
 sysml-macros/src/calc.rs expand_calc_struct 62
 sysml-macros/src/logic.rs package_errors 126
 sysml-macros/src/logic.rs parse_clause 74
@@ -167,7 +166,6 @@ sysml-sim/src/lib.rs run 69
 sysml-sim/src/live.rs Diagram::from_model 117
 sysml-view/src/product_line_view.rs module_nodes_and_edges 74
 sysml-view/src/product_line_view.rs upper_nodes 84
-sysml-view/src/viewer.rs SnapshotBuilder::convert_action_def 145
 sysml-view/src/viewer.rs SnapshotBuilder::convert_part_def 126
 sysml-view/src/viewer.rs SnapshotBuilder::convert_part_usage 81
 sysml-view/src/viewer.rs SnapshotBuilder::convert_requirement_def 63

@@ -7,6 +7,8 @@
 //! self-contained `.html` file that works offline over `file://` with zero
 //! Node.js, npm, Java, VS Code, or WASM dependencies.
 
+mod activity;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sysml_ir::names::last;
@@ -842,18 +844,13 @@ impl SnapshotBuilder {
                 }
             }
         }
-        for sub in &a.subactions {
-            el.children.push(self.convert_action_usage(sub));
-        }
-        for step in &a.steps {
-            if !a.subactions.iter().any(|s| s.name == step.name) {
-                let mut sel = make_element(&step.name, "action");
-                if let Some(ty) = &step.type_name {
-                    let simple = last(ty).to_string();
-                    sel.typing = Some(simple.clone());
-                    sel.typings.push(simple);
-                }
-                el.children.push(sel);
+        for usage in a.body.iter().filter_map(|step| step.performed()) {
+            if !el
+                .children
+                .iter()
+                .any(|c| c.kind == "action" && c.name == usage.name)
+            {
+                el.children.push(self.convert_action_usage(usage));
             }
         }
         for r in &a.refinements {
@@ -865,103 +862,9 @@ impl SnapshotBuilder {
             );
         }
 
-        // Populate ActivityDiagramDTO so Action Flow View renders rich flow graphs
-        if !a.subactions.is_empty() || !a.steps.is_empty() {
-            let mut actions = Vec::new();
-            let mut flows = Vec::new();
-            let mut states = Vec::new();
-
-            if a.has_initial_start {
-                states.push(ViewerActivityState {
-                    name: "start".to_string(),
-                    kind: "initial".to_string(),
-                });
-            }
-            if a.has_done {
-                states.push(ViewerActivityState {
-                    name: "done".to_string(),
-                    kind: "final".to_string(),
-                });
-            }
-
-            let mut seen_actions = HashMap::<String, usize>::new();
-            for sub in &a.subactions {
-                seen_actions.insert(sub.name.clone(), actions.len());
-                actions.push(ViewerActivityAction {
-                    name: sub.name.clone(),
-                    kind: sub
-                        .type_name
-                        .clone()
-                        .unwrap_or_else(|| "action".to_string()),
-                    id: Some(sub.name.clone()),
-                    inputs: Vec::new(),
-                    outputs: Vec::new(),
-                    parent: None,
-                    is_definition: Some(false),
-                });
-            }
-            let mut prev: Option<String> = if a.has_initial_start {
-                Some("start".to_string())
-            } else {
-                None
-            };
-            for step in &a.steps {
-                if !seen_actions.contains_key(&step.name) {
-                    seen_actions.insert(step.name.clone(), actions.len());
-                    actions.push(ViewerActivityAction {
-                        name: step.name.clone(),
-                        kind: step
-                            .type_name
-                            .clone()
-                            .unwrap_or_else(|| "action".to_string()),
-                        id: Some(step.name.clone()),
-                        inputs: Vec::new(),
-                        outputs: Vec::new(),
-                        parent: None,
-                        is_definition: Some(false),
-                    });
-                }
-                if let Some(from) = &prev {
-                    flows.push(ViewerActivityFlow {
-                        from: from.clone(),
-                        to: step.name.clone(),
-                        condition: None,
-                        guard: None,
-                    });
-                }
-                prev = Some(step.name.clone());
-            }
-            if a.has_done {
-                if let Some(from) = prev {
-                    flows.push(ViewerActivityFlow {
-                        from,
-                        to: "done".to_string(),
-                        condition: None,
-                        guard: None,
-                    });
-                }
-            }
-
-            // If there were only subactions and no explicit `then` steps, show parent action box
-            if actions.is_empty() {
-                actions.push(ViewerActivityAction {
-                    name: a.name.clone(),
-                    kind: "action".to_string(),
-                    id: Some(a.name.clone()),
-                    inputs,
-                    outputs,
-                    parent: None,
-                    is_definition: Some(true),
-                });
-            }
-
-            self.activity_diagrams.push(ViewerActivityDiagram {
-                name: a.name.clone(),
-                actions,
-                decisions: Vec::new(),
-                flows,
-                states,
-            });
+        if !a.body.is_empty() {
+            let diagram = activity::diagram(a, inputs, outputs);
+            self.activity_diagrams.push(diagram);
         }
 
         el

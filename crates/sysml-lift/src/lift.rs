@@ -18,7 +18,7 @@ mod parts;
 mod usages;
 mod words;
 
-use crate::behavior::{lift_action_usage, lift_steps, lift_transition, split_parts, Dropped};
+use crate::behavior::{lift_action_usage, lift_body, lift_transition, Dropped};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedConstruct {
@@ -108,14 +108,18 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
         }
 
         ctx.not_read.clear();
+        let mut header = Vec::new();
         for member in &parsed.unit.members {
             match &member.kind {
                 ast::MemberKind::Package(pkg)
                     if name_of(&pkg.id).is_some_and(|n| EMITTED.contains(&n.as_str())) => {}
                 ast::MemberKind::Package(pkg) => {
-                    packages.push(ctx.lift_package(file_name, &lines, pkg));
+                    let mut package = ctx.lift_package(file_name, &lines, pkg);
+                    package.comments.splice(0..0, header.drain(..));
+                    packages.push(package);
                 }
-                ast::MemberKind::Comment(_) | ast::MemberKind::Doc(_) => {}
+                // A model has no files: it goes into the package that follows.
+                ast::MemberKind::Comment(c) => header.push(ctx.comment(c)),
                 other => {
                     let root = Place {
                         file: file_name,

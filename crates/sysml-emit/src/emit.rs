@@ -1,6 +1,6 @@
 //! 1:1 Deterministic IR -> OMG SysML v2 textual notation emitter.
 
-use crate::behavior::{emit_action_head, emit_body, emit_steps};
+use crate::behavior::{emit_action_head, emit_body};
 use crate::text::{emit_doc, format_ref, indent, sanitize_doc};
 use std::fmt::Write;
 use sysml_ir::metadata::*;
@@ -1189,14 +1189,8 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
     let abs = if a.is_abstract { "abstract " } else { "" };
     let _ = write!(out, "{ind}{abs}action def {}", escape_sysml_name(&a.name));
     emit_specializes(&a.specializes, out);
-    let has_body = a.doc.is_some()
-        || !a.params.is_empty()
-        || !a.subactions.is_empty()
-        || a.has_initial_start
-        || !a.steps.is_empty()
-        || a.has_done
-        || !a.body.is_empty()
-        || !a.refinements.is_empty();
+    let has_body =
+        a.doc.is_some() || !a.params.is_empty() || !a.body.is_empty() || !a.refinements.is_empty();
     if !has_body {
         let _ = writeln!(out, ";");
         return;
@@ -1213,10 +1207,6 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
         );
     }
     emit_doc(&a.doc, level + 1, out);
-    for sub in &a.subactions {
-        emit_action_usage(sub, "", level + 1, out);
-    }
-    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
     emit_body(&a.body, level + 1, out);
     for r in &a.refinements {
         let _ = writeln!(
@@ -1464,7 +1454,11 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
 
 fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) {
     let ind = indent(level);
-    let _ = write!(out, "{ind}requirement");
+    let _ = write!(
+        out,
+        "{ind}{}requirement",
+        if r.is_ref { "ref " } else { "" }
+    );
     if let Some(short) = &r.short_name {
         let _ = write!(out, " <{}>", escape_sysml_name(short));
     }

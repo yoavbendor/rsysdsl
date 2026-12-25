@@ -140,7 +140,9 @@ impl LifterCtx {
                 to.attributes.push(self.attribute(at, m, u));
             }
             ast::UsageKind::Default => {
-                if !to.add_subsets(u, before) {
+                if to.add_subsets(u, before) {
+                    *last = before;
+                } else {
                     to.attributes.push(self.attribute(at, m, u));
                 }
             }
@@ -438,6 +440,7 @@ impl LifterCtx {
         let name = name_of(&u.declaration.id).unwrap_or_else(|| "requirement".to_string());
         let at = at.inside(&name);
         let mut out = RequirementUsage {
+            is_ref: u.prefix.is_ref,
             short_name: short_name_of(&u.declaration.id),
             name: name.clone(),
             type_name: type_of(u),

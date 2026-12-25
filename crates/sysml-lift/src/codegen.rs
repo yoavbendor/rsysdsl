@@ -359,12 +359,14 @@ fn member_refs(m: &PackageMember, check: &mut dyn FnMut(&str, DefCategory)) {
         PackageMember::ActionDef(a) => {
             each(&a.specializes, Action);
             a.params.iter().for_each(|p| check(&p.type_name, Item));
-            let steps = a.subactions.iter().filter_map(|s| s.type_name.as_ref());
-            steps.for_each(|t| check(t, Action));
+            let parts = a.body.iter().filter_map(BodyStep::performed);
+            let types = parts.filter_map(|u| u.type_name.as_ref());
+            types.for_each(|t| check(t, Action));
         }
         PackageMember::StateDef(s) => {
             each(&s.specializes, State);
-            let steps = s.do_action.iter().flat_map(|a| &a.steps);
+            let steps = s.do_action.iter().flat_map(|a| &a.body);
+            let steps = steps.filter_map(BodyStep::performed);
             let types = steps.filter_map(|step| step.type_name.as_ref());
             types.for_each(|t| check(t, Action));
         }
@@ -513,20 +515,21 @@ fn emit_package_links(pkg: &Package, features: &Features<'_>, out: &mut String) 
 
 /// An action definition: a function when it has steps that Rust can run, else a declaration.
 fn emit_action(a: &ActionDef, pkg: &Package, cx: &mut Context<'_, '_>, out: &mut String) {
-    let declared = declared_subactions(a);
-    let mut a = a;
+    // Without a function, its steps are parts if they have no order.
+    let list = ActionList::parts_and_steps(&a.body).or(ActionList::unordered(&a.body));
     if cx.behaviors.runs(a) {
-        match (cx.behaviors.action(a), &declared) {
+        match (cx.behaviors.action(a), &list) {
             (Ok(function), _) => return out.push_str(&function),
-            (Err(_), Some(same)) => a = same,
+            (Err(_), Some(_)) => {}
             (Err(why), None) => {
                 let what = ("action_steps", a.name.as_str(), pkg.name.as_str());
                 drop_construct(what, Some(&why), cx.dropped, out);
             }
         }
     }
+    let list = list.unwrap_or_default();
     let mut lines = String::new();
-    for s in &a.subactions {
+    for s in &list.parts {
         let name = format!("{}{}", to_pascal_ident(&a.name), to_pascal_ident(&s.name));
         let steps = steps_in_place(s, name, cx.behaviors, &mut cx.taken, out);
         let why = steps.as_ref().err().cloned().or(argument_gap(s));
@@ -540,20 +543,7 @@ fn emit_action(a: &ActionDef, pkg: &Package, cx: &mut Context<'_, '_>, out: &mut
         args.extend(action_usage(s, steps.ok().flatten().as_deref()));
         let _ = writeln!(lines, "    #[sysml::subaction({})]", args.join(", "));
     }
-    emit_rust_action_def(a, &lines, cx.types, out);
-}
-
-/// The same action, with its steps as parts in no order: `None` when they have one.
-fn declared_subactions(a: &ActionDef) -> Option<ActionDef> {
-    let part = |step: &BodyStep| match &step.node {
-        ActionNode::Perform(usage) if !step.is_then => Some((**usage).clone()),
-        _ => None,
-    };
-    Some(ActionDef {
-        subactions: a.body.iter().map(part).collect::<Option<_>>()?,
-        body: Vec::new(),
-        ..a.clone()
-    })
+    emit_rust_action_def(a, &list, &lines, cx.types, out);
 }
 
 /// A state definition: an enum when Rust can run it, else a declaration.
@@ -573,7 +563,7 @@ fn emit_state(
         a.references.is_none()
             && a.type_name.is_none()
             && a.arguments.is_empty()
-            && a.body.is_empty()
+            && ActionList::steps(&a.body).is_some()
     };
     let has_more = !s.states.is_empty()
         || !s.transitions.is_empty()
@@ -1197,17 +1187,23 @@ fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, enums: &Enums<'_>,
     out.push('\n');
 }
 
-/// `subactions` are the lines of its parts.
-fn emit_rust_action_def(a: &ActionDef, subactions: &str, types: &Types, out: &mut String) {
+/// `parts` are the lines of the parts of `list`.
+fn emit_rust_action_def(
+    a: &ActionDef,
+    list: &ActionList<'_>,
+    parts: &str,
+    types: &Types,
+    out: &mut String,
+) {
     let rname = to_pascal_ident(&a.name);
     emit_doc_comments(&a.doc, "    ", out);
     let args = a.is_abstract.then_some("abstract").into_iter().collect();
-    emit_steps_head(a, args, types, out);
+    emit_steps_head(list, args, types, out);
     if rname != a.name {
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
     }
     emit_rust_specializes(&a.specializes, types, out);
-    out.push_str(subactions);
+    out.push_str(parts);
     for rf in &a.refinements {
         let _ = writeln!(
             out,
@@ -1263,9 +1259,9 @@ fn emit_rust_state_def(s: &StateDef, types: &Types, out: &mut String) {
     }
     emit_rust_specializes(&s.specializes, types, out);
     if let Some(da) = &s.do_action {
-        let steps = da
-            .steps
-            .iter()
+        let list = ActionList::steps(&da.body).unwrap_or_default();
+        let steps = list.steps.iter().filter_map(|step| step.performed());
+        let steps = steps
             .map(|st| {
                 if let Some(ty) = &st.type_name {
                     let rty = types.rust(ty);

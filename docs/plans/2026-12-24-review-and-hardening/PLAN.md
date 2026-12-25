@@ -205,16 +205,17 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
 - Most gates of the audit (what blocks `preliminary`, `detailed`, `release`; what a strict audit refuses) had
   no test. All were right. `audit_gates.rs` now adds one fault at a time to a model that clears them all.
 - Comparisons in the state search that could never matter, and one formula written three times: removed.
-- For phase 2: a plain list of steps can be stored in two ways in the model (`steps` or `body`) with the same
-  text; one would do.
+- A plain list of steps could be stored in two ways in the model (`steps` or `body`) with the same text.
+  **Fixed on 2026-12-25**: there is only `body`. Old JSON files are still read.
 
 Of 825 bugs planted in the five files, 33 go unnoticed: 31 change only speed or nothing at all, 2 still need
 a test. The reason stands beside each.
 
-`scripts/planted-bugs.py` holds the list of files. CI runs a quarter of it every
-week, not every night as planned: a night would cost more minutes than the rest of the CI together.
-`tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Still to join:
-`expr_eval.rs`, `sw_rules.rs`, `emit.rs`, `lift.rs` and the macros.
+`scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
+week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
+`tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Since
+2026-12-25 the list also has the formulas (`expr_eval.rs`, `expr_transpile.rs`), the software rules, the lifter
+and the writer of SysML. Not the macros: a bug there needs a build of every model to show.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
 give wrong answers. The error must say exactly what to write.
@@ -241,8 +242,8 @@ Status on 2026-12-24: all six steps are done.
   `scripts/unused-public.py` runs in CI; `tests/unused-public.txt` has the 6 exceptions.
 - 2.6: no tag. The documents are in a commit of `main`, and [ARCHIVE.md](../../ARCHIVE.md) says what is where.
   `docs/eval/` stays: evaluation sets and scripts that can be run again.
-- Still there: two ways to store a plain list of steps. It changes the model's file format, so it needs its own
-  decision.
+- The two ways to store a plain list of steps are one since 2026-12-25 (see phase 1). The viewer gained from
+  it: it draws the steps of every action, also assignments, `if`, loops, `send` and `accept`.
 
 ### Phase 3: make it readable
 

@@ -718,18 +718,17 @@ fn cross_view_and_hygiene_findings(
     let mut item_defs: Vec<(String, String)> = Vec::new();
     let mut used_types: BTreeSet<String> = BTreeSet::new();
 
+    fn record_body(body: &[sysml_ir::BodyStep], used: &mut BTreeSet<String>) {
+        let types = sysml_ir::performed(body).into_iter();
+        let types = types.filter_map(|u| u.type_name.as_deref());
+        used.extend(types.map(|ty| last(ty).to_string()));
+    }
+
     fn record_action_usage(au: &ActionUsage, used: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
             used.insert(last(ty).to_string());
         }
-        for st in &au.steps {
-            if let Some(ty) = &st.type_name {
-                used.insert(last(ty).to_string());
-            }
-        }
-        for ty in sysml_ir::performed_types(&au.body) {
-            used.insert(last(ty).to_string());
-        }
+        record_body(&au.body, used);
     }
 
     fn walk_state_usage(su: &StateUsage, used: &mut BTreeSet<String>) {
@@ -845,17 +844,7 @@ fn cross_view_and_hygiene_findings(
                     for p in &a.params {
                         used.insert(last(&p.type_name).to_string());
                     }
-                    for sub in &a.subactions {
-                        record_action_usage(sub, used);
-                    }
-                    for ty in sysml_ir::performed_types(&a.body) {
-                        used.insert(last(ty).to_string());
-                    }
-                    for st in &a.steps {
-                        if let Some(ty) = &st.type_name {
-                            used.insert(last(ty).to_string());
-                        }
-                    }
+                    record_body(&a.body, used);
                 }
                 PackageMember::PortDef(p) => {
                     if !p.is_abstract {

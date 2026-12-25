@@ -1,7 +1,7 @@
 //! Action bodies as SysML v2 text.
 
 use std::fmt::Write;
-use sysml_ir::{ActionNode, ActionStep, ActionUsage, Argument, BodyStep, Formula};
+use sysml_ir::{ActionNode, ActionUsage, Argument, BodyStep, Formula};
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
@@ -164,47 +164,13 @@ pub(crate) fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) 
     if let Some(reference) = a.references.as_ref().filter(|_| !a.name.is_empty()) {
         let _ = write!(out, " ::> {}", format_ref(reference));
     }
-    if a.doc.is_none()
-        && !a.has_initial_start
-        && a.steps.is_empty()
-        && !a.has_done
-        && a.body.is_empty()
-        && a.arguments.is_empty()
-    {
+    if a.doc.is_none() && a.body.is_empty() && a.arguments.is_empty() {
         return false;
     }
     let _ = writeln!(out, " {{");
     emit_doc(&a.doc, level + 1, out);
     emit_arguments(&a.arguments, level + 1, out);
-    emit_steps(a.has_initial_start, &a.steps, a.has_done, level + 1, out);
     emit_body(&a.body, level + 1, out);
     let _ = write!(out, "{}}}", indent(level));
     true
-}
-
-pub(crate) fn emit_steps(
-    start: bool,
-    steps: &[ActionStep],
-    done: bool,
-    level: usize,
-    out: &mut String,
-) {
-    let ind = indent(level);
-    if start {
-        let _ = writeln!(out, "{ind}first start;");
-    }
-    for step in steps {
-        let then_kw = if step.is_then { "then " } else { "" };
-        let _ = write!(out, "{ind}{then_kw}action");
-        if !step.name.is_empty() {
-            let _ = write!(out, " {}", escape_sysml_name(&step.name));
-        }
-        if let Some(ty) = &step.type_name {
-            let _ = write!(out, " : {}", escape_qualified(ty));
-        }
-        let _ = writeln!(out, ";");
-    }
-    if done {
-        let _ = writeln!(out, "{ind}then done;");
-    }
 }

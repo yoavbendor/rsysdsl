@@ -15,9 +15,10 @@ fn needs_struct(r: &RequirementUsage) -> bool {
         || !r.verifies.is_empty()
 }
 
-/// `id = "R-1", mult = "2", subsets = "light", set(limit = "4.0")`
+/// `id = "R-1", ref, mult = "2", subsets = "light", set(limit = "4.0")`
 fn head_args(r: &RequirementUsage, features: &Features<'_>) -> Vec<String> {
     let mut args: Vec<String> = r.short_name.iter().map(|id| text("id", id)).collect();
+    args.extend(r.is_ref.then(|| "ref".to_string()));
     args.extend(r.multiplicity.iter().map(|m| text("mult", &m.render())));
     args.extend(r.subsets.iter().map(|s| text("subsets", s)));
     let ty = r.type_name.as_deref().unwrap_or_default();
