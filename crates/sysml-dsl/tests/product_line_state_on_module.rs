@@ -59,13 +59,13 @@ pub mod rover_line {
 #[test]
 fn a_state_machine_goes_with_its_subject_in_a_product_slice() {
     let model = Model::new(vec![rover_line::sysml_package()]);
-    let audit = sysml_emit::audit_model_with_stdlib("rover", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("rover", &model, None, None, true);
     assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}");
     for (p, has) in [("Scout", false), ("Prospector", true)] {
-        let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
+        let slice = sysml_ir::products::product_slice(&model, p).unwrap();
         let text = sysml_emit::emit_model(&slice);
         assert_eq!(text.contains("state def DrillMode"), has, "{p}:\n{text}");
-        let audit = sysml_emit::audit_model_with_stdlib(p, &slice, None, None, true);
+        let audit = sysml_analyze::audit_model_with_stdlib(p, &slice, None, None, true);
         assert!(
             audit.ok && audit.validation_warnings == 0,
             "{p}: {audit:#?}\n{text}"

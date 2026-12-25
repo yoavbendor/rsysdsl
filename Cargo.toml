@@ -7,6 +7,8 @@ members = [
     "crates/sysml-dsl",
     "crates/sysml-std",
     "crates/sysml-emit",
+    "crates/sysml-analyze",
+    "crates/sysml-view",
     "crates/sysml-lift",
     "crates/sysml-cli",
     "crates/sysml-sim",
@@ -53,6 +55,8 @@ sysml-macros = { path = "crates/sysml-macros" }
 sysml-dsl = { path = "crates/sysml-dsl" }
 sysml-std = { path = "crates/sysml-std" }
 sysml-emit = { path = "crates/sysml-emit" }
+sysml-analyze = { path = "crates/sysml-analyze" }
+sysml-view = { path = "crates/sysml-view" }
 sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
 rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d77034a50490ef40fdc14a156d70c6535" }

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sysml_emit::{
+use sysml_analyze::{
     audit_model_with_lib, audit_units_with_lib, build_safety_report, build_trace_matrix,
     check_tbd_ratchet, discover_omg_stdlib, lint_model, render_lint_markdown,
     render_review_markdown, render_safety_report_markdown, render_tbd_markdown,
@@ -300,7 +300,7 @@ pub(crate) fn cmd_audit(a: AuditArgs, pretty: bool) -> Outcome {
             audit_model_with_lib(name, &loaded.model, results, lib.as_deref(), a.strict)
         }
     };
-    sysml_emit::apply_maturity(&mut report, a.maturity.into(), a.strict);
+    sysml_analyze::apply_maturity(&mut report, a.maturity.into(), a.strict);
     tell_audit(&report);
     print_json(&report, pretty);
     if !report.ok {

@@ -3,7 +3,7 @@
 
 mod common;
 
-use sysml_emit::budget::BudgetLimits;
+use sysml_analyze::budget::BudgetLimits;
 use sysml_ir::Model;
 use sysml_ir::Verdict;
 
@@ -37,7 +37,7 @@ fn both_orders(source: &str) -> [Model; 2] {
 }
 
 fn mass(model: &Model) -> f64 {
-    sysml_emit::budget::analyze_budgets(model, &BudgetLimits::default())
+    sysml_analyze::budget::analyze_budgets(model, &BudgetLimits::default())
         .mass
         .total
 }
@@ -59,7 +59,7 @@ fn a_definition_named_like_the_library_one_it_specializes_counts() {
 #[test]
 fn each_requirement_uses_its_own_formula() {
     for m in both_orders(TWO_FORMULAS) {
-        let evaluations = sysml_emit::audit::evaluate_requirements(&m);
+        let evaluations = sysml_analyze::audit::evaluate_requirements(&m);
         let verdicts: Vec<_> = evaluations.iter().map(|e| e.verdict).collect();
         assert_eq!(verdicts, [Verdict::Fail, Verdict::Fail], "{evaluations:#?}");
     }
@@ -68,7 +68,7 @@ fn each_requirement_uses_its_own_formula() {
 #[test]
 fn satisfying_one_requirement_does_not_satisfy_its_namesake() {
     for m in both_orders(TWO_MOTORS) {
-        let matrix = sysml_emit::trace::build_trace_matrix("m", &m, None);
+        let matrix = sysml_analyze::trace::build_trace_matrix("m", &m, None);
         let by = |id: &str| {
             let row = matrix.rows.iter().find(|r| r.req_id == id);
             row.expect("a row").satisfied_by.clone()
@@ -145,7 +145,7 @@ fn an_analysis_of_a_prepared_model_changes_nothing_more() {
 #[test]
 fn a_requirement_is_found_by_short_name_name_or_path() {
     let m = model(TWO_MOTORS);
-    let find = |query: &str| sysml_emit::blast_radius::compute_blast_radius("m", &m, query);
+    let find = |query: &str| sysml_analyze::blast_radius::compute_blast_radius("m", &m, query);
     for query in ["L-1", "Left::Timely"] {
         let found = find(query);
         assert_eq!(found.satisfied_by, ["Left::Motor"], "{query}");

@@ -217,7 +217,7 @@ fn ensure_scalar_in_package(
 
 /// Qualify `custom_unit` attribute units that are neither OMG SI symbols nor already defined
 /// as attributes in any package of `model`, rewriting `[rpm]` -> `[CustomUnitMetadata::rpm]`
-/// and returning the set of custom unit symbols that [`crate::emit::custom_unit_metadata_package`]
+/// and returning the set of custom unit symbols that [`sysml_ir::metadata::custom_unit_metadata_package`]
 /// must declare.
 pub fn resolve_custom_units(model: &mut Model) -> BTreeSet<String> {
     let mut defined_units = BTreeSet::new();

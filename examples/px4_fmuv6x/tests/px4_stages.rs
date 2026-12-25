@@ -2,10 +2,9 @@
 //! fault put into it (AI data that bypasses the commander).
 
 use px4_fmuv6x::{build_cycle1_model, build_cycle4_model, px4_requirements, px4_types};
+use sysml_analyze::{audit_model_with_stdlib, lint_model, LintFinding, LintReport, Severity};
 use sysml_dsl::prelude::*;
-use sysml_emit::{
-    audit_model_with_stdlib, emit_model, lint_model, LintFinding, LintReport, Severity,
-};
+use sysml_emit::emit_model;
 
 fn rule_findings(r: &LintReport) -> Vec<&LintFinding> {
     r.findings

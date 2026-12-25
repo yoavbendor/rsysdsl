@@ -41,7 +41,7 @@ fn string_defaults_are_quoted_and_audit_clean() {
         sysml.contains(r#"attribute note : String default "as is""#),
         "{sysml}"
     );
-    let audit = sysml_emit::audit_model_with_stdlib("labels", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("labels", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"

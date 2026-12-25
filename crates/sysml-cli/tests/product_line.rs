@@ -32,9 +32,9 @@ fn lifted(text: &str) -> sysml_ir::Model {
 
 fn assert_valid(label: &str, units: &[(String, String)]) {
     let units: Vec<(String, String)> = units.to_vec();
-    let r = sysml_emit::validate::validate_sysml_units_with_lib(
+    let r = sysml_analyze::validate::validate_sysml_units_with_lib(
         &units,
-        sysml_emit::validate::discover_omg_stdlib().as_deref(),
+        sysml_analyze::validate::discover_omg_stdlib().as_deref(),
     );
     assert!(
         r.valid && r.warning_count == 0,
@@ -108,7 +108,7 @@ fn fixture_lints_clean_with_product_specific_parts_reported() {
 fn per_product_split_and_variation_views_validate() {
     let model = lifted(&std::fs::read_to_string(fixture()).unwrap());
     for p in ["ProductA", "ProductB", "ProductC"] {
-        let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
+        let slice = sysml_ir::products::product_slice(&model, p).unwrap();
         let text = sysml_emit::emit_model(&slice);
         assert_valid(p, &[(format!("{p}.sysml"), text.clone())]);
         for other in ["ProductA", "ProductB", "ProductC"]
@@ -121,9 +121,7 @@ fn per_product_split_and_variation_views_validate() {
             );
         }
     }
-    let b = sysml_emit::emit_model(
-        &sysml_emit::product_line::product_slice(&model, "ProductB").unwrap(),
-    );
+    let b = sysml_emit::emit_model(&sysml_ir::products::product_slice(&model, "ProductB").unwrap());
     assert!(
         !b.contains("part def ModA ") && !b.contains("part def FeatA "),
         "{b}"
@@ -149,7 +147,7 @@ fn per_product_split_and_variation_views_validate() {
             .collect::<Vec<_>>(),
     );
 
-    let var = sysml_emit::product_line::with_product_variation(&model).unwrap();
+    let var = sysml_ir::products::with_product_variation(&model).unwrap();
     let text = sysml_emit::emit_model(&var);
     assert!(
         text.contains("variation part def PumpCoreProducts"),
@@ -177,7 +175,7 @@ package Bad {
 #[test]
 fn pl_rules_fire_on_a_broken_product_line() {
     let model = lifted(BAD);
-    let f = sysml_emit::product_line::pl_lint_findings(&model);
+    let f = sysml_analyze::product_rules::pl_lint_findings(&model);
     let has = |code: &str, el: &str| f.iter().any(|x| x.code == code && x.element == el);
     assert!(has("PL001", "Spare"), "{f:#?}");
     assert!(has("PL006", "Same"), "{f:#?}");

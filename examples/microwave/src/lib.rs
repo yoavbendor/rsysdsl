@@ -729,7 +729,8 @@ pub fn build_model() -> Model {
 mod tests {
     use super::microwave_model::*;
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
     use sysml_std::prelude::{
         attenuated_noise_db, forced_convection_temp_rise_k, heating_time_s, sensible_heat_energy_j,
         useful_power_watts, waste_heat_watts,

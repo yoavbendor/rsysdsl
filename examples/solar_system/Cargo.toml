@@ -11,3 +11,6 @@ description = "Solar System hierarchical physics model (Star, Planets, Moons, ra
 sysml-dsl = { workspace = true }
 sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

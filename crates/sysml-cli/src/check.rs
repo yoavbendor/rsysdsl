@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sysml_emit::{audit_units_with_lib, discover_omg_stdlib, lint_model, Severity};
+use sysml_analyze::{audit_units_with_lib, discover_omg_stdlib, lint_model, Severity};
 use sysml_lift::lift_sysml_units;
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,7 +26,7 @@ pub struct CheckReport {
     pub stage_reached: String,
     pub emitted_sysml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<sysml_emit::ReadinessSummary>,
+    pub readiness: Option<sysml_analyze::ReadinessSummary>,
     pub diagnostics: Vec<CheckDiagnostic>,
 }
 

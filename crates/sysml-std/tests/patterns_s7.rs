@@ -117,7 +117,7 @@ fn pattern8_snippet_is_in_patterns_md() {
 #[test]
 fn pattern8_audits_lints_and_gates_by_maturity() {
     let model = model();
-    let mut audit = sysml_emit::audit_model_with_stdlib("patterns_s7", &model, None, None, true);
+    let mut audit = sysml_analyze::audit_model_with_stdlib("patterns_s7", &model, None, None, true);
     let sysml = sysml_emit::emit_model(&model);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
@@ -134,17 +134,17 @@ fn pattern8_audits_lints_and_gates_by_maturity() {
         assert!(kinds.contains(&k), "{kinds:?}");
     }
 
-    sysml_emit::apply_maturity(&mut audit, TbdPhase::Preliminary, true);
+    sysml_analyze::apply_maturity(&mut audit, TbdPhase::Preliminary, true);
     assert!(!audit.ok);
     assert_eq!(
         audit.overdue_tbds.len(),
         1,
         "only the supplier TBD is due at preliminary"
     );
-    sysml_emit::apply_maturity(&mut audit, TbdPhase::Release, true);
+    sysml_analyze::apply_maturity(&mut audit, TbdPhase::Release, true);
     assert_eq!(audit.overdue_tbds.len(), 5);
 
-    let lint = sysml_emit::lint_model("patterns_s7", &model);
+    let lint = sysml_analyze::lint_model("patterns_s7", &model);
     assert!(lint.clean, "{:#?}", lint.findings);
     assert_eq!(lint.summary.tbd_count, 5);
     assert!(!lint

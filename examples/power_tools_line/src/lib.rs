@@ -376,8 +376,9 @@ pub fn build_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::product_line::product_matrix;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::product_line::product_matrix;
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     #[test]
     fn product_line_audits_strict_zero_warnings() {
@@ -453,7 +454,7 @@ mod tests {
     #[test]
     fn product_line_page_highlights_each_products_path() {
         let m = product_matrix(&build_model());
-        let html = sysml_emit::product_line_view::product_line_html(
+        let html = sysml_view::product_line_view::product_line_html(
             &m,
             "power tools",
             Some("HammerDrill"),
@@ -550,8 +551,8 @@ mod tests {
             ("ImpactDriver", 1.40),
             ("CircularSaw", 1.91),
         ] {
-            let slice = sysml_emit::product_line::product_slice(&model, p).unwrap();
-            let r = sysml_emit::analyze_budgets(&slice, &Default::default());
+            let slice = sysml_analyze::product_slice(&model, p).unwrap();
+            let r = sysml_analyze::analyze_budgets(&slice, &Default::default());
             assert!((r.mass.total - kg).abs() < 0.006, "{p}: {}", r.mass.total);
         }
     }

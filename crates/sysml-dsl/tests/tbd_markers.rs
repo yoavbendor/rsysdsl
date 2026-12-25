@@ -105,13 +105,13 @@ fn tbd_markers_emit_audit_ledger_and_lift() {
     let sysml = sysml_emit::emit_model(&model);
     assert_eq!(sysml.matches("@TbdMetadata::TBD {").count(), 11, "{sysml}");
 
-    let audit = sysml_emit::audit_model_with_stdlib("tbd_markers", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("tbd_markers", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"
     );
 
-    let ledger = sysml_emit::collect_tbd_ledger(&model);
+    let ledger = sysml_analyze::collect_tbd_ledger(&model);
     let elements: Vec<&str> = ledger.iter().map(|e| e.element.as_str()).collect();
     for expected in [
         "TbdMarkerDemo::StatusFrame",
@@ -141,7 +141,7 @@ fn tbd_markers_emit_audit_ledger_and_lift() {
 
     let lifted = sysml_lift::lift_sysml_units(&[("tbd.sysml".to_string(), sysml)]);
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);
-    assert_eq!(sysml_emit::collect_tbd_ledger(&lifted.model), ledger);
+    assert_eq!(sysml_analyze::collect_tbd_ledger(&lifted.model), ledger);
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn tbd_markers_do_not_change_behaviour() {
 
 #[test]
 fn trace_matrix_lists_tbds_on_requirement_and_satisfying_part() {
-    let tm = sysml_emit::build_trace_matrix("tbd_markers", &model(), None);
+    let tm = sysml_analyze::build_trace_matrix("tbd_markers", &model(), None);
     assert_eq!(tm.summary.tbd_count, 11);
     let row = tm.rows.iter().find(|r| r.req_id == "TM-001").unwrap();
     let joined = row.tbds.join("\n");
@@ -177,7 +177,7 @@ fn trace_matrix_lists_tbds_on_requirement_and_satisfying_part() {
         !joined.contains("StatusLink"),
         "not within the satisfying part: {joined}"
     );
-    let md = sysml_emit::render_trace_matrix_markdown(&tm);
+    let md = sysml_analyze::render_trace_matrix_markdown(&tm);
     assert!(
         md.contains("| TBDs |") && md.contains("- **TBDs:** 11 open"),
         "{md}"

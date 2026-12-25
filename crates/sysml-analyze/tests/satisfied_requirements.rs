@@ -22,7 +22,7 @@ package Design {{
 fn orphans(body: &str) -> Vec<String> {
     let lifted = sysml_lift::lift_sysml_source("m.sysml", &source(body));
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
-    let report = sysml_emit::audit_model("m", &lifted.model, None);
+    let report = sysml_analyze::audit_model("m", &lifted.model, None);
     // `R-1 (Mass)`: the name is what is in the parentheses.
     let name = |r: &String| {
         r.split_once(" (")

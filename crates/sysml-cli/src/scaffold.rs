@@ -141,6 +141,9 @@ path = "src/bin/emit.rs"
 sysml-dsl = {{ workspace = true }}
 sysml-std = {{ workspace = true }}
 sysml-emit = {{ workspace = true }}
+
+[dev-dependencies]
+sysml-analyze = {{ workspace = true }}
 "#,
         kebab = names.kebab,
         pascal = names.pascal
@@ -176,12 +179,16 @@ path = "src/bin/emit.rs"
 sysml-dsl = {{ path = "{dsl}" }}
 sysml-std = {{ path = "{std}" }}
 sysml-emit = {{ path = "{emit}" }}
+
+[dev-dependencies]
+sysml-analyze = {{ path = "{analyze}" }}
 "#,
         kebab = names.kebab,
         pascal = names.pascal,
         dsl = dep("sysml-dsl"),
         std = dep("sysml-std"),
         emit = dep("sysml-emit"),
+        analyze = dep("sysml-analyze"),
     )
 }
 
@@ -337,7 +344,8 @@ pub const PRODUCT_LINE_LAYERS: [(&str, &str); 4] = [
 const SPLIT_TESTS: &str = r#"#[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
 
     #[test]
     fn model_emits_and_audits_zero_errors_zero_warnings() {
@@ -361,7 +369,7 @@ mod tests {
 
     #[test]
     fn every_tbd_has_a_reason() {
-        for t in sysml_emit::collect_tbd_ledger(&build_model()) {
+        for t in sysml_analyze::collect_tbd_ledger(&build_model()) {
             assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
         }
     }

@@ -1,4 +1,5 @@
-use sysml_emit::{audit_model, build_trace_matrix, emit_model, lint_model, validate_sysml_units};
+use sysml_analyze::{audit_model, build_trace_matrix, lint_model, validate_sysml_units};
+use sysml_emit::emit_model;
 use sysml_lift::{
     compare_sysml_roundtrip, generate_rust_dsl, generate_rust_dsl_with_drops, lift_sysml_units,
     CodegenOptions,
@@ -302,7 +303,7 @@ package FlowBindPkg {
 
 #[test]
 fn untyped_port_emits_valid_sysml_and_review_units_keeps_source_filename() {
-    use sysml_emit::{review_units, ReviewOptions, ReviewVerdict};
+    use sysml_analyze::{review_units, ReviewOptions, ReviewVerdict};
 
     let src = r#"
 package UntypedPortPkg {

@@ -63,6 +63,7 @@
 //! - `unused_calc` (info): a `calc def` is never called by any constraint, guard, attribute
 //!   expression, or other calculation.
 
+use crate::finding::LintFinding;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -72,16 +73,6 @@ use sysml_ir::{
     PartDef, PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt,
     Severity, StateDef, StateUsage, TbdKind, VerifyStmt,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LintFinding {
-    pub code: String,
-    pub severity: Severity,
-    pub package: String,
-    pub element: String,
-    pub message: String,
-    pub suggestion: String,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LintSummary {
@@ -491,7 +482,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
     }
 
     // 8. Product-line layering (PL001-PL008).
-    findings.extend(crate::product_line::pl_lint_findings(model));
+    findings.extend(crate::product_rules::pl_lint_findings(model));
 
     // 9. Model-coherence checks (paper_satisfy, tautological_requirement, missing_safe_state,
     //    unperformed_action, unused_calc).
@@ -528,7 +519,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
         }
     }
 
-    summary.tbd_count = crate::tbd::collect_tbd_ledger(model).len();
+    summary.tbd_count = sysml_ir::tbd::collect_tbd_ledger(model).len();
 
     LintReport {
         model: model_name.into(),

@@ -56,7 +56,7 @@ The model-authoring tools are pure Rust and fully offline. The corpus pipeline n
 
 1. **The corpus** (16 public PX4 / Pixhawk documents, pinned by commit SHA): on a connected machine run `bash scripts/fetch-px4-corpus.sh corpus/` (needs `curl` and `python3` with `pypdf`; uses `raw.githubusercontent.com` — no GitHub API or `gh` needed). Copy the resulting `corpus/` folder (≈ 7.5 MB incl. PDFs; `manifest.json` records SHA-256 and the source SHAs). If `raw.githubusercontent.com` is blocked, download the same files from a mirror and keep the file names; the PDF→text step only needs `pypdf` (`pip download pypdf` on a connected machine, `pip install --no-index pypdf-*.whl` inside).
 2. **docmem** (deterministic, no-LLM scanner): `git clone https://github.com/yoavbendor/cppognee` (or copy the repo). Only `apps/docmem/docmem/scan.py` is used; put both the repo root and `apps/docmem` on `sys.path` and call `docmem.scan.scan_file`. No pip install, no model server.
-3. **Python 3** for the scan and the KG-export script. There is no packaged scan → `reconcile` KG producer yet (stage C6.9); until then a short script builds `KgExport` JSON (schema in `crates/sysml-emit/src/reconcile.rs`) from the scan output.
+3. **Python 3** for the scan and the KG-export script. There is no packaged scan → `reconcile` KG producer yet (stage C6.9); until then a short script builds `KgExport` JSON (schema in `crates/sysml-analyze/src/reconcile.rs`) from the scan output.
 
 Then: author the model with `rsysdsl new <name> --dir <dir>`, and run `cargo test`, emit with `--omit-std`, `rsysdsl audit --stdlib --strict`, `rsysdsl lint --strict`, `rsysdsl tbd`, `rsysdsl reconcile --kg ... --files ... --corpus-dir corpus/`, `rsysdsl view`.
 

@@ -5,21 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Deterministic 1:1 SysML v2 textual emitter, Open-MBEE validator with OMG stdlib, traceability audit, and ASPICE matrix generator"
-
-[features]
-default = ["validate", "viewer"]
-validate = ["dep:sysmlv2-syntax", "dep:sysmlv2-model"]
-viewer = []
+description = "Writes a model as SysML v2 text"
 
 [dependencies]
 sysml-core = { workspace = true }
 sysml-ir = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sysmlv2-syntax = { workspace = true, optional = true }
-sysmlv2-model = { workspace = true, optional = true }
-
-[dev-dependencies]
-# Only for tests that read their models from SysML text (sysml-lift itself depends on this crate).
-sysml-lift = { path = "../sysml-lift" }

@@ -167,7 +167,7 @@ fn s6b_pattern_snippets_emit_and_pass_strict_audit() {
         "{sysml}"
     );
     assert!(sysml.contains(" or "), "{sysml}");
-    let audit = sysml_emit::audit_model_with_stdlib("patterns_s6b", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("patterns_s6b", &model, None, None, true);
     assert!(audit.stdlib_loaded);
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,

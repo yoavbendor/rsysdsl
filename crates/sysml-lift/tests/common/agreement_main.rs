@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use sysml_dsl::ir::Model;
 use sysml_dsl::prelude::*;
-use sysml_emit::expr_eval::{EvalError, Evaluator, Scope, Value};
+use sysml_analyze::expr_eval::{EvalError, Evaluator, Scope, Value};
 
 #[sysml::package(name = "M")]
 mod m {

@@ -103,7 +103,7 @@ fn pattern12_snippet_matches_patterns_md() {
 #[test]
 fn pattern12_audits_strict() {
     let model = Model::new(vec![kettle_model::sysml_package()]);
-    let audit = sysml_emit::audit_model_with_stdlib("kettle", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("kettle", &model, None, None, true);
     let text = sysml_emit::emit_model(&model);
     assert!(
         audit.ok && audit.validation_warnings == 0,

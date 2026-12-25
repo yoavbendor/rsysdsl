@@ -48,7 +48,7 @@ fn cross_package_satisfy_passes_strict_audit_without_manual_import() {
         sysml.contains("satisfy requirement : CrossReqs::MinPower;"),
         "cross-package satisfy must be emitted qualified:\n{sysml}"
     );
-    let audit = sysml_emit::audit_model_with_stdlib("cross_pkg", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("cross_pkg", &model, None, None, true);
     assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
     assert!(
         audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,

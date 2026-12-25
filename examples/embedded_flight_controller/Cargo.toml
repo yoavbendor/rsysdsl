@@ -15,4 +15,5 @@ reflect = ["sysml-dsl/reflect"]
 sysml-dsl = { path = "../../crates/sysml-dsl", default-features = false }
 
 [dev-dependencies]
+sysml-analyze = { workspace = true }
 sysml-emit = { workspace = true }

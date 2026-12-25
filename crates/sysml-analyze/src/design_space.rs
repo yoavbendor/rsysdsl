@@ -31,11 +31,10 @@ use sysml_ir::{
 };
 
 use crate::budget::subtree_totals;
-use crate::emit_cli::is_sysml_std_package;
-use crate::expr_eval::{
-    parse_expr, render, BinOp, Evaluator, Expr, PartScope, RequirementScope, Value,
-};
+use crate::expr_eval::{Evaluator, PartScope, RequirementScope, Value};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use sysml_ir::expr::{parse_expr, render, BinOp, Expr};
+use sysml_ir::is_sysml_std_package;
 
 // ---------------------------------------------------------------------------------------------
 // Inputs

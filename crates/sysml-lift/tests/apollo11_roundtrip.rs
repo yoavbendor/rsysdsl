@@ -13,7 +13,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sysml_emit::{emit_model, validate_sysml_source, validate_sysml_units};
+use sysml_analyze::{validate_sysml_source, validate_sysml_units};
+use sysml_emit::emit_model;
 use sysml_lift::{compare_sysml_roundtrip, generate_rust_dsl, lift_sysml_units, CodegenOptions};
 
 fn workspace_root() -> PathBuf {
@@ -57,7 +58,7 @@ fn gate2_handwritten_apollo11_model_validates_and_audits_cleanly() {
     );
 
     let verification = apollo11_sim::run_nominal_verification();
-    let audit = sysml_emit::audit_model("apollo11_model", &model, Some(&verification));
+    let audit = sysml_analyze::audit_model("apollo11_model", &model, Some(&verification));
     assert!(
         audit.ok,
         "Expected 0 traceability audit findings on apollo11-model, got:\n{}",
@@ -75,7 +76,7 @@ fn gate2_apollo11_model_zero_errors_zero_warnings_with_omg_stdlib() {
     let model = apollo11_model::build_apollo11_model();
     let emitted = apollo11_model::emit_apollo11_model_sysml();
     let report =
-        sysml_emit::validate_sysml_source_with_stdlib("apollo11_model.sysml", &emitted, None);
+        sysml_analyze::validate_sysml_source_with_stdlib("apollo11_model.sysml", &emitted, None);
     assert!(
         report.stdlib_loaded,
         "Expected OMG sysml.library to be discovered and loaded"
@@ -87,7 +88,7 @@ fn gate2_apollo11_model_zero_errors_zero_warnings_with_omg_stdlib() {
     );
 
     let verification = apollo11_sim::run_nominal_verification();
-    let audit = sysml_emit::audit_model_with_stdlib(
+    let audit = sysml_analyze::audit_model_with_stdlib(
         "apollo11_model",
         &model,
         Some(&verification),

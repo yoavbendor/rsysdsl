@@ -20,12 +20,12 @@ use crate::audit::{
     apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport, ReadinessSummary,
 };
 use crate::budget::{analyze_budgets, BudgetLimits};
-use crate::emit::model_has_budget_roles;
 use crate::lint::lint_model;
 use crate::safety_report::build_safety_report;
-use crate::tbd::collect_tbd_ledger;
 use crate::trace::build_trace_matrix;
 use crate::validate::discover_omg_stdlib;
+use sysml_ir::metadata::model_has_budget_roles;
+use sysml_ir::tbd::collect_tbd_ledger;
 
 /// The grade of a model for a reviewer. Not a [`sysml_ir::Verdict`]: it counts the warnings too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -959,7 +959,7 @@ fn cross_view_and_hygiene_findings(
 fn build_model_atlas(
     model: &Model,
     trace: &crate::trace::TraceMatrix,
-    tbds: &[crate::tbd::TbdEntry],
+    tbds: &[sysml_ir::tbd::TbdEntry],
     verified_in_ir: &BTreeSet<String>,
 ) -> Vec<PackageAtlasRow> {
     let mut tbd_by_pkg: BTreeMap<String, usize> = BTreeMap::new();

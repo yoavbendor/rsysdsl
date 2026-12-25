@@ -11,3 +11,6 @@ description = "Multi-domain Microwave Oven model (AC/HV power, magnetron RF, saf
 sysml-dsl = { workspace = true }
 sysml-std = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

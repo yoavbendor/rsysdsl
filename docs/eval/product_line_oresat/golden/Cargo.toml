@@ -17,3 +17,6 @@ path = "src/bin/emit.rs"
 sysml-dsl = { path = "../../../../crates/sysml-dsl" }
 sysml-std = { path = "../../../../crates/sysml-std" }
 sysml-emit = { path = "../../../../crates/sysml-emit" }
+
+[dev-dependencies]
+sysml-analyze = { path = "../../../../crates/sysml-analyze" }

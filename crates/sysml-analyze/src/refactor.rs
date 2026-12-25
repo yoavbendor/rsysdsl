@@ -12,7 +12,7 @@ use sysml_ir::names::last;
 use serde::{Deserialize, Serialize};
 use sysml_ir::{AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef};
 
-use crate::emit_cli::is_sysml_std_package;
+use sysml_ir::is_sysml_std_package;
 
 /// One candidate generalization proposed by [`elevate_model`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

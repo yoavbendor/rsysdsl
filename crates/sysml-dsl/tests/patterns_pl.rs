@@ -214,7 +214,7 @@ fn pattern11_emits_the_layers_and_audits_strict() {
     ] {
         assert!(sysml.contains(needle), "missing `{needle}` in:\n{sysml}");
     }
-    let audit = sysml_emit::audit_model_with_stdlib("pump_line", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("pump_line", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"

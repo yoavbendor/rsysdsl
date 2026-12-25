@@ -51,18 +51,18 @@ fn adapt_reaches_a_multiplicity_usage() {
     let sysml = sysml_emit::emit_model(&model);
     assert!(sysml.contains("part solar[4] : SolarModule;"), "{sysml}");
     assert!(sysml.contains("part : SolarModuleV2 :>> solar;"), "{sysml}");
-    let pl: Vec<_> = sysml_emit::lint_model("sat", &model)
+    let pl: Vec<_> = sysml_analyze::lint_model("sat", &model)
         .findings
         .into_iter()
         .filter(|f| f.code.starts_with("PL"))
         .collect();
     assert!(pl.is_empty(), "{pl:#?}");
-    let audit = sysml_emit::audit_model_with_stdlib("sat", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("sat", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"
     );
-    let slice = sysml_emit::product_line::product_slice(&model, "SatB").unwrap();
-    let audit = sysml_emit::audit_model_with_stdlib("SatB", &slice, None, None, true);
+    let slice = sysml_ir::products::product_slice(&model, "SatB").unwrap();
+    let audit = sysml_analyze::audit_model_with_stdlib("SatB", &slice, None, None, true);
     assert!(audit.ok && audit.validation_warnings == 0, "{audit:#?}");
 }

@@ -147,7 +147,7 @@ fn round_trip(v: &Switch) -> (String, Switch, Vec<String>) {
     let mut pkg = demo::sysml_package();
     pkg.members.push(PackageMember::PartUsage(part));
     let sysml = text(&Model::new(vec![pkg]));
-    let audit = sysml_emit::audit_model_with_stdlib(
+    let audit = sysml_analyze::audit_model_with_stdlib(
         "demo",
         &sysml_lift::lift_sysml_units(&[("demo.sysml".into(), sysml.clone())]).model,
         None,

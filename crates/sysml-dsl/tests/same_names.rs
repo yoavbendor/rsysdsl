@@ -166,7 +166,7 @@ fn a_name_that_only_one_definition_has_stays_short() {
 
 #[test]
 fn only_the_satisfied_requirement_is_satisfied() {
-    let matrix = sysml_emit::trace::build_trace_matrix("m", &model(), None);
+    let matrix = sysml_analyze::trace::build_trace_matrix("m", &model(), None);
     let satisfied = |id: &str| {
         let row = matrix.rows.iter().find(|r| r.req_id == id);
         row.expect("a row").satisfied_by.clone()
@@ -179,7 +179,7 @@ fn only_the_satisfied_requirement_is_satisfied() {
 fn a_type_that_can_be_two_definitions_is_an_error() {
     let mut unclear = model();
     unclear.packages.push(unclear::sysml_package());
-    let report = sysml_emit::lint::lint_model("m", &unclear);
+    let report = sysml_analyze::lint::lint_model("m", &unclear);
     let found = report.findings.iter().find(|f| f.code == "ambiguous_name");
     let message = &found.expect("a finding").message;
     assert!(

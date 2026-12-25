@@ -97,7 +97,7 @@ fn requires_may_name_a_variant_and_counts_are_integers() {
         sysml.contains("attribute flights : Integer default 5"),
         "{sysml}"
     );
-    let report = sysml_emit::lint_model("pumps", &model);
+    let report = sysml_analyze::lint_model("pumps", &model);
     let unit: Vec<_> = report
         .findings
         .iter()
@@ -110,7 +110,7 @@ fn requires_may_name_a_variant_and_counts_are_integers() {
         .filter(|f| f.code.starts_with("PL"))
         .collect();
     assert!(pl.is_empty(), "{pl:#?}");
-    let audit = sysml_emit::audit_model_with_stdlib("pumps", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("pumps", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{sysml}"

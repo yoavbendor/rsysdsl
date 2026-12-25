@@ -35,7 +35,7 @@ fn a_variant_named_by_its_label_is_referenced_by_it() {
     let text = sysml_emit::emit_model(&model);
     println!("{text}");
     assert!(text.contains("'802.11b'"), "{text}");
-    let audit = sysml_emit::audit_model_with_stdlib("radios", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("radios", &model, None, None, true);
     assert!(
         audit.ok && audit.validation_warnings == 0,
         "{audit:#?}\n{text}"

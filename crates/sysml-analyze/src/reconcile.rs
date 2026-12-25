@@ -17,7 +17,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, PackageMember, Severity, Verdict};
 
-use crate::emit_cli::is_sysml_std_package;
+use sysml_ir::is_sysml_std_package;
 
 /// Subset of `kg_export.json` produced by `tools/corpus_kg/px4_docmem_kg.py`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

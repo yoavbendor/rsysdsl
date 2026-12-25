@@ -2,7 +2,8 @@
 //! port / interface usage bodies must survive lift -> emit -> lift, and the round-trip
 //! comparator must notice when any of them is lost.
 
-use sysml_emit::{emit_model, validate_sysml_units_with_lib};
+use sysml_analyze::validate_sysml_units_with_lib;
+use sysml_emit::emit_model;
 use sysml_lift::{compare_sysml_roundtrip, lift_sysml_units};
 
 const LIB: &str = include_str!("../../sysml-net/sysml/SysmlStdNet.sysml");
@@ -200,7 +201,7 @@ package Sys {
 "#;
     let lifted = lift_sysml_units(&[("s.sysml".to_string(), src.to_string())]);
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);
-    let audit = sysml_emit::audit_model("s", &lifted.model, None);
+    let audit = sysml_analyze::audit_model("s", &lifted.model, None);
     // Library templates are not model requirements; the local unsatisfied def still is.
     assert_eq!(
         audit.orphan_requirements.len(),
@@ -222,7 +223,7 @@ package Sys {
 }
 "#;
     let lifted = lift_sysml_units(&[("s.sysml".to_string(), src.to_string())]);
-    let audit = sysml_emit::audit_model("s", &lifted.model, None);
+    let audit = sysml_analyze::audit_model("s", &lifted.model, None);
     assert!(
         audit.orphan_requirements.is_empty(),
         "{:?}",

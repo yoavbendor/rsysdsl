@@ -18,7 +18,8 @@ edition = "2021"
 [dependencies]
 sysml-dsl = {{ path = "{root}/crates/sysml-dsl" }}
 sysml-ir = {{ path = "{root}/crates/sysml-ir" }}
-sysml-emit = {{ path = "{root}/crates/sysml-emit", default-features = false }}
+sysml-emit = {{ path = "{root}/crates/sysml-emit" }}
+sysml-analyze = {{ path = "{root}/crates/sysml-analyze" }}
 "#,
         root = root.display()
     );

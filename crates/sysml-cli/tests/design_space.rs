@@ -2,7 +2,7 @@
 //! usage sites, continuous ranges, and bound requirement constraints evaluated by the C2
 //! evaluator over the usage tree (budget totals from the C1.6 rollup).
 
-use sysml_emit::design_space::{DesignSpace, RangeSpec, SpaceOptions, TotalLimits};
+use sysml_analyze::design_space::{DesignSpace, RangeSpec, SpaceOptions, TotalLimits};
 use sysml_ir::Verdict;
 
 fn space_opts() -> SpaceOptions {
@@ -179,9 +179,9 @@ fn variations_survive_emit_and_lift_so_refute_on_files_matches_the_model() {
             .collect()
     };
     assert_eq!(axes(&lifted.model), axes(&model));
-    let opts = sysml_emit::RefuteOptions::default();
-    let a = sysml_emit::refute_with(&model, &opts).unwrap();
-    let b = sysml_emit::refute_with(&lifted.model, &opts).unwrap();
+    let opts = sysml_analyze::RefuteOptions::default();
+    let a = sysml_analyze::refute_with(&model, &opts).unwrap();
+    let b = sysml_analyze::refute_with(&lifted.model, &opts).unwrap();
     assert!(b.unevaluated.is_empty(), "{:?}", b.unevaluated);
     assert_eq!(b.total_variants_searched, a.total_variants_searched);
     assert_eq!(b.status, a.status);
@@ -232,6 +232,6 @@ fn units_of_attributes_without_values_survive_emit_and_lift() {
         "the fixture must have attributes with a unit and no value"
     );
     assert_eq!(units(&lifted.model), before);
-    let report = sysml_emit::validate_sysml_source_with_stdlib("pt.sysml", &text, None);
+    let report = sysml_analyze::validate_sysml_source_with_stdlib("pt.sysml", &text, None);
     assert!(report.valid, "{report:#?}");
 }

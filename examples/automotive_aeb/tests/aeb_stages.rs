@@ -12,11 +12,11 @@
 use automotive_aeb::{
     aeb_requirements, aeb_shallow, aeb_types, build_stage1_model, build_stage2_model,
 };
-use sysml_dsl::prelude::*;
-use sysml_emit::{
-    audit_model_with_stdlib, emit_model, lint_model, validate_model_ir, LintFinding, LintReport,
-    Severity,
+use sysml_analyze::{
+    audit_model_with_stdlib, lint_model, validate_model_ir, LintFinding, LintReport, Severity,
 };
+use sysml_dsl::prelude::*;
+use sysml_emit::emit_model;
 
 fn rule_findings(r: &LintReport) -> Vec<&LintFinding> {
     r.findings

@@ -1,7 +1,7 @@
 //! A package that nothing uses changes no result, even if it has a definition of every name in the
 //! model. In each example model, a lookup that takes the wrong one of two shows up here.
 
-use sysml_emit::budget::BudgetLimits;
+use sysml_analyze::budget::BudgetLimits;
 use sysml_ir::*;
 
 const EXAMPLES: [&str; 9] = [
@@ -71,9 +71,9 @@ fn decoys(model: &Model) -> Package {
 
 /// The results, with the names as they are without decoys.
 fn results(model: &Model) -> Vec<String> {
-    let budget = sysml_emit::budget::analyze_budgets(model, &BudgetLimits::default());
-    let trace = sysml_emit::trace::build_trace_matrix("m", model, None);
-    let evaluations = sysml_emit::audit::evaluate_requirements(model);
+    let budget = sysml_analyze::budget::analyze_budgets(model, &BudgetLimits::default());
+    let trace = sysml_analyze::trace::build_trace_matrix("m", model, None);
+    let evaluations = sysml_analyze::audit::evaluate_requirements(model);
     let short = |path: &String| path.rsplit("::").next().unwrap().to_string();
     let mut out = vec![format!("{budget:#?}")];
     let rows = trace.rows.iter().filter(|r| r.package != "Decoys");

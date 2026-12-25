@@ -43,7 +43,7 @@ cargo install --path crates/sysml-cli
 #    unless a maintainer explicitly passes `--in-repo-example`.
 rsysdsl new my_system
 # Custom out-of-source location: `rsysdsl new my_system --dir /path/to/my_system`.
-#   Its Cargo.toml has its own [workspace] and ABSOLUTE path deps (sysml-dsl, sysml-std, sysml-emit)
+#   Its Cargo.toml has its own [workspace] and ABSOLUTE path deps (sysml-dsl, sysml-std, sysml-emit, sysml-analyze)
 #   on this checkout. Run steps 2-3 inside the crate (`cd ~/my_sys/my_system && cargo test`) or with
 #   `--manifest-path ~/my_sys/my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists exact commands.
 # One file per package (types.rs, requirements.rs, subsystems.rs, context.rs) with source-required

@@ -1,7 +1,7 @@
 //! What the audit lets through. One small model clears every gate; then one fault at a time, and each
 //! has to stop it at the right phase, for its own reason and no other.
 
-use sysml_emit::audit::{apply_maturity, audit_model_with_lib, AuditReport};
+use sysml_analyze::audit::{apply_maturity, audit_model_with_lib, AuditReport};
 use sysml_ir::{Model, Severity, TbdPhase, Verdict, VerificationReport, VerificationVerdict};
 
 const LAMP: &str = "\
@@ -253,7 +253,7 @@ fn a_strict_audit_fails_on_warnings() {
         "package P { part def ; ; }}".to_string(),
     )];
     let report =
-        sysml_emit::audit::audit_units_with_lib(&broken, &Model::default(), None, None, false);
+        sysml_analyze::audit::audit_units_with_lib(&broken, &Model::default(), None, None, false);
     assert!(!report.ok && !report.validation_ok);
     assert!(report
         .findings

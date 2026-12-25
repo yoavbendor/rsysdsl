@@ -4,13 +4,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sysml_emit::{
-    analyze_budgets, compute_blast_radius, compute_codependence, elevate_model, emit_model,
+use sysml_analyze::{
+    analyze_budgets, compute_blast_radius, compute_codependence, elevate_model,
     render_blast_radius_markdown, render_budget_markdown, render_codependence_markdown,
     render_elevate_markdown, render_reconcile_markdown, render_refute_markdown,
     render_trade_study_markdown, render_what_if_markdown, BudgetLimits, KgExport, RangeSpec,
     RefuteLimits, Severity, Verdict,
 };
+use sysml_emit::emit_model;
 
 use super::CliAspect;
 use crate::output::{exit, show, write_file, Format, Outcome};
@@ -39,8 +40,8 @@ impl Space {
         self.ranges.iter().map(|r| r.parse()).collect()
     }
 
-    fn options(self, limits: BudgetLimits) -> Result<sysml_emit::TradeOptions, String> {
-        Ok(sysml_emit::TradeOptions {
+    fn options(self, limits: BudgetLimits) -> Result<sysml_analyze::TradeOptions, String> {
+        Ok(sysml_analyze::TradeOptions {
             limits,
             ranges: self.ranges()?,
             contexts: self.contexts,
@@ -82,7 +83,7 @@ pub(crate) struct SliceArgs {
 pub(crate) fn cmd_slice(a: SliceArgs) -> Outcome {
     let aspect = a.aspect.into();
     let model = a.source.load()?.model;
-    let (sliced, unclassified) = sysml_emit::slice_model_report(&model, aspect);
+    let (sliced, unclassified) = sysml_analyze::slice_model_report(&model, aspect);
     super::report_unclassified(&unclassified);
     let sysml = emit_model(&sliced);
     let Some(out) = a.output else {
@@ -125,7 +126,7 @@ pub(crate) struct RefuteArgs {
 }
 
 pub(crate) fn cmd_refute(a: RefuteArgs, pretty: bool) -> Outcome {
-    let opts = sysml_emit::RefuteOptions {
+    let opts = sysml_analyze::RefuteOptions {
         limits: RefuteLimits {
             max_mass_kg: a.max_mass_kg,
             max_power_w: a.max_power_w,
@@ -135,7 +136,7 @@ pub(crate) fn cmd_refute(a: RefuteArgs, pretty: bool) -> Outcome {
         contexts: a.space.contexts,
         grid: a.space.grid,
     };
-    let report = sysml_emit::refute_with(&a.source.load()?, &opts)?;
+    let report = sysml_analyze::refute_with(&a.source.load()?, &opts)?;
     show(&report, a.format, render_refute_markdown, None, pretty)?;
     Ok(exit(!a.strict || report.status != Verdict::Fail))
 }
@@ -173,7 +174,7 @@ pub(crate) fn cmd_trade_study(a: TradeStudyArgs, pretty: bool) -> Outcome {
         ..Default::default()
     };
     let opts = a.space.options(limits)?;
-    let report = sysml_emit::run_trade_study_with(&a.source.load()?, &opts)?;
+    let report = sysml_analyze::run_trade_study_with(&a.source.load()?, &opts)?;
     show(&report, a.format, render_trade_study_markdown, None, pretty)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -197,7 +198,7 @@ pub(crate) struct WhatIfArgs {
 
 pub(crate) fn cmd_what_if(a: WhatIfArgs, pretty: bool) -> Outcome {
     let opts = a.space.options(BudgetLimits::default())?;
-    let report = sysml_emit::run_what_if_with(&a.source.load()?, a.delta_pct, &opts)?;
+    let report = sysml_analyze::run_what_if_with(&a.source.load()?, a.delta_pct, &opts)?;
     show(&report, a.format, render_what_if_markdown, None, pretty)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -274,7 +275,7 @@ pub(crate) struct ReconcileArgs {
 
     /// Minimum percentage of KG entities the model must match (`matched / kg entities`).
     /// Below it the status is `incomplete` and the run exits non-zero.
-    #[arg(long, default_value_t = sysml_emit::DEFAULT_MIN_ENTITY_COVERAGE_PCT)]
+    #[arg(long, default_value_t = sysml_analyze::DEFAULT_MIN_ENTITY_COVERAGE_PCT)]
     min_entity_coverage: f64,
 }
 
@@ -287,14 +288,14 @@ pub(crate) fn cmd_reconcile(a: ReconcileArgs, pretty: bool) -> Outcome {
         .map_err(|e| format!("failed to read KG export '{kg_file}': {e}"))?;
     let kg: KgExport =
         serde_json::from_str(&kg).map_err(|e| format!("invalid KG JSON '{kg_file}': {e}"))?;
-    let report = sysml_emit::reconcile_model_with_min_coverage(
+    let report = sysml_analyze::reconcile_model_with_min_coverage(
         &a.source.load()?.model,
         &kg,
         a.corpus_dir.as_deref(),
         a.min_entity_coverage,
     );
     show(&report, a.format, render_reconcile_markdown, None, pretty)?;
-    let warned = |f: &sysml_emit::ReconcileFinding| f.severity == Severity::Warning;
+    let warned = |f: &sysml_analyze::ReconcileFinding| f.severity == Severity::Warning;
     Ok(exit(
         report.ok && !(a.strict && report.findings.iter().any(warned)),
     ))

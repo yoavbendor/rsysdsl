@@ -6,9 +6,9 @@
 
 #![allow(dead_code)]
 
+use sysml_analyze::review::{review_model, ReviewOptions, ReviewVerdict};
 use sysml_dsl::ir::TbdPhase;
 use sysml_dsl::prelude::*;
-use sysml_emit::review::{review_model, ReviewOptions, ReviewVerdict};
 
 #[sysml::package(name = "BrokenHintsDemo")]
 mod broken_hints_demo {

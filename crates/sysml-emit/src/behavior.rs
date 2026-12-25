@@ -5,7 +5,7 @@ use sysml_ir::{ActionNode, Argument, BodyStep, Direction};
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
-use crate::emit::{format_ref, indent};
+use crate::text::{format_ref, indent};
 
 /// The members of an action body, one per line.
 pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {

@@ -14,7 +14,7 @@ use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, Verdict,
 };
 
-use crate::emit_cli::is_sysml_std_package;
+use sysml_ir::is_sysml_std_package;
 
 use crate::roles::{
     concrete_user_parts, instance_count, merge_part_usages, part_key, AttrValue, DimClass,

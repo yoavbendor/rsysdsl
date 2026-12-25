@@ -245,10 +245,8 @@ mod tests {
     #[test]
     fn emitted_iso26262_sysml_validates_zero_errors_zero_warnings_with_stdlib() {
         use std::vec;
-        use sysml_emit::{
-            discover_omg_stdlib, emit_model, iso26262_metadata_package,
-            validate_sysml_source_with_stdlib,
-        };
+        use sysml_analyze::{discover_omg_stdlib, validate_sysml_source_with_stdlib};
+        use sysml_emit::{emit_model, iso26262_metadata_package};
 
         let model = Model::new(vec![
             iso26262_metadata_package(),
@@ -292,7 +290,8 @@ mod tests {
     #[test]
     fn lint_does_not_flag_missing_safe_state() {
         use std::vec;
-        use sysml_emit::{iso26262_metadata_package, lint_model};
+        use sysml_analyze::lint_model;
+        use sysml_emit::iso26262_metadata_package;
 
         let model = Model::new(vec![
             iso26262_metadata_package(),

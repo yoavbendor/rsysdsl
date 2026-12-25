@@ -139,7 +139,7 @@ fn trace_matrix(
     let mut unverified = 0usize;
     let mut placeholder_evidence = 0usize;
     let mut hollow_requirements = 0usize;
-    let ledger = crate::tbd::collect_tbd_ledger(model);
+    let ledger = sysml_ir::tbd::collect_tbd_ledger(model);
 
     for (pkg_name, rdef) in &req_defs {
         let req_id = rdef.short_name.clone().unwrap_or_else(|| rdef.name.clone());

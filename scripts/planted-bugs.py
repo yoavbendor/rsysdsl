@@ -31,7 +31,7 @@ KNOWN = ROOT / "tests/planted-bugs.txt"
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
-    "crates/sysml-emit/src/audit.rs": ("sysml-emit", ["audit_gates", "satisfied_requirements"]),
+    "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
     "crates/sysml-lift/src/behavior.rs": ("sysml-lift", ["behavior_roundtrip"]),
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }

@@ -20,6 +20,6 @@ fn it_runs_and_is_valid() {
     assert_eq!(oven.power, Quantity::new(0.0, "W"));
 
     let model = Model::new(vec![kitchen::sysml_package()]);
-    let audit = sysml_emit::audit_model_with_stdlib("kitchen", &model, None, None, true);
+    let audit = sysml_analyze::audit_model_with_stdlib("kitchen", &model, None, None, true);
     assert!(audit.ok, "{audit:#?}");
 }

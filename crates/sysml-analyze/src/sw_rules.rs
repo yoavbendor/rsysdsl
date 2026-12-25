@@ -41,9 +41,9 @@ use sysml_ir::{
     Model, Package, PackageMember, PartDef, RequirementDef, Severity, StateDef, StateUsage,
 };
 
-use crate::emit_cli::is_sysml_std_package;
 use crate::ir_validate::IrDiagnostic;
 use crate::roles::{base_scale, AttrValue, EffectiveAttr, RoleIndex};
+use sysml_ir::is_sysml_std_package;
 
 /// Name of the sysml-std package that declares the SW/HW execution bases.
 pub const SOFTWARE_PACKAGE: &str = "SysmlStdSoftware";

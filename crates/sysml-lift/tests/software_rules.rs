@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::time::Instant;
 
-use sysml_emit::{check_software_rules, lint_model, Severity};
+use sysml_analyze::{check_software_rules, lint_model, Severity};
 use sysml_ir::Model;
 
 /// A camera feeds a brake. `brake`: what the brake is; `link`: what is between them.

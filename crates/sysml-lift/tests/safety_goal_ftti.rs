@@ -1,7 +1,8 @@
 //! FTTI is optional: a safety goal without `fttiMs` lifts back to `None` (never 0) and one with
 //! `fttiMs` keeps its value; both survive emit -> lift -> emit unchanged.
 
-use sysml_emit::{collect_tbd_ledger, emit_model, iso26262_metadata_package};
+use sysml_analyze::collect_tbd_ledger;
+use sysml_emit::{emit_model, iso26262_metadata_package};
 use sysml_ir::{Model, Package, PackageMember, RequirementDef, SafetyGoalMeta, TbdKind, TbdMark};
 use sysml_lift::lift_sysml_source;
 

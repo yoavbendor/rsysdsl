@@ -923,7 +923,8 @@ pub fn build_model() -> Model {
 mod tests {
     use super::dishwasher_model::*;
     use super::*;
-    use sysml_emit::{audit_model_with_stdlib, emit_model, lint_model};
+    use sysml_analyze::{audit_model_with_stdlib, lint_model};
+    use sysml_emit::emit_model;
     use sysml_std::prelude::{
         attenuated_noise_db, convective_heat_loss_w, heating_time_s, sensible_heat_energy_j,
     };
