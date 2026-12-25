@@ -292,16 +292,16 @@ release build. Each result is recorded, and CI fails if it gets worse.
 | What a user waits for | Before | Now | Why |
 | --- | --- | --- | --- |
 | `net-check`, 32 cameras and 6 switches | 5.3 s | 0.10 s | the buffer bounds skip what cannot be the maximum, and look nothing up twice |
-| `net-check`, 16 cameras in a ring of 4 | 2.5 s | under 0.1 s | the same |
+| `net-check`, 16 cameras in a ring of 4 | 2.5 s | 0.22 s | the same |
 | a live change of a running network | 0.16 s | 0.01 s | the same |
 | strict check of the dishwasher | 0.5 s | 0.25 s | the parser's cache dropped the prepared OMG library without a message |
-| a system model after an edit, `rsysdsl check` | not measured | 1.3 s before the last change | `cargo` and the strict check |
+| a system model after an edit, `rsysdsl check` | 1.3 s, on a busy machine | 0.7 s | the parser's cache, as above |
 | a network after an edit, `net-watch --once` | not measured | 1 s | compile, check and a run of 1 s |
 
 The simulator needs about 2,600 instructions per event. The browser module is 5,809 KiB; CI allows 5,900.
 CI also fails when one of the three recorded runs in `golden/instructions.json` changes by more than 3%, up or
 down. Compile time is not guarded: it varies too much between CI machines. The first build of a new model
-crate takes one to two minutes, nearly all of it the bundled parser.
+crate takes one to two minutes.
 
 ## 5. "We do not trust code no human reviewed"
 

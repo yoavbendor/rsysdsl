@@ -228,7 +228,7 @@ jobs:
       - name: Build static GitHub Pages showcase
         run: ./scripts/build-pages-site.sh _site
 
-      # What the tool prints for every example, byte for byte, and the instructions of two typical runs.
+      # What the tool prints for every example, byte for byte, and the instructions of three typical runs.
       - name: Compare with the golden record
         run: |
           sudo apt-get update -qq && sudo apt-get install -qq -y valgrind > /dev/null
