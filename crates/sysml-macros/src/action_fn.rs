@@ -11,11 +11,11 @@ use syn::{
 };
 
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
-use crate::field_names::{quoted, Roots};
+use crate::field_names::{item_name, quoted, Roots};
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode,
-    path_to_sysml_string, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal,
-    strip_sysml_attrs, KvArgs, RefName,
+    analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
+    quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs, KvArgs,
+    RefName,
 };
 
 const ALLOWED: &str = "an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`";
@@ -309,9 +309,10 @@ impl Body {
                 let marker = action_marker_path(&action.path);
                 let name = self.usage_name(&action.path);
                 let owner = &self.owner;
+                let type_name = element_name(&marker, "SysmlActionCore");
                 self.actions.push(marker.clone());
                 Ok(quote! {
-                    ::sysml_dsl::ir::perform_node::<#marker>(#owner, #name, &[#(#values),*])
+                    ::sysml_dsl::ir::perform_node::<#marker>(#type_name, #owner, #name, &[#(#values),*])
                 })
             }
             other => Err(not_a_step(other.span())),
@@ -349,7 +350,7 @@ impl Body {
     /// `Item { a: x }` -> `new Item(a = x)`, `Item` -> `new Item()`.
     fn item(&mut self, e: &Expr) -> syn::Result<String> {
         match e {
-            Expr::Path(p) => Ok(format!("new {}()", path_to_sysml_string(&p.path))),
+            Expr::Path(p) => Ok(format!("new {}()", item_name(&p.path))),
             Expr::Struct(s) if s.rest.is_none() => {
                 let mut fields = Vec::new();
                 for f in &s.fields {
@@ -359,7 +360,7 @@ impl Body {
                     let name = quoted(&snake_to_camel(&name.to_string()));
                     fields.push(format!("{name} = {}", self.expr(&f.expr)?));
                 }
-                let item = path_to_sysml_string(&s.path);
+                let item = item_name(&s.path);
                 Ok(format!("new {item}({})", fields.join(", ")))
             }
             other => Err(syn::Error::new(

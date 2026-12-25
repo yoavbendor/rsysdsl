@@ -26,6 +26,16 @@ pub fn escape_sysml_name(name: &str) -> String {
     }
 }
 
+/// The qualified name `A::b` with each name quoted where it must be.
+pub fn escape_qualified(name: &str) -> String {
+    let name = name.trim();
+    if let Some(rest) = name.strip_prefix("$::") {
+        return format!("$::{}", escape_qualified(rest));
+    }
+    let names = name.split("::").map(|n| escape_sysml_name(n.trim()));
+    names.collect::<Vec<_>>().join("::")
+}
+
 /// The feature chain `a.b` with each name quoted where it must be.
 pub fn escape_path(path: &str) -> String {
     let names: Vec<String> = path.split('.').map(escape_sysml_name).collect();

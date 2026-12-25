@@ -17,7 +17,7 @@ use syn::{Attribute, Ident, Item, ItemConst, ItemEnum, ItemFn, ItemMod, ItemStru
 
 use crate::util::{
     comment_tokens, extract_doc, extract_sysml_name_override, is_sysml_attr, quote_opt_str,
-    reflect_cfg, snake_to_pascal, strip_sysml_attrs, KvArgs,
+    reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs, KvArgs,
 };
 
 /// `"Lib::*"`, `"Lib::**"` or `"Lib::Name"`, with `public` or `protected` before it if the
@@ -304,7 +304,7 @@ impl Reader {
                 ": annotate with a `#[sysml::*]` macro or move outside the model package",
             );
         };
-        self.define(id, definition_name(attrs, id)?);
+        self.define(id, definition_name(attrs, id.to_string())?);
         self.members.push(member);
         Ok(())
     }
@@ -314,7 +314,7 @@ impl Reader {
         if attrs.iter().any(is_inline) {
             return Ok(()); // It is written where a part has it.
         }
-        self.define(id, definition_name(attrs, id)?);
+        self.define(id, definition_name(attrs, id.to_string())?);
         self.members.push(if has(attrs, "data") {
             quote!(#id::__sysml_members())
         } else if has(attrs, "state") {
@@ -355,7 +355,7 @@ impl Reader {
         let id = &f.sig.ident;
         if has(&f.attrs, "calc") {
             let marker = format_ident!("__sysml_calc_marker_{id}");
-            let name = definition_name(&f.attrs, id)?;
+            let name = definition_name(&f.attrs, snake_to_camel(&id.to_string()))?;
             self.define(&marker, name);
             self.mark_no_std(&mut f.attrs);
             if crate::calc::calc_probe_supported(f) {
@@ -366,8 +366,7 @@ impl Reader {
                 .push(defined(&marker, "CalcDef", "SysmlCalc", "calc_def"));
         } else if has(&f.attrs, "action") {
             let marker = format_ident!("__sysml_action_marker_{id}");
-            let pascal = format_ident!("{}", snake_to_pascal(&id.to_string()));
-            let name = definition_name(&f.attrs, &pascal)?;
+            let name = definition_name(&f.attrs, snake_to_pascal(&id.to_string()))?;
             self.define(&marker, name);
             self.mark_no_std(&mut f.attrs);
             self.members
@@ -385,7 +384,7 @@ impl Reader {
 
 /// The SysML name of a definition: `#[sysml::name = ".."]`, `name = ".."` in its own attribute, or
 /// the Rust one.
-fn definition_name(attrs: &[Attribute], id: &Ident) -> syn::Result<String> {
+fn definition_name(attrs: &[Attribute], rust: String) -> syn::Result<String> {
     if let Some(name) = extract_sysml_name_override(attrs)? {
         return Ok(name);
     }
@@ -398,7 +397,7 @@ fn definition_name(attrs: &[Attribute], id: &Ident) -> syn::Result<String> {
     let own = attrs.iter().find(of_sysml);
     let args = own.and_then(|a| a.parse_args::<KvArgs>().ok());
     let name = args.and_then(|kv| kv.get_str("name"));
-    Ok(name.unwrap_or_else(|| id.to_string()))
+    Ok(name.unwrap_or(rust))
 }
 
 /// The member that a type defines through its trait: `PartDef(<Tank as SysmlPart>::part_def())`.

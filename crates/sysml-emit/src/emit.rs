@@ -5,30 +5,18 @@ use std::fmt::Write;
 use sysml_ir::names::last;
 use sysml_ir::*;
 
+use sysml_ir::names::escape_qualified;
 pub use sysml_ir::names::escape_sysml_name;
 
 /// Format a qualified name or dot-separated feature chain, escaping individual segments as needed.
 pub(crate) fn format_ref(s: &str) -> String {
     if s.contains('.') {
         s.split('.')
-            .map(format_qualified)
+            .map(escape_qualified)
             .collect::<Vec<_>>()
             .join(".")
     } else {
-        format_qualified(s)
-    }
-}
-
-pub(crate) fn format_qualified(s: &str) -> String {
-    let trimmed = s.trim();
-    if let Some(rest) = trimmed.strip_prefix("$::") {
-        format!("$::{}", format_qualified(rest))
-    } else {
-        trimmed
-            .split("::")
-            .map(|seg| escape_sysml_name(seg.trim()))
-            .collect::<Vec<_>>()
-            .join("::")
+        escape_qualified(s)
     }
 }
 
@@ -81,7 +69,7 @@ fn format_unit(unit: &str) -> String {
         return format!("[{u}]");
     }
     if u.contains("::") {
-        return format!("[{}]", format_qualified(u));
+        return format!("[{}]", escape_qualified(u));
     }
     let is_delim = |c: char| matches!(c, '/' | '*' | '^' | '(' | ')');
     // `'/'` is the name of a unit, not an expression.
@@ -364,7 +352,7 @@ fn emit_package_into(pkg: &Package, level: usize, out: &mut String) {
                 out,
                 "{}{vis}import {}{suffix};",
                 indent(level + 1),
-                format_qualified(&imp.target)
+                escape_qualified(&imp.target)
             );
         }
         if !pkg.members.is_empty() {
@@ -430,7 +418,7 @@ fn emit_specializes(specs: &[String], out: &mut String) {
     if !specs.is_empty() {
         let joined = specs
             .iter()
-            .map(|s| format_qualified(s))
+            .map(|s| escape_qualified(s))
             .collect::<Vec<_>>()
             .join(", ");
         let _ = write!(out, " :> {joined}");
@@ -494,7 +482,7 @@ fn emit_attribute_usage(a: &AttributeUsage, level: usize, out: &mut String) {
         if need_space {
             out.push(' ');
         }
-        let _ = write!(out, ": {}", format_qualified(ty));
+        let _ = write!(out, ": {}", escape_qualified(ty));
         need_space = true;
     }
     if let Some(mult) = &a.multiplicity {
@@ -660,7 +648,7 @@ fn emit_directed_item(it: &DirectedItem, level: usize, out: &mut String) {
         let _ = write!(out, "{ind}{dir}item {}{mult}", escape_sysml_name(&it.name),);
     }
     if !it.type_name.is_empty() {
-        let _ = write!(out, " : {}", format_qualified(&it.type_name));
+        let _ = write!(out, " : {}", escape_qualified(&it.type_name));
     }
     if !same_name_redef && !it.redefines.is_empty() {
         let joined = it
@@ -738,7 +726,7 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
                 out,
                 "{ind}port {}{mult} : {conj}{} :>> {joined}",
                 escape_sysml_name(&p.name),
-                format_qualified(&p.type_name)
+                escape_qualified(&p.type_name)
             );
         }
     } else if p.type_name.is_empty() {
@@ -748,7 +736,7 @@ fn emit_port_usage(p: &PortUsage, level: usize, out: &mut String) {
             out,
             "{ind}port {}{mult} : {conj}{}",
             escape_sysml_name(&p.name),
-            format_qualified(&p.type_name)
+            escape_qualified(&p.type_name)
         );
     }
     if !p.subsets.is_empty() {
@@ -794,7 +782,7 @@ fn emit_interface_def(i: &InterfaceDef, level: usize, out: &mut String) {
             "{}end {}{mult} : {conj}{};",
             indent(level + 1),
             escape_sysml_name(&end.name),
-            format_qualified(&end.type_name)
+            escape_qualified(&end.type_name)
         );
     }
     let _ = writeln!(out, "{ind}}}");
@@ -854,7 +842,7 @@ fn emit_connection_usage(c: &ConnectionUsage, level: usize, out: &mut String) {
         let _ = write!(out, "{}", mult.render());
     }
     if let Some(ty) = &c.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     if !c.subsets.is_empty() {
         let joined = c
@@ -907,7 +895,7 @@ fn emit_part_usage(p: &PartUsage, level: usize, out: &mut String) {
         let joined = p
             .type_names
             .iter()
-            .map(|t| format_qualified(t))
+            .map(|t| escape_qualified(t))
             .collect::<Vec<_>>()
             .join(", ");
         let _ = write!(out, " : {joined}");
@@ -1008,14 +996,14 @@ fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
         let _ = write!(out, "abstract ");
     }
     for m in &f.metadata {
-        let _ = write!(out, "#{} ", format_qualified(m));
+        let _ = write!(out, "#{} ", escape_qualified(m));
     }
     let _ = write!(out, "flow");
     if let Some(name) = &f.name {
         let _ = write!(out, " {}", escape_sysml_name(name));
     }
     if let Some(ty) = &f.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     if let Some(mult) = &f.multiplicity {
         let _ = write!(out, "{}", mult.render());
@@ -1024,7 +1012,7 @@ fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
         let _ = write!(out, " nonunique");
     }
     if let Some(ty) = &f.item_type {
-        let _ = write!(out, " of {}", format_qualified(ty));
+        let _ = write!(out, " of {}", escape_qualified(ty));
     }
     if let (Some(from), Some(to)) = (&f.from, &f.to) {
         let _ = write!(out, " from {} to {}", format_ref(from), format_ref(to));
@@ -1123,7 +1111,7 @@ fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
         let joined = p
             .type_names
             .iter()
-            .map(|t| format_qualified(t))
+            .map(|t| escape_qualified(t))
             .collect::<Vec<_>>()
             .join(", ");
         let _ = write!(out, " : {joined}");
@@ -1280,7 +1268,7 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
             "{}variant part {} : {}",
             indent(level + 1),
             escape_sysml_name(&v.name),
-            format_qualified(&v.type_name)
+            escape_qualified(&v.type_name)
         );
         if v.doc.is_some() {
             let _ = writeln!(out, " {{");
@@ -1328,8 +1316,8 @@ fn emit_part_def(p: &PartDef, level: usize, out: &mut String) {
             out,
             "{}#refinement dependency {} to {};",
             indent(level + 1),
-            format_qualified(&rf.client),
-            format_qualified(&rf.supplier)
+            escape_qualified(&rf.client),
+            escape_qualified(&rf.supplier)
         );
     }
     let _ = writeln!(out, "{ind}}}");
@@ -1357,7 +1345,7 @@ fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
         let _ = write!(out, "{}", mult.render());
     }
     if let Some(ty) = &a.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     if !a.redefines.is_empty() {
         let joined = a
@@ -1398,7 +1386,7 @@ fn emit_steps(start: bool, steps: &[ActionStep], done: bool, level: usize, out: 
             let _ = write!(out, " {}", escape_sysml_name(&step.name));
         }
         if let Some(ty) = &step.type_name {
-            let _ = write!(out, " : {}", format_qualified(ty));
+            let _ = write!(out, " : {}", escape_qualified(ty));
         }
         let _ = writeln!(out, ";");
     }
@@ -1436,7 +1424,7 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
             "{}{dir} {} : {};",
             indent(level + 1),
             escape_sysml_name(&p.name),
-            format_qualified(&p.type_name)
+            escape_qualified(&p.type_name)
         );
     }
     emit_doc(&a.doc, level + 1, out);
@@ -1450,8 +1438,8 @@ fn emit_action_def(a: &ActionDef, level: usize, out: &mut String) {
             out,
             "{}#refinement dependency {} to {};",
             indent(level + 1),
-            format_qualified(&r.client),
-            format_qualified(&r.supplier)
+            escape_qualified(&r.client),
+            escape_qualified(&r.supplier)
         );
     }
     let _ = writeln!(out, "{ind}}}");
@@ -1470,10 +1458,10 @@ fn emit_transition(t: &Transition, level: usize, out: &mut String) {
                 out,
                 " accept {} : {}",
                 escape_sysml_name(pname),
-                format_qualified(trig)
+                escape_qualified(trig)
             );
         } else {
-            let _ = write!(out, " accept {}", format_qualified(trig));
+            let _ = write!(out, " accept {}", escape_qualified(trig));
         }
     }
     if let Some(timing) = &t.timing {
@@ -1524,7 +1512,7 @@ fn emit_state_usage(s: &StateUsage, level: usize, out: &mut String) {
     let ex = if s.is_exhibit { "exhibit " } else { "" };
     let _ = write!(out, "{ind}{ex}state {}", escape_sysml_name(&s.name));
     if let Some(ty) = &s.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     if s.is_parallel {
         out.push_str(" parallel");
@@ -1590,7 +1578,7 @@ fn emit_state_def(s: &StateDef, level: usize, out: &mut String) {
             out,
             "{}ref part target : {};",
             indent(level + 1),
-            format_qualified(subj_ty)
+            escape_qualified(subj_ty)
         );
     }
     emit_entry(&s.entry_action, &s.initial_state, &s.states, level + 1, out);
@@ -1662,7 +1650,7 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
             "{}subject {} : {};",
             indent(level + 1),
             escape_sysml_name(&subj.name),
-            format_qualified(&subj.type_name)
+            escape_qualified(&subj.type_name)
         );
     }
     for a in &r.attributes {
@@ -1682,8 +1670,8 @@ fn emit_requirement_def(r: &RequirementDef, level: usize, out: &mut String) {
             out,
             "{}#refinement dependency {} to {};",
             indent(level + 1),
-            format_qualified(&rf.client),
-            format_qualified(&rf.supplier)
+            escape_qualified(&rf.client),
+            escape_qualified(&rf.supplier)
         );
     }
     let _ = writeln!(out, "{ind}}}");
@@ -1700,7 +1688,7 @@ fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) 
         let _ = write!(out, "{}", mult.render());
     }
     if let Some(ty) = &r.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     emit_specializes(&r.subsets, out);
     let has_body = r.doc.is_some()
@@ -1724,7 +1712,7 @@ fn emit_requirement_usage(r: &RequirementUsage, level: usize, out: &mut String) 
             "{}subject {} : {};",
             indent(level + 1),
             escape_sysml_name(&subj.name),
-            format_qualified(&subj.type_name)
+            escape_qualified(&subj.type_name)
         );
     }
     for n in &r.nested_requirements {
@@ -1751,13 +1739,13 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
             out,
             "{ind}{assert_kw}satisfy requirement{} : {}",
             name.unwrap_or_default(),
-            format_qualified(&s.requirement)
+            escape_qualified(&s.requirement)
         );
     } else {
         let _ = write!(
             out,
             "{ind}{assert_kw}satisfy {}",
-            format_qualified(&s.requirement)
+            escape_qualified(&s.requirement)
         );
     }
     if let Some(by) = &s.by {
@@ -1809,7 +1797,7 @@ fn emit_satisfy(s: &SatisfyStmt, level: usize, out: &mut String) {
 
 fn emit_verify(v: &VerifyStmt, level: usize, out: &mut String) {
     let ind = indent(level);
-    let _ = write!(out, "{ind}verify {}", format_qualified(&v.requirement));
+    let _ = write!(out, "{ind}verify {}", escape_qualified(&v.requirement));
     if let Some(by) = &v.by {
         let _ = write!(out, " by {}", format_ref(by));
     }
@@ -1835,7 +1823,7 @@ fn emit_verification_def(
             "{}subject {} : {};",
             indent(level + 1),
             escape_sysml_name(&subj.name),
-            format_qualified(&subj.type_name)
+            escape_qualified(&subj.type_name)
         );
     }
     if !v.verifies.is_empty() {
@@ -1847,14 +1835,14 @@ fn emit_verification_def(
                     out,
                     "{}verify {}",
                     indent(level + 2),
-                    format_qualified(&ver.requirement)
+                    escape_qualified(&ver.requirement)
                 );
             } else {
                 let _ = write!(
                     out,
                     "{}verify requirement : {}",
                     indent(level + 2),
-                    format_qualified(&ver.requirement)
+                    escape_qualified(&ver.requirement)
                 );
             }
             if let Some(by) = &ver.by {
@@ -1875,7 +1863,7 @@ fn typing(ty: Option<&str>, mult: &str, subsets: &[String]) -> String {
         false => format!(" :> {}", refs.join(", ")),
     };
     match ty.filter(|ty| !ty.is_empty()) {
-        Some(ty) => format!(" : {}{mult}{subsets}", format_qualified(ty)),
+        Some(ty) => format!(" : {}{mult}{subsets}", escape_qualified(ty)),
         None => subsets + mult,
     }
 }
@@ -1941,7 +1929,7 @@ fn emit_view_usage(v: &ViewUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let _ = write!(out, "{ind}view {}", escape_sysml_name(&v.name));
     if let Some(ty) = &v.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     if v.doc.is_some() {
         let _ = writeln!(out, " {{");
@@ -2000,7 +1988,7 @@ fn emit_analysis_def(a: &AnalysisDef, level: usize, out: &mut String) {
             "{}subject {} : {};",
             indent(level + 1),
             escape_sysml_name(&subj.name),
-            format_qualified(&subj.type_name)
+            escape_qualified(&subj.type_name)
         );
     }
     for p in &a.params {
@@ -2016,7 +2004,7 @@ fn emit_analysis_usage(a: &AnalysisUsage, level: usize, out: &mut String) {
     let ind = indent(level);
     let _ = write!(out, "{ind}analysis {}", escape_sysml_name(&a.name));
     if let Some(ty) = &a.type_name {
-        let _ = write!(out, " : {}", format_qualified(ty));
+        let _ = write!(out, " : {}", escape_qualified(ty));
     }
     let has_body = a.doc.is_some()
         || a.subject.is_some()
@@ -2034,7 +2022,7 @@ fn emit_analysis_usage(a: &AnalysisUsage, level: usize, out: &mut String) {
             "{}subject {} : {};",
             indent(level + 1),
             escape_sysml_name(&subj.name),
-            format_qualified(&subj.type_name)
+            escape_qualified(&subj.type_name)
         );
     }
     for p in &a.params {

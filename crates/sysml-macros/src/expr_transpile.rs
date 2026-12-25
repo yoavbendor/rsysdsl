@@ -13,7 +13,7 @@ use syn::{
     ExprPath, ExprUnary, Ident, Lit, Member, Path, UnOp,
 };
 
-use crate::field_names::quoted;
+use crate::field_names::{calc_name, quoted};
 use crate::util::snake_to_camel;
 
 /// Transpilation target context controlling identifier resolution and allowed callees.
@@ -345,8 +345,7 @@ impl Translator<'_> {
         let (sysml, rust): (Vec<_>, Vec<_>) =
             args.collect::<syn::Result<Vec<_>>>()?.into_iter().unzip();
         self.callees.push(path.clone());
-        let name = path.segments.last().map(|s| s.ident.to_string());
-        let name = snake_to_camel(&name.unwrap_or_default());
+        let name = calc_name(&calc_marker_path(path));
         Ok((
             format!("{name}({})", sysml.join(", ")),
             quote!(#path(#(#rust),*)),

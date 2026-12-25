@@ -3,9 +3,9 @@
 use std::fmt::Write;
 use sysml_ir::{ActionNode, Argument, BodyStep, Direction};
 
-use sysml_ir::names::escape_sysml_name;
+use sysml_ir::names::{escape_qualified, escape_sysml_name};
 
-use crate::emit::{format_qualified, format_ref, indent};
+use crate::emit::{format_ref, indent};
 
 /// The members of an action body, one per line.
 pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {
@@ -57,7 +57,7 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
             type_name,
             value,
         } => {
-            let ty = type_name.as_deref().map(format_qualified);
+            let ty = type_name.as_deref().map(escape_qualified);
             let ty = ty.map_or(String::new(), |t| format!(" : {t}"));
             let name = escape_sysml_name(name);
             writeln!(out, "attribute {name}{ty}{};", opt("=", value))
@@ -112,7 +112,7 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
             trigger,
             via,
         } => {
-            let item = item_type.as_deref().map(format_qualified);
+            let item = item_type.as_deref().map(escape_qualified);
             let what = match (name.as_deref().map(escape_sysml_name), item) {
                 (Some(n), Some(t)) => format!(" {n} : {t}"),
                 (Some(n), None) => format!(" {n}"),
@@ -133,7 +133,7 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
                 let _ = write!(out, " {}", escape_sysml_name(name));
             }
             if let Some(t) = type_name {
-                let _ = write!(out, " : {}", format_qualified(t));
+                let _ = write!(out, " : {}", escape_qualified(t));
             }
             if arguments.is_empty() && body.is_empty() {
                 writeln!(out, ";")
