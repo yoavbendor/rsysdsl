@@ -298,7 +298,7 @@ fn usage_words(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Vec<&'static 
 }
 
 fn only_lost<const N: usize>(there: [(bool, &'static str); N], kept: &[&str]) -> Vec<&'static str> {
-    let lost = there.into_iter().filter(|(_, part)| !kept.contains(part));
-    lost.filter_map(|(is_there, part)| is_there.then_some(part))
-        .collect()
+    let there = there.into_iter().filter(|(is_there, _)| *is_there);
+    let parts = there.map(|(_, part)| part);
+    parts.filter(|part| !kept.contains(part)).collect()
 }
