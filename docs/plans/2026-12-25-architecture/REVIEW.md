@@ -103,7 +103,7 @@ of the tool keeps its names, because the analyses know `PhysicalComponent` by th
 | Step | Done when | State |
 | --- | --- | --- |
 | 1. **The full path is the identity** of a definition in a SysML file, in every analysis and the network reader | the table in A1 shows the correct column; a CI check refuses new private name cutters | **done**, see below |
-| 2. **The full path in Rust too:** the macros record which module a type is in, and the lifter writes the path everywhere | the two cases under "Still wrong" are tests that pass | open, next |
+| 2. **The full path in Rust too:** the macros record which module a type is in, and the lifter writes the path everywhere | a model with two definitions of every kind means the same in Rust and in SysML, both ways | **done**, see below |
 | 3. **Verdicts:** one type; "no limit" and "nothing to check" are not a pass. Commands need a file or an explicit `--model` | golden record shows only these changes | open |
 | 4. **Expressions as data** in the IR, with their text made from it | one parser for SysML expressions; the file format is versioned | open |
 | 5. **Split `sysml-emit`** in three: `sysml-emit` (write), `sysml-analyze` (evaluate, check, analyze), `sysml-view` (draw) | pure moves; no circles; golden record unchanged | open |
@@ -122,19 +122,26 @@ the trusted core gets a clear border there.
   all three test files fail.
 - `scripts/one-name-rule.py` runs in CI and refuses code that cuts a qualified name by itself.
 - Rust that the lifter writes has the right type for each part (`crate::right::Motor`); a test compiles it. An
-  action had the steps of another package's action of the same name; now each has its own. Steps that use a
-  shared name are not converted, and the report says so.
+  action had the steps of another package's action of the same name; now each has its own.
 - The comparison of a model with its lifted copy goes by what names mean, not by their text.
 - The golden record did not change.
 
-### Still wrong (step 2)
+### Step 2, as done
 
-- **A model written in Rust.** The macros keep the last name of a type only. In package `Left`, which has a
-  `Motor`, the field `pub m: crate::right::Motor` counts as `Left::Motor`: 1 kg instead of 100 kg, without a
-  word. With `#[sysml::part(ty = "Right::Motor")]` it is right. If `Left` has no `Motor`, lint and audit report it.
-- **The lifter** writes the last name only for the types of items in ports, ends of interfaces, subjects of
-  requirements and state machines, and steps of actions. Where two definitions share it, the Rust can fail to
-  compile or mean the one of its own module. `roundtrip-check` finds the second.
+- **A model written in Rust** means what the Rust code means. `pub m: crate::right::Motor` is `Right::Motor`, also
+  in a package that has its own `Motor`. Before, it was 1 kg instead of 100 kg, without a word. A macro sees only
+  the text of a type, so each definition now carries its full path, and the model asks the type for it
+  (`sysml_ir::rust_names`). This holds for every reference: types, bases, steps, calls, events, values of enums,
+  `satisfy`, `verify`, interfaces, flows.
+- The SysML has the full path only where the short name could mean something else. The golden record did not change.
+- **The lifter** has one table (`sysml-lift/src/types.rs`) from a SysML name to its Rust path, and every
+  reference goes through it. Steps of actions that use a shared name are converted too.
+- `requires` and `excludes` of a product line compare the types, not their names.
+- Tests: `sysml-dsl/tests/same_names.rs` and `same_names_everywhere.rs` (Rust to SysML), and
+  `sysml-lift/tests/same_names.rs` (SysML to Rust, compiled, and back; also with nested packages).
 
-Smaller: `model-check` puts the safe states that the safety goals name into one list, so a state of any machine
-with such a name counts as safe.
+### Still open
+
+- `model-check` puts the safe states that the safety goals name into one list, so a state of any machine with such
+  a name counts as safe. To fix it, a goal must say which machine it means, and `@SafetyGoal` has no field for that.
+- A name in quotes (`ty = "Motor"`, `expr = "..."`) is text: it follows the SysML rules, and rustc does not check it.
