@@ -1,6 +1,8 @@
 //! Two definitions with the same name in different packages are two definitions, in every
 //! analysis. The models are those that gave wrong results in the architecture review of 2026-12-25.
 
+mod common;
+
 use sysml_emit::budget::BudgetLimits;
 use sysml_emit::expr_eval::Verdict;
 use sysml_ir::Model;
@@ -152,4 +154,23 @@ fn a_requirement_is_found_by_short_name_name_or_path() {
     assert_eq!(find("Right::Timely").satisfied_by, Vec::<String>::new());
     let both = find("Timely").ambiguous_matches;
     assert_eq!(both, ["Left::Timely", "Right::Timely"]);
+}
+
+/// The Rust that the lifter writes compiles and is the same model: each field has the type of its
+/// own package.
+#[test]
+fn the_rust_of_a_model_with_shared_names_is_the_same_model() {
+    let m = model(TWO_MOTORS);
+    let mut own = m.clone();
+    own.packages.retain(|p| !p.name.starts_with("SysmlStd"));
+    let options = sysml_lift::CodegenOptions {
+        emit_main_emitter: true,
+        ..Default::default()
+    };
+    let rust = sysml_lift::generate_rust_dsl(&own, &options);
+    assert!(rust.contains("pub big: crate::right::Motor,"), "{rust}");
+    assert_eq!(
+        common::run_generated("same_names", &rust),
+        sysml_emit::emit_model(&own)
+    );
 }

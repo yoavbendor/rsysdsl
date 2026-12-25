@@ -113,6 +113,11 @@ impl Scoped<'_> {
         self.renamed.get(name).map_or(name, String::as_str)
     }
 
+    /// The full paths of the definitions that share their name with another one.
+    pub fn shared(&self) -> impl Iterator<Item = &str> {
+        self.renamed.keys().map(String::as_str)
+    }
+
     /// `model`, made from [`Self::model`], with the names as they are written in SysML.
     pub fn as_written(&self, mut model: Model) -> Model {
         if !self.renamed.is_empty() {
@@ -161,6 +166,12 @@ fn bare(name: &str) -> &str {
     let name = name.trim();
     let inner = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
     inner.unwrap_or(name)
+}
+
+/// A qualified name without quotes.
+fn unquoted(name: &str) -> String {
+    let names: Vec<&str> = segments(name).into_iter().map(bare).collect();
+    names.join("::")
 }
 
 /// The path of the member `name` of `scope`; the root is the empty path.
@@ -273,8 +284,21 @@ impl<'a> Names<'a> {
         paths.filter(same).cloned().collect()
     }
 
-    /// What the qualified name `text` means in `scope`.
+    /// What the qualified name `text` means in `scope`. `Deep::Noise` is also understood where
+    /// `Deep` cannot be seen, if one definition has a path that ends so.
     fn meaning(&self, scope: &str, text: &str) -> Meaning {
+        match self.by_path(scope, text) {
+            Meaning::Unknown if segments(text).len() > 1 => {
+                let end = format!("::{}", unquoted(text));
+                let ends = |path: &&String| path.ends_with(&end);
+                let paths = self.definitions().map(|(path, _)| path);
+                one(paths.filter(ends).cloned().collect())
+            }
+            found => found,
+        }
+    }
+
+    fn by_path(&self, scope: &str, text: &str) -> Meaning {
         let names = segments(text);
         let mut names = names.iter().map(|n| bare(n)).peekable();
         let mut found = match names.next_if_eq(&"$") {
@@ -363,8 +387,7 @@ impl<'a> Names<'a> {
 
     /// The target of an import: a path from the root, or from a package around `path`.
     fn import_target(&self, path: &str, target: &str) -> Option<String> {
-        let names: Vec<&str> = segments(target).into_iter().map(bare).collect();
-        let target = names.join("::");
+        let target = unquoted(target);
         let target = target.trim_start_matches("$::").trim_end_matches("::*");
         let mut at = Some(path);
         while let Some(scope) = at {

@@ -113,6 +113,9 @@ fn import_definitions(
 ) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for (name, (module, ident, category)) in global_defs {
+        if matches!(category, DefCategory::Shared) {
+            continue;
+        }
         let is_second = global_defs.len() > 1 && name.ends_with(&kind_key("", *category));
         let is_new = !is_second && module != path && !own.contains(ident);
         if is_new && imported.insert(ident.clone()) {

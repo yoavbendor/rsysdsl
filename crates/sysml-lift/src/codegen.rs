@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, segments};
 use sysml_ir::*;
 
 mod package;
@@ -171,6 +171,8 @@ pub(crate) fn emit_doc_comments(doc: &Option<String>, indent: &str, out: &mut St
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefCategory {
+    /// Of several definitions with one name, whatever their kinds: the key is the full path.
+    Shared,
     Part,
     Port,
     Interface,
@@ -198,10 +200,14 @@ pub fn generate_rust_dsl_with_drops(
          use sysml_dsl::prelude::*;\n\n",
     );
     let mut dropped = Vec::new();
+    // Each reference to a name that several definitions have gets its full path.
+    let scoped = sysml_ir::scope::unique_names(model);
+    let model = &scoped.as_written(scoped.model.clone().into_owned());
     let mut global_defs = GlobalDefs::new();
     for pkg in &model.packages {
         index_package_defs(pkg, "", &mut global_defs);
     }
+    global_defs.extend(shared_defs(&scoped));
     // Types that the model names but does not define, so that a part of a model compiles too
     // (e.g. OMG `StateAction`).
     let mut external_stubs = BTreeMap::new();
@@ -455,6 +461,19 @@ fn index_package_defs(
     }
 }
 
+/// The definitions that share their name, by full path.
+fn shared_defs(scoped: &sysml_ir::scope::Scoped) -> GlobalDefs {
+    let def = |path: &str| {
+        let mut module = segments(path);
+        let name = module.pop()?;
+        let module = module.into_iter().map(to_snake_ident);
+        let module = module.collect::<Vec<_>>().join("::");
+        let def = (module, to_pascal_ident(name), DefCategory::Shared);
+        Some((path.to_string(), def))
+    };
+    scoped.shared().filter_map(def).collect()
+}
+
 /// The kind and the name of a package member that the Rust DSL has no form for.
 /// `satisfy`, `allocate` and flows of the package itself.
 fn emit_package_links(
@@ -639,6 +658,9 @@ fn kind_key(name: &str, cat: DefCategory) -> String {
 /// [`rust_type_for_sysml`] for a definition of a known kind.
 fn rust_type_as(cat: DefCategory, raw: &str, global_defs: &GlobalDefs) -> String {
     let simple = last(raw);
+    if global_defs.contains_key(raw) {
+        return rust_type_for_sysml(raw, global_defs);
+    }
     if global_defs.get(simple).is_some_and(|d| d.2 != cat) {
         if let Some((module, ident, _)) = global_defs.get(&kind_key(simple, cat)) {
             return format!("crate::{module}::{ident}");
@@ -648,6 +670,9 @@ fn rust_type_as(cat: DefCategory, raw: &str, global_defs: &GlobalDefs) -> String
 }
 
 fn rust_type_for_sysml(raw: &str, global_defs: &GlobalDefs) -> String {
+    if let Some((module, ident, DefCategory::Shared)) = global_defs.get(raw) {
+        return format!("crate::{module}::{ident}");
+    }
     let simple = last(raw);
     match simple {
         "Real" | "RatioValue" => "f64".to_string(),

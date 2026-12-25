@@ -4022,7 +4022,12 @@ mod tests {
             .filter(|f| f.code == "paper_satisfy")
             .map(|f| (f.package.as_str(), f.element.as_str()))
             .collect();
-        assert_eq!(flagged, vec![("PkgB", "PowerReq")], "{:#?}", rep.findings);
+        assert_eq!(
+            flagged,
+            vec![("PkgB", "PkgB::PowerReq")],
+            "{:#?}",
+            rep.findings
+        );
     }
 
     #[test]

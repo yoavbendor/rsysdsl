@@ -1,9 +1,9 @@
 //! Which requirements the audit calls satisfied: every way to write `satisfy`, and every way to name
 //! the requirement. A wrong answer here is a requirement that nobody works on and nobody misses.
 
-/// The names of the requirements nobody satisfies, of `body` in a package beside `Reqs` and `Other`.
-fn orphans(body: &str) -> Vec<String> {
-    let source = format!(
+/// `body` in a package beside `Reqs` and `Other`.
+fn source(body: &str) -> String {
+    format!(
         "package Reqs {{
     requirement def <'R-1'> Mass;
     requirement def Power;
@@ -15,8 +15,12 @@ package Other {{
 package Design {{
 {body}
 }}"
-    );
-    let lifted = sysml_lift::lift_sysml_source("m.sysml", &source);
+    )
+}
+
+/// The names of the requirements that nothing satisfies.
+fn orphans(body: &str) -> Vec<String> {
+    let lifted = sysml_lift::lift_sysml_source("m.sysml", &source(body));
     assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
     let report = sysml_emit::audit_model("m", &lifted.model, None);
     // `R-1 (Mass)`: the name is what is in the parentheses.
@@ -39,6 +43,17 @@ fn all_but(satisfied: &[&str]) -> Vec<String> {
         .filter(|r| !satisfied.contains(r))
         .map(|r| r.to_string())
         .collect()
+}
+
+/// Which of two is meant is never guessed.
+#[test]
+fn a_name_that_two_requirements_have_is_an_error() {
+    let lifted = sysml_lift::lift_sysml_source(
+        "m.sysml",
+        &source("part def P { satisfy requirement : Power; }"),
+    );
+    assert_eq!(lifted.parse_errors.len(), 1);
+    assert!(lifted.parse_errors[0].contains("`Other::Power` or `Reqs::Power`"));
 }
 
 #[test]
@@ -81,9 +96,8 @@ fn a_name_means_what_its_scope_makes_of_it() {
         ("Power", "private import Other::Power;", "Other::Power"),
         ("Noise", "private import Reqs::**;", "Noise"),
         ("Power", "private import Reqs::**;", "Reqs::Power"),
-        // Unique in the whole model; two of one name are none.
+        // Unique in the whole model.
         ("Mass", "", "Mass"),
-        ("Power", "", ""),
         ("Reqs::Noise", "", ""),
         ("Weight", "private import Reqs::*;", ""),
     ] {
