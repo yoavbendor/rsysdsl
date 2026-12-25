@@ -34,8 +34,12 @@ pub(crate) fn usage_args(form: &str, u: &PartUsage) -> Vec<String> {
     let quoted = |key: &str, v: &str| format!("{key} = \"{}\"", escape_rust_str(v));
     args.extend(u.subsets.iter().map(|s| quoted("subsets", s)));
     args.extend(u.redefines.iter().map(|s| quoted("redefines", s)));
+    if form == "inline" {
+        return args; // the rest is on the field
+    }
+    args.extend(u.multiplicity.iter().map(|m| quoted("mult", &m.render())));
     if form != "usage" {
-        return args; // the rest is on the field, or has no meaning
+        return args; // the rest has no meaning for a snapshot
     }
     let flags = [
         (u.name.is_none(), "anonymous"),
@@ -45,7 +49,6 @@ pub(crate) fn usage_args(form: &str, u: &PartUsage) -> Vec<String> {
         (u.value_is_bound, "bound"),
     ];
     args.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_string()));
-    args.extend(u.multiplicity.iter().map(|m| quoted("mult", &m.render())));
     args.extend(u.default_value.iter().map(|v| quoted("default", v)));
     args
 }
@@ -458,6 +461,7 @@ impl<'a> Features<'a> {
         let mult = f.multiplicity.iter().map(Multiplicity::render);
         args.extend(mult.map(|m| format!("mult = {}", quoted(&m))));
         args.extend(f.is_nonunique.then(|| "nonunique".to_string()));
+        args.extend(f.subsets.iter().map(|s| format!("subsets = {}", quoted(s))));
         args.extend(f.doc.iter().map(|d| format!("doc = {}", quoted(d))));
         args.extend(in_place(&f.attributes, |_| true));
         format!("#[sysml::flows({})]", args.join(", "))

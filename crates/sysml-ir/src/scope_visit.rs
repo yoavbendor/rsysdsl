@@ -334,6 +334,7 @@ impl Visitor<'_> {
         self.inside(&name, |v| {
             v.formulas(d.locals.iter_mut().map(|l| &mut l.expr));
             v.formulas([&mut d.result_expr]);
+            v.formulas(d.params.iter_mut().filter_map(|p| p.value.as_mut()));
         });
         self.refs([&mut d.return_type]);
         self.refs(&mut d.rate_of);

@@ -552,6 +552,9 @@ pub struct FlowUsage {
     pub multiplicity: Option<Multiplicity>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_nonunique: bool,
+    /// `:> streams`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsets: Vec<String>,
     /// Prefix semantic-metadata keywords (`#stream flow ...` -> `["stream"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metadata: Vec<String>,
@@ -646,6 +649,11 @@ pub struct PortionUsage {
     pub name: String,
     pub type_names: Vec<String>,
     pub subsets: Vec<String>,
+    /// `snapshot :>> done { .. }`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redefines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplicity: Option<Multiplicity>,
     pub doc: Option<String>,
     pub assert_constraints: Vec<Formula>,
     pub attributes: Vec<AttributeUsage>,
@@ -1100,6 +1108,12 @@ pub struct CalcParam {
     pub subsets: Option<String>,
     #[serde(default)]
     pub multiplicity: Option<Multiplicity>,
+    /// `in a = 1.0;`: its value. A call may leave the last arguments out when they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Formula>,
+    /// `in a : Real default 1.0;`: a usage may give it another value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1123,6 +1137,8 @@ pub struct CalcDef {
     pub return_type: String,
     #[serde(default)]
     pub return_subsets: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_multiplicity: Option<Multiplicity>,
     pub result_expr: Formula,
     /// The feature (`Part::feature`) whose change per second this calc gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1136,9 +1152,15 @@ pub struct AnalysisParam {
     pub type_name: Option<String>,
     #[serde(default)]
     pub subsets: Vec<String>,
+    /// `:>> maxLoad = 3;`: gives a parameter of the analysis definition its value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redefines: Vec<String>,
     #[serde(default)]
     pub multiplicity: Option<Multiplicity>,
     pub value: Option<Formula>,
+    /// `in load : Real default 1.0;`: a usage may give it another value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
     pub unit: Option<String>,
 }
 

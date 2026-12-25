@@ -303,6 +303,12 @@ fn value_of(u: &ast::Usage) -> Option<Formula> {
     Some(formula(&u.value.as_ref()?.expr))
 }
 
+/// `x default 3`
+fn is_default(u: &ast::Usage) -> bool {
+    let value = u.value.as_ref();
+    value.is_some_and(|v| v.kind == ast::ValueKind::Default)
+}
+
 /// `attribute x`, or the same without the word: `:>> x = 3;`.
 fn is_attribute(u: &ast::Usage) -> bool {
     let is_kind = matches!(u.kind, ast::UsageKind::Attribute | ast::UsageKind::Default);
@@ -332,12 +338,8 @@ fn body_doc(u: &ast::Usage) -> Option<String> {
 }
 
 pub(crate) fn append_doc(slot: &mut Option<String>, raw: &str) {
-    let cleaned = raw
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines: Vec<_> = raw.lines().map(str::trim).collect();
+    let cleaned = lines.join("\n").trim().to_string();
     if cleaned.is_empty() {
         return;
     }
@@ -763,6 +765,7 @@ fn lift_flow_usage(u: &ast::Usage) -> FlowUsage {
         is_abstract: u.prefix.is_abstract,
         multiplicity: multiplicity_of(u),
         is_nonunique: u.declaration.is_nonunique,
+        subsets: all_subsets(&u.declaration),
         metadata: u
             .prefix
             .metadata

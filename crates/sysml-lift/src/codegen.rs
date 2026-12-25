@@ -1358,6 +1358,31 @@ fn rust_pl_attr(
 }
 
 /// `usage` for a calculation in a package.
+fn calc_return_options(c: &CalcDef) -> Vec<String> {
+    let filled = |key: &str, value: &str| (!value.is_empty()).then(|| text(key, value));
+    let mut options = Vec::new();
+    options.extend(filled("name", &c.return_name));
+    options.extend(filled("ty", &c.return_type));
+    options.extend(c.return_subsets.iter().map(|s| text("subsets", s)));
+    let mult = c.return_multiplicity.iter();
+    options.extend(mult.map(|m| text("mult", &m.render())));
+    options.extend(filled("expr", &c.result_expr));
+    options
+}
+
+fn calc_param_options(p: &CalcParam) -> Vec<String> {
+    let mut options = vec![text("name", &p.name)];
+    // Without a type here the parameter would get that of the field.
+    if !p.type_name.is_empty() || p.subsets.is_none() {
+        options.push(text("ty", &p.type_name));
+    }
+    options.extend(p.subsets.iter().map(|s| text("subsets", s)));
+    let mult = p.multiplicity.iter();
+    options.extend(mult.map(|m| text("mult", &m.render())));
+    options.extend(p.value.iter().map(|v| text(value_key(p.is_default), v)));
+    options
+}
+
 fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
     let rname = to_pascal_ident(&c.name);
     emit_doc_comments(&c.doc, "    ", out);
@@ -1376,19 +1401,7 @@ fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
             escape_rust_str(&loc.expr)
         );
     }
-    let mut ret_opts = Vec::new();
-    if !c.return_name.is_empty() {
-        ret_opts.push(format!("name = \"{}\"", escape_rust_str(&c.return_name)));
-    }
-    if !c.return_type.is_empty() {
-        ret_opts.push(format!("ty = \"{}\"", escape_rust_str(&c.return_type)));
-    }
-    if let Some(sub) = &c.return_subsets {
-        ret_opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
-    }
-    if !c.result_expr.is_empty() {
-        ret_opts.push(format!("expr = \"{}\"", escape_rust_str(&c.result_expr)));
-    }
+    let ret_opts = calc_return_options(c);
     if !ret_opts.is_empty() {
         let _ = writeln!(out, "    #[sysml::return_expr({})]", ret_opts.join(", "));
     }
@@ -1400,17 +1413,7 @@ fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
         let mut used = BTreeSet::new();
         for p in &c.params {
             let fname = unique_ident(&to_snake_ident(&p.name), &mut used);
-            let mut opts = vec![format!("name = \"{}\"", escape_rust_str(&p.name))];
-            // Without a type here the parameter would get that of the field.
-            if !p.type_name.is_empty() || p.subsets.is_none() {
-                opts.push(text("ty", &p.type_name));
-            }
-            if let Some(sub) = &p.subsets {
-                opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
-            }
-            if let Some(mult) = &p.multiplicity {
-                opts.push(format!("mult = \"{}\"", mult.render()));
-            }
+            let opts = calc_param_options(p);
             let _ = writeln!(out, "        #[sysml::in_param({})]", opts.join(", "));
             let _ = writeln!(out, "        pub {fname}: f64,");
         }
@@ -1419,10 +1422,22 @@ fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
     out.push('\n');
 }
 
+/// `value = ".."` is what SysML writes with `=`.
+fn value_key(is_default: bool) -> &'static str {
+    match is_default {
+        true => "default",
+        false => "value",
+    }
+}
+
 fn emit_rust_analysis_params(params: &[AnalysisParam], out: &mut String) {
     let mut used = BTreeSet::new();
     for p in params {
-        let fname = unique_ident(&to_snake_ident(&p.name), &mut used);
+        let known_as = match p.redefines.first() {
+            Some(redefined) if p.name.is_empty() => redefined,
+            _ => &p.name,
+        };
+        let fname = unique_ident(&to_snake_ident(known_as), &mut used);
         let attr_name = match p.direction {
             Some(Direction::In) => "in_param",
             Some(Direction::Out) => "out_param",
@@ -1433,15 +1448,12 @@ fn emit_rust_analysis_params(params: &[AnalysisParam], out: &mut String) {
         if let Some(ty) = &p.type_name {
             opts.push(format!("ty = \"{}\"", escape_rust_str(ty)));
         }
-        for sub in &p.subsets {
-            opts.push(format!("subsets = \"{}\"", escape_rust_str(sub)));
-        }
+        opts.extend(p.subsets.iter().map(|s| text("subsets", s)));
+        opts.extend(p.redefines.iter().map(|r| text("redefines", r)));
         if let Some(mult) = &p.multiplicity {
             opts.push(format!("mult = \"{}\"", mult.render()));
         }
-        if let Some(val) = &p.value {
-            opts.push(format!("value = \"{}\"", escape_rust_str(val)));
-        }
+        opts.extend(p.value.iter().map(|v| text(value_key(p.is_default), v)));
         if let Some(unit) = &p.unit {
             opts.push(format!("unit = \"{}\"", escape_rust_str(unit)));
             if !is_checked_si_unit(unit) {

@@ -525,6 +525,7 @@ impl LifterCtx {
                     out.return_name = name_of(&u.declaration.id).unwrap_or_default();
                     out.return_type = type_of(u).unwrap_or_default();
                     out.return_subsets = all_subsets(&u.declaration).into_iter().next();
+                    out.return_multiplicity = multiplicity_of(u);
                     if let Some(result) = value_of(u) {
                         out.result_expr = result;
                     }
@@ -550,6 +551,8 @@ impl LifterCtx {
                 type_name: type_of(u).unwrap_or_default(),
                 subsets: all_subsets(&u.declaration).into_iter().next(),
                 multiplicity: multiplicity_of(u),
+                value: value_of(u),
+                is_default: is_default(u),
             });
         } else if let (Some(name), Some(expr)) = (name, value_of(u)) {
             out.locals.push(CalcLocal { name, expr });
@@ -596,8 +599,10 @@ fn analysis_param(u: &ast::Usage) -> AnalysisParam {
         name: name_of(&u.declaration.id).unwrap_or_default(),
         type_name: type_of(u),
         subsets: all_subsets(&u.declaration),
+        redefines: all_redefines(&u.declaration),
         multiplicity: multiplicity_of(u),
         value,
+        is_default: is_default(u),
         unit,
     }
 }

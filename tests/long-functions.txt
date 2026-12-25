@@ -86,10 +86,10 @@ sysml-lift/src/codegen_behavior.rs Code::step 94
 sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
 sysml-macros/src/action_fn.rs expand 81
-sysml-macros/src/analysis.rs expand_analysis 135
+sysml-macros/src/analysis.rs expand_analysis 79
 sysml-macros/src/behavior.rs expand_action 124
 sysml-macros/src/behavior.rs expand_state_struct 102
-sysml-macros/src/calc.rs expand_calc_struct 103
+sysml-macros/src/calc.rs expand_calc_struct 62
 sysml-macros/src/logic.rs package_errors 126
 sysml-macros/src/logic.rs parse_clause 74
 sysml-macros/src/logic.rs run 78

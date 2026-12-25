@@ -15,6 +15,9 @@ package Probe {
     attribute far : Real = 3.0 [parsec];
     calc def Log { in x : Real; return : Real = x; }
     calc ln : Log { in x; return r : Real; }
+    calc low : Log { in x : Real[0..1] default 2.0; return r : Real[1]; }
+    analysis def Load { in attribute weight : Real default 7.0 [kg]; attribute limit : Real = 9.0; }
+    analysis heavy : Load { :>> weight = 5.0; attribute highest : Real[1] :>> limit = 3.0; }
     requirement def MaxMass { attribute limit : Real = 5.0 { attribute margin : Real = 1.0; } }
     view overview : Views::Table { doc /* All of it. */ }
     part def Motor {
@@ -71,6 +74,8 @@ package Probe {
     }
     action def Land { first start; then action down : Start; action rest; }
     part plant : Site {
+        snapshot :>> done : Site { attribute tick : Real = 1.0; }
+        timeslice early[2] : Site :>> phase;
         connection d3 : Drive connect one to two { :>> ratio = 9.0; }
     }
 }

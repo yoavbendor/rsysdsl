@@ -593,7 +593,11 @@ fn record_portion(owner: &str, p: &PortionUsage, g: &mut SemanticGraph) {
         PortionKind::Timeslice => "timeslice",
         PortionKind::Snapshot => "snapshot",
     };
-    let qp = format!("{owner}.{}", norm_simple_ref(&p.name));
+    let name = match p.redefines.first() {
+        Some(redefined) if p.name.is_empty() => redefined,
+        _ => &p.name,
+    };
+    let qp = format!("{owner}.{}", norm_simple_ref(name));
     g.portions.insert(format!("{kind}:{qp}"));
     constraints(&qp, &p.assert_constraints, g);
     attributes(&qp, &p.attributes, g);

@@ -46,7 +46,7 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
             None => writeln!(out, "else {};", format_ref(target)),
         },
         ActionNode::Control { kind, name } => {
-            writeln!(out, "{} {};", kind.keyword(), escape_sysml_name(name))
+            writeln!(out, "{}{};", kind.keyword(), with_name(name))
         }
         ActionNode::Local {
             name,
@@ -125,14 +125,21 @@ fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
     };
 }
 
+/// The name after a keyword, if there is one.
+fn with_name(name: &str) -> String {
+    match name {
+        "" => String::new(),
+        name => format!(" {}", escape_sysml_name(name)),
+    }
+}
+
 /// The action without the end of the line; `true` when it has a body.
 pub(crate) fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
-    if let Some(reference) = &a.references {
-        out.push_str(&format_ref(reference));
-    } else {
-        out.push_str("action");
-        if !a.name.is_empty() {
-            let _ = write!(out, " {}", escape_sysml_name(&a.name));
+    // `do act;`: with a name of its own, `do action name ::> act;`.
+    match &a.references {
+        Some(reference) if a.name.is_empty() => out.push_str(&format_ref(reference)),
+        _ => {
+            let _ = write!(out, "action{}", with_name(&a.name));
         }
     }
     if let Some(mult) = &a.multiplicity {
@@ -153,6 +160,9 @@ pub(crate) fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) 
             .collect::<Vec<_>>()
             .join(", ");
         let _ = write!(out, " :>> {joined}");
+    }
+    if let Some(reference) = a.references.as_ref().filter(|_| !a.name.is_empty()) {
+        let _ = write!(out, " ::> {}", format_ref(reference));
     }
     if a.doc.is_none()
         && !a.has_initial_start

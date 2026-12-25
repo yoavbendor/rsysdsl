@@ -337,6 +337,8 @@ impl LifterCtx {
             name,
             type_names: all_typed_by(&u.declaration),
             subsets: all_subsets(&u.declaration),
+            redefines: all_redefines(&u.declaration),
+            multiplicity: multiplicity_of(u),
             ..Default::default()
         };
         for m in u.body.iter().flatten() {

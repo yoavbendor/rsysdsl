@@ -425,12 +425,13 @@ impl<'m> Evaluator<'m> {
 
     /// Call `calc` with positional argument values (dimensions flow from the arguments).
     pub fn call_calc(&self, calc: &CalcDef, args: Vec<Value>) -> Result<Value, EvalError> {
-        if args.len() != calc.params.len() {
+        let (given, params) = (args.len(), &calc.params);
+        let left_out = params.get(given..).unwrap_or_default();
+        if given > params.len() || left_out.iter().any(|p| p.value.is_none()) {
             return Err(EvalError::Call(format!(
-                "`{}` takes {} argument(s), got {}",
+                "`{}` takes {} argument(s), got {given}",
                 calc.name,
-                calc.params.len(),
-                args.len()
+                params.len(),
             )));
         }
         {
@@ -446,6 +447,11 @@ impl<'m> Evaluator<'m> {
         let result = (|| {
             let mut scope = MapScope::default();
             for (p, v) in calc.params.iter().zip(args) {
+                scope.0.insert(p.name.clone(), v);
+            }
+            for p in left_out {
+                let own = p.value.as_ref().expect("checked above");
+                let v = self.value_of(own, &scope)?;
                 scope.0.insert(p.name.clone(), v);
             }
             for local in &calc.locals {
@@ -1504,6 +1510,22 @@ mod tests {
                     result_expr: "runtime(x, 1) * 2 + 1 / 2".into(),
                     ..Default::default()
                 }),
+                PackageMember::CalcDef(CalcDef {
+                    name: "scaled".into(),
+                    params: vec![
+                        sysml_ir::CalcParam {
+                            name: "x".into(),
+                            ..Default::default()
+                        },
+                        sysml_ir::CalcParam {
+                            name: "by".into(),
+                            value: Some("x + 1".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    result_expr: "x * by".into(),
+                    ..Default::default()
+                }),
             ],
             ..Default::default()
         }]);
@@ -1528,6 +1550,13 @@ mod tests {
             ev.value_of(&"twice(5.0)".into(), &s).unwrap().as_f64(),
             Some(10.5)
         );
+        // A parameter with a value of its own can be left out.
+        let result = |call: &str| ev.value_of(&call.into(), &s);
+        assert_eq!(result("scaled(3)").unwrap().as_f64(), Some(12.0));
+        assert_eq!(result("scaled(3, 5)").unwrap().as_f64(), Some(15.0));
+        for wrong in ["scaled()", "scaled(1, 2, 3)", "twice()"] {
+            assert!(matches!(result(wrong), Err(EvalError::Call(_))), "{wrong}");
+        }
         // The functions of the library that a calc can call.
         for (src, value) in [
             ("RealFunctions::max(e, 1 [kJ])", 3600.0),

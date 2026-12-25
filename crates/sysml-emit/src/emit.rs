@@ -880,6 +880,7 @@ fn emit_flow_usage(f: &FlowUsage, level: usize, out: &mut String) {
     if f.is_nonunique {
         let _ = write!(out, " nonunique");
     }
+    write_refs(":>", &f.subsets, out);
     if let Some(ty) = &f.item_type {
         let _ = write!(out, " of {}", escape_qualified(ty));
     }
@@ -956,24 +957,18 @@ fn emit_portion_usage(p: &PortionUsage, level: usize, out: &mut String) {
         PortionKind::Timeslice => "timeslice",
         PortionKind::Snapshot => "snapshot",
     };
-    if p.name.is_empty() {
-        let _ = write!(out, "{ind}{then_kw}{kind_kw}");
-    } else {
-        let _ = write!(
-            out,
-            "{ind}{then_kw}{kind_kw} {}",
-            escape_sysml_name(&p.name)
-        );
+    let _ = write!(out, "{ind}{then_kw}{kind_kw}");
+    if !p.name.is_empty() {
+        let _ = write!(out, " {}", escape_sysml_name(&p.name));
+    }
+    if let Some(mult) = &p.multiplicity {
+        out.push_str(&mult.render());
     }
     write_refs(":>", &p.subsets, out);
+    write_refs(":>>", &p.redefines, out);
     if !p.type_names.is_empty() {
-        let joined = p
-            .type_names
-            .iter()
-            .map(|t| escape_qualified(t))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " : {joined}");
+        let types: Vec<_> = p.type_names.iter().map(|t| escape_qualified(t)).collect();
+        let _ = write!(out, " : {}", types.join(", "));
     }
     let has_body = p.doc.is_some()
         || !p.assert_constraints.is_empty()
@@ -1666,6 +1661,44 @@ fn typing(ty: Option<&str>, mult: &str, subsets: &[String]) -> String {
     }
 }
 
+fn value_sign(is_default: bool) -> &'static str {
+    match is_default {
+        true => " default ",
+        false => " = ",
+    }
+}
+
+fn emit_calc_param(p: &CalcParam, level: usize, out: &mut String) {
+    let mult = p.multiplicity.as_ref().map(|m| m.render());
+    let typing = typing(
+        Some(&p.type_name),
+        &mult.unwrap_or_default(),
+        p.subsets.as_slice(),
+    );
+    let sign = value_sign(p.is_default);
+    let value = p.value.as_ref().map(|v| format!("{sign}{v}"));
+    let (ind, name) = (indent(level), escape_sysml_name(&p.name));
+    let _ = writeln!(out, "{ind}in {name}{typing}{};", value.unwrap_or_default());
+}
+
+/// ` total : Real = a + b` of `return total : Real = a + b;`
+fn calc_result(c: &CalcDef) -> String {
+    let mut result = match c.return_name.as_str() {
+        "" => String::new(),
+        name => format!(" {}", escape_sysml_name(name)),
+    };
+    let mult = c.return_multiplicity.as_ref().map(|m| m.render());
+    result.push_str(&typing(
+        Some(&c.return_type),
+        &mult.unwrap_or_default(),
+        c.return_subsets.as_slice(),
+    ));
+    if !c.result_expr.is_empty() {
+        let _ = write!(result, " = {}", c.result_expr);
+    }
+    result
+}
+
 fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
     let ind = indent(level);
     let def_kw = if is_def { " def" } else { "" };
@@ -1689,19 +1722,7 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
         );
     }
     for p in &c.params {
-        let mult = p
-            .multiplicity
-            .as_ref()
-            .map(|m| m.render())
-            .unwrap_or_default();
-        let _ = write!(
-            out,
-            "{}in {}",
-            indent(level + 1),
-            escape_sysml_name(&p.name)
-        );
-        out.push_str(&typing(Some(&p.type_name), &mult, p.subsets.as_slice()));
-        let _ = writeln!(out, ";");
+        emit_calc_param(p, level + 1, out);
     }
     for local in &c.locals {
         let _ = writeln!(
@@ -1712,15 +1733,7 @@ fn emit_calc(c: &CalcDef, is_def: bool, level: usize, out: &mut String) {
             local.expr
         );
     }
-    let name = match c.return_name.as_str() {
-        "" => String::new(),
-        name => format!(" {}", escape_sysml_name(name)),
-    };
-    let typing = typing(Some(&c.return_type), "", c.return_subsets.as_slice());
-    let mut result = name + &typing;
-    if !c.result_expr.is_empty() {
-        let _ = write!(result, " = {}", c.result_expr);
-    }
+    let result = calc_result(c);
     if !result.is_empty() {
         let _ = writeln!(out, "{}return{result};", indent(level + 1));
     }
@@ -1785,17 +1798,23 @@ fn emit_analysis_param(p: &AnalysisParam, level: usize, out: &mut String) {
         .as_ref()
         .map(|m| m.render())
         .unwrap_or_default();
-    let _ = write!(out, "{ind}{dir}{}", escape_sysml_name(&p.name));
-    out.push_str(&typing(p.type_name.as_deref(), &mult, &p.subsets));
-    if let Some(val) = &p.value {
-        match &p.unit {
-            Some(unit) => {
-                let _ = write!(out, " = {} {}", unit_operand(val), format_unit(unit));
-            }
-            None => {
-                let _ = write!(out, " = {val}");
-            }
+    let typing = typing(p.type_name.as_deref(), &mult, &p.subsets);
+    let _ = write!(out, "{ind}{dir}");
+    match joined_refs(":>>", &p.redefines) {
+        Some(redefines) if p.name.is_empty() => {
+            let _ = write!(out, "{redefines}{typing}");
         }
+        redefines => {
+            let redefines = redefines.map(|r| format!(" {r}")).unwrap_or_default();
+            let _ = write!(out, "{}{typing}{redefines}", escape_sysml_name(&p.name));
+        }
+    }
+    if let Some(val) = &p.value {
+        out.push_str(value_sign(p.is_default));
+        let _ = match &p.unit {
+            Some(unit) => write!(out, "{} {}", unit_operand(val), format_unit(unit)),
+            None => write!(out, "{val}"),
+        };
     }
     let _ = writeln!(out, ";");
 }

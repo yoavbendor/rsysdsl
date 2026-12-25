@@ -115,7 +115,10 @@ impl LifterCtx {
         u: &ast::Usage,
     ) -> ConnectionUsage {
         self.stats.connections += 1;
-        let is_read = |u: &ast::Usage| is_tbd_metadata(u) || end_target(u).is_some();
+        let is_read: fn(&ast::Usage) -> bool = match u.detail {
+            ast::UsageDetail::Connector { .. } => is_tbd_metadata,
+            _ => |u| is_tbd_metadata(u) || end_target(u).is_some(),
+        };
         self.check_attributes(at, "connection", u, is_read);
         if connection_ends(u).len() == 1 {
             let detail = "connection with one end, which is not kept";

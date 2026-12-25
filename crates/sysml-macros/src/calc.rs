@@ -20,6 +20,14 @@ use crate::util::{
     snake_to_camel, strip_sysml_attrs, KvArgs, RefName,
 };
 
+/// `value = "1.0"` or `default = "1.0"` of a parameter, and whether it is a default.
+pub fn param_value(kv: &KvArgs) -> (TokenStream, bool) {
+    let default = kv.get_str("default");
+    let is_default = default.is_some();
+    let value = default.or_else(|| kv.get_str("value").or_else(|| kv.get_str("expr")));
+    (crate::util::quote_opt_formula(&value), is_default)
+}
+
 pub fn expand_calc(args: TokenStream, item: Item) -> syn::Result<TokenStream> {
     match item {
         Item::Fn(func) => expand_calc_fn(args, func),
@@ -28,6 +36,52 @@ pub fn expand_calc(args: TokenStream, item: Item) -> syn::Result<TokenStream> {
             other,
             "#[sysml::calc] can only be applied to a `fn` (executable calc) or `struct` (declarative lifted calc)",
         )),
+    }
+}
+
+/// A field with `#[sysml::in_param(..)]`.
+fn calc_param(field: &syn::Field) -> syn::Result<TokenStream> {
+    let kv = crate::def::args_of(&field.attrs, &["in_param"])?;
+    let rust_name = field.ident.as_ref().unwrap().to_string();
+    let name = extract_sysml_name_override(&field.attrs)?
+        .or_else(|| kv.get_str("name"))
+        .unwrap_or_else(|| snake_to_camel(&rust_name));
+    let (rust_type, _, rust_mult) = analyze_rust_type(&field.ty);
+    let subsets = kv.get_str("subsets");
+    let type_name = match kv.get_str("ty").or_else(|| kv.get_str("type")) {
+        Some(ty) => RefName::from(ty),
+        None if subsets.is_some() => "".into(),
+        None => rust_type,
+    };
+    let mult = kv.get_str("mult").map(|m| parse_multiplicity_str(&m));
+    let (mult, subsets) = (quote_opt_mult(&mult.or(rust_mult)), quote_opt_str(&subsets));
+    let (value, is_default) = param_value(&kv);
+    Ok(quote! {
+        ::sysml_dsl::ir::CalcParam {
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+            subsets: #subsets,
+            multiplicity: #mult,
+            value: #value,
+            is_default: #is_default,
+        }
+    })
+}
+
+/// The fields of the definition that `#[sysml::return_expr(..)]` fills.
+fn calc_returns(kv: &KvArgs) -> TokenStream {
+    let name = kv.get_str("name").unwrap_or_default();
+    let ty = kv.get_str("ty").or_else(|| kv.get_str("type"));
+    let ty = ty.unwrap_or_default();
+    let subsets = quote_opt_str(&kv.get_str("subsets"));
+    let mult = quote_opt_mult(&kv.get_str("mult").map(|m| parse_multiplicity_str(&m)));
+    let result = kv.get_str("expr").unwrap_or_default();
+    quote! {
+        return_name: ::std::string::String::from(#name),
+        return_type: ::std::string::String::from(#ty),
+        return_subsets: #subsets,
+        return_multiplicity: #mult,
+        result_expr: ::sysml_dsl::ir::Formula::from(#result),
     }
 }
 
@@ -41,11 +95,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
         .unwrap_or_else(|| st.ident.to_string());
 
     let mut local_tokens = Vec::new();
-    let mut return_name = String::new();
-    let mut return_type = String::new();
-    let mut return_subsets: Option<String> = None;
-    let mut result_expr = String::new();
-
+    let mut result = KvArgs::default();
     for attr in &st.attrs {
         if is_sysml_attr(attr, "local") {
             let lkv: KvArgs = attr.parse_args()?;
@@ -58,49 +108,14 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
                 }
             });
         } else if is_sysml_attr(attr, "return_expr") {
-            let rkv: KvArgs = attr.parse_args()?;
-            return_name = rkv.get_str("name").unwrap_or_default();
-            return_type = rkv
-                .get_str("ty")
-                .or_else(|| rkv.get_str("type"))
-                .unwrap_or_default();
-            return_subsets = rkv.get_str("subsets");
-            result_expr = rkv.get_str("expr").unwrap_or_default();
+            result = attr.parse_args()?;
         }
     }
 
     let mut param_tokens = Vec::new();
     if let Fields::Named(fields) = &mut st.fields {
         for field in &mut fields.named {
-            let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let fkv = crate::def::args_of(&field.attrs, &["in_param"])?;
-            let pname = extract_sysml_name_override(&field.attrs)?
-                .or_else(|| fkv.get_str("name"))
-                .unwrap_or_else(|| snake_to_camel(&fname_rust));
-            let (rust_ty, _, rust_mult) = analyze_rust_type(&field.ty);
-            let subsets = fkv.get_str("subsets");
-            let type_name = fkv
-                .get_str("ty")
-                .or_else(|| fkv.get_str("type"))
-                .map(RefName::from)
-                .unwrap_or_else(|| match subsets {
-                    Some(_) => "".into(),
-                    None => rust_ty,
-                });
-            let mult = fkv
-                .get_str("mult")
-                .map(|m| parse_multiplicity_str(&m))
-                .or(rust_mult);
-            let subsets_tok = quote_opt_str(&subsets);
-            let mult_tok = quote_opt_mult(&mult);
-            param_tokens.push(quote! {
-                ::sysml_dsl::ir::CalcParam {
-                    name: ::std::string::String::from(#pname),
-                    type_name: ::std::string::String::from(#type_name),
-                    subsets: #subsets_tok,
-                    multiplicity: #mult_tok,
-                }
-            });
+            param_tokens.push(calc_param(field)?);
             field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
         }
     }
@@ -113,7 +128,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
     st.attrs = strip_sysml_attrs(std::mem::take(&mut st.attrs));
     let ident = &st.ident;
     let doc_tok = quote_opt_str(&doc);
-    let ret_sub_tok = quote_opt_str(&return_subsets);
+    let returns = calc_returns(&result);
 
     Ok(quote! {
         #st
@@ -132,10 +147,7 @@ fn expand_calc_struct(args: TokenStream, mut st: ItemStruct) -> syn::Result<Toke
                     doc: #doc_tok,
                     params: ::std::vec![#(#param_tokens),*],
                     locals: ::std::vec![#(#local_tokens),*],
-                    return_name: ::std::string::String::from(#return_name),
-                    return_type: ::std::string::String::from(#return_type),
-                    return_subsets: #ret_sub_tok,
-                    result_expr: ::sysml_dsl::ir::Formula::from(#result_expr),
+                    #returns
                     rate_of: #rate_of,
                 }
             }
@@ -183,6 +195,8 @@ impl CalcBody {
                 type_name: ::std::string::String::from(#type_name),
                 subsets: ::std::option::Option::None,
                 multiplicity: ::std::option::Option::None,
+                value: ::std::option::Option::None,
+                is_default: false,
             }
         });
         Ok(())
@@ -361,6 +375,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
                     return_name: ::std::string::String::from(#return_name),
                     return_type: ::std::string::String::from(#return_type),
                     return_subsets: ::std::option::Option::None,
+                    return_multiplicity: ::std::option::Option::None,
                     result_expr: ::sysml_dsl::ir::Formula::from(#result),
                     rate_of: #rate_of,
                 }

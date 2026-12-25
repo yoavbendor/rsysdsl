@@ -283,14 +283,17 @@ impl<'a> Behaviors<'a> {
 
     /// `#[sysml::calc] pub fn ...`.
     pub(crate) fn calc(&self, c: &CalcDef) -> Res<String> {
-        if !matches!(c.return_name.as_str(), "" | "result") || c.return_subsets.is_some() {
+        if !matches!(c.return_name.as_str(), "" | "result")
+            || c.return_subsets.is_some()
+            || c.return_multiplicity.is_some()
+        {
             return Err("its result has a name or a kind of its own".into());
         }
         let name = rust_name(&c.name)?;
         let mut code = Code::new(self, &c.name);
         let mut params = Vec::new();
         for p in &c.params {
-            if p.subsets.is_some() || p.multiplicity.is_some() {
+            if p.subsets.is_some() || p.multiplicity.is_some() || p.value.is_some() {
                 return Err(format!("parameter `{}` is not a plain number", p.name));
             }
             let part = self.types.key(&p.type_name);
