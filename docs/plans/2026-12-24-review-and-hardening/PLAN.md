@@ -215,7 +215,8 @@ a test. The reason stands beside each.
 week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
 `tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Since
 2026-12-25 the list also has the formulas (`expr_eval.rs`, `expr_transpile.rs`), the software rules, the lifter
-and the writer of SysML. Not the macros: a bug there needs a build of every model to show.
+and the writer of SysML. Not the other macros: a bug there needs a build of every
+model to show.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models
 give wrong answers. The error must say exactly what to write.

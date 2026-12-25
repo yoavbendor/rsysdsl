@@ -14,18 +14,19 @@ simulators, commands) uses them, or fails where one can see it. The order is by 
 | --- | --- | --- | --- |
 | 1 | [`expr_eval.rs`](../crates/sysml-analyze/src/expr_eval.rs) | the value of each formula, and whether a requirement holds | What happens with a missing value, an unknown name, a division by zero? None of them may end as "pass". |
 | 2 | [`audit.rs`](../crates/sysml-analyze/src/audit.rs) | whether the model passes | Is there a way to `ok: true` with nothing checked? |
-| 3 | [`requirement_checks.rs`](../crates/sysml-analyze/src/requirement_checks.rs) | what the audit says of a requirement that the design breaks | Can a broken or unreadable requirement end without a finding? |
-| 4 | [`verdict.rs`](../crates/sysml-ir/src/verdict.rs) | pass, fail or unknown, for every report | Does "unknown" ever turn into "pass" when results are combined? |
-| 5 | [`scope.rs`](../crates/sysml-ir/src/scope.rs) | which definition a name means | Two packages with a `Motor`: which one, and who is told when it is unclear? |
-| 6 | [`units.rs`](../crates/sysml-core/src/units.rs) | units, their factors, and what may be added or compared | Are the factors those of the SI? Is a prefix (`m`, `k`, `M`) ever mistaken for a unit? |
-| 7 | [`quantity.rs`](../crates/sysml-core/src/quantity.rs) | numbers with a unit while a model runs | Is the unit compared before the number is used? |
-| 8 | [`one_unit.rs`](../crates/sysml-macros/src/one_unit.rs) | where compiled code converts (`kg + g`) | Can two units meet without a conversion or an error? |
-| 9 | [`expr_transpile.rs`](../crates/sysml-macros/src/expr_transpile.rs) | that a Rust expression and its SysML text mean the same | Precedence, integer division, `!`, `as`: same result on both sides, or refused? |
-| 10 | [`expr.rs`](../crates/sysml-ir/src/expr.rs) | how a SysML expression is read | Is the order of operations the one of SysML? Is anything skipped without an error? |
-| 11 | [`bfs.rs`](../crates/sysml-sim/src/bfs.rs) | which states a system can reach | When it stops early, does it say "unknown"? |
-| 12 | [`emit.rs`](../crates/sysml-emit/src/emit.rs) | the SysML text | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
+| 3 | [`readiness.rs`](../crates/sysml-analyze/src/audit/readiness.rs) | which phase the model has reached | Is there a gap that blocks no phase? |
+| 4 | [`requirement_checks.rs`](../crates/sysml-analyze/src/requirement_checks.rs) | what the audit says of a requirement that the design breaks | Can a broken or unreadable requirement end without a finding? |
+| 5 | [`verdict.rs`](../crates/sysml-ir/src/verdict.rs) | pass, fail or unknown, for every report | Does "unknown" ever turn into "pass" when results are combined? |
+| 6 | [`scope.rs`](../crates/sysml-ir/src/scope.rs) | which definition a name means | Two packages with a `Motor`: which one, and who is told when it is unclear? |
+| 7 | [`units.rs`](../crates/sysml-core/src/units.rs) | units, their factors, and what may be added or compared | Are the factors those of the SI? Is a prefix (`m`, `k`, `M`) ever mistaken for a unit? |
+| 8 | [`quantity.rs`](../crates/sysml-core/src/quantity.rs) | numbers with a unit while a model runs | Is the unit compared before the number is used? |
+| 9 | [`one_unit.rs`](../crates/sysml-macros/src/one_unit.rs) | where compiled code converts (`kg + g`) | Can two units meet without a conversion or an error? |
+| 10 | [`expr_transpile.rs`](../crates/sysml-macros/src/expr_transpile.rs) | that a Rust expression and its SysML text mean the same | Precedence, integer division, `!`, `as`: same result on both sides, or refused? |
+| 11 | [`expr.rs`](../crates/sysml-ir/src/expr.rs) | how a SysML expression is read | Is the order of operations the one of SysML? Is anything skipped without an error? |
+| 12 | [`bfs.rs`](../crates/sysml-sim/src/bfs.rs) | which states a system can reach | When it stops early, does it say "unknown"? |
+| 13 | [`emit.rs`](../crates/sysml-emit/src/emit.rs) | the SysML text | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
 
-About 7,700 lines without comments and tests. The first four are 2,000: start there if you have a morning.
+About 7,700 lines without comments and tests. The first five are 2,000: start there if you have a morning.
 
 When a file is good, sign it. When it is not, open an issue, however small.
 
