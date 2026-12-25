@@ -161,8 +161,6 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         _ if is_argument(u, holder) && u.declaration.id.name.is_none() => &[":>>", VALUE],
         _ if is_argument(u, holder) => &[VALUE],
         (_, Attribute, Holder::ActionDef | Holder::Behavior | Holder::Block) => &[VALUE],
-        // `x = 1;` in an action: reported as a whole.
-        (_, Default, Holder::Behavior | Holder::Block) => return None,
         (_, Attribute | Default, Holder::Analysis) => &[":>", ":>>", "[n]", VALUE, DEFAULT],
         (_, Attribute | Default, Holder::Calc)
             if u.prefix.direction == Some(ast::FeatureDirection::In) =>
@@ -375,10 +373,8 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
             Holder::ConnectionDef => &["ref"],
             // What a variant is stands in the definition that it names.
             Holder::PartDef if u.kind == Part && u.prefix.is_variant => &["variant"],
-            Holder::PartDef if u.kind == Part => &["individual", "ref", "ordered"],
             // `ref part target : Fan;`: what a state machine is about.
             Holder::Behavior => &["ref"],
-            _ if holder.has_parameters() => &[],
             _ => &["individual", "ref", "ordered"],
         },
         Item => &[DIRECTION],

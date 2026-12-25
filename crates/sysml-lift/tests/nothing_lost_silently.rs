@@ -243,6 +243,20 @@ fn a_negative_number_keeps_its_unit() {
     }
 }
 
+/// What the model has a place for is not reported.
+#[test]
+fn what_is_read_is_not_reported() {
+    for member in [
+        "part def Q { satisfy requirement : R { attribute :>> m = a; } }",
+        "part def Q { satisfy requirement : R { attribute :>> m { @SysmlStdBudgets::BudgetTotal { role = \"mass\"; } } } }",
+        "part def Q { individual part x : R; ref part y : R; part z : R[2] ordered; }",
+    ] {
+        let text = format!("package P {{ {member} }}");
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+        assert!(report.unsupported.is_empty(), "{member}: {:?}", report.unsupported);
+    }
+}
+
 /// What is not read at all is reported once, not again for each of its words.
 #[test]
 fn an_element_that_is_not_read_is_reported_once() {

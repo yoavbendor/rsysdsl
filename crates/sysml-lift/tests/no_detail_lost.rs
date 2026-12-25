@@ -398,6 +398,32 @@ fn a_bare_subset_belongs_to_the_member_before() {
 /// or be reported.
 const STATEMENTS: &[(&str, &[&str])] = &[
     (
+        "package P { verification def Q { @ } }",
+        &[
+            "objective : T;",
+            "objective O : T { }",
+            "objective { verify requirement : T; }",
+            "objective { verify X : T; }",
+        ],
+    ),
+    (
+        "package P { requirement def Q { @ } }",
+        &[
+            "require constraint { X > 1 }",
+            "require constraint C { X > 1 }",
+            "require constraint : T { X > 1 }",
+            "assume constraint : T { X > 1 }",
+        ],
+    ),
+    (
+        "package P { part def Q { @ } }",
+        &[
+            "assert constraint : T { X > 1 }",
+            "satisfy requirement : T;",
+            "satisfy X : T;",
+        ],
+    ),
+    (
         "package P { action def Q { @ } }",
         &[
             "if true { doc /* D */ }",
@@ -546,6 +572,8 @@ const STATEMENTS: &[(&str, &[&str])] = &[
             "#refinement dependency A to B;",
             "#refinement #Meta dependency A to B;",
             "#refinement dependency N from A to B;",
+            "#refinement dependency A to B, C;",
+            "#refinement dependency A, C to B;",
             "dependency A to B, C;",
         ],
     ),

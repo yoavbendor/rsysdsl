@@ -242,7 +242,13 @@ impl LifterCtx {
     /// Lists what the behavior reader could not place; `start` is where, when it does not know.
     fn log_dropped(&mut self, at: Place, dropped: Dropped, start: u32) {
         for (kind, known) in dropped {
-            let start = if known == 0 { start } else { known as u32 };
+            let start = match known {
+                0 => start,
+                known => {
+                    self.not_read.insert(known as u32);
+                    known as u32
+                }
+            };
             self.record(at, start, kind, "unsupported in an action or transition");
         }
     }
