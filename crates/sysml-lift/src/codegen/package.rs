@@ -58,27 +58,30 @@ pub(super) fn emit_rust_package(
     }
 
     // What the usages and nested definitions of this package may not be called.
-    let mut taken: BTreeSet<String> = pkg
-        .members
-        .iter()
-        .filter_map(defined)
-        .map(rust_name)
-        .collect();
-    taken.extend(import_definitions(&path, &taken, cx.global_defs, out));
-    taken.extend(cx.global_defs.values().map(|(_, ident, _)| ident.clone()));
-    let taken_outside = std::mem::replace(&mut cx.taken, taken);
+    let own = pkg.members.iter().filter_map(defined).map(rust_name);
+    let own: BTreeSet<String> = own.collect();
+    let taken_outside = std::mem::replace(&mut cx.taken.here, own.clone());
 
+    let (mut members, mut words) = (String::new(), BTreeSet::new());
     let mut names = BTreeSet::new();
     for m in &pkg.members {
+        let start = members.len();
         match defined(m) {
             Some(d) if !names.insert(rust_name(d)) => {
                 let why = "the package has something else of this name in Rust";
-                drop_construct((d.0, d.1, &pkg.name), Some(why), cx.dropped, out);
+                drop_construct((d.0, d.1, &pkg.name), Some(why), cx.dropped, &mut members);
             }
-            _ => member(m, pkg, &path, cx, out),
+            _ => member(m, pkg, &path, cx, &mut members),
+        }
+        // A package inside has imports of its own.
+        if !matches!(m, PackageMember::Package(_)) {
+            let is_word = |c: char| c.is_alphanumeric() || c == '_';
+            words.extend(members[start..].split(|c| !is_word(c)).map(str::to_string));
         }
     }
-    cx.taken = taken_outside;
+    cx.taken.here = taken_outside;
+    import_definitions(&path, &own, &words, cx.global_defs, out);
+    out.push_str(&members);
     let _ = writeln!(out, "}}");
 }
 
@@ -107,18 +110,19 @@ fn head(pkg: &Package, out: &mut String) {
     }
 }
 
-/// Imports the definitions of the other packages, one by one: `*` is ambiguous when two modules
-/// have the same name. Returns the names.
+/// Imports the definitions of the other packages that are in `words`, one by one: `*` is ambiguous
+/// when two modules have the same name.
 fn import_definitions(
     path: &str,
     own: &BTreeSet<String>,
+    words: &BTreeSet<String>,
     global_defs: &GlobalDefs,
     out: &mut String,
-) -> BTreeSet<String> {
+) {
     let mut imported = BTreeSet::new();
     for (name, (module, ident, category)) in global_defs {
-        if name.contains("::") {
-            continue; // referred to by its path
+        if name.contains("::") || !words.contains(ident) {
+            continue; // referred to by its path, or not at all
         }
         let is_second = global_defs.len() > 1 && name.ends_with(&kind_key("", *category));
         let is_new = !is_second && module != path && !own.contains(ident);
@@ -127,7 +131,6 @@ fn import_definitions(
         }
     }
     out.push('\n');
-    imported
 }
 
 fn member(
@@ -260,7 +263,7 @@ fn flow_def(f: &FlowDef, enums: &Enums<'_>, out: &mut String) {
 fn part_usage(u: &PartUsage, cx: &mut Context<'_, '_>, out: &mut String) {
     let redefined = u.redefines.first().map(String::as_str);
     let own = u.name.as_deref().or(redefined).unwrap_or("part");
-    let name = structure::free_name(to_pascal_ident(own), &mut cx.taken);
+    let name = cx.taken.free_name(to_pascal_ident(own));
     emit_usage("usage", u, &name, cx, out);
 }
 

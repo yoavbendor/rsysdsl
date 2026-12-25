@@ -53,15 +53,25 @@ pub(crate) fn usage_args(form: &str, u: &PartUsage) -> Vec<String> {
     args
 }
 
-/// A name that is not taken yet; it is taken afterwards.
-pub(crate) fn free_name(want: String, taken: &mut BTreeSet<String>) -> String {
-    let mut name = want.clone();
-    let mut n = 2;
-    while !taken.insert(name.clone()) {
-        name = format!("{want}{n}");
-        n += 1;
+/// The Rust names in use.
+pub(crate) struct Taken {
+    /// Those of the definitions, which any module can import.
+    pub everywhere: BTreeSet<String>,
+    /// The others of the module.
+    pub here: BTreeSet<String>,
+}
+
+impl Taken {
+    /// `want`, or that with a number, if it is taken. It is taken afterwards.
+    pub fn free_name(&mut self, want: String) -> String {
+        let mut name = want.clone();
+        let mut n = 2;
+        while self.everywhere.contains(&name) || !self.here.insert(name.clone()) {
+            name = format!("{want}{n}");
+            n += 1;
+        }
+        name
     }
-    name
 }
 
 /// Definitions by their [`Types::key`]. A key that two have is not found: which of them is meant is
@@ -110,10 +120,15 @@ pub(crate) struct Features<'a> {
 
 /// Where a path has come to.
 enum At<'a> {
-    Part(Box<PartDef>),
+    Part(&'a PartDef),
+    /// A part with something of its own in braces.
+    Body(Box<PartDef>),
     Port(&'a PortDef),
     End,
 }
+
+/// The field in Rust, where it leads, and its type.
+type Step<'a> = (String, At<'a>, String);
 
 /// A feature path in Rust, and the type at its end.
 pub(crate) struct RustPath {
@@ -223,7 +238,7 @@ impl<'a> Features<'a> {
     /// `path` as fields of the Rust structs, if they have every step of it. A feature that a
     /// part only inherits is not a field.
     pub fn resolve(&self, owner: &PartDef, path: &str) -> Option<RustPath> {
-        let mut at = At::Part(Box::new(owner.clone()));
+        let mut at = At::Part(owner);
         let mut out: Vec<String> = Vec::new();
         let mut ty = String::new();
         for name in path.split('.').map(|s| s.trim().trim_matches('\'')) {
@@ -287,67 +302,63 @@ impl<'a> Features<'a> {
                 .any(|b| self.has_field(b, name, depth + 1))
     }
 
-    fn step(&self, at: At<'a>, name: &str) -> Option<(String, At<'a>, String)> {
-        let field = to_snake_ident(name);
-        let end = |ty: &str| {
-            let ty = self.types.key(ty).to_string();
-            Some((field.clone(), At::End, ty))
-        };
+    fn step<'s>(&self, at: At<'s>, name: &str) -> Option<Step<'s>>
+    where
+        'a: 's,
+    {
         match at {
-            At::Part(p) => {
-                if let Some(a) = p
-                    .attributes
-                    .iter()
-                    .find(|a| attribute_name(a) == Some(name))
-                {
-                    return end(&format!("={}", self.enums.attribute_type(a)));
-                }
-                if let Some(i) = p.items.iter().find(|i| i.name == name) {
-                    return if i.multiplicity.is_none() {
-                        end(&i.type_name)
-                    } else {
-                        None
-                    };
-                }
-                if let Some(q) = p.ports.iter().find(|q| q.name == name) {
-                    let at = self.ports.get(self.types.key(&q.type_name));
-                    let at = at.map_or(At::End, At::Port);
-                    return Some((field, at, format!("port {}", q.type_name)));
-                }
-                let u = p.parts.iter().find(|u| {
-                    let own = u
-                        .name
-                        .as_deref()
-                        .or(u.redefines.first().map(|r| r.as_str()));
-                    own.map(last) == Some(name)
-                })?;
-                let at = self.of_usage(u);
-                let ty = u.type_names.first().cloned().unwrap_or_default();
-                let index = if is_many(&u.multiplicity) { "[0]" } else { "" };
-                Some((format!("{field}{index}"), at, format!("part {ty}")))
-            }
+            At::Part(p) => self.step_in_part(p, name),
+            At::Body(p) => self.step_in_part(&p, name),
             At::Port(p) => {
-                if let Some(a) = p
-                    .attributes
-                    .iter()
-                    .find(|a| attribute_name(a) == Some(name))
-                {
-                    return end(&format!("={}", self.enums.attribute_type(a)));
+                let mut attributes = p.attributes.iter();
+                if let Some(a) = attributes.find(|a| attribute_name(a) == Some(name)) {
+                    return self.last_step(name, &format!("={}", self.enums.attribute_type(a)));
                 }
-                end(&p.items.iter().find(|i| i.name == name)?.type_name)
+                self.last_step(name, &p.items.iter().find(|i| i.name == name)?.type_name)
             }
             At::End => None,
         }
     }
 
+    /// A step to a value, which has nothing inside.
+    fn last_step(&self, name: &str, ty: &str) -> Option<Step<'a>> {
+        let ty = self.types.key(ty).to_string();
+        Some((to_snake_ident(name), At::End, ty))
+    }
+
+    fn step_in_part(&self, p: &PartDef, name: &str) -> Option<Step<'a>> {
+        let mut attributes = p.attributes.iter();
+        if let Some(a) = attributes.find(|a| attribute_name(a) == Some(name)) {
+            return self.last_step(name, &format!("={}", self.enums.attribute_type(a)));
+        }
+        if let Some(i) = p.items.iter().find(|i| i.name == name) {
+            let is_one = i.multiplicity.is_none();
+            return is_one.then(|| self.last_step(name, &i.type_name))?;
+        }
+        let field = to_snake_ident(name);
+        if let Some(q) = p.ports.iter().find(|q| q.name == name) {
+            let at = self.ports.get(self.types.key(&q.type_name));
+            let at = at.map_or(At::End, At::Port);
+            return Some((field, at, format!("port {}", q.type_name)));
+        }
+        let u = p.parts.iter().find(|u| {
+            let redefined = u.redefines.first().map(|r| r.as_str());
+            u.name.as_deref().or(redefined).map(last) == Some(name)
+        })?;
+        let at = self.of_usage(u);
+        let ty = u.type_names.first().cloned().unwrap_or_default();
+        let index = if is_many(&u.multiplicity) { "[0]" } else { "" };
+        Some((format!("{field}{index}"), at, format!("part {ty}")))
+    }
+
     fn of_usage(&self, u: &PartUsage) -> At<'a> {
         if u.has_body() {
-            return At::Part(Box::new(PartDef::of_usage(u, "")));
+            return At::Body(Box::new(PartDef::of_usage(u, "")));
         }
         let ty = u.type_names.first();
         let ty = ty.map(|t| self.variation_base(t).unwrap_or(t));
         let def = ty.and_then(|t| self.parts.get(self.types.key(t)));
-        def.map_or(At::End, |d| At::Part(Box::new((*d).clone())))
+        def.map_or(At::End, At::Part)
     }
 
     /// What the choices of a variation have in common.
@@ -531,9 +542,9 @@ pub(crate) fn requirement_binding(b: &RequirementBinding) -> String {
 }
 
 /// `#[sysml::attr(..)] pub const NAME: f64 = 5.0;`
-pub(crate) fn constant(a: &AttributeUsage, attr: &str, taken: &mut BTreeSet<String>) -> String {
+pub(crate) fn constant(a: &AttributeUsage, attr: &str, taken: &mut Taken) -> String {
     let name = attribute_name(a).unwrap_or("value");
-    let ident = free_name(to_snake_ident(name).to_uppercase(), taken);
+    let ident = taken.free_name(to_snake_ident(name).to_uppercase());
     let number = a.value.as_deref().map(|v| (v, v.parse::<f64>()));
     let (ty, value) = match (a.type_name.as_deref(), number) {
         (Some("Boolean"), Some((v @ ("true" | "false"), _))) => ("bool", v.to_string()),

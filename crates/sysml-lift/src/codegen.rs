@@ -215,13 +215,17 @@ pub fn generate_rust_dsl_with_drops(
         emit_external_stubs(&external_stubs, &mut out);
     }
 
+    let definitions = global_defs.values();
     let mut cx = Context {
         behaviors: &Behaviors::new(model, types),
         features: &Features::new(model, types),
         global_defs: &global_defs,
         types,
         has_stubs: !external_stubs.is_empty(),
-        taken: BTreeSet::new(),
+        taken: structure::Taken {
+            everywhere: definitions.map(|(_, ident, _)| ident.clone()).collect(),
+            here: BTreeSet::new(),
+        },
         dropped: &mut dropped,
     };
     for pkg in &model.packages {
@@ -736,7 +740,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
     form.requirements = requirement_bodies(&p.requirements, &owner, cx, out);
     let mut nested = Vec::new();
     for ad in &p.attribute_defs {
-        let name = structure::free_name(to_pascal_ident(&ad.name), &mut cx.taken);
+        let name = cx.taken.free_name(to_pascal_ident(&ad.name));
         emit_features_def(
             "attribute_def inline",
             ad,
@@ -748,7 +752,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
         nested.push(name);
     }
     for ed in &p.enum_defs {
-        let name = structure::free_name(to_pascal_ident(&ed.name), &mut cx.taken);
+        let name = cx.taken.free_name(to_pascal_ident(&ed.name));
         emit_rust_enum_def(ed, Some(&name), out);
         nested.push(name);
     }
@@ -762,7 +766,7 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
             .as_deref()
             .or(sub.redefines.first().map(|r| r.as_str()));
         let name = format!("{owner}{}", to_pascal_ident(own.unwrap_or("part")));
-        let name = structure::free_name(name, &mut cx.taken);
+        let name = cx.taken.free_name(name);
         emit_usage("inline", sub, &name, cx, out);
         form.bodies.insert(i, name);
     }
@@ -821,10 +825,9 @@ fn emit_portion(
     out: &mut String,
 ) -> String {
     let usage = p.as_usage();
-    let name = structure::free_name(
-        format!("{owner}{}", to_pascal_ident(&p.name)),
-        &mut cx.taken,
-    );
+    let name = cx
+        .taken
+        .free_name(format!("{owner}{}", to_pascal_ident(&p.name)));
     let kind = match p.kind {
         PortionKind::Snapshot => "snapshot",
         PortionKind::Timeslice => "timeslice",
@@ -986,8 +989,7 @@ struct Context<'a, 'm> {
     types: &'a Types,
     /// Is there a module `external_stubs`?
     has_stubs: bool,
-    /// Rust names in use in the module.
-    taken: BTreeSet<String>,
+    taken: structure::Taken,
     dropped: &'a mut Vec<RustDropped>,
 }
 

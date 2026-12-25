@@ -1,7 +1,5 @@
 //! What is said of an action where a part performs it or another action has it.
 
-use std::collections::BTreeSet;
-
 use super::*;
 use crate::codegen_behavior::{rust_name, steps_of};
 
@@ -42,13 +40,13 @@ pub(super) fn steps_in_place(
     usage: &ActionUsage,
     name: String,
     behaviors: &Behaviors<'_>,
-    taken: &mut BTreeSet<String>,
+    taken: &mut structure::Taken,
     out: &mut String,
 ) -> Result<Option<String>, String> {
     if usage.body.is_empty() {
         return Ok(None);
     }
-    let name = structure::free_name(name, taken);
+    let name = taken.free_name(name);
     let Some(list) = ActionList::steps(&usage.body) else {
         let (name, function) = behaviors.steps_in_place(&steps_of(usage, &name))?;
         out.push_str(&function);
