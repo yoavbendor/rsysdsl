@@ -6,8 +6,8 @@
 //!   times counts `n` times, and the chosen variant's own children come along (the usage is
 //!   re-typed to the variant before the tree is walked).
 //! * **Continuous axes:** `--range <Def.attr>=<lo>..<hi>` (or `<Def.part.attr>`) on any numeric
-//!   attribute that has a literal value; an optional `[unit]` on the bounds must have the same
-//!   dimension **and** symbol as the attribute (values are never converted). The range applies
+//!   attribute that has a literal value; an optional `[unit]` on the bounds is converted into that
+//!   of the attribute. The range applies
 //!   to the owning definition (every instance of it).
 //! * **Constraints:** every `require constraint` of a requirement that a part satisfies **with
 //!   bindings** (D6), split into its top-level `and` atoms, evaluated at every instance of the
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
-use sysml_core::units::parse_unit;
+use sysml_core::units::convert;
 use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, RequirementDef,
     Verdict,
@@ -47,8 +47,17 @@ pub struct RangeSpec {
     pub path: String,
     pub lo: f64,
     pub hi: f64,
-    /// Unit written on the bounds (`1.5[kg]..2.5[kg]`), checked against the attribute's.
+    /// The unit of the bounds (`1.5[kg]..2.5[kg]`), if they have one.
     pub unit: Option<String>,
+}
+
+/// `value` in the unit `to`: a bound may be written in another unit than the attribute.
+fn in_unit(value: f64, from: &str, to: &str) -> Result<f64, String> {
+    let (from, to) = (from.trim(), to.trim());
+    convert(value, from, to).ok_or_else(|| {
+        let to = if to.is_empty() { "no unit" } else { to };
+        format!("no factor converts the bound in `{from}` to `{to}`")
+    })
 }
 
 impl std::str::FromStr for RangeSpec {
@@ -84,9 +93,12 @@ impl std::str::FromStr for RangeSpec {
         };
         let (lo, ul) = num(lo)?;
         let (hi, uh) = num(hi)?;
-        if ul.is_some() && uh.is_some() && ul != uh {
-            return Err(format!("--range `{s}`: both bounds must use the same unit"));
-        }
+        let hi = match (&uh, &ul) {
+            (Some(from), Some(to)) => {
+                in_unit(hi, from, to).map_err(|e| format!("--range `{s}`: {e}"))?
+            }
+            _ => hi,
+        };
         if hi < lo {
             return Err(format!(
                 "--range `{s}`: lower bound is above the upper bound"
@@ -1290,35 +1302,20 @@ fn resolve_range(idx: &RoleIndex<'_>, r: &RangeSpec) -> Result<RangeAxis, String
             ))
         }
     };
-    if let Some(u) = &r.unit {
-        let au = a.unit.clone().unwrap_or_default();
-        let (Some(du), Some(da)) = (parse_unit(u), parse_unit(&au)) else {
-            return Err(format!(
-                "--range `{}`: cannot check unit `[{u}]` against the attribute's `{}`",
-                r.path,
-                if au.is_empty() { "(none)" } else { &au }
-            ));
-        };
-        if !du.dim.eq(da.dim) {
-            return Err(format!(
-                "--range `{}`: unit `[{u}]` has a different dimension than `{}.{attr}` [{au}]",
-                r.path, def.name
-            ));
-        }
-        if u.trim() != au.trim() {
-            return Err(format!(
-                "--range `{}`: unit `[{u}]` differs from the attribute's `[{au}]`; values are not converted, give the bounds in [{au}]",
-                r.path
-            ));
-        }
-    }
+    let bound = |v| match &r.unit {
+        Some(from) => in_unit(v, from, a.unit.as_deref().unwrap_or_default()).map_err(|e| {
+            let owner = &def.name;
+            format!("--range `{}`: {e} of `{owner}.{attr}`", r.path)
+        }),
+        None => Ok(v),
+    };
     Ok(RangeAxis {
         path: r.path.clone(),
         owner: def.name.clone(),
         attribute: attr.to_string(),
         unit: a.unit.clone(),
-        lo: r.lo,
-        hi: r.hi,
+        lo: bound(r.lo)?,
+        hi: bound(r.hi)?,
         base,
     })
 }

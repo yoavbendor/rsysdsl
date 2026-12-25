@@ -14,6 +14,7 @@ use syn::{
 };
 
 use crate::field_names::{calc_name, quoted};
+use crate::one_unit::{equal, in_unit, marked};
 use crate::util::snake_to_camel;
 
 /// Transpilation target context controlling identifier resolution and allowed callees.
@@ -269,19 +270,28 @@ impl Translator<'_> {
     }
 
     fn binary(&mut self, b: &ExprBinary) -> syn::Result<Both> {
+        let (of, how) = marked(&b.right);
         let (left, left_rust) = self.visit(&b.left)?;
-        let (right, right_rust) = self.visit(&b.right)?;
-        let (left, right) = (operand(left, &b.left), operand(right, &b.right));
+        let (right, right_rust) = self.visit(of)?;
+        let (left, right) = (operand(left, &b.left), operand(right, of));
         let op = &b.op;
         let Some((sysml_op, takes_numbers)) = operator(op) else {
             return refuse(op, "unsupported binary operator in SysML expression");
         };
-        let rust = match takes_numbers {
-            true => {
+        let rust = match (takes_numbers, how) {
+            (true, _) => {
                 let (left, right) = (self.number(left_rust), self.number(right_rust));
+                let right = in_unit(right, how);
                 quote!((#left #op #right))
             }
-            false => quote!(((#left_rust) #op (#right_rust))),
+            (false, None) => quote!(((#left_rust) #op (#right_rust))),
+            (false, Some(how)) => {
+                let is = equal(&left_rust, &right_rust, how);
+                match op {
+                    BinOp::Eq(_) => is,
+                    _ => quote!((!#is)),
+                }
+            }
         };
         Ok((format!("{left} {sysml_op} {right}"), rust))
     }
@@ -310,7 +320,9 @@ impl Translator<'_> {
             other => other,
         };
         let (then, then_rust) = self.visit(then)?;
+        let (otherwise, how) = marked(otherwise);
         let (otherwise, otherwise_rust) = self.visit(otherwise)?;
+        let otherwise_rust = in_unit(otherwise_rust, how);
         Ok((
             format!("if {cond} ? {then} else {otherwise}"),
             quote!(if #cond_rust { #then_rust } else { #otherwise_rust }),

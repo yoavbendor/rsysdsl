@@ -2,14 +2,36 @@ error[E0080]: evaluation panicked: dimension mismatch in `>`: `event.cavity_temp
   --> tests/ui/bad_guard_dimension.rs:24:17
    |
 24 |         guard = event.cavity_temp > subject.max_rf_power,
-   |                 ^^^^^ evaluation of `_` failed inside this call
+   |                 ^^^^^ evaluation of `OvenMode::step_with::CONVERSION` failed inside this call
    |
-note: inside `assert_same_unit`
+note: inside `Conversion::between`
   --> $RUST/core/src/panic.rs
    |
    = note: the failure occurred here
    |
-  ::: $WORKSPACE/crates/sysml-core/src/units.rs
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
    |
-   |         panic!("{}", m.as_str());
-   |         ------------------------ in this macro invocation
+   |             panic!("{}", message.as_str());
+   |             ------------------------------ in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/bad_guard_dimension.rs:24:17
+   |
+24 |         guard = event.cavity_temp > subject.max_rf_power,
+   |                 ^^^^^
+
+error[E0080]: evaluation panicked: dimension mismatch in `>`: `event.cavity_temp` [K] has dimension K, but `subject.max_rf_power` [W] has dimension kg*m^2*s^-3 (both sides of comparisons, `+` and `-` must have the same dimension)
+  --> tests/ui/bad_guard_dimension.rs:24:17
+   |
+24 |         guard = event.cavity_temp > subject.max_rf_power,
+   |                 ^^^^^ evaluation of `<OvenMode as sysml_dsl::prelude::SysmlMachine>::react::CONVERSION` failed inside this call
+   |
+note: inside `Conversion::between`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |             panic!("{}", message.as_str());
+   |             ------------------------------ in this macro invocation

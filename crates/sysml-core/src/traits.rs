@@ -84,8 +84,6 @@ pub struct UnitOfField {
     pub unit: &'static str,
     /// SysML has it as a quantity (`:> ISQ::duration`), not as a number with a note of its unit.
     pub is_quantity: bool,
-    /// A `f64` or another plain number in Rust, not a `Quantity`, which knows its unit.
-    pub is_plain: bool,
 }
 
 /// The unit of `field`, or `""`.
@@ -182,6 +180,8 @@ pub trait EvaluableRequirement: SysmlRequirementCore {
 /// Zero-alloc compile-time marker trait for modeled `#[sysml::calc]` functions.
 pub trait SysmlCalcCore: 'static {
     const SYSML_NAME: &'static str;
+    /// The unit of the number it returns, as far as its body says.
+    const RESULT: crate::units::DimVal<'static> = crate::units::DimVal::UNKNOWN;
 }
 
 /// Compile-time specialization witness (`Sub :> Base`).

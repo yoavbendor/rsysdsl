@@ -3,14 +3,11 @@
 //! ones (`target.bootTimeS`); the types they name tell, when the model is built, the real ones.
 
 use proc_macro2::{TokenStream, TokenTree};
-use quote::{quote, quote_spanned, ToTokens};
-use syn::spanned::Spanned;
-use syn::{
-    Attribute, BinOp, Expr, ExprLit, Fields, ItemStruct, Lit, LitStr, Member, Meta, Path, Type,
-};
+use quote::{quote, ToTokens};
+use syn::{Attribute, Expr, ExprLit, Fields, ItemStruct, Lit, LitStr, Meta, Path, Type};
 
 use crate::units_check::field_units;
-use crate::util::{element_name, is_quantity_type, is_sysml_attr, snake_to_camel, RefName};
+use crate::util::{element_name, is_sysml_attr, snake_to_camel, RefName};
 
 /// `event` is a word of SysML: in an expression it is `'event'`.
 pub fn quoted(name: &str) -> String {
@@ -35,13 +32,11 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
                 .iter()
                 .find(|(n, unit)| *n == field && !unit.is_empty());
             if let Some((_, unit)) = unit {
-                let is_plain = !is_quantity_type(&f.ty);
                 units.push(quote!(::sysml_dsl::core_contracts::UnitOfField {
                     field: #field,
                     sysml: #sysml,
                     unit: #unit,
                     is_quantity: #quantities,
-                    is_plain: #is_plain,
                 }));
             }
             if let Some(name) = name.filter(|n| *n != written) {
@@ -129,6 +124,11 @@ impl Roots {
             .extend(ty.map(|ty| (sysml.to_string(), ty.clone())));
     }
 
+    pub fn type_of(&self, sysml: &str) -> Option<&Path> {
+        let found = self.types.iter().find(|(root, _)| root == sysml);
+        found.map(|(_, ty)| ty)
+    }
+
     /// A parameter, if its type is a modeled one.
     pub fn add_param(&mut self, sysml: &str, ty: &Type) {
         let ty = match ty {
@@ -147,37 +147,6 @@ impl Roots {
             |(root, ty)| quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS)),
         );
         quote!(::sysml_dsl::ir::after_text(#text, #unit, &[#(#roots),*]))
-    }
-
-    /// Checks that the fields `time` is a sum of are in seconds.
-    pub fn check_seconds(&self, time: &Expr, checks: &mut Vec<TokenStream>) {
-        match time {
-            Expr::Binary(b) if matches!(b.op, BinOp::Add(_) | BinOp::Sub(_)) => {
-                self.check_seconds(&b.left, checks);
-                self.check_seconds(&b.right, checks);
-            }
-            Expr::Paren(p) => self.check_seconds(&p.expr, checks),
-            Expr::Field(f) => {
-                let (Expr::Path(root), Member::Named(field)) = (&*f.base, &f.member) else {
-                    return;
-                };
-                let root = match root.path.is_ident("subject") {
-                    true => "target",
-                    false => "payload",
-                };
-                let name = field.to_string();
-                let known = self.types.iter().find(|(r, _)| r == root);
-                checks.extend(known.map(|(_, ty)| {
-                    quote_spanned! {f.span()=>
-                        const _: () = ::sysml_dsl::core_contracts::assert_in_seconds(
-                            <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS,
-                            #name,
-                        );
-                    }
-                }));
-            }
-            _ => {}
-        }
     }
 
     /// Code for the SysML of a path between two [`PATH`].

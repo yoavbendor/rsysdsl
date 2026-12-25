@@ -44,10 +44,10 @@ note: required by a bound in `sysml_dsl::sysml_core::numbers::divides`
    |                         ^^^^^^^ required by this bound in `divides`
 
 error[E0277]: a whole number is divided: Rust drops the rest (7 / 2 is 3), SysML does not (3.5)
-  --> tests/ui/whole_number_division.rs:26:20
+  --> tests/ui/whole_number_division.rs:26:5
    |
 26 |     batch.items /= 2;
-   |                    ^ this is `{integer}`
+   |     ^^^^^ this is `{integer}`
    |
    = help: the trait `Divides` is not implemented for `{integer}`
    = note: write `a as f64 / b as f64`; to drop the rest, `(a as f64 / b as f64).floor() as u32`

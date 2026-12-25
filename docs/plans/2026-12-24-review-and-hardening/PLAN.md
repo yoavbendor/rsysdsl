@@ -171,6 +171,13 @@ the code, and a field that is a plain `f64` has nothing at run time that tells i
 `500 [g] <= 1 [kg]` is true by itself, so there the evaluator converts too. Not seen: the unit of a field
 two levels down (`rover.battery.charge`), because a macro cannot look up the type of `battery`.
 
+**Changed since, by the owner's decision (section 6):** Rust code converts too. The compiler finds the factor and
+refuses only what has none (`°C` with `K`, whole numbers); the SysML text keeps the formula as written. The
+agreement test now mixes `kg` with `g` and `s` with `min`. It found that the evaluator took an attribute without a
+unit for one with an unknown unit, so that `mass * share + 300 [g]` was added without a factor. The library's
+`ThermalMass` had its temperature as a plain number; it is in `°C` now. Still open: a parameter that is a plain
+`f64` has no unit in Rust, while the evaluator knows the one of the argument.
+
 **What 1.5 and 1.7 found**, all fixed, each with a test:
 
 - `if c { a } else { b } + 1` was written as `if c ? a else b + 1`, where `else` takes the `+ 1`.
@@ -328,11 +335,11 @@ Until phase 1 is done, do not use its verdicts for a decision that matters witho
 
 ## 6. Decisions for the owner
 
-1. **Mixed units:** refuse now and convert later (recommended), or refuse for good?
+1. ~~**Mixed units:** refuse now and convert later, or refuse for good?~~ Converted, also in compiled Rust.
 2. ~~**Old builder (F8)**~~: deleted.
 3. ~~**`tools/small_model_eval`**~~, an older route to a first model: archived, see [ARCHIVE.md](../../ARCHIVE.md).
 4. ~~**Finished plans and trials**~~: archived, see [ARCHIVE.md](../../ARCHIVE.md).
-5. **A human reviewer** for the trusted core: is there someone who could do it?
+5. **A human reviewer** for the trusted core: not known yet (asked 2026-12-25).
    The guide for them: [HUMAN_REVIEW.md](../../HUMAN_REVIEW.md).
 
 ## 7. Rerunning the probes

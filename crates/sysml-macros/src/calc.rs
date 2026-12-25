@@ -330,13 +330,12 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     let marker = format_ident!("__sysml_calc_marker_{}", func.sig.ident);
     let probe = calc_probe_supported(&func).then(|| probe_impl(&func, &marker, &name, &reflect));
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
-    let unit_checks = crate::units_check::body_unit_asserts(&func.sig, &func.block)?;
+    let unit = crate::one_unit::body(&func.sig, &mut func.block)?;
     *func.block = crate::numbers::checked(*func.block);
     let callees = &body.callees;
     let CalcBody { params, locals, .. } = &body;
     Ok(quote! {
         #func
-        #unit_checks
 
         #[doc(hidden)]
         #[allow(non_camel_case_types)]
@@ -349,6 +348,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
 
         impl ::sysml_dsl::core_contracts::SysmlCalcCore for #marker {
             const SYSML_NAME: &'static str = #name;
+            const RESULT: ::sysml_dsl::core_contracts::units::DimVal<'static> = #unit;
         }
 
         #reflect
@@ -447,6 +447,8 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
         )])
         .trim_start_matches("feature.")
     )));
+    let rate = quote!(#name(#(#args),*).to_scalar());
+    let rate = crate::one_unit::rate(rate, &name.clone().into(), &part, &field);
     let step = quote! {
         #[doc = #doc]
         #[allow(clippy::all)]
@@ -455,7 +457,7 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
             let start = #subject.#field.to_scalar();
             let end = ::sysml_dsl::ir::integrate(start, dt_s, |x| {
                 #subject.#field.set_scalar(x);
-                #name(#(#args),*).to_scalar()
+                #rate
             });
             #subject.#field.set_scalar(end);
         }

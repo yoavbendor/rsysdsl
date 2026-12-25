@@ -1,6 +1,6 @@
 # Functions over 60 lines. The list may only shrink: scripts/long-functions.py --update
 sysml-analyze/src/audit.rs apply_maturity 95
-sysml-analyze/src/audit.rs audit_report 343
+sysml-analyze/src/audit.rs audit_report 342
 sysml-analyze/src/blast_radius.rs blast_radius 640
 sysml-analyze/src/blast_radius.rs render_blast_radius_markdown 112
 sysml-analyze/src/blast_radius.rs walk_part_usage 83
@@ -15,9 +15,9 @@ sysml-analyze/src/codependence.rs render_codependence_markdown 87
 sysml-analyze/src/design_space.rs DesignSpace::eval_at 156
 sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 98
 sysml-analyze/src/design_space.rs DesignSpace::new 195
-sysml-analyze/src/design_space.rs resolve_range 80
-sysml-analyze/src/expr_eval.rs Evaluator::binary 97
-sysml-analyze/src/expr_eval.rs Evaluator::eval 90
+sysml-analyze/src/design_space.rs resolve_range 65
+sysml-analyze/src/expr_eval.rs Evaluator::binary 88
+sysml-analyze/src/expr_eval.rs Evaluator::eval 76
 sysml-analyze/src/expr_eval.rs check 188
 sysml-analyze/src/ir_validate.rs validate 81
 sysml-analyze/src/layer_proposal.rs layers 77
@@ -72,7 +72,6 @@ sysml-cli/src/net_serve.rs run_server 69
 sysml-cli/src/scaffold.rs add_workspace_member 61
 sysml-cli/src/scaffold.rs scaffold_with 124
 sysml-cli/src/scaffold.rs split_lib_layers 77
-sysml-core/src/units.rs assert_bind_units 64
 sysml-emit/src/behavior.rs emit_node 110
 sysml-emit/src/emit.rs emit_attribute_usage 146
 sysml-emit/src/emit.rs emit_part_def 173
@@ -93,7 +92,7 @@ sysml-lift/src/codegen.rs rust_pl_attr 65
 sysml-lift/src/codegen_behavior.rs Code::step 98
 sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
-sysml-macros/src/action_fn.rs expand 82
+sysml-macros/src/action_fn.rs expand 81
 sysml-macros/src/analysis.rs expand_analysis 135
 sysml-macros/src/behavior.rs expand_action 141
 sysml-macros/src/behavior.rs expand_state_struct 102

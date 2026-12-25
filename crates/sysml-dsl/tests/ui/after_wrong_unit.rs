@@ -3,8 +3,8 @@ use sysml_dsl::prelude::*;
 #[sysml::part]
 #[derive(Debug, Clone)]
 pub struct Boiler {
-    #[sysml::attr(unit = "min")]
-    pub delay: f64,
+    #[sysml::attr(unit = "W")]
+    pub power: f64,
     #[sysml::attr(unit = "s")]
     pub patience: f64,
 }
@@ -12,8 +12,8 @@ pub struct Boiler {
 #[sysml::state(subject = Boiler)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoilerState {
-    // minutes would run as seconds
-    #[sysml::transition(after = subject.patience + subject.delay, to = Ready)]
+    // watts would run as seconds
+    #[sysml::transition(after = subject.patience + subject.power, to = Ready)]
     Heating,
     Ready,
 }

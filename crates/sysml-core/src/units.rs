@@ -529,9 +529,28 @@ pub const fn convert(value: f64, from: &str, to: &str) -> Option<f64> {
     };
     match (f.scale, t.scale) {
         (Some(_), Some(_)) if !f.dim.eq(t.dim) => None,
-        (Some(a), Some(b)) if a == b => Some(value),
-        (Some(a), Some(b)) => Some(value * a / b),
+        (Some(a), Some(b)) => Some(rescale(value, a, b)),
         _ => None,
+    }
+}
+
+/// `value` of a unit of `from` base units in one of `to`. Most factors are whole numbers one way or
+/// the other, and with those the result is rounded once: 300 g are `300 / 1000` kg.
+pub const fn rescale(value: f64, from: f64, to: f64) -> f64 {
+    match (whole(from / to), whole(to / from)) {
+        (Some(factor), _) => value * factor,
+        (_, Some(factor)) => value / factor,
+        _ => value * from / to,
+    }
+}
+
+/// `x` if it is a whole number, but for the rounding of a division.
+const fn whole(x: f64) -> Option<f64> {
+    let nearest = (x + 0.5) as u64 as f64;
+    if nearest > 0.0 && (x - nearest).abs() <= 1e-12 * x {
+        Some(nearest)
+    } else {
+        None
     }
 }
 
@@ -679,11 +698,29 @@ impl<'a> DimVal<'a> {
         }
     }
 
-    /// `a + b`, `a - b`, `if c { a } else { b }` (assumes that both are in one unit).
+    /// `a + b`, `a - b`, `if c { a } else { b }` (assumes that both are in one unit). A side whose
+    /// unit is not known has to be in that of the other one.
     pub const fn add(self, o: Self) -> Self {
+        let (left, o) = (self.beside(o), o.beside(self));
+        left.sum(o)
+    }
+
+    const fn sum(self, o: Self) -> Self {
         match (self.kind, o.kind) {
-            (DimKind::Unknown, _) | (_, DimKind::Unknown) => DimVal::UNKNOWN,
-            (DimKind::Wildcard, _) => o,
+            (DimKind::Known, _) => self,
+            (_, DimKind::Known) | (DimKind::Wildcard, _) => o,
+            _ => self,
+        }
+    }
+
+    /// A literal beside `o`: it is in the unit of `o` (`mass <= 5.0`), but beside a ratio of two
+    /// values a number and nothing else (`load / limit <= 0.5`, also for grams and kilograms).
+    const fn beside(self, o: Self) -> Self {
+        let is_ratio = matches!(o.kind, DimKind::Known) && o.label.is_empty();
+        match self.kind {
+            DimKind::Wildcard if is_ratio && o.unit.dim.is_dimensionless() => {
+                DimVal::known(NO_UNIT)
+            }
             _ => self,
         }
     }
@@ -695,8 +732,8 @@ impl<'a> DimVal<'a> {
 
     /// `true` unless the numbers of both sides are known to be in different units of one dimension.
     pub const fn same_scale(self, o: Self) -> bool {
-        !self.both_known(o)
-            || bytes_eq(self.label.as_bytes(), o.label.as_bytes())
+        !self.beside(o).both_known(o.beside(self))
+            || !self.label.is_empty() && bytes_eq(self.label.as_bytes(), o.label.as_bytes())
             || self.unit.same_scale(o.unit)
             // `t1 - t2` of two temperatures in °C: a difference, which has no zero to disagree on.
             || (self.unit.scale.is_none() || o.unit.scale.is_none())
@@ -809,8 +846,8 @@ const fn push_side(m: MsgBuf, src: &str, v: DimVal) -> MsgBuf {
     m.push(" has dimension ").push_dim(v.unit.dim)
 }
 
-/// Why the numbers of the two sides cannot be compared or added, or `None` if they can.
-/// Used by the macros where they know the units, and by `const` assertions elsewhere.
+/// Why the two sides cannot be compared or added, or `None` if they can, after a conversion if
+/// need be. Used by the macros where they know the units, and by [`crate::one_unit`] elsewhere.
 pub const fn unit_mismatch(
     op: &str,
     lsrc: &str,
@@ -821,15 +858,13 @@ pub const fn unit_mismatch(
     if !l.compatible(r) {
         return Some(dimension_message(op, lsrc, l, rsrc, r));
     }
-    if l.same_scale(r) {
+    if l.same_scale(r) || l.unit.scale.is_some() && r.unit.scale.is_some() {
         return None;
     }
     let m = MsgBuf::new().push("mixed units in `").push(op).push("`: ");
     let m = push_unit(m, lsrc, l).push(", but ");
     let m = push_unit(m, rsrc, r);
-    Some(m.push(
-        " (the numbers are used as they are, never converted)\nhelp: declare both in one unit, and convert where a value comes from: `default = 500.0 * G`",
-    ))
+    Some(m.push(", and no factor converts one to the other\nhelp: declare both in one unit"))
 }
 
 const fn push_unit(m: MsgBuf, src: &str, v: DimVal) -> MsgBuf {
@@ -852,21 +887,12 @@ const fn dimension_message(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVa
     m.push(" (both sides of comparisons, `+` and `-` must have the same dimension)")
 }
 
-/// `const` assertion for one comparison, `+`, `-` or assignment in a guard, an action or a calc:
-/// a compile error when the two sides are not in one unit.
-pub const fn assert_same_unit(op: &str, lsrc: &str, l: DimVal, rsrc: &str, r: DimVal) {
-    if let Some(m) = unit_mismatch(op, lsrc, l, rsrc, r) {
-        panic!("{}", m.as_str());
-    }
-}
-
 /// `const` assertion for one `#[sysml::satisfy(..., bind(req_attr = design))]` entry (C3 / D6).
 ///
 /// `req_unit` / `design_unit` are the checked units (`""` = not checkable: no unit, `tbd_unit`,
 /// `custom_unit`; `"1"` = dimensionless). `design_unit == "*"` is a dimensionless amount (a
 /// `budget(cost)` total): the requirement side must be dimensionless or not checkable. Rules:
-/// both sides checkable and of the same dimension *and* the same unit symbol (values are never
-/// scale-converted, as in the compiled constraint code), or neither side checkable.
+/// both sides checkable and in units that a factor converts, or neither side checkable.
 pub const fn assert_bind_units(
     req_src: &str,
     req_unit: &'static str,
@@ -913,21 +939,7 @@ pub const fn assert_bind_units(
     if !rk {
         return;
     }
-    if !r.compatible(d) {
-        let m = dimension_message("bind", req_src, r, design_src, d);
-        panic!("{}", m.as_str());
-    }
-    if !bytes_eq(req_unit.as_bytes(), design_unit.as_bytes()) {
-        let m = MsgBuf::new()
-            .push("binding `")
-            .push(req_src)
-            .push(" = ")
-            .push(design_src)
-            .push("`: units `")
-            .push(req_unit)
-            .push("` and `")
-            .push(design_unit)
-            .push("` differ; values are never converted, declare the same unit symbol on both");
+    if let Some(m) = unit_mismatch("bind", req_src, r, design_src, d) {
         panic!("{}", m.as_str());
     }
 }
@@ -1144,30 +1156,23 @@ mod tests {
     }
 
     #[test]
-    fn numbers_in_two_units_do_not_mix() {
+    fn only_units_without_a_factor_do_not_mix() {
         let mixed = |a, b| {
             unit_mismatch("<=", "a", DimVal::from_unit(a), "b", DimVal::from_unit(b)).is_some()
         };
-        assert!(
-            mixed("g", "kg")
-                && mixed("kg", "g")
-                && mixed("°C", "K")
-                && mixed("ms", "s")
-                && mixed("eV", "J")
-        );
+        assert!(mixed("°C", "K") && mixed("K", "°C") && mixed("dB", "%"));
+        assert!(!mixed("g", "kg") && !mixed("ms", "s") && !mixed("eV", "J"));
         assert!(!mixed("W", "J/s") && !mixed("°C", "°C") && !mixed("°", "deg"));
     }
 
     #[test]
-    #[should_panic(expected = "mixed units in `<=`")]
-    fn the_assertion_refuses_a_mix() {
-        assert_same_unit(
-            "<=",
-            "a",
-            DimVal::from_unit("g"),
-            "b",
-            DimVal::from_unit("kg"),
-        );
+    fn a_rescaled_number_is_the_nearest_one() {
+        assert_eq!(rescale(300.0, 1e-3, 1.0), 0.3);
+        assert_eq!(rescale(0.3, 1.0, 1e-3), 300.0);
+        assert_eq!(rescale(0.1, 7.0, 7.0), 0.1);
+        assert_eq!(convert(1.1, "us", "ns"), Some(1100.0));
+        assert_eq!(convert(3.6, "km/h", "m/s"), Some(1.0));
+        assert_eq!(rescale(3.0, 2.0, 3.0), 2.0);
     }
 
     #[test]
@@ -1216,11 +1221,12 @@ mod tests {
             m.mul(none),
             none.div(m),
             m.div(none),
-            none.add(m),
-            m.add(none),
+            none.add(n),
+            n.add(none),
         ] {
             assert_eq!(unknown.kind, DimKind::Unknown);
         }
+        assert_eq!((none.add(m), m.add(none)), (m, m));
     }
 
     #[test]
@@ -1234,20 +1240,33 @@ mod tests {
             DimVal::known(parse_unit("m").unwrap()),
         );
         assert!(!km.same_scale(area));
-        let said = unit_mismatch("+", "a", km, "b * c", area).unwrap();
-        assert!(said
-            .as_str()
-            .contains("`a` is in [km], but `b * c` is in another multiple of m"));
+        assert!(!DimVal::known(km.unit).same_scale(area));
+        assert!(unit_mismatch("+", "a", km, "b * c", area).is_none());
+        let said = unit_mismatch(
+            "+",
+            "a",
+            c,
+            "b * c",
+            DimVal::known(k.unit.mul(area.unit).div(area.unit)),
+        );
+        assert!(said.is_none());
     }
 
     #[test]
-    fn a_binding_needs_one_unit_on_both_sides() {
+    fn a_binding_needs_units_that_a_factor_converts() {
         let refused = |required: &'static str, design: &'static str| {
             let said =
                 std::panic::catch_unwind(|| assert_bind_units("r", required, "d", design)).err()?;
             said.downcast_ref::<String>().cloned()
         };
-        for (required, design) in [("kg", "kg"), ("", ""), ("1", "*"), ("", "*"), ("1", "1")] {
+        for (required, design) in [
+            ("kg", "kg"),
+            ("kg", "g"),
+            ("", ""),
+            ("1", "*"),
+            ("", "*"),
+            ("1", "1"),
+        ] {
             assert_eq!(refused(required, design), None, "{required} = {design}");
         }
         for (required, design, why) in [
@@ -1255,7 +1274,7 @@ mod tests {
             ("kg", "", "`d` declares no checkable unit"),
             ("", "kg", "`r` declares no checkable unit"),
             ("kg", "m", "dimension mismatch"),
-            ("kg", "g", "units `kg` and `g` differ"),
+            ("°C", "K", "no factor converts"),
         ] {
             let said = refused(required, design).expect(why);
             assert!(said.contains(why), "{said}");

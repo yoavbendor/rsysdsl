@@ -50,9 +50,9 @@ help: the following other types implement trait `InSeconds`
 ...
    | impl InSeconds for Quantity<f64> {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Quantity`
-note: required by a bound in `sysml_dsl::sysml_core::seconds_unit`
+note: required by a bound in `sysml_dsl::sysml_core::time_unit`
   --> $WORKSPACE/crates/sysml-core/src/machine.rs
    |
-   | pub fn seconds_unit<S, T: InSeconds>(_: fn(&S) -> T) -> &'static str {
-   |                           ^^^^^^^^^ required by this bound in `seconds_unit`
+   | pub const fn time_unit<S, T: InSeconds>(_: fn(&S) -> T, in_unit: DimVal<'static>) -> &'static str {
+   |                              ^^^^^^^^^ required by this bound in `time_unit`
    = note: this error originates in the attribute macro `sysml::state` (in Nightly builds, run with -Z macro-backtrace for more info)

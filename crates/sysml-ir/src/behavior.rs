@@ -212,7 +212,7 @@ pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
     out.to_string()
 }
 
-/// The text of `accept after`: a number needs its unit there, a quantity has it.
+/// The text of `accept after`: a number needs its `unit` there, a quantity (`""`) has it.
 #[doc(hidden)]
 pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) -> String {
     let text = Formula::from(text);
@@ -220,9 +220,9 @@ pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) ->
         let mut fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
         fields.any(|(_, f)| f.iter().any(|f| f.is_quantity && f.sysml == n.text))
     });
-    match is_quantity {
+    match is_quantity || unit.is_empty() {
         true => text.to_string(),
-        false => text.to_string() + unit,
+        false => format!("{text} [{unit}]"),
     }
 }
 

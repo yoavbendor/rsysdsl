@@ -1,8 +1,8 @@
 //! Running a `#[sysml::state]` enum: its triggers, times, conditions and actions.
 
 use crate::quantity::Quantity;
-use crate::traits::{const_str_eq, StepOutcome, SysmlItemCore, UnitOfField};
-use crate::units::convert;
+use crate::traits::{StepOutcome, SysmlItemCore};
+use crate::units::{convert, DimVal};
 
 /// What `#[sysml::state]` generates for an enum. Use it through [`Machine`].
 pub trait SysmlMachine: Copy + PartialEq + 'static {
@@ -115,29 +115,26 @@ pub fn earliest(times: &[f64]) -> Option<f64> {
 /// A value of `after = ...`: a number of seconds, or a quantity with a unit of time.
 pub trait InSeconds {
     fn seconds(self) -> f64;
-    /// What the SysML text needs behind the value to be a duration.
-    const SYSML_UNIT: &'static str;
+    /// It says its unit itself, also in the SysML text.
+    const IS_QUANTITY: bool = false;
 }
 
 impl InSeconds for f64 {
     fn seconds(self) -> f64 {
         self
     }
-    const SYSML_UNIT: &'static str = " [s]";
 }
 
 impl InSeconds for crate::measures::Seconds {
     fn seconds(self) -> f64 {
         self.0
     }
-    const SYSML_UNIT: &'static str = " [s]";
 }
 
 impl InSeconds for u32 {
     fn seconds(self) -> f64 {
         self as f64
     }
-    const SYSML_UNIT: &'static str = " [s]";
 }
 
 impl InSeconds for Quantity<f64> {
@@ -147,25 +144,18 @@ impl InSeconds for Quantity<f64> {
             None => panic!("`after` needs a time, not a value in `{}`", self.unit),
         }
     }
-    const SYSML_UNIT: &'static str = "";
+    const IS_QUANTITY: bool = true;
 }
 
-/// The unit the value of a closure needs in SysML text.
+/// The unit that the formula of an `after` needs behind it in SysML text: `in_unit`, the one it is
+/// in, unless its value is a quantity.
 #[doc(hidden)]
-pub fn seconds_unit<S, T: InSeconds>(_: fn(&S) -> T) -> &'static str {
-    T::SYSML_UNIT
-}
-
-/// `after = subject.delay`: a plain number there is taken as seconds.
-#[doc(hidden)]
-pub const fn assert_in_seconds(units: &[UnitOfField], field: &str) {
-    let mut i = 0;
-    while i < units.len() {
-        let u = &units[i];
-        if u.is_plain && const_str_eq(u.field, field) && !const_str_eq(u.unit, "s") {
-            panic!("`after` needs seconds, and this field has another unit: give it `unit = \"s\"`, or make it a `Quantity<f64>`");
-        }
-        i += 1;
+pub const fn time_unit<S, T: InSeconds>(_: fn(&S) -> T, in_unit: DimVal<'static>) -> &'static str {
+    match in_unit.unit.scale {
+        _ if T::IS_QUANTITY => "",
+        _ if !in_unit.label.is_empty() => in_unit.label,
+        Some(1.0) => "s",
+        _ => panic!("the time of an `after` is in no unit with a name: give one an attribute of its own, in [s]"),
     }
 }
 

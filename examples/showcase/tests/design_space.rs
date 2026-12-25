@@ -96,20 +96,21 @@ fn ranges_are_dimension_checked_and_cli_limits_bind_context_totals() {
     )
     .err()
     .unwrap();
-    assert!(err.contains("different dimension"), "{err}");
-    let scaled: RangeSpec = "Battery18V5Ah.energyCapacity=100[kJ]..400[kJ]"
+    assert!(
+        err.contains("no factor converts the bound in `kg`"),
+        "{err}"
+    );
+    // 100 kJ to 0.4 MJ, in the joules of the attribute.
+    let scaled: RangeSpec = "Battery18V5Ah.energyCapacity=100[kJ]..0.4[MJ]"
         .parse()
         .unwrap();
-    let err = DesignSpace::new(
-        &model,
-        &SpaceOptions {
-            ranges: vec![scaled],
-            ..space_opts()
-        },
-    )
-    .err()
-    .unwrap();
-    assert!(err.contains("not converted"), "{err}");
+    let options = SpaceOptions {
+        ranges: vec![scaled],
+        ..space_opts()
+    };
+    let axis = &DesignSpace::new(&model, &options).unwrap().ranges[0];
+    assert_eq!((axis.lo, axis.hi), (100_000.0, 400_000.0));
+    assert!("A.b=1[kg]..2[s]".parse::<RangeSpec>().is_err());
     let no_value: RangeSpec = "ToolConfiguration.runtime=1..2".parse().unwrap();
     assert!(DesignSpace::new(
         &model,
