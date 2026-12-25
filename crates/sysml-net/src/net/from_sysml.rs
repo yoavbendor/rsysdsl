@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use sysml_dsl::ir::index::{DefRef, Index};
 use sysml_dsl::ir::names::last;
 use sysml_dsl::ir::names::unescape_path;
-use sysml_dsl::ir::scope::unique_names;
+use sysml_dsl::ir::scope::{unique_names, Scoped};
 use sysml_dsl::ir::values::{Feature, Reader, SysmlValue};
 use sysml_dsl::ir::{ConnectionUsage, FlowUsage, Model, PartUsage, SatisfyStmt};
 
@@ -52,14 +52,14 @@ impl Network {
         let is_a = |ty: &str, base: &str| ix.is_a(ty, base);
         let mut r = Reader::new(&is_a, &system);
         let mut network = Network::new(&system);
-        read_parts(&elements.parts, &mut network, &mut r);
+        read_parts(&elements.parts, &scoped, &mut network, &mut r);
         network.links = elements.links.iter().map(|l| l.read(&mut r)).collect();
         read_streams(&ix, &elements, &mut network, &mut r);
         allocate(&elements.allocations, &mut network);
         read_requirements(&ix, &elements.satisfies, &mut network, &mut r);
         Ok(FromSysml {
             network,
-            warnings: r.warnings,
+            warnings: r.warnings.iter().map(|w| scoped.readable(w)).collect(),
             defaulted: r.defaulted,
             unread: elements.unread(&system),
         })
@@ -263,7 +263,7 @@ impl Edge {
 
 /// The nodes, the time domains and everything else the system is made of. Parts of other types
 /// are not the network's.
-fn read_parts(system: &Feature, net: &mut Network, r: &mut Reader) {
+fn read_parts(system: &Feature, scoped: &Scoped, net: &mut Network, r: &mut Reader) {
     let mut parts: Vec<(&String, &Feature)> = system.kids.iter().collect();
     parts.sort_by_key(|(_, f)| f.order);
     let mut domains: Vec<GptpDomain> = Vec::new();
@@ -287,7 +287,7 @@ fn read_parts(system: &Feature, net: &mut Network, r: &mut Reader) {
         } else if is("Draft") {
             net.drafts.push(r.object(name, f));
         } else if let Some(device) = read_device(name, f, r) {
-            let type_name = f.ty.clone().unwrap_or_default();
+            let type_name = scoped.readable(f.ty.as_deref().unwrap_or(""));
             net.add_node(name, ImportedPart { type_name, device });
         }
     }
