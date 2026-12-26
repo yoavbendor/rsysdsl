@@ -7,7 +7,7 @@
 //!   `rsysdsl view --aspect <domain>` diagrams and reviews.
 
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::names::last;
+use sysml_ir::names::{last, path_root};
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef};
@@ -625,7 +625,7 @@ fn slice(model: &Model, aspect: ModelAspect) -> (Model, Vec<String>) {
                         sp.connections.retain(|conn| {
                             let ok_side = |ep: Option<&str>| -> bool {
                                 let Some(e) = ep else { return false };
-                                let root = e.split('.').next().unwrap_or(e);
+                                let root = path_root(e);
                                 kept_fields.contains(root) || own_ports.contains(root)
                             };
                             ok_side(conn.from.as_deref()) && ok_side(conn.to.as_deref())

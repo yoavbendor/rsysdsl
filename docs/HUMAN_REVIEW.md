@@ -24,9 +24,10 @@ simulators, commands) uses them, or fails where one can see it. The order is by 
 | 10 | [`expr_transpile.rs`](../crates/sysml-macros/src/expr_transpile.rs) | that a Rust expression and its SysML text mean the same | Precedence, integer division, `!`, `as`: same result on both sides, or refused? |
 | 11 | [`expr.rs`](../crates/sysml-ir/src/expr.rs) | how a SysML expression is read | Is the order of operations the one of SysML? Is anything skipped without an error? |
 | 12 | [`bfs.rs`](../crates/sysml-sim/src/bfs.rs) | which states a system can reach | When it stops early, does it say "unknown"? |
-| 13 | [`emit.rs`](../crates/sysml-emit/src/emit.rs) | the SysML text | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
+| 13 | [`structure.rs`](../crates/sysml-emit/src/structure.rs) | the SysML text of parts, ports and connections | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
+| 14 | [`requirements.rs`](../crates/sysml-emit/src/requirements.rs) | the SysML text of requirements and calculations | The same. |
 
-About 7,600 lines without comments and tests. The first five are 1,800: start there if you have a morning.
+About 6,100 lines without comments and tests. The first five are 1,600: start there if you have a morning.
 
 When a file is good, sign it. When it is not, open an issue, however small.
 
@@ -43,7 +44,7 @@ Each of these must be noticed. If one is not, that is a finding.
 
 | Do this | This must happen |
 | --- | --- |
-| Change a factor or an operator in a core file, then `cargo test --workspace` | a test fails. CI plants such bugs every week in files 2, 3, 6, 7 and 11; the ones no test notices are in [`planted-bugs.txt`](../tests/planted-bugs.txt), each with the reason |
+| Change a factor or an operator in a core file, then `cargo test --workspace` | a test fails. CI plants such bugs every week in all these files but 9; the ones no test notices are in [`planted-bugs.txt`](../tests/planted-bugs.txt), each with the reason |
 | `rsysdsl new trial --dir /tmp/trial`, then give an attribute a wrong unit, name a requirement that does not exist, or remove a port that is connected | `cargo build` refuses it and names the line |
 | Remove a `satisfy` line from it | `rsysdsl check /tmp/trial` fails and says how to fix it |
 | Misspell a name in a formula of a `.sysml` file | `rsysdsl validate --strict --stdlib FILE` fails and names it |

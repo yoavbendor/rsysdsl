@@ -188,3 +188,57 @@ fn bound_constraints_evaluate_on_design_values_and_report_unbound_evidence() {
         Some("maxWindingTempK")
     );
 }
+
+#[sysml::package(name = "UnusualNames")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod unusual_names {
+    use super::*;
+
+    /// The stroke is long enough.
+    #[sysml::requirement(id = "BIND-003")]
+    #[sysml::require_constraint(stroke >= 1.0)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Stroke {
+        #[sysml::attr(unit = "m", evidence)]
+        pub stroke: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Rod {
+        #[sysml::attr(default = 2.0, unit = "m")]
+        pub end: Quantity<f64>,
+    }
+
+    #[sysml::part]
+    #[sysml::satisfy(req = Stroke, id = "BIND-003", bind(stroke = self.rod.end))]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Piston {
+        #[sysml::part(name = "piston rod")]
+        pub rod: Rod,
+    }
+}
+
+/// `end` is a word of SysML, and `piston rod` is two: each is in quotes in the path, and still
+/// leads to its value.
+#[test]
+fn a_bound_path_quotes_its_names() {
+    use sysml_analyze::design_space::{DesignSpace, SpaceOptions};
+    let model = Model::new(vec![unusual_names::sysml_package()]);
+    let sysml = sysml_emit::emit_model(&model);
+    assert!(
+        sysml.contains("attribute :>> stroke = Piston::'piston rod'.'end';"),
+        "{sysml}"
+    );
+    let audit = sysml_analyze::audit_model_with_stdlib("names", &model, None, None, true);
+    assert!(audit.ok && audit.validation_errors == 0, "{audit:#?}");
+
+    let lifted = sysml_lift::lift_sysml_units(&[("names.sysml".to_string(), sysml)]);
+    for model in [&model, &lifted.model] {
+        let space = DesignSpace::new(model, &SpaceOptions::default()).unwrap();
+        let outcomes = space.evaluate(&space.base_point()).outcomes;
+        let verdicts: Vec<_> = outcomes.iter().map(|o| o.verdict).collect();
+        assert_eq!(verdicts, [sysml_ir::Verdict::Pass], "{outcomes:?}");
+    }
+}

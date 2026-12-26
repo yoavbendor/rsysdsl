@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, path_names};
 
 use sysml_ir::*;
 
@@ -241,7 +241,7 @@ impl<'a> Features<'a> {
         let mut at = At::Part(owner);
         let mut out: Vec<String> = Vec::new();
         let mut ty = String::new();
-        for name in path.split('.').map(|s| s.trim().trim_matches('\'')) {
+        for name in path_names(path) {
             let (field, next, t) = self.step(at, name)?;
             out.push(field);
             (at, ty) = (next, t);
@@ -534,7 +534,7 @@ pub(crate) fn requirement_binding(b: &RequirementBinding) -> String {
         (Some(role), _) => format!("budget({})", role.as_str()),
         (None, value) => {
             let path = value.as_deref().unwrap_or_default();
-            let fields: Vec<String> = path.split('.').map(to_snake_ident).collect();
+            let fields: Vec<String> = path_names(path).into_iter().map(to_snake_ident).collect();
             format!("self.{}", fields.join("."))
         }
     };

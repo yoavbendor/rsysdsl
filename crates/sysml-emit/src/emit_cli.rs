@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use sysml_ir::{is_sysml_std_package, Model, Package};
 
-use crate::emit::emit_model;
+use crate::emit::{
+    add_role_packages, add_units_package, emit_model, emit_packages_separately, emit_without_roles,
+    joined, uses_units,
+};
 
 /// Split a model into (model packages, sysml-std library packages) and emit each.
 /// Requirement references are qualified against the full model before splitting.
@@ -29,35 +32,15 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
     let full = crate::resolve::qualify_requirement_refs(model);
     let (mut std_pkgs, own): (Vec<Package>, Vec<Package>) =
         full.packages.into_iter().partition(is_sysml_std_package);
-    // Budget roles reference `SysmlStdBudget`, which travels with the std half.
-    let own_model = Model::new(own);
-    if sysml_ir::metadata::model_has_budget_roles(&own_model)
-        && !std_pkgs
-            .iter()
-            .any(|p| p.name == sysml_ir::BUDGET_METADATA_PACKAGE)
-    {
-        std_pkgs.push(sysml_ir::metadata::budget_metadata_package());
+    let own = Model::new(own);
+    // What defines the roles and units of the model half travels with the other one.
+    add_role_packages(&own, &mut std_pkgs);
+    let own = emit_without_roles(&own);
+    let mut std = emit_packages_separately(&Model::new(std_pkgs));
+    if uses_units(&own) {
+        add_units_package(&mut std);
     }
-    if sysml_ir::metadata::model_has_pl_roles(&own_model)
-        && !std_pkgs
-            .iter()
-            .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
-    {
-        std_pkgs.push(sysml_ir::product_line_metadata_package());
-    }
-    // So does `SysmlStdUnits`, when the model half uses the `Unit` metadata.
-    let own_text = crate::emit::emit_model_with(&own_model, false);
-    let std_model = Model::new(std_pkgs);
-    let mut std_text = emit_model(&std_model);
-    if crate::emit::needs_units_package(&std_model, &own_text)
-        && !std_text.contains(&format!("package {}", sysml_ir::UNITS_METADATA_PACKAGE))
-    {
-        std_text.push('\n');
-        std_text.push_str(&crate::emit::emit_package(
-            &sysml_ir::metadata::units_metadata_package(),
-        ));
-    }
-    (own_text, std_text)
+    (joined(own), joined(std))
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {

@@ -14,10 +14,6 @@ pub(super) fn is_attribute_metadata(u: &ast::Usage) -> bool {
     known.into_iter().any(|name| is_metadata_of(u, name))
 }
 
-fn is_metadata_of(u: &ast::Usage, name: &str) -> bool {
-    u.kind == ast::UsageKind::Metadata && type_of(u).is_some_and(|t| last(&t) == name)
-}
-
 impl LifterCtx {
     /// Lists the members in the body of `u` that nothing `reads`.
     pub(super) fn check_body(

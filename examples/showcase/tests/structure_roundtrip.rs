@@ -1,6 +1,7 @@
 //! SysML -> Rust -> compiled and run -> SysML: whole models keep every fact, or the generator
 //! says which one it leaves out and why.
 
+#[path = "../../../crates/sysml-lift/tests/common/mod.rs"]
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,14 +210,14 @@ fn example_px4() {
     example("px4", &px4_fmuv6x::build_cycle4_model());
 }
 
-/// `path` in `crates/`, as a model of its own.
 /// A file in `crates`, as a unit called `name`.
 fn file(name: &str, path: &str) -> (String, String) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
-    let text = std::fs::read_to_string(file).unwrap();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let text = std::fs::read_to_string(crates.join(path)).unwrap();
     (format!("{name}.sysml"), text)
 }
 
+/// The same, as a model of its own.
 fn check_file(name: &str, path: &str) {
     check_units(name, &[file(name, path)], &[]);
 }

@@ -1,6 +1,7 @@
 //! What stands where in the model, and how a requirement or a part is found by its name.
 
 use super::*;
+use sysml_ir::names::path_names;
 
 /// The type of each requirement, by the name that it is used under.
 pub(super) type Names = BTreeMap<String, String>;
@@ -246,50 +247,28 @@ pub(super) fn child_usage_to_type(
     out
 }
 
+/// The definition of the last part of `path` that is known, starting in `start_part`: `self.b.cell`.
 pub(super) fn resolve_part_path_to_def(
     start_part: Option<&PartDef>,
     path: &str,
     part_defs_by_name: &BTreeMap<String, &PartDef>,
 ) -> Option<String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return start_part.map(|p| p.name.clone());
-    }
-    let direct = last_bare(trimmed);
-    if start_part.is_none() && part_defs_by_name.contains_key(direct) {
-        return Some(direct.to_string());
-    }
-    let mut cur_def = start_part;
-    let mut segs = trimmed.split('.').peekable();
-    if segs.peek() == Some(&"self") {
-        segs.next();
-        if segs.peek().is_none() {
-            return cur_def.map(|p| p.name.clone());
-        }
-    }
-    let mut last_resolved: Option<String> = None;
-    for seg in segs {
-        let seg = seg.trim();
-        let Some(pd) = cur_def else {
+    let start = start_part.map(|p| p.name.clone());
+    let path = path.trim();
+    let path = path.strip_prefix("self.").unwrap_or(path);
+    let known = |name: &str| part_defs_by_name.get(last_bare(name)).copied();
+    let mut reached = None;
+    let mut def = start_part;
+    for part in path_names(path) {
+        let Some(owner) = def else { break };
+        let of_owner = child_usage_to_type(owner, part_defs_by_name).remove(part);
+        let Some(ty) = of_owner.or_else(|| known(part).map(|p| p.name.clone())) else {
             break;
         };
-        let cmap = child_usage_to_type(pd, part_defs_by_name);
-        if let Some(ty) = cmap.get(seg) {
-            last_resolved = Some(ty.clone());
-            cur_def = part_defs_by_name.get(ty.as_str()).copied();
-        } else if part_defs_by_name.contains_key(last_bare(seg)) {
-            let ty = last_bare(seg).to_string();
-            last_resolved = Some(ty.clone());
-            cur_def = part_defs_by_name.get(ty.as_str()).copied();
-        } else {
-            break;
-        }
+        def = known(&ty);
+        reached = Some(ty);
     }
-    last_resolved.or_else(|| {
-        if part_defs_by_name.contains_key(direct) {
-            Some(direct.to_string())
-        } else {
-            start_part.map(|p| p.name.clone())
-        }
-    })
+    reached
+        .or_else(|| known(path).map(|p| p.name.clone()))
+        .or(start)
 }

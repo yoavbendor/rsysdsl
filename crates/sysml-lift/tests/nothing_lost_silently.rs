@@ -254,20 +254,91 @@ fn a_negative_number_keeps_its_unit() {
         ("(a + b) [ms]", ("a + b", Some("ms"))),
         ("-(a + b) [ms]", ("-(a + b) [ms]", None)),
         ("1 [ms] + 2 [s]", ("1 [ms] + 2 [s]", None)),
+        ("5 [m^-1]", ("5", Some("m^-1"))),
+        ("5 ['a b']", ("5", Some("a b"))),
+        ("5 ['a::b']", ("5", Some("'a::b'"))),
+        ("5 [\"m\"]", ("5 [\"m\"]", None)),
+        ("5 [m * f(2)]", ("5 [m * f(2)]", None)),
     ] {
-        let text = format!("package P {{ part def D {{ attribute x = {value}; }} }}");
-        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
-        let sysml_ir::PackageMember::PartDef(d) = &report.model.packages[0].members[0] else {
-            panic!("{:?}", report.model);
-        };
-        let x = &d.attributes[0];
+        let x = &part_def(&format!("attribute x = {value};")).attributes[0];
         let found = (x.value.as_deref().unwrap(), x.unit.as_deref());
         assert_eq!(found, expected, "{value}");
     }
 }
 
+/// The part definition with these members.
+fn part_def(members: &str) -> sysml_ir::PartDef {
+    let text = format!("package P {{ part def D {{ {members} }} }}");
+    let mut report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+    match report.model.packages[0].members.remove(0) {
+        sysml_ir::PackageMember::PartDef(d) => d,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An attribute with a name that our metadata has too is still an attribute.
+#[test]
+fn only_metadata_is_read_as_metadata() {
+    let outer = |inner: &str| part_def(&format!("attribute a {{ {inner} }}")).attributes[0].clone();
+    let role = "Role { role = \"mass\"; aggregate = true; }";
+    let unit = "Unit { symbol = \"kg\"; }";
+
+    let a = outer(&format!("@Budget{role} @{unit}"));
+    assert_eq!(a.budget_role, Some(sysml_ir::BudgetRole::Mass));
+    assert_eq!((a.budget_aggregate, a.unit.as_deref()), (true, Some("kg")));
+
+    let a = outer(&format!("attribute r : Budget{role} attribute u : {unit}"));
+    assert_eq!(a.budget_role, None);
+    assert_eq!((a.budget_aggregate, a.unit.as_deref()), (false, None));
+}
+
+/// The name of a performed action, its type and what it means stand in the action, not in its details.
+#[test]
+fn a_performed_action_has_details_only_with_more_in_it() {
+    for (action, has_details) in [
+        ("perform action a;", false),
+        ("perform action a : A;", false),
+        ("perform act;", false),
+        ("perform action :>> a;", false),
+        ("perform action a { in x = 1; }", true),
+    ] {
+        let performed = &part_def(action).performs[0];
+        assert_eq!(performed.detail.is_some(), has_details, "{action}");
+    }
+}
+
+/// `end a ::> b;` is the end of a connection. Anything more than that isn't: it is listed.
+#[test]
+fn only_an_end_is_read_as_an_end() {
+    for (member, targets) in [
+        ("end one ::> a; end two ::> b;", vec!["a", "b"]),
+        ("ref one ::> a; ref two ::> b;", vec![]),
+        ("end part one ::> a; end part two ::> b;", vec![]),
+        (
+            "end one ::> a { doc /* Text. */ } end two ::> b { doc /* Text. */ }",
+            vec![],
+        ),
+    ] {
+        let connections = part_def(&format!("connection c {{ {member} }}")).connections;
+        let c = &connections[0];
+        let found: Vec<_> = c.from.iter().chain(&c.to).collect();
+        assert_eq!(found, targets, "{member}");
+    }
+}
+
 /// Definitions with everything that the model has a place for in them, as they are written again.
 const COMPLETE: &[&str] = &[
+    "part def D { attribute a = '3.3 V'.x + 'b::c'.y; part '3.3 V' : P; perform '3.3 V'.go; connection connect '3.3 V'.x to L::'b::c'.'y.z'; bind '3.3 V'.x = b.y; allocate '3.3 V' to b; }",
+    "part def D :> 'Rail 3.3' { attribute :>> 'a.1' = 2; part a : 'Rail 3.3' :> 'x.y'; port :>> 'p.1'; port :>> 'p.2' : Q; out item :>> 'i.1'; }",
+    "state def D { entry; then 'v 1.0'; state 'v 1.0'; state b; transition first 'v 1.0' then b; }",
+    "action def D { first 'v 1.0'; then 'v 2.0'; first 'v 2.0' then done; action 'v 1.0'; action 'v 2.0'; }",
+    "part def D { attribute a [3]; attribute b = 5 [1]; attribute c = 5 [L::x/s]; attribute d = 5 [bit^2/s]; attribute e = 5 [1/s]; }",
+    "part def D { satisfy requirement : R { attribute :>> m = 5 [kg]; attribute :>> t = (D::a + D::b) ['my unit']; attribute :>> n; } }",
+    "requirement def D { assume constraint { x < 3 } require constraint { x = 3; } }",
+    "calc def D { @LawMetadata::RateOf { feature = \"P::x\"; } in x : Real; return : Real = x; }",
+    "part def D { @FMEA { failureMode = \"stuck\"; effect = \"hot\"; severity = 2; 'occurrence' = 3; detection = 4; rpn = 24; asil = \"B\"; } }",
+    "part def D { @AsilDecomposition { goal = \"G\"; leftPart = \"a\"; leftAsil = \"B\"; rightPart = \"b\"; rightAsil = \"C\"; } }",
+    "part def D { ref a : P; ref part b : P; part c : P; }",
     "abstract port def D :> A { doc /* Text. */ TBD in item i : I; attribute x : Real; }",
     "abstract interface def D :> A { doc /* Text. */ TBD attribute x : Real; end a[2] : P; end b : ~P; }",
     "abstract connection def D :> A { doc /* Text. */ end part a : P[2]; end part b : Q; attribute x : Real; }",
@@ -286,6 +357,19 @@ const COMPLETE: &[&str] = &[
     "connection def D { end requirement a : P; end port b : P; end item c : P; end occurrence d : P; end e : P; }",
     "analysis def D { doc /* Text. */ subject s : P; in x : Real; y : Real; assert constraint { x > y } }",
     "verification def D { objective { verify requirement : R; } }",
+    "part def D { attribute a = 5 ['my unit'/h]; attribute b = 2 ['a b'/'c d']; attribute c = 2 ['x::y']; attribute d = 2 [L::x]; attribute e = 2 [bit/s]; }",
+    "part def D { part p : P { doc /* Text. */ comment /* Note. */ TBD item i : I; perform action a : A; bind x = y; allocate x to y; } }",
+    "part def D { part p : P { connection c : C connect a to b; flow of I from a.x to b.y; requirement r : R; } }",
+    "part def D { attribute a : Real { doc /* Text. */ } port p : P { doc /* Text. */ } item i : I { doc /* Text. */ } }",
+    "part def D { flow f : F of I from a.x to b.y { doc /* Text. */ attribute x : Real; } allocate a to b { doc /* Text. */ } }",
+    "part def D { connection c : C connect a to b { doc /* Text. */ attribute x : Real; } interface i : C connect a.x to b.x { doc /* Text. */ } }",
+    "part def D { perform action a : A { doc /* Text. */ in x = 2; } exhibit state s : S { doc /* Text. */ } requirement r : R { doc /* Text. */ } }",
+    "calc c : C { doc /* Text. */ in x = 2; }",
+    "analysis a : A { doc /* Text. */ :>> x = 2; }",
+    "requirement r : R { doc /* Text. */ attribute x : Real; requirement n : R { doc /* Text. */ } }",
+    "action def D { action a : A { doc /* Text. */ in x = 2; } action b { doc /* Text. */ action c : A; } }",
+    "state def D { entry; then a; do action w : A; exit action z : A; state a { doc /* Text. */ TBD entry; then b; do action w : A; exit action z : A; state b; } state c; transition t first a then c { doc /* Text. */ TBD } }",
+    "view v : V { doc /* Text. */ }",
 ];
 
 /// `member` as it is written after it was read; nothing in it may be reported.
@@ -303,13 +387,26 @@ fn read_and_written(member: &str) -> String {
         report.unsupported
     );
     let written = sysml_emit::emit_model(&report.model);
+    check_indentation(&written);
     written.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Every line stands four spaces to the right for each `{` that is open.
+fn check_indentation(text: &str) {
+    let mut depth = 0;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let content = line.trim_start();
+        depth -= content.chars().take_while(|c| *c == '}').count();
+        assert_eq!(line.len() - content.len(), depth * 4, "{line}\n{text}");
+        depth += content.matches('{').count();
+        depth -= content.trim_start_matches('}').matches('}').count();
+    }
 }
 
 #[test]
 fn a_complete_definition_comes_back() {
     let mark =
-        "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; resolveBy = \"detailed\"; }";
+        "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; owner = \"me\"; resolveBy = \"detailed\"; }";
     let mut wrong = Vec::new();
     for definition in COMPLETE {
         let definition = definition.replace("TBD", mark);

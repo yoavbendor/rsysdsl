@@ -30,21 +30,26 @@ KNOWN = ROOT / "tests/planted-bugs.txt"
 # The trusted core: each file, the crates whose tests have to notice, and which of its integration tests
 # beside the unit tests (each bug costs a build and a run of all of them).
 LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavior_roundtrip"]
-LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
+LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules", "library_packages"])
 # `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
+REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),
     "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
     "crates/sysml-analyze/src/audit/readiness.rs": ("sysml-analyze", ["audit_gates"]),
-    # Which requirements are satisfied and tested.
-    "crates/sysml-analyze/src/blast_radius/index.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
-    "crates/sysml-analyze/src/blast_radius/search.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
+    # Which requirements are satisfied and tested, and what a change of one reaches.
+    "crates/sysml-analyze/src/blast_radius/index.rs": REQUIREMENTS,
+    "crates/sysml-analyze/src/blast_radius/reach.rs": REQUIREMENTS,
+    "crates/sysml-analyze/src/blast_radius/search.rs": REQUIREMENTS,
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
+    "crates/sysml-ir/src/names.rs": ("sysml-ir", []),
+    "crates/sysml-ir/src/verdict.rs": ("sysml-ir", []),
+    "crates/sysml-ir/src/scope.rs": ("sysml-ir,sysml-lift", ["same_names", "decoys", "inner_definitions"]),
     "crates/sysml-analyze/src/sw_rules.rs": ("sysml-lift", ["software_rules"]),
     "crates/sysml-macros/src/expr_transpile.rs": ("sysml-macros", []),
     # What SysML says is read, and written again.
@@ -55,7 +60,13 @@ CORE = {
     "crates/sysml-lift/src/lift/words.rs": LIFT,
     "crates/sysml-lift/src/behavior.rs": LIFT,
     "crates/sysml-emit/src/emit.rs": EMIT,
+    "crates/sysml-emit/src/text.rs": EMIT,
+    "crates/sysml-emit/src/units.rs": EMIT,
+    "crates/sysml-emit/src/attributes.rs": EMIT,
+    "crates/sysml-emit/src/structure.rs": EMIT,
+    "crates/sysml-emit/src/requirements.rs": EMIT,
     "crates/sysml-emit/src/behavior.rs": EMIT,
+    "crates/sysml-emit/src/metadata.rs": EMIT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 

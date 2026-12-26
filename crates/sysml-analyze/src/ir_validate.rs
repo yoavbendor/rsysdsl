@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, path_root};
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, PackageMember, Severity};
@@ -122,7 +122,7 @@ fn validate(model: &Model) -> IrValidationReport {
                         let Some(endpoint) = endpoint_opt.as_deref() else {
                             continue;
                         };
-                        let root = endpoint.split('.').next().unwrap_or(endpoint);
+                        let root = path_root(endpoint);
                         if !child_names.contains(root) && !own_ports.contains(root) {
                             diags.push(IrDiagnostic {
                                 code: "E001".into(),

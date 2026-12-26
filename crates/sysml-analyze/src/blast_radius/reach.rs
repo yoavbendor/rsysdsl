@@ -2,6 +2,7 @@
 
 use super::index::*;
 use super::*;
+use sysml_ir::names::{path_names, path_root};
 
 /// The parts that a change of the requirement reaches.
 pub(super) struct Reach<'a> {
@@ -59,7 +60,7 @@ impl<'a> Reach<'a> {
             let types = child_usage_to_type(assembly, &self.idx.part_defs_by_name);
             let mut link = |name: Option<&str>, from: &str, to: &str| {
                 let part = |end: &str| {
-                    let root = end.split('.').next().unwrap_or(end).trim();
+                    let root = path_root(end);
                     (types.get(root).cloned(), root.to_string())
                 };
                 let (from_part, to_part) = (part(from), part(to));
@@ -113,7 +114,7 @@ impl<'a> Reach<'a> {
     /// Whether a part on the path `end` is one of the changed ones.
     fn has_end(&self, end: &str, types: &Names) -> bool {
         let end = end.trim();
-        let mut path = end.split('.').map(str::trim);
+        let mut path = path_names(end).into_iter();
         let root = path.next().unwrap_or_default();
         if self.part_defs.contains(last_bare(end)) || self.part_defs.contains(root) {
             return true;
@@ -163,24 +164,20 @@ impl<'a> Reach<'a> {
         goal.chain(failures).collect()
     }
 
+    /// The products of a product line that are changed themselves (also through what they
+    /// specialize), select a variant of a changed feature, or use a changed module.
     pub(super) fn products(&self, model: &Model) -> BTreeSet<String> {
         let line = PlIndex::new(model);
-        if !line.is_product_line() {
-            return BTreeSet::new();
-        }
-        let has = |name: &str| self.part_defs.contains(name);
-        let is_reached =
-            |product: &PartDef| {
-                has(&product.name)
-                    || line.core_of(&product.name).is_some_and(|core| has(&core))
-                    || line
-                        .selected_features(product)
-                        .iter()
-                        .any(|f| has(f) || has(&line.root_feature(f)))
-                    || line.resolve(&product.name).0.iter().any(|u| {
-                        has(&u.ty) || self.assemblies.contains(&u.ty) || has(&u.declared_in)
-                    })
-            };
+        let is_changed = |name: &str| self.part_defs.contains(name);
+        let is_reached = |product: &PartDef| {
+            let features = line.selected_features(product);
+            let (parts, _) = line.resolve(&product.name);
+            is_changed(&product.name)
+                || features.iter().any(|f| is_changed(&line.root_feature(f)))
+                || parts
+                    .iter()
+                    .any(|part| is_changed(&part.ty) || self.assemblies.contains(&part.ty))
+        };
         let products = line.with_role(PlRole::Product).into_iter();
         products
             .filter(|p| is_reached(p))
@@ -259,7 +256,7 @@ fn assemblies(idx: &IndexedModel<'_>, parts: &BTreeSet<String>) -> BTreeSet<Stri
     let mut queue: Vec<&String> = parts.iter().collect();
     while let Some(part) = queue.pop() {
         for owner in owners.get(part).into_iter().flatten() {
-            if out.insert((*owner).clone()) && !parts.contains(*owner) {
+            if out.insert((*owner).clone()) {
                 queue.push(owner);
             }
         }

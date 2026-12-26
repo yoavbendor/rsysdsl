@@ -75,22 +75,17 @@ pub struct AuditReport {
     /// (a "measured" value copied from the limit). Reported as `hollow-requirement` warnings;
     /// they do not fail the audit (inventing a different number would be worse): mark the
     /// measured attribute `evidence` and supply it from a verification case.
-    #[serde(default)]
     pub hollow_requirements: Vec<String>,
     pub total_calcs: usize,
     pub findings: Vec<AuditFinding>,
     /// Number of TBD markers (escape hatches) in the model.
-    #[serde(default)]
     pub tbd_count: usize,
     /// Every TBD marker: element, kind (unit|value|element|channel|custom_unit), reason,
     /// owner, resolve_by.
-    #[serde(default)]
     pub tbd_ledger: Vec<TbdEntry>,
     /// Design maturity the model is audited at (`--maturity`, default `concept`).
-    #[serde(default = "default_maturity")]
     pub maturity: TbdPhase,
     /// TBDs due at or before `maturity` (`resolve_by <= maturity`); fail the audit in `--strict`.
-    #[serde(default)]
     pub overdue_tbds: Vec<TbdEntry>,
     /// C2.1: every requirement with `require constraint`s, evaluated by the IR expression
     /// evaluator (`expr_eval`) on the requirement's own attribute values: `pass` / `fail` when
@@ -100,15 +95,12 @@ pub struct AuditReport {
     /// finding that fails the audit under `--strict` (a warning otherwise); `fail` and `unknown`
     /// never fail the audit; a `fail` is a `requirement-fails` warning. What a design supplies is
     /// judged apart from this, and a design that does not meet its requirement fails `--strict`.
-    #[serde(default)]
     pub requirement_evaluations: Vec<RequirementEvaluation>,
     /// What the audit could not verify: open TBDs and the requirement evaluation counts. A
     /// passing audit can still have these, so they are summarized to keep a clean exit from being
     /// read as verified.
-    #[serde(default)]
     pub verification: VerificationSummary,
     /// Maturity-gated implementation readiness summary.
-    #[serde(default)]
     pub readiness: ReadinessSummary,
 }
 
@@ -159,10 +151,6 @@ fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
             }
         })
         .collect()
-}
-
-fn default_maturity() -> TbdPhase {
-    TbdPhase::Concept
 }
 
 const READINESS_GATE_RULES: &[&str] = &[

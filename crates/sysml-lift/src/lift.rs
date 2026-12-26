@@ -5,8 +5,8 @@
 //! package, element path, kind, and source line — never silently dropped.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use sysml_ir::names::last;
+use std::collections::{BTreeMap, BTreeSet};
+use sysml_ir::names::{as_path_name, bare, inside_parentheses, last, quoted_len};
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::parser::parse_source;
@@ -403,12 +403,26 @@ fn lift_import(vis: Option<ast::Visibility>, imp: &ast::Import) -> Import {
 
 pub(crate) fn target_ref_to_string(tr: &ast::TargetRef) -> String {
     match tr {
+        ast::TargetRef::Name(qn) => feature_name(qn),
+        ast::TargetRef::Chain(parts) => {
+            let names: Vec<_> = parts.iter().map(feature_name).collect();
+            names.join(".")
+        }
+    }
+}
+
+/// A name in a path. One that has a `.` in it keeps its quotes.
+pub(crate) fn feature_name(name: &ast::QualifiedName) -> String {
+    let global = if name.is_global { "$::" } else { "" };
+    let names = name.segments.iter().map(|n| as_path_name(&n.value));
+    format!("{global}{}", names.collect::<Vec<_>>().join("::"))
+}
+
+/// The name of a definition, which is never a chain.
+pub(crate) fn type_name(tr: &ast::TargetRef) -> String {
+    match tr {
         ast::TargetRef::Name(qn) => qn.to_display_string(),
-        ast::TargetRef::Chain(parts) => parts
-            .iter()
-            .map(|p| p.to_display_string())
-            .collect::<Vec<_>>()
-            .join("."),
+        chain => target_ref_to_string(chain),
     }
 }
 
@@ -416,10 +430,7 @@ pub(crate) fn first_typed_by(decl: &ast::FeatureDeclaration) -> (Option<String>,
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::TypedBy(tys) = spec {
             if let Some(first) = tys.first() {
-                return (
-                    Some(target_ref_to_string(&first.target)),
-                    first.is_conjugated,
-                );
+                return (Some(type_name(&first.target)), first.is_conjugated);
             }
         }
     }
@@ -431,7 +442,7 @@ fn all_typed_by(decl: &ast::FeatureDeclaration) -> Vec<String> {
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::TypedBy(tys) = spec {
             for t in tys {
-                out.push(target_ref_to_string(&t.target));
+                out.push(type_name(&t.target));
             }
         }
     }
@@ -542,59 +553,45 @@ fn lift_attribute_usage(u: &ast::Usage) -> AttributeUsage {
     }
 }
 
-/// Lift the `symbol` of `@SysmlStdUnits::Unit { symbol = "kg"; }`: the unit of an attribute
-/// written without a value.
-fn body_unit_meta(u: &ast::Usage) -> Option<String> {
-    let body = u.body.as_ref()?;
-    body.iter().find_map(|m| match &m.kind {
-        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
-            let (ty, _) = first_typed_by(&sub.declaration);
-            let simple = ty.as_deref().map(last)?;
-            if simple != sysml_ir::UNIT_DEF {
-                return None;
-            }
-            extract_metadata_fields(sub).get("symbol").cloned()
+/// `@Package::name { ... }`
+pub(crate) fn is_metadata_of(u: &ast::Usage, name: &str) -> bool {
+    u.kind == ast::UsageKind::Metadata
+        && first_typed_by(&u.declaration).0.as_deref().map(last) == Some(name)
+}
+
+pub(crate) fn is_tbd_metadata(u: &ast::Usage) -> bool {
+    is_metadata_of(u, TBD_METADATA_DEF)
+}
+
+/// The fields of `@Package::name { field = value; }` in the body of `u`.
+fn body_metadata(u: &ast::Usage, name: &str) -> Option<BTreeMap<String, String>> {
+    u.body.iter().flatten().find_map(|m| match &m.kind {
+        ast::MemberKind::Usage(sub) if is_metadata_of(sub, name) => {
+            Some(extract_metadata_fields(sub))
         }
         _ => None,
     })
 }
 
-/// Lift `@SysmlStdBudget::BudgetRole { role = "..."; }` from an attribute body (C1.1).
+/// `kg` of `@SysmlStdUnits::Unit { symbol = "kg"; }`: the unit of an attribute without a value.
+fn body_unit_meta(u: &ast::Usage) -> Option<String> {
+    body_metadata(u, sysml_ir::UNIT_DEF)?.remove("symbol")
+}
+
+/// `@SysmlStdBudget::BudgetRole { role = "..."; }` (C1.1)
 fn body_budget_role(u: &ast::Usage) -> Option<sysml_ir::BudgetRole> {
     body_budget_meta(u, sysml_ir::BUDGET_ROLE_DEF)
 }
 
-/// `aggregate = true;` in an attribute's `@SysmlStdBudget::BudgetRole` metadata (D7).
+/// `aggregate = true;` in the same (D7)
 fn body_budget_aggregate(u: &ast::Usage) -> bool {
-    u.body.iter().flatten().any(|m| match &m.kind {
-        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
-            let (ty, _) = first_typed_by(&sub.declaration);
-            ty.as_deref().map(last) == Some(sysml_ir::BUDGET_ROLE_DEF)
-                && extract_metadata_fields(sub)
-                    .get("aggregate")
-                    .map(|v| v.trim())
-                    == Some("true")
-        }
-        _ => false,
-    })
+    let role = body_metadata(u, sysml_ir::BUDGET_ROLE_DEF);
+    role.is_some_and(|fields| fields.get("aggregate").is_some_and(|v| v == "true"))
 }
 
-/// Lift the `role` of a `@SysmlStdBudget::<def_name> { role = "..."; }` from an attribute body.
-fn body_budget_meta(u: &ast::Usage, def_name: &str) -> Option<sysml_ir::BudgetRole> {
-    let body = u.body.as_ref()?;
-    body.iter().find_map(|m| match &m.kind {
-        ast::MemberKind::Usage(sub) if sub.kind == ast::UsageKind::Metadata => {
-            let (ty, _) = first_typed_by(&sub.declaration);
-            let simple = ty.as_deref().map(last)?;
-            if simple != def_name {
-                return None;
-            }
-            extract_metadata_fields(sub)
-                .get("role")
-                .and_then(|r| sysml_ir::BudgetRole::parse(r))
-        }
-        _ => None,
-    })
+/// The `role` of `@SysmlStdBudget::name { role = "..."; }`
+fn body_budget_meta(u: &ast::Usage, name: &str) -> Option<sysml_ir::BudgetRole> {
+    sysml_ir::BudgetRole::parse(body_metadata(u, name)?.get("role")?)
 }
 
 /// Names and numbers with operators, as `kg*m/s^2`: anything else in `[ ]` stays part of the value.
@@ -624,7 +621,9 @@ fn value_and_unit(e: &ast::Expr) -> (Formula, Option<String>) {
     if !is_unit(arg) || !(sign.is_empty() || is_literal) {
         return (formula(e), None);
     }
-    let value = strip_one_group(print_expr_source(target, Dialect::Sysml));
+    let value = print_expr_source(target, Dialect::Sysml);
+    // `(a / b) [s]`: the parentheses are there for the unit only.
+    let value = inside_parentheses(&value).unwrap_or(&value);
     let unit = clean_lifted_unit(&print_expr_source(arg, Dialect::Sysml));
     (format!("{sign}{value}").into(), Some(unit))
 }
@@ -633,17 +632,28 @@ pub(crate) fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
-    match s
-        .strip_prefix('\'')
-        .and_then(|inner| inner.strip_suffix('\''))
-    {
-        // `'a'::'b'`, or one name with `::` in it: only the quotes tell which.
-        Some(inner) if inner.contains("::") => s.to_string(),
+    match quoted_len(s) == Some(s.len()) {
+        // One name with `::` in it: only the quotes tell that it is not a path.
+        true if s.contains("::") => s.to_string(),
         // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
-        Some(_) => sysmlv2_syntax::lexer::unescape(s),
+        true => sysmlv2_syntax::lexer::unescape(s),
         // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
-        None => s.chars().filter(|c| !c.is_whitespace()).collect(),
+        false => without_spaces(s),
     }
+}
+
+/// A formula without the spaces between its names.
+fn without_spaces(formula: &str) -> String {
+    let mut out = String::new();
+    let mut rest = formula;
+    while let Some(c) = rest.chars().next() {
+        let len = quoted_len(rest).unwrap_or(c.len_utf8());
+        if !c.is_whitespace() {
+            out += &rest[..len];
+        }
+        rest = &rest[len..];
+    }
+    out
 }
 
 fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {
@@ -651,7 +661,7 @@ fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {
     // `out item :>> reading : T;` has no own name: it takes the redefined feature's name.
     let name = match u.declaration.id.name.as_ref() {
         Some(n) => n.value.clone(),
-        None => redefines.first()?.clone(),
+        None => bare(redefines.first()?).to_string(),
     };
     let (ty, _) = first_typed_by(&u.declaration);
     Some(DirectedItem {
@@ -673,7 +683,7 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
     PortUsage {
         attributes,
         name: if name.is_empty() {
-            redefines.first().cloned().unwrap_or_default()
+            bare(redefines.first().map_or("", |r| r)).to_string()
         } else {
             name
         },
@@ -779,7 +789,7 @@ fn lift_flow_usage(u: &ast::Usage) -> FlowUsage {
             for spec in &p.specializations {
                 if let ast::FeatureSpecialization::TypedBy(tys) = spec {
                     if let Some(first) = tys.first() {
-                        item_type = Some(target_ref_to_string(&first.target));
+                        item_type = Some(type_name(&first.target));
                         break;
                     }
                 }
@@ -933,14 +943,9 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
                 continue;
             };
             let total = body_budget_meta(sub, sysml_ir::BUDGET_TOTAL_DEF);
-            let value = match (&au.value, &au.unit) {
-                (Some(v), Some(u)) => Some(format!("{v} [{u}]").into()),
-                (Some(v), None) => Some(v.clone()),
-                _ => None,
-            };
             bindings.push(sysml_ir::RequirementBinding {
                 attribute,
-                value: if total.is_some() { None } else { value },
+                value: value_of(sub).filter(|_| total.is_none()),
                 total,
             });
         }
@@ -980,21 +985,8 @@ fn constraint_expr(m: &ast::Member) -> Option<Formula> {
 
 /// The feature of `@LawMetadata::RateOf { feature = "Part::feature"; }`.
 fn rate_of(u: &ast::Usage) -> Option<String> {
-    let (ty, _) = first_typed_by(&u.declaration);
-    let is_law = u.kind == ast::UsageKind::Metadata
-        && ty.as_deref().map(last) == Some(sysml_ir::RATE_OF_DEF);
-    is_law.then(|| extract_metadata_fields(u).remove("feature"))?
-}
-
-/// `true` for an `@TbdMetadata::TBD { ... }` (or `@TBD { ... }`) metadata usage.
-fn is_tbd_metadata(u: &ast::Usage) -> bool {
-    if u.kind != ast::UsageKind::Metadata {
-        return false;
-    }
-    let (ty, _) = first_typed_by(&u.declaration);
-    ty.as_deref()
-        .map(last)
-        .is_some_and(|simple| simple == TBD_METADATA_DEF)
+    is_metadata_of(u, sysml_ir::RATE_OF_DEF)
+        .then(|| extract_metadata_fields(u).remove("feature"))?
 }
 
 /// Lift `@TbdMetadata::TBD { category = "..."; reason = "..."; owner = "..."; resolveBy = "..."; }`.
@@ -1019,12 +1011,7 @@ fn extract_tbd_mark(u: &ast::Usage) -> Option<TbdMark> {
 
 /// Lift `@SysmlStdProductLine::PlElement { role = "..."; variantOf = "..."; requires = "..."; excludes = "..."; }`.
 fn extract_pl_mark(u: &ast::Usage) -> Option<sysml_ir::PlMark> {
-    if u.kind != ast::UsageKind::Metadata {
-        return None;
-    }
-    let (ty, _) = first_typed_by(&u.declaration);
-    let simple = ty.as_deref().map(last)?;
-    if simple != sysml_ir::PL_ELEMENT_DEF {
+    if !is_metadata_of(u, sysml_ir::PL_ELEMENT_DEF) {
         return None;
     }
     let f = extract_metadata_fields(u);
@@ -1063,84 +1050,68 @@ fn extract_rationale_text(u: &ast::Usage) -> Option<String> {
     extract_metadata_fields(u).get("text").cloned()
 }
 
-fn extract_metadata_fields(u: &ast::Usage) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
-    if let Some(body) = &u.body {
-        for m in body {
-            if let ast::MemberKind::Usage(sub) = &m.kind {
-                let key = sub
-                    .declaration
-                    .id
-                    .name
-                    .as_ref()
-                    .map(|n| n.value.trim_matches('\'').to_string());
-                if let (Some(k), Some(fv)) = (key, &sub.value) {
-                    let val = match &fv.expr.kind {
-                        ast::ExprKind::Literal(ast::Literal::String(s)) => s.clone(),
-                        ast::ExprKind::Literal(ast::Literal::Integer(i)) => i.to_string(),
-                        _ => print_expr_source(&fv.expr, Dialect::Sysml),
-                    };
-                    map.insert(k, val);
-                }
-            }
+fn extract_metadata_fields(u: &ast::Usage) -> BTreeMap<String, String> {
+    let fields = u.body.iter().flatten().filter_map(|m| match &m.kind {
+        ast::MemberKind::Usage(field) => {
+            let value = &field.value.as_ref()?.expr;
+            let text = match &value.kind {
+                ast::ExprKind::Literal(ast::Literal::String(s)) => s.clone(),
+                _ => print_expr_source(value, Dialect::Sysml),
+            };
+            Some((name_of(&field.declaration.id)?, text))
         }
+        _ => None,
+    });
+    fields.collect()
+}
+
+/// The same, with nothing for a field that is not there.
+struct Fields(BTreeMap<String, String>);
+
+impl Fields {
+    fn of(u: &ast::Usage, name: &str) -> Option<Self> {
+        is_metadata_of(u, name).then(|| Self(extract_metadata_fields(u)))
     }
-    map
+
+    fn text(&self, field: &str) -> String {
+        self.0.get(field).cloned().unwrap_or_default()
+    }
+
+    /// From 1 to 10, as FMEA rates.
+    fn rating(&self, field: &str) -> u8 {
+        self.text(field).parse().unwrap_or(1)
+    }
 }
 
 fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
-    let (ty, _) = first_typed_by(&u.declaration);
-    let simple = last(ty.as_deref()?);
-    if simple != "SafetyGoal" {
-        return None;
-    }
-    let fields = extract_metadata_fields(u);
+    let fields = Fields::of(u, "SafetyGoal")?;
     Some(SafetyGoalMeta {
-        asil: fields.get("asil").cloned().unwrap_or_default(),
-        safe_state: fields.get("safeState").cloned().unwrap_or_default(),
-        ftti_ms: fields.get("fttiMs").and_then(|s| s.parse::<u32>().ok()),
+        asil: fields.text("asil"),
+        safe_state: fields.text("safeState"),
+        ftti_ms: fields.text("fttiMs").parse().ok(),
     })
 }
 
 fn extract_fmea_meta(u: &ast::Usage) -> Option<FmeaEntry> {
-    let (ty, _) = first_typed_by(&u.declaration);
-    let simple = last(ty.as_deref()?);
-    if simple != "FMEA" {
-        return None;
-    }
-    let fields = extract_metadata_fields(u);
+    let fields = Fields::of(u, "FMEA")?;
     Some(FmeaEntry {
-        failure_mode: fields.get("failureMode").cloned().unwrap_or_default(),
-        effect: fields.get("effect").cloned().unwrap_or_default(),
-        severity: fields
-            .get("severity")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1),
-        occurrence: fields
-            .get("occurrence")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1),
-        detection: fields
-            .get("detection")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1),
-        asil: fields.get("asil").cloned(),
+        failure_mode: fields.text("failureMode"),
+        effect: fields.text("effect"),
+        severity: fields.rating("severity"),
+        occurrence: fields.rating("occurrence"),
+        detection: fields.rating("detection"),
+        asil: fields.0.get("asil").cloned(),
     })
 }
 
 fn extract_asil_decomp_meta(u: &ast::Usage) -> Option<AsilDecompositionMeta> {
-    let (ty, _) = first_typed_by(&u.declaration);
-    let simple = last(ty.as_deref()?);
-    if simple != "AsilDecomposition" {
-        return None;
-    }
-    let fields = extract_metadata_fields(u);
+    let fields = Fields::of(u, "AsilDecomposition")?;
     Some(AsilDecompositionMeta {
-        goal: fields.get("goal").cloned().unwrap_or_default(),
-        left_part: fields.get("leftPart").cloned().unwrap_or_default(),
-        left_asil: fields.get("leftAsil").cloned().unwrap_or_default(),
-        right_part: fields.get("rightPart").cloned().unwrap_or_default(),
-        right_asil: fields.get("rightAsil").cloned().unwrap_or_default(),
+        goal: fields.text("goal"),
+        left_part: fields.text("leftPart"),
+        left_asil: fields.text("leftAsil"),
+        right_part: fields.text("rightPart"),
+        right_asil: fields.text("rightAsil"),
     })
 }
 
@@ -1172,26 +1143,4 @@ pub(crate) fn member_kind_label(k: &ast::MemberKind) -> String {
         ast::MemberKind::Relationship(_) => "relationship".to_string(),
         ast::MemberKind::MultiplicityDecl(_) => "multiplicity_decl".to_string(),
     }
-}
-
-/// `(a / b) [s]` lifts to value `a / b`, unit `s`: the parentheses only scope the unit suffix.
-fn strip_one_group(v: String) -> String {
-    let t = v.trim();
-    if !(t.starts_with('(') && t.ends_with(')')) {
-        return v;
-    }
-    let mut depth = 0i32;
-    for (i, c) in t.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 && i + 1 < t.len() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    t[1..t.len() - 1].trim().to_string()
 }
