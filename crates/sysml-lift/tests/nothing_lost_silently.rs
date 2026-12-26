@@ -254,15 +254,75 @@ fn a_negative_number_keeps_its_unit() {
         ("(a + b) [ms]", ("a + b", Some("ms"))),
         ("-(a + b) [ms]", ("-(a + b) [ms]", None)),
         ("1 [ms] + 2 [s]", ("1 [ms] + 2 [s]", None)),
+        ("5 [m^-1]", ("5", Some("m^-1"))),
+        ("5 ['a b']", ("5", Some("a b"))),
+        ("5 ['a::b']", ("5", Some("'a::b'"))),
+        ("5 [\"m\"]", ("5 [\"m\"]", None)),
+        ("5 [m * f(2)]", ("5 [m * f(2)]", None)),
     ] {
-        let text = format!("package P {{ part def D {{ attribute x = {value}; }} }}");
-        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
-        let sysml_ir::PackageMember::PartDef(d) = &report.model.packages[0].members[0] else {
-            panic!("{:?}", report.model);
-        };
-        let x = &d.attributes[0];
+        let x = &part_def(&format!("attribute x = {value};")).attributes[0];
         let found = (x.value.as_deref().unwrap(), x.unit.as_deref());
         assert_eq!(found, expected, "{value}");
+    }
+}
+
+/// The part definition with these members.
+fn part_def(members: &str) -> sysml_ir::PartDef {
+    let text = format!("package P {{ part def D {{ {members} }} }}");
+    let mut report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+    match report.model.packages[0].members.remove(0) {
+        sysml_ir::PackageMember::PartDef(d) => d,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An attribute with a name that our metadata has too is still an attribute.
+#[test]
+fn only_metadata_is_read_as_metadata() {
+    let outer = |inner: &str| part_def(&format!("attribute a {{ {inner} }}")).attributes[0].clone();
+    let role = "Role { role = \"mass\"; aggregate = true; }";
+    let unit = "Unit { symbol = \"kg\"; }";
+
+    let a = outer(&format!("@Budget{role} @{unit}"));
+    assert_eq!(a.budget_role, Some(sysml_ir::BudgetRole::Mass));
+    assert_eq!((a.budget_aggregate, a.unit.as_deref()), (true, Some("kg")));
+
+    let a = outer(&format!("attribute r : Budget{role} attribute u : {unit}"));
+    assert_eq!(a.budget_role, None);
+    assert_eq!((a.budget_aggregate, a.unit.as_deref()), (false, None));
+}
+
+/// The name of a performed action, its type and what it means stand in the action, not in its details.
+#[test]
+fn a_performed_action_has_details_only_with_more_in_it() {
+    for (action, has_details) in [
+        ("perform action a;", false),
+        ("perform action a : A;", false),
+        ("perform act;", false),
+        ("perform action :>> a;", false),
+        ("perform action a { in x = 1; }", true),
+    ] {
+        let performed = &part_def(action).performs[0];
+        assert_eq!(performed.detail.is_some(), has_details, "{action}");
+    }
+}
+
+/// `end a ::> b;` is the end of a connection. Anything more than that isn't: it is listed.
+#[test]
+fn only_an_end_is_read_as_an_end() {
+    for (member, targets) in [
+        ("end one ::> a; end two ::> b;", vec!["a", "b"]),
+        ("ref one ::> a; ref two ::> b;", vec![]),
+        ("end part one ::> a; end part two ::> b;", vec![]),
+        (
+            "end one ::> a { doc /* Text. */ } end two ::> b { doc /* Text. */ }",
+            vec![],
+        ),
+    ] {
+        let connections = part_def(&format!("connection c {{ {member} }}")).connections;
+        let c = &connections[0];
+        let found: Vec<_> = c.from.iter().chain(&c.to).collect();
+        assert_eq!(found, targets, "{member}");
     }
 }
 
