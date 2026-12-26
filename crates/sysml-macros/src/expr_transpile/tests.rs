@@ -322,3 +322,25 @@ fn a_called_calc_has_to_be_one() {
     ];
     assert_eq!(markers, expected);
 }
+
+/// `one_unit` marks a value of another unit with how to convert it. SysML does not see the mark.
+#[test]
+fn values_in_two_units_are_compared_in_one() {
+    let of = |op: &str| translated(&format!("mass {op} __sysml_in_unit(rotor, HOW)"), "calc");
+    let (is, is_not) = (of("=="), of("!="));
+    assert_eq!(
+        (is.0.as_str(), is_not.0.as_str()),
+        ("mass == rotor", "mass != rotor")
+    );
+    assert!(
+        is.1.starts_with('{') && is.1.contains("= HOW ;"),
+        "{}",
+        is.1
+    );
+    assert_eq!(is_not.1, format!("(! {})", is.1));
+    let sum = of("+").1;
+    assert!(
+        sum.starts_with("(mass + {") && sum.contains("of (rotor"),
+        "{sum}"
+    );
+}
