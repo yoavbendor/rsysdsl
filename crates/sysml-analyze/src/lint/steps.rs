@@ -180,7 +180,9 @@ impl<'a> Runs<'a> {
             return None;
         }
         let back = (self.ways.iter()).find(|w| side.contains(w.from) && course.contains(w.to))?;
-        if back.to == self.initial || back.to == jump.from {
+        // One step to clean up and then the start again is a run given up, not one that claims to be done.
+        let gives_up = matches!(self.rest_of_run(back.to)[..], [_, end] if end == self.initial);
+        if back.to == self.initial || back.to == jump.from || gives_up {
             return None;
         }
         let skipped = self.steps_between(jump.from, back.to, ordinary);
@@ -408,6 +410,21 @@ mod tests {
         ] {
             assert_eq!(cycle_with(more), [""; 0], "{more:?}");
         }
+    }
+
+    #[test]
+    fn a_fault_that_drains_and_goes_back_to_the_start_gives_up_the_run() {
+        let ways = [
+            "idle Start filling",
+            "filling Next washing",
+            "washing Next rinsing",
+            "rinsing Next draining",
+            "draining Next idle",
+            "filling Flood flooded",
+            "washing Flood flooded",
+            "flooded Next draining",
+        ];
+        assert_eq!(skipped_steps("M", &machine(&ways)).len(), 0);
     }
 
     #[test]
