@@ -77,11 +77,12 @@ class Run:
 
     def __init__(self, proj: Path, wiki: str | None, agent_cmd: str, judge_cmd: str = "", review: str = "agent",
                  max_rounds: int = 20, max_first_attempts: int = 4, timeout: int = 3600, build: bool = True,
-                 brief: str = "BRIEF_ROUND.md", no_stop: bool = False):
+                 brief: str = "BRIEF_ROUND.md", no_stop: bool = False, simulate: bool = False):
         self.proj, self.wiki, self.review = proj, wiki, review
         self.agent_cmd, self.judge_cmd = agent_cmd, judge_cmd or agent_cmd
         self.max_rounds, self.max_first, self.timeout, self.build = max_rounds, max_first_attempts, timeout, build
         self.dir = proj / "run"
+        self.simulate = simulate  # given to `ratchet.py init`, which records it in config.json
         self.brief = brief  # the round brief: BRIEF_ROUND.md (finder-led) or BRIEF_VIBE.md (model-led)
         self.where = lambda: nx.where(self.proj, self.wiki, self.build, no_stop=no_stop)
         self.start = len(self.log())  # the limits count this run's calls: rerunning gives a step new tries
@@ -224,7 +225,7 @@ class Run:
         if step in ("start", "first"):
             self.agent(step, None, self.first_prompt(st))
         elif step == "first_ready":
-            self.tool(step, None, shlex.split(st["init"]))
+            self.tool(step, None, shlex.split(st["init"]) + ["--simulate"] * self.simulate)
         elif step == "modeler":
             self.agent(step, n, self.round_prompt(n))
         elif step == "ratchet":
@@ -271,6 +272,8 @@ def main():
                     help="the round brief: finder-led (BRIEF_ROUND.md) or model-led (BRIEF_VIBE.md)")
     ap.add_argument("--no-stop", action="store_true",
                     help="ignore the stop rule: run rounds until --max-rounds, to see where growth ends")
+    ap.add_argument("--simulate", action="store_true",
+                    help="the model is to be simulated: the second kept round makes it run (lifecycle/RUN.md)")
     ap.add_argument("--no-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if not a.agent_cmd:
@@ -279,7 +282,8 @@ def main():
     a.proj.mkdir(parents=True, exist_ok=True)
     run = Run(a.proj.resolve(), str(Path(a.wiki).resolve()) if a.wiki else None, a.agent_cmd, a.judge_cmd,
               a.review, a.max_rounds, a.max_first_attempts, a.timeout, not a.no_build,
-              brief="BRIEF_VIBE.md" if a.brief == "vibe" else "BRIEF_ROUND.md", no_stop=a.no_stop)
+              brief="BRIEF_VIBE.md" if a.brief == "vibe" else "BRIEF_ROUND.md", no_stop=a.no_stop,
+              simulate=a.simulate)
     sys.exit(run.go())
 
 

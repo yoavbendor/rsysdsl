@@ -91,6 +91,12 @@ round 0. It refuses a model that fails the gates.
    brief where `<FOCUS>` stands, until one round is kept. It is worth its cost for a strong modeler too: on one
    article about a dishwasher, scored blind against 36 facts, it took two small-model runs from 10 to 13 and 14 facts
    and two runs of a larger model from 18 and 17 to 21 and 22.
+   **When the model is to be simulated, the second round makes it run**: [lifecycle/RUN.md](lifecycle/RUN.md) stands there
+   then (`ratchet.py init --simulate` or `lifecycle_run.py --simulate`; in a running project `"simulate": true` in
+   `<PROJ>/config.json`). It is about behaviour, not about finding more facts. On the dishwasher article, in four of four
+   runs (two small-model, two larger-model) the whole cycle and its faults ran afterwards with each state switching its
+   parts, where before only the name of the state changed, and no number was invented. The runs showed a rinse without
+   water, a choice read too late and a repeat count nothing used. It takes two to three times as long as another round.
 2. **Ratchet**: `ratchet.py round <PROJ> N`. It keeps the round only if it builds, lint is clean, every value
    added or changed is on its cited line, and no fact is gone without `ledger.py retract` and a reason; otherwise
    it restores the crate and the round is lost. A kept round with nothing new is `stalled`. After a kept round it

@@ -406,7 +406,7 @@ def first_model_blockers(m: dict, crate: Path | None = None) -> list[str]:
     return out
 
 
-def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) -> dict:
+def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str, simulate: bool = False) -> dict:
     """Make the crate round 0. With no --crate, the crate already in PROJ/crate is used in place."""
     proj.mkdir(parents=True, exist_ok=True)
     if crate is not None and crate.resolve() != (proj / "crate").resolve():
@@ -415,7 +415,8 @@ def init(proj: Path, crate: Path | None, binary: str, wiki: Path, profile: str) 
         shutil.copytree(crate, proj / "crate", ignore=shutil.ignore_patterns("target", "*.sysml"))
     elif not (proj / "crate" / "Cargo.toml").exists():
         raise SystemExit(f"no crate in {proj}/crate: pass --crate or scaffold one there")
-    cfg = {"crate_from": str(crate or proj / "crate"), "bin": binary, "wiki": str(wiki), "profile": profile}
+    cfg = {"crate_from": str(crate or proj / "crate"), "bin": binary, "wiki": str(wiki), "profile": profile,
+           "simulate": simulate}
     rdir = proj / "rounds" / "r00"
     m = measure(proj, rdir, cfg)
     if not m["gates"].get("build"):
@@ -452,6 +453,8 @@ def main():
     i.add_argument("--bin", required=True)
     i.add_argument("--wiki", type=Path, required=True)
     i.add_argument("--profile", default="balanced", choices=sorted(cv.PROFILES))
+    i.add_argument("--simulate", action="store_true",
+                   help="the model is to be simulated: after the round about what the system does, one that makes it run")
     r = sub.add_parser("round")
     r.add_argument("proj", type=Path)
     r.add_argument("n", type=int)
@@ -460,7 +463,7 @@ def main():
     s.add_argument("proj", type=Path)
     a = ap.parse_args()
     if a.cmd == "init":
-        print(json.dumps(init(a.proj, a.crate, a.bin, a.wiki, a.profile), indent=1))
+        print(json.dumps(init(a.proj, a.crate, a.bin, a.wiki, a.profile, a.simulate), indent=1))
     elif a.cmd == "round":
         print(json.dumps(decide(a.proj, a.n, a.dry), indent=1))
     else:

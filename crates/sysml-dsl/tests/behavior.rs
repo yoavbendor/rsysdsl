@@ -225,10 +225,62 @@ fn the_same_behavior_is_in_the_sysml() {
     ] {
         assert!(text.contains(part), "{part}\nis not in\n{text}");
     }
+    reads_back(&text);
+}
+
+/// The text is valid SysML, and reading it gives the same model.
+fn reads_back(text: &str) {
     let report =
-        sysml_analyze::validate::validate_sysml_units(&[("oven.sysml".into(), text.clone())]);
+        sysml_analyze::validate::validate_sysml_units(&[("oven.sysml".into(), text.into())]);
     assert!(report.valid, "{:#?}", report);
-    let lifted = sysml_lift::lift_sysml_units(&[("oven.sysml".into(), text.clone())]);
+    let lifted = sysml_lift::lift_sysml_units(&[("oven.sysml".into(), text.into())]);
     assert!(lifted.unsupported.is_empty(), "{:#?}", lifted.unsupported);
     assert_eq!(sysml_emit::emit_model(&lifted.model), text);
+}
+
+#[sysml::package(name = "Valve")]
+#[sysml::import("ScalarValues::*")]
+pub mod valve {
+    use super::*;
+
+    #[sysml::part]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Valve {
+        #[sysml::attr(dimensionless)]
+        pub resets: u32,
+    }
+
+    #[sysml::action]
+    pub fn reset(valve: &mut Valve) {
+        valve.resets = valve.resets + 1;
+    }
+
+    #[sysml::state(subject = Valve)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Flow {
+        #[sysml::initial]
+        #[sysml::exit(reset(subject))]
+        #[sysml::entry(reset(subject))]
+        #[sysml::transition(after = 1.0, effect = reset(subject), to = Open)]
+        Shut,
+        Open,
+    }
+}
+
+/// Two usages in one state cannot have one name, whatever the order they are written in.
+#[test]
+fn one_action_may_run_on_entry_and_on_exit() {
+    let text = sysml_emit::emit_model(&Model::new(vec![valve::sysml_package()]));
+    for part in [
+        "entry action reset : Reset {",
+        "exit action reset2 : Reset {",
+        "do action reset : Reset {",
+    ] {
+        assert!(text.contains(part), "{part} is not in\n{text}");
+    }
+    reads_back(&text);
+    let mut valve = valve::Valve::default();
+    let mut flow = Machine::<valve::Flow>::start(0.0, &mut valve);
+    flow.advance(1.0, &mut valve);
+    assert_eq!((flow.state(), valve.resets), (valve::Flow::Open, 3));
 }

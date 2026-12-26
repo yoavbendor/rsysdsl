@@ -2,7 +2,8 @@
 
 Replace `<PROJ>` with the project directory, `<N>` with the round number, `<WIKI>` with the wiki folder,
 `<RSYSDSL>` with the rsysdsl checkout, `<BIN>` with the crate's emit binary and `<K>` with the item budget.
-The FOCUS line below stands for the text of [BEHAVIOUR.md](BEHAVIOUR.md) until one round is kept, then for nothing.
+The FOCUS line below stands for the text of [BEHAVIOUR.md](BEHAVIOUR.md) until one round is kept, then, when the model
+is to be simulated, for that of [RUN.md](RUN.md) until one more is, then for nothing.
 
 You improve an rsysdsl model of the wiki `<WIKI>` (one markdown page per source document; `[[Page#Heading]]` links
 to `Page.md` and that heading). The model is the crate `<PROJ>/crate`. Your only source of facts is the wiki. Work

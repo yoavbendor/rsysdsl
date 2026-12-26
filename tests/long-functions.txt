@@ -80,7 +80,6 @@ sysml-macros/src/product_line.rs expand 173
 sysml-macros/src/units_check.rs budget_role 65
 sysml-macros/src/units_check.rs require_unit_decl 76
 sysml-macros/src/util.rs analyze_rust_type 62
-sysml-macros/src/util.rs build_auto_default_impl 100
 sysml-macros/src/values.rs expand_choice 182
 sysml-macros/src/values.rs expand_def 83
 sysml-macros/src/values.rs expand_struct 162

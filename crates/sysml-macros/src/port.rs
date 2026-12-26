@@ -20,7 +20,7 @@ use crate::util::{
 
 pub fn expand_item(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let def = Def::read(args, &item.attrs, &item.ident)?;
-    let auto_default_impl = crate::util::build_auto_default_impl(&item)?;
+    let auto_default_impl = crate::util::build_auto_default_impl(&mut item)?;
     let mut attributes = Vec::new();
     for field in &mut item.fields {
         if let Some(name) = &field.ident {
@@ -120,7 +120,7 @@ pub fn expand_features(
     let (bases, base_types) = written_bases(&kv, &item.attrs)?;
     let has_unseen_base = bases.len() > base_types.len();
     let bases = quote_vec_str(&bases);
-    let auto_default = crate::util::build_auto_default_impl(&item)?;
+    let auto_default = crate::util::build_auto_default_impl(&mut item)?;
     let (attributes, names) = attribute_fields(&mut item)?;
     crate::tbd::reject_tbd(&item.attrs, kind)?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
@@ -459,7 +459,7 @@ pub fn expand_port(args: TokenStream, mut item: ItemStruct) -> syn::Result<Token
         let fill = crate::values::fill_attributes(&item.ident);
         (quote!(), Some(values), Some(fill))
     } else {
-        (crate::util::build_auto_default_impl(&item)?, None, None)
+        (crate::util::build_auto_default_impl(&mut item)?, None, None)
     };
     let fields = PortFields::read(&mut item.fields, &def, values_impls.is_some())?;
     let tbd = crate::tbd::tbd_vec_tokens(&item.attrs)?;
@@ -588,7 +588,7 @@ fn connection_end(field: &Field, name: &str) -> syn::Result<TokenStream> {
 
 pub fn expand_connection(args: TokenStream, mut item: ItemStruct) -> syn::Result<TokenStream> {
     let def = Def::read(args, &item.attrs, &item.ident)?;
-    let default_impl = crate::util::build_auto_default_impl(&item)?;
+    let default_impl = crate::util::build_auto_default_impl(&mut item)?;
     let (mut ends, mut attributes, mut names) = (Vec::new(), Vec::new(), Vec::new());
     for field in item.fields.iter_mut().filter(|f| f.ident.is_some()) {
         let (rust_name, name) = field_names(field)?;

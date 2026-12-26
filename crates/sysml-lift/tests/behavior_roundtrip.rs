@@ -446,3 +446,38 @@ fn an_action_that_is_called_keeps_its_parts() {
         assert!(rust.contains(&line), "{line} is not in\n{rust}");
     }
 }
+
+/// The second use of an action in a state has a number, which Rust gives it by itself.
+#[test]
+fn one_action_on_entry_and_exit_has_a_rust_form() {
+    let machine = |exit: &str| {
+        format!(
+            "package P {{
+    part def Valve {{ attribute shut : Boolean; }}
+    action def Close {{ inout valve : Valve; assign valve.shut := true; }}
+    state def Flow {{
+        ref part target : Valve;
+        entry; then off;
+        state off {{
+            entry action close : Close {{ inout valve = target; }}
+            exit action {exit} : Close {{ inout valve = target; }}
+        }}
+        state on;
+        transition first off accept after 1.0 [s] then on;
+    }}
+}}"
+        )
+    };
+    // `close` twice is not valid, but older versions wrote it.
+    for exit in ["close2", "close"] {
+        let (rust, dropped) = to_rust(&machine(exit));
+        assert!(dropped.is_empty(), "{dropped:#?}");
+        let call = "#[sysml::exit(crate::p::close(subject))]";
+        assert!(rust.contains(call), "{rust}");
+    }
+    let (_, dropped) = to_rust(&machine("shutAgain"));
+    assert!(
+        !dropped.is_empty(),
+        "a name that Rust cannot keep is reported"
+    );
+}

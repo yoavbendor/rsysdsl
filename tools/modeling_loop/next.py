@@ -198,14 +198,20 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
             f"  {rt.RSYSDSL} lint --files {mm} --strict --format markdown",
             f"python3 {T}/next.py {proj} --wiki {wiki}"], log=log[-1200:], step="first", init=init)
     return _state("2", "first model: ready to become round 0", [], [
-        "check the Stage 2 exit list in LIFECYCLE.md (every product and major part of the wiki is in the skeleton), then:",
+        "check the Stage 2 exit list in LIFECYCLE.md (every product and major part of the wiki is in the skeleton), then "
+        "(with --simulate when the model is to be simulated: one round more, that makes it run):",
         init], metrics={"values": m["truth"]["values"], "facts": m["n_facts"]}, step="first_ready", init=init)
 
 
 def focus(proj: Path) -> Path | None:
-    """What the next round is about: what the system does, until a round is kept; then the lists alone decide."""
-    kept = any((decision(r) or {}).get("decision") not in (None, "rejected") for r in rounds(proj) if r.name != "r00")
-    return None if kept else SKILL / "lifecycle/BEHAVIOUR.md"
+    """What the next round is about: what the system does, until a round is kept; then, in a project whose model is to
+    be simulated (`"simulate": true` in config.json), making it run, until one more is kept; then the lists alone."""
+    kept = sum((decision(r) or {}).get("decision") not in (None, "rejected") for r in rounds(proj) if r.name != "r00")
+    cfg = proj / "config.json"
+    topics = ["BEHAVIOUR.md"]
+    if cfg.exists() and json.loads(cfg.read_text()).get("simulate"):
+        topics.append("RUN.md")
+    return SKILL / "lifecycle" / topics[kept] if kept < len(topics) else None
 
 
 def _round_cmds(proj: Path, n: int, cfg: dict) -> list[str]:

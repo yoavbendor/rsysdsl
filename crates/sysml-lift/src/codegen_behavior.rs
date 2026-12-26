@@ -443,13 +443,18 @@ impl<'a> Behaviors<'a> {
             let ty = self.types.rust(t);
             let _ = writeln!(out, "        #[sysml::state_type({ty})]");
         }
+        let mut uses = BTreeMap::new();
         for (key, action) in [
             ("entry", &state.entry_action),
             ("during", &state.do_action),
             ("exit", &state.exit_action),
         ] {
             if let Some(a) = action {
-                let call = self.action_call(machine, None, a)?;
+                let n = uses.entry(&a.type_name).or_insert(0);
+                *n += 1;
+                // Older models repeat the name, which is not valid: the Rust form numbers it.
+                let repeated = self.action_call(machine, None, a, 1);
+                let call = repeated.or_else(|_| self.action_call(machine, None, a, *n))?;
                 let _ = writeln!(out, "        #[sysml::{key}({call})]");
             }
         }
@@ -520,7 +525,7 @@ impl<'a> Behaviors<'a> {
         if let Some(a) = &t.effect_action {
             args.push(format!(
                 "effect = {}",
-                self.action_call(machine, Some(t), a)?
+                self.action_call(machine, Some(t), a, 1)?
             ));
         }
         if let Some(d) = &t.doc {
@@ -533,16 +538,18 @@ impl<'a> Behaviors<'a> {
         Ok(args.join(", "))
     }
 
-    /// An entry, do, exit or effect action as the call of an action function.
+    /// An entry, do, exit or effect action as the call of an action function: the `n`th use of its
+    /// definition there.
     fn action_call(
         &self,
         machine: &StateDef,
         event: Option<&Transition>,
         a: &ActionUsage,
+        n: usize,
     ) -> Res<String> {
         let def = plain_use(a)?;
         self.machine_scope(machine, event)
-            .call(&a.name, def, &a.arguments, 1)
+            .call(&a.name, def, &a.arguments, n)
     }
 }
 

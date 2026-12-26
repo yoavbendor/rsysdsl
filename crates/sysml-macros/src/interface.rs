@@ -16,7 +16,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
         return crate::values::expand_def("interface", args, item);
     }
     let def = Def::read(args, &item.attrs, &item.ident)?;
-    let default_impl = crate::util::build_auto_default_impl(&item)?;
+    let default_impl = crate::util::build_auto_default_impl(&mut item)?;
     ensure_default_derives(&mut item, false);
     let fields = InterfaceFields::read(&mut item.fields, &def)?;
     let Ends {
