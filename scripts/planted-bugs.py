@@ -27,10 +27,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tests/planted-bugs.txt"
 
-# The trusted core: each file, the crate whose tests have to notice, and which of its integration tests
+# The trusted core: each file, the crates whose tests have to notice, and which of its integration tests
 # beside the unit tests (each bug costs a build and a run of all of them).
 LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavior_roundtrip"]
 LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
+# `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
+EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
@@ -52,8 +54,8 @@ CORE = {
     "crates/sysml-lift/src/lift/usages.rs": LIFT,
     "crates/sysml-lift/src/lift/words.rs": LIFT,
     "crates/sysml-lift/src/behavior.rs": LIFT,
-    "crates/sysml-emit/src/emit.rs": LIFT,
-    "crates/sysml-emit/src/behavior.rs": LIFT,
+    "crates/sysml-emit/src/emit.rs": EMIT,
+    "crates/sysml-emit/src/behavior.rs": EMIT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 
@@ -70,15 +72,16 @@ def known() -> Counter:
 
 def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     """The outcome (`CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`) of each planted bug."""
-    package, tests = CORE[file]
+    packages, tests = CORE[file]
     command = ["cargo", "mutants", "--file", file, "--output", str(out), "--jobs", str(jobs)]
-    command += ["--test-package", package, "--timeout", "60", "--no-shuffle", "--colors=never"]
+    command += ["--test-package", packages, "--timeout", "60", "--no-shuffle", "--colors=never"]
     if shard:
         command += ["--shard", shard]
     which = ["--lib"] + [arg for test in tests for arg in ("--test", test)]
-    if not file.startswith(f"crates/{package}/"):
+    if file.split("/")[1] != packages:
         # `cargo mutants` first runs the tests without a bug, but looks for them in the crate of the file.
-        subprocess.run(["cargo", "test", "-q", "-p", package, *which], cwd=ROOT, check=True)
+        of = [arg for package in packages.split(",") for arg in ("-p", package)]
+        subprocess.run(["cargo", "test", "-q", *of, *which], cwd=ROOT, check=True)
         command += ["--baseline", "skip"]
     # As `--cargo-arg`, and not after `--`: else every test of the crate is built for each bug.
     command += [f"--cargo-arg={arg}" for arg in which]
