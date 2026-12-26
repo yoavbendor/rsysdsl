@@ -8,6 +8,7 @@
 //! 3. Full 28-file Airbus Apollo 11 corpus audit verifying 0 parse errors and explicit
 //!    logging of every unsupported construct.
 
+#[path = "../../../crates/sysml-lift/tests/common/mod.rs"]
 mod common;
 
 use std::fs;

@@ -671,6 +671,7 @@ dependencies = [
  "power-tools-line",
  "ptp-switch",
  "ptp-switch-sim",
+ "px4-fmuv6x",
  "serde_json",
  "solar-system",
  "starter-model",
@@ -811,14 +812,6 @@ dependencies = [
 name = "sysml-lift"
 version = "0.1.0"
 dependencies = [
- "apollo11-model",
- "apollo11-sim",
- "dishwasher",
- "earth-water-cycle",
- "microwave",
- "power-tools-family",
- "ptp-switch",
- "px4-fmuv6x",
  "serde",
  "serde_json",
  "sysml-analyze",
