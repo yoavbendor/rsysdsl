@@ -7,7 +7,7 @@
 //! resolve fine), so the emitter qualifies such references (`satisfy OtherPkg::Req;`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::names::last;
+use sysml_ir::names::{escape_sysml_name, last};
 use sysml_ir::{
     AttributeUsage, Import, ImportWildcard, Model, Package, PackageMember, PartDef, PartUsage,
     PortionUsage, RequirementUsage, SatisfyStmt, TbdKind, VerifyStmt, CUSTOM_UNIT_METADATA_PACKAGE,
@@ -279,7 +279,8 @@ fn rewrite_custom_unit_attrs(
                     && !defined_units.contains(clean)
                 {
                     needed.insert(clean.to_string());
-                    a.unit = Some(format!("{CUSTOM_UNIT_METADATA_PACKAGE}::{clean}"));
+                    let name = escape_sysml_name(clean);
+                    a.unit = Some(format!("{CUSTOM_UNIT_METADATA_PACKAGE}::{name}"));
                 }
             }
         }
