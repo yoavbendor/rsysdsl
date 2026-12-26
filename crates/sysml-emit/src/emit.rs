@@ -120,118 +120,87 @@ fn unit_piece(piece: &str) -> String {
 /// get `private import ScalarValues::*;` automatically, and undefined `custom_unit` symbols
 /// are declared in an auto-included `library package CustomUnitMetadata`.
 pub fn emit_model(model: &Model) -> String {
-    emit_model_with(model, true)
+    joined(emit_packages_separately(model))
 }
 
-/// [`emit_model`]; `auto_budget_pkg = false` leaves the `SysmlStdBudget` metadata package out
-/// even when attributes carry budget roles (used for the model half of an `--omit-std` split,
-/// whose std half carries the package).
-pub(crate) fn emit_model_with(model: &Model, auto_budget_pkg: bool) -> String {
-    let model = prepare_model(model, auto_budget_pkg);
-    let mut out = String::new();
-    for (i, pkg) in model.packages.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        emit_package_into(pkg, 0, &mut out);
-    }
-    if auto_budget_pkg && needs_units_package(&model, &out) {
-        out.push('\n');
-        emit_package_into(&units_metadata_package(), 0, &mut out);
-    }
-    out
-}
-
-/// `true` when `text` uses the `Unit` metadata and `model` does not define its package.
-pub(crate) fn needs_units_package(model: &Model, text: &str) -> bool {
-    text.contains(&units_marker())
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
-}
-
-fn units_marker() -> String {
-    format!(
-        "@{}::{}",
-        sysml_ir::UNITS_METADATA_PACKAGE,
-        sysml_ir::UNIT_DEF
-    )
+/// The packages of [`emit_packages_separately`] as one text.
+pub(crate) fn joined(packages: Vec<(String, String)>) -> String {
+    let texts: Vec<String> = packages.into_iter().map(|(_, text)| text).collect();
+    texts.join("\n")
 }
 
 /// Each top-level package of the model as its own `.sysml` text, after the same preparation
 /// [`emit_model`] does (qualified requirement references, auto-included metadata libraries):
 /// `(package name, text)` in model order (`emit --split`).
 pub fn emit_packages_separately(model: &Model) -> Vec<(String, String)> {
-    let model = prepare_model(model, true);
-    let mut out: Vec<(String, String)> = model
-        .packages
-        .iter()
-        .map(|p| (p.name.clone(), emit_package(p)))
-        .collect();
-    let marker = units_marker();
-    if out.iter().any(|(_, t)| t.contains(&marker))
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == sysml_ir::UNITS_METADATA_PACKAGE)
-    {
-        let pkg = units_metadata_package();
-        out.push((pkg.name.clone(), emit_package(&pkg)));
+    let mut packages = model.packages.clone();
+    add_role_packages(model, &mut packages);
+    let mut out = emit_without_roles(&Model::new(packages));
+    if uses_units(&out) {
+        add_units_package(&mut out);
     }
     out
 }
 
-fn prepare_model(model: &Model, auto_budget_pkg: bool) -> Model {
+/// The same without the packages of `sysml-std` that define the roles and units in the text: with
+/// `--omit-std` they are in the other half.
+pub(crate) fn emit_without_roles(model: &Model) -> Vec<(String, String)> {
+    let model = prepare_model(model);
+    let text = |p: &Package| (p.name.clone(), emit_package(p));
+    model.packages.iter().map(text).collect()
+}
+
+/// `true` when one of the texts has the `Unit` metadata in it.
+pub(crate) fn uses_units(packages: &[(String, String)]) -> bool {
+    let marker = format!(
+        "@{}::{}",
+        sysml_ir::UNITS_METADATA_PACKAGE,
+        sysml_ir::UNIT_DEF
+    );
+    packages.iter().any(|(_, text)| text.contains(&marker))
+}
+
+/// Adds the definition of the `Unit` metadata, unless it is there.
+pub(crate) fn add_units_package(packages: &mut Vec<(String, String)>) {
+    let units = units_metadata_package();
+    if packages.iter().all(|(name, _)| *name != units.name) {
+        packages.push((units.name.clone(), emit_package(&units)));
+    }
+}
+
+/// Adds to `packages` what defines the budget and product line roles of `model`, unless it is there.
+pub(crate) fn add_role_packages(model: &Model, packages: &mut Vec<Package>) {
+    if model_has_budget_roles(model) {
+        add_library(packages, budget_metadata_package());
+    }
+    if model_has_pl_roles(model) {
+        add_library(packages, sysml_ir::product_line_metadata_package());
+    }
+}
+
+fn add_library(packages: &mut Vec<Package>, library: Package) {
+    if packages.iter().all(|p| p.name != library.name) {
+        packages.push(library);
+    }
+}
+
+/// `model` with every reference as it is written, and with the definitions of the markers it uses,
+/// so that no author can forget them.
+fn prepare_model(model: &Model) -> Model {
     let mut model = crate::resolve::qualify_requirement_refs(model);
-    if auto_budget_pkg
-        && model_has_budget_roles(&model)
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == BUDGET_METADATA_PACKAGE)
-    {
-        model.packages.push(budget_metadata_package());
-    }
-    if auto_budget_pkg
-        && model_has_pl_roles(&model)
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == sysml_ir::PRODUCT_LINE_PACKAGE)
-    {
-        model
-            .packages
-            .push(sysml_ir::product_line_metadata_package());
-    }
     crate::resolve::ensure_scalar_values_import(&mut model);
     let custom_units = crate::resolve::resolve_custom_units(&mut model);
-    if !custom_units.is_empty()
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == CUSTOM_UNIT_METADATA_PACKAGE)
-    {
-        model
-            .packages
-            .push(custom_unit_metadata_package(&custom_units));
+    if !custom_units.is_empty() {
+        add_library(
+            &mut model.packages,
+            custom_unit_metadata_package(&custom_units),
+        );
     }
-    // TBD markers reference `TbdMetadata::TBD`: include its definition so authors cannot forget it.
-    if sysml_ir::tbd::model_has_tbd(&model)
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == TBD_METADATA_PACKAGE)
-    {
-        model.packages.push(tbd_metadata_package());
+    if sysml_ir::tbd::model_has_tbd(&model) {
+        add_library(&mut model.packages, tbd_metadata_package());
     }
-    if sysml_ir::has_laws(&model.packages)
-        && !model
-            .packages
-            .iter()
-            .any(|p| p.name == sysml_ir::LAWS_PACKAGE)
-    {
-        model.packages.push(sysml_ir::laws_package());
+    if sysml_ir::has_laws(&model.packages) {
+        add_library(&mut model.packages, sysml_ir::laws_package());
     }
     model
 }
