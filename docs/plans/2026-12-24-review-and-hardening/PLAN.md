@@ -213,6 +213,8 @@ reason stands beside each. One more needed a test; writing it showed a real loss
 `do action stop ::> halt { in x = 1; }` in a transition came back as `do halt`. Fixed on 2026-12-25.
 Of 158 in the software rules, 40 went unnoticed at first. The rules were right, but one test for them showed
 that `-1 [ms]` was read as -1 s, and `1 [kg] + 2 [kg]` as 1. Fixed on 2026-12-25.
+Of 212 in the reader of formulas, 41 went unnoticed. The test for it showed a crash on a letter such as `é`
+right after an operator (`a +é`). Fixed on 2026-12-26; now none of 113 goes unnoticed.
 
 `scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
 week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
