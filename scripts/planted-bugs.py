@@ -33,15 +33,17 @@ LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavio
 LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
 # `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
+REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),
     "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
     "crates/sysml-analyze/src/audit/readiness.rs": ("sysml-analyze", ["audit_gates"]),
-    # Which requirements are satisfied and tested.
-    "crates/sysml-analyze/src/blast_radius/index.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
-    "crates/sysml-analyze/src/blast_radius/search.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
+    # Which requirements are satisfied and tested, and what a change of one reaches.
+    "crates/sysml-analyze/src/blast_radius/index.rs": REQUIREMENTS,
+    "crates/sysml-analyze/src/blast_radius/reach.rs": REQUIREMENTS,
+    "crates/sysml-analyze/src/blast_radius/search.rs": REQUIREMENTS,
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
