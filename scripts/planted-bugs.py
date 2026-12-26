@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import resource
 import subprocess
 import sys
 from collections import Counter
@@ -81,7 +82,9 @@ def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     out.mkdir(parents=True, exist_ok=True)
     # Each copy of the repository builds for itself.
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
+    # A bug can make a loop endless that collects something: it ends at 4 GiB, before the machine is full.
+    limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env, preexec_fn=limit)
     outcomes = out / "mutants.out/outcomes.json"
     if done.returncode not in (0, 2, 3) or not outcomes.exists():
         if "No mutants" in done.stdout + done.stderr:
