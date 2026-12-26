@@ -332,9 +332,8 @@ impl Body {
                 let Expr::Path(action) = &*c.func else {
                     return Err(not_a_step(e.span()));
                 };
-                let values = (c.args.iter())
-                    .map(|a| self.text(a))
-                    .collect::<syn::Result<Vec<_>>>()?;
+                let texts = c.args.iter().map(|a| self.text(a));
+                let values = texts.collect::<syn::Result<Vec<_>>>()?;
                 let marker = action_marker_path(&action.path);
                 let type_name = element_name(&marker, "SysmlActionCore");
                 let name = usage_name(&action.path, &mut self.performed);
