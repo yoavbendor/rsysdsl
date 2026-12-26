@@ -389,3 +389,43 @@ fn an_element_that_is_not_read_is_reported_once() {
         }
     }
 }
+
+/// A report says in which line the element is, also when it is known only for the transition around it.
+#[test]
+fn a_report_has_the_line() {
+    let text = "package P {
+        action def Q {
+            action a;
+            @Lost;
+        }
+        state def S {
+            state a; state b;
+            transition first a
+                accept Sig via p then b;
+        }
+    }";
+    let report = lift_sysml_source("m.sysml", text);
+    assert_eq!(report.parse_errors, Vec::<String>::new());
+    let lines: Vec<_> = report.unsupported.iter().map(|u| u.line).collect();
+    assert_eq!(lines, [4, 8], "{:?}", report.unsupported);
+}
+
+/// The library packages that we write along come from the tool, not from the model.
+#[test]
+fn our_own_libraries_are_not_read() {
+    let mark = "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; }";
+    let first = lift_sysml_source(
+        "m.sysml",
+        &format!("package P {{ item def D {{ {mark} }} }}"),
+    );
+    let written = sysml_emit::emit_model(&first.model);
+    assert!(written.contains("package TbdMetadata"), "{written}");
+    let second = lift_sysml_source("m.sysml", &written);
+    let names: Vec<_> = second
+        .model
+        .packages
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["P"]);
+}
