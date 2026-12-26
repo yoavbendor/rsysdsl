@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name, last};
+use sysml_ir::names::{escape_path, escape_qualified, escape_sysml_name, last};
 use sysml_ir::*;
 
 use crate::attributes::{attribute_usage, direction};
@@ -60,7 +60,7 @@ pub(crate) fn requirement_usage(r: &RequirementUsage, t: &mut Text) {
 
 /// ` by part.of.it`
 fn by(part: &Option<String>) -> String {
-    with(" by ", &part.as_deref().map(format_ref))
+    with(" by ", &part.as_deref().map(escape_path))
 }
 
 /// `owner` is the part that satisfies, whose features the bindings name. The body has the
@@ -93,7 +93,10 @@ pub(crate) fn satisfy(s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
                 }
                 (None, None) => ";".to_string(),
             };
-            t.line(format!("attribute :>> {}{value}", format_ref(&b.attribute)));
+            t.line(format!(
+                "attribute :>> {}{value}",
+                escape_path(&b.attribute)
+            ));
         }
     });
 }

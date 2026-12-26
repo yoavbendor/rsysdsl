@@ -7,7 +7,7 @@
 //! dimension comes from its unit via the closed SI table (`sysml_core::units`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use sysml_ir::names::last;
+use sysml_ir::names::{last, last_bare};
 
 use serde::{Deserialize, Serialize};
 use sysml_core::units::parse_unit;
@@ -112,7 +112,7 @@ pub fn attr_key(a: &AttributeUsage) -> Option<String> {
     a.name
         .as_deref()
         .or_else(|| a.redefines.first().map(String::as_str))
-        .map(|n| last(n).to_string())
+        .map(|n| last_bare(n).to_string())
 }
 
 /// The number and the unit of `1800.0` or `1800.0 [W]`. `1 [kg] + 2 [kg]` is an expression.
@@ -267,7 +267,7 @@ pub fn part_key(p: &PartUsage) -> Option<String> {
     p.name
         .as_deref()
         .or_else(|| p.redefines.first().map(String::as_str))
-        .map(|n| last(n).to_string())
+        .map(|n| last_bare(n).to_string())
 }
 
 /// Merge `usages` (less derived than what `out` already holds) into `out` by feature key.

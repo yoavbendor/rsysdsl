@@ -1,6 +1,6 @@
 //! Actions and states.
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name};
+use sysml_ir::names::{escape_path, escape_qualified, escape_sysml_name};
 use sysml_ir::*;
 
 use crate::metadata::tbd;
@@ -30,13 +30,13 @@ fn steps(body: &[BodyStep], t: &mut Text) {
 /// One step, without the end of its line.
 fn node(node: &ActionNode, t: &mut Text) {
     match node {
-        ActionNode::First(name) => t.push(format!("first {};", format_ref(name))),
+        ActionNode::First(name) => t.push(format!("first {};", escape_path(name))),
         ActionNode::Succession { source, target } => {
-            let first = with("first ", &source.as_deref().map(|s| format_ref(s) + " "));
-            t.push(format!("{first}then {};", format_ref(target)));
+            let first = with("first ", &source.as_deref().map(|s| escape_path(s) + " "));
+            t.push(format!("{first}then {};", escape_path(target)));
         }
         ActionNode::Guarded { condition, target } => {
-            let target = format_ref(target);
+            let target = escape_path(target);
             t.push(match condition {
                 Some(c) => format!("if {c} then {target};"),
                 None => format!("else {target};"),
@@ -133,7 +133,7 @@ fn action_usage(a: &ActionUsage, t: &mut Text) {
 /// The same without the `;`; `true` when it has a body.
 fn action(a: &ActionUsage, t: &mut Text) -> bool {
     // `do act;`: with a name of its own, `do action name ::> act;`.
-    let reference = a.references.as_deref().map(format_ref);
+    let reference = a.references.as_deref().map(escape_path);
     let (name, reference) = match reference {
         Some(reference) if a.name.is_empty() => (reference, None),
         reference => (format!("action{}", with_name(&a.name)), reference),
@@ -179,7 +179,10 @@ fn action_line(keyword: &str, a: &Option<ActionUsage>, t: &mut Text) {
 
 fn transition(tr: &Transition, t: &mut Text) {
     let name = with_name(tr.name.as_deref().unwrap_or_default());
-    t.start(format!("transition{name} first {}", format_ref(&tr.source)));
+    t.start(format!(
+        "transition{name} first {}",
+        escape_path(&tr.source)
+    ));
     if let Some(trigger) = &tr.trigger {
         let payload = tr.trigger_payload_name.as_deref().map(escape_sysml_name);
         let payload = payload.map_or(String::new(), |name| format!("{name} : "));
@@ -193,7 +196,7 @@ fn transition(tr: &Transition, t: &mut Text) {
         t.push(" do ");
         action(effect, t);
     }
-    t.push(format!(" then {}", format_ref(&tr.target)));
+    t.push(format!(" then {}", escape_path(&tr.target)));
     let has_body = t.body(|t| {
         t.doc(&tr.doc);
         tbd(&tr.tbd, t);

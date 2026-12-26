@@ -328,6 +328,10 @@ fn only_an_end_is_read_as_an_end() {
 
 /// Definitions with everything that the model has a place for in them, as they are written again.
 const COMPLETE: &[&str] = &[
+    "part def D { attribute a = '3.3 V'.x + 'b::c'.y; part '3.3 V' : P; perform '3.3 V'.go; connection connect '3.3 V'.x to L::'b::c'.'y.z'; bind '3.3 V'.x = b.y; allocate '3.3 V' to b; }",
+    "part def D :> 'Rail 3.3' { attribute :>> 'a.1' = 2; part a : 'Rail 3.3' :> 'x.y'; port :>> 'p.1'; port :>> 'p.2' : Q; out item :>> 'i.1'; }",
+    "state def D { entry; then 'v 1.0'; state 'v 1.0'; state b; transition first 'v 1.0' then b; }",
+    "action def D { first 'v 1.0'; then 'v 2.0'; first 'v 2.0' then done; action 'v 1.0'; action 'v 2.0'; }",
     "part def D { attribute a [3]; attribute b = 5 [1]; attribute c = 5 [L::x/s]; attribute d = 5 [bit^2/s]; attribute e = 5 [1/s]; }",
     "part def D { satisfy requirement : R { attribute :>> m = 5 [kg]; attribute :>> t = (D::a + D::b) ['my unit']; attribute :>> n; } }",
     "requirement def D { assume constraint { x < 3 } require constraint { x = 3; } }",

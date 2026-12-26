@@ -250,3 +250,26 @@ fn an_allocation_of_a_changed_part_is_found() {
         assert_eq!(found, is_found, "{end}");
     }
 }
+
+/// A name with a `.` in it is one name in a path, not two.
+#[test]
+fn a_part_with_a_dot_in_its_name_is_found() {
+    let text = "package P {
+        port def Q; requirement def R;
+        part def Rail { port outlet : Q; } part def Load { port inlet : ~Q; }
+        part def Board {
+            part '3.3 V' : Rail; part cpu : Load;
+            connection feed connect '3.3 V'.outlet to cpu.inlet;
+        }
+        part board : Board;
+        satisfy requirement : R by board.'3.3 V';
+    }";
+    let lifted = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text.into())]);
+    let checked = sysml_analyze::ir_validate::validate_model_ir(&lifted.model);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let impact = compute_blast_radius("m", &lifted.model, "R");
+    let [neighbor] = &impact.connected_neighbors[..] else {
+        panic!("{impact:#?}")
+    };
+    assert_eq!(neighbor.via_assembly, "Board");
+}

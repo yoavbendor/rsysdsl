@@ -2,6 +2,7 @@
 
 use super::index::*;
 use super::*;
+use sysml_ir::names::{path_names, path_root};
 
 /// The parts that a change of the requirement reaches.
 pub(super) struct Reach<'a> {
@@ -59,7 +60,7 @@ impl<'a> Reach<'a> {
             let types = child_usage_to_type(assembly, &self.idx.part_defs_by_name);
             let mut link = |name: Option<&str>, from: &str, to: &str| {
                 let part = |end: &str| {
-                    let root = end.split('.').next().unwrap_or(end).trim();
+                    let root = path_root(end);
                     (types.get(root).cloned(), root.to_string())
                 };
                 let (from_part, to_part) = (part(from), part(to));
@@ -113,7 +114,7 @@ impl<'a> Reach<'a> {
     /// Whether a part on the path `end` is one of the changed ones.
     fn has_end(&self, end: &str, types: &Names) -> bool {
         let end = end.trim();
-        let mut path = end.split('.').map(str::trim);
+        let mut path = path_names(end).into_iter();
         let root = path.next().unwrap_or_default();
         if self.part_defs.contains(last_bare(end)) || self.part_defs.contains(root) {
             return true;

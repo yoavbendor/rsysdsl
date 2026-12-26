@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::names::{inside_parentheses, last, quoted_len};
+use sysml_ir::names::{as_path_name, bare, inside_parentheses, last, quoted_len};
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::parser::parse_source;
@@ -403,12 +403,26 @@ fn lift_import(vis: Option<ast::Visibility>, imp: &ast::Import) -> Import {
 
 pub(crate) fn target_ref_to_string(tr: &ast::TargetRef) -> String {
     match tr {
+        ast::TargetRef::Name(qn) => feature_name(qn),
+        ast::TargetRef::Chain(parts) => {
+            let names: Vec<_> = parts.iter().map(feature_name).collect();
+            names.join(".")
+        }
+    }
+}
+
+/// A name in a path. One that has a `.` in it keeps its quotes.
+pub(crate) fn feature_name(name: &ast::QualifiedName) -> String {
+    let global = if name.is_global { "$::" } else { "" };
+    let names = name.segments.iter().map(|n| as_path_name(&n.value));
+    format!("{global}{}", names.collect::<Vec<_>>().join("::"))
+}
+
+/// The name of a definition, which is never a chain.
+pub(crate) fn type_name(tr: &ast::TargetRef) -> String {
+    match tr {
         ast::TargetRef::Name(qn) => qn.to_display_string(),
-        ast::TargetRef::Chain(parts) => parts
-            .iter()
-            .map(|p| p.to_display_string())
-            .collect::<Vec<_>>()
-            .join("."),
+        chain => target_ref_to_string(chain),
     }
 }
 
@@ -416,10 +430,7 @@ pub(crate) fn first_typed_by(decl: &ast::FeatureDeclaration) -> (Option<String>,
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::TypedBy(tys) = spec {
             if let Some(first) = tys.first() {
-                return (
-                    Some(target_ref_to_string(&first.target)),
-                    first.is_conjugated,
-                );
+                return (Some(type_name(&first.target)), first.is_conjugated);
             }
         }
     }
@@ -431,7 +442,7 @@ fn all_typed_by(decl: &ast::FeatureDeclaration) -> Vec<String> {
     for spec in &decl.specializations {
         if let ast::FeatureSpecialization::TypedBy(tys) = spec {
             for t in tys {
-                out.push(target_ref_to_string(&t.target));
+                out.push(type_name(&t.target));
             }
         }
     }
@@ -650,7 +661,7 @@ fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {
     // `out item :>> reading : T;` has no own name: it takes the redefined feature's name.
     let name = match u.declaration.id.name.as_ref() {
         Some(n) => n.value.clone(),
-        None => redefines.first()?.clone(),
+        None => bare(redefines.first()?).to_string(),
     };
     let (ty, _) = first_typed_by(&u.declaration);
     Some(DirectedItem {
@@ -672,7 +683,7 @@ fn lift_port_usage(u: &ast::Usage) -> PortUsage {
     PortUsage {
         attributes,
         name: if name.is_empty() {
-            redefines.first().cloned().unwrap_or_default()
+            bare(redefines.first().map_or("", |r| r)).to_string()
         } else {
             name
         },
@@ -778,7 +789,7 @@ fn lift_flow_usage(u: &ast::Usage) -> FlowUsage {
             for spec in &p.specializations {
                 if let ast::FeatureSpecialization::TypedBy(tys) = spec {
                     if let Some(first) = tys.first() {
-                        item_type = Some(target_ref_to_string(&first.target));
+                        item_type = Some(type_name(&first.target));
                         break;
                     }
                 }

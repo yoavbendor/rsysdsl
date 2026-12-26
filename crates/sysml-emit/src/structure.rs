@@ -1,6 +1,6 @@
 //! Parts and what they are made of: ports, items, connections, flows.
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name};
+use sysml_ir::names::{bare, escape_path, escape_qualified, escape_sysml_name};
 use sysml_ir::*;
 
 use crate::attributes::*;
@@ -9,6 +9,11 @@ use crate::metadata::{asil_decomposition, fmea, metadata, product_line_mark, tbd
 use crate::requirements::{requirement_usage, satisfy, verify};
 use crate::text::*;
 
+/// `:>> reading` of a feature `reading`: it takes the name of the one that it redefines.
+fn has_its_name(redefines: &[String], name: &str) -> bool {
+    matches!(redefines, [one] if bare(one) == name)
+}
+
 fn directed_item(i: &DirectedItem, t: &mut Text) {
     let (name, mult) = (escape_sysml_name(&i.name), mult(&i.multiplicity));
     let ty = match i.type_name.as_str() {
@@ -16,7 +21,7 @@ fn directed_item(i: &DirectedItem, t: &mut Text) {
         ty => format!(" : {}", escape_qualified(ty)),
     };
     // `out item :>> reading : NarrowerReading;` (redefines the inherited `reading`).
-    let declaration = match i.redefines == [i.name.as_str()] {
+    let declaration = match has_its_name(&i.redefines, &i.name) {
         true => format!(":>> {name}{mult}{ty}"),
         false => format!("{name}{mult}{ty}{}", refs(":>>", &i.redefines)),
     };
@@ -47,7 +52,7 @@ fn port_usage(p: &PortUsage, t: &mut Text) {
         ),
     };
     let redefines = refs(":>>", &p.redefines);
-    let has_no_own_name = p.name.is_empty() || p.redefines == [p.name.as_str()];
+    let has_no_own_name = p.name.is_empty() || has_its_name(&p.redefines, &p.name);
     let declaration = match has_no_own_name && !redefines.is_empty() {
         true => format!("{mult}{redefines}{ty}"),
         false => format!(" {}{mult}{ty}{redefines}", escape_sysml_name(&p.name)),
@@ -99,8 +104,8 @@ fn connected_ends(c: &ConnectionUsage) -> String {
         return String::new();
     };
     let end = |name: &Option<String>, target: &str| match name {
-        Some(name) => format!("{} ::> {}", escape_sysml_name(name), format_ref(target)),
-        None => format_ref(target),
+        Some(name) => format!("{} ::> {}", escape_sysml_name(name), escape_path(target)),
+        None => escape_path(target),
     };
     let mut ends = vec![end(&c.from_end, from), end(&c.to_end, to)];
     ends.extend(c.more_ends.iter().map(|e| end(&e.name, &e.target)));
@@ -139,7 +144,7 @@ pub(crate) fn flow_usage(f: &FlowUsage, t: &mut Text) {
     let metadata = f.metadata.iter();
     let metadata = metadata.map(|m| format!("#{} ", escape_qualified(m)));
     let ends = match (&f.from, &f.to) {
-        (Some(from), Some(to)) => format!(" from {} to {}", format_ref(from), format_ref(to)),
+        (Some(from), Some(to)) => format!(" from {} to {}", escape_path(from), escape_path(to)),
         _ => String::new(),
     };
     let head = [
@@ -164,13 +169,13 @@ fn declared(keyword: &str, name: &Option<String>) -> String {
 }
 
 pub(crate) fn allocation(a: &AllocationUsage, t: &mut Text) {
-    let (from, to) = (format_ref(&a.from), format_ref(&a.to));
+    let (from, to) = (escape_path(&a.from), escape_path(&a.to));
     let head = format!("{}allocate {from} to {to}", declared("allocation", &a.name));
     t.element(head, |t| t.doc(&a.doc));
 }
 
 fn binding_usage(b: &BindingUsage, t: &mut Text) {
-    let (one, other) = (format_ref(&b.lhs), format_ref(&b.rhs));
+    let (one, other) = (escape_path(&b.lhs), escape_path(&b.rhs));
     t.line(format!(
         "{}bind {one} = {other};",
         declared("binding", &b.name)

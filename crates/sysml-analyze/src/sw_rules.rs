@@ -35,7 +35,7 @@
 //! [`crate::validate_model_ir`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::names::last_bare;
+use sysml_ir::names::{last_bare, path_names};
 
 use sysml_ir::{
     Model, Package, PackageMember, PartDef, RequirementDef, SafetyGoalMeta, Severity, StateDef,
@@ -514,7 +514,7 @@ fn node_loads<'a>(
 ) {
     let mut loads: BTreeMap<&str, (f64, &PartDef)> = BTreeMap::new();
     for a in &owner.allocations {
-        let path = |end: &str| ctx.resolve_path(owner, &end.split('.').collect::<Vec<_>>());
+        let path = |end: &str| ctx.resolve_path(owner, &path_names(end));
         let node = path(&a.to).and_then(|chain| Some(chain.last()?.0));
         let Some(node) = node.filter(|node| ctx.facts(node).is(NODE)) else {
             continue;
@@ -587,14 +587,15 @@ impl DataFlow {
 
     /// The part at the end `path` of a connection, and whether its port is the receiving one.
     fn end<'a>(ctx: &Ctx<'a>, owner: &'a PartDef, path: &str) -> Option<(String, SwFacts, bool)> {
-        let (part, port) = path.rsplit_once('.')?;
-        let chain = ctx.resolve_path(owner, &part.split('.').collect::<Vec<_>>())?;
+        let names = path_names(path);
+        let (port, parts) = names.split_last()?;
+        let chain = ctx.resolve_path(owner, parts)?;
         let (ty, _) = chain.last()?;
         let mut ports = ctx.idx.lineage(ty).into_iter().flat_map(|d| &d.ports);
         let port =
-            ports.find(|p| p.name == port || p.redefines.iter().any(|r| last_bare(r) == port));
+            ports.find(|p| p.name == *port || p.redefines.iter().any(|r| last_bare(r) == *port));
         let receives = port.is_some_and(|p| p.conjugated);
-        Some((part.to_string(), ctx.facts(ty).clone(), receives))
+        Some((parts.join("."), ctx.facts(ty).clone(), receives))
     }
 
     /// The partitions that data from `from` reaches first, through buses and nodes, each with

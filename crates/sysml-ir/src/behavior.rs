@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use sysml_core::UnitOfField;
 
+use crate::names::escape_sysml_name;
 use crate::{ActionUsage, Direction, Formula, SysmlAction};
 
 /// `accept after 1.0 [s]`, `accept at t0`, `accept when temp > 30.0`.
@@ -304,7 +305,7 @@ pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
         let fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
         let mut names = fields.flat_map(|(_, renamed)| *renamed);
         let name = names.find(|(written, _)| *written == n.text);
-        name.map(|(_, name)| name.to_string())
+        name.map(|(_, name)| escape_sysml_name(name))
     });
     out.to_string()
 }

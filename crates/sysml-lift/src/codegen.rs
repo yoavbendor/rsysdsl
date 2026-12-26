@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last;
+use sysml_ir::names::{bare, last, path_names};
 use sysml_ir::*;
 
 mod action;
@@ -1659,7 +1659,7 @@ fn attr_opts(a: &AttributeUsage) -> Vec<String> {
 }
 
 fn sysml_chain_to_rust_chain_with_vecs(chain: &str, vec_fields: &BTreeSet<String>) -> String {
-    let mut segs: Vec<String> = chain.split('.').map(to_snake_ident).collect();
+    let mut segs: Vec<String> = path_names(chain).into_iter().map(to_snake_ident).collect();
     if segs.len() >= 2 && vec_fields.contains(&segs[0]) {
         segs[0] = format!("{}[0]", segs[0]);
     }

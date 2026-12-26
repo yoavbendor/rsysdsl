@@ -36,10 +36,29 @@ pub fn escape_qualified(name: &str) -> String {
     names.collect::<Vec<_>>().join("::")
 }
 
-/// The feature chain `a.b` with each name quoted where it must be.
+/// The feature chain `a.b` with each name quoted where it must be. A name with a `.` in it already
+/// has its quotes: `'3.3 V'.out`.
 pub fn escape_path(path: &str) -> String {
-    let names: Vec<String> = path.split('.').map(escape_sysml_name).collect();
+    let names: Vec<String> = split(path, ".").into_iter().map(escape_qualified).collect();
     names.join(".")
+}
+
+/// The names of the feature chain `'3.3 V'.out`, without their quotes.
+pub fn path_names(path: &str) -> Vec<&str> {
+    split(path, ".").into_iter().map(bare).collect()
+}
+
+/// The first of [`path_names`]: the feature that the path starts from.
+pub fn path_root(path: &str) -> &str {
+    bare(split(path, ".")[0])
+}
+
+/// `name` for a path: in quotes if it has a sign in it that divides paths.
+pub fn as_path_name(name: &str) -> String {
+    match name.contains('.') || name.contains("::") {
+        true => escape_sysml_name(name),
+        false => name.to_string(),
+    }
 }
 
 /// The inverse of [`escape_path`]: `ecu.'first'` is `ecu.first`.
@@ -93,22 +112,40 @@ pub fn inside_parentheses(text: &str) -> Option<&str> {
 
 /// The names of the qualified name `A::'b::c'::d`: `::` inside quotes does not separate.
 pub fn segments(name: &str) -> Vec<&str> {
+    split(name, "::")
+}
+
+/// What stands between the `signs` that are not in quotes.
+fn split<'a>(text: &'a str, sign: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut rest = name.trim();
-    loop {
-        let quoted = quoted_len(rest).unwrap_or(0);
-        let Some(end) = rest[quoted..].find("::").map(|i| quoted + i) else {
-            out.push(rest);
-            return out;
-        };
-        out.push(rest[..end].trim());
-        rest = rest[end + 2..].trim_start();
+    let (mut start, mut at) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        // A quote inside a name is a letter of it.
+        let quoted = quoted_len(rest).filter(|_| is_name_start(&text[..at]));
+        if rest.starts_with(sign) {
+            out.push(text[start..at].trim());
+            at += sign.len();
+            start = at;
+        } else {
+            at += quoted.unwrap_or(c.len_utf8());
+        }
     }
+    out.push(text[start..].trim());
+    out
+}
+
+/// Whether a name can start after `before`.
+fn is_name_start(before: &str) -> bool {
+    let last = before.trim_end().chars().last();
+    last.is_none_or(|c| c == ':' || c == '.')
 }
 
 /// `Tank` and `level` of `Tank::level`: the owner and the name in it.
 pub fn owner_and_name(path: &str) -> Option<(&str, &str)> {
-    path.rsplit_once("::")
+    let name = segments(path).pop()?;
+    let owner = path.trim_end().strip_suffix(name)?.trim_end();
+    Some((owner.strip_suffix("::")?, name))
 }
 
 /// The last name of a qualified name, a port type without its `~`: `motor` of `Car::motor`. Two
@@ -124,7 +161,7 @@ pub fn last(name: &str) -> &str {
 
 /// [`last`] without quotes, for names that some models quote and others do not.
 pub fn last_bare(name: &str) -> &str {
-    last(name).trim_matches('\'')
+    bare(last(name))
 }
 
 /// What stands for `::` in a definition name that is a path: the path must be one plain name for
@@ -145,10 +182,12 @@ pub fn written(name: &str) -> &str {
 }
 
 /// A name without its quotes.
-pub(crate) fn bare(name: &str) -> &str {
+pub fn bare(name: &str) -> &str {
     let name = name.trim();
-    let inner = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
-    inner.unwrap_or(name)
+    match quoted_len(name) == Some(name.len()) {
+        true => &name[1..name.len() - 1],
+        false => name,
+    }
 }
 
 /// A qualified name without quotes.
@@ -196,5 +235,60 @@ mod tests {
         assert_eq!(quoted_len("'"), None);
         assert_eq!(escape_qualified("'x::y'::z w"), "'x::y'::'z w'");
         assert_eq!(escape_qualified("$::a::b c"), "$::a::'b c'");
+    }
+
+    #[test]
+    fn a_name_is_quoted_where_it_must_be() {
+        for (name, written) in [
+            ("a", "a"),
+            ("end", "'end'"),
+            ("3.3 V", "'3.3 V'"),
+            ("'a b'", "'a b'"),
+            ("'", r"'\''"),
+            ("'open", r"'\'open'"),
+            ("it's\n\r\t\\", r"'it\'s\n\r\t\\'"),
+        ] {
+            assert_eq!(escape_sysml_name(name), written);
+        }
+        assert_eq!(unescape_path(r"ecu.'it\'s\n\r\t\\'"), "ecu.it's\n\r\t\\");
+    }
+
+    /// A `.` divides a path, but not in quotes: many parts have a name such as `3.3 V`.
+    #[test]
+    fn a_path_is_its_names() {
+        for (path, names, written) in [
+            ("a", vec!["a"], "a"),
+            (" a . b ", vec!["a", "b"], "a.b"),
+            ("ecu.my port", vec!["ecu", "my port"], "ecu.'my port'"),
+            ("'3.3 V'.x", vec!["3.3 V", "x"], "'3.3 V'.x"),
+            ("a.'3.3 V'", vec!["a", "3.3 V"], "a.'3.3 V'"),
+            ("L::'b.c'.d", vec!["L::'b.c'", "d"], "L::'b.c'.d"),
+            ("Tom's.x", vec!["Tom's", "x"], r"'Tom\'s'.x"),
+        ] {
+            assert_eq!(path_names(path), names);
+            assert_eq!(path_root(path), names[0]);
+            assert_eq!(escape_path(path), written);
+        }
+        assert_eq!(as_path_name("3.3 V"), "'3.3 V'");
+        assert_eq!(as_path_name("a::b"), "'a::b'");
+        assert_eq!(as_path_name("my port"), "my port");
+    }
+
+    #[test]
+    fn the_last_name_is_in_the_others() {
+        for (path, owner, name, without_quotes) in [
+            ("A::b", Some("A"), "b", "b"),
+            ("A::B::~c", Some("A::B"), "~c", "~c"),
+            ("A::'b::c'", Some("A"), "'b::c'", "b::c"),
+            ("'a b'::'c d'", Some("'a b'"), "'c d'", "c d"),
+            ("b", None, "b", "b"),
+        ] {
+            assert_eq!(owner_and_name(path), owner.map(|o| (o, name)));
+            assert_eq!((last(path), last_bare(path)), (name, without_quotes));
+        }
+        assert_eq!(last("~A::P"), "P");
+        assert_eq!(unquoted("'a b'::c"), "a b::c");
+        assert_eq!(path_as_name("Left::Motor 2"), "Left__sub__Motor_2");
+        assert_eq!(written("Left__sub__Motor_2"), "Motor_2");
     }
 }

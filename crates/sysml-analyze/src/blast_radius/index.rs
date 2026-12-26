@@ -1,6 +1,7 @@
 //! What stands where in the model, and how a requirement or a part is found by its name.
 
 use super::*;
+use sysml_ir::names::path_names;
 
 /// The type of each requirement, by the name that it is used under.
 pub(super) type Names = BTreeMap<String, String>;
@@ -261,7 +262,7 @@ pub(super) fn resolve_part_path_to_def(
     let known = |name: &str| part_defs_by_name.get(last_bare(name)).copied();
     let mut reached = None;
     let mut def = start_part;
-    for part in path.split('.').map(str::trim) {
+    for part in path_names(path) {
         let Some(owner) = def else { break };
         let of_owner = child_usage_to_type(owner, part_defs_by_name).remove(part);
         let Some(ty) = of_owner.or_else(|| known(part).map(|p| p.name.clone())) else {

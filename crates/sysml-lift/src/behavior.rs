@@ -5,8 +5,8 @@ use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::print::print_expr_source;
 
 use crate::lift::{
-    all_redefines, all_subsets, append_doc, body_tbd_marks, first_typed_by, lift_direction,
-    lift_multiplicity, member_kind_label, target_ref_to_string,
+    all_redefines, all_subsets, append_doc, body_tbd_marks, feature_name, first_typed_by,
+    lift_direction, lift_multiplicity, member_kind_label, target_ref_to_string, type_name,
 };
 
 /// What was read and has no place in the model: what it is, and where in the text.
@@ -43,9 +43,7 @@ fn lift_trigger(t: &ast::Trigger) -> TimedTrigger {
 /// The name and the item type of `accept name : Item` / `accept Item`.
 fn payload(p: &ast::PayloadPart) -> (Option<String>, Option<String>) {
     let ty = p.specializations.iter().find_map(|s| match s {
-        ast::FeatureSpecialization::TypedBy(tys) => {
-            tys.first().map(|t| target_ref_to_string(&t.target))
-        }
+        ast::FeatureSpecialization::TypedBy(tys) => tys.first().map(|t| type_name(&t.target)),
         _ => None,
     });
     match (p.id.name.as_ref().map(|n| n.value.clone()), ty) {
@@ -72,7 +70,7 @@ pub(crate) fn lift_body(
                 append_doc(doc, &c.body);
                 continue;
             }
-            ast::MemberKind::InitialNode(qn) => Some(ActionNode::First(qn.to_display_string())),
+            ast::MemberKind::InitialNode(qn) => Some(ActionNode::First(feature_name(qn))),
             ast::MemberKind::Usage(u) => lift_node(u, dropped),
             _ => None,
         };

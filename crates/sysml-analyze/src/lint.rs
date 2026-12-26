@@ -70,7 +70,7 @@ mod shape;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last;
+use sysml_ir::names::{bare, last};
 use sysml_ir::{
     ActionDef, ActionUsage, Formula, InterfaceDef, Model, Package, PackageMember, PartDef,
     PartUsage, PortDef, PortionUsage, RequirementDef, RequirementUsage, SatisfyStmt, Severity,
@@ -440,9 +440,9 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
         let mut reached: BTreeSet<&str> = BTreeSet::from([initial]);
         let mut frontier = vec![initial];
         while let Some(cur) = frontier.pop() {
-            for t in sd.transitions.iter().filter(|t| t.source == cur) {
-                if reached.insert(t.target.as_str()) {
-                    frontier.push(t.target.as_str());
+            for t in sd.transitions.iter().filter(|t| bare(&t.source) == cur) {
+                if reached.insert(bare(&t.target)) {
+                    frontier.push(bare(&t.target));
                 }
             }
         }
@@ -469,7 +469,7 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
         let leaves = sd
             .transitions
             .iter()
-            .any(|t| t.source == st.name && t.target != st.name);
+            .any(|t| bare(&t.source) == st.name && bare(&t.target) != st.name);
         if !leaves {
             out.push(LintFinding {
                 code: "dead_end_state".to_string(),

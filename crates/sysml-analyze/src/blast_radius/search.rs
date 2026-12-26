@@ -3,6 +3,7 @@
 use super::index::*;
 use super::*;
 use std::borrow::Cow;
+use sysml_ir::names::{as_path_name, path_names, path_root};
 
 /// What was found to belong to the requirement.
 #[derive(Default)]
@@ -104,15 +105,17 @@ pub(super) fn search(
 /// The definition of the part `by` of a package: `rover.power`.
 fn part_of(by: &str, idx: &IndexedModel<'_>, part_types: &Names) -> Option<String> {
     let defs = &idx.part_defs_by_name;
-    let root = by.split('.').next().unwrap_or(by).trim();
-    let Some(ty) = part_types.get(root) else {
+    let Some(ty) = part_types.get(path_root(by)) else {
         return resolve_part_path_to_def(None, by, defs);
     };
-    let rest = by.strip_prefix(root).unwrap_or("").trim_start_matches('.');
-    if rest.is_empty() {
-        return Some(ty.clone());
+    let rest: Vec<_> = path_names(by)[1..]
+        .iter()
+        .map(|n| as_path_name(n))
+        .collect();
+    match rest.is_empty() {
+        true => Some(ty.clone()),
+        false => resolve_part_path_to_def(defs.get(ty).copied(), &rest.join("."), defs),
     }
-    resolve_part_path_to_def(defs.get(ty).copied(), rest, defs)
 }
 
 /// `names` with those of the usages in `list`.

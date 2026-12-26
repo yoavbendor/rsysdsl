@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use sysml_ir::expr::{render, BinOp, Expr};
-use sysml_ir::names::{last, owner_and_name, segments};
+use sysml_ir::names::{bare, last, owner_and_name, segments};
 use sysml_ir::*;
 
 use crate::codegen::{
@@ -401,7 +401,7 @@ impl<'a> Behaviors<'a> {
                 ));
             }
         }
-        let known = |name: &str| s.states.iter().any(|st| st.name == name);
+        let known = |name: &str| s.states.iter().any(|st| st.name == bare(name));
         if let Some(t) = (s.transitions.iter()).find(|t| !known(&t.source) || !known(&t.target)) {
             return Err(format!("no states for `{}` -> `{}`", t.source, t.target));
         }
@@ -443,7 +443,7 @@ impl<'a> Behaviors<'a> {
         for t in machine
             .transitions
             .iter()
-            .filter(|t| t.source == state.name)
+            .filter(|t| bare(&t.source) == state.name)
         {
             let _ = writeln!(
                 out,

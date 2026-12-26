@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::names::last;
+use crate::names::{last, path_names};
 use crate::{
     Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, RequirementDef,
     RequirementUsage, SatisfyStmt, StateDef, StateUsage,
@@ -252,7 +252,7 @@ impl<'a> Links<'a> {
 
     /// The parts that `by <path>` means: a definition, or the types of the usage at its end.
     fn named(&self, by: Option<&'a str>) -> BTreeSet<&'a str> {
-        let end = by.map_or("", |by| last(by.rsplit('.').next().unwrap_or(by)));
+        let end = by.and_then(|by| path_names(by).pop()).map_or("", last);
         let mut parts = self.types.get(end).cloned().unwrap_or_default();
         parts.extend(self.parts.get_key_value(end).map(|(name, _)| *name));
         parts

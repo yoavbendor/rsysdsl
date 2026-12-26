@@ -1,6 +1,7 @@
 //! The longest path through the timed stages of a model, and its slowest stage.
 
 use super::*;
+use sysml_ir::names::path_root;
 
 /// Which stage hands over to which: parts by the name that an assembly gives them.
 #[derive(Default)]
@@ -89,7 +90,7 @@ impl Stages {
             let (Some(from), Some(to)) = (&c.from, &c.to) else {
                 continue;
             };
-            let [from, to] = [from, to].map(|end| end.split('.').next().unwrap_or(end));
+            let [from, to] = [from, to].map(|end| path_root(end));
             if from != to && parts.contains(from) && parts.contains(to) {
                 self.names.extend([from, to].map(str::to_string));
                 let next = self.next.entry(from.to_string()).or_default();

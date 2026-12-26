@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name};
+use sysml_ir::names::{escape_path, escape_qualified, escape_sysml_name};
 use sysml_ir::{Comment, Multiplicity, RefinementDependency, SubjectDecl};
 
 /// The text so far. It knows how many braces are open, so that every line stands where it belongs.
@@ -162,7 +162,7 @@ fn after(sign: &str, names: &[String], write: impl Fn(&str) -> String) -> String
 
 /// ` :>> a.b, c`
 pub(crate) fn refs(sign: &str, names: &[String]) -> String {
-    after(sign, names, format_ref)
+    after(sign, names, escape_path)
 }
 
 /// ` : A, B`
@@ -188,12 +188,6 @@ pub(crate) fn definition(
 ) -> String {
     let (is_abstract, name) = (when(is_abstract, "abstract "), escape_sysml_name(name));
     format!("{is_abstract}{kind} def {name}{}", types(":>", specializes))
-}
-
-/// Format a qualified name or dot-separated feature chain, escaping individual segments as needed.
-pub(crate) fn format_ref(s: &str) -> String {
-    let names: Vec<_> = s.split('.').map(escape_qualified).collect();
-    names.join(".")
 }
 
 /// `text` as a SysML string, with its quotes.

@@ -8,7 +8,7 @@ fn members(body: &Option<Vec<ast::Member>>) -> impl Iterator<Item = &ast::Member
 }
 
 fn bases(def: &ast::Definition) -> Vec<String> {
-    def.specializes.iter().map(target_ref_to_string).collect()
+    def.specializes.iter().map(type_name).collect()
 }
 
 impl LifterCtx {

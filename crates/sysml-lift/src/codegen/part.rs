@@ -202,8 +202,8 @@ impl Writer<'_, '_> {
             };
             p.parts.iter().any(is_part) || p.ports.iter().any(|q| q.name == root)
         };
-        match path.split_once('.') {
-            Some((root, _)) if !is_own(root) => format!("core.{rust}"),
+        match path_names(path)[..] {
+            [root, _, ..] if !is_own(root) => format!("core.{rust}"),
             _ => rust,
         }
     }
@@ -405,7 +405,7 @@ impl Writer<'_, '_> {
                 "()".to_string()
             }
             Some((ty, conjugated)) => {
-                let same_name = port.redefines == [port.name.as_str()];
+                let same_name = matches!(&port.redefines[..], [one] if bare(one) == port.name);
                 let retyped = same_name && !port.type_name.is_empty();
                 args.extend(retyped.then(|| "retyped".to_string()));
                 let inherited = !same_name && port.type_name.is_empty();
