@@ -156,6 +156,8 @@ class Run:
         text = (BRIEFS / brief).read_text()
         # The requirement rules are the same in every modeler brief: one file, put in where <RULES> stands.
         text = text.replace("<RULES>", (BRIEFS / "RULES.md").read_text().rstrip("\n"))
+        about = nx.focus(self.proj)
+        text = text.replace("<FOCUS>\n\n", about.read_text() + "\n" if about else "")
         # The binary and the build folder the tools use, so the modeler runs the same ones.
         vals = {"RSYSDSL_BIN": nx.RS, "CARGO_TARGET": rt.cargo_target(self.proj), **vals}
         if "N" in vals:  # rounds/r<N>/ is the round's folder, two digits

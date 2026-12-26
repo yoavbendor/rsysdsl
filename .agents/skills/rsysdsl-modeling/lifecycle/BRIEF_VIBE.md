@@ -2,6 +2,7 @@
 
 Replace `<PROJ>` with the project directory, `<N>` with the round number, `<WIKI>` with the wiki folder,
 `<RSYSDSL>` with the rsysdsl checkout, `<BIN>` with the crate's emit binary and `<K>` with the item budget.
+The FOCUS line below stands for the text of [BEHAVIOUR.md](BEHAVIOUR.md) until one round is kept, then for nothing.
 
 You improve an rsysdsl model of the wiki `<WIKI>` (one markdown page per source document; `[[Page#Heading]]` links
 to `Page.md` and that heading). The model is the crate `<PROJ>/crate`. Your only source of facts is the wiki. Work
@@ -14,6 +15,8 @@ This round has no finder lists. You decide what the model lacks, by reading the 
 Find the next thing.
 
 <RULES>
+
+<FOCUS>
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 earlier rounds' `<PROJ>/rounds/*/notes.md`, `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and

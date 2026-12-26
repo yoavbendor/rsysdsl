@@ -106,7 +106,9 @@ def test_the_prompts_are_the_briefs_filled_for_the_round(tmp_path):
     modeler = (proj / "run/001-modeler-r01.prompt.md").read_text()
     assert modeler.startswith("# Brief: one improvement round")
     assert f"{proj}/rounds/r01/plan.md" in modeler and "gap_decisions.jsonl" in modeler
-    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|RSYSDSL_BIN|CARGO_TARGET|BIN|K|RULES)>", modeler)
+    assert not re.search(r"<(PROJ|N|WIKI|RSYSDSL|RSYSDSL_BIN|CARGO_TARGET|BIN|K|RULES|FOCUS)>", modeler)
+    assert "**This round is about what the system does.**" in modeler  # BEHAVIOUR.md, until a round is kept
+    assert "**This round is about what" not in (proj / "run/006-modeler-r02.prompt.md").read_text()
     # The modeler is given the binary and the build folder the tools use, not fixed paths.
     assert f"{lr.nx.RS} lint" in modeler and "target/release/rsysdsl" not in modeler.replace(lr.nx.RS, "")
     assert f"CARGO_TARGET_DIR={lr.rt.cargo_target(proj)} cargo test" in modeler
@@ -114,6 +116,18 @@ def test_the_prompts_are_the_briefs_filled_for_the_round(tmp_path):
     judge = (proj / "run/004-judge-r01.prompt.md").read_text()
     assert f"{proj}/rounds/r01/judge_batch.md" in judge and "<BATCH>" not in judge and "<OUT>" not in judge
     assert str(tmp_path / "wiki") not in judge  # the judge sees only the batch
+
+
+def test_the_round_about_behaviour_is_repeated_until_one_is_kept(tmp_path):
+    proj = round0(tmp_path)
+    assert lr.nx.focus(proj).name == "BEHAVIOUR.md"
+    assert "BEHAVIOUR.md (its text)" in lr.nx.where(proj)["next"][0]
+    for n, how, focused in ((1, "rejected", True), (2, "stalled", False)):
+        d = proj / "rounds" / f"r{n:02d}"
+        d.mkdir(exist_ok=True)
+        assert lr.nx.focus(proj)  # the round itself, before it is decided
+        (d / "decision.json").write_text(json.dumps({"decision": how, "progress": []}))
+        assert bool(lr.nx.focus(proj)) is focused, how
 
 
 def test_the_build_folder_follows_cargo_target_dir(tmp_path, monkeypatch):
@@ -564,16 +578,23 @@ def test_round_lists_runs_every_finder_of_step_one_into_one_file(tmp_path, monke
         Path(args[args.index("-o") + 1]).write_text(model)
         return 0, ""
     monkeypatch.setattr(ratchet, "_cargo", fake_cargo)
+    found = {"findings": [{"code": "skipped_steps", "element": "Cycle.filling", "message": "On `Flood` the run ..."},
+                          {"code": "dead_end_state", "element": "Cycle.finished", "message": "no way out"}]}
+    lint = tmp_path / "rsysdsl"
+    lint.write_text(f"#!/bin/sh\ncat <<'END'\n{json.dumps(found)}\nEND\nexit 1\n")
+    lint.chmod(0o755)
+    monkeypatch.setattr(ratchet, "RSYSDSL", lint)
     round_lists.main([str(proj), "1"])
     assert calls and calls[0][:3] == ["run", "--bin", "emit-x"]
     text = (proj / "rounds/r01/lists.md").read_text()
     lines = text.splitlines()
     out = capsys.readouterr().out
-    titles = ["open disputes (1)", "coverage", "truth", "behaviour_finder", "gap_report:", "gap_report --values",
+    titles = ["open disputes (1)", "skipped steps (1)", "coverage", "truth", "behaviour_finder", "gap_report:", "gap_report --values",
               "req_finder", "part_finder"]
     for t in titles:  # every section is there, and the printed line number is its heading
         n = int(next(ln for ln in out.splitlines() if t in ln).split("line ")[1].split(":")[0])
         assert lines[n - 1].startswith("## ") and t in lines[n - 1], (t, lines[n - 1])
+    assert "Cycle.filling: On `Flood`" in text and "no way out" not in text
     assert "Pump contains Valve" in text and "d2" not in text  # only the open dispute
     assert "13" in text.split("## truth")[1].split("## ")[0]  # truth flags the value its quote lacks
     assert "shall deliver" in text.split("## req_finder")[1]  # the requirement candidate is listed

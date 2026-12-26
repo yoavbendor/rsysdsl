@@ -81,11 +81,16 @@ round 0. It refuses a model that fails the gates.
    false values, then the aspect with the least coverage, then what the finders list. Two items are always values
    (`gap_report.py --values`). The finders: `gap_report.py` (values and names the wiki states and the model lacks),
    `part_finder.py` (parts a passage says an element has), `behaviour_finder.py` (passages about order, states,
-   triggers, flows), `coverage.py --open` (the questions the model leaves open). A finder item the modeler
+   triggers, flows), `coverage.py --open` (the questions the model leaves open); `rsysdsl lint` adds `skipped_steps`
+   (an event after which the run ends as if steps had been done that were not). A finder item the modeler
    checks and does not model (already there, contradicted, not a value, out of scope) goes into
    `<PROJ>/gap_decisions.jsonl` with `harvest.py decide`, which checks the reason; `gap_report.py --log` and the
    stop rule then count it as addressed, so no later round reads it again. The file is the project's one list of
    decided gaps: it lives across rounds and is never rewritten, only appended to.
+   **The first round is about what the system does**: [lifecycle/BEHAVIOUR.md](lifecycle/BEHAVIOUR.md) goes into the
+   brief where `<FOCUS>` stands, until one round is kept. It is worth its cost for a strong modeler too: on one
+   article about a dishwasher, scored blind against 36 facts, it took two small-model runs from 10 to 13 and 14 facts
+   and two runs of a larger model from 18 and 17 to 21 and 22.
 2. **Ratchet**: `ratchet.py round <PROJ> N`. It keeps the round only if it builds, lint is clean, every value
    added or changed is on its cited line, and no fact is gone without `ledger.py retract` and a reason; otherwise
    it restores the crate and the round is lost. A kept round with nothing new is `stalled`. After a kept round it

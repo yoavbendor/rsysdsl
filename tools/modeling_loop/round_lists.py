@@ -6,10 +6,10 @@ arguments and writes their output to one file.
 
 PROJ is the project directory (ratchet.py lays it out; its config.json names the wiki and the emit binary), N the
 round. Writes `PROJ/rounds/rNN/model.sysml` and `PROJ/rounds/rNN/lists.md`, one section per finder, and prints
-where each section starts. The finders are the ones step 1 of the round brief names, run as that brief runs them:
-coverage, truth, behaviour_finder, gap_report (all items and values only), req_finder (every open requirement item,
-by page) and part_finder; the open disputes come first. Each finder still runs on its own too (the brief lists
-them), for a recheck after an edit.
+where each section starts. The open disputes come first, then the runs that skip steps (`rsysdsl lint`), then the
+finders that step 1 of the round brief names, run as that brief runs them: coverage, truth, behaviour_finder,
+gap_report (all items and values only), req_finder (every open requirement item, by page) and part_finder. Each
+finder still runs on its own too (the brief lists them), for a recheck after an edit.
 """
 from __future__ import annotations
 
@@ -54,6 +54,16 @@ def open_disputes(proj: Path) -> list[str]:
     return [json.dumps(r, ensure_ascii=False) for r in rows if r.get("status") == "open"]
 
 
+def skipped_steps(model: Path) -> list[str]:
+    """The events after which a run ends as if steps had been done that were not, from `rsysdsl lint`."""
+    r = subprocess.run([str(rt.RSYSDSL), "lint", "--files", str(model)], capture_output=True, text=True)
+    try:
+        found = json.loads(r.stdout)["findings"]
+    except (ValueError, KeyError):
+        return [f"rsysdsl lint did not answer: {(r.stderr or r.stdout).strip()[-500:]}"]
+    return [f"{f['element']}: {f['message']}" for f in found if f["code"] == "skipped_steps"]
+
+
 def run(proj: Path, n: int) -> tuple[Path, list[tuple[str, int]]]:
     """Write the round's lists.md; return its path and (section title, first line) of each section."""
     cfg = json.loads((proj / "config.json").read_text(encoding="utf-8"))
@@ -65,6 +75,8 @@ def run(proj: Path, n: int) -> tuple[Path, list[tuple[str, int]]]:
         raise SystemExit(f"emit failed: fix the crate first (cargo run --bin {cfg['bin']})\n{out[-2000:]}")
     disputes = open_disputes(proj)
     parts = [(f"open disputes ({len(disputes)}): fix or retract each", "\n".join(disputes) or "none")]
+    skipped = skipped_steps(model)
+    parts.append((f"skipped steps ({len(skipped)}): give each event a state of its own", "\n".join(skipped) or "none"))
     for title, argv in finders(proj, model, cfg["wiki"]):
         r = subprocess.run(argv, capture_output=True, text=True, cwd=proj)
         text = (r.stdout + (r.stderr if r.returncode and r.stderr else "")).rstrip() or "(nothing listed)"
