@@ -112,3 +112,36 @@ pub struct HotLimit {
 fn a_requirement_keeps_its_limit() {
     assert_eq!(HotLimit::default().limit, 80.0);
 }
+
+#[sysml::part]
+#[derive(Debug, Clone, Default)]
+pub struct Pack {
+    #[sysml::attr(default = 12.0, unit = "kg")]
+    pub dry_mass: f64,
+    #[sysml::attr(default = "4 * (1.5 + 2)", unit = "kg")]
+    pub cells_mass: f64,
+    #[sysml::attr(default = "0.5 * 3", unit = "kW")]
+    pub peak: Quantity,
+    #[sysml::attr(dimensionless, default = "2 * 6")]
+    pub cells: u32,
+    #[sysml::attr(expr = "dryMass + cellsMass", unit = "kg")]
+    pub total: f64,
+    #[sysml::attr(default = "dryMass * 1.1", unit = "kg")]
+    pub with_margin: Quantity,
+}
+
+#[test]
+fn a_formula_of_numbers_is_computed() {
+    let p = Pack::default();
+    assert_eq!((p.dry_mass, p.cells_mass, p.cells), (12.0, 14.0, 12));
+    assert_eq!((p.peak.value(), p.peak.unit), (1.5, "kW"));
+}
+
+/// 0 kg would pass every upper limit.
+#[test]
+fn a_formula_over_other_attributes_is_not_zero() {
+    let p = Pack::default();
+    assert!(p.total.is_nan());
+    assert!(p.with_margin.value().is_nan());
+    assert_eq!(p.with_margin.unit, "kg");
+}
