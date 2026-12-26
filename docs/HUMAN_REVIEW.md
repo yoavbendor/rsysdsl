@@ -24,9 +24,10 @@ simulators, commands) uses them, or fails where one can see it. The order is by 
 | 10 | [`expr_transpile.rs`](../crates/sysml-macros/src/expr_transpile.rs) | that a Rust expression and its SysML text mean the same | Precedence, integer division, `!`, `as`: same result on both sides, or refused? |
 | 11 | [`expr.rs`](../crates/sysml-ir/src/expr.rs) | how a SysML expression is read | Is the order of operations the one of SysML? Is anything skipped without an error? |
 | 12 | [`bfs.rs`](../crates/sysml-sim/src/bfs.rs) | which states a system can reach | When it stops early, does it say "unknown"? |
-| 13 | [`emit.rs`](../crates/sysml-emit/src/emit.rs) | the SysML text | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
+| 13 | [`structure.rs`](../crates/sysml-emit/src/structure.rs) | the SysML text of parts, ports and connections | Skim it: another project's parser reads this text, and the round trip compares it. Is any field of the model never written? |
+| 14 | [`requirements.rs`](../crates/sysml-emit/src/requirements.rs) | the SysML text of requirements and calculations | The same. |
 
-About 7,600 lines without comments and tests. The first five are 1,800: start there if you have a morning.
+About 6,100 lines without comments and tests. The first five are 1,600: start there if you have a morning.
 
 When a file is good, sign it. When it is not, open an issue, however small.
 

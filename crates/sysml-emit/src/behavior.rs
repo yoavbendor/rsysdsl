@@ -1,176 +1,279 @@
-//! Action bodies as SysML v2 text.
-
-use std::fmt::Write;
-use sysml_ir::{ActionNode, ActionUsage, Argument, BodyStep, Formula};
+//! Actions and states.
 
 use sysml_ir::names::{escape_qualified, escape_sysml_name};
+use sysml_ir::*;
 
-use crate::text::{emit_doc, format_ref, indent};
+use crate::metadata::tbd;
+use crate::text::*;
 
-/// The members of an action body, one per line.
-pub(crate) fn emit_body(body: &[BodyStep], level: usize, out: &mut String) {
+pub(crate) fn action_def(a: &ActionDef, t: &mut Text) {
+    let head = definition(a.is_abstract, "action", &a.name, &a.specializes);
+    t.element(head, |t| {
+        for p in &a.params {
+            let (name, ty) = (escape_sysml_name(&p.name), escape_qualified(&p.type_name));
+            t.line(format!("{} {name} : {ty};", p.direction.keyword()));
+        }
+        t.doc(&a.doc);
+        steps(&a.body, t);
+        t.refinements(&a.refinements);
+    });
+}
+
+fn steps(body: &[BodyStep], t: &mut Text) {
     for step in body {
-        let then = if step.is_then { "then " } else { "" };
-        let _ = write!(out, "{}{then}", indent(level));
-        emit_node(&step.node, level, out);
+        t.start(when(step.is_then, "then "));
+        node(&step.node, t);
+        t.push("\n");
     }
 }
 
-/// `in x = value;` for each parameter that is bound.
-pub(crate) fn emit_arguments(arguments: &[Argument], level: usize, out: &mut String) {
-    for a in arguments {
-        let dir = a.direction.keyword();
-        let name = escape_sysml_name(&a.name);
-        let _ = writeln!(out, "{}{dir} {name} = {};", indent(level), a.value);
-    }
-}
-
-/// `{ ... }`, without a line break after it.
-fn braces(body: &[BodyStep], level: usize, out: &mut String) {
-    out.push_str("{\n");
-    emit_body(body, level + 1, out);
-    let _ = write!(out, "{}}}", indent(level));
-}
-
-fn emit_node(node: &ActionNode, level: usize, out: &mut String) {
-    let opt =
-        |kw: &str, v: &Option<Formula>| v.as_ref().map_or(String::new(), |v| format!(" {kw} {v}"));
-    let _ = match node {
-        ActionNode::First(name) => writeln!(out, "first {};", format_ref(name)),
-        ActionNode::Succession { source, target } => match source {
-            Some(s) => writeln!(out, "first {} then {};", format_ref(s), format_ref(target)),
-            None => writeln!(out, "then {};", format_ref(target)),
-        },
-        ActionNode::Guarded { condition, target } => match condition {
-            Some(c) => writeln!(out, "if {c} then {};", format_ref(target)),
-            None => writeln!(out, "else {};", format_ref(target)),
-        },
+/// One step, without the end of its line.
+fn node(node: &ActionNode, t: &mut Text) {
+    match node {
+        ActionNode::First(name) => t.push(format!("first {};", format_ref(name))),
+        ActionNode::Succession { source, target } => {
+            let first = with("first ", &source.as_deref().map(|s| format_ref(s) + " "));
+            t.push(format!("{first}then {};", format_ref(target)));
+        }
+        ActionNode::Guarded { condition, target } => {
+            let target = format_ref(target);
+            t.push(match condition {
+                Some(c) => format!("if {c} then {target};"),
+                None => format!("else {target};"),
+            });
+        }
         ActionNode::Control { kind, name } => {
-            writeln!(out, "{}{};", kind.keyword(), with_name(name))
+            t.push(format!("{}{};", kind.keyword(), with_name(name)))
         }
         ActionNode::Local {
             name,
             type_name,
             value,
         } => {
-            let ty = type_name.as_deref().map(escape_qualified);
-            let ty = ty.map_or(String::new(), |t| format!(" : {t}"));
-            let name = escape_sysml_name(name);
-            writeln!(out, "attribute {name}{ty}{};", opt("=", value))
+            let (name, ty) = (escape_sysml_name(name), of_type(type_name));
+            t.push(format!("attribute {name}{ty}{};", with(" = ", value)));
         }
-        ActionNode::Assign { target, value } => writeln!(out, "assign {target} := {value};"),
+        ActionNode::Assign { target, value } => t.push(format!("assign {target} := {value};")),
+        ActionNode::If { .. } | ActionNode::While { .. } | ActionNode::For { .. } => {
+            control_flow(node, t)
+        }
+        ActionNode::Send { payload, via, to } => {
+            let (payload, via) = (with(" ", payload), with(" via ", via));
+            t.push(format!("send{payload}{via}{};", with(" to ", to)));
+        }
+        ActionNode::Accept { .. } => t.push(accept(node)),
+        ActionNode::Perform(usage) => action_usage(usage, t),
+    }
+}
+
+/// `if`, `while`, `loop` and `for`, with the steps in their braces.
+fn control_flow(node: &ActionNode, t: &mut Text) {
+    match node {
         ActionNode::If {
             condition,
             then_body,
             else_body,
         } => {
-            let _ = write!(out, "if {condition} ");
-            braces(then_body, level, out);
+            t.push(format!("if {condition} "));
+            t.braces(|t| steps(then_body, t));
             if let Some(body) = else_body {
-                out.push_str(" else ");
-                braces(body, level, out);
+                t.push(" else ");
+                t.braces(|t| steps(body, t));
             }
-            writeln!(out)
         }
         ActionNode::While {
             condition,
             body,
             until,
         } => {
-            match condition {
-                Some(c) => {
-                    let _ = write!(out, "while {c} ");
-                }
-                None => out.push_str("loop "),
-            }
-            braces(body, level, out);
-            match until {
-                Some(u) => writeln!(out, " until {u};"),
-                None => writeln!(out),
-            }
+            t.push(match condition {
+                Some(c) => format!("while {c} "),
+                None => "loop ".to_string(),
+            });
+            t.braces(|t| steps(body, t));
+            t.push(with(" until ", &until.as_ref().map(|u| format!("{u};"))));
         }
         ActionNode::For {
             var,
             sequence,
             body,
         } => {
-            let _ = write!(out, "for {} in {sequence} ", escape_sysml_name(var));
-            braces(body, level, out);
-            writeln!(out)
+            t.push(format!("for {} in {sequence} ", escape_sysml_name(var)));
+            t.braces(|t| steps(body, t));
         }
-        ActionNode::Send { payload, via, to } => {
-            let payload = payload.as_ref().map_or(String::new(), |p| format!(" {p}"));
-            writeln!(out, "send{payload}{}{};", opt("via", via), opt("to", to))
-        }
-        ActionNode::Accept {
-            name,
-            item_type,
-            trigger,
-            via,
-        } => {
-            let item = item_type.as_deref().map(escape_qualified);
-            let what = match (name.as_deref().map(escape_sysml_name), item) {
-                (Some(n), Some(t)) => format!(" {n} : {t}"),
-                (Some(n), None) => format!(" {n}"),
-                (None, Some(t)) => format!(" {t}"),
-                (None, None) => String::new(),
-            };
-            let trigger = trigger.as_ref().map_or(String::new(), |t| format!(" {t}"));
-            writeln!(out, "accept{what}{trigger}{};", opt("via", via))
-        }
-        ActionNode::Perform(usage) => {
-            let has_body = emit_action_head(usage, level, out);
-            writeln!(out, "{}", if has_body { "" } else { ";" })
-        }
+        _ => {}
+    }
+}
+
+/// `accept name : Item via port;`
+fn accept(node: &ActionNode) -> String {
+    let ActionNode::Accept {
+        name,
+        item_type,
+        trigger,
+        via,
+    } = node
+    else {
+        return String::new();
     };
+    let name = name.as_deref().map(escape_sysml_name);
+    let item = item_type.as_deref().map(escape_qualified);
+    let item = with(if name.is_some() { " : " } else { " " }, &item);
+    let (name, trigger, via) = (with(" ", &name), with(" ", trigger), with(" via ", via));
+    format!("accept{name}{item}{trigger}{via};")
 }
 
-/// The name after a keyword, if there is one.
-fn with_name(name: &str) -> String {
-    match name {
-        "" => String::new(),
-        name => format!(" {}", escape_sysml_name(name)),
+/// `action name : Type { ... }` or `action name : Type;`, without the end of the line.
+fn action_usage(a: &ActionUsage, t: &mut Text) {
+    if !action(a, t) {
+        t.push(";");
     }
 }
 
-/// The action without the end of the line; `true` when it has a body.
-pub(crate) fn emit_action_head(a: &ActionUsage, level: usize, out: &mut String) -> bool {
+/// The same without the `;`; `true` when it has a body.
+fn action(a: &ActionUsage, t: &mut Text) -> bool {
     // `do act;`: with a name of its own, `do action name ::> act;`.
-    match &a.references {
-        Some(reference) if a.name.is_empty() => out.push_str(&format_ref(reference)),
-        _ => {
-            let _ = write!(out, "action{}", with_name(&a.name));
+    let reference = a.references.as_deref().map(format_ref);
+    let (name, reference) = match reference {
+        Some(reference) if a.name.is_empty() => (reference, None),
+        reference => (format!("action{}", with_name(&a.name)), reference),
+    };
+    let head = [
+        name,
+        mult(&a.multiplicity),
+        of_type(&a.type_name),
+        refs(":>", &a.subsets),
+        refs(":>>", &a.redefines),
+        with(" ::> ", &reference),
+    ];
+    t.push(head.concat());
+    t.body(|t| {
+        t.doc(&a.doc);
+        for a in &a.arguments {
+            let (direction, name) = (a.direction.keyword(), escape_sysml_name(&a.name));
+            t.line(format!("{direction} {name} = {};", a.value));
         }
+        steps(&a.body, t);
+    })
+}
+
+pub(crate) fn perform_action(p: &PerformAction, t: &mut Text) {
+    let detail = p.detail.clone().unwrap_or_default();
+    let performed = ActionUsage {
+        name: p.name.clone().unwrap_or_default(),
+        references: p.references.clone(),
+        type_name: p.action_type.clone(),
+        redefines: p.redefines.clone(),
+        ..detail
+    };
+    action_line("perform ", &Some(performed), t);
+}
+
+fn action_line(keyword: &str, a: &Option<ActionUsage>, t: &mut Text) {
+    if let Some(a) = a {
+        t.start(keyword);
+        action_usage(a, t);
+        t.push("\n");
     }
-    if let Some(mult) = &a.multiplicity {
-        let _ = write!(out, "{}", mult.render());
+}
+
+fn transition(tr: &Transition, t: &mut Text) {
+    let name = with_name(tr.name.as_deref().unwrap_or_default());
+    t.start(format!("transition{name} first {}", format_ref(&tr.source)));
+    if let Some(trigger) = &tr.trigger {
+        let payload = tr.trigger_payload_name.as_deref().map(escape_sysml_name);
+        let payload = payload.map_or(String::new(), |name| format!("{name} : "));
+        t.push(format!(" accept {payload}{}", escape_qualified(trigger)));
     }
-    if let Some(ty) = &a.type_name {
-        let _ = write!(out, " : {}", escape_qualified(ty));
+    t.push(with(" accept ", &tr.timing));
+    t.push(with(" if ", &tr.guard));
+    if let Some(effect) = &tr.effect {
+        t.push(format!(" do {effect}"));
+    } else if let Some(effect) = &tr.effect_action {
+        t.push(" do ");
+        action(effect, t);
     }
-    if !a.subsets.is_empty() {
-        let joined: Vec<_> = a.subsets.iter().map(|s| format_ref(s)).collect();
-        let _ = write!(out, " :> {}", joined.join(", "));
+    t.push(format!(" then {}", format_ref(&tr.target)));
+    let has_body = t.body(|t| {
+        t.doc(&tr.doc);
+        tbd(&tr.tbd, t);
+    });
+    t.push(if has_body { "\n" } else { ";\n" });
+}
+
+/// What a state and a definition of one have in them.
+struct StateBody<'a> {
+    doc: &'a Option<String>,
+    tbd: &'a [TbdMark],
+    /// The part that a definition is about.
+    target: &'a Option<String>,
+    initial: &'a Option<String>,
+    entry: &'a Option<ActionUsage>,
+    during: &'a Option<ActionUsage>,
+    exit: &'a Option<ActionUsage>,
+    states: &'a [StateUsage],
+    transitions: &'a [Transition],
+}
+
+impl StateBody<'_> {
+    fn write(&self, t: &mut Text) {
+        t.doc(self.doc);
+        tbd(self.tbd, t);
+        if let Some(target) = self.target {
+            t.line(format!("ref part target : {};", escape_qualified(target)));
+        }
+        action_line("entry ", self.entry, t);
+        // `entry; then <initial state>;`
+        if let Some(initial) = self.initial {
+            if self.entry.is_none() {
+                t.line("entry;");
+            }
+            t.line(format!("then {};", escape_sysml_name(initial)));
+        }
+        action_line("do ", self.during, t);
+        action_line("exit ", self.exit, t);
+        self.states.iter().for_each(|s| state_usage(s, t));
+        self.transitions.iter().for_each(|tr| transition(tr, t));
     }
-    if !a.redefines.is_empty() {
-        let joined = a
-            .redefines
-            .iter()
-            .map(|r| format_ref(r))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(out, " :>> {joined}");
+}
+
+/// A parallel state has braces even with nothing in them.
+fn state(head: String, is_parallel: bool, body: StateBody<'_>, t: &mut Text) {
+    match is_parallel {
+        true => t.block(head + " parallel", |t| body.write(t)),
+        false => t.element(head, |t| body.write(t)),
     }
-    if let Some(reference) = a.references.as_ref().filter(|_| !a.name.is_empty()) {
-        let _ = write!(out, " ::> {}", format_ref(reference));
-    }
-    if a.doc.is_none() && a.body.is_empty() && a.arguments.is_empty() {
-        return false;
-    }
-    let _ = writeln!(out, " {{");
-    emit_doc(&a.doc, level + 1, out);
-    emit_arguments(&a.arguments, level + 1, out);
-    emit_body(&a.body, level + 1, out);
-    let _ = write!(out, "{}}}", indent(level));
-    true
+}
+
+pub(crate) fn state_usage(s: &StateUsage, t: &mut Text) {
+    let (exhibit, name) = (when(s.is_exhibit, "exhibit "), escape_sysml_name(&s.name));
+    let head = format!("{exhibit}state {name}{}", of_type(&s.type_name));
+    let body = StateBody {
+        doc: &s.doc,
+        tbd: &s.tbd,
+        target: &None,
+        initial: &s.initial_state,
+        entry: &s.entry_action,
+        during: &s.do_action,
+        exit: &s.exit_action,
+        states: &s.states,
+        transitions: &s.transitions,
+    };
+    state(head, s.is_parallel, body, t);
+}
+
+pub(crate) fn state_def(s: &StateDef, t: &mut Text) {
+    let head = definition(s.is_abstract, "state", &s.name, &s.specializes);
+    let body = StateBody {
+        doc: &s.doc,
+        tbd: &s.tbd,
+        target: &s.subject_type,
+        initial: &s.initial_state,
+        entry: &s.entry_action,
+        during: &s.do_action,
+        exit: &s.exit_action,
+        states: &s.states,
+        transitions: &s.transitions,
+    };
+    state(head, s.is_parallel, body, t);
 }

@@ -30,7 +30,7 @@ KNOWN = ROOT / "tests/planted-bugs.txt"
 # The trusted core: each file, the crates whose tests have to notice, and which of its integration tests
 # beside the unit tests (each bug costs a build and a run of all of them).
 LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavior_roundtrip"]
-LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
+LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules", "library_packages"])
 # `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
@@ -57,7 +57,13 @@ CORE = {
     "crates/sysml-lift/src/lift/words.rs": LIFT,
     "crates/sysml-lift/src/behavior.rs": LIFT,
     "crates/sysml-emit/src/emit.rs": EMIT,
+    "crates/sysml-emit/src/text.rs": EMIT,
+    "crates/sysml-emit/src/units.rs": EMIT,
+    "crates/sysml-emit/src/attributes.rs": EMIT,
+    "crates/sysml-emit/src/structure.rs": EMIT,
+    "crates/sysml-emit/src/requirements.rs": EMIT,
     "crates/sysml-emit/src/behavior.rs": EMIT,
+    "crates/sysml-emit/src/metadata.rs": EMIT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 
