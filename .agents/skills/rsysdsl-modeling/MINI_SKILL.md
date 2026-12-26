@@ -135,6 +135,7 @@ pub mod context {
 - No state is called `Done` or `Start`: SysML gives every state machine these. Use `Finished`, `Starting`.
 - **When the first model is complete, go over it once more for what the system does**: for each part an action, for
   each sensor and fault the reaction and what follows it ([`lifecycle/BEHAVIOUR.md`](lifecycle/BEHAVIOUR.md)).
+  When it is to be simulated, once more to make it run ([`lifecycle/RUN.md`](lifecycle/RUN.md)).
 - An enum variant the sources name in a way Rust cannot (`802.11b`) takes `#[sysml::name("802.11b")]`; an attribute
   set to it refers to it by that name, and the truth check reads it there.
 

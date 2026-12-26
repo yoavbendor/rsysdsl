@@ -66,6 +66,7 @@ Use this skill to incrementally build and validate **System as Code** models in 
 - [ ] Functions modeled as `#[sysml::action]` and allocated via `#[sysml::perform(...)]`.
 - [ ] Operating modes / fault transitions modeled as `#[sysml::state(subject = ...)] pub enum`, exhibited by their part (`#[sysml::exhibit(name = "mode", state = ...)]`).
 - [ ] **A second pass for what the system does**, once the first model is complete: the questions of [`lifecycle/BEHAVIOUR.md`](lifecycle/BEHAVIOUR.md) for each part, sensor and fault. No open `skipped_steps` line in `rsysdsl lint`.
+- [ ] **When the model is to be simulated, a third pass that makes it run**: [`lifecycle/RUN.md`](lifecycle/RUN.md) (actions on the states, a test that runs the whole cycle and each fault, the run read beside the sources).
 - [ ] Budgets / engineering formulas modeled as `#[sysml::calc] pub fn`.
 - [ ] Unit tests execute `evaluate()`, `dispatch_with()` (`Ignored` for unmatched events) / `step_with()` (`Err` for them), and `#[sysml::calc]` directly.
 

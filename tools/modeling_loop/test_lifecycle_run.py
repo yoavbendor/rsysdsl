@@ -130,6 +130,28 @@ def test_the_round_about_behaviour_is_repeated_until_one_is_kept(tmp_path):
         assert bool(lr.nx.focus(proj)) is focused, how
 
 
+def test_a_model_to_be_simulated_gets_one_round_that_makes_it_run(tmp_path):
+    proj = round0(tmp_path)
+    cfg = proj / "config.json"
+    cfg.write_text(json.dumps(json.loads(cfg.read_text()) | {"simulate": True}))
+    for n, how, after in ((1, "accepted", "RUN.md"), (2, "rejected", "RUN.md"), (3, "stalled", None)):
+        d = proj / "rounds" / f"r{n:02d}"
+        d.mkdir(exist_ok=True)
+        (d / "decision.json").write_text(json.dumps({"decision": how, "progress": []}))
+        about = lr.nx.focus(proj)
+        assert (about.name if about else None) == after, how
+        assert about is None or about.exists()
+
+
+def test_simulate_is_passed_on_to_the_ratchet(tmp_path):
+    for on in (True, False):
+        run, calls = lr.Run(tmp_path, None, "true", simulate=on), []
+        run.tool = lambda step, n, cmd: calls.append(cmd)
+        run.stuck = lambda st: None
+        run.step({"step": "first_ready", "round": None, "init": "python3 ratchet.py init proj"})
+        assert ("--simulate" in calls[0]) is on
+
+
 def test_the_build_folder_follows_cargo_target_dir(tmp_path, monkeypatch):
     proj = tmp_path / "proj"
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
@@ -619,3 +641,43 @@ def test_limit_wait_reads_the_reset_time():
     assert lr.limit_wait("You've hit your limit · resets 1am (UTC)", at) == 90 * 60 + 120  # past midnight
     assert lr.limit_wait("You've hit your limit", at) == 15 * 60  # no time given: try again in a while
     assert lr.limit_wait("modeled 8 items; the 5-hour limit on X", at) is None
+
+
+RUNNING = """package P {
+    item def Pressed;
+    part def Oven;
+    state def Mode {
+        entry; then off;
+        state off;
+        state filling;
+        state hot;
+        transition first off accept payload : Pressed if payload.latched do action fill : Fill {
+            inout oven = target;
+            in wanted = payload.wanted;
+        } then filling;
+        transition first filling accept when target.level >= target.wanted if target.ok then hot;
+        transition first hot accept after target.time [s] do action count : Count {
+            inout oven = target;
+        } then filling {
+            @TBD { reason = "how often"; }
+        }
+        transition first hot accept Pressed then off;
+        transition first filling then off;
+    }
+}
+"""
+
+
+def test_the_facts_of_a_model_that_runs_include_its_timed_transitions_and_those_with_an_effect():
+    """The round that makes a model run replaces events by timers and gives transitions an effect: the ratchet must
+    still see them, or it rejects the round because facts are gone."""
+    import ledger
+    import model_index
+    ts = [f for f in ledger.facts(model_index.index(RUNNING)) if f["relation"] == "transition"]
+    assert [(f["object"], f["trigger"], f["guard"]) for f in ts] == [
+        ("off->filling", "Pressed", "payload.latched"),
+        ("filling->hot", "when target.level >= target.wanted", "target.ok"),
+        ("hot->filling", "after target.time [s]", ""),
+        ("hot->off", "Pressed", ""),
+        ("filling->off", "", ""),
+    ]
