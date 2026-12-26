@@ -1,6 +1,6 @@
 //! Values with a unit: `2.5 [kg]`, `(a / b) [m/s]`.
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name, inside_parentheses, quoted_len};
+use sysml_ir::names::{escape_qualified, inside_parentheses, quoted_len};
 
 /// `value [unit]`, or the value alone.
 pub(crate) fn with_unit(value: &str, unit: &Option<String>) -> String {
@@ -37,11 +37,10 @@ fn format_unit(unit: &str) -> String {
     let pieces = unit_pieces(unit);
     let is_known = || sysml_core::units::parse_unit(unit).is_some();
     // Also of units that the table does not have, such as `bit/s`; but `force (psi)` is one name.
-    let is_formula = pieces.len() > 1 && (is_formula_of_names(&pieces) || is_known());
+    let is_formula = is_formula_of_names(&pieces) || is_known();
     let written: String = match is_formula {
         true => pieces.iter().map(|p| unit_piece(p)).collect(),
-        false if unit.contains("::") => escape_qualified(unit),
-        false => escape_sysml_name(unit),
+        false => escape_qualified(unit),
     };
     format!("[{written}]")
 }
@@ -70,11 +69,10 @@ fn is_unit_number(piece: &str) -> bool {
 }
 
 fn is_formula_of_names(pieces: &[&str]) -> bool {
-    let is_word = |p: &str| p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let is_word = |p: &str| p.chars().all(|c| c.is_alphanumeric() || "_:".contains(c));
     let mut shape = String::new();
     for piece in pieces {
         shape += match *piece {
-            "^" => "*",
             sign if sign.starts_with(UNIT_SIGNS) => sign,
             p if is_unit_number(p) || quoted_len(p) == Some(p.len()) || is_word(p) => "a",
             _ => return false,
@@ -86,7 +84,7 @@ fn is_formula_of_names(pieces: &[&str]) -> bool {
 fn unit_piece(piece: &str) -> String {
     match piece.starts_with(UNIT_SIGNS) || is_unit_number(piece) {
         true => piece.to_string(),
-        false => escape_sysml_name(piece),
+        false => escape_qualified(piece),
     }
 }
 
@@ -125,6 +123,9 @@ mod tests {
             "J/(kg*K)",
             "'km/h'",
             "bit/s",
+            "bit^2/s",
+            "1",
+            "Lib::tick/s",
             "bit/s^-2",
             "my_unit/(s*bit)",
             "Lib::tick",

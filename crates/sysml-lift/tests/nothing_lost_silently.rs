@@ -328,6 +328,7 @@ fn only_an_end_is_read_as_an_end() {
 
 /// Definitions with everything that the model has a place for in them, as they are written again.
 const COMPLETE: &[&str] = &[
+    "part def D { attribute a [3]; attribute b = 5 [1]; attribute c = 5 [L::x/s]; attribute d = 5 [bit^2/s]; attribute e = 5 [1/s]; }",
     "part def D { satisfy requirement : R { attribute :>> m = 5 [kg]; attribute :>> t = (D::a + D::b) ['my unit']; attribute :>> n; } }",
     "requirement def D { assume constraint { x < 3 } require constraint { x = 3; } }",
     "calc def D { @LawMetadata::RateOf { feature = \"P::x\"; } in x : Real; return : Real = x; }",
