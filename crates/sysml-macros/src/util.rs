@@ -880,106 +880,79 @@ pub fn build_auto_default_impl(item: &mut syn::ItemStruct) -> syn::Result<TokenS
     let syn::Fields::Named(fields) = &item.fields else {
         return Ok(quote!());
     };
-
-    let mut has_any_literal_default = false;
-    let mut field_inits = Vec::new();
+    let mut inits = Vec::new();
     for field in &fields.named {
-        let fname = field.ident.as_ref().unwrap();
-        let kv = crate::def::args_with_body(&field.attrs, "attr")?;
-        let raw_val = kv.get_str("value").or_else(|| kv.get_str("default"));
-        let unit = kv.get_str("unit").unwrap_or_default();
-        // `default = Mode::CutThrough`: that variant
-        let variant = kv.get_path("value").or_else(|| kv.get_path("default"));
-        if let Some(path) = variant
-            .filter(|p| raw_val.is_none() && crate::attr_usage::enum_literal_value(p).is_some())
-        {
-            field_inits.push(quote!(#fname: #path));
-            continue;
-        }
-        let is_float = is_quantity_type(&field.ty)
-            || is_prim_ident(&field.ty, "f64")
-            || is_prim_ident(&field.ty, "f32");
-
-        let unknown_value = kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
-        let init_expr = if raw_val.is_none() && unknown_value && is_float {
-            // Unmeasured evidence and `tbd_value` parameters are NaN: every comparison is
-            // false, so `evaluate()` cannot pass until a real value is supplied.
-            has_any_literal_default = true;
-            if is_quantity_type(&field.ty) {
-                quote!(::sysml_dsl::core_contracts::Quantity::new(f64::NAN, #unit))
-            } else {
-                quote!(f64::NAN as _)
-            }
-        } else if let Some(val_str) = raw_val {
-            let trimmed = val_str.trim();
-            if is_quantity_type(&field.ty) {
-                if let Ok(num) = trimmed.parse::<f64>() {
-                    has_any_literal_default = true;
-                    quote!(::sysml_dsl::core_contracts::Quantity::new(#num, #unit))
-                } else {
-                    quote!(::core::default::Default::default())
-                }
-            } else if is_prim_ident(&field.ty, "f64") || is_prim_ident(&field.ty, "f32") {
-                if let Ok(num) = trimmed.parse::<f64>() {
-                    has_any_literal_default = true;
-                    quote!(#num as _)
-                } else {
-                    quote!(::core::default::Default::default())
-                }
-            } else if ["i8", "i16", "u8", "u16"]
-                .iter()
-                .any(|t| is_prim_ident(&field.ty, t))
-                || is_prim_ident(&field.ty, "i64")
-                || is_prim_ident(&field.ty, "i32")
-                || is_prim_ident(&field.ty, "u32")
-                || is_prim_ident(&field.ty, "u64")
-                || is_prim_ident(&field.ty, "usize")
-            {
-                if let Ok(num) = trimmed.parse::<i64>() {
-                    has_any_literal_default = true;
-                    quote!(#num as _)
-                } else {
-                    quote!(::core::default::Default::default())
-                }
-            } else if is_prim_ident(&field.ty, "bool") {
-                if let Ok(b) = trimmed.parse::<bool>() {
-                    has_any_literal_default = true;
-                    quote!(#b)
-                } else {
-                    quote!(::core::default::Default::default())
-                }
-            } else if is_prim_ident(&field.ty, "String") {
-                has_any_literal_default = true;
-                let text = unquoted(trimmed);
-                quote!(::std::string::String::from(#text))
-            } else if is_str_ref(&field.ty) {
-                has_any_literal_default = true;
-                let text = unquoted(trimmed);
-                quote!(#text)
-            } else {
-                quote!(::core::default::Default::default())
-            }
-        } else if is_quantity_type(&field.ty) && !unit.is_empty() {
-            has_any_literal_default = true;
-            quote!(::sysml_dsl::core_contracts::Quantity::new(0.0, #unit))
-        } else {
-            quote!(::core::default::Default::default())
-        };
-
-        field_inits.push(quote!(#fname: #init_expr));
+        let name = &field.ident;
+        let start = start_value(field)?;
+        inits.push(quote!(#name: #start));
     }
-
-    let _ = has_any_literal_default;
     let ident = &item.ident;
     Ok(quote! {
         impl ::core::default::Default for #ident {
             fn default() -> Self {
                 Self {
-                    #(#field_inits),*
+                    #(#inits),*
                 }
             }
         }
     })
+}
+
+/// What a field starts with in Rust: the value its attribute states, NaN when the value is open,
+/// else the type's own default.
+fn start_value(field: &syn::Field) -> syn::Result<TokenStream> {
+    let kv = crate::def::args_with_body(&field.attrs, "attr")?;
+    let stated = kv.get_str("value").or_else(|| kv.get_str("default"));
+    let unit = kv.get_str("unit").unwrap_or_default();
+    let is_quantity = is_quantity_type(&field.ty);
+    if let Some(text) = stated {
+        let literal = stated_literal(&field.ty, text.trim(), &unit);
+        return Ok(literal.unwrap_or_else(|| quote!(::core::default::Default::default())));
+    }
+    // `default = Mode::CutThrough`: that variant
+    let variant = kv.get_path("value").or_else(|| kv.get_path("default"));
+    if let Some(path) = variant.filter(|p| crate::attr_usage::enum_literal_value(p).is_some()) {
+        return Ok(quote!(#path));
+    }
+    // Unmeasured evidence and `tbd_value` parameters are NaN: every comparison is false, so
+    // `evaluate()` cannot pass until a real value is supplied.
+    let is_open = kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
+    let quantity = quote!(::sysml_dsl::core_contracts::Quantity::new);
+    Ok(match (is_quantity, is_open) {
+        (true, true) => quote!(#quantity(f64::NAN, #unit)),
+        (true, false) if !unit.is_empty() => quote!(#quantity(0.0, #unit)),
+        (false, true) if is_one_of(&field.ty, &["f64", "f32"]) => quote!(f64::NAN as _),
+        _ => quote!(::core::default::Default::default()),
+    })
+}
+
+/// The Rust literal of a value written in an attribute, if Rust can hold it in a field of type `ty`.
+fn stated_literal(ty: &Type, text: &str, unit: &str) -> Option<TokenStream> {
+    const INTEGERS: [&str; 9] = [
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+    ];
+    if is_quantity_type(ty) {
+        let number = text.parse::<f64>().ok()?;
+        return Some(quote!(::sysml_dsl::core_contracts::Quantity::new(#number, #unit)));
+    }
+    if is_one_of(ty, &["f64", "f32"]) {
+        return text.parse::<f64>().ok().map(|n| quote!(#n as _));
+    }
+    if is_one_of(ty, &INTEGERS) {
+        return text.parse::<i64>().ok().map(|n| quote!(#n as _));
+    }
+    if is_prim_ident(ty, "bool") {
+        return text.parse::<bool>().ok().map(|b| quote!(#b));
+    }
+    let text = unquoted(text);
+    if is_prim_ident(ty, "String") {
+        return Some(quote!(::std::string::String::from(#text)));
+    }
+    is_str_ref(ty).then(|| quote!(#text))
+}
+
+fn is_one_of(ty: &Type, names: &[&str]) -> bool {
+    names.iter().any(|name| is_prim_ident(ty, name))
 }
 
 /// The text of a string value, without the quotes of a SysML literal.

@@ -55,7 +55,10 @@ fn the_other_derives_stay() {
     let h = Heater::default();
     let copy = h;
     assert!(format!("{copy:?}").starts_with("Heater"));
-    assert_ne!(h, copy, "NaN is not equal to itself, but `PartialEq` is still derived");
+    assert_ne!(
+        h, copy,
+        "NaN is not equal to itself, but `PartialEq` is still derived"
+    );
 }
 
 #[sysml::item]
