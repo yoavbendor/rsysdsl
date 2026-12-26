@@ -468,8 +468,8 @@ fn lint_code_category(code: &str) -> &'static str {
         "inherited_std_default" | "missing_unit" => "tbd",
         "E003" | "E004" | "W001" | "missing_safe_state" => "safety",
         "paper_satisfy" | "tautological_requirement" => "traceability",
-        "unreachable_state" | "dead_end_state" | "overlapping_guards" | "unperformed_action"
-        | "unused_calc" => "cross_view",
+        "unreachable_state" | "dead_end_state" | "overlapping_guards" | "skipped_steps"
+        | "unperformed_action" | "unused_calc" => "cross_view",
         _ => "hierarchy",
     }
 }
