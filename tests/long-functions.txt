@@ -60,7 +60,6 @@ sysml-emit/src/emit.rs emit_part_def 172
 sysml-emit/src/emit.rs emit_part_usage 101
 sysml-emit/src/emit.rs emit_requirement_def 79
 sysml-emit/src/emit_cli.rs run 74
-sysml-ir/src/expr.rs lex 129
 sysml-ir/src/products.rs drop_dependents 72
 sysml-ir/src/products.rs slice 72
 sysml-lift/src/codegen.rs rust_pl_attr 65

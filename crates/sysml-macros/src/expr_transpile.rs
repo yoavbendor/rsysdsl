@@ -510,3 +510,6 @@ pub fn calc_marker_path(callee: &Path) -> Path {
     }
     marker
 }
+
+#[cfg(test)]
+mod tests;

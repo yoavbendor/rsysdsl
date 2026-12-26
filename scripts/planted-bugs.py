@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import resource
 import subprocess
 import sys
 from collections import Counter
@@ -26,21 +27,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tests/planted-bugs.txt"
 
-# The trusted core: each file, the crate whose tests have to notice, and which of its integration tests
+# The trusted core: each file, the crates whose tests have to notice, and which of its integration tests
 # beside the unit tests (each bug costs a build and a run of all of them).
 LIFT_TESTS = ["fixed_point", "no_detail_lost", "nothing_lost_silently", "behavior_roundtrip"]
 LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules"])
+# `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
+EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),
     "crates/sysml-analyze/src/audit.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
     "crates/sysml-analyze/src/audit/readiness.rs": ("sysml-analyze", ["audit_gates"]),
+    # Which requirements are satisfied and tested.
+    "crates/sysml-analyze/src/blast_radius/index.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
+    "crates/sysml-analyze/src/blast_radius/search.rs": ("sysml-analyze", ["audit_gates", "satisfied_requirements"]),
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates"]),
-    "crates/sysml-ir/src/expr.rs": ("sysml-analyze", []),
+    "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
     "crates/sysml-analyze/src/sw_rules.rs": ("sysml-lift", ["software_rules"]),
-    "crates/sysml-macros/src/expr_transpile.rs": ("sysml-dsl", ["values", "behavior", "laws", "expr_eval_patterns"]),
+    "crates/sysml-macros/src/expr_transpile.rs": ("sysml-macros", []),
     # What SysML says is read, and written again.
     "crates/sysml-lift/src/lift.rs": LIFT,
     "crates/sysml-lift/src/lift/definitions.rs": LIFT,
@@ -48,8 +54,8 @@ CORE = {
     "crates/sysml-lift/src/lift/usages.rs": LIFT,
     "crates/sysml-lift/src/lift/words.rs": LIFT,
     "crates/sysml-lift/src/behavior.rs": LIFT,
-    "crates/sysml-emit/src/emit.rs": LIFT,
-    "crates/sysml-emit/src/behavior.rs": LIFT,
+    "crates/sysml-emit/src/emit.rs": EMIT,
+    "crates/sysml-emit/src/behavior.rs": EMIT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
 }
 
@@ -66,22 +72,25 @@ def known() -> Counter:
 
 def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     """The outcome (`CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`) of each planted bug."""
-    package, tests = CORE[file]
+    packages, tests = CORE[file]
     command = ["cargo", "mutants", "--file", file, "--output", str(out), "--jobs", str(jobs)]
-    command += ["--test-package", package, "--timeout", "60", "--no-shuffle", "--colors=never"]
+    command += ["--test-package", packages, "--timeout", "60", "--no-shuffle", "--colors=never"]
     if shard:
         command += ["--shard", shard]
     which = ["--lib"] + [arg for test in tests for arg in ("--test", test)]
-    if not file.startswith(f"crates/{package}/"):
+    if file.split("/")[1] != packages:
         # `cargo mutants` first runs the tests without a bug, but looks for them in the crate of the file.
-        subprocess.run(["cargo", "test", "-q", "-p", package, *which], cwd=ROOT, check=True)
+        of = [arg for package in packages.split(",") for arg in ("-p", package)]
+        subprocess.run(["cargo", "test", "-q", *of, *which], cwd=ROOT, check=True)
         command += ["--baseline", "skip"]
     # As `--cargo-arg`, and not after `--`: else every test of the crate is built for each bug.
     command += [f"--cargo-arg={arg}" for arg in which]
     out.mkdir(parents=True, exist_ok=True)
     # Each copy of the repository builds for itself.
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env)
+    # A bug can make a loop endless that collects something: it ends at 4 GiB, before the machine is full.
+    limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env, preexec_fn=limit)
     outcomes = out / "mutants.out/outcomes.json"
     if done.returncode not in (0, 2, 3) or not outcomes.exists():
         if "No mutants" in done.stdout + done.stderr:

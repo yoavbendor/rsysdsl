@@ -13,18 +13,21 @@ pub(super) struct Hits {
     pub(super) bound_attributes: BTreeSet<BoundTarget>,
     pub(super) budget_bindings: BTreeSet<BudgetBinding>,
     pub(super) verified_by: BTreeSet<String>,
+    /// The requirements that something says it satisfies.
+    pub(super) satisfied: BTreeSet<usize>,
     /// The requirements that a test verifies or that get a value of the design.
     pub(super) coupled: BTreeSet<usize>,
 }
 
 impl Hits {
-    fn satisfied(
+    fn add_satisfy(
         &mut self,
         found: &[usize],
         s: &SatisfyStmt,
         part: &str,
         part_def: Option<String>,
     ) {
+        self.satisfied.extend(found);
         if s.bindings
             .iter()
             .any(|b| b.value.is_some() || b.total.is_some())
@@ -87,7 +90,7 @@ pub(super) fn search(
         if !found.is_empty() {
             let part_def = s.by.as_deref().and_then(|by| part_of(by, idx, part_types));
             let label = s.by.as_deref().unwrap_or(last(qpkg));
-            search.hits.satisfied(&found, s, label, part_def);
+            search.hits.add_satisfy(&found, s, label, part_def);
         }
     }
     for (_, qpkg, vd) in &idx.verification_defs {
@@ -155,7 +158,8 @@ impl<F: Fn(usize) -> bool> Search<'_, F> {
             let part_def = by
                 .and_then(|by| resolve_part_path_to_def(owner, by, defs))
                 .or_else(|| owner.map(|p| p.name.clone()));
-            self.hits.satisfied(&found, s, by.unwrap_or(part), part_def);
+            self.hits
+                .add_satisfy(&found, s, by.unwrap_or(part), part_def);
         }
     }
 
