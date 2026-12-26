@@ -263,7 +263,7 @@ mod tests {
             ("'3.3 V'.x", vec!["3.3 V", "x"], "'3.3 V'.x"),
             ("a.'3.3 V'", vec!["a", "3.3 V"], "a.'3.3 V'"),
             ("L::'b.c'.d", vec!["L::'b.c'", "d"], "L::'b.c'.d"),
-            ("Tom's.x", vec!["Tom's", "x"], r"'Tom\'s'.x"),
+            ("Tom's.Ann's", vec!["Tom's", "Ann's"], r"'Tom\'s'.'Ann\'s'"),
         ] {
             assert_eq!(path_names(path), names);
             assert_eq!(path_root(path), names[0]);
