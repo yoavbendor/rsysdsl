@@ -468,12 +468,13 @@ fn one_action_on_entry_and_exit_has_a_rust_form() {
 }}"
         )
     };
-    let (rust, dropped) = to_rust(&machine("close2"));
-    assert!(dropped.is_empty(), "{dropped:#?}");
-    assert!(
-        rust.contains("#[sysml::exit(crate::p::close(subject))]"),
-        "{rust}"
-    );
+    // `close` twice is not valid, but older versions wrote it.
+    for exit in ["close2", "close"] {
+        let (rust, dropped) = to_rust(&machine(exit));
+        assert!(dropped.is_empty(), "{dropped:#?}");
+        let call = "#[sysml::exit(crate::p::close(subject))]";
+        assert!(rust.contains(call), "{rust}");
+    }
     let (_, dropped) = to_rust(&machine("shutAgain"));
     assert!(
         !dropped.is_empty(),

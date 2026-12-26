@@ -452,7 +452,9 @@ impl<'a> Behaviors<'a> {
             if let Some(a) = action {
                 let n = uses.entry(&a.type_name).or_insert(0);
                 *n += 1;
-                let call = self.action_call(machine, None, a, *n)?;
+                // Older models repeat the name, which is not valid: the Rust form numbers it.
+                let repeated = self.action_call(machine, None, a, 1);
+                let call = repeated.or_else(|_| self.action_call(machine, None, a, *n))?;
                 let _ = writeln!(out, "        #[sysml::{key}({call})]");
             }
         }

@@ -28,7 +28,7 @@ package Everything {
     state def Run { doc /* Run. */ 
         entry; then off;
         state off { doc /* Off. */ }
-        state on { doc /* On. */ entry action wait : Wait; do action wait : Wait; exit action wait : Wait; }
+        state on { doc /* On. */ entry action wait : Wait; do action wait2 : Wait; exit action wait3 : Wait; }
         transition up first off accept payload : Stone do action wait : Wait then on { doc /* Up. */ }
         transition down first on accept after 5.0 [s] if true then off;
     }
