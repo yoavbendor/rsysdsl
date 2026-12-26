@@ -3,16 +3,14 @@
 use sysml_ir::names::{escape_path, escape_qualified, escape_sysml_name};
 use sysml_ir::*;
 
+use crate::attributes::parameter;
 use crate::metadata::tbd;
 use crate::text::*;
 
 pub(crate) fn action_def(a: &ActionDef, t: &mut Text) {
     let head = definition(a.is_abstract, "action", &a.name, &a.specializes);
     t.element(head, |t| {
-        for p in &a.params {
-            let (name, ty) = (escape_sysml_name(&p.name), escape_qualified(&p.type_name));
-            t.line(format!("{} {name} : {ty};", p.direction.keyword()));
-        }
+        a.params.iter().for_each(|p| parameter(p, t));
         t.doc(&a.doc);
         steps(&a.body, t);
         t.refinements(&a.refinements);

@@ -560,7 +560,13 @@ fn is_number(ty: &Path) -> bool {
 /// Puts conversions into the body of a `#[sysml::calc]` or `#[sysml::action]` function. What it
 /// returns gives the marker type of the function `in_units`: with the units of the arguments it checks
 /// the formulas they are in, and returns the unit of the result. `RESULT` is that without a call.
-pub fn body(sig: &Signature, body: &mut Block, marker: &syn::Ident) -> syn::Result<TokenStream> {
+/// A parameter with a unit in `declared` is in that one, and has to be passed in it.
+pub fn body(
+    sig: &Signature,
+    body: &mut Block,
+    marker: &syn::Ident,
+    declared: &BTreeMap<String, String>,
+) -> syn::Result<TokenStream> {
     let mut names = Names {
         returns: matches!(sig.output, syn::ReturnType::Type(..)),
         of: sig.ident.to_string(),
@@ -579,7 +585,9 @@ pub fn body(sig: &Signature, body: &mut Block, marker: &syn::Ident) -> syn::Resu
                 is_passed: true,
             };
             let known = match &p.path {
-                number if is_number(number) => Name::Local(unit),
+                number if is_number(number) => {
+                    Name::Local(names.passed(&name.ident, unit, declared))
+                }
                 _ if is_quantity_type(ty) => continue,
                 modeled => Name::Modeled(modeled.clone()),
             };
@@ -620,6 +628,27 @@ pub fn check_call(marker: &Path, units: &[TokenStream]) -> TokenStream {
 }
 
 impl Names {
+    /// The unit of the parameter `name`: the declared one, or else that of what is `passed`.
+    fn passed(
+        &self,
+        name: &syn::Ident,
+        passed: Computed,
+        declared: &BTreeMap<String, String>,
+    ) -> Computed {
+        let name = name.to_string();
+        let Some(unit) = declared.get(&name) else {
+            return passed;
+        };
+        let (own, given) = (self.known(unit), passed.code);
+        let own_unit = &own.code;
+        self.checks.borrow_mut().push(quote! {
+            ::sysml_dsl::core_contracts::one_unit::assert_one_unit(
+                "=", #name, #own_unit, "what is passed", #given,
+            );
+        });
+        own
+    }
+
     /// The unit of what a calc or an action returns. Its own formulas are checked for these arguments.
     fn result_of(&self, marker: &Path, args: &[Computed]) -> Computed {
         let units = args.iter().map(|arg| &arg.code);

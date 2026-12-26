@@ -11,8 +11,8 @@ use sysml_ir::names::{bare, last, owner_and_name, segments};
 use sysml_ir::*;
 
 use crate::codegen::{
-    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, to_pascal_ident,
-    to_snake_ident,
+    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, param_args,
+    to_pascal_ident, to_snake_ident,
 };
 use crate::codegen_structure::{ByName, Enums};
 use crate::lift::clean_lifted_unit;
@@ -79,6 +79,14 @@ impl<'a> Behaviors<'a> {
         match self.enums.path(sysml) {
             Some(_) => Ok(Ty::Enum(self.types.key(sysml).to_string())),
             None => number_type(sysml),
+        }
+    }
+
+    /// The type of the parameter `p`: with a unit it is a quantity, as an attribute is.
+    fn param_type(&self, p: &AttributeUsage) -> Res<Ty> {
+        match &p.unit {
+            Some(_) => self.attribute_type(p),
+            None => self.value_type(p.type_name.as_deref().unwrap_or_default()),
         }
     }
 
@@ -238,7 +246,12 @@ impl<'a> Behaviors<'a> {
         emit_doc_comments(&a.doc, "    ", &mut out);
         let _ = writeln!(out, "    #[sysml::{attribute}]");
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
-        let _ = writeln!(out, "    pub fn {name}({}) {{", params.join(", "));
+        // A line of its own for each one that says more than its type.
+        let params = match params.iter().any(|p| p.contains('\n')) {
+            true => format!("\n        {},\n    ", params.join(",\n        ")),
+            false => params.join(", "),
+        };
+        let _ = writeln!(out, "    pub fn {name}({params}) {{");
         out.push_str(&code.out);
         let _ = writeln!(out, "    }}");
         Ok(out)
@@ -595,22 +608,29 @@ impl<'b> Code<'b> {
         Ok(rust)
     }
 
-    fn param(&mut self, p: &ActionParam, body: &[BodyStep]) -> Res<String> {
-        let ty = match last(&p.type_name) {
+    fn param(&mut self, p: &AttributeUsage, body: &[BodyStep]) -> Res<String> {
+        let (Some(name), Some(type_name)) = (&p.name, p.type_name.as_deref()) else {
+            return Err("a parameter has no name or no type".into());
+        };
+        if !p.redefines.is_empty() {
+            return Err(format!("`{name}` redefines another parameter"));
+        }
+        let ty = match last(type_name) {
             "Occurrence" => Ty::Receiver,
             _ => {
-                let part = self.all.types.key(&p.type_name).to_string();
-                let value = self.all.value_type(&p.type_name);
+                let part = self.all.types.key(type_name).to_string();
+                let value = self.all.param_type(p);
                 value.unwrap_or(Ty::Def(part))
             }
         };
-        let rust = self.declare(&p.name, ty.clone())?;
+        let rust = self.declare(name, ty.clone())?;
+        let more = param_attributes(p);
         let ty = match &ty {
             Ty::Receiver => {
                 let mut items = BTreeSet::new();
-                self.all.received(body, &p.name, &mut items)?;
+                self.all.received(body, name, &mut items)?;
                 if items.is_empty() {
-                    return Err(format!("nothing is sent to `{}`", p.name));
+                    return Err(format!("nothing is sent to `{name}`"));
                 }
                 let items = items
                     .iter()
@@ -621,11 +641,11 @@ impl<'b> Code<'b> {
             Ty::Def(d) => return Err(format!("parameter type `{d}` is not a part or an item")),
             value => self.all.rust_type(value),
         };
-        match (p.direction, &self.names[&p.name].1) {
-            (Direction::InOut, _) => Ok(format!("{rust}: &mut {ty}")),
-            (Direction::In, Ty::Def(_)) => Ok(format!("{rust}: &{ty}")),
-            (Direction::In, _) => Ok(format!("{rust}: {ty}")),
-            (Direction::Out, _) => Err(format!("`{}` is an `out` parameter", p.name)),
+        match (p.direction.unwrap_or_default(), &self.names[name].1) {
+            (Direction::InOut, _) => Ok(format!("{more}{rust}: &mut {ty}")),
+            (Direction::In, Ty::Def(_)) => Ok(format!("{more}{rust}: &{ty}")),
+            (Direction::In, _) => Ok(format!("{more}{rust}: {ty}")),
+            (Direction::Out, _) => Err(format!("`{name}` is an `out` parameter")),
         }
     }
 
@@ -770,14 +790,16 @@ impl<'b> Code<'b> {
         }
         let mut args = Vec::new();
         for p in &action.params {
-            let Some(arg) = arguments.iter().find(|a| a.name == p.name) else {
-                return Err(format!("`{def}` gets no `{}`", p.name));
+            let name = p.known_as().unwrap_or_default();
+            let Some(arg) = arguments.iter().find(|a| a.name == name) else {
+                return Err(format!("`{def}` gets no `{name}`"));
             };
             let (value, ty) = self.formula(&arg.value)?;
-            args.push(match (&ty, self.all.value_type(&p.type_name)) {
+            let is_changed = p.direction == Some(Direction::InOut);
+            args.push(match (&ty, self.all.param_type(p)) {
                 (Ty::Receiver, _) => format!("&mut *{value}"),
                 (Ty::Def(_), _) if !value.contains('.') => value,
-                (Ty::Def(_), _) if p.direction == Direction::InOut => format!("&mut {value}"),
+                (Ty::Def(_), _) if is_changed => format!("&mut {value}"),
                 (Ty::Def(_), _) => format!("&{value}"),
                 (_, Ok(want)) => coerce(value, &ty, &want)?,
                 (_, Err(e)) => return Err(e),
@@ -1079,6 +1101,7 @@ fn rust_type(ty: &Ty) -> &'static str {
     match ty {
         Ty::Int => "i64",
         Ty::Bool => "bool",
+        Ty::Quantity => "Quantity<f64>",
         _ => "f64",
     }
 }
@@ -1140,6 +1163,23 @@ fn kind(node: &ActionNode) -> &'static str {
         ActionNode::Send { .. } => "a `send` without `to`",
         ActionNode::While { .. } => "a loop with `until`",
         _ => "a local without a value",
+    }
+}
+
+/// What stands before a parameter with more to it than a direction, a name and a type.
+fn param_attributes(p: &AttributeUsage) -> String {
+    // The function gives it its name.
+    let unnamed = AttributeUsage {
+        name: None,
+        ..p.clone()
+    };
+    let mut out = String::new();
+    emit_doc_comments(&p.doc, "        ", &mut out);
+    emit_rust_tbd_attrs(&p.tbd, "        ", &mut out);
+    out.extend(param_args(&unnamed).map(|args| format!("        {args}\n")));
+    match out.is_empty() {
+        true => out,
+        false => format!("{}\n        ", out.trim()),
     }
 }
 

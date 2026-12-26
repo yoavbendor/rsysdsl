@@ -2,6 +2,7 @@
 
 Replace `<PROJ>` with the project directory, `<N>` with the round number, `<WIKI>` with the wiki folder,
 `<RSYSDSL>` with the rsysdsl checkout, `<BIN>` with the crate's emit binary and `<K>` with the item budget.
+The FOCUS line below stands for the text of [BEHAVIOUR.md](BEHAVIOUR.md) until one round is kept, then for nothing.
 
 You improve an rsysdsl model of the wiki `<WIKI>` (one markdown page per source document; `[[Page#Heading]]` links
 to `Page.md` and that heading). The model is the crate `<PROJ>/crate`. Your only source of facts is the wiki. Work
@@ -10,6 +11,8 @@ value you add or change is missing from its cited line, and no fact the model st
 recorded reason. Otherwise your whole round is thrown away.
 
 <RULES>
+
+<FOCUS>
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
@@ -20,7 +23,7 @@ Tools (`T=<RSYSDSL>/tools/modeling_loop`, `M=<PROJ>/rounds/r<N>/model.sysml`). T
 step 1 at once; the others are those lists one by one, to recheck after an edit:
 
 - `CARGO_TARGET_DIR=<CARGO_TARGET> python3 $T/round_lists.py <PROJ> <N>`: emits `$M` and writes
-  `<PROJ>/rounds/r<N>/lists.md`: the open disputes, coverage, truth, behaviour_finder, gap_report (all items, then
+  `<PROJ>/rounds/r<N>/lists.md`: the open disputes, skipped steps, coverage, truth, behaviour_finder, gap_report (all items, then
   values only), req_finder (every open requirement item) and part_finder, each as the line below runs it
 - emit: in `<PROJ>/crate`, `CARGO_TARGET_DIR=<CARGO_TARGET> cargo run -q --offline --bin <BIN> -- -o $M --omit-std`
 - test: `CARGO_TARGET_DIR=<CARGO_TARGET> cargo test -q --offline`; lint: `<RSYSDSL_BIN> lint --files $M --strict --format markdown`
@@ -75,7 +78,8 @@ The round:
       for example add the element the passages name, rather than moving each fact to another place. A dispute
       marked `"review": "uphold"` was ruled on by the reviewer: the judge is right, fix or retract it. One marked
       `overruled` is settled; leave it.
-   b. every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
+   b. every line under "skipped steps": an event after which the run ends as if steps had been done that were not. Give
+      the event a state of its own, with a TBD on what follows when the wiki does not say; then every value truth.py lists (`value_not_in_quote`, `quote_not_on_line`, `quote_moved`): fix the quote or line,
       or retract. `vision_text` means the quote is a model's description of a figure (the page marks it
       "AI-generated description"), not the source's text: cite a text passage that states the value, or make the
       attribute a TBD.

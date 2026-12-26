@@ -202,10 +202,19 @@ def stage_first(proj: Path, wiki: str, build: bool) -> dict:
         init], metrics={"values": m["truth"]["values"], "facts": m["n_facts"]}, step="first_ready", init=init)
 
 
+def focus(proj: Path) -> Path | None:
+    """What the next round is about: what the system does, until a round is kept; then the lists alone decide."""
+    kept = any((decision(r) or {}).get("decision") not in (None, "rejected") for r in rounds(proj) if r.name != "r00")
+    return None if kept else SKILL / "lifecycle/BEHAVIOUR.md"
+
+
 def _round_cmds(proj: Path, n: int, cfg: dict) -> list[str]:
     brief = SKILL / "lifecycle/BRIEF_ROUND.md"
     import ratchet as rt  # noqa: PLC0415
-    return [f"give a modeler {brief} with <RULES>={brief.parent / 'RULES.md'} (its text) <PROJ>={proj} <N>={n} "
+    about = focus(proj)
+    about = f"{about} (its text)" if about else "nothing"
+    return [f"give a modeler {brief} with <RULES>={brief.parent / 'RULES.md'} (its text) <FOCUS>={about} "
+            f"<PROJ>={proj} <N>={n} "
             f"<WIKI>={cfg['wiki']} <RSYSDSL>={ROOT} <RSYSDSL_BIN>={RS} <CARGO_TARGET>={rt.cargo_target(proj)} "
             f"<BIN>={cfg['bin']} <K>=8; it writes rounds/r{n:02d}/plan.md and notes.md, and records the finder "
             f"items it decides not to model in {proj}/gap_decisions.jsonl (harvest.py decide)",

@@ -327,10 +327,10 @@ pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) ->
 /// The arguments of a call of the action `A` in `owner`, in the order of its parameters.
 fn bind<A: SysmlAction>(owner: &str, values: &[String]) -> Vec<Argument> {
     let params = A::action_params();
-    let hidden: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-    let bind = |(p, value): (&crate::ActionParam, &String)| Argument {
-        direction: p.direction,
-        name: p.name.clone(),
+    let hidden: Vec<&str> = params.iter().filter_map(|p| p.known_as()).collect();
+    let bind = |(p, value): (&crate::AttributeUsage, &String)| Argument {
+        direction: p.direction.unwrap_or_default(),
+        name: p.known_as().unwrap_or_default().to_string(),
         value: qualify(value, &hidden, owner),
     };
     params.iter().zip(values).map(bind).collect()

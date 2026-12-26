@@ -114,7 +114,7 @@ fn package_uses_scalar_direct(pkg: &Package) -> bool {
         PackageMember::ItemDef(i) => attrs_use_scalar(&i.attributes),
         PackageMember::AttributeDef(a) => attrs_use_scalar(&a.attributes),
         PackageMember::AttributeUsage(a) => attrs_use_scalar(std::slice::from_ref(a)),
-        PackageMember::ActionDef(a) => a.params.iter().any(|p| is_scalar_value_type(&p.type_name)),
+        PackageMember::ActionDef(a) => attrs_use_scalar(&a.params),
         PackageMember::RequirementDef(r) => attrs_use_scalar(&r.attributes),
         PackageMember::RequirementUsage(r) => req_usages_use_scalar(std::slice::from_ref(r)),
         PackageMember::CalcDef(c) | PackageMember::CalcUsage(c) => {
@@ -172,6 +172,7 @@ fn package_uses_si_direct(pkg: &Package) -> bool {
         PackageMember::ConnectionDef(c) => attrs_use_si(&c.attributes),
         PackageMember::ItemDef(i) => attrs_use_si(&i.attributes),
         PackageMember::AttributeDef(a) => attrs_use_si(&a.attributes),
+        PackageMember::ActionDef(a) => attrs_use_si(&a.params),
         PackageMember::AttributeUsage(a) => attrs_use_si(std::slice::from_ref(a)),
         PackageMember::RequirementDef(r) => attrs_use_si(&r.attributes),
         PackageMember::MetadataDef(m) => attrs_use_si(&m.attributes),
@@ -343,6 +344,9 @@ fn rewrite_custom_units_in_pkg(
             }
             PackageMember::RequirementDef(r) => {
                 rewrite_custom_unit_attrs(&mut r.attributes, defined_units, needed);
+            }
+            PackageMember::ActionDef(a) => {
+                rewrite_custom_unit_attrs(&mut a.params, defined_units, needed);
             }
             PackageMember::AttributeDef(a) => {
                 rewrite_custom_unit_attrs(&mut a.attributes, defined_units, needed);

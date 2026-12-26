@@ -16,9 +16,8 @@ use syn::{bracketed, Fields, Ident, Item, ItemStruct, LitStr, Path, Token};
 
 use crate::action_usage::UsageArgs;
 use crate::util::{
-    analyze_rust_type, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
-    quote_opt_str, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
-    strip_sysml_attrs, KvArgs, PathList, RefName,
+    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, quote_opt_str,
+    quote_vec_str, refinement_tokens, reflect_cfg, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
 mod kw {
@@ -157,31 +156,13 @@ pub fn expand_action(args: TokenStream, mut item: ItemStruct) -> syn::Result<Tok
     if let Fields::Named(fields) = &mut item.fields {
         for field in &mut fields.named {
             let fname_rust = field.ident.as_ref().unwrap().to_string();
-            let fname_sysml = extract_sysml_name_override(&field.attrs)?
-                .unwrap_or_else(|| snake_to_camel(&fname_rust));
-            let is_out = field
-                .attrs
-                .iter()
-                .any(|a| is_sysml_attr(a, "out") || is_sysml_attr(a, "out_param"));
-            let is_inout = field
-                .attrs
-                .iter()
-                .any(|a| is_sysml_attr(a, "inout") || is_sysml_attr(a, "inout_param"));
-            let dir_tok = if is_out {
-                quote!(::sysml_dsl::ir::Direction::Out)
-            } else if is_inout {
-                quote!(::sysml_dsl::ir::Direction::InOut)
-            } else {
-                quote!(::sysml_dsl::ir::Direction::In)
-            };
-            let (ty_name, _, _) = analyze_rust_type(&field.ty);
-            param_tokens.push(quote! {
-                ::sysml_dsl::ir::ActionParam {
-                    direction: #dir_tok,
-                    name: ::std::string::String::from(#fname_sysml),
-                    type_name: ::std::string::String::from(#ty_name),
-                }
-            });
+            let direction = crate::port::direction(&field.attrs).unwrap_or("In");
+            param_tokens.push(crate::attr_usage::param(
+                &fname_rust,
+                &field.ty,
+                &field.attrs,
+                direction,
+            )?);
             field.attrs = strip_sysml_attrs(std::mem::take(&mut field.attrs));
         }
     }

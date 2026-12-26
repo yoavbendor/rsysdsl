@@ -342,7 +342,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     let step = step.map(|step| quote!(#reflect #step));
     let probe = calc_probe_supported(&func).then(|| probe_impl(&func, &marker, &name, &reflect));
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
-    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker)?;
+    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker, &Default::default())?;
     *func.block = crate::numbers::checked(*func.block);
     let callees = &body.callees;
     let CalcBody { params, locals, .. } = &body;

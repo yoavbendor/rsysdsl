@@ -128,6 +128,13 @@ pub mod context {
 **Behaviour details that are easy to miss:**
 - An action's inputs and outputs are fields marked `#[sysml::in_param]` / `#[sysml::out_param]`, typed by an item
   (PATTERNS Pattern 3); an output no action takes is a loose end to look up.
+- Something open about an action goes on a field of it: `#[sysml::attr(unit = "s", tbd_value = "reason")] pub duration:
+  Quantity<f64>`. `#[sysml::tbd]` is refused on an action.
+- A part shows its state machine with `#[sysml::exhibit(name = "mode", state = PumpMode)]` on the part;
+  `subject = Pump` on the enum only lets its guards read the part.
+- No state is called `Done` or `Start`: SysML gives every state machine these. Use `Finished`, `Starting`.
+- **When the first model is complete, go over it once more for what the system does**: for each part an action, for
+  each sensor and fault the reaction and what follows it ([`lifecycle/BEHAVIOUR.md`](lifecycle/BEHAVIOUR.md)).
 - An enum variant the sources name in a way Rust cannot (`802.11b`) takes `#[sysml::name("802.11b")]`; an attribute
   set to it refers to it by that name, and the truth check reads it there.
 

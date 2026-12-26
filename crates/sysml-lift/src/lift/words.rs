@@ -146,6 +146,7 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
     const VALUE: &str = "= value";
     const DEFAULT: &str = "default";
     const ONE: &str = "one :>";
+    const ATTRIBUTE: &[&str] = &[":>", ":>>", "[n]", VALUE, DEFAULT, ":="];
     Some(match (&m.kind, u.kind, holder) {
         _ if is_portion(u, holder) => &["second type", ":>", ":>>", "[n]"],
         (MemberKind::Subject(_) | MemberKind::Objective(_), ..) => &[],
@@ -156,7 +157,7 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, _, Holder::InterfaceDef) if u.prefix.is_end => &["[n]"],
         (_, Part, Holder::PartDef) if u.prefix.is_variant => &[],
         (_, Part | Ref | Default, Holder::ConnectionDef) if !is_attribute(u) => &[":>", "[n]"],
-        (_, _, Holder::ActionDef) if u.prefix.direction.is_some() => &[],
+        (_, _, Holder::ActionDef) if u.prefix.direction.is_some() => ATTRIBUTE,
         // `in :>> x = 1`: `x` is the name of the argument.
         _ if is_argument(u, holder) && u.declaration.id.name.is_none() => &[":>>", VALUE],
         _ if is_argument(u, holder) => &[VALUE],
@@ -170,7 +171,7 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
         (_, Attribute | Default, Holder::Calc) => &[VALUE],
         // `end cause ::> a;`: an end of a connection.
         (_, Default, Holder::Link) if u.prefix.is_end => return None,
-        (_, Attribute | Default | Enum, _) => &[":>", ":>>", "[n]", VALUE, DEFAULT, ":="],
+        (_, Attribute | Default | Enum, _) => ATTRIBUTE,
         (_, Part | Ref, _) => &["second type", ":>", ":>>", "[n]", VALUE, DEFAULT],
         (_, Item | Port, _) => &[":>", ":>>", "[n]"],
         (_, Action | Perform | Accept | Send | Assign | IfNode | WhileLoop | ForLoop, _) => {
@@ -353,6 +354,7 @@ fn definition_words(d: &ast::Definition) -> Vec<&'static str> {
 fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
     use UsageKind::*;
     const DIRECTION: &str = "in/out";
+    const ATTRIBUTE: &[&str] = &["private", DIRECTION, "ordered", "nonunique", "<shortName>"];
     let is_link = matches!(
         holder,
         Holder::ConnectionDef | Holder::InterfaceDef | Holder::Link
@@ -361,13 +363,14 @@ fn kept_words(u: &ast::Usage, holder: Holder) -> &'static [&'static str] {
         _ if u.prefix.is_end && is_link => &["end", "ref"],
         _ if is_portion(u, holder) => &["snapshot/timeslice"],
         State if holder == Holder::Behavior => &[],
+        _ if holder == Holder::ActionDef && u.prefix.direction.is_some() => ATTRIBUTE,
         _ if holder.has_parameters() && u.prefix.direction.is_some() => &[DIRECTION],
         Attribute | Default | Enum => match holder {
             Holder::Enum => &[],
             _ if holder.has_parameters() => &[],
             Holder::Values | Holder::Block => &[],
             Holder::MetadataDef => &[DIRECTION, "ordered", "nonunique", "<shortName>"],
-            _ => &["private", DIRECTION, "ordered", "nonunique", "<shortName>"],
+            _ => ATTRIBUTE,
         },
         Part | Ref => match holder {
             Holder::ConnectionDef => &["ref"],

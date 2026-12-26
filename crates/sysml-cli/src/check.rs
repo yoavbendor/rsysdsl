@@ -159,10 +159,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     if !skip_lint {
         let lint = lint_model(model.name.replace('-', "_"), &lifted);
         report.stage_reached = "lint".into();
-        let shown = lint
-            .findings
-            .iter()
-            .filter(|f| f.severity != Severity::Info);
+        let shown = lint.findings.iter().filter(|f| asks_the_modeler(f));
         report.diagnostics.extend(shown.map(of_lint));
         if !lint.clean {
             return Ok(report);
@@ -311,6 +308,11 @@ fn of_audit(f: &AuditFinding) -> CheckDiagnostic {
         message,
         format!("fix: {}", audit_fix(f)),
     )
+}
+
+/// Lint findings that `check` shows: the warnings, and the one note that is about a wrong run, not about style.
+fn asks_the_modeler(f: &sysml_analyze::LintFinding) -> bool {
+    f.severity != Severity::Info || f.code == "skipped_steps"
 }
 
 fn of_lint(f: &sysml_analyze::LintFinding) -> CheckDiagnostic {
@@ -469,7 +471,9 @@ fn audit_fix(f: &AuditFinding) -> String {
     if let Some((_, fix)) = audit_rule_fix(&f.rule) {
         return fix.to_string();
     }
-    let hint = snake_redefines_hint(&f.message).or_else(|| redefines_type_hint(&f.message));
+    let hint = snake_redefines_hint(&f.message)
+        .or_else(|| redefines_type_hint(&f.message))
+        .or_else(|| taken_name_hint(&f.message));
     hint.unwrap_or_else(|| match f.severity {
         Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
         _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
@@ -521,9 +525,55 @@ fn redefines_type_hint(message: &str) -> Option<String> {
     ))
 }
 
+/// Hint for a name that the element inherits from the SysML library, such as a state called `Done`.
+fn taken_name_hint(message: &str) -> Option<String> {
+    let (before, after) = message.split_once("` duplicates the inherited member name from `")?;
+    let name = before.rsplit('`').next()?;
+    let owner = after.split('`').next()?;
+    let example = match name {
+        "done" => " (`Finished`)",
+        "start" => " (`Starting`)",
+        _ => "",
+    };
+    Some(format!(
+        "`{name}` is taken: every element of this kind already has a `{name}` from the SysML library's `{owner}`. Give yours another name{example}."
+    ))
+}
+
 #[cfg(test)]
 mod advice_tests {
-    use super::{audit_fix, redefines_type_hint, AuditFinding, Severity};
+    use super::{asks_the_modeler, audit_fix, redefines_type_hint, AuditFinding, Severity};
+
+    #[test]
+    fn a_state_named_done_is_told_to_take_another_name() {
+        let fix = audit_fix(&AuditFinding {
+            rule: "openmbee:strict-warning:semantics".into(),
+            severity: Severity::Error,
+            element: "m.sysml:5:15".into(),
+            message: "`done` duplicates the inherited member name from `StateAction` — redefine it (`:>>`) or rename it [validateNamespaceDistinguishibility]".into(),
+        });
+        assert!(
+            fix.contains("`done` is taken") && fix.contains("`Finished`"),
+            "{fix}"
+        );
+    }
+
+    #[test]
+    fn check_shows_warnings_and_skipped_steps_but_no_other_notes() {
+        let shown = |severity, code: &str| {
+            asks_the_modeler(&sysml_analyze::LintFinding {
+                code: code.into(),
+                severity,
+                package: "M".into(),
+                element: "Cycle.filling".into(),
+                message: String::new(),
+                suggestion: String::new(),
+            })
+        };
+        assert!(shown(Severity::Warning, "unreachable_state"));
+        assert!(shown(Severity::Info, "skipped_steps"));
+        assert!(!shown(Severity::Info, "dead_end_state"));
+    }
 
     #[test]
     fn a_missing_satisfy_can_be_copied_from_the_advice() {

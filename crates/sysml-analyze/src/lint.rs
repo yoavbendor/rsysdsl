@@ -25,6 +25,8 @@
 //!   latched faults / final states, so it never fails `--strict`.
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
+//! - `skipped_steps` (info): an event sends the run into the middle of its ordinary course, past steps
+//!   it then never does (a flood during `filling` that leads to `draining` -> ... -> `finished`).
 //! - `count_attribute_instead_of_multiplicity` (warning): an attribute counting parts
 //!   (`impellerCount`, `numberOfValves`) beside a single-valued part usage of that part; the
 //!   count belongs on the usage as `mult = "<n>"`.
@@ -67,6 +69,7 @@ use crate::finding::LintFinding;
 
 mod reuse;
 mod shape;
+mod steps;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -99,7 +102,7 @@ pub struct LintSummary {
     /// (`inherited_std_default` findings; informational, never fails `--strict`).
     #[serde(default)]
     pub inherited_std_default_count: usize,
-    /// State-machine review items (`dead_end_state`, `overlapping_guards`): informational,
+    /// State-machine review items (`dead_end_state`, `overlapping_guards`, `skipped_steps`): informational,
     /// counted apart from `info_count` because they are often intended (latched faults,
     /// prioritized guards) and never fail `--strict`.
     #[serde(default)]
@@ -240,6 +243,7 @@ fn lint(model_name: impl Into<String>, model: &Model) -> LintReport {
     }
     for (pkg_name, sd) in &state_defs {
         findings.extend(state_machine_findings(pkg_name, sd));
+        findings.extend(steps::skipped_steps(pkg_name, sd));
     }
     findings.extend(software_findings(model));
     findings.extend(crate::product_rules::pl_lint_findings(model));
@@ -320,7 +324,9 @@ impl LintSummary {
             (Severity::Error, _) => &mut self.error_count,
             (Severity::Warning, _) => &mut self.warning_count,
             (_, "inherited_std_default") => &mut self.inherited_std_default_count,
-            (_, "dead_end_state" | "overlapping_guards") => &mut self.state_review_count,
+            (_, "dead_end_state" | "overlapping_guards" | "skipped_steps") => {
+                &mut self.state_review_count
+            }
             (
                 _,
                 "paper_satisfy"

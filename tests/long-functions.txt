@@ -62,9 +62,8 @@ sysml-lift/src/codegen.rs rust_pl_attr 65
 sysml-lift/src/codegen_behavior.rs Code::step 94
 sysml-lift/src/compare.rs record_part_usage 68
 sysml-macros/src/action_fn.rs Body::step 87
-sysml-macros/src/action_fn.rs expand 69
 sysml-macros/src/analysis.rs expand_analysis 79
-sysml-macros/src/behavior.rs expand_action 112
+sysml-macros/src/behavior.rs expand_action 94
 sysml-macros/src/behavior.rs expand_state_struct 76
 sysml-macros/src/calc.rs expand_calc_struct 62
 sysml-macros/src/logic.rs package_errors 126

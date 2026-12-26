@@ -60,7 +60,7 @@ impl<'a> Used<'a> {
                 PackageMember::Package(sub) => self.package(sub),
                 PackageMember::ActionDef(a) => {
                     self.names(&a.specializes);
-                    self.names(a.params.iter().map(|p| &p.type_name));
+                    self.names(a.params.iter().filter_map(|p| p.type_name.as_ref()));
                     self.steps(&a.body);
                 }
                 PackageMember::PortDef(p) => {

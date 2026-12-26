@@ -229,6 +229,10 @@ pub struct ControlModule {
 **What an action takes and gives:** an action's fields marked `#[sysml::in_param]` / `#[sysml::out_param]` are
 its inputs and outputs, typed by an item. One action's output feeds another when both name the same item type.
 An action whose output no action takes, or whose input nothing gives, is a loose end to look up in the sources.
+A value that belongs to what is done, not to a part (how long, how hot, how much), goes on the action's field
+with the same words as on a part: `#[sysml::attr(default = 25.0, unit = "s")]`, or `tbd_value` if the source
+does not say, and its `///` line says where it is from. `#[sysml::tbd]` is refused on an action: what is open about it
+goes on such a field; when the whole action is open, mark the part that performs it.
 
 ```rust
 /// A pressure reading.
@@ -276,6 +280,11 @@ pub struct PumpController {}
 - *Example source:* "no range data for longer than 0.5 s → velocity setpoints forced to zero; after 5 s without data → HOLD mode".
 - *How to model it:* three states, with two transitions triggered by a data-timeout event. The guards compare the elapsed time with the two limits.
 - Every trigger, guard value or target the source does not give gets `tbd = "..."` on the transition. Never invent the missing step.
+- `#[sysml::exhibit(name = "mode", state = PlantMode)]` on the part says whose states they are; `subject = ThermalPlant`
+  on the enum only lets the guards read the part. A machine without it belongs to nothing in the emitted model.
+- A fault gets a state of its own. Sent into the middle of the ordinary course (flood while filling -> `Draining`), the
+  run goes on from there and ends as if the steps in between had been done; `rsysdsl lint` lists these as `skipped_steps`.
+- No state is called `Done` or `Start`: SysML gives every state machine these. Use `Finished`, `Starting`.
 - Branches such as "arming is not allowed / the mode cannot be selected / failsafe is triggered" are guards on the transitions out of one state. No decision node is needed.
 
 Guards reference `event.<field>` (from the `on = EventItem` struct) and `subject.<field>` (from the `subject = Part` struct). The exact same guard emits SysML `if ...` AND runs in `mode.step_with(&event, &subject)`.
@@ -293,13 +302,14 @@ pub struct ThermalAlert {
 }
 
 #[sysml::part]
+#[sysml::exhibit(name = "mode", state = PlantMode)]
 #[derive(Debug, Clone, Copy)]
 pub struct ThermalPlant {
     #[sysml::attr(default = 350.0, unit = "K")]
     pub shutdown_temp: Quantity<f64>,
 }
 
-#[sysml::state(subject = ThermalPlant)]
+#[sysml::state(subject = ThermalPlant)] // the guards may read `subject.<field>`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlantMode {
     #[sysml::initial]
@@ -321,11 +331,18 @@ pub enum PlantMode {
 fn plant_shuts_down_on_overtemp() {
     let plant = ThermalPlant::default();
     let mut mode = PlantMode::Operating;
-    let normal = ThermalAlert { measured_temp: 300.0 };
+    let normal = ThermalAlert {
+        measured_temp: 300.0,
+    };
     assert_eq!(mode.dispatch_with(&normal, &plant), StepOutcome::Ignored); // guard false
     assert_eq!(mode, PlantMode::Operating);
-    let alert = ThermalAlert { measured_temp: 360.0 };
-    assert_eq!(mode.dispatch_with(&alert, &plant), StepOutcome::Moved(PlantMode::SafeShutdown));
+    let alert = ThermalAlert {
+        measured_temp: 360.0,
+    };
+    assert_eq!(
+        mode.dispatch_with(&alert, &plant),
+        StepOutcome::Moved(PlantMode::SafeShutdown)
+    );
 }
 ```
 

@@ -156,13 +156,19 @@ pub fn tbd_vec_tokens(attrs: &[Attribute]) -> syn::Result<TokenStream> {
 /// `#[sysml::tbd]` on an element kind that cannot carry it is an error (never silently dropped).
 pub fn reject_tbd(attrs: &[Attribute], kind: &str) -> syn::Result<()> {
     if let Some(a) = attrs.iter().find(|a| is_sysml_attr(a, "tbd")) {
+        let help = match kind {
+            "action" => {
+                "say what is open on a field of the action, `#[sysml::attr(unit = \"s\", tbd_value = \"reason\")] \
+                 pub duration: Quantity<f64>`; when the whole action is open, mark the part that performs it"
+            }
+            _ => {
+                "put it on a part, port, item, interface, requirement or state (or a part / port field), \
+                 or use `tbd = \"reason\"` on #[sysml::connect] / #[sysml::transition]"
+            }
+        };
         return Err(syn::Error::new(
             a.span(),
-            format!(
-                "#[sysml::tbd] is not supported on #[sysml::{kind}]\n\
-                 help: put it on a part, port, item, interface, requirement or state (or a part / port field), \
-                 or use `tbd = \"reason\"` on #[sysml::connect] / #[sysml::transition]"
-            ),
+            format!("#[sysml::tbd] is not supported on #[sysml::{kind}]\nhelp: {help}"),
         ));
     }
     Ok(())

@@ -281,6 +281,7 @@ fn record_action_def(qpkg: &str, a: &ActionDef, g: &mut SemanticGraph) {
         if a.is_abstract { "abstract:" } else { "" }
     ));
     specializations(&qa, &a.specializes, g);
+    attributes(&qa, &a.params, g);
     for (i, step) in a.body.iter().enumerate() {
         let step = format!("{qa} step {i}: {step:?}");
         g.behaviors.insert(norm_numbers(&step));

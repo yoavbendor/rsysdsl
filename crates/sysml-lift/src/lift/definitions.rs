@@ -1,5 +1,6 @@
 //! `part def`, `port def`, ...: one function for each kind of definition.
 
+use super::parts::is_attribute_metadata;
 use super::*;
 
 /// The members of a body.
@@ -289,11 +290,11 @@ impl LifterCtx {
         match &m.kind {
             ast::MemberKind::Dependency(dep) => out.refinements.extend(self.dependency(at, m, dep)),
             ast::MemberKind::Usage(u) => {
-                self.check_body(at, "parameter", u, |_| false);
-                out.params.push(ActionParam {
-                    direction: u.prefix.direction.map(lift_direction).unwrap_or_default(),
-                    name: name_of(&u.declaration.id).unwrap_or_default(),
-                    type_name: type_of(u).unwrap_or_default(),
+                self.check_attributes(at, "parameter", u, is_attribute_metadata);
+                out.params.push(AttributeUsage {
+                    is_private: m.visibility == Some(ast::Visibility::Private),
+                    is_keywordless: false,
+                    ..lift_attribute_usage(u)
                 });
             }
             _ => self.unsupported_member(at, m, "action def"),

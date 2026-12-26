@@ -1,0 +1,34 @@
+error[E0080]: evaluation panicked: mixed units in `=`: `more` is in [s], but `what is passed` is in [min]; a number that is passed is not converted
+              help: pass it in that unit, or pass the object it belongs to
+  --> tests/ui/mixed_units_parameter.rs:24:1
+   |
+24 | #[sysml::action]
+   | ^^^^^^^^^^^^^^^^ evaluation of `__sysml_action_marker_wrong::RESULT` failed inside this call
+   |
+note: inside `__sysml_action_marker_wrong::in_units`
+  --> tests/ui/mixed_units_parameter.rs:26:5
+   |
+26 |     extend(oven, oven.warm_up);
+   |     ^^^^^^
+note: inside `__sysml_action_marker_extend::in_units`
+  --> tests/ui/mixed_units_parameter.rs:13:1
+   |
+13 | #[sysml::action]
+   | ^^^^^^^^^^^^^^^^
+note: inside `assert_one_unit`
+  --> $RUST/core/src/panic.rs
+   |
+   = note: the failure occurred here
+   |
+  ::: $WORKSPACE/crates/sysml-core/src/one_unit.rs
+   |
+   |     panic!("{}", mismatch.as_str());
+   |     ------------------------------- in this macro invocation
+
+note: erroneous constant encountered
+  --> tests/ui/mixed_units_parameter.rs:24:1
+   |
+24 | #[sysml::action]
+   | ^^^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `sysml::action` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -294,6 +294,14 @@ package Oven {
         }
     }
 
+    action def Extend {
+        inout oven : Oven;
+        in more : ISQ::DurationValue default 30.0 [s] {
+            doc /* How much longer. */
+        }
+        assign oven.warmUp := oven.warmUp + more;
+    }
+
     action def SwitchOff {
         inout oven : Oven;
         assign oven.power := 0;
@@ -370,6 +378,7 @@ fn behavior_becomes_rust_and_comes_back() {
     for line in [
         "pub fn finish(oven: &mut Oven, speaker: &mut (impl Receives<Beep> + ?Sized)) {",
         "for i in 1..=3 {",
+        "/// How much longer.",
         "speaker.send(Beep { volume: i as f64 * 0.5 });",
         "let full = crate::oven::limited(level, 1.0);",
         r#"oven.warm_up = oven.warm_up + Quantity::new(0.5, "s") - Quantity::new(extra * 2.0, "s");"#,

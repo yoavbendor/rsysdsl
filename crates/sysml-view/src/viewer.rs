@@ -779,13 +779,7 @@ impl SnapshotBuilder {
     }
 
     fn convert_attribute_usage(&self, a: &AttributeUsage) -> ViewerElement {
-        let name = a
-            .name
-            .clone()
-            .or_else(|| a.redefines.first().cloned())
-            .or_else(|| a.subsets.first().cloned())
-            .unwrap_or_else(|| "attribute".to_string());
-        let mut el = make_element(&name, "attribute");
+        let mut el = make_element(a.known_as().unwrap_or("attribute"), "attribute");
         el.short_name = a.short_name.clone();
         set_doc(&mut el, a.doc.as_deref());
         if let Some(ty) = &a.type_name {
@@ -824,25 +818,19 @@ impl SnapshotBuilder {
         let mut inputs = Vec::new();
         let mut outputs = Vec::new();
         for param in &a.params {
-            let mut pel = make_element(&param.name, "attribute");
-            let ty = last(&param.type_name).to_string();
-            pel.typing = Some(ty.clone());
-            pel.typings.push(ty.clone());
-            pel.attributes
-                .insert("dataType".to_string(), serde_json::Value::String(ty));
+            let direction = param.direction.unwrap_or_default();
+            let mut pel = self.convert_attribute_usage(param);
             pel.attributes.insert(
                 "direction".to_string(),
-                serde_json::Value::String(direction_str(param.direction).to_string()),
+                serde_json::Value::String(direction_str(direction).to_string()),
             );
-            el.children.push(pel);
-            match param.direction {
-                Direction::In => inputs.push(param.name.clone()),
-                Direction::Out => outputs.push(param.name.clone()),
-                Direction::InOut => {
-                    inputs.push(param.name.clone());
-                    outputs.push(param.name.clone());
-                }
+            if direction != Direction::Out {
+                inputs.push(pel.name.clone());
             }
+            if direction != Direction::In {
+                outputs.push(pel.name.clone());
+            }
+            el.children.push(pel);
         }
         for usage in a.body.iter().filter_map(|step| step.performed()) {
             if !el

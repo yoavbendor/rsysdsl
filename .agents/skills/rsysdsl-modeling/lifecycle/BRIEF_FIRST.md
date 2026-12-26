@@ -29,7 +29,7 @@ After each step run `python3 $T/next.py <PROJ> --wiki <WIKI>` and do what it say
    `tbd_value = "<why>"`. `cargo test` and the emit must pass before any value goes in.
 4. **Fill.** Values from the pages, each with `/// Source: <Page>.md (line N): "<verbatim quote containing the
    value>"`. Spec lines (`Mass: 120 kg`) and tables first. Then behaviour the pages state (phases as a state
-   machine with the event that ends each one; functions as actions with `perform`) and requirements the pages state
+   machine with the event that ends each one, exhibited by its part; functions as actions with `perform`) and requirements the pages state
    as requirements — couple each requirement to the design with `#[sysml::satisfy(..., bind(...))]` or a
    `#[sysml::verification]` + `#[sysml::verify(...)]` case (bare `satisfy` alone is a `concept`-only paper link).
    `gap_report.py <model.sysml> <WIKI> --values` lists values the wiki states that the model lacks; `part_finder.py`
