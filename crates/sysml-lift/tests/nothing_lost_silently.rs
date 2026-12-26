@@ -304,7 +304,20 @@ fn read_and_written(member: &str) -> String {
         report.unsupported
     );
     let written = sysml_emit::emit_model(&report.model);
+    check_indentation(&written);
     written.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Every line stands four spaces to the right for each `{` that is open.
+fn check_indentation(text: &str) {
+    let mut depth = 0;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let content = line.trim_start();
+        depth -= content.chars().take_while(|c| *c == '}').count();
+        assert_eq!(line.len() - content.len(), depth * 4, "{line}\n{text}");
+        depth += content.matches('{').count();
+        depth -= content.trim_start_matches('}').matches('}').count();
+    }
 }
 
 #[test]
