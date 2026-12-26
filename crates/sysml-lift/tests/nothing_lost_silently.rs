@@ -90,6 +90,10 @@ const WORDS: &[(&str, &str)] = &[
     ("abstract", "abstract verification def P;"),
     ("abstract", "abstract metadata def P;"),
     ("abstract", "abstract view def P;"),
+    (
+        "ordered",
+        "part def F; state def S { ref part target : F ordered; }",
+    ),
     ("abstract", "abstract state def P;"),
     ("abstract", "abstract connection def P;"),
     ("abstract", "abstract requirement def P;"),
