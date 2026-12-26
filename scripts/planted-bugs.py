@@ -47,6 +47,7 @@ CORE = {
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates"]),
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
+    "crates/sysml-ir/src/names.rs": ("sysml-ir", []),
     "crates/sysml-analyze/src/sw_rules.rs": ("sysml-lift", ["software_rules"]),
     "crates/sysml-macros/src/expr_transpile.rs": ("sysml-macros", []),
     # What SysML says is read, and written again.
