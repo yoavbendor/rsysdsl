@@ -137,134 +137,111 @@ pub(crate) fn word_len(text: &str) -> usize {
     text.find(|c| !part(c)).unwrap_or(text.len())
 }
 
-fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
-    let b = src.as_bytes();
-    let mut i = 0;
-    let mut out = Vec::new();
-    let err = |offset: usize, m: &str| ParseError {
-        offset,
-        message: m.to_string(),
-    };
-    while i < b.len() {
-        let c = b[i];
-        if c.is_ascii_whitespace() {
-            i += 1;
-            continue;
+/// The length of the number at the start of `text`: `12`, `1.`, `.5`, `2.5E-3`; of `1..n` only the
+/// `1`. 0 if none.
+fn number_len(text: &str) -> usize {
+    let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = digits(text);
+    let fraction = text[end..].strip_prefix('.');
+    if let Some(rest) = fraction.filter(|rest| !rest.starts_with('.')) {
+        if end + digits(rest) == 0 {
+            return 0;
         }
-        let start = i;
-        if c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i < b.len() && b[i] == b'.' && !(i + 1 < b.len() && b[i + 1] == b'.') {
-                i += 1;
-                while i < b.len() && b[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-                let mut j = i + 1;
-                if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-                    j += 1;
-                }
-                if j < b.len() && b[j].is_ascii_digit() {
-                    i = j;
-                    while i < b.len() && b[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-            }
-            let text = &src[start..i];
-            let v: f64 = text.parse().map_err(|_| err(start, "bad number"))?;
-            out.push((start, Tok::Num(v, text.to_string())));
-            continue;
-        }
-        let name = &src[i..i + name_len(&src[i..])];
-        if !name.is_empty() {
-            i += name.len();
-            if name.matches('\'').count() % 2 == 1 {
-                return Err(err(start, "unterminated quoted name"));
-            }
-            let tok = match KEYWORDS.iter().find(|k| **k == name) {
-                Some(keyword) => Tok::Sym(keyword),
-                None => Tok::Name(unquoted(name)),
-            };
-            out.push((start, tok));
-            continue;
-        }
-        if c == b'"' {
-            i += 1;
-            let mut s = String::new();
-            let mut chars = src[i..].chars().peekable();
-            while let Some(c) = chars.next_if(|c| *c != '"') {
-                i += c.len_utf8();
-                match chars.next_if(|_| c == '\\') {
-                    None => s.push(c),
-                    Some(c) => {
-                        i += c.len_utf8();
-                        s.push(c);
-                    }
-                }
-            }
-            if i >= b.len() {
-                return Err(err(start, "unterminated string"));
-            }
-            i += 1;
-            out.push((start, Tok::Str(s)));
-            continue;
-        }
-        if c == b'[' {
-            let close = src[i..]
-                .find(']')
-                .ok_or_else(|| err(start, "unterminated unit `[...`"))?;
-            out.push((start, Tok::Unit(src[i + 1..i + close].trim().to_string())));
-            i += close + 1;
-            continue;
-        }
-        let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
-        let sym: &'static str = match two {
-            "<=" => "<=",
-            ">=" => ">=",
-            "==" => "==",
-            "!=" => "!=",
-            ".." => "..",
-            "&&" => "and",
-            "||" => "or",
-            _ => match c {
-                b'+' => "+",
-                b'-' => "-",
-                b'*' => "*",
-                b'/' => "/",
-                b'<' => "<",
-                b'>' => ">",
-                b'=' => "=",
-                b'(' => "(",
-                b')' => ")",
-                b',' => ",",
-                b'.' => ".",
-                b'?' => "?",
-                b'!' => "not",
-                b'&' => "and",
-                b'|' => "or",
-                _ => {
-                    return Err(err(
-                        start,
-                        &format!(
-                            "unexpected character `{}`",
-                            src[i..].chars().next().unwrap_or(' ')
-                        ),
-                    ))
-                }
-            },
-        };
-        i += if matches!(two, "<=" | ">=" | "==" | "!=" | ".." | "&&" | "||") {
-            2
-        } else {
-            1
-        };
-        out.push((start, Tok::Sym(sym)));
+        end += 1 + digits(rest);
     }
-    Ok(out)
+    if let (1.., Some(rest)) = (end, text[end..].strip_prefix(['e', 'E'])) {
+        let power = rest.strip_prefix(['+', '-']).unwrap_or(rest);
+        if digits(power) > 0 {
+            end = text.len() - power.len() + digits(power);
+        }
+    }
+    end
+}
+
+/// The string that starts `text` with its quote, and its length there. `None`: it does not end.
+fn string(text: &str) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut chars = text.char_indices().skip(1);
+    loop {
+        match chars.next()? {
+            (end, '"') => return Some((out, end + 1)),
+            (_, '\\') => out.push(chars.next()?.1),
+            (_, c) => out.push(c),
+        }
+    }
+}
+
+/// How an operator is written, and what it is; the longer ones first.
+const OPERATORS: [(&str, &str); 22] = [
+    ("<=", "<="),
+    (">=", ">="),
+    ("==", "=="),
+    ("!=", "!="),
+    ("..", ".."),
+    ("&&", "and"),
+    ("||", "or"),
+    ("+", "+"),
+    ("-", "-"),
+    ("*", "*"),
+    ("/", "/"),
+    ("<", "<"),
+    (">", ">"),
+    ("=", "="),
+    ("(", "("),
+    (")", ")"),
+    (",", ","),
+    (".", "."),
+    ("?", "?"),
+    ("!", "not"),
+    ("&", "and"),
+    ("|", "or"),
+];
+
+/// The first token of `text`, which does not start with a space, and its length.
+fn token(text: &str) -> Result<(Tok, usize), String> {
+    let number = &text[..number_len(text)];
+    if !number.is_empty() {
+        let value = number.parse().map_err(|_| "bad number")?;
+        return Ok((Tok::Num(value, number.to_string()), number.len()));
+    }
+    let name = &text[..name_len(text)];
+    if !name.is_empty() {
+        if name.matches('\'').count() % 2 == 1 {
+            return Err("unterminated quoted name".into());
+        }
+        let keyword = KEYWORDS.iter().find(|k| **k == name);
+        let tok = keyword.map_or_else(|| Tok::Name(unquoted(name)), |k| Tok::Sym(k));
+        return Ok((tok, name.len()));
+    }
+    if text.starts_with('"') {
+        let (value, len) = string(text).ok_or("unterminated string")?;
+        return Ok((Tok::Str(value), len));
+    }
+    if let Some(rest) = text.strip_prefix('[') {
+        let unit = rest.split_once(']').ok_or("unterminated unit `[...`")?.0;
+        return Ok((Tok::Unit(unit.trim().to_string()), unit.len() + 2));
+    }
+    let operator = OPERATORS.iter().find(|(sign, _)| text.starts_with(sign));
+    let (sign, is) = operator.ok_or_else(|| {
+        let c = text.chars().next().unwrap_or(' ');
+        format!("unexpected character `{c}`")
+    })?;
+    Ok((Tok::Sym(is), sign.len()))
+}
+
+fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
+    let mut out = Vec::new();
+    let mut rest = src;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if rest.is_empty() {
+            return Ok(out);
+        }
+        let offset = src.len() - rest.len();
+        let (tok, len) = token(rest).map_err(|message| ParseError { offset, message })?;
+        out.push((offset, tok));
+        rest = &rest[len..];
+    }
 }
 
 struct Parser {
@@ -541,3 +518,6 @@ pub fn render(e: &Expr) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
