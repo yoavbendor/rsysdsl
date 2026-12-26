@@ -1058,7 +1058,10 @@ fn extract_metadata_fields(u: &ast::Usage) -> BTreeMap<String, String> {
                 ast::ExprKind::Literal(ast::Literal::String(s)) => s.clone(),
                 _ => print_expr_source(value, Dialect::Sysml),
             };
-            Some((name_of(&field.declaration.id)?, text))
+            // `occurrence` is a word of SysML too: `occurrence = 3;` is an occurrence without a name.
+            let unnamed =
+                || (field.kind == ast::UsageKind::Occurrence).then(|| "occurrence".into());
+            Some((name_of(&field.declaration.id).or_else(unnamed)?, text))
         }
         _ => None,
     });
@@ -1078,8 +1081,9 @@ impl Fields {
     }
 
     /// From 1 to 10, as FMEA rates.
-    fn rating(&self, field: &str) -> u8 {
-        self.text(field).parse().unwrap_or(1)
+    fn rating(&self, field: &str) -> Option<u8> {
+        let rating = self.0.get(field)?.parse().ok()?;
+        (1..=10).contains(&rating).then_some(rating)
     }
 }
 
@@ -1092,14 +1096,15 @@ fn extract_safety_goal_meta(u: &ast::Usage) -> Option<SafetyGoalMeta> {
     })
 }
 
+/// Nothing if a rating is missing or impossible: another number in its place would be a wrong risk.
 fn extract_fmea_meta(u: &ast::Usage) -> Option<FmeaEntry> {
     let fields = Fields::of(u, "FMEA")?;
     Some(FmeaEntry {
         failure_mode: fields.text("failureMode"),
         effect: fields.text("effect"),
-        severity: fields.rating("severity"),
-        occurrence: fields.rating("occurrence"),
-        detection: fields.rating("detection"),
+        severity: fields.rating("severity")?,
+        occurrence: fields.rating("occurrence")?,
+        detection: fields.rating("detection")?,
         asil: fields.0.get("asil").cloned(),
     })
 }
