@@ -1219,6 +1219,10 @@ mode.deadline_s(&kettle); // when the next `after` is due, for an event-driven s
 ```
 
 - `dispatch_with` / `step_with` (Pattern 4) only choose the next state; they run no action. Use them to explore all states, and `Machine` to simulate.
+- **A state takes one `entry`, one `during` and one `exit`, a transition one `effect`.** When a state switches several parts, write one action that does it all (`start_washing(subject)`).
+- An action function `heat_water` is `HeatWater` in the model, so it cannot share the package with an action struct of that name. Name it after what it switches: `start_heating`, `open_valve`.
+- The time of an `after` is a plain `f64` with `unit = "s"`. On a `Quantity` field add `ty = "ISQ::DurationValue"`, or the strict audit refuses it (`A 'after' trigger argument must conform to ISQ::DurationValue`).
+- `Default::default()` of a part starts every attribute at the value the model states, and an open one (`tbd_value`) at NaN: a test sets those it needs before the run.
 - `during` runs at each `advance`, so it must give the same result when run twice (set a value, do not add to it).
 - If `after` is due but its guard is false, the guard is asked again at each `advance`. Strict SysML would ask only once.
 - `rustc` rejects a missing state, an event of the wrong type, an action that is not modeled, a law of an unknown field, and `after` on a plain number in a unit other than `s`.
