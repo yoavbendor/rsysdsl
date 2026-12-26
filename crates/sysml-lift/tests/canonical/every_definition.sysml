@@ -127,8 +127,8 @@ package Everything {
         state on {
             doc /* On. */
             entry action wait : Wait;
-            do action wait : Wait;
-            exit action wait : Wait;
+            do action wait2 : Wait;
+            exit action wait3 : Wait;
         }
         transition up first off accept payload : Stone do action wait : Wait then on {
             doc /* Up. */
