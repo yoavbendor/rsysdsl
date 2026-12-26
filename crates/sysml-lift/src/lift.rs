@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use sysml_ir::names::{last, quoted_len};
+use sysml_ir::names::{inside_parentheses, last, quoted_len};
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::parser::parse_source;
@@ -610,7 +610,9 @@ fn value_and_unit(e: &ast::Expr) -> (Formula, Option<String>) {
     if !is_unit(arg) || !(sign.is_empty() || is_literal) {
         return (formula(e), None);
     }
-    let value = strip_one_group(print_expr_source(target, Dialect::Sysml));
+    let value = print_expr_source(target, Dialect::Sysml);
+    // `(a / b) [s]`: the parentheses are there for the unit only.
+    let value = inside_parentheses(&value).unwrap_or(&value);
     let unit = clean_lifted_unit(&print_expr_source(arg, Dialect::Sysml));
     (format!("{sign}{value}").into(), Some(unit))
 }
@@ -930,14 +932,9 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
                 continue;
             };
             let total = body_budget_meta(sub, sysml_ir::BUDGET_TOTAL_DEF);
-            let value = match (&au.value, &au.unit) {
-                (Some(v), Some(u)) => Some(format!("{v} [{u}]").into()),
-                (Some(v), None) => Some(v.clone()),
-                _ => None,
-            };
             bindings.push(sysml_ir::RequirementBinding {
                 attribute,
-                value: if total.is_some() { None } else { value },
+                value: value_of(sub).filter(|_| total.is_none()),
                 total,
             });
         }
@@ -1135,26 +1132,4 @@ pub(crate) fn member_kind_label(k: &ast::MemberKind) -> String {
         ast::MemberKind::Relationship(_) => "relationship".to_string(),
         ast::MemberKind::MultiplicityDecl(_) => "multiplicity_decl".to_string(),
     }
-}
-
-/// `(a / b) [s]` lifts to value `a / b`, unit `s`: the parentheses only scope the unit suffix.
-fn strip_one_group(v: String) -> String {
-    let t = v.trim();
-    if !(t.starts_with('(') && t.ends_with(')')) {
-        return v;
-    }
-    let mut depth = 0i32;
-    for (i, c) in t.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 && i + 1 < t.len() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    t[1..t.len() - 1].trim().to_string()
 }

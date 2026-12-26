@@ -328,6 +328,12 @@ fn only_an_end_is_read_as_an_end() {
 
 /// Definitions with everything that the model has a place for in them, as they are written again.
 const COMPLETE: &[&str] = &[
+    "part def D { satisfy requirement : R { attribute :>> m = 5 [kg]; attribute :>> t = (D::a + D::b) ['my unit']; attribute :>> n; } }",
+    "requirement def D { assume constraint { x < 3 } require constraint { x = 3; } }",
+    "calc def D { @LawMetadata::RateOf { feature = \"P::x\"; } in x : Real; return : Real = x; }",
+    "part def D { @FMEA { failureMode = \"stuck\"; effect = \"hot\"; severity = 2; 'occurrence' = 3; detection = 4; rpn = 24; asil = \"B\"; } }",
+    "part def D { @AsilDecomposition { goal = \"G\"; leftPart = \"a\"; leftAsil = \"B\"; rightPart = \"b\"; rightAsil = \"C\"; } }",
+    "part def D { ref a : P; ref part b : P; part c : P; }",
     "abstract port def D :> A { doc /* Text. */ TBD in item i : I; attribute x : Real; }",
     "abstract interface def D :> A { doc /* Text. */ TBD attribute x : Real; end a[2] : P; end b : ~P; }",
     "abstract connection def D :> A { doc /* Text. */ end part a : P[2]; end part b : Q; attribute x : Real; }",
@@ -395,7 +401,7 @@ fn check_indentation(text: &str) {
 #[test]
 fn a_complete_definition_comes_back() {
     let mark =
-        "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; resolveBy = \"detailed\"; }";
+        "@TbdMetadata::TBD { category = \"value\"; reason = \"why\"; owner = \"me\"; resolveBy = \"detailed\"; }";
     let mut wrong = Vec::new();
     for definition in COMPLETE {
         let definition = definition.replace("TBD", mark);

@@ -1,6 +1,6 @@
 //! Values with a unit: `2.5 [kg]`, `(a / b) [m/s]`.
 
-use sysml_ir::names::{escape_qualified, escape_sysml_name, quoted_len};
+use sysml_ir::names::{escape_qualified, escape_sysml_name, inside_parentheses, quoted_len};
 
 /// `value [unit]`, or the value alone.
 pub(crate) fn with_unit(value: &str, unit: &Option<String>) -> String {
@@ -18,33 +18,12 @@ fn unit_operand(val: &str) -> std::borrow::Cow<'_, str> {
     let simple = v.parse::<f64>().is_ok()
         || v.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\''))
-        || is_one_group(v);
+        || inside_parentheses(v).is_some();
     if simple {
         std::borrow::Cow::Borrowed(val)
     } else {
         std::borrow::Cow::Owned(format!("({v})"))
     }
-}
-
-/// `(...)` whose opening parenthesis closes at the end (not `(a) + (b)`).
-fn is_one_group(v: &str) -> bool {
-    if !(v.starts_with('(') && v.ends_with(')')) {
-        return false;
-    }
-    let mut depth = 0i32;
-    for (i, c) in v.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 && i + 1 < v.len() {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    true
 }
 
 /// Format a SysML v2 unit bracket expression, e.g. `kg` -> `[kg]`, `m/s` -> `[m/s]`,

@@ -76,6 +76,21 @@ pub fn quoted_len(text: &str) -> Option<usize> {
     None
 }
 
+/// `a + b` of `(a + b)`, but nothing of `(a) + (b)`: the first `(` has to close at the end.
+pub fn inside_parentheses(text: &str) -> Option<&str> {
+    let inside = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let (mut open, mut rest) = (0usize, inside);
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '(' => open += 1,
+            ')' => open = open.checked_sub(1)?,
+            _ => {}
+        }
+        rest = &rest[quoted_len(rest).unwrap_or(c.len_utf8())..];
+    }
+    Some(inside.trim())
+}
+
 /// The names of the qualified name `A::'b::c'::d`: `::` inside quotes does not separate.
 pub fn segments(name: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -145,6 +160,22 @@ pub(crate) fn unquoted(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parentheses_around_everything_come_off() {
+        for (text, inside) in [
+            ("(a + b)", Some("a + b")),
+            (" ( (a) + (b) ) ", Some("(a) + (b)")),
+            ("(a) + (b)", None),
+            ("(a", None),
+            ("a)", None),
+            ("('a)' + b)", Some("'a)' + b")),
+            ("('a(' + b)", Some("'a(' + b")),
+            ("f(a)", None),
+        ] {
+            assert_eq!(inside_parentheses(text), inside, "{text}");
+        }
+    }
 
     #[test]
     fn quotes_keep_a_name_together() {
