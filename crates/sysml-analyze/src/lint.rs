@@ -26,7 +26,8 @@
 //! - `overlapping_guards` (info): 2+ transitions leave the same state on the same trigger and
 //!   at least one is guarded (disjointness cannot be proven) or more than one is unguarded.
 //! - `skipped_steps` (info): an event sends the run into the middle of its ordinary course, past steps
-//!   it then never does (a flood during `filling` that leads to `draining` -> ... -> `finished`).
+//!   it then never does (a flood during `filling` that leads to `draining` -> ... -> `finished`), straight
+//!   or through a state of its own. Also inside a state that has states.
 //! - `count_attribute_instead_of_multiplicity` (warning): an attribute counting parts
 //!   (`impellerCount`, `numberOfValves`) beside a single-valued part usage of that part; the
 //!   count belongs on the usage as `mult = "<n>"`.
