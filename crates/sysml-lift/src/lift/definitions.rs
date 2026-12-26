@@ -525,9 +525,12 @@ impl LifterCtx {
             out.rate_of = Some(feature);
             return;
         }
-        self.check_body(at, "parameter", u, |_| false);
-        if u.prefix.direction == Some(ast::FeatureDirection::In) {
+        // What is said of a result or a step has no place in the model.
+        let is_param = u.prefix.direction == Some(ast::FeatureDirection::In);
+        self.check_body(at, "parameter", u, |m| is_param && is_doc(m));
+        if is_param {
             out.params.push(CalcParam {
+                doc: body_doc(u),
                 name: name.unwrap_or_default(),
                 type_name: type_of(u).unwrap_or_default(),
                 subsets: all_subsets(&u.declaration).into_iter().next(),
@@ -557,7 +560,7 @@ impl LifterCtx {
                     out.assert_constraints.extend(self.constraint(at, m, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) || u.prefix.direction.is_some() => {
-                    self.check_body(at, "parameter", u, |_| false);
+                    self.check_body(at, "parameter", u, is_doc);
                     out.params.push(analysis_param(u));
                 }
                 _ => self.unsupported_member(at, m, "analysis"),
@@ -571,6 +574,7 @@ fn analysis_param(u: &ast::Usage) -> AnalysisParam {
     let value = u.value.as_ref().map(|v| value_and_unit(&v.expr));
     let (value, unit) = value.map_or((None, None), |(value, unit)| (Some(value), unit));
     AnalysisParam {
+        doc: body_doc(u),
         direction: u.prefix.direction.map(lift_direction),
         name: name_of(&u.declaration.id).unwrap_or_default(),
         type_name: type_of(u),

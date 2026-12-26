@@ -1094,6 +1094,7 @@ impl SnapshotBuilder {
         }
         for p in &c.params {
             let mut pel = make_element(&p.name, "attribute");
+            set_doc(&mut pel, p.doc.as_deref());
             let ty = last(&p.type_name).to_string();
             pel.typing = Some(ty.clone());
             pel.typings.push(ty.clone());

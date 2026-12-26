@@ -3,9 +3,43 @@
 //! A water level that is too high while a machine fills must drain it. A model that sends the run to the
 //! ordinary `draining` state says more: the run then goes on to `rinsing` and ends in `finished`, as if it had
 //! washed. Every state and transition of such a model looks right on its own; only the run is wrong.
+//!
+//! The same is true when the run first goes to a state of its own, `flooded`, and from there on to `draining`.
 
 use super::*;
-use sysml_ir::Transition;
+use sysml_ir::{StateUsage, Transition};
+
+/// What a state machine and a state with states inside have in common.
+struct Machine<'a> {
+    /// `Cycle`, or `Cycle.washing` for the states inside `washing`.
+    path: String,
+    initial: Option<&'a str>,
+    is_parallel: bool,
+    states: &'a [StateUsage],
+    transitions: &'a [Transition],
+}
+
+impl<'a> Machine<'a> {
+    fn of(m: &'a StateDef) -> Self {
+        Self {
+            path: m.name.clone(),
+            initial: m.initial_state.as_deref(),
+            is_parallel: m.is_parallel,
+            states: &m.states,
+            transitions: &m.transitions,
+        }
+    }
+
+    fn inside(&self, s: &'a StateUsage) -> Self {
+        Self {
+            path: format!("{}.{}", self.path, s.name),
+            initial: s.initial_state.as_deref(),
+            is_parallel: s.is_parallel,
+            states: &s.states,
+            transitions: &s.transitions,
+        }
+    }
+}
 
 /// One state machine, as the ways a run can take through it.
 struct Runs<'a> {
@@ -35,11 +69,20 @@ impl<'a> Way<'a> {
     }
 }
 
+/// A jump, and the states of its own that a run passes before it is back in the ordinary course.
+struct Skip<'a> {
+    jump: &'a Way<'a>,
+    /// Empty when the jump goes straight there.
+    detour: Vec<&'a str>,
+    back_at: &'a str,
+    skipped: Vec<&'a str>,
+}
+
 impl<'a> Runs<'a> {
     /// `None` without a known start, and for regions that are active together: they have no one course.
-    fn of(machine: &'a StateDef) -> Option<Self> {
+    fn of(machine: &Machine<'a>) -> Option<Self> {
         let states: Vec<_> = machine.states.iter().map(|s| s.name.as_str()).collect();
-        let initial = machine.initial_state.as_deref()?;
+        let initial = machine.initial?;
         let known = states.contains(&initial) && !machine.is_parallel;
         known.then(|| Self {
             initial,
@@ -86,26 +129,92 @@ impl<'a> Runs<'a> {
             return Vec::new();
         }
         let ordinary = |w: &Way<'a>| !w.same_jump(jump);
+        self.steps_between(jump.from, jump.to, ordinary)
+    }
+
+    /// The steps that every run over the `ordinary` ways does after `from` and before `to`, and that a run
+    /// which gets to `to` without them never comes back to.
+    fn steps_between(
+        &self,
+        from: &'a str,
+        to: &'a str,
+        ordinary: impl Fn(&Way<'a>) -> bool + Copy,
+    ) -> Vec<&'a str> {
         let course = |closed| self.reach(self.initial, closed, ordinary);
-        if !course(None).contains(jump.to) {
+        if !course(None).contains(to) {
             return Vec::new();
         }
-        let without_source = course(Some(jump.from));
-        let later = self.reach(jump.to, None, |w| w.from != self.initial);
+        let without_source = course(Some(from));
+        let later = self.reach(to, None, |w| w.from != self.initial);
         let skipped = |step: &&'a str| {
             let step = *step;
-            let other = step != self.initial && step != jump.from && step != jump.to;
+            let other = step != self.initial && step != from && step != to;
             let ends_without_target = || {
-                let on = self.reach(step, Some(jump.to), ordinary);
+                let on = self.reach(step, Some(to), ordinary);
                 on.iter().any(|s| self.is_end(s))
             };
             other
                 && !later.contains(step)
                 && !without_source.contains(step)
-                && !course(Some(step)).contains(jump.to)
+                && !course(Some(step)).contains(to)
                 && !ends_without_target()
         };
         self.states.iter().copied().filter(skipped).collect()
+    }
+
+    /// `jump` goes to a state that no ordinary run passes (`flooded`) and from there back into the course.
+    ///
+    /// Such a state can also be another way to do the step: `quickWash` for `washing`. It is taken for a fault
+    /// when the run gets into it from several states, or when it is shorter than what it leaves out. A branch
+    /// right at the start is a choice of programme.
+    fn detour(&self, jump: &'a Way<'a>) -> Option<Skip<'a>> {
+        if [self.initial, jump.to].contains(&jump.from) || self.is_choice(jump) {
+            return None;
+        }
+        let ordinary = |w: &Way<'a>| w.to != jump.to && w.from != jump.to;
+        let course = self.reach(self.initial, None, ordinary);
+        let side = self.reach(jump.to, None, |w| {
+            !course.contains(w.from) && !course.contains(w.to)
+        });
+        if side.iter().any(|s| course.contains(s)) {
+            return None;
+        }
+        let back = (self.ways.iter()).find(|w| side.contains(w.from) && course.contains(w.to))?;
+        // One step to clean up and then the start again is a run given up, not one that claims to be done.
+        let gives_up = matches!(self.rest_of_run(back.to)[..], [_, end] if end == self.initial);
+        if back.to == self.initial || back.to == jump.from || gives_up {
+            return None;
+        }
+        let skipped = self.steps_between(jump.from, back.to, ordinary);
+        let entered_from: BTreeSet<_> = (self.ways.iter())
+            .filter(|w| w.to == jump.to && !side.contains(w.from))
+            .map(|w| w.from)
+            .collect();
+        let is_fault = entered_from.len() > 1 || side.len() < skipped.len();
+        (is_fault && !skipped.is_empty()).then(|| Skip {
+            jump,
+            detour: self
+                .states
+                .iter()
+                .copied()
+                .filter(|s| side.contains(s))
+                .collect(),
+            back_at: back.to,
+            skipped,
+        })
+    }
+
+    fn skip(&self, jump: &'a Way<'a>) -> Option<Skip<'a>> {
+        let skipped = self.skipped_by(jump);
+        if skipped.is_empty() {
+            return self.detour(jump);
+        }
+        Some(Skip {
+            jump,
+            detour: Vec::new(),
+            back_at: jump.to,
+            skipped,
+        })
     }
 
     /// The shortest way from `start` to an end, `start` included.
@@ -127,33 +236,48 @@ impl<'a> Runs<'a> {
     }
 }
 
+/// In the machine and in every state with states inside.
 pub(super) fn skipped_steps(package: &str, machine: &StateDef) -> Vec<LintFinding> {
-    let Some(runs) = Runs::of(machine) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for (i, jump) in runs.ways.iter().enumerate() {
-        let skipped = runs.skipped_by(jump);
-        if skipped.is_empty() || runs.ways[..i].contains(jump) {
+    let mut open = vec![Machine::of(machine)];
+    while let Some(machine) = open.pop() {
+        open.extend(machine.states.iter().rev().map(|s| machine.inside(s)));
+        let Some(runs) = Runs::of(&machine) else {
             continue;
+        };
+        for (i, jump) in runs.ways.iter().enumerate() {
+            if !runs.ways[..i].contains(jump) {
+                let skip = runs.skip(jump);
+                out.extend(skip.map(|s| finding(package, &machine.path, &runs, &s)));
+            }
         }
-        let rest = runs.rest_of_run(jump.to).join("` -> `");
-        let Way { from, event, .. } = jump;
-        out.push(LintFinding {
-            code: "skipped_steps".to_string(),
-            severity: Severity::Info,
-            package: package.to_string(),
-            element: format!("{}.{from}", machine.name),
-            message: format!(
-                "On `{event}` the run leaves `{from}` and goes on `{rest}`, as if `{}` had been done.",
-                skipped.join("`, `")
-            ),
-            suggestion: format!(
-                "Look up what the source says happens after `{event}`. If it does not say, give the event a state of its own and mark what follows with `#[sysml::tbd(reason = \"...\")]`. If the run does go on without these steps, say so in the `///` doc of the state machine."
-            ),
-        });
     }
     out
+}
+
+fn finding(package: &str, machine: &str, runs: &Runs<'_>, skip: &Skip<'_>) -> LintFinding {
+    let Way { from, event, .. } = skip.jump;
+    let rest = runs.rest_of_run(skip.back_at).join("` -> `");
+    let (first, own_state) = match skip.detour.join("`, `") {
+        none if none.is_empty() => ("goes on".to_string(), "give the event a state of its own"),
+        detour => (
+            format!("gets to `{detour}`, then goes on"),
+            "let the run end there or go back to the step it left",
+        ),
+    };
+    LintFinding {
+        code: "skipped_steps".to_string(),
+        severity: Severity::Info,
+        package: package.to_string(),
+        element: format!("{machine}.{from}"),
+        message: format!(
+            "On `{event}` the run leaves `{from}` and {first} `{rest}`, as if `{}` had been done.",
+            skip.skipped.join("`, `")
+        ),
+        suggestion: format!(
+            "Look up what the source says happens after `{event}`. If it does not say, {own_state} and mark what follows with `#[sysml::tbd(reason = \"...\")]`. If the run does go on without these steps, say so in the `///` doc of the state machine."
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +371,80 @@ mod tests {
         ] {
             assert_eq!(cycle_with(more), [""; 0], "{more:?}");
         }
+    }
+
+    #[test]
+    fn a_fault_state_that_goes_on_in_the_course_skips_the_same_steps() {
+        let straight_back = ["filling Flood flooded", "flooded Drained draining"];
+        assert_eq!(
+            cycle_with(&straight_back),
+            ["On `Flood` the run leaves `filling` and gets to `flooded`, then goes on `draining` -> `rinsing` -> `finished`, as if `heating`, `washing` had been done."]
+        );
+        let shared = [
+            "heating Flood flooded",
+            "washing Flood flooded",
+            "rinsing Hot flooded",
+            "flooded Safe draining",
+        ];
+        assert_eq!(cycle_with(&shared).len(), 1, "{:#?}", cycle_with(&shared));
+        let in_two_steps = [
+            "filling Flood flooded",
+            "washing Flood flooded",
+            "flooded Next pumping",
+            "pumping Next draining",
+        ];
+        let found = cycle_with(&in_two_steps);
+        assert!(
+            found[0].contains("gets to `flooded`, `pumping`, then"),
+            "{found:#?}"
+        );
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn another_way_to_do_a_step_is_no_fault() {
+        for more in [
+            &["heating Quick quickWash", "quickWash Next draining"][..],
+            &["idle Rinse cold", "cold Next draining"],
+            &["washing Next drying", "drying Next finished"],
+        ] {
+            assert_eq!(cycle_with(more), [""; 0], "{more:?}");
+        }
+    }
+
+    #[test]
+    fn a_fault_that_drains_and_goes_back_to_the_start_gives_up_the_run() {
+        let ways = [
+            "idle Start filling",
+            "filling Next washing",
+            "washing Next rinsing",
+            "rinsing Next draining",
+            "draining Next idle",
+            "filling Flood flooded",
+            "washing Flood flooded",
+            "flooded Next draining",
+        ];
+        assert_eq!(skipped_steps("M", &machine(&ways)).len(), 0);
+    }
+
+    #[test]
+    fn states_inside_a_state_have_a_course_too() {
+        let inner = machine(&[&CYCLE[..], &["filling Flood draining"]].concat());
+        let running = sysml_ir::StateUsage {
+            name: "running".into(),
+            initial_state: inner.initial_state,
+            states: inner.states,
+            transitions: inner.transitions,
+            ..Default::default()
+        };
+        let mut outer = machine(&["off On running", "running Off off"]);
+        outer.states[1] = running;
+        let found = skipped_steps("M", &outer);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].element, "Cycle.running.filling");
+        // Also in a region of a machine whose states are active together.
+        outer.is_parallel = true;
+        assert_eq!(skipped_steps("M", &outer).len(), 1);
     }
 
     #[test]

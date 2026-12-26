@@ -41,7 +41,9 @@ pub fn expand_calc(args: TokenStream, item: Item) -> syn::Result<TokenStream> {
 
 /// A field with `#[sysml::in_param(..)]`.
 fn calc_param(field: &syn::Field) -> syn::Result<TokenStream> {
+    crate::tbd::reject_tbd(&field.attrs, "in_param")?;
     let kv = crate::def::args_of(&field.attrs, &["in_param"])?;
+    let doc = quote_opt_str(&extract_doc(&field.attrs));
     let rust_name = field.ident.as_ref().unwrap().to_string();
     let name = extract_sysml_name_override(&field.attrs)?
         .or_else(|| kv.get_str("name"))
@@ -59,6 +61,7 @@ fn calc_param(field: &syn::Field) -> syn::Result<TokenStream> {
     Ok(quote! {
         ::sysml_dsl::ir::CalcParam {
             name: ::std::string::String::from(#name),
+            doc: #doc,
             type_name: ::std::string::String::from(#type_name),
             subsets: #subsets,
             multiplicity: #mult,
@@ -168,7 +171,8 @@ struct CalcBody {
 }
 
 impl CalcBody {
-    fn param(&mut self, arg: &FnArg) -> syn::Result<()> {
+    /// Its `///` is read here and taken out: `rustc` allows none on a parameter.
+    fn param(&mut self, arg: &mut FnArg) -> syn::Result<()> {
         let arg = match arg {
             FnArg::Typed(arg) => arg,
             FnArg::Receiver(r) => {
@@ -187,11 +191,14 @@ impl CalcBody {
             ty => ty,
         };
         let (type_name, _, _) = analyze_rust_type(by_value);
+        let doc = quote_opt_str(&extract_doc(&arg.attrs));
+        arg.attrs.retain(|a| !a.path().is_ident("doc"));
         self.bindings.insert(rust_name, quoted(&name));
         self.roots.add_param(&quoted(&name), &arg.ty);
         self.params.push(quote! {
             ::sysml_dsl::ir::CalcParam {
                 name: ::std::string::String::from(#name),
+                doc: #doc,
                 type_name: ::std::string::String::from(#type_name),
                 subsets: ::std::option::Option::None,
                 multiplicity: ::std::option::Option::None,
@@ -330,7 +337,7 @@ fn expand_calc_fn(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStrea
     let return_name = return_name.unwrap_or_else(|| "result".to_string());
 
     let mut body = CalcBody::default();
-    for arg in &func.sig.inputs {
+    for arg in &mut func.sig.inputs {
         body.param(arg)?;
     }
     let return_type = return_type(&func.sig)?;
