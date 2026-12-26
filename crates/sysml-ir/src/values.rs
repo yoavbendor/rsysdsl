@@ -572,13 +572,8 @@ pub const fn unit_of<T: SysmlValue>(declared: Option<&'static str>) -> Option<&'
 }
 
 fn type_of(d: &Decl, own: &'static str) -> &'static str {
-    d.ty.unwrap_or(match d.unit {
-        Some("s") => "DurationValue",
-        Some("Hz") => "FrequencyValue",
-        Some("bit/s") => "BinaryDigitRateValue",
-        Some("B") => "StorageCapacityValue",
-        _ => own,
-    })
+    let quantity = d.unit.and_then(sysml_core::measures::quantity_type);
+    d.ty.or(quantity).unwrap_or(own)
 }
 
 pub mod literal {

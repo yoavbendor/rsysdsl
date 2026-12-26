@@ -257,6 +257,23 @@ pub fn multiplicity(args: &KvArgs, rust: Option<Multiplicity>) -> Option<Multipl
         .or(rust)
 }
 
+/// The SysML type of a single value whose Rust type is `path`, which ends in `name`.
+fn value_type(ty: &Type, path: &Path, name: &str) -> RefName {
+    let quantity = crate::units_check::measure_unit(ty);
+    if let Some(name) = quantity.and_then(sysml_core::measures::quantity_type) {
+        return name.to_string().into();
+    }
+    match name {
+        "f64" | "f32" | "Quantity" => "Real".into(),
+        "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
+            "Integer".into()
+        }
+        "bool" => "Boolean".into(),
+        "String" => "String".into(),
+        _ => RefName::of(path),
+    }
+}
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
 pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
@@ -290,19 +307,7 @@ pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
                     }
                 }
             }
-            if ident == "Quantity" {
-                return ("Real".into(), false, None);
-            }
-            let mapped = match ident.as_str() {
-                "f64" | "f32" => "Real".into(),
-                "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
-                    "Integer".into()
-                }
-                "bool" => "Boolean".into(),
-                "String" => "String".into(),
-                _ => RefName::of(&tp.path),
-            };
-            return (mapped, false, None);
+            return (value_type(ty, &tp.path, &ident), false, None);
         }
     }
     if let Type::Array(arr) = ty {

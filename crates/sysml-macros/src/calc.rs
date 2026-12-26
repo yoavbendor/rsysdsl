@@ -462,7 +462,7 @@ fn law(feature: &syn::Path, func: &ItemFn) -> syn::Result<(TokenStream, TokenStr
         #part_name,
         ::sysml_dsl::ir::with_field_names(#written, &[(
             "feature",
-            <#part as ::sysml_dsl::core_contracts::FieldNames>::RENAMED,
+            &<#part as ::sysml_dsl::core_contracts::FieldNames>::ALL,
         )])
         .trim_start_matches("feature.")
     )));

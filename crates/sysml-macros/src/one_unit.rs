@@ -24,6 +24,7 @@ use sysml_core::units::{unit_mismatch, DimVal};
 use crate::action_fn::action_marker_path;
 use crate::expr_transpile::{calc_marker_path, quantity_parts};
 use crate::field_names::Roots;
+use crate::units_check::measure_unit;
 use crate::util::is_quantity_type;
 
 // ---------------------------------------------------------------------------------------------
@@ -390,9 +391,9 @@ fn dim_val(rest: TokenStream, kind: Kind) -> Computed {
     }
 }
 
-fn field(ty: &Path, field: &str) -> Computed {
+fn field(ty: &Path, path: &[String]) -> Computed {
     let core = quote!(::sysml_dsl::core_contracts);
-    let symbol = quote!(#core::unit_of(<#ty as #core::FieldNames>::UNITS, #field));
+    let symbol = quote!(#core::unit_at(&<#ty as #core::FieldNames>::ALL, &[#(#path),*]));
     dim_val(quote!(from_unit(#symbol)), Kind::Declared)
 }
 
@@ -400,19 +401,23 @@ impl Units for Names {
     type Unit = Computed;
 
     fn leaf(&self, e: &Expr) -> Computed {
-        let of = |root: &Expr| match root {
-            Expr::Path(p) => self.known.get(&p.path.get_ident()?.to_string()),
+        // `servo.settings.kp`: the root, then the fields on the way.
+        let (mut root, mut path) = (e, Vec::new());
+        while let Expr::Field(f) = root {
+            let Member::Named(m) = &f.member else {
+                return self.unknown();
+            };
+            path.insert(0, m.to_string());
+            root = &f.base;
+        }
+        let known = match root {
+            Expr::Path(p) => p.path.get_ident().map(|n| self.known.get(&n.to_string())),
             _ => None,
         };
-        match e {
-            Expr::Field(f) => match (of(&f.base), &f.member) {
-                (Some(Name::Modeled(ty)), Member::Named(m)) => field(ty, &m.to_string()),
-                _ => self.unknown(),
-            },
-            _ => match of(e) {
-                Some(Name::Local(unit)) => unit.clone(),
-                _ => self.unknown(),
-            },
+        match known.flatten() {
+            Some(Name::Modeled(ty)) if !path.is_empty() => field(ty, &path),
+            Some(Name::Local(unit)) if path.is_empty() => unit.clone(),
+            _ => self.unknown(),
         }
     }
     fn known(&self, symbol: &str) -> Computed {
@@ -540,7 +545,7 @@ pub fn time(formula: &Expr, roots: &Roots) -> syn::Result<(Expr, TokenStream)> {
 /// The code of the rate that the law `calc` returns, in the unit of `field` per second.
 pub fn rate(value: TokenStream, calc: &Path, part: &Path, field: &syn::Ident) -> TokenStream {
     let names = Names::default();
-    let per_second = names.div(self::field(part, &field.to_string()), names.known("s"));
+    let per_second = names.div(self::field(part, &[field.to_string()]), names.known("s"));
     let (per_second, marker) = (per_second.code, calc_marker_path(calc));
     let of = quote!(<#marker as ::sysml_dsl::core_contracts::SysmlCalcCore>::RESULT);
     let name = quote!(#calc).to_string();
@@ -584,9 +589,11 @@ pub fn body(
                 kind: Kind::Product,
                 is_passed: true,
             };
+            let own = declared.get(&name.ident.to_string()).map(String::as_str);
+            let own = own.or_else(|| measure_unit(ty));
             let known = match &p.path {
-                number if is_number(number) => {
-                    Name::Local(names.passed(&name.ident, unit, declared))
+                number if is_number(number) || measure_unit(ty).is_some() => {
+                    Name::Local(names.passed(&name.ident, unit, own))
                 }
                 _ if is_quantity_type(ty) => continue,
                 modeled => Name::Modeled(modeled.clone()),
@@ -629,14 +636,9 @@ pub fn check_call(marker: &Path, units: &[TokenStream]) -> TokenStream {
 
 impl Names {
     /// The unit of the parameter `name`: the declared one, or else that of what is `passed`.
-    fn passed(
-        &self,
-        name: &syn::Ident,
-        passed: Computed,
-        declared: &BTreeMap<String, String>,
-    ) -> Computed {
+    fn passed(&self, name: &syn::Ident, passed: Computed, declared: Option<&str>) -> Computed {
         let name = name.to_string();
-        let Some(unit) = declared.get(&name) else {
+        let Some(unit) = declared else {
             return passed;
         };
         let (own, given) = (self.known(unit), passed.code);
@@ -757,7 +759,7 @@ impl Names {
                 continue;
             };
             let (target, at): (Expr, Expr) = (parse_quote!(#name), f.expr.clone());
-            let to = field(&item.path, &name.to_string());
+            let to = field(&item.path, &[name.to_string()]);
             let from = walk(&mut f.expr, self)?;
             convert(self, ":", &at, (&target, &to), (&mut f.expr, &from))?;
             f.colon_token = Some(Default::default());

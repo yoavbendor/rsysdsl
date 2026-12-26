@@ -2,7 +2,7 @@
 //! SysML v2 behavior that both the emitted text and the running Rust come from.
 
 use serde::{Deserialize, Serialize};
-use sysml_core::UnitOfField;
+use sysml_core::{Fields, PartField, UnitOfField};
 
 use crate::names::escape_sysml_name;
 use crate::{ActionUsage, Direction, Formula, SysmlAction};
@@ -62,10 +62,10 @@ pub struct BodyStep {
 }
 
 impl BodyStep {
-    /// `nodes` one after the other.
+    /// `nodes` one after the other. An attribute is no step, so nothing comes before it.
     pub fn sequence(nodes: Vec<ActionNode>) -> Vec<BodyStep> {
         let step = |(i, node)| BodyStep {
-            is_then: i > 0,
+            is_then: i > 0 && !matches!(node, ActionNode::Local { .. }),
             node,
         };
         nodes.into_iter().enumerate().map(step).collect()
@@ -293,30 +293,46 @@ pub fn performed(body: &[BodyStep]) -> Vec<&ActionUsage> {
     out
 }
 
-/// The names of the fields of one type that do not follow from their Rust names.
-type Renamed = &'static [(&'static str, &'static str)];
+/// The fields of what `path` (`target.settings`) leads to. `name` picks the name of a part that
+/// the path has.
+fn fields_at<'a>(
+    path: &str,
+    roots: &[(&str, &'a Fields)],
+    name: fn(&PartField) -> &'static str,
+) -> Option<&'a Fields> {
+    let mut path = path.split('.').map(str::trim);
+    let root = path.next()?;
+    let mut fields = roots.iter().find(|(of, _)| *of == root)?.1;
+    for step in path {
+        fields = fields.parts.iter().find(|p| name(p) == step)?.fields;
+    }
+    Some(fields)
+}
 
 /// `text` with the real names of the fields of `roots`: `target.bootTimeS` becomes
 /// `target.bootTime` (for generated code).
 #[doc(hidden)]
-pub fn with_field_names(text: &str, roots: &[(&str, Renamed)]) -> String {
+pub fn with_field_names(text: &str, roots: &[(&str, &Fields)]) -> String {
     let mut out = Formula::from(text);
     out.rename(|n| {
-        let fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
-        let mut names = fields.flat_map(|(_, renamed)| *renamed);
-        let name = names.find(|(written, _)| *written == n.text);
-        name.map(|(_, name)| escape_sysml_name(name))
+        let fields = fields_at(n.owner?, roots, |part| part.written)?;
+        let mut names = fields.renamed.iter();
+        let (_, name) = names.find(|(written, _)| *written == n.text)?;
+        Some(escape_sysml_name(name))
     });
     out.to_string()
 }
 
 /// The text of `accept after`: a number needs its `unit` there, a quantity (`""`) has it.
 #[doc(hidden)]
-pub fn after_text(text: String, unit: &str, roots: &[(&str, &[UnitOfField])]) -> String {
+pub fn after_text(text: String, unit: &str, roots: &[(&str, &Fields)]) -> String {
     let text = Formula::from(text);
     let is_quantity = text.names().iter().any(|n| {
-        let mut fields = roots.iter().filter(|(root, _)| n.owner == Some(root));
-        fields.any(|(_, f)| f.iter().any(|f| f.is_quantity && f.sysml == n.text))
+        let of = n
+            .owner
+            .and_then(|of| fields_at(of, roots, |part| part.sysml));
+        let is_it = |f: &UnitOfField| f.is_quantity && f.sysml == n.text;
+        of.is_some_and(|fields| fields.units.iter().any(is_it))
     });
     match is_quantity || unit.is_empty() {
         true => text.to_string(),
@@ -378,11 +394,16 @@ pub fn perform_usage<A: SysmlAction>(
 
 #[cfg(test)]
 mod tests {
-    use super::{qualify, with_field_names};
+    use super::{qualify, with_field_names, Fields};
 
     #[test]
     fn fields_get_their_real_names() {
-        let names = |t| with_field_names(t, &[("target", &[("bootTimeS", "bootTime")])]);
+        const TARGET: Fields = Fields {
+            renamed: &[("bootTimeS", "bootTime")],
+            units: &[],
+            parts: &[],
+        };
+        let names = |t| with_field_names(t, &[("target", &TARGET)]);
         assert_eq!(names("target.bootTimeS + 1"), "target.bootTime + 1");
         for other in ["target.bootTimeSum", "a.target.bootTimeS", "target.boot"] {
             assert_eq!(names(other), other);

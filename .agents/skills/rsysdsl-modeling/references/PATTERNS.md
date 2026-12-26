@@ -347,11 +347,13 @@ fn plant_shuts_down_on_overtemp() {
 ```
 
 **What a guard may contain** (the same expression is emitted as SysML and compiled as Rust):
-- operands: `event.<field>`, `subject.<field>`, numeric / `true` / `false` literals; numeric fields
+- operands: `event.<field>`, `subject.<field>`, a field of a part in it (`subject.limits.offset`), numeric / `true` / `false` literals; numeric fields
   are `f64` or `Quantity<f64>`, flags are plain `bool` fields (emitted as `Boolean`);
 - operators: `+ - * /`, unary `-`, `< <= > >= == !=`, `!` (-> `not`), `&&` (-> `and`), `||` (-> `or`),
   parentheses, and `if c { a } else { b }`;
-- not allowed: method or function calls, qualified paths (`Self::X`), `as` casts. Dimensions are checked: `event.temp_k > subject.max_power_w` is a compile error.
+- functions: `abs()`, `min(..)`, `max(..)`, `floor()`, `round()`, `sqrt()`, as in
+  `event.offset.abs() > subject.limits.offset`;
+- not allowed: calls of calcs or other functions, qualified paths (`Self::X`), `as` casts. Dimensions are checked: `event.temp_k > subject.max_power_w` is a compile error.
 
 **Field-less events** are fine for pure triggers (button presses, timeouts): declare
 `pub struct ResetPressed {}` with `#[sysml::item]` + `#[derive(Debug, Clone, Copy, Default)]`, use it as

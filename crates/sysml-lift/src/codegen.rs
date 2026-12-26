@@ -1600,7 +1600,7 @@ fn text(key: &str, value: &str) -> String {
 }
 
 /// `#[sysml::attr(..)]` with all that is known of the attribute.
-fn attr_args(a: &AttributeUsage) -> String {
+pub(crate) fn attr_args(a: &AttributeUsage) -> String {
     match attr_opts(a) {
         opts if opts.is_empty() => "#[sysml::attr]".to_string(),
         opts => format!("#[sysml::attr({})]", opts.join(", ")),

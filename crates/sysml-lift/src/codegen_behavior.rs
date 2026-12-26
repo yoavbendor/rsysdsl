@@ -6,13 +6,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use sysml_core::measures::{quantity_type, UNITS};
 use sysml_ir::expr::{render, BinOp, Expr};
 use sysml_ir::names::{bare, last, owner_and_name, segments};
 use sysml_ir::*;
 
 use crate::codegen::{
-    emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit, param_args,
-    to_pascal_ident, to_snake_ident,
+    attr_args, emit_doc_comments, emit_rust_tbd_attrs, escape_rust_str, is_checked_si_unit,
+    param_args, to_pascal_ident, to_snake_ident,
 };
 use crate::codegen_structure::{ByName, Enums};
 use crate::lift::clean_lifted_unit;
@@ -86,7 +87,7 @@ impl<'a> Behaviors<'a> {
     fn param_type(&self, p: &AttributeUsage) -> Res<Ty> {
         match &p.unit {
             Some(_) => self.attribute_type(p),
-            None => self.value_type(p.type_name.as_deref().unwrap_or_default()),
+            None => self.number_or_value(p.type_name.as_deref().unwrap_or_default()),
         }
     }
 
@@ -101,8 +102,17 @@ impl<'a> Behaviors<'a> {
     fn attribute_type(&self, a: &AttributeUsage) -> Res<Ty> {
         match (self.enums.attribute_type(a), a.type_name.as_deref()) {
             ("Quantity<f64>", _) => Ok(Ty::Quantity),
-            (_, Some(t)) => self.value_type(t),
+            (_, Some(t)) => self.number_or_value(t),
             (_, None) => Ok(Ty::Real),
+        }
+    }
+
+    /// The type of an attribute or a parameter: one of a [`library_quantity`] without a unit is an
+    /// `f64` that keeps its SysML type (`ty = "DurationValue"`).
+    fn number_or_value(&self, sysml: &str) -> Res<Ty> {
+        match library_quantity(sysml) {
+            true => Ok(Ty::Real),
+            false => self.value_type(sysml),
         }
     }
 
@@ -671,7 +681,8 @@ impl<'b> Code<'b> {
     fn steps(&mut self, body: &[BodyStep], level: usize) -> Res<()> {
         let outer = self.names.clone();
         for (i, step) in body.iter().enumerate() {
-            if i > 0 && !step.is_then {
+            let is_step = !matches!(step.node, ActionNode::Local { .. });
+            if i > 0 && is_step && !step.is_then {
                 return Err("its steps have no order (`then` is missing)".into());
             }
             self.step(&step.node, level)?;
@@ -1067,6 +1078,15 @@ impl<'b> Code<'b> {
             let a = if a.contains(' ') { format!("({a})") } else { a };
             return Ok((format!("{a}.{name}({b})"), ty));
         }
+        if let ("abs" | "sqrt" | "floor" | "round", [(a, ty)]) = (name, &args[..]) {
+            let a = coerce(a.clone(), ty, &Ty::Real)?;
+            let a = match a.parse::<f64>() {
+                Ok(_) => format!("{a}_f64"),
+                Err(_) if a.contains(' ') || a.starts_with('-') => format!("({a})"),
+                Err(_) => a,
+            };
+            return Ok((format!("{a}.{name}()"), Ty::Real));
+        }
         let key = self.all.types.key(path);
         let Some(calc) = self.all.calcs.get(key) else {
             return Err(format!("`{name}` is not a calculation of the model"));
@@ -1112,6 +1132,12 @@ fn number_type(sysml: &str) -> Res<Ty> {
         "Boolean" => Ok(Ty::Bool),
         other => Err(format!("`{other}` is not a number or a Boolean")),
     }
+}
+
+/// `DurationValue` and the like: the SysML types of the numbers with a unit in their Rust type.
+fn library_quantity(sysml: &str) -> bool {
+    let mut units = UNITS.iter().map(|(_, unit)| *unit);
+    units.any(|unit| quantity_type(unit) == Some(last(sysml)))
 }
 
 fn rust_type(ty: &Ty) -> &'static str {
@@ -1193,7 +1219,15 @@ fn param_attributes(p: &AttributeUsage) -> String {
     let mut out = String::new();
     emit_doc_comments(&p.doc, "        ", &mut out);
     emit_rust_tbd_attrs(&p.tbd, "        ", &mut out);
-    out.extend(param_args(&unnamed).map(|args| format!("        {args}\n")));
+    let has_type = p.type_name.as_deref().is_some_and(library_quantity);
+    let args = param_args(&unnamed).or_else(|| {
+        let typed = AttributeUsage {
+            type_name: p.type_name.clone(),
+            ..AttributeUsage::default()
+        };
+        has_type.then(|| attr_args(&typed))
+    });
+    out.extend(args.map(|args| format!("        {args}\n")));
     match out.is_empty() {
         true => out,
         false => format!("{}\n        ", out.trim()),
