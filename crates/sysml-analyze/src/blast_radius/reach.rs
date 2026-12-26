@@ -255,7 +255,7 @@ fn assemblies(idx: &IndexedModel<'_>, parts: &BTreeSet<String>) -> BTreeSet<Stri
     let mut queue: Vec<&String> = parts.iter().collect();
     while let Some(part) = queue.pop() {
         for owner in owners.get(part).into_iter().flatten() {
-            if out.insert((*owner).clone()) && !parts.contains(*owner) {
+            if out.insert((*owner).clone()) {
                 queue.push(owner);
             }
         }

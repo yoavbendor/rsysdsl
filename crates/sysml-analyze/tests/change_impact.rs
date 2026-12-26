@@ -171,7 +171,9 @@ fn a_usage_in_a_definition_is_a_name_for_its_type() {
 #[test]
 fn the_products_that_use_a_changed_part_are_reached() {
     let line = r#"
-        part def Bolt;
+        part def Metal;
+        part def Thread { part metal : Metal; }
+        part def Bolt { part thread : Thread; }
         part def Pump { @SysmlStdProductLine::PlElement { role = "module"; } part bolt : Bolt; }
         part def Valve { @SysmlStdProductLine::PlElement { role = "module"; } }
         part def SmallValve :> Valve { @SysmlStdProductLine::PlElement { role = "module_variant"; variantOf = "Valve"; } }
@@ -188,6 +190,7 @@ fn the_products_that_use_a_changed_part_are_reached() {
         ("Core", vec!["Full", "Moist", "Plain", "Small"]),
         ("Pump", vec!["Full", "Plain", "Small"]),
         ("Bolt", vec!["Full", "Plain", "Small"]),
+        ("Metal", vec!["Full", "Plain", "Small"]),
         ("Wet", vec!["Full", "Moist", "Small"]),
         ("Valve", vec!["Full", "Small"]),
         ("SmallValve", vec!["Small"]),
