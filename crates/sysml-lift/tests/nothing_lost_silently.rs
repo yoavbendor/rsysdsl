@@ -287,6 +287,18 @@ const COMPLETE: &[&str] = &[
     "analysis def D { doc /* Text. */ subject s : P; in x : Real; y : Real; assert constraint { x > y } }",
     "verification def D { objective { verify requirement : R; } }",
     "part def D { attribute a = 5 ['my unit'/h]; attribute b = 2 ['a b'/'c d']; attribute c = 2 ['x::y']; attribute d = 2 [L::x]; attribute e = 2 [bit/s]; }",
+    "part def D { part p : P { doc /* Text. */ comment /* Note. */ TBD item i : I; perform action a : A; bind x = y; allocate x to y; } }",
+    "part def D { part p : P { connection c : C connect a to b; flow of I from a.x to b.y; requirement r : R; } }",
+    "part def D { attribute a : Real { doc /* Text. */ } port p : P { doc /* Text. */ } item i : I { doc /* Text. */ } }",
+    "part def D { flow f : F of I from a.x to b.y { doc /* Text. */ attribute x : Real; } allocate a to b { doc /* Text. */ } }",
+    "part def D { connection c : C connect a to b { doc /* Text. */ attribute x : Real; } interface i : C connect a.x to b.x { doc /* Text. */ } }",
+    "part def D { perform action a : A { doc /* Text. */ in x = 2; } exhibit state s : S { doc /* Text. */ } requirement r : R { doc /* Text. */ } }",
+    "calc c : C { doc /* Text. */ in x = 2; }",
+    "analysis a : A { doc /* Text. */ :>> x = 2; }",
+    "requirement r : R { doc /* Text. */ attribute x : Real; requirement n : R { doc /* Text. */ } }",
+    "action def D { action a : A { doc /* Text. */ in x = 2; } action b { doc /* Text. */ action c : A; } }",
+    "state def D { entry; then a; do action w : A; exit action z : A; state a { doc /* Text. */ TBD entry; then b; do action w : A; exit action z : A; state b; } state c; transition t first a then c { doc /* Text. */ TBD } }",
+    "view v : V { doc /* Text. */ }",
 ];
 
 /// `member` as it is written after it was read; nothing in it may be reported.
