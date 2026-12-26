@@ -32,7 +32,7 @@ pub fn escape_qualified(name: &str) -> String {
     if let Some(rest) = name.strip_prefix("$::") {
         return format!("$::{}", escape_qualified(rest));
     }
-    let names = name.split("::").map(|n| escape_sysml_name(n.trim()));
+    let names = segments(name).into_iter().map(escape_sysml_name);
     names.collect::<Vec<_>>().join("::")
 }
 
@@ -62,26 +62,33 @@ pub fn unescape_path(path: &str) -> String {
     out
 }
 
-/// The names of the qualified name `A::'b::c'::d`: `::` inside quotes does not separate.
-pub fn segments(name: &str) -> Vec<&str> {
-    let (mut out, mut start, mut quoted) = (Vec::new(), 0, false);
-    let bytes = name.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if quoted => i += 1,
-            b'\'' => quoted = !quoted,
-            b':' if !quoted && bytes.get(i + 1) == Some(&b':') => {
-                out.push(name[start..i].trim());
-                i += 1;
-                start = i + 1;
-            }
+/// How long the quoted name is that `text` starts with, with its quotes.
+pub fn quoted_len(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    chars.next().filter(|(_, c)| *c == '\'')?;
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\'' => return Some(i + 1),
+            '\\' => _ = chars.next(),
             _ => {}
         }
-        i += 1;
     }
-    out.push(name[start..].trim());
-    out
+    None
+}
+
+/// The names of the qualified name `A::'b::c'::d`: `::` inside quotes does not separate.
+pub fn segments(name: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = name.trim();
+    loop {
+        let quoted = quoted_len(rest).unwrap_or(0);
+        let Some(end) = rest[quoted..].find("::").map(|i| quoted + i) else {
+            out.push(rest);
+            return out;
+        };
+        out.push(rest[..end].trim());
+        rest = rest[end + 2..].trim_start();
+    }
 }
 
 /// `Tank` and `level` of `Tank::level`: the owner and the name in it.
@@ -133,4 +140,30 @@ pub(crate) fn bare(name: &str) -> &str {
 pub(crate) fn unquoted(name: &str) -> String {
     let names: Vec<&str> = segments(name).into_iter().map(bare).collect();
     names.join("::")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_keep_a_name_together() {
+        for (name, names) in [
+            ("a", vec!["a"]),
+            (" A :: b ", vec!["A", "b"]),
+            ("A::'b::c'::d", vec!["A", "'b::c'", "d"]),
+            (r"A:: 'it\'s::b' ::d", vec!["A", r"'it\'s::b'", "d"]),
+            // Not a quoted name: the quote is a letter of it.
+            ("Tom's::d", vec!["Tom's", "d"]),
+            ("'open::d", vec!["'open", "d"]),
+        ] {
+            assert_eq!(segments(name), names);
+        }
+        assert_eq!(quoted_len("'a b'/c"), Some(5));
+        assert_eq!(quoted_len(r"'\\'c'"), Some(4));
+        assert_eq!(quoted_len("a'b'"), None);
+        assert_eq!(quoted_len("'"), None);
+        assert_eq!(escape_qualified("'x::y'::z w"), "'x::y'::'z w'");
+        assert_eq!(escape_qualified("$::a::b c"), "$::a::'b c'");
+    }
 }

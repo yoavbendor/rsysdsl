@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, quoted_len};
 use sysml_ir::*;
 use sysmlv2_syntax::ast::{self, Dialect};
 use sysmlv2_syntax::parser::parse_source;
@@ -633,17 +633,28 @@ pub(crate) fn clean_lifted_unit(raw: &str) -> String {
     let s = raw.trim();
     let prefix = format!("{CUSTOM_UNIT_METADATA_PACKAGE}::");
     let s = s.strip_prefix(&prefix).unwrap_or(s);
-    match s
-        .strip_prefix('\'')
-        .and_then(|inner| inner.strip_suffix('\''))
-    {
-        // `'a'::'b'`, or one name with `::` in it: only the quotes tell which.
-        Some(inner) if inner.contains("::") => s.to_string(),
+    match quoted_len(s) == Some(s.len()) {
+        // One name with `::` in it: only the quotes tell that it is not a path.
+        true if s.contains("::") => s.to_string(),
         // A quoted unit name (`'pound-force per square inch (psi)'`) keeps its spaces.
-        Some(_) => sysmlv2_syntax::lexer::unescape(s),
+        true => sysmlv2_syntax::lexer::unescape(s),
         // An operator expression prints as `kg / s`; rsysdsl writes units as `kg/s`.
-        None => s.chars().filter(|c| !c.is_whitespace()).collect(),
+        false => without_spaces(s),
     }
+}
+
+/// A formula without the spaces between its names.
+fn without_spaces(formula: &str) -> String {
+    let mut out = String::new();
+    let mut rest = formula;
+    while let Some(c) = rest.chars().next() {
+        let len = quoted_len(rest).unwrap_or(c.len_utf8());
+        if !c.is_whitespace() {
+            out += &rest[..len];
+        }
+        rest = &rest[len..];
+    }
+    out
 }
 
 fn lift_directed_item(u: &ast::Usage) -> Option<DirectedItem> {

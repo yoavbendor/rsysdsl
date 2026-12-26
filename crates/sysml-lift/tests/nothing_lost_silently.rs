@@ -286,6 +286,7 @@ const COMPLETE: &[&str] = &[
     "connection def D { end requirement a : P; end port b : P; end item c : P; end occurrence d : P; end e : P; }",
     "analysis def D { doc /* Text. */ subject s : P; in x : Real; y : Real; assert constraint { x > y } }",
     "verification def D { objective { verify requirement : R; } }",
+    "part def D { attribute a = 5 ['my unit'/h]; attribute b = 2 ['a b'/'c d']; attribute c = 2 ['x::y']; attribute d = 2 [L::x]; attribute e = 2 [bit/s]; }",
 ];
 
 /// `member` as it is written after it was read; nothing in it may be reported.

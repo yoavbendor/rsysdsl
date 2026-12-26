@@ -7,8 +7,8 @@ use sysml_ir::metadata::*;
 use sysml_ir::names::last;
 use sysml_ir::*;
 
-use sysml_ir::names::escape_qualified;
 pub use sysml_ir::names::escape_sysml_name;
+use sysml_ir::names::{escape_qualified, quoted_len};
 
 /// The value in front of a `[unit]` suffix. The suffix binds tighter than any operator, so
 /// `a / b [s]` reads as `a / (b [s])`: a compound expression is wrapped, `(a / b) [s]`.
@@ -54,64 +54,61 @@ fn is_one_group(v: &str) -> bool {
 /// unit atoms (`*`, `/`, `^`, parentheses), so each atom resolves against the standard library;
 /// only atoms that are not plain identifiers (e.g. `°C`, `Ω`) are quoted individually.
 fn format_unit(unit: &str) -> String {
-    let u = unit.trim();
-    if u.starts_with('\'') && u.ends_with('\'') {
-        return format!("[{u}]");
-    }
-    if u.contains("::") {
-        return format!("[{}]", escape_qualified(u));
-    }
-    let is_delim = |c: char| matches!(c, '/' | '*' | '^' | '(' | ')');
-    // `'/'` is the name of a unit, not an expression.
-    let shape = u.chars().map(|c| match c {
-        '^' => '*',
-        c if is_delim(c) || c == ' ' => c,
-        _ => 'a',
-    });
-    let is_operator_expr = u.chars().any(is_delim)
-        && sysml_ir::expr::parse_expr(&shape.collect::<String>()).is_ok()
-        && u.split(is_delim)
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .all(|a| {
-                a.chars().all(|c| c.is_ascii_digit() || c == '-')
-                    || a.chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
-            });
-    if sysml_core::units::parse_unit(u).is_none() && !is_operator_expr {
-        // Model-defined / foreign unit name (e.g. `pound-force per square inch (psi)`):
-        // emit it as one (quoted if needed) name reference. Operator expressions over unit
-        // atoms the core table does not know (e.g. `bit/s`, `B/s`) are emitted atom-wise below.
-        return format!("[{}]", escape_sysml_name(u));
-    }
-    let mut out = String::with_capacity(u.len() + 4);
-    out.push('[');
-    let mut atom = String::new();
-    let flush = |atom: &mut String, out: &mut String| {
-        if atom.is_empty() {
-            return;
-        }
-        if atom.chars().all(|c| c.is_ascii_digit() || c == '-') {
-            out.push_str(atom);
-        } else {
-            out.push_str(&escape_sysml_name(atom));
-        }
-        atom.clear();
+    let unit = unit.trim();
+    let pieces = unit_pieces(unit);
+    let is_known = || sysml_core::units::parse_unit(unit).is_some();
+    // Also of units that the table does not have, such as `bit/s`; but `force (psi)` is one name.
+    let is_formula = pieces.len() > 1 && (is_formula_of_names(&pieces) || is_known());
+    let written: String = match is_formula {
+        true => pieces.iter().map(|p| unit_piece(p)).collect(),
+        false if unit.contains("::") => escape_qualified(unit),
+        false => escape_sysml_name(unit),
     };
-    for c in u.chars() {
-        if c == ' ' {
-            continue;
-        }
-        if is_delim(c) {
-            flush(&mut atom, &mut out);
-            out.push(c);
-        } else {
-            atom.push(c);
-        }
+    format!("[{written}]")
+}
+
+const UNIT_SIGNS: [char; 5] = ['/', '*', '^', '(', ')'];
+
+/// The names, numbers and signs of a unit; a quoted name can have signs in it.
+fn unit_pieces(unit: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = unit;
+    while !rest.is_empty() {
+        let quoted = quoted_len(rest).unwrap_or(0);
+        let len = match rest[quoted..].find(UNIT_SIGNS) {
+            Some(0) if quoted == 0 => 1,
+            Some(sign) => quoted + sign,
+            None => rest.len(),
+        };
+        pieces.push(rest[..len].trim());
+        rest = rest[len..].trim_start();
     }
-    flush(&mut atom, &mut out);
-    out.push(']');
-    out
+    pieces
+}
+
+fn is_unit_number(piece: &str) -> bool {
+    piece.chars().all(|c| c.is_ascii_digit() || c == '-')
+}
+
+fn is_formula_of_names(pieces: &[&str]) -> bool {
+    let is_word = |p: &str| p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let mut shape = String::new();
+    for piece in pieces {
+        shape += match *piece {
+            "^" => "*",
+            sign if sign.starts_with(UNIT_SIGNS) => sign,
+            p if is_unit_number(p) || quoted_len(p) == Some(p.len()) || is_word(p) => "a",
+            _ => return false,
+        };
+    }
+    sysml_ir::expr::parse_expr(&shape).is_ok()
+}
+
+fn unit_piece(piece: &str) -> String {
+    match piece.starts_with(UNIT_SIGNS) || is_unit_number(piece) {
+        true => piece.to_string(),
+        false => escape_sysml_name(piece),
+    }
 }
 
 /// Emit a complete `Model` (one or more packages) into deterministic OMG SysML v2 text.
@@ -1958,25 +1955,65 @@ mod unit_format_tests {
     use super::{format_unit, unit_operand};
 
     #[test]
-    fn formats_atoms_and_composites() {
-        assert_eq!(unit_operand("2.5"), "2.5");
-        assert_eq!(unit_operand("-1e-3"), "-1e-3");
-        assert_eq!(
-            unit_operand("battery.energyCapacity"),
-            "battery.energyCapacity"
-        );
-        assert_eq!(unit_operand("a / b"), "(a / b)");
-        assert_eq!(unit_operand("(a / b)"), "(a / b)");
-        assert_eq!(unit_operand("(a) + (b)"), "((a) + (b))");
-        assert_eq!(format_unit("kg"), "[kg]");
-        assert_eq!(format_unit("m/s"), "[m/s]");
-        assert_eq!(format_unit("1/h"), "[1/h]");
-        assert_eq!(format_unit("N*m"), "[N*m]");
-        assert_eq!(format_unit("m^3/s"), "[m^3/s]");
-        assert_eq!(format_unit("m/s^-2"), "[m/s^-2]");
-        assert_eq!(format_unit("J/(kg*K)"), "[J/(kg*K)]");
-        assert_eq!(format_unit("°C"), "['°C']");
-        assert_eq!(format_unit("W/°C"), "[W/'°C']");
-        assert_eq!(format_unit("'km/h'"), "['km/h']");
+    fn a_compound_value_is_in_parentheses() {
+        for simple in [
+            "2.5",
+            "-1e-3",
+            "a",
+            "battery.energy_2",
+            "P::'top'",
+            "(a / b)",
+            "((a) + (b))",
+        ] {
+            assert_eq!(unit_operand(simple), simple);
+        }
+        for compound in ["a / b", "(a) + (b)", "a * (b)", "(a) * b", "-a", "f(a)"] {
+            assert_eq!(unit_operand(compound), format!("({compound})"));
+        }
+    }
+
+    #[test]
+    fn a_unit_is_a_name_or_a_formula_of_names() {
+        // As it is written already.
+        for unit in [
+            "kg",
+            "m/s",
+            "1/h",
+            "N*m",
+            "m^3/s",
+            "m/s^-2",
+            "J/(kg*K)",
+            "'km/h'",
+            "bit/s",
+            "bit/s^-2",
+            "my_unit/(s*bit)",
+            "Lib::tick",
+            "Lib::'my tick'",
+            "'my unit'/h",
+            "h*'my unit'",
+            "'a b'/'c/d'",
+            "'x::y'",
+            r"'it\'s'/h",
+        ] {
+            assert_eq!(format_unit(unit), format!("[{unit}]"));
+        }
+        for (unit, written) in [
+            ("°C", "'°C'"),
+            ("W/°C", "W/'°C'"),
+            (" m / s ", "m/s"),
+            ("bit / s", "bit/s"),
+            ("Lib::my tick", "Lib::'my tick'"),
+            // A name with such a sign in it is a name still.
+            (
+                "pound-force per square inch (psi)",
+                "'pound-force per square inch (psi)'",
+            ),
+            ("pound-force/s", "'pound-force/s'"),
+            ("two words/s", "'two words/s'"),
+            ("tick/", "'tick/'"),
+            ("/", "'/'"),
+        ] {
+            assert_eq!(format_unit(unit), format!("[{written}]"));
+        }
     }
 }
