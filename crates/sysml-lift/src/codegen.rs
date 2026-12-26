@@ -1434,6 +1434,7 @@ fn emit_rust_calc_def(c: &CalcDef, usage: &str, out: &mut String) {
         for p in &c.params {
             let fname = unique_ident(&to_snake_ident(&p.name), &mut used);
             let opts = calc_param_options(p);
+            emit_doc_comments(&p.doc, "        ", out);
             let _ = writeln!(out, "        #[sysml::in_param({})]", opts.join(", "));
             let _ = writeln!(out, "        pub {fname}: f64,");
         }
@@ -1480,6 +1481,7 @@ fn emit_rust_analysis_params(params: &[AnalysisParam], out: &mut String) {
                 opts.push("model_unit".to_string());
             }
         }
+        emit_doc_comments(&p.doc, "        ", out);
         let _ = writeln!(out, "        #[sysml::{attr_name}({})]", opts.join(", "));
         let _ = writeln!(out, "        pub {fname}: f64,");
     }

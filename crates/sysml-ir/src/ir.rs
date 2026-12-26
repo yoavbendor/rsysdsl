@@ -1094,6 +1094,8 @@ pub struct VerificationDef {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CalcParam {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
     pub type_name: String,
     #[serde(default)]
     pub subsets: Option<String>,
@@ -1140,6 +1142,8 @@ pub struct CalcDef {
 pub struct AnalysisParam {
     pub direction: Option<Direction>,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
     pub type_name: Option<String>,
     #[serde(default)]
     pub subsets: Vec<String>,

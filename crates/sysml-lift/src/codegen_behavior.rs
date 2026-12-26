@@ -246,11 +246,7 @@ impl<'a> Behaviors<'a> {
         emit_doc_comments(&a.doc, "    ", &mut out);
         let _ = writeln!(out, "    #[sysml::{attribute}]");
         let _ = writeln!(out, "    #[sysml::name = \"{}\"]", escape_rust_str(&a.name));
-        // A line of its own for each one that says more than its type.
-        let params = match params.iter().any(|p| p.contains('\n')) {
-            true => format!("\n        {},\n    ", params.join(",\n        ")),
-            false => params.join(", "),
-        };
+        let params = param_list(&params);
         let _ = writeln!(out, "    pub fn {name}({params}) {{");
         out.push_str(&code.out);
         let _ = writeln!(out, "    }}");
@@ -318,10 +314,13 @@ impl<'a> Behaviors<'a> {
                 false => self.value_type(part)?,
             };
             let rust = code.declare(&p.name, ty.clone())?;
-            params.push(match ty {
+            let mut param = String::new();
+            emit_doc_comments(&p.doc, "        ", &mut param);
+            param.push_str(&match ty {
                 Ty::Def(d) => format!("{rust}: &{}", self.types.rust(&d)),
                 ty => format!("{rust}: {}", self.rust_type(&ty)),
             });
+            params.push(param);
         }
         for l in &c.locals {
             let (value, ty) = code.formula(&l.expr)?;
@@ -335,7 +334,7 @@ impl<'a> Behaviors<'a> {
         emit_doc_comments(&c.doc, "    ", &mut out);
         let law = c.rate_of.as_ref().map(|f| self.law(f)).transpose()?;
         let _ = writeln!(out, "    #[sysml::calc{}]", law.unwrap_or_default());
-        let params = params.join(", ");
+        let params = param_list(&params);
         let _ = writeln!(
             out,
             "    pub fn {name}({params}) -> {} {{",
@@ -550,6 +549,17 @@ impl<'a> Behaviors<'a> {
         let def = plain_use(a)?;
         self.machine_scope(machine, event)
             .call(&a.name, def, &a.arguments, n)
+    }
+}
+
+/// `a: f64, b: f64`, or a line of its own for each one that says more than its type.
+fn param_list(params: &[String]) -> String {
+    let lines = params
+        .iter()
+        .map(|p| format!("        {},\n", p.trim_start()));
+    match params.iter().any(|p| p.contains('\n')) {
+        true => format!("\n{}    ", lines.collect::<String>()),
+        false => params.join(", "),
     }
 }
 

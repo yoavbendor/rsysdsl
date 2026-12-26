@@ -32,6 +32,8 @@ fn analysis_param(field: &syn::Field) -> syn::Result<TokenStream> {
         }
     }
     crate::units_check::validate_unit_kv(&kv)?;
+    crate::tbd::reject_tbd(&field.attrs, "in_param")?;
+    let doc = quote_opt_str(&extract_doc(&field.attrs));
     let rust_name = field.ident.as_ref().unwrap().to_string();
     let name = extract_sysml_name_override(&field.attrs)?
         .or_else(|| kv.get_str("name"))
@@ -49,6 +51,7 @@ fn analysis_param(field: &syn::Field) -> syn::Result<TokenStream> {
         ::sysml_dsl::ir::AnalysisParam {
             direction: #direction,
             name: ::std::string::String::from(#name),
+            doc: #doc,
             type_name: #type_name,
             subsets: #subsets,
             redefines: #redefines,
