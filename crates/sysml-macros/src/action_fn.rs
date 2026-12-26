@@ -337,7 +337,8 @@ impl Body {
                     .collect::<syn::Result<Vec<_>>>()?;
                 let marker = action_marker_path(&action.path);
                 let type_name = element_name(&marker, "SysmlActionCore");
-                let (name, owner) = (self.usage_name(&action.path), &self.owner);
+                let name = usage_name(&action.path, &mut self.performed);
+                let owner = &self.owner;
                 self.actions.push(marker.clone());
                 Ok(quote! {
                     ::sysml_dsl::ir::perform_node::<#marker>(#type_name, #owner, #name, &[#(#values),*])
@@ -401,18 +402,20 @@ impl Body {
             )),
         }
     }
+}
 
-    fn usage_name(&mut self, action: &Path) -> String {
-        let last = action.segments.last();
-        let base = last.map_or(String::new(), |s| snake_to_camel(&s.ident.to_string()));
-        let mut name = base.clone();
-        let mut n = 1;
-        while !self.performed.insert(name.clone()) {
-            n += 1;
-            name = format!("{base}{n}");
-        }
-        name
+/// `allOff` for a call of `all_off`; `allOff2` for the second one beside it, as each usage needs
+/// a name of its own.
+pub fn usage_name(action: &Path, taken: &mut BTreeSet<String>) -> String {
+    let last = action.segments.last();
+    let base = last.map_or(String::new(), |s| snake_to_camel(&s.ident.to_string()));
+    let mut name = base.clone();
+    let mut n = 1;
+    while !taken.insert(name.clone()) {
+        n += 1;
+        name = format!("{base}{n}");
     }
+    name
 }
 
 fn not_a_step(span: proc_macro2::Span) -> syn::Error {

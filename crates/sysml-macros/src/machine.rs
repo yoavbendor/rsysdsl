@@ -1,14 +1,15 @@
 //! What makes a `#[sysml::state]` enum run: the generated `SysmlMachine` implementation, with the
 //! timed and conditional transitions and the entry, do, exit and effect actions.
 
+use std::collections::BTreeSet;
+
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Expr, Ident, Path};
 
-use crate::action_fn::action_marker_path;
+use crate::action_fn::{action_marker_path, usage_name};
 use crate::expr_transpile::{transpile_expr, ExprContext};
 use crate::field_names::Roots;
-use crate::util::snake_to_camel;
 
 /// `action(subject, event.level)` in a state or transition: a call of a `#[sysml::action] fn`.
 pub struct ActionCall {
@@ -20,7 +21,14 @@ pub struct ActionCall {
 }
 
 impl ActionCall {
-    pub fn parse(e: &Expr, has_subject: bool, owner: &str, roots: &Roots) -> syn::Result<Self> {
+    /// `taken` are the names of the usages beside this one.
+    pub fn parse(
+        e: &Expr,
+        has_subject: bool,
+        owner: &str,
+        roots: &Roots,
+        taken: &mut BTreeSet<String>,
+    ) -> syn::Result<Self> {
         let help = "expected a call of a #[sysml::action] function, for example `heat(subject)`";
         let Expr::Call(call) = e else {
             return Err(syn::Error::new_spanned(e, help));
@@ -49,8 +57,7 @@ impl ActionCall {
         let (func, marker) = (&action.path, action_marker_path(&action.path));
         let check = crate::one_unit::check_call(&marker, &units);
         let type_name = crate::util::element_name(&marker, "SysmlActionCore");
-        let last = func.segments.last().map(|s| s.ident.to_string());
-        let name = snake_to_camel(&last.unwrap_or_default());
+        let name = usage_name(func, taken);
         Ok(Self {
             usage: quote! {
                 ::sysml_dsl::ir::perform_usage::<#marker>(#type_name, #owner, #name, &[#(#values),*])

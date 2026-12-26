@@ -5,7 +5,7 @@
 mod args;
 mod steps;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -191,8 +191,15 @@ impl Machine {
     }
 
     /// A call of a `#[sysml::action] fn`; `rustc` checks that it is one.
-    fn call(&self, call: &Expr, roots: &Roots, out: &mut Out) -> syn::Result<ActionCall> {
-        let call = ActionCall::parse(call, self.subject.is_some(), &self.sysml_name, roots)?;
+    fn call(
+        &self,
+        call: &Expr,
+        roots: &Roots,
+        taken: &mut BTreeSet<String>,
+        out: &mut Out,
+    ) -> syn::Result<ActionCall> {
+        let has_subject = self.subject.is_some();
+        let call = ActionCall::parse(call, has_subject, &self.sysml_name, roots, taken)?;
         let marker = &call.marker;
         out.checks.push(quote! {
             ::sysml_dsl::core_contracts::assert_action_core::<#marker>();
@@ -262,12 +269,14 @@ impl Machine {
             during: none.clone(),
             exit: none,
         };
-        for attr in attrs {
-            let kind = ["entry", "during", "exit"]
-                .into_iter()
-                .find(|kind| is_sysml_attr(attr, kind));
-            let Some(kind) = kind else { continue };
-            let call = self.call(&attr.parse_args()?, &self.roots, out)?;
+        // In the order of the SysML, which numbers a second use of the same action.
+        let mut taken = BTreeSet::new();
+        let written = ["entry", "during", "exit"].into_iter().flat_map(|kind| {
+            let of_kind = attrs.iter().filter(move |a| is_sysml_attr(a, kind));
+            of_kind.map(move |attr| (kind, attr))
+        });
+        for (kind, attr) in written {
+            let call = self.call(&attr.parse_args()?, &self.roots, &mut taken, out)?;
             let (list, usage) = match kind {
                 "entry" => (&mut out.actions.entry, &mut usages.entry),
                 "during" => (&mut out.actions.during, &mut usages.during),
@@ -398,7 +407,7 @@ impl Machine {
             None => {}
             Some(EffectSpec::Name(name)) => effect.model_name = quote_opt_str(&Some(name.clone())),
             Some(EffectSpec::Call(call)) => {
-                let call = self.call(call, roots, out)?;
+                let call = self.call(call, roots, &mut BTreeSet::new(), out)?;
                 let usage = call.usage;
                 effect.model = quote!(::std::option::Option::Some(#usage));
                 effect.rust = Some(call.rust);
