@@ -53,6 +53,8 @@ pub mod custom_unit_demo {
             custom_unit = "supplier datasheet uses rpm"
         )]
         pub speed: f64,
+        #[sysml::attr(default = 6.0, unit = "mi/h", custom_unit = "the source has mi/h")]
+        pub rim_speed: f64,
     }
 }
 
@@ -104,6 +106,8 @@ fn custom_unit_is_a_counted_tbd() {
         sysml.contains("[CustomUnitMetadata::rpm]"),
         "custom unit should resolve via CustomUnitMetadata: {sysml}"
     );
+    // One name, not a unit `mi` divided by an hour.
+    assert!(sysml.contains("[CustomUnitMetadata::'mi/h']"), "{sysml}");
     assert!(
         sysml.contains("library package CustomUnitMetadata"),
         "auto-included CustomUnitMetadata: {sysml}"
@@ -116,7 +120,7 @@ fn custom_unit_is_a_counted_tbd() {
     );
 
     let ledger = sysml_analyze::collect_tbd_ledger(&model);
-    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger.len(), 2);
     assert_eq!(ledger[0].kind, TbdKind::CustomUnit);
     assert_eq!(ledger[0].reason, "supplier datasheet uses rpm");
     assert_eq!(ledger[0].resolve_by, TbdPhase::Detailed, "default phase");
