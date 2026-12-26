@@ -99,7 +99,33 @@ impl fmt::Display for Severity {
 
 #[cfg(test)]
 mod tests {
-    use super::Verdict::{self, *};
+    use super::{
+        Severity,
+        Verdict::{self, *},
+    };
+
+    #[test]
+    fn each_verdict_has_its_word_and_only_a_pass_is_good_news() {
+        assert_eq!([true, false].map(Verdict::of), [Pass, Fail]);
+        for (verdict, word, label, is_problem) in [
+            (Pass, "pass", "PASS", false),
+            (Fail, "fail", "FAIL", true),
+            (Unknown, "unknown", "UNKNOWN", true),
+            (NotApplicable, "not_applicable", "NOT APPLICABLE", false),
+            (Error, "error", "ERROR", true),
+        ] {
+            assert_eq!((verdict.as_str(), verdict.label().as_str()), (word, label));
+            assert_eq!(verdict.is_problem(), is_problem, "{word}");
+            assert_eq!(verdict.is_pass(), verdict == Pass, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_severity_is_written_as_its_word() {
+        let all = [Severity::Error, Severity::Warning, Severity::Info];
+        assert_eq!(all.map(Severity::as_str), ["error", "warning", "info"]);
+        assert_eq!(format!("[{:<7}]", Severity::Info), "[info   ]");
+    }
 
     #[test]
     fn several_checks_together_pass_only_when_something_passed_and_nothing_else_happened() {

@@ -90,6 +90,10 @@ const WORDS: &[(&str, &str)] = &[
     ("abstract", "abstract verification def P;"),
     ("abstract", "abstract metadata def P;"),
     ("abstract", "abstract view def P;"),
+    (
+        "ordered",
+        "part def F; state def S { ref part target : F ordered; }",
+    ),
     ("abstract", "abstract state def P;"),
     ("abstract", "abstract connection def P;"),
     ("abstract", "abstract requirement def P;"),
@@ -525,4 +529,47 @@ fn our_own_libraries_are_not_read() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(names, ["P"]);
+}
+
+/// The text of an `@FMEA` would also come back as metadata of any kind. The analyses need its ratings.
+#[test]
+fn an_fmea_entry_is_read_as_one() {
+    let part = part_def(
+        r#"@FMEA { failureMode = "stuck"; effect = "hot"; severity = 9; occurrence = 3; detection = 4; asil = "C"; }"#,
+    );
+    let [entry] = &part.fmea[..] else {
+        panic!("{part:#?}")
+    };
+    assert_eq!(
+        (entry.failure_mode.as_str(), entry.effect.as_str()),
+        ("stuck", "hot")
+    );
+    assert_eq!(
+        (entry.severity, entry.occurrence, entry.detection),
+        (9, 3, 4)
+    );
+    assert_eq!(entry.asil.as_deref(), Some("C"));
+}
+
+/// A rating that cannot be read must not become a harmless one.
+#[test]
+fn an_fmea_entry_without_good_ratings_is_reported_and_kept() {
+    for ratings in [
+        "severity = 90; 'occurrence' = 3; detection = 4;",
+        "severity = 9; 'occurrence' = high; detection = 4;",
+        "severity = 9; 'occurrence' = 3; detection = 0;",
+        "severity = 9; 'occurrence' = 3;",
+    ] {
+        let text = format!(
+            "package P {{ part def D {{ @FMEA {{ failureMode = \"stuck\"; {ratings} }} }} }}"
+        );
+        let report = lift_sysml_source("m.sysml", &text);
+        let [one] = &report.unsupported[..] else {
+            panic!("{ratings}: {:?}", report.unsupported)
+        };
+        assert_eq!(one.kind, "fmea", "{ratings}");
+        let part = part_def(&format!("@FMEA {{ failureMode = \"stuck\"; {ratings} }}"));
+        assert!(part.fmea.is_empty(), "{ratings}");
+        assert_eq!(part.metadata.len(), 1, "{ratings}");
+    }
 }

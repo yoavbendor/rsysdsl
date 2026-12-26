@@ -216,11 +216,20 @@ that `-1 [ms]` was read as -1 s, and `1 [kg] + 2 [kg]` as 1. Fixed on 2026-12-25
 Of 212 in the reader of formulas, 41 went unnoticed. The test for it showed a crash on a letter such as `é`
 right after an operator (`a +é`). Fixed on 2026-12-26; now none of 113 goes unnoticed.
 
+The reader and the writer of SysML, names, and what a change reaches came last, on 2026-12-26. Every bug that
+went unnoticed has a test now, or the code it was in was not needed and is gone. The tests showed these mistakes,
+all fixed:
+
+- A name with a `.` in it was two names in a path: a connection to `'3.3 V'` came back as `'3'.'3 V'`.
+- `occurrence = 3` in an `@FMEA` was read as 1, because the word means something in SysML. A rating that is
+  missing or not from 1 to 10 also became 1. Now it is reported.
+- `attribute :>> t = (a + b) [s]` in a `satisfy` lost its parentheses.
+- Some units with a path, and a `bind(..)` through a field with a name of two words, came back wrong.
+
 `scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
 week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
 `tests/planted-bugs.txt` lists the bugs that no test notices and may only get shorter. Since
-2026-12-25 the list also has the formulas (`expr_eval.rs`, `expr_transpile.rs`), the software rules, the lifter
-and the writer of SysML. Not the other macros: a bug there needs a build of every
+2026-12-26 the list has all of the trusted core (`docs/HUMAN_REVIEW.md`) but the macros other than formulas: a bug there needs a build of every
 model to show.
 
 Risk: 1.1 and 1.4 make some models that compile today stop compiling. That is intended, because those models

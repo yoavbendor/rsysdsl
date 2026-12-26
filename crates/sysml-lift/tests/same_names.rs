@@ -1,8 +1,6 @@
 //! Two definitions with the same name in different packages are two definitions, in every
 //! analysis. The models are those that gave wrong results in the architecture review of 2026-12-25.
 
-mod common;
-
 use sysml_analyze::budget::BudgetLimits;
 use sysml_ir::Model;
 use sysml_ir::Verdict;
@@ -121,6 +119,12 @@ fn a_short_name_means_what_sysml_says() {
     assert_eq!(one("private import Left::*;"), "Left::Motor");
     assert_eq!(one("private import Right::Motor;"), "Right::Motor");
     assert_eq!(one("private import Right::**;"), "Right::Motor");
+    // What another package imports is seen through it only when that import is public.
+    let through = |import: &str| {
+        let mid = format!("package Mid {{ {import} Left::*; }}");
+        type_of_m(&format!("{mid} private import Mid::*; {plant}"))
+    };
+    assert_eq!(through("public import"), "Left::Motor");
     // Its own package comes before an import.
     assert_eq!(one("private import Left::*; part def Motor;"), "Top::Motor");
 }
@@ -132,6 +136,89 @@ fn a_name_from_no_import_is_an_error_only_when_several_have_it() {
     assert_eq!(motor.len(), 1, "{motor:?}");
     assert!(motor[0].contains("`Left::Motor` or `Right::Motor`"));
     assert!(errors("part def Plant { part m : Pump; }").is_empty());
+
+    // Imports that do not bring the name in: a private one of another package, one of another name.
+    let private = "package Mid { private import Left::*; } private import Mid::*;";
+    let other = "package Third { part def Pump; } private import Left::Motor;";
+    for (import, name) in [(private, "Motor"), (other, "Pump")] {
+        let found = errors(&format!("{import} part def Plant {{ part m : {name}; }}"));
+        assert_eq!(found.len(), 1, "{import}: {found:?}");
+        assert!(found[0].contains(&format!("`Right::{name}`")), "{found:?}");
+    }
+}
+
+/// `Deep::Noise` where `Deep` cannot be seen: the one definition with a path that ends so.
+#[test]
+fn the_end_of_a_path_is_enough_when_only_one_has_it() {
+    let deep = "package Deep { part def Motor; }";
+    assert_eq!(
+        type_of_m(&format!(
+            "part def Plant {{ part m : Deep::Motor; }} package Outer {{ {deep} }}"
+        )),
+        "Top::Outer::Deep::Motor"
+    );
+    let two = format!(
+        "part def Plant {{ part m : Deep::Motor; }} package A {{ {deep} }} package B {{ {deep} }}"
+    );
+    assert_eq!(with_top(&two).parse_errors.len(), 1);
+}
+
+/// The definitions that need another name, without the tool's library beside the model.
+fn renamed(source: &str) -> Vec<String> {
+    let model = sysml_lift::lift_sysml_source("m.sysml", source).model;
+    let scoped = sysml_ir::scope::unique_names(&model);
+    scoped.shared().map(String::from).collect()
+}
+
+#[test]
+fn a_definition_of_the_library_keeps_its_name() {
+    let mine = "package Mine { part def Motor; }";
+    for library in [
+        "package SysmlStdX { part def Motor; }",
+        "package SysmlStdX { package Inner { part def Motor; } }",
+        "library package SysmlStdX { package Inner { part def P { attribute def Motor; } } }",
+    ] {
+        assert_eq!(
+            renamed(&format!("{library} {mine}")),
+            ["Mine::Motor"],
+            "{library}"
+        );
+    }
+}
+
+/// `SysmlStdNet::Bridge` without the library must not be taken for the `Bridge` of the model.
+#[test]
+fn a_definition_named_like_one_that_is_not_there_is_not_taken_for_it() {
+    let of = |members: &str| renamed(&format!("package Net {{ part def Bridge; {members} }}"));
+    let expected = ["Net::Bridge"];
+    assert_eq!(of("part def Mine :> SysmlStdNet::Bridge;"), expected);
+    assert_eq!(
+        of("part def Mine { attribute a = SysmlStdNet::Bridge(1); }"),
+        expected
+    );
+    for clear in [
+        "part def Mine :> Net::Bridge;",
+        "part def Mine :> SysmlStdNet::Router;",
+        // A value of an enumeration that is there.
+        "enum def Kind { enum Bridge; } part def Mine { attribute k = Kind::Bridge; }",
+    ] {
+        assert_eq!(of(clear), Vec::<String>::new(), "{clear}");
+    }
+    // One of the library itself is what is meant.
+    assert_eq!(
+        renamed("package SysmlStdNet { part def Bridge; } package A { part def B :> X::Bridge; }"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_definition_is_found_by_its_path() {
+    let model = with_top("").model;
+    let scoped = sysml_ir::scope::unique_names(&model);
+    let new = scoped.name_of("Left::Motor");
+    assert_ne!(new, "Left::Motor");
+    assert_eq!(scoped.readable(new), "Left::Motor");
+    assert_eq!(scoped.name_of("Pump"), "Pump");
 }
 
 /// The path stands in a report where the analysis wrote its own name for a definition: also at the
@@ -197,25 +284,6 @@ fn a_requirement_is_found_by_short_name_name_or_path() {
     assert_eq!(both, ["Left::Timely", "Right::Timely"]);
 }
 
-/// The Rust that the lifter writes compiles and is the same model: each field has the type of its
-/// own package.
-#[test]
-fn the_rust_of_a_model_with_shared_names_is_the_same_model() {
-    let m = model(TWO_MOTORS);
-    let mut own = m.clone();
-    own.packages.retain(|p| !p.name.starts_with("SysmlStd"));
-    let options = sysml_lift::CodegenOptions {
-        emit_main_emitter: true,
-        ..Default::default()
-    };
-    let rust = sysml_lift::generate_rust_dsl(&own, &options);
-    assert!(rust.contains("pub big: crate::right::Motor,"), "{rust}");
-    assert_eq!(
-        common::run_generated("same_names", &rust),
-        sysml_emit::emit_model(&own)
-    );
-}
-
 /// Two packages with an action `Stop` for their `Fan`.
 const TWO_STOPS: &str = "
 package Left {
@@ -235,48 +303,4 @@ fn each_action_keeps_its_own_steps() {
     let (left, right) = rust.split_once("pub mod right").expect("two modules");
     assert!(left.contains("fan.speed = 0.0;"), "{left}");
     assert!(right.contains("pump.speed = 9.0;"), "{right}");
-}
-
-/// Every kind of definition and every way to refer to one, through Rust that `rustc` compiles.
-/// SysML to Rust, compiled and run, and back to SysML.
-fn survives_rust(name: &str, source: &str) {
-    let mut model = model(source);
-    model.packages.retain(|p| !p.name.starts_with("SysmlStd"));
-    let options = sysml_lift::CodegenOptions {
-        emit_main_emitter: true,
-        ..Default::default()
-    };
-    let (rust, dropped) = sysml_lift::generate_rust_dsl_with_drops(&model, &options);
-    assert!(dropped.is_empty(), "{dropped:#?}");
-    let unit = |text: String| [(format!("{name}.sysml"), text)];
-    let before = unit(sysml_emit::emit_model(&model));
-    let after = unit(common::run_generated(name, &rust));
-    let diff = sysml_lift::compare_sysml_roundtrip(&before, &after);
-    assert!(diff.lossless, "{diff:#?}\n{}", after[0].1);
-}
-
-#[test]
-fn definitions_of_every_kind_keep_their_meaning_in_rust() {
-    let source = include_str!("models/same_names.sysml");
-    survives_rust("same_names_everywhere", source);
-}
-
-#[test]
-fn definitions_in_nested_packages_keep_their_meaning_in_rust() {
-    let source = include_str!("models/same_names_nested.sysml");
-    survives_rust("same_names_nested", source);
-}
-
-#[test]
-fn definitions_inside_a_part_keep_their_meaning_in_rust() {
-    let source = include_str!("models/inner_definitions.sysml");
-    survives_rust("inner_definitions", source);
-}
-
-/// `Shop` does not import `House`: the SysML must have the full names, in Rust it is a `use`.
-#[test]
-fn a_type_of_a_package_that_is_not_imported_keeps_its_path() {
-    let source = "package House { part def Lamp; }
-        package Shop { part shown : House::Lamp; part def Red :> House::Lamp; }";
-    survives_rust("not_imported", source);
 }

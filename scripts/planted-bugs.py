@@ -49,7 +49,10 @@ CORE = {
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/names.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/verdict.rs": ("sysml-ir", []),
-    "crates/sysml-ir/src/scope.rs": ("sysml-ir,sysml-lift", ["same_names", "decoys", "inner_definitions"]),
+    "crates/sysml-ir/src/scope.rs": (
+        "sysml-ir,sysml-lift,sysml-dsl",
+        ["same_names", "same_names_everywhere", "decoys", "inner_definitions"],
+    ),
     "crates/sysml-analyze/src/sw_rules.rs": ("sysml-lift", ["software_rules"]),
     "crates/sysml-macros/src/expr_transpile.rs": ("sysml-macros", []),
     # What SysML says is read, and written again.

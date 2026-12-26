@@ -264,6 +264,10 @@ impl LifterCtx {
                 } else if let Some(split) = extract_asil_decomp_meta(u) {
                     out.asil_decompositions.push(split);
                 } else {
+                    if is_metadata_of(u, "FMEA") {
+                        let why = "severity, occurrence and detection must each be from 1 to 10";
+                        self.not_lifted(at, m, "fmea", why);
+                    }
                     out.metadata.extend(self.metadata(at, m, u));
                 }
             }
