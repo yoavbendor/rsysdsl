@@ -255,9 +255,6 @@ pub(super) fn resolve_part_path_to_def(
 ) -> Option<String> {
     let start = start_part.map(|p| p.name.clone());
     let path = path.trim();
-    if path.is_empty() || path == "self" {
-        return start;
-    }
     let path = path.strip_prefix("self.").unwrap_or(path);
     let known = |name: &str| part_defs_by_name.get(last_bare(name)).copied();
     let mut reached = None;
