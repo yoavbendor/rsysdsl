@@ -134,6 +134,64 @@ fn a_name_from_no_import_is_an_error_only_when_several_have_it() {
     assert!(errors("part def Plant { part m : Pump; }").is_empty());
 }
 
+/// The definitions that need another name, without the tool's library beside the model.
+fn renamed(source: &str) -> Vec<String> {
+    let model = sysml_lift::lift_sysml_source("m.sysml", source).model;
+    let scoped = sysml_ir::scope::unique_names(&model);
+    scoped.shared().map(String::from).collect()
+}
+
+#[test]
+fn a_definition_of_the_library_keeps_its_name() {
+    let mine = "package Mine { part def Motor; }";
+    for library in [
+        "package SysmlStdX { part def Motor; }",
+        "package SysmlStdX { package Inner { part def Motor; } }",
+        "library package SysmlStdX { package Inner { part def P { attribute def Motor; } } }",
+    ] {
+        assert_eq!(
+            renamed(&format!("{library} {mine}")),
+            ["Mine::Motor"],
+            "{library}"
+        );
+    }
+}
+
+/// `SysmlStdNet::Bridge` without the library must not be taken for the `Bridge` of the model.
+#[test]
+fn a_definition_named_like_one_that_is_not_there_is_not_taken_for_it() {
+    let of = |members: &str| renamed(&format!("package Net {{ part def Bridge; {members} }}"));
+    let expected = ["Net::Bridge"];
+    assert_eq!(of("part def Mine :> SysmlStdNet::Bridge;"), expected);
+    assert_eq!(
+        of("part def Mine { attribute a = SysmlStdNet::Bridge(1); }"),
+        expected
+    );
+    for clear in [
+        "part def Mine :> Net::Bridge;",
+        "part def Mine :> SysmlStdNet::Router;",
+        // A value of an enumeration that is there.
+        "enum def Kind { enum Bridge; } part def Mine { attribute k = Kind::Bridge; }",
+    ] {
+        assert_eq!(of(clear), Vec::<String>::new(), "{clear}");
+    }
+    // One of the library itself is what is meant.
+    assert_eq!(
+        renamed("package SysmlStdNet { part def Bridge; } package A { part def B :> X::Bridge; }"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_definition_is_found_by_its_path() {
+    let model = with_top("").model;
+    let scoped = sysml_ir::scope::unique_names(&model);
+    let new = scoped.name_of("Left::Motor");
+    assert_ne!(new, "Left::Motor");
+    assert_eq!(scoped.readable(new), "Left::Motor");
+    assert_eq!(scoped.name_of("Pump"), "Pump");
+}
+
 /// The path stands in a report where the analysis wrote its own name for a definition: also at the
 /// start of a line, after the package, as a key, and next to other marks.
 #[test]
