@@ -166,3 +166,84 @@ fn a_usage_in_a_definition_is_a_name_for_its_type() {
     );
     assert_eq!(report.satisfied_by, ["Other"]);
 }
+
+/// The part that satisfies the requirement, and the products of the line that a change of it reaches.
+#[test]
+fn the_products_that_use_a_changed_part_are_reached() {
+    let line = r#"
+        part def Bolt;
+        part def Pump { @SysmlStdProductLine::PlElement { role = "module"; } part bolt : Bolt; }
+        part def Valve { @SysmlStdProductLine::PlElement { role = "module"; } }
+        part def SmallValve :> Valve { @SysmlStdProductLine::PlElement { role = "module_variant"; variantOf = "Valve"; } }
+        abstract part def Core { @SysmlStdProductLine::PlElement { role = "core"; } part pump : Pump; }
+        abstract part def Wet :> Core { @SysmlStdProductLine::PlElement { role = "feature"; } part valve : Valve; }
+        abstract part def Damp { @SysmlStdProductLine::PlElement { role = "feature_variant"; variantOf = "Wet"; } }
+        part def Plain :> Core { @SysmlStdProductLine::PlElement { role = "product"; } }
+        part def Full :> Core, Wet { @SysmlStdProductLine::PlElement { role = "product"; } }
+        part def Small :> Core, Wet { @SysmlStdProductLine::PlElement { role = "product"; } part :>> valve : SmallValve; }
+        part def Moist :> Damp { @SysmlStdProductLine::PlElement { role = "product"; } }
+        part def Unused;
+    "#;
+    for (part, products) in [
+        ("Core", vec!["Full", "Moist", "Plain", "Small"]),
+        ("Pump", vec!["Full", "Plain", "Small"]),
+        ("Bolt", vec!["Full", "Plain", "Small"]),
+        ("Wet", vec!["Full", "Moist", "Small"]),
+        ("Valve", vec!["Full", "Small"]),
+        ("SmallValve", vec!["Small"]),
+        ("Full", vec!["Full"]),
+        ("Unused", vec![]),
+    ] {
+        let report = impact("Mass", &format!("{line} satisfy Reqs::Mass by {part};"));
+        assert_eq!(report.affected_products, products, "{part}");
+    }
+}
+
+/// What adds to a total: values of that kind, and those still to be given, in every part below.
+#[test]
+fn a_total_leads_to_what_it_adds_up() {
+    let mass = r#"@SysmlStdBudget::BudgetRole { role = "mass"; }"#;
+    let power = r#"@SysmlStdBudget::BudgetRole { role = "power"; }"#;
+    let body = format!(
+        r#"
+        part def Case {{ attribute shell : Real = 1.0 [kg] {{ {mass} }} attribute heat : Real = 1.0 [W] {{ {power} }} attribute age : Real = 1.0; }}
+        part def Motor {{ attribute coil : Real {{ {mass} }} attribute weighed : Real = 1.0 [kg] {{ doc /* [evidence] */ {mass} }} }}
+        abstract part def Frame {{ attribute later : Real {{ {mass} }} attribute known : Real = 1.0 [kg] {{ {mass} }} }}
+        part def Steel :> Frame;
+        part def Tool {{ attribute own : Real = 1.0 [kg] {{ {mass} }} }}
+        part def Drill {{
+            part box : Case; part motor : Motor; part base : Frame; part steel : Steel; ref part tool : Tool;
+            satisfy requirement : Reqs::Mass {{ attribute :>> total {{ @SysmlStdBudget::BudgetTotal {{ role = "mass"; }} }} }}
+        }}"#
+    );
+    let report = impact("Mass", &body);
+    assert_eq!(
+        report.budget_contributors,
+        [
+            "Case.shell [mass]",
+            "Frame.known [mass]",
+            "Motor.coil [mass]",
+            "Steel.known [mass]"
+        ]
+    );
+}
+
+/// Each way to name a part at the end of an allocation.
+#[test]
+fn an_allocation_of_a_changed_part_is_found() {
+    for (end, is_found) in [
+        ("Battery", true),
+        ("Parts::Battery", true),
+        ("Battery.cell", true),
+        ("r", false),
+        ("r.battery", true),
+        ("r.battery.cell", true),
+        ("Cell", false),
+        ("Cpu", false),
+        ("c", false),
+    ] {
+        let body = format!("part r : Rover; part c : Cpu; allocation : Host allocate {end} to Cpu; satisfy Reqs::Mass by Battery;");
+        let found = !impact("Mass", &body).allocated_peers.is_empty();
+        assert_eq!(found, is_found, "{end}");
+    }
+}

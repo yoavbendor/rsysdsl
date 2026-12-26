@@ -163,24 +163,20 @@ impl<'a> Reach<'a> {
         goal.chain(failures).collect()
     }
 
+    /// The products of a product line that are changed themselves (also through what they
+    /// specialize), select a variant of a changed feature, or use a changed module.
     pub(super) fn products(&self, model: &Model) -> BTreeSet<String> {
         let line = PlIndex::new(model);
-        if !line.is_product_line() {
-            return BTreeSet::new();
-        }
-        let has = |name: &str| self.part_defs.contains(name);
-        let is_reached =
-            |product: &PartDef| {
-                has(&product.name)
-                    || line.core_of(&product.name).is_some_and(|core| has(&core))
-                    || line
-                        .selected_features(product)
-                        .iter()
-                        .any(|f| has(f) || has(&line.root_feature(f)))
-                    || line.resolve(&product.name).0.iter().any(|u| {
-                        has(&u.ty) || self.assemblies.contains(&u.ty) || has(&u.declared_in)
-                    })
-            };
+        let is_changed = |name: &str| self.part_defs.contains(name);
+        let is_reached = |product: &PartDef| {
+            let features = line.selected_features(product);
+            let (parts, _) = line.resolve(&product.name);
+            is_changed(&product.name)
+                || features.iter().any(|f| is_changed(&line.root_feature(f)))
+                || parts
+                    .iter()
+                    .any(|part| is_changed(&part.ty) || self.assemblies.contains(&part.ty))
+        };
         let products = line.with_role(PlRole::Product).into_iter();
         products
             .filter(|p| is_reached(p))
