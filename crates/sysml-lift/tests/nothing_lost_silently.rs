@@ -237,6 +237,7 @@ fn what_is_lifted_is_written() {
         "attribute a : Real; analysis def A { in p : Real[0..*] :> a, b; }",
         "attribute a : Real; calc def C { in p : Real[0..*] :> a; return r : Real :> a = p; }",
         "calc def C { in p : Real; }",
+        "action def A { in p : Real[0..*] default 1.0 [s] { doc /* Text. */ } inout q :> p = 2; }",
     ] {
         let unit = |text: String| [("m.sysml".to_string(), text)];
         let source = unit(format!("package M {{ {member} }}"));
@@ -358,6 +359,7 @@ const COMPLETE: &[&str] = &[
     "verification def D { doc /* Text. */ subject s : P; objective { verify requirement : R; } }",
     "calc def <'C-1'> D { doc /* Text. */ in x : Real; return y : Real = x * 2; }",
     "abstract action def D :> A { in x : Real; out y : Real; doc /* Text. */ action a; }",
+    "action def D { in x : Real[2] ordered := 3.0 [s] { doc /* Text. */ } private in <s> y :> x default 2; out :>> z = 1; }",
     "connection def D { end requirement a : P; end port b : P; end item c : P; end occurrence d : P; end e : P; }",
     "analysis def D { doc /* Text. */ subject s : P; in x : Real; y : Real; assert constraint { x > y } }",
     "verification def D { objective { verify requirement : R; } }",

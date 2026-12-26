@@ -362,7 +362,8 @@ fn member_refs(m: &PackageMember, check: &mut dyn FnMut(&str, DefCategory)) {
         }
         PackageMember::ActionDef(a) => {
             each(&a.specializes, Action);
-            a.params.iter().for_each(|p| check(&p.type_name, Item));
+            let types = a.params.iter().filter_map(|p| p.type_name.as_ref());
+            types.for_each(|t| check(t, Item));
             let parts = a.body.iter().filter_map(BodyStep::performed);
             let types = parts.filter_map(|u| u.type_name.as_ref());
             types.for_each(|t| check(t, Action));
@@ -1189,6 +1190,46 @@ fn emit_rust_connection_def(c: &ConnectionDef, types: &Types, enums: &Enums<'_>,
     out.push('\n');
 }
 
+/// A parameter of an action as a field.
+fn action_param(p: &AttributeUsage, types: &Types, used: &mut BTreeSet<String>, out: &mut String) {
+    let name = field_name(p);
+    let field = unique_ident(&to_snake_ident(name), used);
+    let direction = p.direction.unwrap_or_default().keyword();
+    emit_doc_comments(&p.doc, "        ", out);
+    emit_rust_tbd_attrs(&p.tbd, "        ", out);
+    let _ = writeln!(out, "        #[sysml::{direction}_param]");
+    let attr = match param_args(p) {
+        Some(args) => args,
+        None => format!("#[sysml::name = \"{}\"]", escape_rust_str(name)),
+    };
+    let ty = match p.type_name.as_deref() {
+        Some("Boolean") => "bool".to_string(),
+        Some("Integer") => "i64".to_string(),
+        Some("Real") | None => "f64".to_string(),
+        Some("String") => "String".to_string(),
+        Some(other) => types.rust(other),
+    };
+    let _ = writeln!(out, "        {attr}\n        pub {field}: {ty},");
+}
+
+/// `#[sysml::attr(..)]` for a parameter with more to it than a direction, a name and a type.
+pub(crate) fn param_args(p: &AttributeUsage) -> Option<String> {
+    let plain = AttributeUsage {
+        direction: p.direction,
+        name: p.name.clone(),
+        type_name: p.type_name.clone(),
+        doc: p.doc.clone(),
+        ..AttributeUsage::default()
+    };
+    let is_plain = p.type_name.is_some() && *p == plain;
+    // The direction is an attribute of its own.
+    let undirected = AttributeUsage {
+        direction: None,
+        ..p.clone()
+    };
+    (!is_plain).then(|| attr_args(&undirected))
+}
+
 /// `parts` are the lines of the parts of `list`.
 fn emit_rust_action_def(
     a: &ActionDef,
@@ -1221,26 +1262,7 @@ fn emit_rust_action_def(
         let _ = writeln!(out, "    pub struct {rname} {{");
         let mut used = BTreeSet::new();
         for p in &a.params {
-            let fname = unique_ident(&to_snake_ident(&p.name), &mut used);
-            let dir_attr = match p.direction {
-                Direction::In => "#[sysml::in_param]",
-                Direction::Out => "#[sysml::out_param]",
-                Direction::InOut => "#[sysml::inout_param]",
-            };
-            let _ = writeln!(out, "        {dir_attr}");
-            let _ = writeln!(
-                out,
-                "        #[sysml::name = \"{}\"]",
-                escape_rust_str(&p.name)
-            );
-            let rty = match p.type_name.as_str() {
-                "Boolean" => "bool".to_string(),
-                "Integer" => "i64".to_string(),
-                "Real" => "f64".to_string(),
-                "String" => "String".to_string(),
-                other => types.rust(other),
-            };
-            let _ = writeln!(out, "        pub {fname}: {rty},");
+            action_param(p, types, &mut used, out);
         }
         let _ = writeln!(out, "    }}");
     }
@@ -1567,9 +1589,7 @@ fn emit_attr_field_with(
 
 /// What the field of an attribute is called after.
 fn field_name(a: &AttributeUsage) -> &str {
-    let other = a.redefines.first().or(a.subsets.first());
-    let name = a.name.as_ref().or(other);
-    name.map_or("attr", String::as_str)
+    a.known_as().unwrap_or("attr")
 }
 
 /// `key = "value"`.

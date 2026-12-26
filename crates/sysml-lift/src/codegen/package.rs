@@ -195,6 +195,7 @@ fn attributes_of<'a>(m: &'a PackageMember, package: &'a str) -> (&'a [AttributeU
     match m {
         PackageMember::PortDef(d) => (&d.attributes, &d.name),
         PackageMember::ItemDef(d) => (&d.attributes, &d.name),
+        PackageMember::ActionDef(d) => (&d.params, &d.name),
         PackageMember::InterfaceDef(d) => (&d.attributes, &d.name),
         PackageMember::ConnectionDef(d) => (&d.attributes, &d.name),
         PackageMember::FlowDef(d) => (&d.attributes, &d.name),

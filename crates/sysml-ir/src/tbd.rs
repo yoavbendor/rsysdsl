@@ -57,17 +57,9 @@ fn join(prefix: &str, name: &str) -> String {
     }
 }
 
-fn attr_name(a: &AttributeUsage) -> String {
-    a.name
-        .clone()
-        .or_else(|| a.redefines.first().cloned())
-        .or_else(|| a.subsets.first().cloned())
-        .unwrap_or_else(|| "<attribute>".to_string())
-}
-
 fn walk_attrs(attrs: &[AttributeUsage], owner: &str, out: &mut Vec<TbdEntry>) {
     for a in attrs {
-        let path = format!("{owner}::{}", attr_name(a));
+        let path = format!("{owner}::{}", a.known_as().unwrap_or("<attribute>"));
         push(out, &path, &a.tbd);
         walk_attrs(&a.nested_attributes, &path, out);
     }
@@ -150,6 +142,7 @@ fn walk_package(pkg: &Package, prefix: &str, out: &mut Vec<TbdEntry>) {
                 push(out, &path, &i.tbd);
                 walk_attrs(&i.attributes, &path, out);
             }
+            PackageMember::ActionDef(a) => walk_attrs(&a.params, &join(&pkg_path, &a.name), out),
             PackageMember::InterfaceDef(i) => {
                 let path = join(&pkg_path, &i.name);
                 push(out, &path, &i.tbd);

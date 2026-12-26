@@ -88,6 +88,7 @@ pub fn model_has_budget_roles(model: &Model) -> bool {
                         .any(|s| s.bindings.iter().any(|b| b.total.is_some()))
             }
             PackageMember::ItemDef(d) => attrs(&d.attributes),
+            PackageMember::ActionDef(d) => attrs(&d.params),
             PackageMember::PortDef(d) => attrs(&d.attributes),
             PackageMember::RequirementDef(d) => attrs(&d.attributes),
             PackageMember::AttributeUsage(a) => attrs(std::slice::from_ref(a)),

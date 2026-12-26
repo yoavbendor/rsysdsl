@@ -269,6 +269,33 @@ def test_parse_model_ignores_satisfy_binding_attributes():
     assert ctrl["role"] == "", ctrl["role"]
 
 
+def test_parse_model_reads_the_values_of_an_action():
+    """A value on an action is checked against its source like one on a part; a plain parameter is no value."""
+    import gap_report as gr
+
+    sysml = """
+    package Demo {
+        action def Extract {
+            in time : Real default 25.0 [s] {
+                doc /* Source: Spec.md (line 2): "takes 25 seconds" */
+            }
+            in cups : Integer[2] = 3;
+            in dose : Real {
+                @SysmlStdTbd::TBD { reason = "not in the source"; }
+            }
+            in water : Water;
+            out done : Boolean;
+        }
+        calc def total {
+            in a : Real = 1.0;
+        }
+    }
+    """
+    attrs = gr.parse_model(sysml)["elements"]["Extract"]["attrs"]
+    assert {k: v["value"] for k, v in attrs.items()} == {"time": "25.0 [s]", "cups": "3", "dose": ""}
+    assert "takes 25 seconds" in attrs["time"]["doc"] and attrs["dose"]["tbd"]
+
+
 def test_stop_rule_blocks_lists_used_up_when_req_finder_has_open_items(tmp_path):
     proj = round0(tmp_path)
     for n, prog in ((1, ["true values 1 -> 2"]), (2, ["true values 2 -> 3"])):

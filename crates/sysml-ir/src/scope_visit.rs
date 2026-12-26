@@ -350,7 +350,7 @@ impl Visitor<'_> {
     fn action_def(&mut self, d: &mut ActionDef) {
         self.definition(&mut d.name);
         self.refs(&mut d.specializes);
-        self.refs(d.params.iter_mut().map(|p| &mut p.type_name));
+        self.attributes(&mut d.params);
         self.refinements(&mut d.refinements);
         self.body(&mut d.body);
     }

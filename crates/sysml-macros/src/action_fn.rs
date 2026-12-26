@@ -10,12 +10,13 @@ use syn::{
     Type,
 };
 
+use crate::attr_usage::{param, param_args};
 use crate::expr_transpile::{calc_marker_path, transpile_expr, ExprContext};
 use crate::field_names::{item_name, quoted, Roots};
 use crate::util::{
     analyze_rust_type, element_name, extract_doc, extract_sysml_name_override, has_no_std_mode,
     quote_formula, quote_opt_str, reflect_cfg, snake_to_camel, snake_to_pascal, strip_sysml_attrs,
-    KvArgs, RefName,
+    KvArgs,
 };
 
 const ALLOWED: &str = "an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`";
@@ -50,10 +51,9 @@ fn check_signature(sig: &syn::Signature) -> syn::Result<()> {
 
 pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
-    let sig = &func.sig;
-    check_signature(sig)?;
+    check_signature(&func.sig)?;
     let rcfg = reflect_cfg(has_no_std_mode(&kv, &func.attrs));
-    let ident = sig.ident.clone();
+    let ident = func.sig.ident.clone();
     let name = extract_sysml_name_override(&func.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| snake_to_pascal(&ident.to_string()));
@@ -62,32 +62,17 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
         owner: name.clone(),
         ..Body::default()
     };
-    let mut params = Vec::new();
-    for arg in &sig.inputs {
-        let FnArg::Typed(p) = arg else {
-            return Err(refuse(arg.span(), "`self` is not possible"));
-        };
-        let Pat::Ident(pat) = &*p.pat else {
-            return Err(refuse(p.pat.span(), "a parameter needs a simple name"));
-        };
-        let sysml = body.declare(&pat.ident.to_string());
-        body.roots.add_param(&quoted(&sysml), &p.ty);
-        let (direction, ty) = param_type(&p.ty)?;
-        params.push(quote! {
-            ::sysml_dsl::ir::ActionParam {
-                direction: ::sysml_dsl::ir::Direction::#direction,
-                name: ::std::string::String::from(#sysml),
-                type_name: ::std::string::String::from(#ty),
-            }
-        });
-    }
+    let inputs = func.sig.inputs.iter_mut();
+    let params: Vec<_> = inputs
+        .map(|arg| body.param(arg))
+        .collect::<syn::Result<_>>()?;
     let steps = body.block(&func.block)?;
-    let (calcs, actions) = (body.calcs, body.actions);
+    let (calcs, actions) = (&body.calcs, &body.actions);
     crate::tbd::reject_tbd(&func.attrs, "action")?;
     let doc = quote_opt_str(&extract_doc(&func.attrs));
     func.attrs = strip_sysml_attrs(std::mem::take(&mut func.attrs));
     let marker = format_ident!("__sysml_action_marker_{}", ident);
-    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker)?;
+    let in_units = crate::one_unit::body(&func.sig, &mut func.block, &marker, &body.units)?;
     *func.block = crate::numbers::checked(*func.block);
 
     Ok(quote! {
@@ -105,7 +90,7 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
 
         #rcfg
         impl ::sysml_dsl::ir::SysmlAction for #marker {
-            fn action_params() -> ::std::vec::Vec<::sysml_dsl::ir::ActionParam> {
+            fn action_params() -> ::std::vec::Vec<::sysml_dsl::ir::AttributeUsage> {
                 ::std::vec![#(#params),*]
             }
             fn action_def() -> ::sysml_dsl::ir::ActionDef {
@@ -126,28 +111,28 @@ pub fn expand(args: TokenStream, mut func: ItemFn) -> syn::Result<TokenStream> {
     })
 }
 
-/// `&mut T` is `inout`, anything else `in`. A queue (`&mut impl Receives<T>`) is just something
-/// that things are sent to.
-fn param_type(ty: &Type) -> syn::Result<(proc_macro2::Ident, RefName)> {
+/// A queue, `impl Receives<T>`: in the model just something that things are sent to.
+fn is_queue(ty: &Type) -> bool {
+    match ty {
+        Type::ImplTrait(_) => true,
+        Type::Paren(p) => is_queue(&p.elem),
+        _ => false,
+    }
+}
+
+/// `&mut T` is `inout`, anything else `in`.
+fn param_type(ty: &Type) -> syn::Result<(&'static str, Type)> {
     let (direction, inner) = match ty {
         Type::Reference(r) if r.mutability.is_some() => ("InOut", &*r.elem),
         Type::Reference(r) => ("In", &*r.elem),
         other => ("In", other),
     };
-    let name = match inner {
-        Type::ImplTrait(_) => "Occurrences::Occurrence".into(),
-        Type::Paren(p) if matches!(&*p.elem, Type::ImplTrait(_)) => {
-            "Occurrences::Occurrence".into()
-        }
-        _ => match analyze_rust_type(inner) {
-            (name, false, None) => name,
-            _ => {
-                let help = "an action parameter is a number, a bool or a modeled type, by value or by reference";
-                return Err(syn::Error::new(ty.span(), help));
-            }
-        },
-    };
-    Ok((format_ident!("{direction}"), name))
+    if !is_queue(inner) && !matches!(analyze_rust_type(inner), (_, false, None)) {
+        let help =
+            "an action parameter is a number, a bool or a modeled type, by value or by reference";
+        return Err(syn::Error::new(ty.span(), help));
+    }
+    Ok((direction, inner.clone()))
 }
 
 #[derive(Default)]
@@ -158,6 +143,8 @@ struct Body {
     names: BTreeMap<String, String>,
     /// The types of the parameters.
     roots: Roots,
+    /// Rust name of a parameter -> the unit that it has in every call.
+    units: BTreeMap<String, String>,
     calcs: Vec<Path>,
     actions: Vec<Path>,
     /// Names of the actions performed so far: each usage needs its own.
@@ -170,6 +157,39 @@ impl Body {
         let sysml = snake_to_camel(rust);
         self.names.insert(rust.to_string(), quoted(&sysml));
         sysml
+    }
+
+    /// The parameter `arg` in the model. What is said of it is read: `rustc` must not see that.
+    fn param(&mut self, arg: &mut FnArg) -> syn::Result<TokenStream> {
+        let FnArg::Typed(p) = arg else {
+            return Err(refuse(arg.span(), "`self` is not possible"));
+        };
+        let Pat::Ident(pat) = &*p.pat else {
+            return Err(refuse(p.pat.span(), "a parameter needs a simple name"));
+        };
+        let rust = pat.ident.to_string();
+        if let Some((args, _)) = param_args(&rust, &p.attrs)? {
+            if args.get_str("name").is_some() {
+                return Err(refuse(p.pat.span(), "a parameter with another name"));
+            }
+            // Nothing converts a unit that is not in the table.
+            let is_other = args.has_flag("model_unit") || args.get_str("custom_unit").is_some();
+            let unit = args.get_str("unit").filter(|_| !is_other);
+            self.units.extend(unit.map(|unit| (rust.clone(), unit)));
+        }
+        let sysml = self.declare(&rust);
+        self.roots.add_param(&quoted(&sysml), &p.ty);
+        let (direction, ty) = param_type(&p.ty)?;
+        let usage = param(&rust, &ty, &p.attrs, direction)?;
+        p.attrs = strip_sysml_attrs(std::mem::take(&mut p.attrs));
+        p.attrs.retain(|a| !a.path().is_ident("doc"));
+        Ok(match is_queue(&ty) {
+            true => quote!(::sysml_dsl::ir::AttributeUsage {
+                type_name: ::std::option::Option::Some("Occurrences::Occurrence".into()),
+                ..#usage
+            }),
+            false => usage,
+        })
     }
 
     fn expr(&mut self, e: &Expr) -> syn::Result<String> {

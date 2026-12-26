@@ -70,6 +70,8 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_unit_symbol.rs");
     // S7.1: every numeric attribute declares its unit; every escape hatch has a reason
     t.compile_fail("tests/ui/bad_missing_unit.rs");
+    t.compile_fail("tests/ui/bad_action_parameter.rs");
+    t.compile_fail("tests/ui/mixed_units_parameter.rs");
     // C1.1: budget role tags must match the attribute's dimension
     t.compile_fail("tests/ui/bad_budget_role_dimension.rs");
     t.compile_fail("tests/ui/bad_budget_role_latency_unit.rs");

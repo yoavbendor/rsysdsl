@@ -15,6 +15,19 @@ pub(crate) fn attribute_def(a: &AttributeDef, t: &mut Text) {
     });
 }
 
+/// `in time : Real default 25.0 [s]`: a parameter of an action.
+pub(crate) fn parameter(p: &AttributeUsage, t: &mut Text) {
+    let is_keywordless = true;
+    let p = p.clone();
+    attribute_usage(
+        &AttributeUsage {
+            is_keywordless,
+            ..p
+        },
+        t,
+    );
+}
+
 /// `attribute <short> name : Type[2] ordered :> general`
 fn attribute_declaration(a: &AttributeUsage) -> String {
     let mult = mult(&a.multiplicity);

@@ -111,6 +111,8 @@ def _mask(text: str):
 DEF = re.compile(r"^\s*(?:abstract\s+)?(part|item|port|enum|requirement|action|attribute|occurrence)\s+def\s+(?:<'[^']*'>\s*)?(\w+)"
                  r"(?:\s*:>\s*([\w:, ]+))?")
 ATTR = re.compile(r"^\s*attribute\s+(?::>>\s*)?(\w+)\s*(?::\s*[\w:~]+)?\s*(?:(default|=)\s*([^{;]+))?")
+# A parameter of an action that says more than its type: `in time : Real default 25.0 [s] { doc ...`
+PARAM = re.compile(r"^\s*(?:in|out|inout)\s+(?::>>\s*)?(\w+)\s*(?::\s*[\w:~]+(?:\[[^\]]*\])?)?\s*(?:(default|=)\s*([^{;]+))?")
 SOURCE = re.compile(r"Source:\s*(.+?)\s*\(line (\d+)\):\s*\"([^\"]+)\"")
 
 
@@ -125,6 +127,8 @@ def parse_model(text: str) -> dict:
         line = raw.strip()
         m = DEF.match(line)
         a = ATTR.match(line)
+        if not a and stack and stack[-1].get("element", {}).get("kind") == "action" and re.search(r"[={]| default ", line):
+            a = PARAM.match(line)
         frame = {"head": line}
         same_line = None  # an attribute whose doc is on its own line: `attribute x ... { doc /* ... */ }`
         if m and line.endswith("{"):

@@ -4,13 +4,13 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{Attribute, Ident, Path, Type};
+use syn::{Attribute, Ident, Meta, Path, Type};
 
 use crate::def::{args_with_body, redefined};
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, is_sysml_attr,
     normalize_redefines_name, parse_multiplicity_str, quote_opt_direction, quote_opt_formula,
-    quote_opt_mult, quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName,
+    quote_opt_mult, quote_opt_str, quote_vec_str, snake_to_camel, KvArgs, RefName, WithBody,
 };
 
 /// One field with its `#[sysml::attr]`.
@@ -35,9 +35,58 @@ pub fn build_attr_usage_tokens(
         args: &args,
         span: marked.map_or(ty.span(), |a| a.span()),
     };
+    attr.check_value()?;
     let name = extract_sysml_name_override(attrs)?;
     let marks = crate::tbd::extract_tbd_marks(attrs)?;
     usage(&attr, name, extract_doc(attrs), marks)
+}
+
+/// What `attr(..)`, or `in_param(..)` and the like, say of the parameter `field`.
+pub fn param_args(field: &str, attrs: &[Attribute]) -> syn::Result<Option<(KvArgs, Span)>> {
+    let kinds = ["attr", "in_param", "out_param", "inout_param"];
+    let has_args = |a: &&Attribute| {
+        kinds.iter().any(|k| is_sysml_attr(a, k)) && matches!(a.meta, Meta::List(_))
+    };
+    let mut marked = attrs.iter().filter(has_args);
+    let first = marked.next();
+    if let Some(second) = marked.next() {
+        let text = format!("two attributes describe the parameter `{field}`");
+        return fail(second.span(), text + "\nhelp: write it all in one of them");
+    }
+    let args = first.map(|a| Ok((a.parse_args::<WithBody>()?.0, a.span())));
+    args.transpose()
+}
+
+/// A parameter of an action: an attribute with a direction. It needs a unit only if something is
+/// said of it.
+pub fn param(
+    field: &str,
+    ty: &Type,
+    attrs: &[Attribute],
+    direction: &str,
+) -> syn::Result<TokenStream> {
+    let given = param_args(field, attrs)?;
+    let is_plain = given.is_none();
+    let (args, span) = given.unwrap_or_else(|| (KvArgs::default(), ty.span()));
+    let attr = Attr {
+        field,
+        ty,
+        args: &args,
+        span,
+    };
+    if !is_plain {
+        attr.check_value()?;
+    }
+    let name = extract_sysml_name_override(attrs)?;
+    let marks = crate::tbd::extract_tbd_marks(attrs)?;
+    let usage = usage(&attr, name, extract_doc(attrs), marks)?;
+    let direction = format_ident!("{direction}");
+    Ok(quote! {
+        ::sysml_dsl::ir::AttributeUsage {
+            direction: ::std::option::Option::Some(::sysml_dsl::ir::Direction::#direction),
+            ..#usage
+        }
+    })
 }
 
 /// `peak(ty = "Real", unit = "W")` of `attrs(..)`: an attribute that Rust has no field for.
@@ -54,6 +103,7 @@ pub fn in_place(name: &Ident, args: &KvArgs) -> syn::Result<TokenStream> {
         args,
         span: name.span(),
     };
+    attr.check_value()?;
     let mark = crate::tbd::element_mark(args, attr.span)?;
     usage(&attr, None, args.get_str("doc"), Vec::from_iter(mark))
 }
@@ -65,7 +115,6 @@ fn usage(
     doc: Option<String>,
     marks: Vec<TokenStream>,
 ) -> syn::Result<TokenStream> {
-    attr.check_value()?;
     let mut tbd = crate::tbd::attr_marks(attr.args, attr.span)?;
     tbd.extend(marks);
     let tbd = crate::tbd::quote_marks(&tbd);

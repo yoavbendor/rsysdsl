@@ -377,7 +377,7 @@ pub fn item_usage(
 }
 
 /// The `Direction` variant a field's attributes name.
-fn direction(attrs: &[Attribute]) -> Option<&'static str> {
+pub fn direction(attrs: &[Attribute]) -> Option<&'static str> {
     let named = |kinds: &[&str]| {
         attrs
             .iter()

@@ -423,8 +423,8 @@ pub struct AttributeDef {
 pub const EVIDENCE_DOC_TAG: &str = "[evidence]";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AttributeUsage {
-    #[serde(default)]
     pub short_name: Option<String>,
     pub name: Option<String>,
     #[serde(default)]
@@ -470,6 +470,14 @@ pub struct AttributeUsage {
     /// `BudgetRole` metadata; inherited by redefinitions like the role itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_aggregate: bool,
+}
+
+impl AttributeUsage {
+    /// Its name, or that of the feature it redefines or subsets.
+    pub fn known_as(&self) -> Option<&str> {
+        let other = self.redefines.first().or(self.subsets.first());
+        self.name.as_ref().or(other).map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -868,13 +876,6 @@ pub struct RefinementDependency {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ActionParam {
-    pub direction: Direction,
-    pub name: String,
-    pub type_name: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionUsage {
     pub name: String,
     /// `entry turnOff;`: the action it is, instead of one declared here.
@@ -900,7 +901,8 @@ pub struct ActionDef {
     pub is_abstract: bool,
     pub doc: Option<String>,
     pub specializes: Vec<String>,
-    pub params: Vec<ActionParam>,
+    /// Its inputs and outputs: attributes with a `direction`, written without the word `attribute`.
+    pub params: Vec<AttributeUsage>,
     pub refinements: Vec<RefinementDependency>,
     /// What it does, in the order of the text.
     #[serde(flatten, with = "crate::stored_body")]

@@ -229,6 +229,9 @@ pub struct ControlModule {
 **What an action takes and gives:** an action's fields marked `#[sysml::in_param]` / `#[sysml::out_param]` are
 its inputs and outputs, typed by an item. One action's output feeds another when both name the same item type.
 An action whose output no action takes, or whose input nothing gives, is a loose end to look up in the sources.
+A value that belongs to what is done, not to a part (how long, how hot, how much), goes on the action's field
+with the same words as on a part: `#[sysml::attr(default = 25.0, unit = "s")]`, or `tbd_value` if the source
+does not say, and its `///` line says where it is from.
 
 ```rust
 /// A pressure reading.

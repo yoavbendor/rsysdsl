@@ -53,7 +53,7 @@ pub trait SysmlEnum: SysmlEnumCore {
 pub trait SysmlAction: SysmlActionCore {
     fn action_def() -> ActionDef;
     /// The parameters alone, which a caller of the action needs.
-    fn action_params() -> Vec<crate::ActionParam> {
+    fn action_params() -> Vec<crate::AttributeUsage> {
         Self::action_def().params
     }
 }
