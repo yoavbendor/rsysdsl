@@ -84,26 +84,18 @@ pub(crate) fn satisfy(s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
                     " {{ @{BUDGET_METADATA_PACKAGE}::{BUDGET_TOTAL_DEF} {{ role = {}; }} }}",
                     string(role.as_str())
                 ),
-                (Some(value), None) => format!(" = {};", bound_value(value, owner)),
+                (Some(value), None) => {
+                    let mut value = value.clone();
+                    if let Some(owner) = owner {
+                        value.name_owner(&escape_sysml_name(owner));
+                    }
+                    format!(" = {value};")
+                }
                 (None, None) => ";".to_string(),
             };
             t.line(format!("attribute :>> {}{value}", format_ref(&b.attribute)));
         }
     });
-}
-
-/// A plain feature path is name-escaped; a number or another expression is kept verbatim.
-fn bound_value(value: &Formula, owner: Option<&str>) -> Formula {
-    let in_path = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-    let is_path = value.chars().all(in_path) && value.parse::<f64>().is_err();
-    let mut value = match is_path {
-        true => Formula::from(format_ref(value)),
-        false => Formula::from(value.trim()),
-    };
-    if let Some(owner) = owner {
-        value.name_owner(&escape_sysml_name(owner));
-    }
-    value
 }
 
 pub(crate) fn verify(v: &VerifyStmt, t: &mut Text) {

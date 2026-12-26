@@ -230,7 +230,7 @@ fn bind_path(ident: &Ident, req: &Path, field: &Ident, segs: &[Ident], out: &mut
             false => quote!(|s: &#ident| &s.#(#owner).*),
         };
         let entry = quote!(#cc::field_entry(#cc::fields_of(#owner), #seg));
-        name_parts.push(quote!(#entry.1));
+        name_parts.push(quote!(::sysml_dsl::ir::names::escape_sysml_name(#entry.1)));
         leaf_entry = entry;
     }
     let (span, field) = (field.span(), field.to_string());
