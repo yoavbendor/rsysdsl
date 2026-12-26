@@ -44,7 +44,7 @@ Each of these must be noticed. If one is not, that is a finding.
 
 | Do this | This must happen |
 | --- | --- |
-| Change a factor or an operator in a core file, then `cargo test --workspace` | a test fails. CI plants such bugs every week in files 2, 3, 6, 7 and 11; the ones no test notices are in [`planted-bugs.txt`](../tests/planted-bugs.txt), each with the reason |
+| Change a factor or an operator in a core file, then `cargo test --workspace` | a test fails. CI plants such bugs every week in all these files but 9; the ones no test notices are in [`planted-bugs.txt`](../tests/planted-bugs.txt), each with the reason |
 | `rsysdsl new trial --dir /tmp/trial`, then give an attribute a wrong unit, name a requirement that does not exist, or remove a port that is connected | `cargo build` refuses it and names the line |
 | Remove a `satisfy` line from it | `rsysdsl check /tmp/trial` fails and says how to fix it |
 | Misspell a name in a formula of a `.sysml` file | `rsysdsl validate --strict --stdlib FILE` fails and names it |
