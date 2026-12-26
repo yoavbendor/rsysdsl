@@ -41,7 +41,7 @@ pub(super) fn requirement_bodies(
             continue;
         }
         let name = format!("{owner}{}", to_pascal_ident(&r.name));
-        let name = structure::free_name(name, &mut cx.taken);
+        let name = cx.taken.free_name(name);
         specification(r, &name, Some("inline"), cx, out);
         bodies.insert(i, name);
     }

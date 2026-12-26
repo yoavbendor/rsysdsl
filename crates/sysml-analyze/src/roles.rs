@@ -115,13 +115,29 @@ pub fn attr_key(a: &AttributeUsage) -> Option<String> {
         .map(|n| last(n).to_string())
 }
 
-fn parse_number(raw: &str) -> Option<f64> {
-    let s = raw.trim();
-    let token = s.split_whitespace().next()?;
-    let v: f64 = token.parse().ok()?;
-    // `1800.0 [W]` style or plain literal; anything else after the number is an expression.
-    let rest = s[token.len()..].trim();
-    (v.is_finite() && (rest.is_empty() || rest.starts_with('['))).then_some(v)
+/// The number and the unit of `1800.0` or `1800.0 [W]`. `1 [kg] + 2 [kg]` is an expression.
+fn literal(raw: &str) -> Option<(f64, Option<&str>)> {
+    let (number, unit) = match raw.split_once('[') {
+        Some((number, unit)) => (number, Some(unit.trim_end().strip_suffix(']')?.trim())),
+        None => (raw, None),
+    };
+    let is_one = !unit.is_some_and(|u| u.contains(['[', ']']));
+    let number: f64 = number.trim().parse().ok()?;
+    (is_one && number.is_finite()).then_some((number, unit))
+}
+
+/// The value that `a` has by itself, and its unit.
+fn own_value(a: &AttributeUsage) -> (AttrValue, Option<String>) {
+    let Some(raw) = a.value.as_deref() else {
+        return (AttrValue::Tbd, a.unit.clone());
+    };
+    match literal(raw) {
+        Some((n, unit)) => {
+            let unit = unit.map(str::to_string);
+            (AttrValue::Number(n), unit.or_else(|| a.unit.clone()))
+        }
+        None => (AttrValue::Expr(raw.trim().to_string()), a.unit.clone()),
+    }
 }
 
 /// Index of every part definition in a model (user and library packages), by simple name.
@@ -207,17 +223,8 @@ impl<'a> RoleIndex<'a> {
                 });
                 let (value, declared_in, unit) = match valued {
                     Some((owner, a)) => {
-                        let v = match a.value.as_deref() {
-                            None => AttrValue::Tbd,
-                            Some(raw) => match parse_number(raw) {
-                                Some(n) => AttrValue::Number(n),
-                                None => AttrValue::Expr(raw.trim().to_string()),
-                            },
-                        };
-                        let unit = a
-                            .unit
-                            .clone()
-                            .or_else(|| chain.iter().find_map(|(_, x)| x.unit.clone()));
+                        let (v, unit) = own_value(a);
+                        let unit = unit.or_else(|| chain.iter().find_map(|(_, x)| x.unit.clone()));
                         (v, owner.to_string(), unit)
                     }
                     None => (
@@ -315,22 +322,14 @@ impl<'a> RoleIndex<'a> {
         for a in overlays.iter().rev() {
             let Some(key) = attr_key(a) else { continue };
             let has_value = a.value.is_some() || a.tbd.iter().any(|m| m.kind == TbdKind::Value);
-            let value = match a.value.as_deref() {
-                None => AttrValue::Tbd,
-                Some(raw) => match parse_number(raw) {
-                    Some(n) => AttrValue::Number(n),
-                    None => AttrValue::Expr(raw.trim().to_string()),
-                },
-            };
+            let (value, unit) = own_value(a);
             match base.iter_mut().find(|e| e.key == key) {
                 Some(e) => {
                     if a.budget_role.is_some() {
                         e.role = a.budget_role;
                     }
                     e.aggregate |= a.budget_aggregate;
-                    if a.unit.is_some() {
-                        e.unit = a.unit.clone();
-                    }
+                    e.unit = unit.or(e.unit.take());
                     e.is_evidence |= a.is_evidence;
                     if has_value {
                         e.value = value;
@@ -342,7 +341,7 @@ impl<'a> RoleIndex<'a> {
                     role: a.budget_role,
                     aggregate: a.budget_aggregate,
                     value: if has_value { value } else { AttrValue::Absent },
-                    unit: a.unit.clone(),
+                    unit,
                     is_evidence: a.is_evidence,
                     declared_in: owner.to_string(),
                 }),
@@ -386,6 +385,21 @@ pub fn concrete_user_parts(model: &Model) -> Vec<&PartDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_literal_is_one_number_with_its_unit() {
+        for (raw, expected) in [
+            ("1800.0", Some((1800.0, None))),
+            (" -40 [degC] ", Some((-40.0, Some("degC")))),
+            ("1800.0 [ W ]", Some((1800.0, Some("W")))),
+            ("1 [kg] + 2 [kg]", None),
+            ("1 [kg", None),
+            ("2 * mass", None),
+            ("inf", None),
+        ] {
+            assert_eq!(literal(raw), expected, "{raw}");
+        }
+    }
 
     #[test]
     fn dimension_classes_and_scales() {

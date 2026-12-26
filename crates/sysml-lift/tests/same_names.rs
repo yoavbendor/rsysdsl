@@ -134,6 +134,47 @@ fn a_name_from_no_import_is_an_error_only_when_several_have_it() {
     assert!(errors("part def Plant { part m : Pump; }").is_empty());
 }
 
+/// The path stands in a report where the analysis wrote its own name for a definition: also at the
+/// start of a line, after the package, as a key, and next to other marks.
+#[test]
+fn a_report_has_the_paths_of_the_names() {
+    let m = model(TWO_MOTORS);
+    let report = sysml_ir::scope::analyze(&m, |m| {
+        let left = m.packages.iter().find(|p| p.name == "Left").unwrap();
+        let names = left.members.iter().filter_map(|member| match member {
+            sysml_ir::PackageMember::PartDef(d) if d.name.ends_with("Motor") => Some(&d.name),
+            _ => None,
+        });
+        let name = names.last().unwrap();
+        assert_ne!(name, "Motor");
+        let text = format!("- a\n{name}.mass, Left::{name}; not my{name}");
+        std::collections::BTreeMap::from([(name.clone(), text)])
+    });
+    let (key, text) = report.first_key_value().unwrap();
+    assert_eq!(key, "Left::Motor");
+    let start = "- a\nLeft::Motor.mass, Left::Motor; not my";
+    assert!(text.starts_with(start), "{text}");
+    assert!(!text.ends_with("Left::Motor"), "{text}");
+}
+
+/// Each module of the generated Rust imports what it uses of the others, and nothing else.
+#[test]
+fn a_module_imports_what_it_uses() {
+    let report = lift(&[
+        "package Parts { part def Motor; part def Fan; part def Screw; }
+        package Car {
+            part def Wheel;
+            part def Axle { part w : Wheel; part m : Parts::Motor; }
+            package Inside { part def Seat { part s : Parts::Screw; } }
+        }",
+    ]);
+    let rust = sysml_lift::generate_rust_dsl(&report.model, &Default::default());
+    let of_parts = |l: &&str| l.contains("use crate::parts::");
+    let imports: Vec<_> = rust.lines().map(str::trim).filter(of_parts).collect();
+    let expected = ["use crate::parts::Motor;", "use crate::parts::Screw;"];
+    assert_eq!(imports, expected, "{rust}");
+}
+
 #[test]
 fn an_analysis_of_a_prepared_model_changes_nothing_more() {
     let m = model(TWO_MOTORS);

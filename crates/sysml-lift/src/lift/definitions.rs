@@ -567,13 +567,8 @@ impl LifterCtx {
 }
 
 fn analysis_param(u: &ast::Usage) -> AnalysisParam {
-    let (value, unit) = match u.value.as_ref().map(|v| &v.expr.kind) {
-        Some(ast::ExprKind::Bracket { target, arg }) if is_unit(arg) => (
-            Some(formula(target)),
-            Some(clean_lifted_unit(&print_expr_source(arg, Dialect::Sysml))),
-        ),
-        _ => (value_of(u), None),
-    };
+    let value = u.value.as_ref().map(|v| value_and_unit(&v.expr));
+    let (value, unit) = value.map_or((None, None), |(value, unit)| (Some(value), unit));
     AnalysisParam {
         direction: u.prefix.direction.map(lift_direction),
         name: name_of(&u.declaration.id).unwrap_or_default(),

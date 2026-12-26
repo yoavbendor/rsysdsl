@@ -18,7 +18,7 @@ sysml-analyze/src/lint.rs collect_nonlib_reqs 106
 sysml-analyze/src/lint.rs count_attribute_findings 64
 sysml-analyze/src/lint.rs orphan_part_findings 74
 sysml-analyze/src/lint.rs part_reuse_findings 143
-sysml-analyze/src/lint.rs readability_findings 125
+sysml-analyze/src/lint.rs readability_findings 105
 sysml-analyze/src/lint.rs render_lint_markdown 73
 sysml-analyze/src/lint.rs requirement_coherence_findings 156
 sysml-analyze/src/lint.rs state_machine_findings 94

@@ -12,6 +12,8 @@ mod inner;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value;
+
 use crate::names::{bare, last, path_as_name, segments, unquoted};
 use crate::rust_names::Meanings;
 use crate::scope_visit::{visit, Place};
@@ -27,6 +29,8 @@ pub struct Scoped<'a> {
     pub ambiguous: Vec<String>,
     /// The definitions that were renamed: full path and new name.
     renamed: BTreeMap<String, String>,
+    /// The same by the new name.
+    paths: BTreeMap<String, String>,
 }
 
 /// `model` with a name of its own for every definition; the same model when it is so already.
@@ -53,6 +57,7 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
             model: Cow::Borrowed(model),
             ambiguous: Vec::new(),
             renamed,
+            paths: BTreeMap::new(),
         };
     }
     let mut ambiguous = Vec::new();
@@ -71,9 +76,11 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
     });
     ambiguous.sort();
     ambiguous.dedup();
+    let by_name = |(path, name): (&String, &String)| (name.clone(), path.clone());
     Scoped {
         model: Cow::Owned(copy),
         ambiguous,
+        paths: renamed.iter().map(by_name).collect(),
         renamed,
     }
 }
@@ -134,24 +141,50 @@ where
     if scoped.renamed.is_empty() {
         return report;
     }
-    let text = serde_json::to_string(&report).map(|t| scoped.readable(&t));
-    text.and_then(|t| serde_json::from_str(&t))
-        .unwrap_or(report)
+    let value = serde_json::to_value(&report).map(|v| scoped.readable_value(v));
+    value.and_then(serde_json::from_value).unwrap_or(report)
 }
 
 impl Scoped<'_> {
     /// `text` of a report with `Left::Motor` in place of the new name.
     pub fn readable(&self, text: &str) -> String {
-        let mut renamed: Vec<_> = self.renamed.iter().collect();
-        renamed.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
-        let mut text = text.to_string();
-        for (path, name) in renamed {
-            if let Some(scope) = parent(path).filter(|p| !p.is_empty()) {
-                text = text.replace(&format!("{scope}::{name}"), path);
+        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find(is_word) {
+            let end = rest[start..].find(|c| !is_word(c));
+            let (before, tail) = rest.split_at(start);
+            let (word, after) = tail.split_at(end.unwrap_or(tail.len()));
+            out += before;
+            match self.paths.get(word) {
+                Some(path) => {
+                    let scope = parent(path).filter(|p| !p.is_empty());
+                    // `Left::` can stand before it already.
+                    let start = scope.and_then(|s| out.strip_suffix("::")?.strip_suffix(s));
+                    if let Some(length) = start.map(str::len) {
+                        out.truncate(length);
+                    }
+                    out += path;
+                }
+                None => out += word,
             }
-            text = text.replace(name, path);
+            rest = after;
         }
-        text
+        out + rest
+    }
+
+    /// [`Self::readable`] for every text in `value`.
+    fn readable_value(&self, value: Value) -> Value {
+        let each = |v| self.readable_value(v);
+        match value {
+            Value::String(text) => Value::String(self.readable(&text)),
+            Value::Array(list) => list.into_iter().map(each).collect(),
+            Value::Object(fields) => {
+                let fields = fields.into_iter();
+                fields.map(|(k, v)| (self.readable(&k), each(v))).collect()
+            }
+            other => other,
+        }
     }
 
     /// The name in [`Self::model`] of the definition that a user calls `name`.

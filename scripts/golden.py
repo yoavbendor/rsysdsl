@@ -9,8 +9,9 @@ A cleanup must change none of it, byte for byte. A change that is meant to alter
   golden/network/*         check, element graph and run summary of the reference network, and
                            the run summaries of the models of `examples/network_live`
   golden/hashes.txt        SHA-256 of outputs too long to keep (lifted Rust, viewer pages, run logs)
-  golden/instructions.json instructions of our own code in three typical runs (`--instructions`; needs
-                           valgrind and the pinned compiler's release build), within 3 %
+  golden/instructions.json instructions of our own code in typical runs and with large models
+                           (`--instructions`; needs valgrind and the pinned compiler's release
+                           build), within 3 %
 
 Usage: scripts/golden.py [--write] [--instructions]     (builds the release binaries it runs)
 """
@@ -47,10 +48,25 @@ INSTRUCTION_RUNS = {
     "audit": ["audit", "--files", "golden/dishwasher/model.sysml", "--stdlib", "--strict"],
     "net-sim": ["net-sim", NETWORK, "--set", "sim.duration=0.2 [s]"],
     "net-check": ["net-check", "{large}"],
+    "audit, many elements": ["audit", "{many}"],
+    "lift, many elements": ["lift", "{many}"],
 }
 # 32 cameras behind six switches: what the buffer bounds cost on a network of a real size.
 LARGE = ["net-config", "--sensors", "32", "--switches", "6", "--topology", "tree", "--ecus", "2"]
 TOLERANCE = 0.03
+
+
+def many_elements(count: int = 500) -> str:
+    """A model with `count` of everything. Work that is done again for each of them for all the others
+    shows here, and not in the examples."""
+    each = """
+    requirement def R{i} {{ attribute m; doc /* Part {i} shall last. */ }}
+    part def S{i} {{ attribute a = {i}; part inner : S{next}; satisfy requirement : R{i} {{ :>> m = a; }} }}
+    verification def V{i} {{ objective {{ verify requirement : R{i}; }} }}
+    package Q{i} {{ part def Same; part def User {{ part one : Same; }} }}"""
+    ends = "\n".join(f"part p{i} : S{i}; connection c{i} connect p{i}.inner to hub;" for i in range(count))
+    every = "".join(each.format(i=i, next=i + 1) for i in range(count))
+    return f"package Many {{ {every}\npart def S{count};\npart def All {{ part hub : S0; {ends} }} }}\n"
 
 
 def build() -> tuple:
@@ -157,10 +173,12 @@ def instructions(tool: Path) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         large = Path(tmp) / "large.sysml"
         run([tool, *LARGE, "-o", large])
+        many = Path(tmp) / "many.sysml"
+        many.write_text(many_elements())
 
         def count(name: str) -> int:
-            args = [a.replace("{large}", str(large)) for a in INSTRUCTION_RUNS[name]]
-            profile = Path(tmp) / f"{name}.callgrind"
+            args = [a.format(large=large, many=many) for a in INSTRUCTION_RUNS[name]]
+            profile = Path(tmp) / f"{name.replace(' ', '')}.callgrind"
             run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={profile}", tool, *args])
             return own_instructions(profile.read_text(), str(tool))
 
@@ -192,7 +210,7 @@ def own_instructions(profile: str, binary: str) -> int:
 def compare_instructions(new: dict) -> list:
     old = json.loads((GOLDEN / "instructions.json").read_text())
     return [f"{name}: {new[name]:,} instructions, the record has {old[name]:,} ({new[name] / old[name] - 1:+.1%})"
-            for name in old if abs(new[name] / old[name] - 1) > TOLERANCE]
+            for name in new if abs(new[name] / old[name] - 1) > TOLERANCE]
 
 
 def main() -> int:

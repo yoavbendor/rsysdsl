@@ -301,7 +301,6 @@ fn two_details_come_back_or_are_reported() {
         " = 5511",
     ];
     let bodies = [
-        ";",
         " { doc /* D */ }",
         " { attribute x = 6611; }",
         " { :>> x = 6; }",
@@ -309,15 +308,16 @@ fn two_details_come_back_or_are_reported() {
         " { perform x; }",
         " { action x : X; }",
     ];
+    let words = ["variant", "snapshot", "end", "ref", "individual", "private"];
     let mut members = Vec::new();
     for (i, first) in heads.iter().enumerate() {
-        for body in bodies {
-            let both = heads[i..].iter().filter(|second| *second != first);
-            members.extend(both.map(|second| format!("~ n{first}{second}{body}")));
-        }
-        for word in ["variant", "snapshot", "end", "ref", "individual", "private"] {
-            members.push(format!("{word} ~ n{first};"));
-        }
+        members.extend(
+            heads[i + 1..]
+                .iter()
+                .map(|second| format!("~ n{first}{second};")),
+        );
+        members.extend(bodies.iter().map(|body| format!("~ n{first}{body}")));
+        members.extend(words.iter().map(|word| format!("{word} ~ n{first};")));
     }
     check_details(&members, 1000);
 }
@@ -397,6 +397,32 @@ fn a_bare_subset_belongs_to_the_member_before() {
 /// Statements that are more than a declaration: each capital letter, number and small word must come back
 /// or be reported.
 const STATEMENTS: &[(&str, &[&str])] = &[
+    (
+        "package P { verification def Q { @ } }",
+        &[
+            "objective : T;",
+            "objective O : T { }",
+            "objective { verify requirement : T; }",
+            "objective { verify X : T; }",
+        ],
+    ),
+    (
+        "package P { requirement def Q { @ } }",
+        &[
+            "require constraint { X > 1 }",
+            "require constraint C { X > 1 }",
+            "require constraint : T { X > 1 }",
+            "assume constraint : T { X > 1 }",
+        ],
+    ),
+    (
+        "package P { part def Q { @ } }",
+        &[
+            "assert constraint : T { X > 1 }",
+            "satisfy requirement : T;",
+            "satisfy X : T;",
+        ],
+    ),
     (
         "package P { action def Q { @ } }",
         &[
@@ -546,6 +572,8 @@ const STATEMENTS: &[(&str, &[&str])] = &[
             "#refinement dependency A to B;",
             "#refinement #Meta dependency A to B;",
             "#refinement dependency N from A to B;",
+            "#refinement dependency A to B, C;",
+            "#refinement dependency A, C to B;",
             "dependency A to B, C;",
         ],
     ),

@@ -220,3 +220,57 @@ fn what_is_lifted_is_written() {
         assert!(diff.fidelity_ok, "{fields:#?}\n{}", written[0].1);
     }
 }
+
+/// `-1 [ms]` is a number and its unit, as `1 [ms]` is. A sum is neither.
+#[test]
+fn a_negative_number_keeps_its_unit() {
+    for (value, expected) in [
+        ("1 [ms]", ("1", Some("ms"))),
+        ("-1 [ms]", ("-1", Some("ms"))),
+        ("-40.5 [degC]", ("-40.5", Some("degC"))),
+        ("(a + b) [ms]", ("a + b", Some("ms"))),
+        ("-(a + b) [ms]", ("-(a + b) [ms]", None)),
+        ("1 [ms] + 2 [s]", ("1 [ms] + 2 [s]", None)),
+    ] {
+        let text = format!("package P {{ part def D {{ attribute x = {value}; }} }}");
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+        let sysml_ir::PackageMember::PartDef(d) = &report.model.packages[0].members[0] else {
+            panic!("{:?}", report.model);
+        };
+        let x = &d.attributes[0];
+        let found = (x.value.as_deref().unwrap(), x.unit.as_deref());
+        assert_eq!(found, expected, "{value}");
+    }
+}
+
+/// What the model has a place for is not reported.
+#[test]
+fn what_is_read_is_not_reported() {
+    for member in [
+        "part def Q { satisfy requirement : R { attribute :>> m = a; } }",
+        "part def Q { satisfy requirement : R { attribute :>> m { @SysmlStdBudgets::BudgetTotal { role = \"mass\"; } } } }",
+        "part def Q { individual part x : R; ref part y : R; part z : R[2] ordered; }",
+    ] {
+        let text = format!("package P {{ {member} }}");
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text)]);
+        assert!(report.unsupported.is_empty(), "{member}: {:?}", report.unsupported);
+    }
+}
+
+/// What is not read at all is reported once, not again for each of its words.
+#[test]
+fn an_element_that_is_not_read_is_reported_once() {
+    for place in [
+        "action def Q { action H { @ } }",
+        "action def Q { if true { @ } }",
+        "action def Q { while true { @ } }",
+        "state def Q { state H { @ } }",
+    ] {
+        for member in ["x default = 1;", "x := 1;", "x ::> y;", ":>> x[2] := 1;"] {
+            let text = format!("package P {{ {} }}", place.replace('@', member));
+            let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text.clone())]);
+            let kinds: Vec<_> = report.unsupported.iter().map(|u| &u.kind).collect();
+            assert_eq!(kinds, ["usage:Default"], "{text}");
+        }
+    }
+}

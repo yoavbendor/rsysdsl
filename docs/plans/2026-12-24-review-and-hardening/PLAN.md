@@ -211,6 +211,8 @@ Undoing 1.1 or 1.4 is caught by the tests of refused models (`mixed_units_*`, `w
 Of 825 bugs planted in the five files, 31 go unnoticed, because they change only speed or nothing at all. The
 reason stands beside each. One more needed a test; writing it showed a real loss:
 `do action stop ::> halt { in x = 1; }` in a transition came back as `do halt`. Fixed on 2026-12-25.
+Of 158 in the software rules, 40 went unnoticed at first. The rules were right, but one test for them showed
+that `-1 [ms]` was read as -1 s, and `1 [kg] + 2 [kg]` as 1. Fixed on 2026-12-25.
 
 `scripts/planted-bugs.py` holds the list of files. CI runs an eighth of it every
 week, in two halves at the same time, not every night as planned: a night would cost more minutes than the rest of the CI together.
@@ -297,8 +299,8 @@ Status on 2026-12-24: all six steps are done.
   out of it: what the ends of a connection are connected to when they stand in its `{ .. }`, the third end, the direction,
   number and documentation of items, requirements inside parts, the values in a package-level `satisfy`. They are
   closed as well. Words that the model has no place for, such as `derived`, are now reported.
-  Since then two tests try every kind of element with every detail and every word that can stand on it (5,436
-  short texts, and 3,020 for the words): each comes back, or is reported.
+  Since then two tests try every kind of element with every detail and every word that can stand on it (some
+  thousand short texts): each comes back, or is reported.
 
 ### Phase 5: performance, once meaning is settled
 
@@ -316,10 +318,15 @@ release build. Each result is recorded, and CI fails if it gets worse.
 | strict check of the dishwasher | 0.5 s | 0.25 s | the parser's cache dropped the prepared OMG library without a message |
 | a system model after an edit, `rsysdsl check` | 1.3 s, on a busy machine | 0.7 s | the parser's cache, as above |
 | a network after an edit, `net-watch --once` | not measured | 1 s | compile, check and a run of 1 s |
+| `audit`, 4,000 requirements | 82 s | 0.9 s | what a reference means is in one table, not searched again for each requirement |
+| `lint`, 4,000 parts one in another | 24 s | 0.8 s | the depth of a part is found once |
+| `lift`, 4,000 connections in one part | 11.5 s | 0.03 s | the part is not copied for each end |
+
+The last three are made-up models, 4,000 of one thing. No example was large enough to show it.
 
 The simulator needs about 2,600 instructions per event. The browser module is 5,809 KiB; CI allows 5,900.
-CI also fails when one of the three recorded runs in `golden/instructions.json` changes by more than 3%, up or
-down. Compile time is not guarded: it varies too much between CI machines. The first build of a new model
+CI also fails when one of the recorded runs in `golden/instructions.json` changes by more than 3%, up or
+down; two of them read a model with 500 of everything. Compile time is not guarded: it varies too much between CI machines. The first build of a new model
 crate takes one to two minutes.
 
 ## 5. "We do not trust code no human reviewed"

@@ -120,12 +120,37 @@ fn blast_radius(
             }
         }
         [target] => impact(model, &idx, target, report),
-        ref several => ambiguous(several, report),
+        ref several => {
+            let matches = several.iter().map(|i| idx.reqs[*i].key());
+            ambiguous(listed(matches.collect()), report)
+        }
     }
 }
 
-fn ambiguous(matches: &[TargetReq<'_>], report: BlastRadiusReport) -> BlastRadiusReport {
-    let names = listed(matches.iter().map(TargetReq::key).collect());
+/// What the gates of the audit ask about a requirement.
+#[derive(Clone, Copy)]
+pub(crate) struct Coupling {
+    /// As [`BlastRadiusReport::design_coupled`].
+    pub is_coupled: bool,
+    pub is_refined: bool,
+}
+
+/// By `Package::Name`: the [`Coupling`] of every requirement of `model`, whose names are unique.
+pub(crate) fn couplings(model: &Model) -> BTreeMap<String, Coupling> {
+    let idx = index_model(model);
+    let coupled = search(&idx, |_| true, &part_types(&idx)).coupled;
+    let of = |(i, req): (usize, &Requirement<'_>)| {
+        let targets = with_refinements(&idx, i);
+        let coupling = Coupling {
+            is_coupled: targets.iter().any(|t| coupled.contains(t)),
+            is_refined: targets.len() > 1,
+        };
+        (req.key(), coupling)
+    };
+    idx.reqs.iter().enumerate().map(of).collect()
+}
+
+fn ambiguous(names: Vec<String>, report: BlastRadiusReport) -> BlastRadiusReport {
     let note = format!(
         "ambiguous requirement query `{}` matched {} requirements ({}); disambiguate with `<Package>::<Name>` or a unique requirement ID",
         report.query,
@@ -147,20 +172,16 @@ fn listed<T>(set: BTreeSet<T>) -> Vec<T> {
 fn impact(
     model: &Model,
     idx: &IndexedModel<'_>,
-    target: TargetReq<'_>,
+    target: usize,
     report: BlastRadiusReport,
 ) -> BlastRadiusReport {
-    let type_of = |pu: &PartUsage| {
-        let ty = last_bare(pu.type_names.first()?);
-        Some((pu.name.clone()?, ty.to_string()))
-    };
-    let part_types = idx.pkg_part_usages.iter();
-    let part_types: Names = part_types.filter_map(|(_, pu)| type_of(pu)).collect();
+    let part_types = part_types(idx);
     let targets = with_refinements(idx, target);
-    let hits = search(idx, &targets, &part_types);
+    let hits = search(idx, |i| targets.contains(&i), &part_types);
     let reach = Reach::new(idx, &hits.part_defs, &part_types);
     let (logic_statements, logically_coupled) = logic(idx, &targets);
-    let refinements = targets[1..].iter().map(|t| t.def.name.clone());
+    let refinements = targets[1..].iter().map(|t| idx.reqs[*t].def.name.clone());
+    let target = &idx.reqs[target];
     let id = target.def.short_name.as_ref().unwrap_or(&target.def.name);
     let mut report = BlastRadiusReport {
         found: true,
@@ -230,46 +251,43 @@ fn upstream(target: &RequirementDef) -> BTreeSet<String> {
     refined.chain(target.specializes.iter().cloned()).collect()
 }
 
+/// The type of each part of a package.
+fn part_types(idx: &IndexedModel<'_>) -> Names {
+    let type_of = |pu: &PartUsage| {
+        let ty = last_bare(pu.type_names.first()?);
+        Some((pu.name.clone()?, ty.to_string()))
+    };
+    let parts = idx.pkg_part_usages.iter();
+    parts.filter_map(|(_, pu)| type_of(pu)).collect()
+}
+
 /// `target`, then the requirements that refine it, directly or through others.
-fn with_refinements<'a>(idx: &'a IndexedModel<'a>, target: TargetReq<'a>) -> Vec<TargetReq<'a>> {
-    let mut seen = BTreeSet::from([target.key()]);
+fn with_refinements(idx: &IndexedModel<'_>, target: usize) -> Vec<usize> {
+    let mut seen = BTreeSet::from([target]);
     let mut out = vec![target];
     let mut next = 0;
-    while let Some(cur) = out.get(next).copied() {
+    while let Some(&cur) = out.get(next) {
         next += 1;
-        for (pkg_name, qpkg, def) in &idx.req_defs {
-            let names = &idx.pkg_usage_maps[qpkg];
-            let is_cur = |name: &str| cur.matches_ref(name, names, &idx.global_usage_map);
-            let child = TargetReq {
-                pkg_name,
-                qpkg,
-                def,
-            };
-            if (def.refinements.iter().any(|r| is_cur(&r.supplier))
-                || def.specializes.iter().any(|s| is_cur(s)))
-                && seen.insert(child.key())
-            {
-                out.push(child);
-            }
-        }
+        out.extend(idx.refined_by[cur].iter().filter(|i| seen.insert(**i)));
     }
     out
 }
 
 /// The `Logic:` lines of the requirements, and the others that share a word with those.
-fn logic(idx: &IndexedModel<'_>, targets: &[TargetReq<'_>]) -> (Vec<String>, BTreeSet<String>) {
+fn logic(idx: &IndexedModel<'_>, targets: &[usize]) -> (Vec<String>, BTreeSet<String>) {
     let lines = |def: &RequirementDef| extract_logic_lines(def.doc.as_deref());
-    let statements = listed(targets.iter().flat_map(|t| lines(t.def)).collect());
+    let statements = listed(
+        targets
+            .iter()
+            .flat_map(|t| lines(idx.reqs[*t].def))
+            .collect(),
+    );
     let (predicates, terms) = extract_logic_symbols(&statements);
-    let is_target = |qpkg: &str, def: &RequirementDef| {
-        let mut targets = targets.iter();
-        targets.any(|t| t.qpkg == qpkg && t.def.name == def.name)
-    };
     let mut coupled = BTreeSet::new();
-    for (_, qpkg, other) in &idx.req_defs {
+    for (i, Requirement { def: other, .. }) in idx.reqs.iter().enumerate() {
         let (its_predicates, its_terms) = extract_logic_symbols(&lines(other));
         let shares = !predicates.is_disjoint(&its_predicates) || !terms.is_disjoint(&its_terms);
-        if shares && !is_target(qpkg, other) {
+        if shares && !targets.contains(&i) {
             coupled.insert(match &other.short_name {
                 Some(short) => format!("{short} ({})", other.name),
                 None => other.name.clone(),
@@ -637,6 +655,43 @@ mod tests {
         let md = render_blast_radius_markdown(&report);
         assert!(md.contains("REQ-BRK-1"));
         assert!(md.contains("SedanProduct"));
+    }
+
+    /// The short answer for all requirements at once is the one of the report for each of them.
+    #[test]
+    fn couplings_agree_with_the_reports() {
+        let text = "package P {
+            requirement def Bound { attribute m; } requirement def Tested; requirement def Loose;
+            requirement def <'R-1'> Refined;
+            requirement def Child { #refinement dependency Child to 'R-1'; }
+            requirement def Grandchild { #refinement dependency Grandchild to Child; }
+            requirement def Special :> Loose; requirement def Total { attribute m; }
+            requirement used : Tested;
+            part def Q { attribute a = 1;
+                satisfy requirement : Bound { attribute :>> m = a; }
+                satisfy requirement : Loose; satisfy requirement : Special;
+                satisfy requirement : Grandchild { attribute :>> m = a; }
+                satisfy requirement : Total { attribute :>> m {
+                    @SysmlStdBudgets::BudgetTotal { role = \"mass\"; } } } }
+            verification def V { objective { verify requirement : used; } }
+        } package Other { requirement def LOOSE; requirement def Tested2; }";
+        let report = sysml_lift::lift_sysml_units(&[("m.sysml".into(), text.into())]);
+        assert!(report.parse_errors.is_empty(), "{:?}", report.parse_errors);
+        assert!(report.unsupported.is_empty(), "{:?}", report.unsupported);
+        let couplings = couplings(&report.model);
+        let coupled = couplings.iter().filter(|(_, c)| c.is_coupled);
+        let coupled: Vec<_> = coupled
+            .map(|(name, _)| name.trim_start_matches("P::"))
+            .collect();
+        let expected = ["Bound", "Child", "Grandchild", "Refined", "Tested", "Total"];
+        assert_eq!(coupled, expected);
+        for (name, coupling) in couplings.iter().filter(|(name, _)| *name != "Other::LOOSE") {
+            let report = compute_blast_radius("", &report.model, name);
+            assert!(report.found, "{name}");
+            assert_eq!(coupling.is_coupled, report.design_coupled, "{name}");
+            let is_refined = !report.refined_by_downstream.is_empty();
+            assert_eq!(coupling.is_refined, is_refined, "{name}");
+        }
     }
 
     #[test]
