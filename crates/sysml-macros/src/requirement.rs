@@ -306,7 +306,7 @@ pub fn expand_requirement(args: TokenStream, mut item: ItemStruct) -> syn::Resul
     let sysml_name = extract_sysml_name_override(&item.attrs)?
         .or_else(|| kv.get_str("name"))
         .unwrap_or_else(|| item.ident.to_string());
-    let default_impl = build_auto_default_impl(&item)?;
+    let default_impl = build_auto_default_impl(&mut item)?;
     ensure_default_derives(&mut item, false);
     let field_table = crate::units_check::sysml_fields_impl(&item.ident, &item.fields)?;
 

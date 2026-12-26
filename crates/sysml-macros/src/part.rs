@@ -140,7 +140,7 @@ pub fn expand_part_with(
         attrs.specializes.extend(values.bases);
         values.impls
     } else {
-        build_auto_default_impl(&item)?
+        build_auto_default_impl(&mut item)?
     };
     ensure_default_derives(&mut item, false);
     let field_table = crate::units_check::sysml_fields_impl(&ident, &item.fields)?;

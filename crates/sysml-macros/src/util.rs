@@ -836,13 +836,46 @@ pub fn has_derive_default(attrs: &[Attribute]) -> bool {
     false
 }
 
-/// Auto-generates `impl Default for #ident` from `#[sysml::attr(value = "...", default = "...", unit = "...")]`
-/// metadata whenever `#[derive(Default)]` is NOT explicitly present on a named-field struct.
+/// Whether the field says what it starts with: a value, an open value (NaN), or a quantity's unit.
+fn states_a_start(field: &syn::Field) -> syn::Result<bool> {
+    let kv = crate::def::args_with_body(&field.attrs, "attr")?;
+    let given = ["value", "default"]
+        .iter()
+        .any(|k| kv.get_str(k).is_some() || kv.get_path(k).is_some());
+    let open = kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
+    Ok(given || open || (is_quantity_type(&field.ty) && kv.get_str("unit").is_some()))
+}
+
+/// Takes `Default` out of the struct's `#[derive(...)]` lists; the other derives stay.
+fn remove_derive_default(attrs: &mut [Attribute]) -> syn::Result<()> {
+    type Paths = syn::punctuated::Punctuated<syn::Path, syn::Token![,]>;
+    for attr in attrs.iter_mut().filter(|a| a.path().is_ident("derive")) {
+        let kept: Paths = attr
+            .parse_args_with(Paths::parse_terminated)?
+            .into_iter()
+            .filter(|p| p.segments.last().is_some_and(|s| s.ident != "Default"))
+            .collect();
+        *attr = syn::parse_quote!(#[derive(#kept)]);
+    }
+    Ok(())
+}
+
+/// Auto-generates `impl Default for #ident` from `#[sysml::attr(value = "...", default = "...", unit = "...")]`.
+///
+/// A `#[derive(Default)]` stays only when no field states what it starts with. Rust's derive would
+/// start a stated 68 °C at 0 and an open value at 0 instead of NaN, so it is taken out otherwise.
 ///
 /// Works in both `std` and `#![no_std]` crates.
-pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStream> {
+pub fn build_auto_default_impl(item: &mut syn::ItemStruct) -> syn::Result<TokenStream> {
     if has_derive_default(&item.attrs) {
-        return Ok(quote!());
+        let mut stated = false;
+        for field in item.fields.iter().filter(|f| f.ident.is_some()) {
+            stated |= states_a_start(field)?;
+        }
+        if !stated {
+            return Ok(quote!());
+        }
+        remove_derive_default(&mut item.attrs)?;
     }
     let syn::Fields::Named(fields) = &item.fields else {
         return Ok(quote!());
@@ -917,11 +950,12 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
                 }
             } else if is_prim_ident(&field.ty, "String") {
                 has_any_literal_default = true;
-                let unquoted = trimmed
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .unwrap_or(trimmed);
-                quote!(::std::string::String::from(#unquoted))
+                let text = unquoted(trimmed);
+                quote!(::std::string::String::from(#text))
+            } else if is_str_ref(&field.ty) {
+                has_any_literal_default = true;
+                let text = unquoted(trimmed);
+                quote!(#text)
             } else {
                 quote!(::core::default::Default::default())
             }
@@ -946,6 +980,17 @@ pub fn build_auto_default_impl(item: &syn::ItemStruct) -> syn::Result<TokenStrea
             }
         }
     })
+}
+
+/// The text of a string value, without the quotes of a SysML literal.
+fn unquoted(text: &str) -> &str {
+    text.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text)
+}
+
+fn is_str_ref(ty: &Type) -> bool {
+    matches!(ty, Type::Reference(r) if is_prim_ident(&r.elem, "str"))
 }
 
 pub fn is_quantity_type(ty: &Type) -> bool {
