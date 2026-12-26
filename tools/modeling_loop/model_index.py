@@ -31,8 +31,11 @@ VERB = re.compile(r"^(perform|exhibit|satisfy|verify|include)\s+(?:action|state|
                   r"(\w+)?\s*(?::\s*([\w:]+))?")
 CONNECT = re.compile(r"^(?:connect|interface|flow|connection|message|bind)\b.*?\b(?:connect\s+)?"
                      r"([\w.]+)\s+to\s+([\w.]+)")
-TRANSITION = re.compile(r"^transition\s+(?:\w+\s+)?first\s+(\w+)(?:\s+accept\s+(?:\w+\s*:\s*)?([\w:]+))?"
+TRANSITION = re.compile(r"^transition\s+(?:\w+\s+)?first\s+(\w+)"
+                        r"(?:\s+accept\s+((?:after|when)\s+.+?|(?:\w+\s*:\s*)?[\w:]+))?"
                         r"(?:\s+if\s+(.+?))?(?:\s+do\s+.+?)?\s+then\s+(\w+)")
+# `transition ... do action a : A { in x = y; } then b`: the arguments of the effect stand between it and its target
+EFFECT_ARGUMENTS = re.compile(r"^(\s*transition\b[^\n{]*)\{[^{}]*\}\s*then\b", re.M)
 SUCCESSION = re.compile(r"^(?:succession\s+)?first\s+([\w.]+)\s+then\s+([\w.]+)")
 THEN = re.compile(r"^then\s+(\w+)\s*;")
 
@@ -51,7 +54,7 @@ def index(text: str) -> dict:
     elements = base["elements"]
     stack: list[dict] = []
     pkg = ""
-    for raw in masked.splitlines():
+    for raw in EFFECT_ARGUMENTS.sub(r"\1then", masked).splitlines():
         line = re.sub(r"/\*#\d+\*/", "", raw).strip()
         owner = next((s["el"] for s in reversed(stack) if s.get("el") is not None), None)
         m = DEF.match(line)
@@ -94,7 +97,8 @@ def index(text: str) -> dict:
 def _usage(el: dict, line: str, stack: list[dict]) -> None:
     """Record one statement inside a definition."""
     if t := TRANSITION.match(line):
-        el["transitions"].append({"from": t.group(1), "trigger": t.group(2) or "", "guard": (t.group(3) or "").strip(),
+        trigger = re.sub(r"^\w+\s*:\s*", "", t.group(2) or "")  # `payload : Pressed` is triggered by Pressed
+        el["transitions"].append({"from": t.group(1), "trigger": trigger, "guard": (t.group(3) or "").strip(),
                                   "to": t.group(4)})
         return
     if s := SUCCESSION.match(line):
