@@ -10,11 +10,6 @@ library package SysmlStdNet {
     private import Time::*;
     private import Metaobjects::SemanticMetadata;
 
-    enum def ServoState { enum unlocked; enum locking; enum locked; enum holdover; }
-
-    part def ClockServo {
-        attribute servoState : ServoState default ServoState::unlocked;
-    }
     part def PtpClock :> Clock {
         /* A further clock of an end station: the name of the port it is tied to. */
         attribute ethPort : String[0..1];

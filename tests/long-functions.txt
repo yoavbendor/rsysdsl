@@ -79,7 +79,6 @@ sysml-macros/src/product_line.rs PlArgs::parse 66
 sysml-macros/src/product_line.rs expand 173
 sysml-macros/src/units_check.rs budget_role 65
 sysml-macros/src/units_check.rs require_unit_decl 76
-sysml-macros/src/util.rs analyze_rust_type 62
 sysml-macros/src/values.rs expand_choice 182
 sysml-macros/src/values.rs expand_def 83
 sysml-macros/src/values.rs expand_struct 162
@@ -120,7 +119,6 @@ sysml-net/src/sim/mcast.rs NetSim::build_multicast 139
 sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 141
 sysml-net/src/sim/pipeline.rs validate 185
 sysml-net/src/sim/ptp.rs NetSim::on_ptp_rx 110
-sysml-net/src/sim/ptp.rs NetSim::servo_update 71
 sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
 sysml-net/src/sim/transmit.rs NetSim::enqueue 127
 sysml-net/src/sim/transmit.rs NetSim::on_group_release 85

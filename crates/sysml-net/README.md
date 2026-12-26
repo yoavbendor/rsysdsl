@@ -96,6 +96,9 @@ The `--set` path is relative to the system part. Its first segment may be a glob
   - Two-step Sync/Follow_Up from the static grandmaster.
   - Time-aware bridges correct for residence time and rate ratio. Transparent bridges forward gPTP like data, so their queueing becomes time error.
   - A PI servo with the `unlocked → locking → locked → holdover` state machine and the sync receipt timeout.
+    The law and the states are in the model (`ServoLoop`, `SteerClock`, `ServoState` in `SysmlStdNet`), and
+    the simulator runs those: change them in `src/net/vocabulary.rs` and both change
+    (`tests/servo_model.rs`).
   - asCapable: static by default (`asCapableStatic`, the automotive profile). Set it false for 802.1AS behaviour: a port carries Sync only after Pdelay has measured it within `neighborPropDelayThresh` (upstream: Sync is taken; downstream: Sync is sent), and stops after more than `allowedLostResponses` lost responses in a row (`<port>.asCapable`). `neighborRateRatioWindow` sets how many Pdelay exchanges the rate ratio spans.
   - The fixed roles above are the automotive profile (`AutomotiveGptpProfile`, the default): no
     Announce and no best-clock selection. `StandardGptpProfile` has the 802.1AS defaults; its
@@ -165,7 +168,7 @@ Every state is registered under its SysML path, for example:
 |---|---|
 | `<sys>.<node>.clock.trueOffsetFromGm` | s (ground truth) |
 | `<sys>.<node>.clock.measuredOffset`, `.rateRatio`, `.freqAdjPpm`, `.syncCount` | |
-| `<sys>.<node>.clock.servo.servoState`, `.integralPpm` | enum, ppm |
+| `<sys>.<node>.clock.servo.servoState`, `.integralPpm` | enum, ppm (the state and `integralPpm` of `ServoLoop`) |
 | `<sys>.<node>.<port>.meanLinkDelay`, `.neighborRateRatio`, `.pdelayLost` | |
 | `<sys>.<node>.egress[<port>].queues[q].occupancy`, `.frames`, `.drops` | B, count |
 | `<sys>.<node>.egress[<port>].txBusy`, `.linkErrors` | |

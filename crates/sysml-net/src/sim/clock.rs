@@ -1,6 +1,8 @@
 //! Random draws and clocks: an oscillator that drifts, read with resolution and jitter.
 
 use super::*;
+use crate::net::vocabulary::net_vocabulary::{ServoLoop, ServoState};
+use sysml_dsl::core_contracts::{Machine, StepOutcome, SysmlItemCore};
 
 /// SplitMix64, seeded from (run seed, entity path): adding an entity never reshuffles another.
 #[derive(Debug, Clone)]
@@ -125,11 +127,40 @@ pub(super) fn oscillator(c: &PtpClock, rng: &mut Rng) -> (Clock, f64) {
     (osc, drawn_drift)
 }
 
+/// The servo of one clock in one domain. What it does is in the model: [`ServoLoop`],
+/// [`ServoState`] and their actions.
 #[derive(Debug, Clone)]
 pub(super) struct Servo {
-    pub(super) spec: ClockServo,
-    pub(super) state: usize,
-    pub(super) integral_ppm: f64,
-    pub(super) consecutive_in_lock: u32,
+    pub(super) run: ServoLoop,
+    machine: Machine<ServoState>,
     pub(super) last_sync_t: Option<u64>,
+}
+
+impl Servo {
+    pub(super) fn new(settings: &ClockServo) -> Self {
+        Self {
+            run: ServoLoop {
+                settings: settings.clone(),
+                integral_ppm: 0.0,
+                offset_removed: 0.0,
+                consecutive_in_lock: 0,
+            },
+            machine: Machine::resume(ServoState::Unlocked, 0.0),
+            last_sync_t: None,
+        }
+    }
+    /// It steers nothing: its clock is the grandmaster.
+    pub(super) fn is_reference(&mut self) {
+        self.machine = Machine::resume(ServoState::Locked, 0.0);
+    }
+    pub(super) fn state(&self) -> ServoState {
+        self.machine.state()
+    }
+    /// Whether the event made it take a transition.
+    pub(super) fn react<E: SysmlItemCore>(&mut self, now: u64, event: &E) -> bool {
+        let taken = self
+            .machine
+            .dispatch(now as f64 * 1e-9, event, &mut self.run);
+        matches!(taken, StepOutcome::Moved(_))
+    }
 }

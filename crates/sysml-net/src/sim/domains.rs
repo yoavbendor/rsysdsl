@@ -8,6 +8,7 @@
 //! it once, for the first domain that uses the link, and all domains use the result.
 
 use super::*;
+use crate::net::vocabulary::net_vocabulary::SyncLost;
 
 /// A node's clock and gPTP state in one domain.
 pub(super) struct NodeDomain {
@@ -71,7 +72,7 @@ impl ClockIds {
     ) -> (Self, T) {
         let true_off = obs.num(format!("{path}.trueOffsetFromGm"), "s", offset_s);
         let adj = obs.num(format!("{path}.freqAdjPpm"), "ppm", 0.0);
-        let state = obs.enumeration(format!("{path}.servo.servoState"), &SERVO_STATES, UNLOCKED);
+        let state = obs.enumeration(format!("{path}.servo.servoState"), &SERVO_STATES, 0);
         let integral = obs.num(format!("{path}.servo.integralPpm"), "ppm", 0.0);
         let other = between(obs);
         let ids = Self {
@@ -107,13 +108,7 @@ impl NodeDomain {
             syncs: 0,
             clock,
             external: false,
-            servo: Servo {
-                spec: servo.clone(),
-                state: UNLOCKED,
-                integral_ppm: 0.0,
-                consecutive_in_lock: 0,
-                last_sync_t: None,
-            },
+            servo: Servo::new(servo),
             max_abs_offset_after_settle: 0.0,
             worst_offset_ns: 0,
             offset_samples_after_settle: 0,
@@ -560,9 +555,9 @@ fn start_grandmaster(
     let path = clock_path(spec, gm, spec.domain(d).grandmaster_clock, d);
     let nd = &mut node.domains[d];
     nd.is_gm = true;
-    nd.servo.state = LOCKED; // the reference itself
+    nd.servo.is_reference();
     if let Some(ids) = nd.ids {
-        obs.set(0, ids.state, LOCKED as f64);
+        obs.set(0, ids.state, nd.servo.state() as usize as f64);
     }
     run.id_gm_seq = Some(obs.num(format!("{path}.syncSequence"), "1", 0.0));
     if spec.domain(d).time_source == TimeSource::External {
@@ -939,11 +934,10 @@ impl NetSim {
             .servo
             .last_sync_t
             .is_some_and(|t| now.saturating_sub(t) > limit);
-        if stale && (nd.servo.state == LOCKED || nd.servo.state == LOCKING) {
-            nd.servo.state = HOLDOVER;
-            nd.servo.consecutive_in_lock = 0;
+        if stale && nd.servo.react(now, &SyncLost {}) {
             if let Some(ids) = nd.ids {
-                self.obs.set(now, ids.state, HOLDOVER as f64);
+                self.obs
+                    .set(now, ids.state, nd.servo.state() as usize as f64);
             }
         }
         let (node, dom) = (node as u32, dom as u8);
@@ -1023,7 +1017,7 @@ impl NetSim {
                     is_grandmaster: nd.is_gm,
                     gptp_member: nd.member,
                     drift_ppm: n.oscs[nd.clk].drift_ppm,
-                    servo_state: SERVO_STATES[nd.servo.state].to_string(),
+                    servo_state: SERVO_STATES[nd.servo.state() as usize].to_string(),
                     syncs_received: nd.syncs,
                     last_sync_s: nd.servo.last_sync_t.map(|t| t as f64 * 1e-9),
                     max_abs_offset_after_settle_s: nd.max_abs_offset_after_settle,
