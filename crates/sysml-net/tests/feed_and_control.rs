@@ -1198,6 +1198,33 @@ fn req(id: &str, cmd: ControlCommand) -> ControlRequest {
     }
 }
 
+/// A service can be named in a patch, and its messages are no load that one can turn up.
+#[test]
+fn a_service_is_changed_by_name() {
+    let mut net = mini_sensor_net(0.2);
+    let events = net.streams[0].name.clone();
+    let server = net.streams[0].talker.split('.').next().unwrap().to_string();
+    net.service("svc", &server, &[&events]);
+    let mut sess = ControlSession::new(LiveSim::new(net).unwrap());
+    let patch = ControlCommand::Patch {
+        ops: vec![PatchOp {
+            op: PatchKind::Set,
+            path: "services.svc.eventgroup_id".into(),
+            value: Some(json!(7)),
+        }],
+        apply_mode: ApplyMode::LiveOnly,
+        dry_run: true,
+        expected_revision: None,
+    };
+    let reply = sess.handle(req("svc", patch));
+    assert_eq!(reply.result.expect("a result")["structural"], true);
+    let load = ControlCommand::SetMulticastLoad {
+        talker: Some(server),
+        multiplier: 2.0,
+    };
+    assert!(!sess.handle(req("load", load)).ok);
+}
+
 /// The first packet of a feeder that an agent sets up in a run under way is due at once.
 #[test]
 fn feeder_of_a_running_simulation_starts_now() {
@@ -1918,6 +1945,7 @@ fn control_session_edge_paths_and_mutations() {
         "other_domains.nope.name",
         "mipi_channels.nope.lanes",
         "pipelines.nope.decimation",
+        "services.nope.eventgroup_id",
         "requirements.NOPE.max_loss_ratio",
         "/missing/nested/key",
         "/nodes/999/name",
@@ -2368,4 +2396,30 @@ fn native_run_with_feed_backpressures_without_dropping() {
     assert_eq!(stats.packets_dropped_backpressure, 0);
     assert_eq!(stats.packets_parsed, 200);
     assert_eq!(stats.packets_injected, 200);
+}
+
+/// A whole network as JSON text, the way a page or an agent sends it.
+#[test]
+fn set_spec_reads_a_network_from_json_text() {
+    let mut sess = ControlSession::new(LiveSim::new(mini_sensor_net(0.05)).unwrap());
+    let send = |sess: &mut ControlSession, spec: &serde_json::Value| -> serde_json::Value {
+        let request = serde_json::json!({
+            "v": 1, "id": "s", "op": "set_spec", "spec": spec, "apply_mode": "restart",
+        });
+        serde_json::from_str(&sess.handle_json(&request.to_string())).unwrap()
+    };
+    let get = r#"{"v":1,"id":"g","op":"get_spec"}"#;
+    let before: serde_json::Value = serde_json::from_str(&sess.handle_json(get)).unwrap();
+    let mut spec = before["result"].clone();
+    spec["sim"]["duration_s"] = 0.125.into();
+    let answer = send(&mut sess, &spec);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let after: serde_json::Value = serde_json::from_str(&sess.handle_json(get)).unwrap();
+    assert!(after["result"] == spec, "the network changed on its way");
+
+    spec["sim"]["duration_s"] = "long".into();
+    let answer = send(&mut sess, &spec);
+    assert_eq!(answer["error"]["code"], "invalid_request", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("\"long\""), "{message}");
 }

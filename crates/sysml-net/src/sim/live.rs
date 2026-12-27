@@ -198,12 +198,14 @@ impl LiveSim {
     }
 
     /// Multicast source node indices, names and nominal payload bit rates.
-    /// Count each multicast group's transmission once, regardless of listener count.
+    /// Count each multicast group's transmission once, regardless of listener count. The
+    /// messages of service discovery come when they are due and are no load.
     pub fn multicast_sources(&self) -> Vec<(usize, &str, f64)> {
         let mut rates = std::collections::BTreeMap::new();
         for stream in &self.sim.streams {
-            if matches!(stream.mcast, Some((_, true))) {
-                let traffic = &self.sim.spec.streams[stream.spec_ix].traffic;
+            let of = &self.sim.spec.streams[stream.spec_ix];
+            if matches!(stream.mcast, Some((_, true))) && of.discovery.is_none() {
+                let traffic = &of.traffic;
                 *rates.entry(stream.talker).or_insert(0.0) +=
                     traffic.bytes_per_frame.bits() / traffic.period_s.0;
             }
@@ -233,7 +235,11 @@ impl LiveSim {
         let mut found = false;
         let mut changed = false;
         for stream in &mut self.sim.streams {
-            if stream.mcast.is_some() && talker.is_none_or(|node| node == stream.talker) {
+            let of = &self.sim.spec.streams[stream.spec_ix];
+            if stream.mcast.is_some()
+                && of.discovery.is_none()
+                && talker.is_none_or(|node| node == stream.talker)
+            {
                 found = true;
                 if stream.load_multiplier.unwrap_or(1.0) != multiplier {
                     stream.load_multiplier = Some(multiplier);
@@ -767,6 +773,9 @@ pub(crate) fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> Strin
     }
     if old.pipelines != new.pipelines {
         return "the pipelines".into();
+    }
+    if old.services != new.services {
+        return "the services".into();
     }
     "the requirements".into()
 }

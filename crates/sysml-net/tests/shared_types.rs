@@ -141,6 +141,7 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
             ..PtpClock::default()
         },
         grandmaster_capable: true,
+        power: PowerSupply::late(ms(20.0), ms(30.0)),
         ports,
         egress: Egress {
             shaper: ShaperKind::CreditBased,
@@ -201,6 +202,7 @@ fn a_bridge_and_a_nic_reach_the_run_and_come_back_whole() {
     let resolved = Bridge {
         clock: PtpClock::default(),
         grandmaster_capable: false,
+        power: PowerSupply::default(),
         ports: Vec::new(),
         egress: Egress {
             queue_capacity_b: None,
@@ -211,6 +213,7 @@ fn a_bridge_and_a_nic_reach_the_run_and_come_back_whole() {
     assert_eq!(sw2.bridge.as_ref(), Some(&resolved));
     assert_eq!(sw2.clock, model.clock);
     assert!(sw2.grandmaster_capable);
+    assert_eq!(sw2.power, model.power);
 
     let back = Network::from_spec(&spec).unwrap();
     let DeviceRef::Bridge(b) = back.node("sw2").unwrap().device() else {

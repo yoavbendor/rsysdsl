@@ -6,8 +6,8 @@
 pub use crate::net::vocabulary::net_vocabulary::{
     BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
     LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
-    PipelineTrigger, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
-    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
+    PipelineTrigger, PortVectorMode, PowerSupply, SomeIpService, StaticGroupEntry, StaticMacEntry,
+    TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use sysml_dsl::measures::*;
@@ -187,6 +187,9 @@ pub struct NodeSpec {
     /// End stations: relay gPTP Sync/Follow_Up as a boundary clock without L2 data switching.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gptp_relay: bool,
+    /// When the node has power, and how long it takes to start.
+    #[serde(default, skip_serializing_if = "PowerSupply::is_always_on")]
+    pub power: PowerSupply,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -205,11 +208,33 @@ pub struct LinkSpec {
     pub propagation_delay_s: Seconds,
     pub delay_asymmetry_s: Seconds,
     pub bit_error_rate: f64,
+    /// When the cable is in, and how long the link then takes to come up.
+    #[serde(default, skip_serializing_if = "CableSpec::is_always_up")]
+    pub cable: CableSpec,
     /// The slower of the two port speeds.
     pub speed_bps: BitsPerSecond,
     /// Configuration checks allowed on this link (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+}
+
+/// The start-up of a link, as its [`crate::net::Link`] says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CableSpec {
+    pub connected_at_s: Seconds,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disconnected_at_s: Option<Seconds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconnected_at_s: Option<Seconds>,
+    pub link_up_time_s: Seconds,
+}
+
+impl CableSpec {
+    /// The cable is in from the start and stays in, and the link is up at once.
+    pub fn is_always_up(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +287,33 @@ pub struct StreamSpec {
     /// whose delivery is tracked, every other end station receives and discards it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broadcast: bool,
+    /// The stream is one kind of service discovery message, which the simulator sends when it is
+    /// due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryStream>,
+}
+
+/// Which service discovery message a stream is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryStream {
+    /// Its index in [`NetSpec::services`].
+    pub service: usize,
+    /// The node that is the client.
+    pub client: usize,
+    pub message: DiscoveryMessage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryMessage {
+    /// To every client.
+    Offer,
+    /// To one client that sent a find.
+    OfferToOne,
+    StopOffer,
+    Find,
+    Subscribe,
+    SubscribeAck,
 }
 
 /// A gPTP domain as the simulator runs it: the model's own [`GptpDomain`] with its grandmaster
@@ -428,6 +480,9 @@ pub struct NetSpec {
     /// Reactive ECU processing pipelines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipelines: Vec<PipelineSpec>,
+    /// SOME/IP services; the messages of their service discovery are streams of [`Self::streams`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SomeIpService>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet

@@ -74,6 +74,17 @@ pub struct ControlRequest {
     pub cmd: ControlCommand,
 }
 
+/// Read a large value by way of a JSON value. Inside a tagged or flattened type, serde would
+/// otherwise compile one more reader for every type in it: 0.35 MiB for a network.
+fn from_json_value<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 /// Supported control commands (`op`-tagged JSON).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -101,6 +112,7 @@ pub enum ControlCommand {
         expected_revision: Option<u64>,
     },
     SetSpec {
+        #[serde(deserialize_with = "from_json_value")]
         spec: Box<NetSpec>,
         #[serde(default)]
         apply_mode: ApplyMode,
@@ -1129,13 +1141,37 @@ impl ControlSession {
                 "streams",
                 "gptp / other_domains",
                 "mipi_channels",
-                "pipelines",
+                "pipelines / services",
                 "requirements",
                 "sim.seed / sim.warmup_s / sim.trace_level"
             ],
             "path_syntax": ["RFC 6902 JSON Pointer (/links/0/bit_error_rate)", "Named dotted path (links.trunk.bit_error_rate)"]
         })
     }
+}
+
+/// For a list of the network whose elements have names: what one is called, and the place of
+/// `name` in it.
+fn place_in(spec: &NetSpec, list: &str, name: &str) -> Option<(&'static str, Option<usize>)> {
+    use crate::spec::RequirementSpec::{StreamDeadline, SyncAccuracy};
+    fn at<T>(list: &[T], is_it: impl Fn(&T) -> bool) -> Option<usize> {
+        list.iter().position(is_it)
+    }
+    Some(match list {
+        "links" => ("link", at(&spec.links, |l| l.name == name)),
+        "streams" => ("stream", at(&spec.streams, |s| s.name == name)),
+        "other_domains" => ("domain", at(&spec.other_domains, |d| d.name == name)),
+        "mipi_channels" => ("MIPI channel", at(&spec.mipi_channels, |m| m.name == name)),
+        "pipelines" => ("pipeline", at(&spec.pipelines, |p| p.name == name)),
+        "services" => ("service", at(&spec.services, |s| s.name == name)),
+        "requirements" => (
+            "requirement",
+            at(&spec.requirements, |r| match r {
+                SyncAccuracy { id, .. } | StreamDeadline { id, .. } => id == name,
+            }),
+        ),
+        _ => return None,
+    })
 }
 
 fn resolve_patch_path(spec: &NetSpec, path: &str) -> Result<Vec<String>, String> {
@@ -1150,6 +1186,14 @@ fn resolve_patch_path(spec: &NetSpec, path: &str) -> Result<Vec<String>, String>
         return Err(format!("empty patch path `{path}`"));
     }
     let mut out = Vec::with_capacity(parts.len());
+    if let [list, name, rest @ ..] = &parts[..] {
+        if let Some((what, place)) = place_in(spec, list, name) {
+            let place = place.ok_or_else(|| format!("unknown {what} `{name}`"))?;
+            out.extend([list.to_string(), place.to_string()]);
+            out.extend(rest.iter().map(|&seg| seg.into()));
+            return Ok(out);
+        }
+    }
     match parts[0] {
         "nodes" if parts.len() >= 2 => {
             let ni = spec
@@ -1183,81 +1227,6 @@ fn resolve_patch_path(spec: &NetSpec, path: &str) -> Result<Vec<String>, String>
                 for &seg in &parts[2..] {
                     out.push(seg.into());
                 }
-            }
-        }
-        "links" if parts.len() >= 2 => {
-            let li = spec
-                .links
-                .iter()
-                .position(|l| l.name == parts[1])
-                .ok_or_else(|| format!("unknown link `{}`", parts[1]))?;
-            out.push("links".into());
-            out.push(li.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
-            }
-        }
-        "streams" if parts.len() >= 2 => {
-            let si = spec
-                .streams
-                .iter()
-                .position(|s| s.name == parts[1])
-                .ok_or_else(|| format!("unknown stream `{}`", parts[1]))?;
-            out.push("streams".into());
-            out.push(si.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
-            }
-        }
-        "other_domains" if parts.len() >= 2 => {
-            let di = spec
-                .other_domains
-                .iter()
-                .position(|d| d.name == parts[1])
-                .ok_or_else(|| format!("unknown domain `{}`", parts[1]))?;
-            out.push("other_domains".into());
-            out.push(di.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
-            }
-        }
-        "mipi_channels" if parts.len() >= 2 => {
-            let mi = spec
-                .mipi_channels
-                .iter()
-                .position(|m| m.name == parts[1])
-                .ok_or_else(|| format!("unknown MIPI channel `{}`", parts[1]))?;
-            out.push("mipi_channels".into());
-            out.push(mi.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
-            }
-        }
-        "pipelines" if parts.len() >= 2 => {
-            let pi = spec
-                .pipelines
-                .iter()
-                .position(|p| p.name == parts[1])
-                .ok_or_else(|| format!("unknown pipeline `{}`", parts[1]))?;
-            out.push("pipelines".into());
-            out.push(pi.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
-            }
-        }
-        "requirements" if parts.len() >= 2 => {
-            let ri = spec
-                .requirements
-                .iter()
-                .position(|r| match r {
-                    crate::spec::RequirementSpec::SyncAccuracy { id, .. }
-                    | crate::spec::RequirementSpec::StreamDeadline { id, .. } => id == parts[1],
-                })
-                .ok_or_else(|| format!("unknown requirement `{}`", parts[1]))?;
-            out.push("requirements".into());
-            out.push(ri.to_string());
-            for &seg in &parts[2..] {
-                out.push(seg.into());
             }
         }
         _ => {

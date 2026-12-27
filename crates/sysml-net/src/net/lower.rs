@@ -9,8 +9,8 @@
 use super::*;
 use crate::rules::is_vlan_id;
 use crate::spec::{
-    ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
-    ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
+    CableSpec, ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec,
+    RequirementSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
 
 impl Network {
@@ -29,6 +29,7 @@ impl Network {
         let links = lower_links(&self.links, &nodes, &system, &mut warnings);
         let mut streams = lower_streams(&self.streams, &order, &nodes, &system, &mut warnings);
         allocate(&mut streams, &links, &self.streams, &system, &mut warnings);
+        super::discovery::add_messages(&self.services, &nodes, &links, &mut streams)?;
         let gptp = Self::lower_gptp(&self.gptp, &nodes, &system, &mut warnings);
         let other_domains = self
             .other_domains
@@ -36,14 +37,7 @@ impl Network {
             .map(|g| Self::lower_gptp(g, &nodes, &system, &mut warnings))
             .collect();
         let sim = self.lower_sim();
-        if !self.loops.is_empty() {
-            let mut names: Vec<&str> = self.loops.iter().map(|l| l.name.as_str()).collect();
-            names.sort_unstable();
-            warnings.push(format!(
-                "{system}: control loops ({}) are not closed yet (PLAN P4); their streams are simulated open-loop",
-                names.join(", ")
-            ));
-        }
+        warnings.extend(self.open_loops(&system));
         let requirements = self.lower_requirements(&streams, &nodes);
         warnings.extend(self.drafts.iter().map(|d| d.warning()));
         // By name, as the elaborator orders them (its parts are a BTreeMap) and as the warning
@@ -80,12 +74,25 @@ impl Network {
             control_loops,
             mipi_channels: self.mipi_channels.clone(),
             pipelines: self.pipelines.clone(),
+            services: self.services.clone(),
             warnings,
             code_defaults: Vec::new(),
             findings: Vec::new(),
         };
         spec.findings = crate::check::check_config(&spec);
         Ok(spec)
+    }
+
+    /// The control loops are simulated without their effect on what they control.
+    fn open_loops(&self, system: &str) -> Option<String> {
+        let mut names: Vec<&str> = self.loops.iter().map(|l| l.name.as_str()).collect();
+        names.sort_unstable();
+        (!names.is_empty()).then(|| {
+            format!(
+                "{system}: control loops ({}) are not closed yet (PLAN P4); their streams are simulated open-loop",
+                names.join(", ")
+            )
+        })
     }
 
     /// The nodes sorted by name, as the elaborator indexes them. A repeated name is an error.
@@ -253,6 +260,7 @@ fn lower_bridge(
         nic: None,
         cores: None,
         gptp_relay: false,
+        power: b.power,
     }
 }
 
@@ -304,6 +312,7 @@ fn lower_station(
         nic: Some(nic),
         cores: None,
         gptp_relay: st.gptp_relay,
+        power: st.power,
     }
 }
 
@@ -339,6 +348,7 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
     Bridge {
         clock: PtpClock::default(),
         grandmaster_capable: false,
+        power: PowerSupply::default(),
         ports: Vec::new(),
         egress: Egress {
             pcp_to_queue: None,
@@ -500,6 +510,12 @@ fn lower_links(
             propagation_delay_s: l.propagation_delay_s,
             delay_asymmetry_s: l.delay_asymmetry_s,
             bit_error_rate: l.bit_error_rate,
+            cable: CableSpec {
+                connected_at_s: l.connected_at_s,
+                disconnected_at_s: l.disconnected_at_s,
+                reconnected_at_s: l.reconnected_at_s,
+                link_up_time_s: l.link_up_time_s,
+            },
             speed_bps: nodes[ai].ports[api]
                 .link_speed_bps
                 .min(nodes[bi].ports[bpi].link_speed_bps),
@@ -597,17 +613,13 @@ fn lower_streams(
                 continue;
             }
         };
-        let release = s
-            .release
-            .clone()
-            .or_else(|| t.release.cloned())
-            .unwrap_or_default();
+        let own = s.release.clone();
+        let mut release = own.or_else(|| t.release.cloned()).unwrap_or_default();
         let pk = s
             .packetization
             .clone()
             .or_else(|| t.packetization.cloned())
             .unwrap_or_default();
-        let mut release = release;
         if release.period_s.is_none() {
             if let Some(fps) = t.frame_rate_hz.filter(|f| *f > Hertz(0.0)) {
                 release.period_s = Some(fps.period());
@@ -639,6 +651,7 @@ fn lower_streams(
             group: s.group.clone().filter(|g| !g.is_empty()),
             group_mac: s.group_mac,
             udp_multicast_v4: s.udp_multicast_v4,
+            discovery: None,
         });
     }
     out
@@ -676,6 +689,7 @@ pub(super) fn covered_streams(
         return streams
             .iter()
             .enumerate()
+            .filter(|(_, s)| s.discovery.is_none())
             .filter(|(_, s)| {
                 let t = &nodes[s.talker].name;
                 let l = &nodes[s.listener].name;

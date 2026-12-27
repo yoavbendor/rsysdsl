@@ -1,7 +1,7 @@
 //! gPTP: Sync and Follow_Up, peer delay, relays and the servo that steers each clock.
 
 use super::*;
-use crate::net::vocabulary::net_vocabulary::SyncMeasured;
+use crate::net::vocabulary::net_vocabulary::{ServoState, SyncMeasured};
 
 /// The literals of [`ServoState`], in its order, for the observer.
 pub const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
@@ -547,7 +547,7 @@ impl NetSim {
     ) {
         let pd = &self.nodes[node].pdelay[ix];
         let (port, interval_ns) = (pd.port, pd.interval_ns);
-        if self.ports[port].external_ptp_channel || self.mcu_down(node) {
+        if self.ports[port].external_ptp_channel || self.gptp_stopped(node) {
             let c = &self.nodes[node].oscs[self.ports[port].clock];
             let next = c.true_at(c.read(now) + interval_ns as f64).max(now + 1);
             let (node, ix) = (node as u32, ix as u32);
@@ -637,6 +637,9 @@ impl NetSim {
         }
         // True offset just before the correction (the worst instant of this interval).
         self.note_true_offset(now, node, dom, true_off);
+        if self.nodes[node].domains[dom].servo.state() == ServoState::Locked {
+            self.note_locked(now, node, dom);
+        }
     }
 
     /// One random step of every oscillator that wanders.

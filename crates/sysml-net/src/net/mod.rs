@@ -31,6 +31,7 @@ pub use crate::spec::{
 pub use sysml_dsl::measures::*;
 
 pub mod codegen;
+mod discovery;
 pub mod draft;
 pub mod dynamics;
 mod from_sysml;
@@ -245,6 +246,22 @@ impl HostStack {
 // Nodes
 // ---------------------------------------------------------------------------------------------
 
+impl PowerSupply {
+    /// It has power from the start and keeps it, and runs at once.
+    pub fn is_always_on(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Switched on at `on_at_s`; the software runs `boot_time_s` later.
+    pub fn late(on_at_s: Seconds, boot_time_s: Seconds) -> Self {
+        Self {
+            on_at_s,
+            boot_time_s,
+            ..Self::default()
+        }
+    }
+}
+
 impl Bridge {
     /// A default bridge with ports `p1..=pN`.
     pub fn with_ports(n: usize) -> Self {
@@ -287,6 +304,18 @@ impl<'a> DeviceMut<'a> {
             Self::Mcu(m) => Some(&mut m.station),
             Self::Actuator(a) => Some(&mut a.station),
             Self::Station(s) => Some(s),
+        }
+    }
+
+    /// The node's power supply.
+    pub fn power_mut(self) -> &'a mut PowerSupply {
+        match self {
+            Self::Bridge(b) => &mut b.power,
+            Self::Sensor(s) => &mut s.station.power,
+            Self::Ecu(e) => &mut e.station.power,
+            Self::Mcu(m) => &mut m.station.power,
+            Self::Actuator(a) => &mut a.station.power,
+            Self::Station(s) => &mut s.power,
         }
     }
 
@@ -553,6 +582,8 @@ pub struct Network {
     pub requirements: Vec<Requirement>,
     pub mipi_channels: Vec<MipiChannelSpec>,
     pub pipelines: Vec<PipelineSpec>,
+    /// SOME/IP services whose clients find and subscribe to them during the run.
+    pub services: Vec<SomeIpService>,
     pub environment: Environment,
     /// Values and parts not decided yet; reported as warnings.
     pub drafts: Vec<Draft>,
@@ -646,6 +677,14 @@ impl Network {
         Ok(part.device_mut().ports_and_clock().1)
     }
 
+    /// The power supply of the node `node`.
+    pub fn power_mut(&mut self, node: &str) -> Result<&mut PowerSupply, String> {
+        let part = self
+            .node_mut(node)
+            .ok_or_else(|| format!("no node `{node}`"))?;
+        Ok(part.device_mut().power_mut())
+    }
+
     /// `interface <name> : EthLink connect a.pa to b.pb` with the library's link defaults.
     pub fn connect(&mut self, name: &str, a: (&str, &str), b: (&str, &str)) -> &mut Link {
         self.links.push(Link {
@@ -694,5 +733,16 @@ impl Network {
     pub fn pipeline(&mut self, p: PipelineSpec) -> &mut Self {
         self.pipelines.push(p);
         self
+    }
+
+    /// `server` offers a service whose events are its streams `events`.
+    pub fn service(&mut self, name: &str, server: &str, events: &[&str]) -> &mut SomeIpService {
+        self.services.push(SomeIpService {
+            name: name.into(),
+            server: server.into(),
+            events: events.iter().map(|e| e.to_string()).collect(),
+            ..SomeIpService::default()
+        });
+        self.services.last_mut().expect("just added")
     }
 }

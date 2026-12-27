@@ -93,11 +93,15 @@ pub enum Note {
     SwitchResetting,
     /// The management controller had no room for the message, or was booting.
     ManagementDrop,
+    /// The link was down: no cable, no power at an end, or not up yet.
+    LinkDown,
+    /// The node has power but its software is not up yet.
+    NodeNotRunning,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 19] = [
+    pub const LITERALS: [&'static str; 21] = [
         "",
         "queue full",
         "shared buffer full",
@@ -117,6 +121,8 @@ impl Note {
         "storage buffer full",
         "switch resetting",
         "management controller drop",
+        "link down",
+        "node not running",
     ];
 }
 

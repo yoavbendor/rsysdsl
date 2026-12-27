@@ -136,6 +136,8 @@ fn body(net: &Network) -> Result<String, String> {
     let mipi = net.mipi_channels.iter();
     b.extend(mipi.map(|c| call_stmt("mipi_channel", c)));
     b.extend(net.pipelines.iter().map(|p| call_stmt("pipeline", p)));
+    let services = net.services.iter();
+    b.extend(services.map(|s| call_stmt("services.push", s)));
     b.push_str(&assign("net.gptp", &net.gptp));
     let others = net.other_domains.iter();
     b.extend(others.map(|d| call_stmt("other_domains.push", d)));

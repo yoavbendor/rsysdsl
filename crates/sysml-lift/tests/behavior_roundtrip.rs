@@ -323,6 +323,9 @@ package Oven {
         then if oven.warmUp > 3.0 [s] {
             assign oven.warmUp := 3.0 [s];
         }
+        then assign oven.warmUp := oven.warmUp * 2.0;
+        then assign oven.warmUp := (oven.warmUp + 0.5 [s]) / (extra + 1.0);
+        then assign oven.warmUp := oven.warmUp * oven.starts;
     }
 
     action def Finish {
@@ -393,6 +396,9 @@ fn behavior_becomes_rust_and_comes_back() {
         "let full = crate::oven::limited(level, 1.0);",
         r#"oven.warm_up = oven.warm_up + Quantity::new(0.5, "s") - Quantity::new(extra * 2.0, "s");"#,
         r#"if oven.warm_up > Quantity::new(3.0, "s") {"#,
+        "oven.warm_up = oven.warm_up * 2.0;",
+        r#"oven.warm_up = (oven.warm_up + Quantity::new(0.5, "s")) / (extra + 1.0);"#,
+        "oven.warm_up = oven.warm_up * oven.starts as f64;",
         "#[sysml::entry(crate::oven::switch_off(subject))]",
         "#[sysml::transition(after = subject.warm_up, to = Hot)]",
     ] {

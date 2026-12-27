@@ -886,7 +886,7 @@ impl NetSim {
         if let Some(id) = run.id_gm_seq {
             self.obs.set(now, id, seq as f64);
         }
-        let down = match self.mcu_down(g) {
+        let down = match self.gptp_stopped(g) {
             true => Vec::new(),
             false => self.nodes[g].domains[dom].downstream.clone(),
         };
@@ -946,8 +946,12 @@ impl NetSim {
 
     /// Record a clock's true offset from its domain's grandmaster.
     pub(super) fn note_true_offset(&mut self, now: u64, node: usize, dom: usize, off_s: f64) {
+        let Some(started_ns) = self.started_ns(node) else {
+            return;
+        };
+        let settled_ns = self.gptp.domains[dom].settle_ns + started_ns;
         let nd = &mut self.nodes[node].domains[dom];
-        if now >= self.gptp.domains[dom].settle_ns && !nd.is_gm && nd.member {
+        if now >= settled_ns && !nd.is_gm && nd.member {
             if off_s.abs() > nd.max_abs_offset_after_settle {
                 nd.max_abs_offset_after_settle = off_s.abs();
                 nd.worst_offset_ns = now;
@@ -964,6 +968,9 @@ impl NetSim {
     pub(super) fn sample_cross_clocks(&mut self, now: u64) {
         for i in 0..self.gptp.cross.len() {
             let (node, dom) = (self.gptp.cross[i].node, self.gptp.cross[i].dom);
+            if !self.runs(node) {
+                continue;
+            }
             let own = self.nodes[node].app_domain;
             let read = |d: usize| self.nodes[node].domains[d].clock.read(now);
             let recorded = read(dom) - read(own);

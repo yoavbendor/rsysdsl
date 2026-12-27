@@ -153,12 +153,6 @@ impl Datagram {
 
 /// The UDP datagram (header + payload) with its checksum.
 pub fn udp_datagram(d: &Datagram) -> Vec<u8> {
-    let len = 8 + d.payload as usize;
-    let mut u = Vec::with_capacity(len);
-    u.extend((UDP_SRC_BASE.wrapping_add(d.stream as u16)).to_be_bytes());
-    u.extend(d.udp_dst().to_be_bytes());
-    u.extend((len as u16).to_be_bytes());
-    u.extend([0, 0]);
     let mut p = Vec::with_capacity(d.payload as usize);
     p.extend(((d.release_ns / 1_000_000_000) as u32).to_be_bytes());
     p.extend((((d.release_ns % 1_000_000_000) / 1000) as u32).to_be_bytes());
@@ -169,7 +163,18 @@ pub fn udp_datagram(d: &Datagram) -> Vec<u8> {
     p.truncate(d.payload as usize);
     let fill = p.len();
     p.extend((fill..d.payload as usize).map(|i| (i % 251) as u8));
-    u.extend(p);
+    udp_message(d, UDP_SRC_BASE.wrapping_add(d.stream as u16), &p)
+}
+
+/// The UDP datagram from port `from` that carries `payload` instead of `d`'s own.
+pub(crate) fn udp_message(d: &Datagram, from: u16, payload: &[u8]) -> Vec<u8> {
+    let len = 8 + payload.len();
+    let mut u = Vec::with_capacity(len);
+    u.extend(from.to_be_bytes());
+    u.extend(d.udp_dst().to_be_bytes());
+    u.extend((len as u16).to_be_bytes());
+    u.extend([0, 0]);
+    u.extend(payload);
     // UDP checksum over the pseudo-header (mandatory for IPv6; used for IPv4 too).
     let pseudo = if d.ipv6 {
         let mut s = sum_words(&d.src_ip6) + sum_words(&d.dst_ip6);

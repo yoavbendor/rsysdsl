@@ -97,8 +97,7 @@ impl Routes {
 
 impl NetSim {
     pub fn new(spec: NetSpec) -> Result<Self, String> {
-        domains::validate(&spec)?;
-        pipeline::validate(&spec)?;
+        validate(&spec)?;
         let reach = domains::reach(&spec);
         let mut setup = Setup {
             app_domains: domains::time_domains(&spec, &reach)?,
@@ -139,6 +138,8 @@ impl NetSim {
                 in_flight: PtpValues::default(),
             },
             multicast: Multicast::default(),
+            startup: None,
+            discovery: None,
             copies: None,
             pipelines: Pipelines::default(),
             external: External::new(external_what),
@@ -154,8 +155,12 @@ impl NetSim {
         Ok(sim)
     }
 
-    /// What follows from the whole network: header depth, multicast groups and pipelines.
+    /// What follows from the whole network: how it comes up, header depth, multicast groups and
+    /// pipelines.
     fn prepare(&mut self) {
+        let ports = self.ports.len();
+        self.startup = startup::Startup::new(&self.spec, &self.nodes, ports, &mut self.obs);
+        self.discovery = discovery::Discovery::new(&self.spec, &self.streams, &mut self.obs);
         self.window_depth = self
             .spec
             .nodes
@@ -588,6 +593,12 @@ fn shaper(n: &NodeSpec) -> Option<ShaperRt> {
         at: 0,
         wake: None,
     })
+}
+
+fn validate(spec: &NetSpec) -> Result<(), String> {
+    domains::validate(spec)?;
+    pipeline::validate(spec)?;
+    startup::validate(spec)
 }
 
 fn check_port(p: &PortSpec, path: &str) -> Result<(), String> {

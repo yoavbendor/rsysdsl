@@ -282,6 +282,8 @@ fn read_parts(system: &Feature, scoped: &Scoped, net: &mut Network, r: &mut Read
             net.mipi_channels.push(r.object(name, f));
         } else if is("Pipeline") {
             net.pipelines.push(r.object(name, f));
+        } else if is("SomeIpService") {
+            net.services.push(r.object(name, f));
         } else if is("Environment") {
             net.environment = r.object(name, f);
         } else if is("Draft") {

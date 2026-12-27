@@ -101,6 +101,10 @@ impl TimeSource {
 // Defaults of saved networks (serde)
 // ---------------------------------------------------------------------------------------------
 
+fn is_at_once(t: &Seconds) -> bool {
+    *t == Seconds(0.0)
+}
+
 fn is_zero(v: &i32) -> bool {
     *v == 0
 }
@@ -1012,6 +1016,20 @@ pub mod net_vocabulary {
         pub delay_asymmetry_s: Seconds,
         #[sysml::attr(dimensionless)]
         pub bit_error_rate: f64,
+        /// When the cable is plugged in; 0: before the run starts. The times of the cable are
+        /// simulation times.
+        #[sysml::attr(name = "connectedAt")]
+        pub connected_at_s: Seconds,
+        /// When the cable breaks or is pulled out; `None`: never.
+        #[sysml::attr(name = "disconnectedAt")]
+        pub disconnected_at_s: Option<Seconds>,
+        /// When it is in again after `disconnectedAt`; `None`: never.
+        #[sysml::attr(name = "reconnectedAt")]
+        pub reconnected_at_s: Option<Seconds>,
+        /// How long the two ends take to find each other's signal, once both have power and the
+        /// cable is in ([`LinkState`]). Until then a frame sent into the link is lost.
+        #[sysml::attr(name = "linkUpTime")]
+        pub link_up_time_s: Seconds,
         /// Checks this link may fail on purpose ("l2_loop: <reason>").
         #[sysml::attr(with = allowed)]
         pub allow: Vec<Allow>,
@@ -1046,6 +1064,93 @@ pub mod net_vocabulary {
         #[serde(skip)]
         #[sysml::attr(dimensionless)]
         pub max_frames: Option<u32>,
+    }
+
+    /// The supply voltage is there.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct PowerOn {}
+
+    /// The supply voltage is gone.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct PowerOff {}
+
+    /// A node's power supply: when it is switched on, and how long the node then takes to run.
+    ///
+    /// The defaults are a node that runs from the start. Until it runs it sends nothing, takes
+    /// nothing in and knows nothing about gPTP; its links are down while it has no power. The
+    /// times of the supply are simulation times.
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "powerState", state = PowerState)]
+    #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct PowerSupply {
+        /// 0: before the run starts.
+        #[sysml::attr(name = "onAt")]
+        pub on_at_s: Seconds,
+        /// From power-on until the node's software runs. A switch with a management controller
+        /// counts the controller's own `bootTime` after this.
+        #[sysml::attr(name = "bootTime")]
+        pub boot_time_s: Seconds,
+        /// When the power fails or is switched off; `None`: never.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "offAt")]
+        pub off_at_s: Option<Seconds>,
+        /// When it is back after `offAt`; `None`: never.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "onAgainAt")]
+        pub on_again_at_s: Option<Seconds>,
+    }
+
+    /// Whether a node works.
+    #[sysml::state(subject = PowerSupply)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PowerState {
+        #[sysml::transition(on = PowerOn, to = Starting)]
+        Off,
+        /// It has power, and its software is not up yet.
+        #[sysml::transition(on = PowerOff, to = Off)]
+        #[sysml::transition(after = subject.boot_time_s, to = Running)]
+        Starting,
+        #[sysml::transition(on = PowerOff, to = Off)]
+        Running,
+    }
+
+    /// The cable is in, and both ends have power.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SignalFound {}
+
+    /// The cable is out, or an end has no power.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SignalLost {}
+
+    /// A link that comes up or goes down during the run.
+    ///
+    /// The simulator runs this one, one for every [`Link`] that is not up all the time.
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "linkState", state = LinkState)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct LinkStartup {
+        /// The link's `linkUpTime`.
+        #[sysml::attr(name = "linkUpTime")]
+        pub link_up_time_s: Seconds,
+    }
+
+    /// Whether frames get through a link.
+    #[sysml::state(subject = LinkStartup)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LinkState {
+        #[sysml::transition(on = SignalFound, to = Training)]
+        Down,
+        /// The two ends agree on their signals.
+        #[sysml::transition(on = SignalLost, to = Down)]
+        #[sysml::transition(after = subject.link_up_time_s, to = Up)]
+        Training,
+        #[sysml::transition(on = SignalLost, to = Down)]
+        Up,
     }
 
     /// The controller begins to write a new image to its flash.
@@ -1452,7 +1557,7 @@ pub mod net_vocabulary {
     /// switch whose gPTP is run by a controller on an internal port adds `part management :
     /// SwitchManagement { ... }`; without one gPTP costs no time.
     ///
-    /// A saved network has the ports, the clock and the grandmaster ability at the node
+    /// A saved network has the ports, the clock, the power and the grandmaster ability at the node
     /// instead, and older names for two of the values (`rename`).
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1487,6 +1592,9 @@ pub mod net_vocabulary {
         #[serde(skip)]
         #[sysml::attr(name = "isGrandmasterCapable")]
         pub grandmaster_capable: bool,
+        #[serde(skip)]
+        #[sysml::part]
+        pub power: PowerSupply,
         #[serde(skip)]
         #[sysml::port]
         pub ports: Vec<EthPort>,
@@ -1573,6 +1681,9 @@ pub mod net_vocabulary {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[sysml::attr]
         pub gptp_relay: bool,
+        #[serde(default, skip_serializing_if = "PowerSupply::is_always_on")]
+        #[sysml::part]
+        pub power: PowerSupply,
         /// The shaper applies to each port.
         #[sysml::part]
         pub nic: Nic,
@@ -1879,6 +1990,280 @@ pub mod net_vocabulary {
         pub max_in_flight: Option<u32>,
         #[sysml::attr]
         pub emits: Vec<String>,
+    }
+
+    /// When SOME/IP service discovery sends its messages, and how long they count.
+    ///
+    /// AUTOSAR leaves all of these to the project: the defaults are assumptions.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct DiscoveryTiming {
+        /// INITIAL_DELAY: before the first message a node waits for a random time between these
+        /// two, so that nodes that start together do not send together.
+        #[sysml::attr(name = "initialDelayMin", default = ms(10.0))]
+        pub initial_delay_min_s: Seconds,
+        #[sysml::attr(name = "initialDelayMax", default = ms(100.0))]
+        pub initial_delay_max_s: Seconds,
+        /// REPETITIONS_BASE_DELAY: the wait before the first repetition. It doubles each time.
+        #[sysml::attr(name = "repetitionsBaseDelay", default = ms(100.0))]
+        pub repetitions_base_delay_s: Seconds,
+        /// REPETITIONS_MAX: how often the first message is repeated.
+        #[sysml::attr(dimensionless, default = 3)]
+        pub repetitions_max: u32,
+        /// CYCLIC_OFFER_DELAY: between two offers after the repetitions.
+        #[sysml::attr(name = "cyclicOfferDelay", default = Seconds(1.0))]
+        pub cyclic_offer_delay_s: Seconds,
+        /// REQUEST_RESPONSE_DELAY: a random time between these two before the answer to a
+        /// multicast message.
+        #[sysml::attr(name = "requestResponseDelayMin")]
+        pub request_response_delay_min_s: Seconds,
+        #[sysml::attr(name = "requestResponseDelayMax", default = ms(50.0))]
+        pub request_response_delay_max_s: Seconds,
+        /// How long an offer and a subscription count unless they are renewed (whole seconds on
+        /// the wire).
+        #[sysml::attr(name = "timeToLive", default = Seconds(3.0))]
+        pub time_to_live_s: Seconds,
+    }
+
+    /// A SOME/IP service with one group of events. Its events are streams of the server; every
+    /// listener of one of them is a client. The clients find the service and subscribe to it, and
+    /// the server sends a client its events only while it is subscribed.
+    #[sysml::part(values, name = "SomeIpService")]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct SomeIpService {
+        #[sysml::usage_name]
+        pub name: String,
+        #[sysml::reference(ty = EndStation)]
+        pub server: String,
+        /// The streams that are its events, by name.
+        #[sysml::attr]
+        pub events: Vec<String>,
+        #[sysml::attr(dimensionless, default = 1)]
+        pub service_id: u16,
+        #[sysml::attr(dimensionless, default = 1)]
+        pub instance_id: u16,
+        #[sysml::attr(dimensionless, default = 1)]
+        pub major_version: u8,
+        #[sysml::attr(dimensionless, default = 1)]
+        pub eventgroup_id: u16,
+        /// From when the server runs until its application offers the service.
+        #[serde(skip_serializing_if = "super::is_at_once")]
+        #[sysml::attr(name = "readyTime")]
+        pub ready_time_s: Seconds,
+        /// The simulation time at which the server withdraws the service (StopOffer); absent:
+        /// never.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "withdrawnAt")]
+        pub withdrawn_at_s: Option<Seconds>,
+        #[sysml::part]
+        pub timing: DiscoveryTiming,
+        /// The multicast address and port of service discovery; absent: 224.224.224.245:30490.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "udpMulticast", with = udp_group)]
+        pub udp_multicast_v4: Option<([u8; 4], u16)>,
+    }
+
+    /// The node runs and its link is up: service discovery begins.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct DiscoveryStart {}
+
+    /// The node or its link has gone, or the server withdraws the service.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct DiscoveryStop {}
+
+    /// The server offers the service.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct OfferReceived {}
+
+    /// The server no longer offers the service.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct StopOfferReceived {}
+
+    /// A client asks for the events, or goes on asking for them.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SubscribeReceived {}
+
+    /// The server no longer offers the service, so nobody is subscribed to it.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct OfferEnded {}
+
+    /// A service as its server offers it.
+    ///
+    /// The simulator runs this one, one for every [`SomeIpService`].
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "offerState", state = OfferState)]
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct ServiceOffer {
+        #[sysml::part]
+        pub timing: DiscoveryTiming,
+        /// The initial delay that was drawn for this start.
+        #[sysml::attr(name = "wait")]
+        pub wait_s: Seconds,
+        /// From the last message to the next one.
+        #[sysml::attr(name = "delay")]
+        pub delay_s: Seconds,
+        /// Repetitions sent since the first offer.
+        #[sysml::attr(dimensionless)]
+        pub repetitions: u32,
+        /// Offers sent in all.
+        #[sysml::attr(dimensionless)]
+        pub sent: u32,
+    }
+
+    #[sysml::action]
+    pub fn wait_to_offer(offer: &mut ServiceOffer) {
+        offer.delay_s = offer.wait_s;
+        offer.repetitions = 0;
+    }
+
+    /// The first offer; the repetitions follow.
+    #[sysml::action]
+    pub fn offer_first(offer: &mut ServiceOffer) {
+        offer.sent += 1;
+        offer.delay_s = offer.timing.repetitions_base_delay_s;
+    }
+
+    #[sysml::action]
+    pub fn offer_again(offer: &mut ServiceOffer) {
+        offer.sent += 1;
+        offer.repetitions += 1;
+        offer.delay_s = offer.delay_s * 2.0;
+    }
+
+    #[sysml::action]
+    pub fn offer_cyclically(offer: &mut ServiceOffer) {
+        offer.sent += 1;
+        offer.delay_s = offer.timing.cyclic_offer_delay_s;
+    }
+
+    /// The phases of a server (AUTOSAR SOME/IP-SD, 5.1.4).
+    #[sysml::state(subject = ServiceOffer)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OfferState {
+        /// Not ready: the node, its link or the service is not there.
+        #[sysml::transition(on = DiscoveryStart, effect = wait_to_offer(subject), to = InitialWait)]
+        Down,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions < subject.timing.repetitions_max, effect = offer_first(subject), to = Repetition)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions >= subject.timing.repetitions_max, effect = offer_cyclically(subject), to = Main)]
+        InitialWait,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions + 1 < subject.timing.repetitions_max, effect = offer_again(subject), to = Repetition)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions + 1 >= subject.timing.repetitions_max, effect = offer_cyclically(subject), to = Main)]
+        Repetition,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(after = subject.delay_s, effect = offer_cyclically(subject), to = Main)]
+        Main,
+    }
+
+    /// A client's search for a service.
+    ///
+    /// The simulator runs this one, one for every client of a [`SomeIpService`].
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "searchState", state = SearchState)]
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct ServiceSearch {
+        #[sysml::part]
+        pub timing: DiscoveryTiming,
+        /// The initial delay that was drawn for this start.
+        #[sysml::attr(name = "wait")]
+        pub wait_s: Seconds,
+        /// From the last message to the next one; once found, how long the offer still counts.
+        #[sysml::attr(name = "delay")]
+        pub delay_s: Seconds,
+        /// Repetitions sent since the first find.
+        #[sysml::attr(dimensionless)]
+        pub repetitions: u32,
+        /// Finds sent in all.
+        #[sysml::attr(dimensionless)]
+        pub sent: u32,
+    }
+
+    /// At the start, and again when an offer has run out.
+    #[sysml::action]
+    pub fn wait_to_find(search: &mut ServiceSearch) {
+        search.delay_s = search.wait_s;
+        search.repetitions = 0;
+    }
+
+    /// The first find; the repetitions follow.
+    #[sysml::action]
+    pub fn find_first(search: &mut ServiceSearch) {
+        search.sent += 1;
+        search.delay_s = search.timing.repetitions_base_delay_s;
+    }
+
+    #[sysml::action]
+    pub fn find_again(search: &mut ServiceSearch) {
+        search.sent += 1;
+        search.repetitions += 1;
+        search.delay_s = search.delay_s * 2.0;
+    }
+
+    #[sysml::action]
+    pub fn count_on_offer(search: &mut ServiceSearch) {
+        search.delay_s = search.timing.time_to_live_s;
+    }
+
+    /// The phases of a client (AUTOSAR SOME/IP-SD, 5.1.4).
+    #[sysml::state(subject = ServiceSearch)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SearchState {
+        /// The node or its link is not there.
+        #[sysml::transition(on = DiscoveryStart, effect = wait_to_find(subject), to = InitialWait)]
+        Down,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(on = OfferReceived, effect = count_on_offer(subject), to = Found)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions < subject.timing.repetitions_max, effect = find_first(subject), to = Repetition)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions >= subject.timing.repetitions_max, effect = find_first(subject), to = Listening)]
+        InitialWait,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(on = OfferReceived, effect = count_on_offer(subject), to = Found)]
+        #[sysml::transition(on = StopOfferReceived, to = Listening)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions + 1 < subject.timing.repetitions_max, effect = find_again(subject), to = Repetition)]
+        #[sysml::transition(after = subject.delay_s, guard = subject.repetitions + 1 >= subject.timing.repetitions_max, effect = find_again(subject), to = Listening)]
+        Repetition,
+        /// It has asked often enough and waits for an offer.
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(on = OfferReceived, effect = count_on_offer(subject), to = Found)]
+        Listening,
+        #[sysml::transition(on = DiscoveryStop, to = Down)]
+        #[sysml::transition(on = OfferReceived, effect = count_on_offer(subject), to = Found)]
+        #[sysml::transition(on = StopOfferReceived, to = Listening)]
+        #[sysml::transition(after = subject.delay_s, effect = wait_to_find(subject), to = InitialWait)]
+        Found,
+    }
+
+    /// What a server knows of one client.
+    ///
+    /// The simulator runs this one, one for every client of a [`SomeIpService`].
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "subscriptionState", state = SubscriptionState)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct Subscription {
+        /// How long it counts unless the client renews it.
+        #[sysml::attr(name = "timeToLive")]
+        pub time_to_live_s: Seconds,
+    }
+
+    /// Whether the server sends a client its events.
+    #[sysml::state(subject = Subscription)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SubscriptionState {
+        #[sysml::transition(on = SubscribeReceived, to = Subscribed)]
+        NotSubscribed,
+        #[sysml::transition(on = SubscribeReceived, to = Subscribed)]
+        #[sysml::transition(on = OfferEnded, to = NotSubscribed)]
+        #[sysml::transition(after = subject.time_to_live_s, to = NotSubscribed)]
+        Subscribed,
     }
 
     /// Run control. Everything is overridable from the CLI with --set path=value.
