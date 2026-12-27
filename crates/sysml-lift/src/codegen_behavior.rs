@@ -897,7 +897,7 @@ impl<'b> Code<'b> {
         }
     }
 
-    /// A quantity: written out, a value of the model, or a sum of such.
+    /// A quantity: written out, a value of the model, a sum of such, or a multiple of one.
     fn quantity(&self, e: &Expr) -> Res<String> {
         if let Expr::Bin(op @ (BinOp::Add | BinOp::Sub), lhs, rhs) = e {
             let (a, mut b) = (self.quantity(lhs)?, self.quantity(rhs)?);
@@ -905,6 +905,18 @@ impl<'b> Code<'b> {
                 b = format!("({b})");
             }
             return Ok(format!("{a} {} {b}", op.symbol()));
+        }
+        if let Expr::Bin(op @ (BinOp::Mul | BinOp::Div), lhs, rhs) = e {
+            let (number, ty) = self.operand(rhs, precedence(*op) + 1)?;
+            // By another quantity it is one of another kind.
+            if ty != Ty::Quantity {
+                if let Ok(a) = self.quantity(lhs) {
+                    let sum = matches!(**lhs, Expr::Bin(BinOp::Add | BinOp::Sub, ..));
+                    let a = if sum { format!("({a})") } else { a };
+                    let number = coerce(number, &ty, &Ty::Real)?;
+                    return Ok(format!("{a} {} {number}", op.symbol()));
+                }
+            }
         }
         let (value, ty) = self.expr(e)?;
         coerce(value, &ty, &Ty::Quantity)
