@@ -237,6 +237,14 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -qq -y valgrind > /dev/null
           python3 scripts/golden.py --instructions
 
+      # 25 MB when the limit was set. It grows by accident when a crate that calls the generic
+      # `serde_json::from_str::<T>` compiles the whole reader of a large type once more.
+      - name: The command-line program stays small
+        run: |
+          size=$(($(stat -c %s target/release/rsysdsl) / 1000000))
+          echo "target/release/rsysdsl: ${size} MB (limit 28)"
+          test "$size" -le 28
+
       - name: Install Playwright Chromium and smoke-test Pages site
         run: |
           python3 -m pip install --quiet playwright
@@ -252,7 +260,7 @@ jobs:
         run: |
           python3 scripts/build-network-live.py crates/sysml-net/sysml/NetSensorsRef.sysml -o _site/network-live.html
           python3 scripts/check-network-live.py _site/network-live.html
-          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 4700 -o _site/network-live-rolling.html
+          python3 scripts/build-network-live.py --rolling examples/network_live/models/*.rs --max-kib 4000 -o _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html
           python3 scripts/check-network-live.py _site/network-live-rolling.html --serve target/release/rsysdsl
 

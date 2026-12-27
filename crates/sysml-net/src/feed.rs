@@ -245,6 +245,12 @@ pub struct FeedConfig {
     pub pool_retained: usize,
 }
 
+impl FeedConfig {
+    pub fn from_json(text: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(text)
+    }
+}
+
 impl Default for FeedConfig {
     fn default() -> Self {
         Self {

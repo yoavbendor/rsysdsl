@@ -253,7 +253,7 @@ pub fn finish() -> Result<String, String> {
 /// Configure a streaming PCAPNG feeder on the active live run from JSON [`FeedConfig`].
 pub fn feed_configure(config_json: &str) -> Result<String, String> {
     let cfg: FeedConfig =
-        serde_json::from_str(config_json).map_err(|e| format!("invalid FeedConfig JSON: {e}"))?;
+        FeedConfig::from_json(config_json).map_err(|e| format!("invalid FeedConfig JSON: {e}"))?;
     RUN.with(|r| {
         let mut r = r.borrow_mut();
         let run = r.as_mut().ok_or("live_init was not called")?;
@@ -323,12 +323,10 @@ pub fn control_json(request_json: &str) -> Result<String, String> {
         let mut r = r.borrow_mut();
         let run = r.as_mut().ok_or("live_init was not called")?;
         let revision = run.session.revision();
-        let resp = match serde_json::from_str::<ControlRequest>(request_json) {
-            Ok(req) if matches!(req.cmd, ControlCommand::Step { .. }) => {
-                let resp = run.step_request(req)?;
-                serde_json::to_string(&resp).map_err(|e| e.to_string())?
-            }
-            _ => run.session.handle_json(request_json),
+        let resp = match ControlRequest::from_json(request_json) {
+            Ok(req) if matches!(req.cmd, ControlCommand::Step { .. }) => run.step_request(req)?,
+            Ok(req) => run.session.handle(req),
+            Err(e) => run.session.unreadable(&e),
         };
         // A structural patch, Reset, or SelectBoard replaced LiveSim at t=0: rebuild LiveView.
         if run.session.revision() != revision && run.session.live().now_s() == 0.0 {
@@ -340,7 +338,7 @@ pub fn control_json(request_json: &str) -> Result<String, String> {
             run.stepped.clear();
             run.restarted = true;
         }
-        Ok(resp)
+        Ok(resp.to_json())
     })
 }
 

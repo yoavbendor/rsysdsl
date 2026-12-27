@@ -199,6 +199,20 @@ pub struct ControlResponse {
     pub error: Option<ControlError>,
 }
 
+impl ControlRequest {
+    /// Read a request. Call this, not `serde_json::from_str`: that compiles the reader of every
+    /// network type once more into the calling crate, half a MiB of the live page.
+    pub fn from_json(text: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(text)
+    }
+}
+
+impl ControlResponse {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 /// Asynchronous notifications pushed to subscribed clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -404,27 +418,24 @@ impl ControlSession {
 
     /// Parse a JSON [`ControlRequest`], execute it, and return the serialized [`ControlResponse`].
     pub fn handle_json(&mut self, json_text: &str) -> String {
-        let req: ControlRequest = match serde_json::from_str(json_text) {
-            Ok(r) => r,
-            Err(e) => {
-                let resp = ControlResponse {
-                    v: CONTROL_PROTOCOL_VERSION,
-                    id: String::new(),
-                    ok: false,
-                    revision: self.revision,
-                    now_s: self.live.now_s(),
-                    result: None,
-                    error: Some(ControlError {
-                        code: "invalid_request".into(),
-                        message: e.to_string(),
-                        detail: None,
-                    }),
-                };
-                return serde_json::to_string(&resp).unwrap_or_default();
-            }
+        let response = match ControlRequest::from_json(json_text) {
+            Ok(request) => self.handle(request),
+            Err(e) => self.unreadable(&e),
         };
-        let resp = self.handle(req);
-        serde_json::to_string(&resp).unwrap_or_default()
+        response.to_json()
+    }
+
+    /// The answer to a text that is no [`ControlRequest`].
+    pub fn unreadable(&self, e: &serde_json::Error) -> ControlResponse {
+        ControlResponse {
+            v: CONTROL_PROTOCOL_VERSION,
+            id: String::new(),
+            ok: false,
+            revision: self.revision,
+            now_s: self.live.now_s(),
+            result: None,
+            error: Some(err("invalid_request", e.to_string())),
+        }
     }
 
     /// Dispatch a typed [`ControlRequest`] and return a correlated [`ControlResponse`].

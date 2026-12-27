@@ -95,6 +95,12 @@ clap = { version = "4", features = ["derive"] }
 trybuild = "1"
 tempfile = "3"
 
+# One compile unit per crate and no symbol names: the `rsysdsl` program has 25 MB, not 37, and is no
+# slower. A panic still says its message, file and line.
+[profile.release]
+codegen-units = 1
+strip = "symbols"
+
 # Keep file:line panic backtraces on workspace crates while stripping full DWARF
 # type/variable info from dependencies (notably vendored Open-MBEE `sysmlv2-model`,
 # which otherwise inflates every test binary to ~190 MB and target/debug to >20 GB).
