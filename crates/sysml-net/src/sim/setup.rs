@@ -139,6 +139,7 @@ impl NetSim {
             },
             multicast: Multicast::default(),
             startup: None,
+            discovery: None,
             copies: None,
             pipelines: Pipelines::default(),
             external: External::new(external_what),
@@ -159,6 +160,7 @@ impl NetSim {
     fn prepare(&mut self) {
         let ports = self.ports.len();
         self.startup = startup::Startup::new(&self.spec, &self.nodes, ports, &mut self.obs);
+        self.discovery = discovery::Discovery::new(&self.spec, &self.streams, &mut self.obs);
         self.window_depth = self
             .spec
             .nodes

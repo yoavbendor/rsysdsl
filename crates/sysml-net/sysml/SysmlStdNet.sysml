@@ -1230,6 +1230,287 @@ library package SysmlStdNet {
         ref ecu[0..1] : EndStation;
     }
 
+    part def DiscoveryTiming {
+        doc /* When SOME/IP service discovery sends its messages, and how long they count. */
+        attribute initialDelayMin : DurationValue default 0.01 [s] {
+            doc /*
+                INITIAL_DELAY: before the first message a node waits for a random time between these
+                two, so that nodes that start together do not send together.
+            */
+        }
+        attribute initialDelayMax : DurationValue default 0.1 [s];
+        attribute repetitionsBaseDelay : DurationValue default 0.1 [s] {
+            doc /* REPETITIONS_BASE_DELAY: the wait before the first repetition. It doubles each time. */
+        }
+        attribute repetitionsMax : Natural default 3 {
+            doc /* REPETITIONS_MAX: how often the first message is repeated. */
+        }
+        attribute cyclicOfferDelay : DurationValue default 1.0 [s] {
+            doc /* CYCLIC_OFFER_DELAY: between two offers after the repetitions. */
+        }
+        attribute requestResponseDelayMin : DurationValue default 0.0 [s] {
+            doc /*
+                REQUEST_RESPONSE_DELAY: a random time between these two before the answer to a
+                multicast message.
+            */
+        }
+        attribute requestResponseDelayMax : DurationValue default 0.05 [s];
+        attribute timeToLive : DurationValue default 3.0 [s] {
+            doc /*
+                How long an offer and a subscription count unless they are renewed (whole seconds on
+                the wire).
+            */
+        }
+    }
+
+    part def SomeIpService {
+        doc /*
+            A SOME/IP service with one group of events. Its events are streams of the server; every
+            listener of one of them is a client. The clients find the service and subscribe to it, and
+            the server sends a client its events only while it is subscribed.
+        */
+        attribute events : String[0..*] {
+            doc /* The streams that are its events, by name. */
+        }
+        attribute serviceId : Natural default 1;
+        attribute instanceId : Natural default 1;
+        attribute majorVersion : Natural default 1;
+        attribute eventgroupId : Natural default 1;
+        attribute readyTime : DurationValue default 0.0 [s] {
+            doc /* From when the server runs until its application offers the service. */
+        }
+        attribute withdrawnAt : DurationValue[0..1] {
+            doc /*
+                The simulation time at which the server withdraws the service (StopOffer); absent:
+                never.
+            */
+        }
+        attribute udpMulticast : String[0..1] {
+            doc /* The multicast address and port of service discovery; absent: 224.224.224.245:30490. */
+        }
+        ref server[0..1] : EndStation;
+        part timing : DiscoveryTiming;
+    }
+
+    item def DiscoveryStart {
+        doc /* The node runs and its link is up: service discovery begins. */
+    }
+
+    item def DiscoveryStop {
+        doc /* The node or its link has gone, or the server withdraws the service. */
+    }
+
+    item def OfferReceived {
+        doc /* The server offers the service. */
+    }
+
+    item def StopOfferReceived {
+        doc /* The server no longer offers the service. */
+    }
+
+    item def SubscribeReceived {
+        doc /* A client asks for the events, or goes on asking for them. */
+    }
+
+    item def OfferEnded {
+        doc /* The server no longer offers the service, so nobody is subscribed to it. */
+    }
+
+    part def ServiceOffer {
+        doc /* A service as its server offers it. */
+        attribute wait : DurationValue default 0.0 [s] {
+            doc /* The initial delay that was drawn for this start. */
+        }
+        attribute delay : DurationValue default 0.0 [s] {
+            doc /* From the last message to the next one. */
+        }
+        attribute repetitions : Natural default 0 {
+            doc /* Repetitions sent since the first offer. */
+        }
+        attribute sent : Natural default 0 {
+            doc /* Offers sent in all. */
+        }
+        part timing : DiscoveryTiming;
+        exhibit state offerState : OfferState;
+    }
+
+    action def WaitToOffer {
+        inout offer : ServiceOffer;
+        assign offer.delay := offer.wait;
+        then assign offer.repetitions := 0;
+    }
+
+    action def OfferFirst {
+        inout offer : ServiceOffer;
+        doc /* The first offer; the repetitions follow. */
+        assign offer.sent := offer.sent + 1;
+        then assign offer.delay := offer.timing.repetitionsBaseDelay;
+    }
+
+    action def OfferAgain {
+        inout offer : ServiceOffer;
+        assign offer.sent := offer.sent + 1;
+        then assign offer.repetitions := offer.repetitions + 1;
+        then assign offer.delay := offer.delay * 2.0;
+    }
+
+    action def OfferCyclically {
+        inout offer : ServiceOffer;
+        assign offer.sent := offer.sent + 1;
+        then assign offer.delay := offer.timing.cyclicOfferDelay;
+    }
+
+    state def OfferState {
+        doc /* The phases of a server (AUTOSAR SOME/IP-SD, 5.1.4). */
+        ref part target : ServiceOffer;
+        entry;
+        then down;
+        state down {
+            doc /* Not ready: the node, its link or the service is not there. */
+        }
+        state initialWait;
+        state repetition;
+        state main;
+        transition first down accept payload : DiscoveryStart do action waitToOffer : WaitToOffer {
+            inout offer = target;
+        } then initialWait;
+        transition first initialWait accept DiscoveryStop then down;
+        transition first initialWait accept after target.delay if target.repetitions < target.timing.repetitionsMax do action offerFirst : OfferFirst {
+            inout offer = target;
+        } then repetition;
+        transition first initialWait accept after target.delay if target.repetitions >= target.timing.repetitionsMax do action offerCyclically : OfferCyclically {
+            inout offer = target;
+        } then main;
+        transition first repetition accept DiscoveryStop then down;
+        transition first repetition accept after target.delay if target.repetitions + 1 < target.timing.repetitionsMax do action offerAgain : OfferAgain {
+            inout offer = target;
+        } then repetition;
+        transition first repetition accept after target.delay if target.repetitions + 1 >= target.timing.repetitionsMax do action offerCyclically : OfferCyclically {
+            inout offer = target;
+        } then main;
+        transition first main accept DiscoveryStop then down;
+        transition first main accept after target.delay do action offerCyclically : OfferCyclically {
+            inout offer = target;
+        } then main;
+    }
+
+    part def ServiceSearch {
+        doc /* A client's search for a service. */
+        attribute wait : DurationValue default 0.0 [s] {
+            doc /* The initial delay that was drawn for this start. */
+        }
+        attribute delay : DurationValue default 0.0 [s] {
+            doc /* From the last message to the next one; once found, how long the offer still counts. */
+        }
+        attribute repetitions : Natural default 0 {
+            doc /* Repetitions sent since the first find. */
+        }
+        attribute sent : Natural default 0 {
+            doc /* Finds sent in all. */
+        }
+        part timing : DiscoveryTiming;
+        exhibit state searchState : SearchState;
+    }
+
+    action def WaitToFind {
+        inout search : ServiceSearch;
+        doc /* At the start, and again when an offer has run out. */
+        assign search.delay := search.wait;
+        then assign search.repetitions := 0;
+    }
+
+    action def FindFirst {
+        inout search : ServiceSearch;
+        doc /* The first find; the repetitions follow. */
+        assign search.sent := search.sent + 1;
+        then assign search.delay := search.timing.repetitionsBaseDelay;
+    }
+
+    action def FindAgain {
+        inout search : ServiceSearch;
+        assign search.sent := search.sent + 1;
+        then assign search.repetitions := search.repetitions + 1;
+        then assign search.delay := search.delay * 2.0;
+    }
+
+    action def CountOnOffer {
+        inout search : ServiceSearch;
+        assign search.delay := search.timing.timeToLive;
+    }
+
+    state def SearchState {
+        doc /* The phases of a client (AUTOSAR SOME/IP-SD, 5.1.4). */
+        ref part target : ServiceSearch;
+        entry;
+        then down;
+        state down {
+            doc /* The node or its link is not there. */
+        }
+        state initialWait;
+        state repetition;
+        state listening {
+            doc /* It has asked often enough and waits for an offer. */
+        }
+        state found;
+        transition first down accept payload : DiscoveryStart do action waitToFind : WaitToFind {
+            inout search = target;
+        } then initialWait;
+        transition first initialWait accept DiscoveryStop then down;
+        transition first initialWait accept payload : OfferReceived do action countOnOffer : CountOnOffer {
+            inout search = target;
+        } then found;
+        transition first initialWait accept after target.delay if target.repetitions < target.timing.repetitionsMax do action findFirst : FindFirst {
+            inout search = target;
+        } then repetition;
+        transition first initialWait accept after target.delay if target.repetitions >= target.timing.repetitionsMax do action findFirst : FindFirst {
+            inout search = target;
+        } then listening;
+        transition first repetition accept DiscoveryStop then down;
+        transition first repetition accept payload : OfferReceived do action countOnOffer : CountOnOffer {
+            inout search = target;
+        } then found;
+        transition first repetition accept StopOfferReceived then listening;
+        transition first repetition accept after target.delay if target.repetitions + 1 < target.timing.repetitionsMax do action findAgain : FindAgain {
+            inout search = target;
+        } then repetition;
+        transition first repetition accept after target.delay if target.repetitions + 1 >= target.timing.repetitionsMax do action findAgain : FindAgain {
+            inout search = target;
+        } then listening;
+        transition first listening accept DiscoveryStop then down;
+        transition first listening accept payload : OfferReceived do action countOnOffer : CountOnOffer {
+            inout search = target;
+        } then found;
+        transition first found accept DiscoveryStop then down;
+        transition first found accept payload : OfferReceived do action countOnOffer : CountOnOffer {
+            inout search = target;
+        } then found;
+        transition first found accept StopOfferReceived then listening;
+        transition first found accept after target.delay do action waitToFind : WaitToFind {
+            inout search = target;
+        } then initialWait;
+    }
+
+    part def Subscription {
+        doc /* What a server knows of one client. */
+        attribute timeToLive : DurationValue default 0.0 [s] {
+            doc /* How long it counts unless the client renews it. */
+        }
+        exhibit state subscriptionState : SubscriptionState;
+    }
+
+    state def SubscriptionState {
+        doc /* Whether the server sends a client its events. */
+        ref part target : Subscription;
+        entry;
+        then notSubscribed;
+        state notSubscribed;
+        state subscribed;
+        transition first notSubscribed accept SubscribeReceived then subscribed;
+        transition first subscribed accept SubscribeReceived then subscribed;
+        transition first subscribed accept OfferEnded then notSubscribed;
+        transition first subscribed accept after target.timeToLive then notSubscribed;
+    }
+
     part def SimulationConfig {
         doc /* Run control. Everything is overridable from the CLI with --set path=value. */
         attribute duration : DurationValue default 1.0 [s];

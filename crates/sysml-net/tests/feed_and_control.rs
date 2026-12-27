@@ -1198,6 +1198,33 @@ fn req(id: &str, cmd: ControlCommand) -> ControlRequest {
     }
 }
 
+/// A service can be named in a patch, and its messages are no load that one can turn up.
+#[test]
+fn a_service_is_changed_by_name() {
+    let mut net = mini_sensor_net(0.2);
+    let events = net.streams[0].name.clone();
+    let server = net.streams[0].talker.split('.').next().unwrap().to_string();
+    net.service("svc", &server, &[&events]);
+    let mut sess = ControlSession::new(LiveSim::new(net).unwrap());
+    let patch = ControlCommand::Patch {
+        ops: vec![PatchOp {
+            op: PatchKind::Set,
+            path: "services.svc.eventgroup_id".into(),
+            value: Some(json!(7)),
+        }],
+        apply_mode: ApplyMode::LiveOnly,
+        dry_run: true,
+        expected_revision: None,
+    };
+    let reply = sess.handle(req("svc", patch));
+    assert_eq!(reply.result.expect("a result")["structural"], true);
+    let load = ControlCommand::SetMulticastLoad {
+        talker: Some(server),
+        multiplier: 2.0,
+    };
+    assert!(!sess.handle(req("load", load)).ok);
+}
+
 /// The first packet of a feeder that an agent sets up in a run under way is due at once.
 #[test]
 fn feeder_of_a_running_simulation_starts_now() {
@@ -1918,6 +1945,7 @@ fn control_session_edge_paths_and_mutations() {
         "other_domains.nope.name",
         "mipi_channels.nope.lanes",
         "pipelines.nope.decimation",
+        "services.nope.eventgroup_id",
         "requirements.NOPE.max_loss_ratio",
         "/missing/nested/key",
         "/nodes/999/name",

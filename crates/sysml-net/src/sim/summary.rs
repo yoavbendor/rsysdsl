@@ -155,6 +155,9 @@ pub struct RunSummary {
     /// How the network came up, if something in it was not there from the start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup: Option<StartupSummary>,
+    /// SOME/IP services: when each client found the service and got its first event.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mipi_channels: Vec<MipiChannelSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -221,6 +224,7 @@ impl NetSim {
             external_dropped: self.external.dropped,
             requirements,
             startup: self.startup_summary(),
+            services: self.service_summaries(),
             warnings: [
                 self.warnings.clone(),
                 self.startup_warnings(),

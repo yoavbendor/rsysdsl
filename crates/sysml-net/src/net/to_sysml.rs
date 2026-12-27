@@ -48,15 +48,10 @@ impl Network {
             };
             system.allocations.extend(s.allocated.iter().map(allocate));
         }
-        for l in &self.loops {
-            w.part(&mut system, &l.name, l);
-        }
-        for c in &self.mipi_channels {
-            w.part(&mut system, &c.name, c);
-        }
-        for p in &self.pipelines {
-            w.part(&mut system, &p.name, p);
-        }
+        w.parts(&mut system, &self.loops, |l| &l.name);
+        w.parts(&mut system, &self.mipi_channels, |c| &c.name);
+        w.parts(&mut system, &self.pipelines, |p| &p.name);
+        w.parts(&mut system, &self.services, |s| &s.name);
         w.part_unless_default(&mut system, "sim", &self.sim);
         w.part_unless_default(&mut system, "environment", &self.environment);
         for (i, d) in self.drafts.iter().enumerate() {
@@ -184,6 +179,17 @@ impl Writer {
         let body = self.body(name, v);
         let part = self.usage(name, T::TYPE, body);
         system.nested_parts.push(part);
+    }
+
+    fn parts<T: SysmlStruct>(
+        &mut self,
+        system: &mut PartUsage,
+        all: &[T],
+        name: impl Fn(&T) -> &String,
+    ) {
+        for v in all {
+            self.part(system, name(v), v);
+        }
     }
 
     fn part_unless_default<T: SysmlStruct>(&mut self, system: &mut PartUsage, name: &str, v: &T) {

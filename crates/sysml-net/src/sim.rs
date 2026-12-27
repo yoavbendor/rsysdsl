@@ -48,6 +48,7 @@ mod bound;
 mod classify;
 mod clock;
 mod copies;
+mod discovery;
 pub(crate) mod domains;
 mod external;
 mod l2;
@@ -72,6 +73,7 @@ mod transmit;
 pub use bound::{burst_bounds, BurstReport, QueueBound};
 pub use clock::Rng;
 use clock::*;
+pub use discovery::{ServiceClientSummary, ServiceSummary};
 use external::External;
 pub use external::{ExternalDelivery, ExternalPtpFrame};
 use mcast::Multicast;
@@ -263,6 +265,7 @@ enum Ev {
     },
     /// Power, a cable, or the end of a start-up.
     Startup(startup::StartupEv),
+    Discovery(discovery::DiscoveryEv),
     /// `ix`: which of the node's link ends (`NodeRt::pdelay`) measures.
     PdelayTimer {
         node: u32,
@@ -497,6 +500,8 @@ pub struct NetSim {
     multicast: Multicast,
     /// Only for a network in which something is not there from the start.
     startup: Option<startup::Startup>,
+    /// Only for a network with SOME/IP services.
+    discovery: Option<discovery::Discovery>,
     /// Only for a network in which a frame can become several.
     copies: Option<copies::CopyTracker>,
     pipelines: Pipelines,
@@ -568,8 +573,9 @@ impl NetSim {
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {
-            if s.pipeline_triggered || matches!(s.mcast, Some((_, false))) {
-                continue; // triggered by a pipeline or released by its multicast group's leader
+            let follows = s.pipeline_triggered || matches!(s.mcast, Some((_, false)));
+            if follows || self.is_discovery_message(si) {
+                continue; // triggered by a pipeline, its multicast group's leader or a service
             }
             let c = &self.nodes[s.talker].app().clock;
             let l0 = c.read(0);
@@ -591,6 +597,7 @@ impl NetSim {
         self.initial_gptp_events(&mut q);
         self.begin_startup(&mut q);
         self.start_mcus(&mut q);
+        self.begin_discovery(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
     }
@@ -623,7 +630,11 @@ impl NetSim {
             } => self.on_rx(now, port as usize, frame, rx_start, q),
             Ev::Enqueue { port, frame } => self.enqueue(now, port as usize, frame, q),
             Ev::Mcu { node, epoch, what } => self.on_mcu(now, node as usize, epoch, what, q),
-            Ev::Startup(what) => self.on_startup(now, what, q),
+            Ev::Startup(what) => {
+                self.on_startup(now, what, q);
+                self.look_who_is_there(now, q);
+            }
+            Ev::Discovery(what) => self.on_discovery(now, what, q),
             Ev::SyncTimer { dom } => self.on_sync_timer(now, dom as usize, q),
             Ev::TimeStep { dom, ix } => self.on_time_step(now, dom as usize, ix as usize),
             Ev::PdelayTimer { node, ix } => {

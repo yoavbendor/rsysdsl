@@ -597,6 +597,7 @@ fn everything() -> Network {
     net.satisfy("InSync", "utc time", sync);
     net.mipi_channels = vec![mipi()];
     net.pipelines = pipelines();
+    net.services = vec![service()];
     net.environment.ambient_c = -10.0;
     net.drafts = vec![Draft {
         path: "cam.eth.linkSpeed".into(),
@@ -671,6 +672,40 @@ fn pipelines() -> Vec<PipelineSpec> {
     triggers.into_iter().enumerate().map(pipeline).collect()
 }
 
+fn service() -> SomeIpService {
+    SomeIpService {
+        name: "objects".into(),
+        server: "ecu".into(),
+        events: vec!["cmd".into()],
+        service_id: 0x1234,
+        instance_id: 2,
+        major_version: 3,
+        eventgroup_id: 4,
+        ready_time_s: ms(5.0),
+        withdrawn_at_s: Some(Seconds(6.0)),
+        timing: DiscoveryTiming {
+            initial_delay_min_s: ms(7.0),
+            initial_delay_max_s: ms(8.0),
+            repetitions_base_delay_s: ms(9.0),
+            repetitions_max: 10,
+            cyclic_offer_delay_s: ms(11.0),
+            request_response_delay_min_s: ms(12.0),
+            request_response_delay_max_s: ms(13.0),
+            time_to_live_s: Seconds(14.0),
+        },
+        udp_multicast_v4: Some(([239, 0, 0, 1], 30491)),
+    }
+}
+
+/// No network has one of its own.
+const RUN_BY_SIMULATOR: [&str; 5] = [
+    "ServoLoop",
+    "LinkStartup",
+    "ServiceOffer",
+    "ServiceSearch",
+    "Subscription",
+];
+
 #[test]
 fn every_value_of_the_vocabulary_round_trips() {
     let text = round_trip(&everything());
@@ -679,10 +714,8 @@ fn every_value_of_the_vocabulary_round_trips() {
     let mut missing = Vec::new();
     for m in &library.members {
         let (ty, attributes) = match m {
-            // The simulator makes one for each clock and link: no network has one of its own.
-            sysml_ir::PackageMember::PartDef(d)
-                if ["ServoLoop", "LinkStartup"].contains(&d.name.as_str()) =>
-            {
+            // The simulator makes these, one for each clock, link, service or client.
+            sysml_ir::PackageMember::PartDef(d) if RUN_BY_SIMULATOR.contains(&d.name.as_str()) => {
                 continue
             }
             sysml_ir::PackageMember::PartDef(d) => (&d.name, &d.attributes),

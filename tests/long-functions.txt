@@ -91,14 +91,13 @@ sysml-net/src/control.rs ControlSession::dispatch 128
 sysml-net/src/control.rs apply_json_op 74
 sysml-net/src/control.rs apply_live_spec_to_network 79
 sysml-net/src/control.rs apply_port_live_updates 65
-sysml-net/src/control.rs resolve_patch_path 130
+sysml-net/src/control.rs resolve_patch_path 63
 sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 72
 sysml-net/src/feed.rs PcapNgFeeder::poll_tx_bytes 69
 sysml-net/src/net/import.rs import_requirements 61
-sysml-net/src/net/lower.rs Network::to_spec 67
-sysml-net/src/net/lower.rs lower_streams 79
+sysml-net/src/net/lower.rs Network::to_spec 62
+sysml-net/src/net/lower.rs lower_streams 76
 sysml-net/src/net/packet.rs Window::splice_at_12 79
-sysml-net/src/net/to_sysml.rs Network::to_sysml_model 62
 sysml-net/src/net/vocabulary.rs to_sysml 67
 sysml-net/src/sim/bound.rs NetSim::burst_report 104
 sysml-net/src/sim/bound.rs NetSim::locked_backlog 62
@@ -119,7 +118,7 @@ sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 141
 sysml-net/src/sim/pipeline.rs validate 185
 sysml-net/src/sim/ptp.rs NetSim::on_ptp_rx 110
 sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
-sysml-net/src/sim/transmit.rs NetSim::on_group_release 80
+sysml-net/src/sim/transmit.rs NetSim::on_group_release 76
 sysml-net/src/sim/transmit.rs NetSim::start_tx 102
 sysml-net/src/view.rs LiveView::bucket 80
 sysml-net/src/view.rs fold_bundle 109

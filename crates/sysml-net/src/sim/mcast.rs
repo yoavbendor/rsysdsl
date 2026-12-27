@@ -77,6 +77,16 @@ impl NetSim {
         }
     }
 
+    /// The [`Self::members`] that get what `si` sends now: a listener to an event of a service
+    /// only while it is subscribed.
+    pub(super) fn receivers(&self, si: usize) -> Vec<usize> {
+        let mut members = self.members(si);
+        if self.discovery.is_some() {
+            members.retain(|&m| !self.not_subscribed(m));
+        }
+        members
+    }
+
     /// The bridge of `node` where `route` would enter through a port other than the tree's, if any.
     fn leaves_tree(&self, t: &Tree, route: &[u32]) -> Option<usize> {
         (1..route.len()).find_map(|i| {
@@ -326,12 +336,27 @@ impl NetSim {
         }
     }
 
-    pub(super) fn record_unwanted(&mut self, now: u64, node: usize) {
+    /// A frame of group `g` reached a node that does not listen to it. Service discovery listens
+    /// to its address on every node and ignores what is not for it.
+    fn record_unwanted(&mut self, now: u64, node: usize, g: usize) {
+        if !self.is_discovery_message(self.multicast.groups[g].members[0]) {
+            self.count_unwanted(now, node);
+        }
+    }
+
+    pub(super) fn count_unwanted(&mut self, now: u64, node: usize) {
         let t = &mut self.multicast.tables[node];
         t.unwanted += 1;
         if let Some(id) = t.id_unwanted {
             self.obs.set(now, id, t.unwanted as f64);
         }
+    }
+
+    /// The ports that a bridge's table has for `mac`; a frame does not go back where it came from.
+    fn multicast_ports(&self, node: usize, mac: &[u8; 6], from: usize) -> Option<Vec<u32>> {
+        let mut ports = self.multicast.tables[node].table.get(mac)?.clone();
+        ports.retain(|&p| p as usize != from);
+        Some(ports)
     }
 
     /// A multicast copy arrived at `port`: replicate it at a bridge, deliver it at a listener.
@@ -349,7 +374,7 @@ impl NetSim {
             let entry = if self.multicast.groups[g].flood {
                 None
             } else {
-                self.multicast.tables[node].table.get(&mac).cloned()
+                self.multicast_ports(node, &mac, port)
             };
             let outs = match entry {
                 Some(outs) => outs,
@@ -442,12 +467,12 @@ impl NetSim {
                     .is_none_or(|expected| expected == local_port)
         });
         let Some(m) = member else {
-            self.record_unwanted(now, node);
+            self.record_unwanted(now, node, g);
             self.settle_copy(now, &frame, None);
             return;
         };
         if !self.end_station_vlan_admits(node, port, &frame) {
-            self.record_unwanted(now, node);
+            self.record_unwanted(now, node, g);
             let at = self.nodes[node].loc;
             self.log(
                 now,

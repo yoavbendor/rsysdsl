@@ -87,6 +87,7 @@ impl Network {
         net.requirements = requirements;
         net.mipi_channels = spec.mipi_channels.clone();
         net.pipelines = spec.pipelines.clone();
+        net.services = spec.services.clone();
         Ok(net)
     }
 }
@@ -378,10 +379,8 @@ fn link_end(
 // ---------------------------------------------------------------------------------------------
 
 fn import_streams(spec: &NetSpec) -> Result<Vec<Stream>, String> {
-    spec.streams
-        .iter()
-        .map(|s| import_stream(s, spec))
-        .collect()
+    let own = spec.streams.iter().filter(|s| s.discovery.is_none());
+    own.map(|s| import_stream(s, spec)).collect()
 }
 
 /// A stream end as the model names it.

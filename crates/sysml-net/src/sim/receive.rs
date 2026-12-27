@@ -237,10 +237,10 @@ impl NetSim {
         if self.streams[si].listener != node
             || expected_port.is_some_and(|expected| expected != local)
         {
-            self.record_unwanted(now, node);
+            self.count_unwanted(now, node);
             self.switch_discard(now, port, frame, Note::UnexpectedListener);
         } else if !self.end_station_vlan_admits(node, port, frame) {
-            self.record_unwanted(now, node);
+            self.count_unwanted(now, node);
             self.switch_discard(now, port, frame, Note::VlanAdmissionDrop);
         } else if self.settle_copy(now, frame, Some(si)) {
             self.on_data_rx(now, node, (stream, k, dgram), nfrags, frame, q);
@@ -250,7 +250,7 @@ impl NetSim {
     fn receive_external(&mut self, now: u64, port: usize, id: u64, frame: Frame) {
         let node = self.ports[port].node;
         if !self.end_station_vlan_admits(node, port, &frame) {
-            self.record_unwanted(now, node);
+            self.count_unwanted(now, node);
             self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
             return;
         }
@@ -456,6 +456,7 @@ impl NetSim {
         let tr = self.streams[si as usize].frames.remove(&k).unwrap();
         self.count_frame(now, done, si as usize, &tr);
         self.note_first_frame(done, si as usize);
+        self.note_event(done, si as usize, q);
         if self.obs.full() {
             let (lat, span) = (tr.max_dgram_lat, done - tr.release_t);
             let (kind, note) = (EventKind::FrameDone, Note::FrameDone);

@@ -31,6 +31,7 @@ pub use crate::spec::{
 pub use sysml_dsl::measures::*;
 
 pub mod codegen;
+mod discovery;
 pub mod draft;
 pub mod dynamics;
 mod from_sysml;
@@ -581,6 +582,8 @@ pub struct Network {
     pub requirements: Vec<Requirement>,
     pub mipi_channels: Vec<MipiChannelSpec>,
     pub pipelines: Vec<PipelineSpec>,
+    /// SOME/IP services whose clients find and subscribe to them during the run.
+    pub services: Vec<SomeIpService>,
     pub environment: Environment,
     /// Values and parts not decided yet; reported as warnings.
     pub drafts: Vec<Draft>,
@@ -730,5 +733,16 @@ impl Network {
     pub fn pipeline(&mut self, p: PipelineSpec) -> &mut Self {
         self.pipelines.push(p);
         self
+    }
+
+    /// `server` offers a service whose events are its streams `events`.
+    pub fn service(&mut self, name: &str, server: &str, events: &[&str]) -> &mut SomeIpService {
+        self.services.push(SomeIpService {
+            name: name.into(),
+            server: server.into(),
+            events: events.iter().map(|e| e.to_string()).collect(),
+            ..SomeIpService::default()
+        });
+        self.services.last_mut().expect("just added")
     }
 }

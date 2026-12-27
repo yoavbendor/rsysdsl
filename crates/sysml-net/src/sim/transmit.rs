@@ -80,10 +80,10 @@ impl NetSim {
         }
     }
 
-    /// The talker sends nothing: an external feed does, or it does not run.
+    /// The talker sends nothing: an external feed does, it does not run, or nobody has subscribed.
     fn stream_muted(&self, si: usize) -> bool {
         let s = &self.streams[si];
-        if !self.runs(s.talker) {
+        if !self.runs(s.talker) || (self.discovery.is_some() && self.receivers(si).is_empty()) {
             return true;
         }
         match s.mcast {
@@ -129,7 +129,7 @@ impl NetSim {
         }
         let k = self.streams[si].next_k;
         self.streams[si].next_k += 1;
-        for m in self.members(si) {
+        for m in self.receivers(si) {
             self.track_frame_with_origin(now, m, k, Some(origin_ns));
         }
         let s = &self.streams[si];
@@ -157,7 +157,7 @@ impl NetSim {
     pub(super) fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
         let muted = self.stream_muted(si as usize);
         if !muted {
-            for m in self.members(si as usize) {
+            for m in self.receivers(si as usize) {
                 self.track_frame_with_origin(now, m, k, None);
             }
         }
@@ -263,15 +263,11 @@ impl NetSim {
             let csum = crate::net::packet::udp_checksum(&d);
             for (fi, bytes) in frags.into_iter().enumerate() {
                 let wire_len = (bytes as usize).saturating_sub(4);
-                let pkt = Packet::data_with_checksum(
-                    eth.clone(),
-                    &d,
-                    mtu,
-                    fi,
-                    wire_len,
-                    self.window_depth,
-                    csum,
-                );
+                let message = self.discovery_packet(si as usize, &d, &eth, wire_len);
+                let depth = self.window_depth;
+                let pkt = message.unwrap_or_else(|| {
+                    Packet::data_with_checksum(eth.clone(), &d, mtu, fi, wire_len, depth, csum)
+                });
                 let payload = Payload::Data {
                     stream: si,
                     frame: k,

@@ -177,6 +177,9 @@ Every state is registered under its SysML path, for example:
 | `<sys>.<bridge>.management.cpuBusy`, `.queue`, `.drops`, `.state` | with a management controller |
 | `<sys>.<node>.power.powerState` | `off`, `starting`, `running`; for a node that is not on all the time |
 | `<sys>.<link>.linkState` | `down`, `training`, `up`; for a link that is not up all the time |
+| `<sys>.<service>.offerState` | `down`, `initialWait`, `repetition`, `main`; a [SOME/IP service](#someip-service-discovery) as its server offers it |
+| `<sys>.<service>.clients[<node>].searchState` | `down`, `initialWait`, `repetition`, `listening`, `found` |
+| `<sys>.<service>.clients[<node>].subscriptionState` | `notSubscribed`, `subscribed` |
 | `<sys>.<node>.stack.reassemblyBytes`, `.reassemblyDrops` | |
 | `<sys>.<stream>.framesReleased`, `.framesDelivered`, `.framesLost`, `.deadlineMisses`, `.lastLatency` | |
 | `<sys>.<gm>.clock.syncSequence` | |
@@ -725,6 +728,62 @@ data, and whether it is its boot, its link or its clock that takes the time.
 - Not simulated: a supply voltage that sags, wake-up by a network message, sleep.
 
 (`tests/startup.rs`)
+
+## SOME/IP service discovery
+
+A service whose events are ordinary streams. Every listener of one of its events is a client: it has
+to find the service and subscribe before the server sends it anything.
+
+```sysml
+part objects : SomeIpService {
+    ref :>> server = radar;
+    attribute :>> events = ("toEcu", "toLog");          // streams that leave the server
+    part :>> timing { :>> cyclicOfferDelay = 1.0 [s]; :>> timeToLive = 3.0 [s]; }
+}
+#stream flow toEcu of UdpDatagram from radar.eth to ecu.eth { ... }
+```
+
+In Rust: `net.service("objects", "radar", &["toEcu", "toLog"])`, which returns the part to change.
+
+What each side does is in the library, as the state machines `OfferState` (the server),
+`SearchState` (a client) and `SubscriptionState` (what the server knows of a client); the simulator
+runs those. They follow AUTOSAR's
+[SOME/IP Service Discovery Protocol Specification](https://www.autosar.org/fileadmin/standards/R22-11/FO/AUTOSAR_PRS_SOMEIPServiceDiscoveryProtocol.pdf)
+(R22-11, 5.1.4):
+
+- **Server:** when its node runs, its link is up and `readyTime` has passed, it waits for a random
+  initial delay, sends its first offer, repeats it with a wait that doubles, and then offers every
+  `cyclicOfferDelay`.
+- **Client:** it waits for its own random delay and sends a find, repeated in the same way, until an
+  offer comes. After the repetitions it only listens. It subscribes at every offer, which renews the
+  subscription.
+- **Time to live:** an offer or a subscription that is not renewed for `timeToLive` ends. So a server
+  that loses power is given up only then; one that withdraws its service (`withdrawnAt`) says so,
+  and its events stop at once.
+- A find is answered to that client alone, after a random `requestResponseDelay`. A
+  client also waits for one before it answers an offer to everybody; an offer to it alone it answers
+  at once.
+
+The messages travel through the ports, queues and switches like all other frames, and can be lost
+there. They appear as streams named `objects.offer[ecu]`, `objects.find[ecu]`,
+`objects.subscribe[ecu]`, ... (`"streams"` of the summary), and a capture holds their real SOME/IP
+bytes, which Wireshark decodes (UDP port 30490).
+
+**Results.** The summary's `services` has for every client: since when it looks, how many finds it
+sent, and when it found the service, was subscribed and got its first event. With the times of
+[late power-up](#late-power-up-power-failure-and-cables) this answers how long a late ECU takes to
+get its data: `first_event_s` minus `power_on_s`. States to record: `<sys>.<service>.offerState`,
+`<sys>.<service>.clients[<node>].searchState` and `.subscriptionState`.
+
+- The timing values are the project's to choose: AUTOSAR gives none. The defaults here are
+  assumptions.
+- An event that is sent to a multicast group goes out while anybody is subscribed, and reaches every
+  listener of the group.
+- Not simulated: methods and fields (so no initial event at a subscription), events over TCP,
+  refused subscriptions, several entries in one message, multicast options in a confirmation, the
+  detection of a reboot from the session number.
+
+(`tests/service_discovery.rs`)
 
 ## Model values only
 

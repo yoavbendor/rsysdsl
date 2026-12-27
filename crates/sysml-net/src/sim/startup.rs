@@ -507,7 +507,7 @@ impl NetSim {
         let s = self.startup.as_ref()?;
         let seconds = |t: Option<u64>| t.map(|t| t as f64 * 1e-9);
         let first_frames = |node: usize| {
-            let own = self.streams.iter().zip(&s.first_frames);
+            let own = self.model_streams().zip(&s.first_frames);
             own.filter(|(stream, _)| stream.listener == node)
                 .map(|(stream, at)| FirstFrame {
                     stream: stream.name.clone(),
@@ -535,6 +535,16 @@ impl NetSim {
         })
     }
 
+    /// The streams of the model itself: those of service discovery follow them.
+    fn model_streams(&self) -> impl Iterator<Item = &StreamRt> {
+        let of_model = |(si, _): &(usize, &StreamRt)| !self.is_discovery_message(*si);
+        self.streams
+            .iter()
+            .enumerate()
+            .take_while(of_model)
+            .map(|(_, s)| s)
+    }
+
     /// Streams whose losses come from the start-up and not from the network.
     pub(super) fn startup_warnings(&self) -> Vec<String> {
         let Some(s) = &self.startup else {
@@ -542,7 +552,7 @@ impl NetSim {
         };
         let from = self.obs.stats_from_ns;
         let late = |at: &Option<u64>| at.is_none_or(|t| t > from);
-        let streams = self.streams.iter().zip(&s.first_frames);
+        let streams = self.model_streams().zip(&s.first_frames);
         streams
             .filter(|(stream, at)| stream.lost > 0 && late(at))
             .map(|(stream, at)| {

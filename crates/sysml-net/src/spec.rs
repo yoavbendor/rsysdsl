@@ -6,8 +6,8 @@
 pub use crate::net::vocabulary::net_vocabulary::{
     BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
     LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
-    PipelineTrigger, PortVectorMode, PowerSupply, StaticGroupEntry, StaticMacEntry, TcamAction,
-    TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
+    PipelineTrigger, PortVectorMode, PowerSupply, SomeIpService, StaticGroupEntry, StaticMacEntry,
+    TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use sysml_dsl::measures::*;
@@ -287,6 +287,33 @@ pub struct StreamSpec {
     /// whose delivery is tracked, every other end station receives and discards it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broadcast: bool,
+    /// The stream is one kind of service discovery message, which the simulator sends when it is
+    /// due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryStream>,
+}
+
+/// Which service discovery message a stream is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryStream {
+    /// Its index in [`NetSpec::services`].
+    pub service: usize,
+    /// The node that is the client.
+    pub client: usize,
+    pub message: DiscoveryMessage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryMessage {
+    /// To every client.
+    Offer,
+    /// To one client that sent a find.
+    OfferToOne,
+    StopOffer,
+    Find,
+    Subscribe,
+    SubscribeAck,
 }
 
 /// A gPTP domain as the simulator runs it: the model's own [`GptpDomain`] with its grandmaster
@@ -453,6 +480,9 @@ pub struct NetSpec {
     /// Reactive ECU processing pipelines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipelines: Vec<PipelineSpec>,
+    /// SOME/IP services; the messages of their service discovery are streams of [`Self::streams`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SomeIpService>,
     /// Model content the simulator cannot honour yet (reported, never silently ignored).
     pub warnings: Vec<String>,
     /// Values the elaborator had to supply because neither the model nor the SysmlStdNet
