@@ -552,19 +552,11 @@ pub fn render_codependence_markdown(report: &CodependenceReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_model::attr;
     use sysml_ir::{
         AttributeUsage, BudgetRole, Package, PackageMember, PartDef, PartUsage, RequirementBinding,
         RequirementDef, SatisfyStmt, VariantPart,
     };
-
-    fn attr(name: &str, val: &str, unit: &str) -> AttributeUsage {
-        AttributeUsage {
-            name: Some(name.into()),
-            value: (!val.is_empty()).then(|| val.into()),
-            unit: (!unit.is_empty()).then(|| unit.into()),
-            ..Default::default()
-        }
-    }
 
     fn evidence(name: &str, unit: &str) -> AttributeUsage {
         AttributeUsage {

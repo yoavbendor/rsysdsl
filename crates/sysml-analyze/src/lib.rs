@@ -32,6 +32,8 @@ pub mod roles;
 pub mod safety_report;
 pub mod sw_rules;
 pub mod tbd;
+#[cfg(test)]
+mod test_model;
 pub mod trace;
 pub mod trade_study;
 pub mod validate;

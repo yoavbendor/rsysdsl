@@ -1050,6 +1050,7 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_model::{def, usage};
     use sysml_ir::{
         AttributeUsage, ConnectionKind, ConnectionUsage, Package, PackageMember, PartUsage,
     };
@@ -1064,14 +1065,6 @@ mod tests {
         }
     }
 
-    fn part(name: &str, attributes: Vec<AttributeUsage>) -> PackageMember {
-        PackageMember::PartDef(PartDef {
-            name: name.into(),
-            attributes,
-            ..Default::default()
-        })
-    }
-
     /// D7: a parent role value and a descendant's of the same role overlap (incomplete, never
     /// a false fail); `budget_aggregate` on the parent replaces the subtree's contributions.
     #[test]
@@ -1082,7 +1075,7 @@ mod tests {
             Model::new(vec![Package {
                 name: "Agg".into(),
                 members: vec![
-                    part(
+                    def(
                         "Motor",
                         vec![attr("mass", "0.5", Some("kg"), Some(BudgetRole::Mass))],
                     ),
@@ -1140,7 +1133,7 @@ mod tests {
             name: "EdgeAiRobot".into(),
             ..Default::default()
         };
-        pkg.members.push(part(
+        pkg.members.push(def(
             "Camera",
             vec![
                 attr(
@@ -1154,7 +1147,7 @@ mod tests {
                 attr("unitCost", "45.0", None, Some(BudgetRole::Cost)),
             ],
         ));
-        pkg.members.push(part(
+        pkg.members.push(def(
             "EdgeLlmAccelerator",
             vec![
                 // LLM thinking time = time-to-first-token + decode time (40 tokens / 80 tok/s),
@@ -1167,7 +1160,7 @@ mod tests {
                 attr("unitCost", "149.0", None, Some(BudgetRole::Cost)),
             ],
         ));
-        pkg.members.push(part(
+        pkg.members.push(def(
             "MotorCtrl",
             vec![
                 attr("loopLatency", "0.005", Some("s"), Some(BudgetRole::Latency)),
@@ -1244,7 +1237,7 @@ mod tests {
     fn domain_without_contributors_or_limit_is_not_applicable_not_pass() {
         let model = Model::new(vec![Package {
             name: "Bare".into(),
-            members: vec![part("Frame", vec![attr("label", "1.0", None, None)])],
+            members: vec![def("Frame", vec![attr("label", "1.0", None, None)])],
             ..Default::default()
         }]);
         let r = analyze_budgets(&model, &BudgetLimits::default());
@@ -1264,7 +1257,7 @@ mod tests {
         let watts = attr("ratedPowerW", "2000.0", Some("W"), Some(BudgetRole::Power));
         let model = Model::new(vec![Package {
             name: "Heater".into(),
-            members: vec![part("Element", vec![watts])],
+            members: vec![def("Element", vec![watts])],
             ..Default::default()
         }]);
         let r = analyze_budgets(&model, &BudgetLimits::default());
@@ -1286,7 +1279,7 @@ mod tests {
     fn limited_domain_without_contributors_stays_incomplete() {
         let model = Model::new(vec![Package {
             name: "Bare".into(),
-            members: vec![part("Frame", vec![attr("label", "1.0", None, None)])],
+            members: vec![def("Frame", vec![attr("label", "1.0", None, None)])],
             ..Default::default()
         }]);
         let r = analyze_budgets(
@@ -1308,7 +1301,7 @@ mod tests {
     fn untagged_watts_are_untracked_and_never_a_silent_pass() {
         let pkg = Package {
             name: "WaterHeater".into(),
-            members: vec![part(
+            members: vec![def(
                 "HeatingElement",
                 vec![
                     attr("ratedPowerW", "2000.0", Some("W"), None),
@@ -1416,17 +1409,9 @@ mod tests {
         assert!(!r.ok);
     }
 
-    fn usage(name: &str, ty: &str) -> PartUsage {
-        PartUsage {
-            name: Some(name.into()),
-            type_names: vec![ty.into()],
-            ..Default::default()
-        }
-    }
-
     fn fan_model(context_parts: Vec<PartUsage>, extra: Vec<PackageMember>) -> Model {
         let mut members = vec![
-            part(
+            def(
                 "Fan",
                 vec![attr(
                     "ratedPower",
@@ -1521,7 +1506,7 @@ mod tests {
 
     #[test]
     fn uninstantiated_definitions_are_listed_and_make_limited_domains_incomplete() {
-        let heater = part(
+        let heater = def(
             "Heater",
             vec![attr(
                 "ratedPower",

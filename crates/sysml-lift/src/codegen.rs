@@ -1495,7 +1495,18 @@ fn emit_rust_analysis_def(a: &AnalysisDef, out: &mut String) {
         "    #[sysml::analysis(name = \"{}\")]",
         escape_rust_str(&a.name)
     );
-    if let Some(subj) = &a.subject {
+    emit_rust_analysis_body(&rname, &a.subject, &a.assert_constraints, &a.params, out);
+}
+
+/// What a definition and a usage of an analysis have in common: subject, constraints, parameters.
+fn emit_rust_analysis_body(
+    rname: &str,
+    subject: &Option<SubjectDecl>,
+    assert_constraints: &[Formula],
+    params: &[AnalysisParam],
+    out: &mut String,
+) {
+    if let Some(subj) = subject {
         let _ = writeln!(
             out,
             "    #[sysml::subject(name = \"{}\", ty = \"{}\")]",
@@ -1503,7 +1514,7 @@ fn emit_rust_analysis_def(a: &AnalysisDef, out: &mut String) {
             escape_rust_str(&subj.type_name)
         );
     }
-    for c in &a.assert_constraints {
+    for c in assert_constraints {
         let _ = writeln!(
             out,
             "    #[sysml::assert_constraint(\"{}\")]",
@@ -1511,11 +1522,11 @@ fn emit_rust_analysis_def(a: &AnalysisDef, out: &mut String) {
         );
     }
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    if a.params.is_empty() {
+    if params.is_empty() {
         let _ = writeln!(out, "    pub struct {rname};");
     } else {
         let _ = writeln!(out, "    pub struct {rname} {{");
-        emit_rust_analysis_params(&a.params, out);
+        emit_rust_analysis_params(params, out);
         let _ = writeln!(out, "    }}");
     }
     out.push('\n');
@@ -1538,30 +1549,7 @@ fn emit_rust_analysis_usage(a: &AnalysisUsage, out: &mut String) {
             escape_rust_str(&a.name)
         );
     }
-    if let Some(subj) = &a.subject {
-        let _ = writeln!(
-            out,
-            "    #[sysml::subject(name = \"{}\", ty = \"{}\")]",
-            escape_rust_str(&subj.name),
-            escape_rust_str(&subj.type_name)
-        );
-    }
-    for c in &a.assert_constraints {
-        let _ = writeln!(
-            out,
-            "    #[sysml::assert_constraint(\"{}\")]",
-            escape_rust_str(c)
-        );
-    }
-    let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
-    if a.params.is_empty() {
-        let _ = writeln!(out, "    pub struct {rname};");
-    } else {
-        let _ = writeln!(out, "    pub struct {rname} {{");
-        emit_rust_analysis_params(&a.params, out);
-        let _ = writeln!(out, "    }}");
-    }
-    out.push('\n');
+    emit_rust_analysis_body(&rname, &a.subject, &a.assert_constraints, &a.params, out);
 }
 
 fn emit_rust_attr_field(

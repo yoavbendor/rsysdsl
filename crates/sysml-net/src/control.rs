@@ -715,6 +715,21 @@ impl ControlSession {
         json!({ "errors": errors, "findings": findings, "bounds": bounds })
     }
 
+    /// Refuse a change made for another revision of the network than the one that runs.
+    fn expect_revision(&self, expected: Option<u64>) -> Result<(), ControlError> {
+        match expected {
+            Some(expected) if expected != self.revision => Err(err_detail(
+                "revision_mismatch",
+                format!(
+                    "expected revision {expected}, current revision is {}",
+                    self.revision
+                ),
+                json!({ "expected": expected, "current": self.revision }),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn cmd_patch(
         &mut self,
         ops: Vec<PatchOp>,
@@ -723,18 +738,7 @@ impl ControlSession {
         expected_revision: Option<u64>,
         actor: &str,
     ) -> Result<Value, ControlError> {
-        if let Some(exp) = expected_revision {
-            if exp != self.revision {
-                return Err(err_detail(
-                    "revision_mismatch",
-                    format!(
-                        "expected revision {exp}, current revision is {}",
-                        self.revision
-                    ),
-                    json!({ "expected": exp, "current": self.revision }),
-                ));
-            }
-        }
+        self.expect_revision(expected_revision)?;
         let old_spec = &self.live.sim().spec;
         let mut doc = serde_json::to_value(old_spec).map_err(|e| err("internal", e.to_string()))?;
         for op in &ops {
@@ -756,18 +760,7 @@ impl ControlSession {
         expected_revision: Option<u64>,
         actor: &str,
     ) -> Result<Value, ControlError> {
-        if let Some(exp) = expected_revision {
-            if exp != self.revision {
-                return Err(err_detail(
-                    "revision_mismatch",
-                    format!(
-                        "expected revision {exp}, current revision is {}",
-                        self.revision
-                    ),
-                    json!({ "expected": exp, "current": self.revision }),
-                ));
-            }
-        }
+        self.expect_revision(expected_revision)?;
         let old_spec = self.live.sim().spec.clone();
         // Keep endpoint port speeds synchronized if only link.speed_bps changed.
         if old_spec.links.len() == new_spec.links.len() {
